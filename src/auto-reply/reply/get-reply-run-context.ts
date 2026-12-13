@@ -271,8 +271,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       : 0
     : undefined;
   const extraSystemPromptStatic = staticSystemPromptParts.join("\n\n");
+  // Bind the reusable CLI session only to what stays in its system prompt. The
+  // conversation and exec context go beside each turn, and system-event turns do
+  // not carry them, so hashing them would restart the warm CLI process on wakes.
   const cliSessionBindingFacts = {
-    extraSystemPromptStatic,
+    extraSystemPromptStatic: groupSystemPrompt,
     ...(sessionPromptSourceReplyDeliveryMode
       ? { sourceReplyDeliveryMode: sessionPromptSourceReplyDeliveryMode }
       : {}),
