@@ -44,7 +44,6 @@ type McpConfigMutationHook = (mutation: McpConfigMutation) => Promise<void>;
 type McpConfigWriteAuthority = {
   assertCurrent?: () => void;
   assertCurrentAsync?: () => Promise<void>;
-  /** Prepare locally, but let the running Gateway own persistence and credential cleanup. */
   commit?: (change: { previous: OpenClawConfig; next: OpenClawConfig }) => Promise<unknown>;
 };
 
@@ -137,7 +136,6 @@ function redactMcpServerArgsForDisplay(server: unknown): unknown {
   };
 }
 
-/** Redact MCP server secrets before CLI or chat display. */
 export function redactMcpServersForDisplay(
   servers: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -217,7 +215,6 @@ async function mutateConfiguredMcpServer(
     if (!argvRestored.ok) {
       return { ok: false, path: loaded.path, error: argvRestored.error };
     }
-    // Restore display placeholders before canonicalization so show -> set retains credentials.
     const restored = restoreRedactedValues(
       { mcp: { servers: { [name]: argvRestored.server } } },
       { mcp: { servers: loaded.mcpServers } },
@@ -267,7 +264,6 @@ async function mutateConfiguredMcpServer(
       error: `Config invalid after MCP ${errorLabel} (${issue.path}: ${issue.message}).`,
     };
   }
-  // Validation materializes runtime defaults; persist only the source candidate.
   let committedConfig: OpenClawConfig;
   if (params.commit) {
     await params.commit({ previous: snapshot.sourceConfig, next });
@@ -290,7 +286,6 @@ async function mutateConfiguredMcpServer(
     });
     committedConfig = committed.nextConfig;
   }
-  // A running Gateway reconciles every committed writer, not only this facade.
   if (onCommitted && !params.commit && !hasManagedRuntimeConfigWriteOwner(loaded.path)) {
     const previous = loaded.mcpServers[name];
     const nextServer = servers[name];
@@ -400,7 +395,6 @@ async function unsetConfiguredMcpServer(
   return mutateConfiguredMcpServer({ ...params, kind: "unset" }, onCommitted);
 }
 
-/** Low-level config writers; production mutations must use the agents-owned lifecycle facade. */
 export const mcpConfigInternal = {
   set: setConfiguredMcpServer,
   unset: unsetConfiguredMcpServer,

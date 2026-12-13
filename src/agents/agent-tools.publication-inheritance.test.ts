@@ -188,13 +188,10 @@ describe("publication policy inherited by a managed child", () => {
         expected || tools.gatewayPolicy?.actions?.github_publish?.includes("inspect") === true,
       );
 
-      // Child construction has its own valid publication fact. The captured parent
-      // ceiling remains authoritative even when the child's local policy permits it.
       const childConfig: OpenClawConfig = {
         agents: config.agents,
         tools: { allow: allowed, gatewayPolicy: tools.gatewayPolicy },
       };
-      // PR preparation is offered only to a writable managed sandbox.
       const childSandbox: SandboxContext = {
         ...sandbox,
         workspaceSource: "managed-worktree",

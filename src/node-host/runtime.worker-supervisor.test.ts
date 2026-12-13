@@ -101,7 +101,6 @@ it("keeps a claimed worker alive across invoke cancel and reconnect until runtim
     await capacityReady.promise;
     expect(capacitySnapshots).toEqual([0, 2].map((available) => ({ total: 2, available })));
     const launching = invoke("invoke-launch", "worker.launch.v1", input);
-    // Hold the completed launch response so cancellation exercises the admitted worker's lifetime.
     await launchResponseEntered.promise;
     expect((await store.get(input.launchId))?.state).toBe("running");
 
@@ -285,7 +284,6 @@ describe("dedicated worker provider identity transport", () => {
         expect(responses.at(-1)).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
         expect(requests).toHaveLength(ephemeral ? 1 : 0);
         if (preparedHome) {
-          // The workspace owner supplies HOME; the real supervisor still owns child launch.
           vi.spyOn(
             NodeWorkerWorkspaceRuntime.prototype,
             "acquirePreparedWorkspace",
@@ -296,7 +294,6 @@ describe("dedicated worker provider identity transport", () => {
             release: () => {},
           });
         }
-        // Separate initial readiness from the slot returned after the terminal receipt is saved.
         await withinTest(capacityAvailable.promise, signal);
         capacityAvailable = createDeferred();
         await runtime.invoke({

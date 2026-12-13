@@ -240,7 +240,6 @@ describe("agent identity actions", () => {
 
       await saveIdentityDraft({ ...saveOptions(state, client), runtimeConfig });
 
-      // The shared status reports it; the identity block raises no error of its own.
       expect(await state.identityOutcome).toBeNull();
       expect(runtimeConfig.state.configAutoSaveStatus).toBe("deferred");
       expect(runtimeConfig.state.lastError).toBe(

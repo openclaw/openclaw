@@ -419,7 +419,6 @@ it("reacquires generations while preserving run authority, committed work, and o
     await import("../../plugins/runtime/gateway-request-scope.js");
   const { withPluginRuntimeGenerationScope } =
     await import("../../plugins/runtime/generation-scope.js");
-  // Load alongside the scope after the integration harness resets its module graph.
   const { getPluginRuntimeGenerationRegistry } =
     await import("../../plugins/runtime/generation-state.js");
   const {
@@ -434,7 +433,6 @@ it("reacquires generations while preserving run authority, committed work, and o
   const onUserMessagePersisted = vi.fn();
   const onAgentEvent = vi.fn();
   const base = await acquireRuntime();
-  // Distinct registries prove that an old ambient owner cannot supply the next generation.
   // oxlint-disable-next-line no-map-spread -- Every generation needs an independent registry, not mutations of its predecessor.
   const snapshots = ["first", "next", "final"].map((policyHash) => ({
     ...base.snapshot,
@@ -475,7 +473,6 @@ it("reacquires generations while preserving run authority, committed work, and o
       return { ...base, snapshot, [Symbol.asyncDispose]: releases[index]! };
     });
     attempt.mockImplementationOnce(async (params) => {
-      // This fixture replaces attempt execution; the real embedded consumer is covered by the agent loop tests.
       params.registerPluginRuntimeRefreshConsumer?.(() => true);
       if (index === 0) {
         admittedOwner = getAgentRunContext(params.runId)?.delegatedAuthority;

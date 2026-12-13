@@ -60,8 +60,6 @@ export function resolveCooldownDecision(params: {
       now: params.now,
     }) ?? "unknown";
   let shouldProbe = params.isPrimary && isProbeThrottleOpen(params.now, params.probeThrottleKey);
-  // Without fallbacks, probe on every open throttle slot: rolling caps can
-  // recover before the provider's reported reset, which may be days away.
   if (shouldProbe && params.hasFallbackCandidates) {
     const soonest = params.authRuntime.getSoonestCooldownExpiry(
       params.authStore,
@@ -80,8 +78,6 @@ export function resolveCooldownDecision(params: {
     };
   }
 
-  // Billing can recover after a balance change; permit primary probes while
-  // preserving the throttle and preference for available fallback candidates.
   const shouldAttemptDespiteCooldown =
     inferredReason === "billing"
       ? params.isPrimary && shouldProbe

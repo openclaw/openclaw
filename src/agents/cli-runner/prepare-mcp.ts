@@ -19,7 +19,6 @@ import type { RunCliAgentParams } from "./types.js";
 type ResolveMcpTools = typeof resolveMcpLoopbackScopedTools;
 type McpScope = Parameters<ResolveMcpTools>[0];
 
-/** Project native MCP from the same requester and runtime cap as mediated tools. */
 export async function resolveCliNativeMcpPolicy(
   run: RunCliAgentParams,
   options: {
@@ -63,7 +62,6 @@ export async function resolveCliNativeMcpPolicy(
   });
 }
 
-/** Project the CLI tool surface before prompt construction, retaining its exact run admission. */
 export async function prepareCliMcpToolProjection(
   params: RunCliAgentParams,
   options: {
@@ -83,7 +81,6 @@ export async function prepareCliMcpToolProjection(
       | "authProfileStore"
       | "authProfileStoreAgentDir"
     >;
-    /** The memory audience a loopback grant on a session carries. */
     forGrant: (sessionKey: string) => Promise<Pick<McpScope, "memoryAudience">>;
     resolvePolicyTools: ResolveMcpTools;
     resolveScopedTools: ResolveMcpTools;
@@ -151,8 +148,6 @@ export async function prepareCliMcpToolProjection(
     );
   }
   admittedParams.assertCurrent?.();
-  // The projected names become the grant's allowlist, so audience-gated tools are
-  // built with the audience the grant will carry; the grant mints with this same value.
   const grantAudience = await options.forGrant(context.sessionKey);
   const { tools } = await resolveTools({
     ...options.scope,
@@ -169,7 +164,6 @@ export async function prepareCliMcpToolProjection(
   return { params: admittedParams, tools, grantAudience, preparedSandbox };
 }
 
-/** Resolve native-tool and configured-MCP ownership for this CLI run. */
 export function resolveCliMcpToolOwnership(
   run: RunCliAgentParams,
   options: {
@@ -209,7 +203,6 @@ export function resolveCliMcpToolOwnership(
   };
 }
 
-/** Bind the projected catalog and native authority to one prepared CLI grant. */
 export function prepareCliMcpGrant(
   run: RunCliAgentParams,
   options: {
@@ -243,7 +236,6 @@ export function prepareCliMcpGrant(
   };
 }
 
-/** Start the gateway bridge and require its published runtime before constructing CLI grants. */
 export async function startCliMcpLoopbackRuntime() {
   try {
     await ensureMcpLoopbackServer();

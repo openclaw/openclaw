@@ -106,7 +106,6 @@ it.each(
           vi.setSystemTime(9_500);
           lease.renew?.();
         }
-        // Change only the clock; the queued expiry callback has not run.
         vi.setSystemTime(state === "live" ? 9_999 : 10_000);
         assertCurrent();
         effect();
@@ -137,7 +136,6 @@ it("keeps the confirmed expiry when renewal has an unknown outcome", async () =>
       fixture.renewalFailure = failure;
       expect(() => lease.renew?.()).toThrow(failure);
       lease.assertCurrent();
-      // The durable write may have succeeded, but its reply did not confirm the new expiry.
       vi.setSystemTime(10_000);
       lease.assertCurrent();
       effect();
@@ -165,7 +163,6 @@ it("refuses worker timer admission on observed expiry before loss notification",
         Atomics.store(observation, leaseHeartbeatState.expiresAt, BigInt(Date.now()));
       };
       return {
-        // Isolate the shared observation check from timer notification delivery.
         isExpired: () => false,
         stopRenewal: async () => {},
         close: async () => {},

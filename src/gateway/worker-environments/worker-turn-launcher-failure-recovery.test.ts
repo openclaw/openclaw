@@ -217,7 +217,6 @@ describe("worker turn launcher failure recovery", () => {
       );
     try {
       await awaitGateBeforeSettlement(launch.started, attempt, "Worker did not dispatch");
-      // A running launch has no journal-terminal cleanup authority.
       await expect(recover()).resolves.toBeUndefined();
       launch.finish.resolve();
       await awaitGateBeforeSettlement(teardown.started, attempt, "Worker did not tear down");
@@ -422,7 +421,6 @@ describe("worker turn launcher failure recovery", () => {
       launchTurn,
       reconcileWorkspace: async (request) => {
         assert(request.source.kind === "local");
-        // The transport now owns recovery of an existing journal during input refresh.
         await prepareLocalWorkspaceReconciliation({
           request: { ...request.source, localPath: request.source.path, ...request },
           hashMemo: new Map(),
@@ -438,7 +436,6 @@ describe("worker turn launcher failure recovery", () => {
         return await operation();
       },
     };
-    // Failed input refresh hands its pending result to the recovery owner without launching.
     const reconcileActivePlacement = vi.fn(async () => {});
     const provider = createLauncher({
       environments,
@@ -450,7 +447,6 @@ describe("worker turn launcher failure recovery", () => {
     expectUncalled(launchTurn, environments.acknowledgeCredentialDelivery);
     workspaceQueue.finish.resolve();
     await expect(attempt).rejects.toThrow("workspace recovery could not complete");
-    // The pending input result retains its exact turn fence until recovery settles it.
     expectPlacement({ state: "active", turnClaim: { runId: "run-blocked-journal" } });
     expect(await fx.placements.listWorkspaceReconciliationOwners()).toEqual([owner]);
     expect(reconcileActivePlacement).toHaveBeenCalledExactlyOnceWith(fx.ENVIRONMENT_ID);
@@ -598,7 +594,6 @@ describe("worker turn launcher failure recovery", () => {
           }
           return { ...success("", stderr), code: 1 };
         }),
-        // Input refresh succeeds; a failed process must not settle its workspace again.
         quiesceWorkspace: vi
           .fn<WorkerTunnelHandle["quiesceWorkspace"]>(async () => {
             throw new Error("unexpected post-failure workspace quiescence");

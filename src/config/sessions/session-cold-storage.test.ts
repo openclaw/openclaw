@@ -198,7 +198,6 @@ async function createBatchFixture() {
     sessionKey: "agent:main:second-inactive-session",
     sessionId: "second-inactive-current",
   };
-  // Fixture seeding must not schedule unrelated age-retention work.
   replaceSessionEntrySync(secondScope, { sessionId: secondScope.sessionId, updatedAt: 1 });
   await replaceTranscriptEvents(secondScope, [
     { type: "session", id: secondScope.sessionId },
@@ -541,7 +540,6 @@ describe("cold transcript storage workers", () => {
         return originalWorker({
           ...params,
           withWriteAdmission: async (...args) => {
-            // Measure time waiting for actual Worker admission without delaying native work.
             if (++admissions === 1) {
               clock += 1_500;
             }
@@ -744,7 +742,6 @@ describe("cold transcript storage workers", () => {
   it("reaches eligible history after more than one batch of protected old windows", async () => {
     const fixture = await createFixture();
     const protectedIds = Array.from({ length: 129 }, (_, index) => `protected-history-${index}`);
-    // Recent window activity protects these old transcripts.
     const recentWindowAt = Date.now();
     runOpenClawAgentWriteTransaction(({ db: database }) => {
       const db = getNodeSqliteKysely<DB>(database);
@@ -942,7 +939,6 @@ describe("cold transcript storage workers", () => {
       await closeOpenClawAgentDatabaseByPathAsync(fixture.options.path);
       closeOpenClawAgentDatabasesForTest();
       let inspection: ReturnType<typeof openNodeSqliteDatabase> | undefined;
-      // The committed notification must not re-register a writable database while observing it.
       const readOnly = () =>
         (inspection ??= openNodeSqliteDatabase(fixture.options.path, { readOnly: true }));
       const changes = vi.fn(() => Boolean(readSessionColdTranscript(readOnly(), historicalId)));

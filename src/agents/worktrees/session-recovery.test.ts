@@ -61,7 +61,6 @@ describe("missing session worktree registry recovery", () => {
       branch: created.branch,
     });
     expect(await fs.readFile(localWork, "utf8")).toBe("unsaved user work\n");
-    // A missing ledger is not evidence that this checkout had no provisioned files.
     await expect(service.remove({ id: created.id, reason: "test-cleanup" })).rejects.toThrow(
       /ledger is unavailable/,
     );
@@ -88,7 +87,6 @@ describe("missing session worktree registry recovery", () => {
     await git(created.path, "add", "committed.txt");
     await git(created.path, "commit", "-m", "save branch commit");
 
-    // Case 2a: Directory removed while recorded branch remains in source repo.
     await git(repoRoot, "worktree", "remove", "--", created.path);
     await deleteRegistryWorktree(env, created.id);
     expect(getRegistryWorktree(env, created.id)).toBeUndefined();
@@ -125,7 +123,6 @@ describe("missing session worktree registry recovery", () => {
       "branch commit\n",
     );
 
-    // No checkout, branch, or saved snapshot remains. Only here is HEAD a fresh start.
     await git(repoRoot, "worktree", "remove", "--", created.path);
     await git(repoRoot, "branch", "-D", created.branch);
     await deleteRegistryWorktree(env, created.id);
@@ -180,15 +177,12 @@ describe("missing session worktree registry recovery", () => {
     await expect(service.restore({ id: created.id, sessionRecovery: target })).rejects.toThrow();
     expect(await fs.readFile(occupant, "utf8")).toBe("keep me");
     await fs.unlink(occupant);
-    // A Git ref cannot describe provisioned files stored only in the lost registry.
-    // Keep it intact for recovery rather than reporting a complete or fresh checkout.
     expect(await observe()).toBe("unavailable");
     await expect(service.restore({ id: created.id, sessionRecovery: target })).rejects.toThrow(
       /saved snapshot/i,
     );
     expect(getRegistryWorktree(env, created.id)).toBeUndefined();
     expect(await git(repoRoot, "show", snapshot + ":draft.txt")).toBe("only in snapshot");
-    // Restoring the original registry record from backup makes normal recovery possible.
     await insertRegistryWorktree(env, removed, { provisionedPaths: [] });
     await service.restore({ id: created.id });
     expect(await fs.readFile(path.join(created.path, "draft.txt"), "utf8")).toBe(

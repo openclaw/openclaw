@@ -33,8 +33,6 @@ vi.mock("node:v8", async (importOriginal) => ({
   writeHeapSnapshot: native.write,
   getHeapSpaceStatistics: () => [],
 }));
-// Mocked captures must not clear the test worker's own profiler state. Only the worker relay
-// domain reaches a real session, because it addresses the real Worker under test.
 vi.mock("node:inspector/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:inspector/promises")>();
   return {
@@ -231,7 +229,6 @@ describe("diagnostics.heapSnapshot", () => {
 
   it("writes a native snapshot without enabling heap sampling, privately and with cooldown", async () => {
     const stat = fs.stat.bind(fs);
-    // Model queued allocations running after native capture while metadata is awaited.
     vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
       const result = await stat(...args);
       if (String(args[0]).endsWith(".heapsnapshot")) {

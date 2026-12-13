@@ -316,8 +316,6 @@ describe("chat pane retained presentation lifecycle", () => {
         pane.presented = false;
         pane.presented = true;
       }
-      // Committed hide releases the old presentation reader. The adopted send
-      // joins its successor, so wait for that admission rather than the retired load.
       const resumed = getChatHistoryLoadState(state);
       if (outcome === "history failure") {
         history.reject(new Error("Catalog transcript unavailable"));

@@ -14,7 +14,6 @@ const COMMON_VERSION_MANAGER_MARKERS = [
 
 export type NodeVersionManager = "nvm" | "fnm" | "volta" | "other" | "system";
 
-/** Classify the selected executable, not merely an installed manager in the environment. */
 export function resolveNodeVersionManager(
   executable: string,
   env: Record<string, string | undefined>,
@@ -45,8 +44,6 @@ export function resolveNodeVersionManager(
   return matchesVersionManagerPath(normalized, "daemon-runtime") ? "other" : "system";
 }
 
-// Callers own normalization and case handling; the profiles preserve their
-// distinct CA-discovery, executable-selection, and service PATH policies.
 export function matchesVersionManagerPath(
   path: string,
   profile: "linux-ca" | "daemon-runtime" | "service-path",

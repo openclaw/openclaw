@@ -6,7 +6,6 @@ import type { WebSocket } from "ws";
 import { buildDeepgramRealtimeTranscriptionProvider } from "./realtime-transcription-provider-factory.js";
 import { createSocketServer } from "./websocket.test-support.js";
 
-// The saved-key store is fixture-owned; no test reads real credentials.
 const savedKey = vi.fn<(lookup: object) => Promise<string | undefined>>();
 const provider = buildDeepgramRealtimeTranscriptionProvider({
   createRealtimeTranscriptionWebSocketSession,
@@ -103,7 +102,6 @@ it.each([
   savedKey.mockResolvedValue("saved-key");
   const { baseUrl, requests } = await createSocketServer(() => {}, "/deepgram/v1");
   const providerConfig = { ...keyConfig, baseUrl };
-  // Unnamed, as a candidate of automatic selection, the saved key does not count.
   expect(await provider.isConfiguredAsync?.({ cfg: {}, providerConfig })).toBe(
     authorization !== "Token saved-key",
   );
@@ -114,7 +112,6 @@ it.each([
   await session.connect();
   session.close();
   expect(requests[0]?.headers.authorization).toBe(authorization);
-  // Only a provider with no other key asks the store, and only for its own API key.
   expect(savedKey.mock.calls).toEqual(
     authorization === "Token saved-key" ? [[savedKeyLookup], [savedKeyLookup]] : [],
   );
@@ -207,7 +204,6 @@ it.each(["bye", "", undefined])("finalizes once with provider reply=%j", async (
     expect(scenario.onTranscript).toHaveBeenCalledExactlyOnceWith(reply ? "good bye" : "good");
     expect(onFinalize).toHaveBeenCalledTimes(1);
   } finally {
-    // Failed delivery observations still close with a bounded fallback clock.
     vi.useFakeTimers();
     scenario.session.close();
     await vi.advanceTimersByTimeAsync(5_000);
@@ -251,7 +247,6 @@ it.each([
     sendResult(ws, ["new", true, true]);
   }, 10_000);
   const { session, onTranscript } = scenario;
-  // Observe the real socket close before advancing the provider's retry delay.
   await vi.waitFor(() => expect(session.isConnected()).toBe(false));
   await vi.advanceTimersByTimeAsync(1000);
   await vi.waitFor(() => expect(onTranscript).toHaveBeenCalledTimes(expected.length), {

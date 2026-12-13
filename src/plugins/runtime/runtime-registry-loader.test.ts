@@ -1,4 +1,3 @@
-// Runtime registry loader tests cover the surviving process-root load scopes.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../../config/io.runtime.js";
 

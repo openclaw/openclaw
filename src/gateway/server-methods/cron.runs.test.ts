@@ -518,7 +518,6 @@ describe("cron.runs session visibility", () => {
       }),
   );
 
-  /** A disk check whose six agent runs a script would have matched. */
   async function recordDiskCheckRuns({
     jobId,
     cron,
@@ -624,7 +623,6 @@ describe("cron.runs session visibility", () => {
         const boundJob = expectDefined(cron.getJob(jobId), "bound job");
         const actualConfigRevision = resolveCronJobConfigRevision(boundJob);
         expect(actualConfigRevision).not.toBe(offer.configRevision);
-        // The Switch button sends the revision it displayed, not the revision after binding.
         const staleSwitch = await query(
           {
             id: jobId,
@@ -646,7 +644,6 @@ describe("cron.runs session visibility", () => {
         );
         expect(cron.getJob(jobId)?.payload.kind).toBe("agentTurn");
 
-        // A separate, intentional script edit is not an equivalence claim.
         const manual = {
           kind: "script",
           script: 'return { notify: "Daily reminder" };',

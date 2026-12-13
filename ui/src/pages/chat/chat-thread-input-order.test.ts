@@ -140,7 +140,6 @@ describe("transcript input order", () => {
       const earlierText = withHistory ? ["Earlier input", "Earlier reply"] : [];
       expect(rows(earlier)).toEqual([...earlierText, ...stoppedRows, "Worker handoff"]);
 
-      // Loading an older page is not a new successor of already visible custody.
       const history = withHistory
         ? [nativeMessage("user", "Older page", 0, { id: "older-page", seq: 0 }), ...earlier]
         : [];
@@ -163,12 +162,10 @@ describe("transcript input order", () => {
       expect(rows(completed, "Worker handoff")).toEqual(["Worker handoff"]);
       expect(rows(completed)).toEqual([...expected, "New canonical reply"]);
 
-      // Losing all observed history anchors is not an empty-transcript startup.
       expect(
         rows([nativeMessage("user", "Disjoint older page", -200, { id: "disjoint", seq: 0 })]),
       ).toEqual(["Disjoint older page", ...stoppedRows, "Worker handoff"]);
 
-      // A new pane has never observed this custody ahead of the saved turn.
       resetChatThreadState("input-order");
       expect(rows(completed)).toEqual([
         ...historyText,
@@ -426,7 +423,6 @@ describe("transcript input order", () => {
       ]);
       const expected = ["Existing conversation", "First input", "Second input"];
       expect(visibleRows({ queue: [first, second] }, buildCachedChatItems)).toEqual(expected);
-      // Custody can retire the successor's outbox row before the first ACK.
       expect(
         visibleRows(
           { queue: [first], pendingInputs: [acceptedInput("Second input", 30)] },
@@ -484,7 +480,6 @@ describe("transcript input order", () => {
       );
     const [firstRow, steerA] = rows();
     expect([firstRow, steerA].map((row) => row?.split("@")[0])).toEqual(["Original", "Steer A"]);
-    // The Gateway accepts A while it waits for a tool; B arrives optimistically after it.
     const accepted = acceptedInput("Steer A", 10_000);
     accepted.steerNow = { status: "blocked", tools: ["exec"] };
     props.pendingInputs = [accepted];
@@ -629,7 +624,6 @@ describe("transcript input order", () => {
     const input = createInput({ messages: [loaded] });
     const first = buildCachedChatItems({ ...input, pendingInputs: [accepted] });
     messageReads = 0;
-    // renderChat derives this list on every render, including scroll-driven ones.
     const next = buildCachedChatItems({ ...input, pendingInputs: [accepted] });
 
     expect(next).toBe(first);
