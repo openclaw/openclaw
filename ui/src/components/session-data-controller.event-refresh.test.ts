@@ -427,7 +427,6 @@ describe("filtered sidebar session event refresh", () => {
       expectQuery({ agentId: "research", involvingMe: true });
       expectRows(pageSize);
 
-      // A mutation of the previous agent can settle after this selection.
       const outcome = await context.sessions.reconcileMutation("main");
       expect(outcome.status).toBe("refreshed");
       expectQuery({ agentId: "main" });

@@ -274,8 +274,6 @@ describe("Discord durable ingress", () => {
       expect(deferredClaim?.id).toBe("1007");
 
       await handler(createRawMessage("1008"), {} as never);
-      // A later message in another lane reaches adoption even when the
-      // correction is blocked, so the regression fails without a timeout.
       await handler(createRawMessage("1009", "channel-2"), {} as never);
       await markerAdopted.promise;
       expect(processed).toEqual(["1006", "1007", "1008", "1009"]);
@@ -308,7 +306,6 @@ describe("Discord durable ingress", () => {
   it("does not normalize or dispatch before the durable append completes", async () => {
     const appendGate = createAsyncGate();
     const gateAppend = vi.fn(appendGate.wait);
-    // An idle monitor admits a fresh singleton through the fused append-and-claim.
     const enqueueAndClaim = queue.enqueueAndClaim?.bind(queue);
     const gatedQueue: ChannelIngressQueue<DiscordIngressPayload> = {
       ...queue,

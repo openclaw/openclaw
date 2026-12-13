@@ -11,8 +11,6 @@ const fixture = vi.hoisted(() => ({
   captured: undefined as ((event: CaptureEventRecord) => void) | undefined,
 }));
 
-// Change only the destination to our owned server; keep the real guard,
-// dispatcher, response reader, capture tee, and request cleanup.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
   return {

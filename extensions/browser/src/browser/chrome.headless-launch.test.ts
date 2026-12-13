@@ -44,7 +44,6 @@ vi.mock("node:child_process", async (importOriginal) => {
         Array.isArray(args[1]) &&
         args[1].includes("pid=,command=")
       ) {
-        // Keep the real subprocess capture limit; only the process listing is synthetic.
         return actual.execFileSync(
           process.execPath,
           [
@@ -275,7 +274,6 @@ it.each([
     const profile = resolveProfile(resolved, "openclaw")!;
     const userDataDir = resolveOpenClawUserDataDir(profile.name);
     const localStatePath = path.join(userDataDir, "Local State");
-    // Stands in for Chrome writing its profile files on first run.
     const writeChromeProfile = () => {
       if (fs.existsSync(localStatePath)) {
         return;
