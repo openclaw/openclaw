@@ -98,6 +98,12 @@ it.each([
         },
       ],
     };
+    // The Gateway can publish the saved row before the chat final event.
+    view.update({ frame: { ...completed, outcome: initial.outcome } });
+    if (content === live) {
+      expect(view.container.querySelector('.chat-bubble[data-message-id="final"]')).toBe(bubble);
+      expect(selection.toString()).toBe("Apples");
+    }
     view.update({ frame: completed });
     const final = view.container.querySelector('.chat-bubble[data-message-id="final"]')!;
     expect(final.classList.contains("streaming")).toBe(false);

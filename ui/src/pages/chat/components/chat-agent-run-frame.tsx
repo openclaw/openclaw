@@ -26,6 +26,7 @@ import {
   type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
 import { readHandoffDisplay } from "../chat-sessions-yield.ts";
+import { persistedMessageEntryId } from "../chat-thread-item-identity.ts";
 import { rawMessageTimestamp } from "../chat-thread-items.ts";
 import {
   readProjectedContinuation,
@@ -348,7 +349,10 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
             part.visibleContent === "text" &&
             !part.isStreaming &&
             part.messages.length === 1 &&
-            part.messages[0] === actionOwner),
+            (part.messages[0] === actionOwner ||
+              (frame.outcome.kind === "active" &&
+                part.runId === frame.runId &&
+                persistedMessageEntryId(part.messages[0]?.message)))),
       )
         ? frame.key
         : undefined,
