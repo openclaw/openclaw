@@ -57,6 +57,7 @@ internal object AccessibilityTreeNormalizer {
     val nodes = mutableListOf<MobileUiNode>()
     val retained = linkedMapOf<String, AccessibilityNodeInfo>()
     pending.addLast(PendingNode(root, depth = 0, parentRef = null))
+    val windowBounds = Rect().also(root::getBoundsInScreen)
     var discoveredNodeCount = 1
     var isComplete = true
 
@@ -69,10 +70,12 @@ internal object AccessibilityTreeNormalizer {
         val rawText = current.text?.toString()
         val rawDescription = current.contentDescription?.toString()
         val rawViewId = current.viewIdResourceName
+        val rawStateDescription = current.stateDescription?.toString()
         if (
           (rawText?.length ?: 0) > MAX_TEXT_PER_NODE ||
           (rawDescription?.length ?: 0) > MAX_TEXT_PER_NODE ||
-          (rawViewId?.length ?: 0) > MAX_TEXT_PER_NODE
+          (rawViewId?.length ?: 0) > MAX_TEXT_PER_NODE ||
+          (rawStateDescription?.length ?: 0) > MAX_TEXT_PER_NODE
         ) {
           isComplete = false
         }
@@ -83,6 +86,9 @@ internal object AccessibilityTreeNormalizer {
             current.isClickable
         val ref = if (include) "n${nodes.size}" else item.parentRef
         val sensitive = shouldRedactText(current.isPassword, current.isEditable, current.inputType)
+        val visible =
+          current.isVisibleToUser &&
+            (windowBounds.isEmpty || Rect.intersects(bounds, windowBounds))
 
         if (include) {
           nodes +=
@@ -100,7 +106,8 @@ internal object AccessibilityTreeNormalizer {
               enabled = current.isEnabled,
               focused = current.isFocused,
               checked = current.readCheckedState(),
-              stateDescription = truncateNodeText(current.stateDescription?.toString()),
+              stateDescription = normalizeNodeText(rawStateDescription, sensitive),
+              visible = visible,
               actions = stableActionNames(current.actionList.map(AccessibilityNodeInfo.AccessibilityAction::getId)),
             )
         }

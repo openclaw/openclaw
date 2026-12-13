@@ -24,10 +24,9 @@ data class MobileUiNode(
   val scrollable: Boolean,
   val enabled: Boolean,
   val focused: Boolean,
-  // Null when the node does not expose a checkable state, so a toggle that only flips `checked`
-  // still changes the visible-content digest.
   val checked: Boolean? = null,
   val stateDescription: String? = null,
+  val visible: Boolean = true,
   val actions: List<String>,
 )
 
@@ -37,7 +36,7 @@ internal fun MobileUiSnapshot.visibleContentDigest(): String {
   canonical.appendCanonical(windowTitle)
   nodes.forEach { node ->
     val bounds = node.boundsInScreen
-    if (bounds.width() <= 0 || bounds.height() <= 0) return@forEach
+    if (!node.visible || bounds.width() <= 0 || bounds.height() <= 0) return@forEach
     canonical.appendCanonical(node.role)
     canonical.appendCanonical(node.text)
     canonical.appendCanonical(node.contentDescription)
@@ -51,8 +50,6 @@ internal fun MobileUiSnapshot.visibleContentDigest(): String {
     canonical.appendCanonical(node.scrollable.toString())
     canonical.appendCanonical(node.enabled.toString())
     canonical.appendCanonical(node.focused.toString())
-    // Checkbox/switch toggles often keep identical label, bounds and actions; without these the
-    // digest would report an unchanged screen and let a stale coordinate tap through.
     canonical.appendCanonical(node.checked?.toString())
     canonical.appendCanonical(node.stateDescription)
     node.actions.forEach(canonical::appendCanonical)

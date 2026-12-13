@@ -96,6 +96,40 @@ class AccessibilitySnapshotterTest {
   }
 
   @Test
+  fun normalizerMarksTruncatedStateDescriptionAsIncomplete() {
+    val node = snapshotNode().apply { stateDescription = "x".repeat(MAX_TEXT_PER_NODE + 1) }
+
+    val result = AccessibilityTreeNormalizer.normalize(node)
+
+    assertFalse(result.isComplete)
+  }
+
+  @Test
+  fun normalizerRedactsSecureNodeStateDescription() {
+    val secure =
+      snapshotNode(password = true).apply {
+        isEditable = true
+        stateDescription = "PIN entered"
+      }
+
+    val result = AccessibilityTreeNormalizer.normalize(secure)
+
+    assertEquals("[redacted]", result.nodes.single().stateDescription)
+  }
+
+  @Test
+  fun normalizerMarksNodesOutsideTheWindowAsNotVisible() {
+    val inside = snapshotNode(text = "Continue", boundsInScreen = Rect(10, 10, 60, 60))
+    val offscreen = snapshotNode(text = "delegate", boundsInScreen = Rect(200, 200, 260, 260))
+    val root = snapshotNode(boundsInScreen = Rect(0, 0, 100, 100), children = listOf(inside, offscreen))
+
+    val result = AccessibilityTreeNormalizer.normalize(root)
+
+    assertTrue(result.nodes.single { it.text == "Continue" }.visible)
+    assertFalse(result.nodes.single { it.text == "delegate" }.visible)
+  }
+
+  @Test
   fun passwordTextIsRedactedAndLongTextIsBounded() {
     assertTrue(shouldRedactText(isPassword = true, isEditable = false, inputType = 0))
     assertTrue(
@@ -328,7 +362,7 @@ class AccessibilitySnapshotterTest {
     }
 
   @Test
-  fun coordinateGestureStaysValidWhenOnlyInvisibleDelegateNodesChange() =
+  fun coordinateGestureStaysValidWhenOnlyOffscreenDelegateNodesChange() =
     runTest {
       val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
       var uiEpoch = 600L
@@ -342,7 +376,12 @@ class AccessibilitySnapshotterTest {
               "example.package",
               listOf(
                 visibleNode(),
-                visibleNode(ref = "n1", text = "delegate-$delegateCount", bounds = Rect(0, 0, 0, 0)),
+                visibleNode(
+                  ref = "n1",
+                  text = "delegate-$delegateCount",
+                  bounds = Rect(200, 200, 260, 260),
+                  visible = false,
+                ),
               ),
             )
           },
@@ -453,6 +492,17 @@ class AccessibilitySnapshotterTest {
     assertEquals("Checked", checkbox.stateDescription)
     val unchecked = checkboxCapture(checked = false).snapshot.nodes.single { it.role == "checkbox" }
     assertEquals(false, unchecked.checked)
+  }
+
+  @Test
+  fun visibleContentDigestIgnoresInvisibleNodes() {
+    val visible = visibleNode()
+    val offscreenBase = visibleNode(ref = "n1", text = "delegate", bounds = Rect(200, 200, 260, 260), visible = false)
+
+    val first = visibleCapture("first", "example.package", listOf(visible, offscreenBase.copy(text = "delegate-1"))).snapshot
+    val second = visibleCapture("second", "example.package", listOf(visible, offscreenBase.copy(text = "delegate-2"))).snapshot
+
+    assertEquals(first.visibleContentDigest(), second.visibleContentDigest())
   }
 
   @Test
@@ -731,6 +781,7 @@ private fun visibleNode(
   ref: String = "n0",
   text: String? = "Continue",
   bounds: Rect = Rect(0, 0, 100, 100),
+  visible: Boolean = true,
 ): MobileUiNode =
   MobileUiNode(
     ref = ref,
@@ -745,6 +796,7 @@ private fun visibleNode(
     scrollable = false,
     enabled = true,
     focused = false,
+    visible = visible,
     actions = listOf("activate"),
   )
 
@@ -805,6 +857,7 @@ private fun snapshotNode(
     setBoundsInScreen(boundsInScreen)
     isPassword = password
     isEnabled = true
+    isVisibleToUser = true
     snapshotShadow.children = children
   }
 
