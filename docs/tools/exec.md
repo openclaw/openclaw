@@ -383,6 +383,30 @@ Do not treat `safeBins` as a generic allowlist, and do not add interpreter/runti
 
 For full policy details and examples, see [Exec approvals](/tools/exec-approvals-advanced#safe-bins-stdin-only) and [Safe bins versus allowlist](/tools/exec-approvals-advanced#safe-bins-versus-allowlist).
 
+## Literal content in shell commands
+
+Use file tools when available to write literal Markdown, JSON, or source code.
+When embedding literal text in a POSIX shell command, quote the heredoc delimiter:
+
+```bash
+cat <<'OPENCLAW_LITERAL'
+# Example
+Run `printf hello` to print a greeting.
+{"example":"$HOME", "expression":"$(printf hello)"}
+OPENCLAW_LITERAL
+```
+
+This prints the content without expanding its backticks, variable references, or
+command substitutions. Choose a delimiter that does not appear on a line by
+itself in the content. An unquoted delimiter allows shell expansion before the
+receiving program sees the text; a Python raw string inside it does not prevent
+that expansion.
+
+Quoting is an authoring practice, not an execution-policy boundary. Exec still
+permits intentional shell expansion when the configured policy allows it. Keep
+[exec approvals](/tools/exec-approvals) and [sandboxing](/gateway/sandboxing)
+configured for the capabilities the agent should have.
+
 ## Examples
 
 Foreground:

@@ -21,7 +21,10 @@ const PROCESS_TOOL_ACTIONS = [
 
 export const execSchema = Type.Object({
   title: executionTitleSchema(),
-  command: Type.String({ description: "Shell command." }),
+  command: Type.String({
+    description:
+      "Shell command. For literal Markdown/JSON, use file tools when available or quote POSIX heredoc delimiters (<<'EOF') to prevent shell expansion.",
+  }),
   workdir: Type.Optional(
     Type.String({
       description: "Omit/empty string: default; whitespace-only invalid.",
