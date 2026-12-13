@@ -550,6 +550,27 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     });
   });
 
+  it.each([
+    ["建议的会话标题：\n\n修复订单导出", "修复订单导出"],
+    ["建议的会话标题：", undefined],
+    ["订单：修复导出", "订单：修复导出"],
+  ] as const)("handles fullwidth colons in %j", async (raw, expected) => {
+    await withTitleProvider(raw, async ({ cfg, storePath }) => {
+      const scope = { agentId: "main", sessionKey: "agent:main:dashboard:orders", storePath };
+      const sessionId = "orders";
+      await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+      const userMessage = "请修复订单导出功能";
+      const saved = await maybeGenerateDashboardSessionTitle({
+        ...scope,
+        cfg,
+        sessionId,
+        userMessage,
+      });
+      expect(saved).toBe(expected !== undefined);
+      expect(loadSessionEntry(scope)?.displayName).toBe(expected);
+    });
+  });
+
   it("persists usable titles through the dashboard owner", async () => {
     let raw = "";
     await withTitleProvider(
