@@ -207,34 +207,19 @@ async function commitAcknowledgedCommandInput(
 }
 
 async function runAfterActiveTurnSettles(
-  params: DeferredTranscriptRunParams,
+  params: CommandExchangeOwnerParams,
   target: SessionTarget | undefined,
   run: () => Promise<unknown>,
 ) {
-  try {
-    for (let attempt = 0; attempt < MAX_DEFERRED_COMMAND_EXCHANGE_WAITS; attempt += 1) {
-      // Only the receiving physical session's turn gates this write.
-      await waitForSessionRunIdle(params.sessionKey, undefined, target ? { target } : undefined);
-      if (!shouldDeferUntilActiveTurnSettles(params, target)) {
-        if (!(await commitAcknowledgedCommandInput(params))) {
-          logVerbose("Command transcript recording skipped: acknowledged input did not persist");
-          return { ok: false as const, reason: "acknowledged input did not persist" };
-        }
-        return await run();
-      }
+  for (let attempt = 0; attempt < MAX_DEFERRED_COMMAND_EXCHANGE_WAITS; attempt += 1) {
+    // Only the receiving physical session's turn gates this write.
+    await waitForSessionRunIdle(params.sessionKey, undefined, target ? { target } : undefined);
+    if (!shouldDeferUntilActiveTurnSettles(params, target)) {
+      return await run();
     }
-    logVerbose("Command transcript recording skipped: session stayed busy after delivery");
-    return { ok: false as const, reason: "session stayed busy" };
-  } finally {
-    params.onDeferredSettled?.();
   }
-}
-
-async function recordAfterActiveTurnSettles(
-  params: CommandExchangeParams,
-  target: SessionTarget | undefined,
-) {
-  return runAfterActiveTurnSettles(params, target, () => recordDeliveredCommandExchangeNow(params));
+  logVerbose("Command transcript recording skipped: session stayed busy after delivery");
+  return { ok: false as const, reason: "session stayed busy" };
 }
 
 export function deferGatewayTranscriptAppendAfterActiveTurn(
@@ -242,32 +227,25 @@ export function deferGatewayTranscriptAppendAfterActiveTurn(
   append: () => Promise<unknown>,
 ): void {
   const target = resolveExchangeTarget(params);
-  void runAfterActiveTurnSettles(params, target, append).catch(() => {
-    logVerbose("Command transcript recording failed after delivery");
-  });
+  void (async () => {
+    try {
+      await runAfterActiveTurnSettles(params, target, async () => {
+        if (!(await commitAcknowledgedCommandInput(params))) {
+          logVerbose("Command transcript recording skipped: acknowledged input did not persist");
+          return { ok: false as const, reason: "acknowledged input did not persist" };
+        }
+        return await append();
+      });
+    } catch {
+      logVerbose("Command transcript recording failed after delivery");
+    } finally {
+      params.onDeferredSettled?.();
+    }
+  })();
 }
 
 export function shouldDeferDeliveredCommandExchange(params: CommandExchangeOwnerParams): boolean {
   return shouldDeferUntilActiveTurnSettles(params, resolveExchangeTarget(params));
-}
-
-async function recordDeliveredCommandExchangeInternal(params: CommandExchangeParams) {
-  const target = resolveExchangeTarget(params);
-  if (shouldDeferUntilActiveTurnSettles(params, target)) {
-    void recordAfterActiveTurnSettles(params, target).catch(() => {
-      logVerbose("Command transcript recording failed after delivery");
-    });
-    return { ok: false as const, reason: "deferred until the active turn settles" };
-  }
-  try {
-    if (!(await commitAcknowledgedCommandInput(params))) {
-      logVerbose("Command transcript recording skipped: acknowledged input did not persist");
-      return { ok: false as const, reason: "acknowledged input did not persist" };
-    }
-    return await recordDeliveredCommandExchangeNow(params);
-  } finally {
-    params.onDeferredSettled?.();
-  }
 }
 
 /**
@@ -276,7 +254,16 @@ async function recordDeliveredCommandExchangeInternal(params: CommandExchangePar
  * without cancelling the running answer.
  */
 export async function recordDeliveredCommandExchange(params: CommandExchangeParams) {
-  return recordDeliveredCommandExchangeInternal(params);
+  const target = resolveExchangeTarget(params);
+  if (shouldDeferUntilActiveTurnSettles(params, target)) {
+    void runAfterActiveTurnSettles(params, target, () =>
+      recordDeliveredCommandExchangeNow(params),
+    ).catch(() => {
+      logVerbose("Command transcript recording failed after delivery");
+    });
+    return { ok: false as const, reason: "deferred until the active turn settles" };
+  }
+  return recordDeliveredCommandExchangeNow(params);
 }
 
 async function recordCommandExchange(params: CommandExchangeParams) {

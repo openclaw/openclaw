@@ -24,8 +24,43 @@ const createFixture = useBrowserFollowupFixture();
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 
-function persistedCommandInput(): Promise<UserTurnTranscriptPersistResult> {
-  return Promise.resolve({} as unknown as UserTurnTranscriptPersistResult);
+function persistedCommandInput(
+  fixture: Fixture,
+  commandText = "/think ultra",
+): Promise<UserTurnTranscriptPersistResult> {
+  const entryId = "persisted-command-input";
+  const message: UserTurnTranscriptPersistResult["message"] = {
+    role: "user",
+    content: commandText,
+    timestamp: Date.now(),
+  };
+  return Promise.resolve({
+    appended: true,
+    sessionFile: path.join(
+      path.dirname(fixture.scope.storePath),
+      `${fixture.scope.sessionId}.jsonl`,
+    ),
+    sessionEntry: loadSessionEntryReadOnly({
+      agentId: fixture.scope.agentId,
+      storePath: fixture.scope.storePath,
+      sessionKey: fixture.scope.sessionKey,
+    }),
+    messageId: entryId,
+    message,
+    admission: {
+      agentId: fixture.scope.agentId,
+      sessionId: fixture.scope.sessionId,
+      sessionKey: fixture.scope.sessionKey,
+      storePath: fixture.scope.storePath,
+      generation: "test-generation",
+      entryId,
+      rawSeq: 1,
+      effectiveParentId: null,
+      activeMessagePosition: 0,
+      logicalTurnId: "mid-turn-command-run",
+      role: "user",
+    },
+  });
 }
 
 async function readMessages(fixture: Fixture, sessionId = fixture.scope.sessionId) {
@@ -132,7 +167,7 @@ async function expectExchangeAfterSettle(
 it("records a mid-turn command exchange through finalization only after the session settles", async () => {
   await withActiveFixture(async (fixture, activeRun) => {
     const before = await readMessages(fixture);
-    const persistUserTurnTranscript = vi.fn(persistedCommandInput);
+    const persistUserTurnTranscript = vi.fn(() => persistedCommandInput(fixture, "/think ultra"));
     await finalizeCommand(
       fixture,
       setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
@@ -156,7 +191,7 @@ it("stores a deferred acknowledgement with the same Gateway serialization as an 
       idle,
       setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
       "/think ultra",
-      vi.fn(persistedCommandInput),
+      vi.fn(() => persistedCommandInput(idle, "/think ultra")),
     );
     idleAck = (await readMessages(idle)).at(-1) as Record<string, unknown> | undefined;
   } finally {
@@ -169,7 +204,7 @@ it("stores a deferred acknowledgement with the same Gateway serialization as an 
       fixture,
       setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
       "/think ultra",
-      vi.fn(persistedCommandInput),
+      vi.fn(() => persistedCommandInput(fixture, "/think ultra")),
     );
     await expectTranscriptUntouchedWhileActive(fixture, before);
     activeRun.complete();
@@ -199,7 +234,7 @@ it("keeps the live and stored acknowledgement ids equal", async () => {
       fixture,
       setReplyPayloadMetadata({ text: "Device pairing code: ABC-123" }, { commandReply: true }),
       "/pair",
-      vi.fn(persistedCommandInput),
+      vi.fn(() => persistedCommandInput(fixture, "/pair")),
     );
     const finalChatEvent = vi
       .mocked(fixture.context.broadcast)
@@ -239,7 +274,9 @@ it("keeps prepared rich content and its TTS marker on the deferred acknowledgeme
   await withActiveFixture(async (fixture, activeRun) => {
     const audioPath = writeTtsAudio();
     const before = await readMessages(fixture);
-    const persistUserTurnTranscript = vi.fn(persistedCommandInput);
+    const persistUserTurnTranscript = vi.fn(() =>
+      persistedCommandInput(fixture, "/tts audio Hello"),
+    );
     await finalizeCommand(
       fixture,
       setReplyPayloadMetadata(
@@ -272,7 +309,9 @@ it("keeps the live audio fallback on the terminal event when managed media prepa
         return [];
       });
     const before = await readMessages(fixture);
-    const persistUserTurnTranscript = vi.fn(persistedCommandInput);
+    const persistUserTurnTranscript = vi.fn(() =>
+      persistedCommandInput(fixture, "/tts audio Hello"),
+    );
     try {
       await finalizeCommand(
         fixture,
@@ -346,7 +385,7 @@ it("keeps the admitted user turn alive after command cleanup releases its admiss
         },
         { message: { role: "user", content: "/think ultra", timestamp: Date.now() } },
       );
-      return persistedCommandInput();
+      return persistedCommandInput(fixture, "/think ultra");
     });
     await finalizeCommand(
       fixture,
@@ -381,18 +420,29 @@ it("keeps the admitted user turn alive after command cleanup releases its admiss
 it("skips the acknowledgement when the acknowledged input does not persist", async () => {
   await withActiveFixture(async (fixture, activeRun) => {
     const before = await readMessages(fixture);
+    let admissionReleased = false;
+    const work = createChatSendWorkAdmission({
+      admission: {
+        release: () => {
+          admissionReleased = true;
+        },
+      },
+      logGateway: fixture.context.logGateway,
+    });
     const persistUserTurnTranscript = vi.fn(async () => undefined);
     await finalizeCommand(
       fixture,
       setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
       "/think ultra",
       persistUserTurnTranscript,
+      { retainDeferredCommandPersistence: work.retain },
     );
+    work.release();
+    expect(admissionReleased).toBe(false);
     await expectTranscriptUntouchedWhileActive(fixture, before);
     activeRun.complete();
-    await vi.waitFor(() => expect(persistUserTurnTranscript).toHaveBeenCalledTimes(1), {
-      timeout: 15_000,
-    });
+    await vi.waitFor(() => expect(admissionReleased).toBe(true), { timeout: 15_000 });
+    expect(persistUserTurnTranscript).toHaveBeenCalledTimes(1);
     expect(await readMessages(fixture)).toEqual(before);
   });
 });
@@ -420,7 +470,7 @@ it("skips the acknowledgement when the session destination rebinds while waiting
         throw new Error("Committed chat input session changed");
       }
     });
-    const persistUserTurnTranscript = vi.fn(persistedCommandInput);
+    const persistUserTurnTranscript = vi.fn(() => persistedCommandInput(fixture, "/think ultra"));
     await finalizeCommand(
       fixture,
       setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
@@ -452,7 +502,7 @@ it("skips the acknowledgement when the session destination rebinds while waiting
 it("keeps the acknowledgement when a compaction leaves the destination current", async () => {
   await withActiveFixture(async (fixture, activeRun) => {
     const before = await readMessages(fixture);
-    const persistUserTurnTranscript = vi.fn(persistedCommandInput);
+    const persistUserTurnTranscript = vi.fn(() => persistedCommandInput(fixture, "/think ultra"));
     const assertDeferredCommandDestination = vi.fn(() => {
       const current = loadSessionEntryReadOnly({
         agentId: fixture.scope.agentId,
