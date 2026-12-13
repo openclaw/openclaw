@@ -52,7 +52,6 @@ export function bindWindowsTaskLauncher(launcherKind: "wscript" | "cmd" = "wscri
     ) {
       throw new Error("Windows task supervisor lost its original WScript launcher");
     }
-    // Retained handles pin identities; creation ordering rejects recycled parent PIDs.
     requireLive(cmd, "CMD launcher");
     requireLive(launcher, "WScript launcher");
     bindCurrentProcessLifetimeTo(launcher);
