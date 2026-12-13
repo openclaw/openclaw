@@ -302,6 +302,10 @@ export class TelegramPollingSession {
       abortMedia();
       return await this.#waitBeforeRetryOnRecoverableSetupError(err, "Telegram bot init failed");
     }
+    if (this.opts.abortSignal?.aborted) {
+      abortMedia();
+      return "exit";
+    }
     // A pre-probed or cached bot may already be initialized; admission and replay
     // must share grammY's actual capability snapshot instead of a second source.
     const botInfo = bot.botInfo;
