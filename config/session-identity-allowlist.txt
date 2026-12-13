@@ -420,6 +420,8 @@ src/agents/sessions/session-manager-suffix-persistence.ts	2
 src/agents/sessions/session-manager-write-admission.ts	5
 src/agents/sessions/session-manager.ts	3
 src/agents/sessions/transcript-turn-error.ts	2
+src/agents/subagent-announce.continuation.accounting.ts	7
+src/agents/subagent-announce.continuation.runtime.ts	5
 src/agents/subagents/announce/subagent-announce-delivery-retry.ts	1
 src/agents/subagents/announce/subagent-announce-delivery.ts	2
 src/agents/subagents/announce/subagent-announce-descendant-wake.ts	3
@@ -561,6 +563,8 @@ src/auto-reply/continuation/context-pressure.ts	9
 src/auto-reply/continuation/continuation-wake.ts	4
 src/auto-reply/continuation/custody/custody-store.worker.ts	2
 src/auto-reply/continuation/delegate-dispatch-accepted-children.ts	2
+src/auto-reply/continuation/delegate-dispatch-recovery.ts	5
+src/auto-reply/continuation/delegate-fold-payment.ts	4
 src/auto-reply/continuation/delegate-spawn-authority.ts	4
 src/auto-reply/continuation/delegate-store.ts	4
 src/auto-reply/continuation/session-reset-retention-resolve.ts	2
