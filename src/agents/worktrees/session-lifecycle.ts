@@ -29,7 +29,6 @@ export type SessionWorktreeObservation = {
   freshRestorable?: true;
 };
 
-/** Lifecycle availability is shared by session projections and turn admission. */
 export function sessionWorktreeAvailability(
   observation: SessionWorktreeObservation | null | undefined,
   sessionKey?: string,
@@ -56,8 +55,6 @@ class SessionWorktreeUnavailableError extends SessionWorkStartInvalidatedError {
     label: string | undefined,
     availability: Exclude<SessionWorktreeAvailability, "ready">,
   ) {
-    // Parents usually hit this on a child lane the person never opened, so name the session.
-    // The label is capped because the chat error keeps only the first 240 characters.
     const session = label
       ? `Session "${truncateWithMarker(label, 40, { marker: "…", reserve: 1, trimEnd: true })}": its`
       : "This session's";
@@ -73,7 +70,6 @@ class SessionWorktreeUnavailableError extends SessionWorkStartInvalidatedError {
   }
 }
 
-/** Observe missing directories once at the lifecycle boundary, then publish the removal fact. */
 export async function reconcileSessionWorktreeAvailability(
   record: ManagedWorktreeRecord | undefined,
   env: NodeJS.ProcessEnv,
@@ -82,7 +78,6 @@ export async function reconcileSessionWorktreeAvailability(
 ): Promise<SessionWorktreeObservation> {
   if (record && record.removedAt === undefined && !(await worktreePathExists(record.path))) {
     assertCurrent();
-    // A protected projection keeps its registry row and unique bytes, but cannot supply a checkout.
     return {
       record: (await retireMissingRegistryWorktree(env, record, Date.now(), assertCurrent)).record,
       missing: true,
@@ -106,10 +101,8 @@ export async function reconcileSessionWorktreeAvailability(
   return { record };
 }
 
-/** Turns and passive Review refuse removed checkouts; only explicit restore provisions them. */
 export async function resolveSessionWorktree(params: {
   binding: NonNullable<SessionEntry["worktree"]>;
-  /** The session's list name (label or display name), shown in the refusal. */
   label: string | undefined;
   sessionKey: string;
   createdAt?: number;
@@ -139,7 +132,6 @@ export async function resolveSessionWorktree(params: {
   if (!worktree && params.turn) {
     const readiness = captureAgentWorkspaceReadiness(sessionKey);
     if (readiness?.isReady?.() === false) {
-      // The admitted creation owns this unpublished checkout and gates workspace effects.
       readiness.assertCurrent();
       return undefined;
     }
@@ -175,7 +167,6 @@ export async function resolveSessionWorktree(params: {
   const availability = sessionWorktreeAvailability(observation);
   if (!worktree || availability !== "ready") {
     if (observation.missing && worktree?.removedAt === undefined) {
-      // Retirement could not publish a removal; refresh the existing conversation projection.
       emitSessionLifecycleEvent({ sessionKey, reason: "workspace" });
     }
     throw new SessionWorktreeUnavailableError(
