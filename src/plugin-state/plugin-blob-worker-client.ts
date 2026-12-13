@@ -55,7 +55,16 @@ async function execute<Key extends keyof PluginBlobWorkerOperations>(
       },
       {
         assertCurrent,
-        createAdmission: createSqliteWorkerWriteAdmission(assertCurrent, [databasePath]),
+        createAdmission: createSqliteWorkerWriteAdmission(
+          (request) => {
+            context.admission.assertCurrent();
+            preparation?.assertCurrent();
+            if (request.stage === "transaction") {
+              assertActive?.();
+            }
+          },
+          [databasePath],
+        ),
       },
     );
   } catch (error) {

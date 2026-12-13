@@ -101,7 +101,6 @@ export function createSyncKeyedStore<T>(
         updateValueJson: (current) => {
           // SAFETY: This namespace stores the updater's caller-selected JSON type.
           const next = updateValue(current as T | undefined);
-          assertActive?.();
           return next === undefined
             ? undefined
             : prepareRegisterParams(normalizedKey, next, defaultTtlMs, opts, namespace);
@@ -117,9 +116,7 @@ export function createSyncKeyedStore<T>(
         key: validateKey(key, "delete"),
         predicate: (current) => {
           // SAFETY: The predicate receives this namespace's caller-selected JSON type.
-          const result = predicate(current as T);
-          assertActive?.();
-          return result;
+          return predicate(current as T);
         },
       });
     },
