@@ -1,6 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  readWebPushCompletion,
   webPushCompletionKey,
   type WebPushCompletion,
 } from "../../../src/shared/web-push-completion.js";
@@ -29,18 +28,17 @@ export function createWebPushReadTracker(gateway: ApplicationGateway) {
             return;
           }
           const notifications = await registration?.getNotifications();
+          if (!current() || !notifications?.length) {
+            return;
+          }
+          const key = await webPushCompletionKey(completion, profileId);
           if (!current()) {
             return;
           }
-          const key = webPushCompletionKey(completion);
-          for (const notification of notifications ?? []) {
+          for (const notification of notifications) {
             const data = asNullableRecord(notification.data);
-            const delivered = readWebPushCompletion(data?.completion);
-            if (
-              delivered &&
-              asNullableRecord(data?.completion)?.profileId === profileId &&
-              webPushCompletionKey(delivered) === key
-            ) {
+            const delivered = asNullableRecord(data?.completion);
+            if (delivered?.v === 1 && delivered.key === key) {
               notification.close();
             }
           }

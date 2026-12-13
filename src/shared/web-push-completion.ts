@@ -1,5 +1,4 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 
 export type WebPushCompletion = {
@@ -23,23 +22,15 @@ export function encodeCompletionMessageId(key: unknown, rowId: unknown): string 
   return idempotencyKey ? `key:${idempotencyKey}` : id ? `id:${id}` : undefined;
 }
 
-export function readWebPushCompletion(value: unknown): WebPushCompletion | undefined {
-  const record = asNullableRecord(value);
-  const fields = ["agentId", "sessionKey", "runId", "messageId"] as const;
-  if (
-    !record ||
-    !fields.every((key) => typeof record[key] === "string" && record[key].length > 0)
-  ) {
-    return undefined;
-  }
-  return {
-    agentId: String(record.agentId),
-    sessionKey: String(record.sessionKey),
-    runId: String(record.runId),
-    messageId: String(record.messageId),
-  };
-}
-
-export function webPushCompletionKey(value: WebPushCompletion): string {
-  return JSON.stringify([value.agentId, value.sessionKey, value.runId, value.messageId]);
+export async function webPushCompletionKey(
+  value: WebPushCompletion,
+  profileId: string,
+): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(
+      JSON.stringify([profileId, value.agentId, value.sessionKey, value.runId, value.messageId]),
+    ),
+  );
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }

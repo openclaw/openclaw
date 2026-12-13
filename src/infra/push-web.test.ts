@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import https from "node:https";
 import os from "node:os";
@@ -16,7 +17,6 @@ import {
   insertOperatorApproval,
   resolveOperatorApproval,
 } from "../gateway/operator-approval-store.js";
-import { readWebPushCompletion } from "../shared/web-push-completion.js";
 import { readConfigMachineStateAsync } from "../state/config-machine-state-async.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import {
@@ -881,7 +881,7 @@ describe("sending", () => {
     },
   );
 
-  it("keeps a long completion identity readable when it fits the push byte budget", async () => {
+  it("keeps the avatar and long completion identity within the push byte budget", async () => {
     const selected = await registerSubscription("https://push.example.com/long-completion");
     const send = await prepareWebPushNotificationSender(tmpDir);
     const runId = "r".repeat(1100);
@@ -893,41 +893,62 @@ describe("sending", () => {
     };
     await send({
       subscriptions: [selected],
-      payload: { title: "Agent finished", completion: { ...completion, profileId: "alice" } },
+      payload: {
+        title: "Agent finished",
+        icon: `data:image/png;base64,${"A".repeat(2378)}`,
+        completion: { ...completion, profileId: "alice" },
+      },
     });
     const encoded = sendNotification.mock.calls[0]?.[1] as string;
     expect(Buffer.byteLength(encoded)).toBeLessThanOrEqual(3_993);
-    expect(readWebPushCompletion(JSON.parse(encoded).completion)).toEqual(completion);
+    expect(JSON.parse(encoded).icon).toBe(`data:image/png;base64,${"A".repeat(2378)}`);
+    expect(JSON.parse(encoded).completion).toEqual({
+      v: 1,
+      key: createHash("sha256")
+        .update(
+          JSON.stringify([
+            "alice",
+            completion.agentId,
+            completion.sessionKey,
+            runId,
+            completion.messageId,
+          ]),
+        )
+        .digest("hex"),
+    });
+    expect(Buffer.byteLength(JSON.stringify({ completion: JSON.parse(encoded).completion }))).toBe(
+      95,
+    );
+    expect(encoded).not.toContain(runId);
   });
 
-  it.each([false, true])(
-    "preserves delivery when completion metadata exceeds the byte budget (icon=%s)",
-    async (withIcon) => {
+  it.each([
+    { body: "b".repeat(1480), iconSize: 2378, keepIcon: true, keepCompletion: false },
+    { body: "🌱".repeat(800), iconSize: 2378, keepIcon: false, keepCompletion: true },
+  ])(
+    "preserves the existing notice before adding its fingerprint ($keepIcon, $keepCompletion)",
+    async ({ body, iconSize, keepIcon, keepCompletion }) => {
       const selected = await registerSubscription("https://push.example.com/completion");
       const send = await prepareWebPushNotificationSender(tmpDir);
       const payload = {
         title: "Agent finished",
-        body: "Your agent finished.",
-        url: "/chat/research",
-        ...(withIcon ? { icon: "data:image/png;base64,AA" } : {}),
+        body,
+        icon: `data:image/png;base64,${"A".repeat(iconSize)}`,
         completion: {
           agentId: "main",
-          sessionKey: "🌱".repeat(500),
-          runId: "r".repeat(1000),
-          messageId: "m".repeat(1000),
+          sessionKey: "agent:main:main",
+          runId: "r".repeat(1100),
+          messageId: "m".repeat(1100),
           profileId: "alice",
         },
       };
       await send({ subscriptions: [selected], payload });
       const encoded = sendNotification.mock.calls[0]?.[1] as string;
+      const delivered = JSON.parse(encoded);
       expect(Buffer.byteLength(encoded)).toBeLessThanOrEqual(3_993);
-      expect(JSON.parse(encoded)).toMatchObject({
-        title: payload.title,
-        body: payload.body,
-        url: payload.url,
-      });
-      expect(JSON.parse(encoded)).not.toHaveProperty("completion");
-      expect(JSON.parse(encoded).icon).toBe(payload.icon);
+      expect(delivered).toMatchObject({ title: payload.title, body });
+      expect(delivered.icon).toBe(keepIcon ? payload.icon : undefined);
+      expect(Boolean(delivered.completion)).toBe(keepCompletion);
     },
   );
 

@@ -523,13 +523,7 @@ it("retains completion identity without waking pages after delivery", async () =
   const worker = createNotificationServiceWorker("https://control.example/", [
     "https://control.example/chat/a",
   ]);
-  const completion = {
-    agentId: "main",
-    sessionKey: "agent:main:a",
-    runId: "run-a",
-    messageId: "key:final",
-    profileId: "alice",
-  };
+  const completion = { v: 1, key: "a".repeat(64) };
   const shown = await worker.dispatchPush({
     title: "Done",
     body: "",

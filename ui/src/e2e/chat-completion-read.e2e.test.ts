@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { webPushCompletionKey } from "../../../src/shared/web-push-completion.js";
 import { chatFixture } from "./chat-flow-fixtures.test-support.ts";
 import { createChatFlowE2eSuite, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 
@@ -69,18 +70,30 @@ suite.define(() => {
         }),
     );
     expect(clipped).toEqual({ intersecting: true, area: 0 });
-    await page.evaluate(async (identity) => {
-      await navigator.serviceWorker.register("/sw.js");
-      const registration = await navigator.serviceWorker.ready;
-      await registration.showNotification("Matching completion", {
-        tag: "matching",
-        data: { completion: identity },
-      });
-      await registration.showNotification("Unread completion", {
-        tag: "unread",
-        data: { completion: { ...identity, runId: "unread-run", messageId: "key:unread" } },
-      });
-    }, completion);
+    await page.evaluate(
+      async (identity) => {
+        await navigator.serviceWorker.register("/sw.js");
+        const registration = await navigator.serviceWorker.ready;
+        await registration.showNotification("Matching completion", {
+          tag: "matching",
+          data: { completion: identity.matching },
+        });
+        await registration.showNotification("Unread completion", {
+          tag: "unread",
+          data: { completion: identity.unread },
+        });
+      },
+      {
+        matching: { v: 1, key: await webPushCompletionKey(completion, completion.profileId) },
+        unread: {
+          v: 1,
+          key: await webPushCompletionKey(
+            { ...completion, runId: "unread-run", messageId: "key:unread" },
+            completion.profileId,
+          ),
+        },
+      },
+    );
     const notificationTags = () =>
       page.evaluate(async () => {
         const registration = await navigator.serviceWorker.ready;

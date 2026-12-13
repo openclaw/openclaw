@@ -105,7 +105,8 @@ When you view a final reply in the foreground, that browser dismisses its matchi
 Device-only subscriptions without a Gateway profile still require manual dismissal.
 Opening a session or loading history alone does not count. Unseen replies, other profiles,
 and older alerts without matching message identity remain untouched.
-If matching metadata would exceed the push service’s payload limit, the Gateway sends
+The Gateway preserves the alert text and eligible avatar before adding compact matching metadata.
+If that metadata would exceed the push service’s payload limit, the Gateway sends
 the alert without it. That alert needs manual dismissal.
 
 Only alerts already delivered when the browser checks are dismissed. A push that arrives afterward
