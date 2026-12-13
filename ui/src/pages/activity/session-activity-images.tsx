@@ -11,6 +11,18 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 registerEnglishCatalog(registerActivityEnglish);
 
 const SHOWN_IMAGES = 3;
+// Rows start reading this far below the visible area, so a strip lands before the reader sees it.
+const PREFETCH_MARGIN = "0px 0px 240px 0px";
+
+function scrollRoot(element: Element): Element | null {
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    const overflow = getComputedStyle(node).overflowY;
+    if (overflow === "auto" || overflow === "scroll") {
+      return node;
+    }
+  }
+  return null;
+}
 
 export function ActivitySessionImages(props: {
   context: ApplicationContext;
@@ -20,6 +32,8 @@ export function ActivitySessionImages(props: {
   // Listed images reserve their tiles before the downloads finish, so rows never move.
   const [slots, setSlots] = createSignal<readonly string[]>([]);
   const [urls, setUrls] = createSignal<ReadonlyMap<string, string>>(new Map());
+  const [failed, setFailed] = createSignal<ReadonlySet<string>>(new Set());
+  const shown = () => slots().filter((id) => !failed().has(id));
   const [visible, setVisible] = createSignal(false);
   const abort = new AbortController();
   const objectUrls: string[] = [];
@@ -50,7 +64,11 @@ export function ActivitySessionImages(props: {
           { ...scope, artifactId: artifact.id, variant: "thumbnail", previewWidth: 480 },
           abort.signal,
         ).catch(() => null);
-        if (!source || abort.signal.aborted) {
+        if (abort.signal.aborted) {
+          return;
+        }
+        if (!source) {
+          setFailed((current) => new Set(current).add(artifact.id));
           return;
         }
         const url = source.blob ? URL.createObjectURL(source.blob) : source.url;
@@ -91,12 +109,15 @@ export function ActivitySessionImages(props: {
   onSettled(() => {
     let observer: IntersectionObserver | undefined;
     if (typeof IntersectionObserver === "function" && element) {
-      observer = new IntersectionObserver((entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          observer?.disconnect();
-          setVisible(true);
-        }
-      });
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            observer?.disconnect();
+            setVisible(true);
+          }
+        },
+        { root: scrollRoot(element), rootMargin: PREFETCH_MARGIN },
+      );
       observer.observe(element);
     } else {
       setVisible(true);
@@ -112,14 +133,14 @@ export function ActivitySessionImages(props: {
 
   return (
     <span ref={(node) => (element = node)} class="activity-feed__images">
-      <Show when={slots().length > 0}>
+      <Show when={shown().length > 0}>
         <span
           class="activity-feed__thumbs"
           role="group"
           aria-label={t("activityFeed.deliveredImages")}
-          aria-busy={slots().some((id) => !urls().has(id)) ? "true" : "false"}
+          aria-busy={shown().some((id) => !urls().has(id)) ? "true" : "false"}
         >
-          <For each={slots()} keyed={(id) => id}>
+          <For each={shown()} keyed={(id) => id}>
             {(id) => (
               <span class="activity-feed__thumb">
                 <Show when={urls().get(id())}>

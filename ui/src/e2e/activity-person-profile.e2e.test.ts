@@ -833,48 +833,123 @@ suite.define(() => {
       },
     ));
 
-  it("reserves thumbnail tiles so rows below stay still while downloads finish", () =>
+  async function resetWithPendingThumbnails(
+    page: Page,
+    gateway: Awaited<ReturnType<typeof openProfile>>,
+    key: string,
+    deferList: boolean,
+  ) {
+    if (deferList) {
+      await gateway.deferNext("artifacts.list", { sessionKey: key });
+    }
+    await gateway.deferNext("artifacts.download", { artifactId: `${key}:sky` });
+    const sessions = fixture(Date.now()).sessions.map((entry) =>
+      entry.key === key ? Object.assign({}, entry, { sessionId: "inventory-2" }) : entry,
+    );
+    await gateway.setMethodResponse("sessions.list", chatSessionListResponse(sessions));
+    await gateway.emitGatewayEvent("sessions.changed", {
+      agentId: "lumen",
+      reason: "reset",
+      sessionKey: key,
+    });
+    const rows = page.locator(".activity-feed__session-row");
+    const row = rows.filter({ has: page.locator(`[data-activity-session="${key}"]`) });
+    const nextIndex = await rows.evaluateAll(
+      (nodes, sessionKey) =>
+        nodes.findIndex((node) => node.querySelector(`[data-activity-session="${sessionKey}"]`)) +
+        1,
+      key,
+    );
+    return { rows, row, next: rows.nth(nextIndex) };
+  }
+
+  it("keeps rows below still once a visible row's images are listed", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
         const gateway = await openProfile(page, null, "light");
         await settleRows(page);
         const key = "agent:lumen:inventory";
-        const rows = page.locator(".activity-feed__session-row");
-        const row = rows.filter({ has: page.locator(`[data-activity-session="${key}"]`) });
-        await expect.poll(() => row.locator(".activity-feed__thumb img").count()).toBe(2);
-        await gateway.deferNext("artifacts.download", { artifactId: `${key}:sky` });
-        const sessions = fixture(Date.now()).sessions.map((entry) =>
-          entry.key === key ? Object.assign({}, entry, { sessionId: "inventory-2" }) : entry,
-        );
-        await gateway.setMethodResponse("sessions.list", chatSessionListResponse(sessions));
-        await gateway.emitGatewayEvent("sessions.changed", {
-          agentId: "lumen",
-          reason: "reset",
-          sessionKey: key,
-        });
+        const initial = page.locator(`[data-activity-session="${key}"]`);
+        await expect
+          .poll(() =>
+            page
+              .locator(".activity-feed__session-row", { has: initial })
+              .locator(".activity-feed__thumb img")
+              .count(),
+          )
+          .toBe(2);
+        const { rows, row, next } = await resetWithPendingThumbnails(page, gateway, key, true);
+        await expect.poll(() => row.locator(".activity-feed__thumb").count()).toBe(0);
+        const beforeList = (await next.boundingBox())?.y;
+        await gateway.resolveDeferred("artifacts.list");
         await expect.poll(() => row.locator(".activity-feed__thumb").count()).toBe(2);
         await expect.poll(() => row.locator(".activity-feed__thumb img").count()).toBe(1);
-        const nextIndex = await rows.evaluateAll(
-          (nodes, sessionKey) =>
-            nodes.findIndex((node) =>
-              node.querySelector(`[data-activity-session="${sessionKey}"]`),
-            ) + 1,
-          key,
-        );
-        const next = rows.nth(nextIndex);
-        const pending = await next.boundingBox();
+        const afterList = (await next.boundingBox())?.y;
         await captureUiProof(suite, page, "thumbnails", "pending.png");
         await gateway.resolveDeferred("artifacts.download");
         await expect.poll(() => row.locator(".activity-feed__thumb img").count()).toBe(2);
-        expect((await next.boundingBox())?.y).toBe(pending?.y);
+        const afterDownload = (await next.boundingBox())?.y;
         await captureUiProof(suite, page, "thumbnails", "loaded.png");
+        console.info(
+          `[activity-thumbnail-geometry] ${JSON.stringify({ beforeList, afterList, afterDownload })}`,
+        );
+        expect(afterDownload).toBe(afterList);
         const heights = await rows
           .filter({ hasNot: page.locator(".activity-feed__thumb") })
           .locator(".activity-feed__images")
           .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
         expect(heights.length).toBeGreaterThan(0);
         expect(heights.every((height) => height === 0)).toBe(true);
+      },
+    ));
+
+  it("drops a thumbnail whose download fails instead of loading forever", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        await settleRows(page);
+        const key = "agent:lumen:inventory";
+        const { row } = await resetWithPendingThumbnails(page, gateway, key, false);
+        const strip = row.locator(".activity-feed__thumbs");
+        await expect.poll(() => strip.getAttribute("aria-busy")).toBe("true");
+        await gateway.rejectDeferred("artifacts.download", {
+          code: "UNAVAILABLE",
+          message: "Thumbnail unavailable",
+        });
+        await expect.poll(() => strip.getAttribute("aria-busy")).toBe("false");
+        expect(await row.locator(".activity-feed__thumb").count()).toBe(1);
+        expect(await row.locator(".activity-feed__thumb img").count()).toBe(1);
+      },
+    ));
+
+  it("reads a row's thumbnails before it scrolls into view", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 420 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        const badges = page.locator(".activity-feed__session-row", {
+          has: page.locator('[data-activity-session$=":badges"]'),
+        });
+        const sessionKey = await badges
+          .locator("[data-activity-session]")
+          .getAttribute("data-activity-session");
+        const reads = async () =>
+          (await gateway.getRequests("artifacts.list", { sessionKey: sessionKey ?? "" })).length;
+        expect(await reads()).toBe(0);
+        const scroller = page.locator(".activity-feed__main");
+        await scroller.evaluate((element, key) => {
+          const row = element.querySelector(`[data-activity-session="${key}"]`)!;
+          const bottom = element.getBoundingClientRect().bottom;
+          element.scrollTop += row.getBoundingClientRect().top - (bottom + 120);
+        }, sessionKey);
+        await expect.poll(reads).toBe(1);
+        await expect.poll(() => badges.locator(".activity-feed__thumb img").count()).toBe(1);
+        const viewportBottom = await scroller.evaluate(
+          (element) => element.getBoundingClientRect().bottom,
+        );
+        expect((await badges.boundingBox())!.y).toBeGreaterThanOrEqual(viewportBottom);
       },
     ));
 

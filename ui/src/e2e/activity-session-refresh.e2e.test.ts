@@ -133,6 +133,7 @@ suite.define(() => {
         let before = await runningReads();
         await retry.click();
         await expect.poll(runningReads).toBe(before + 1);
+        await expect.poll(() => retry.isEnabled()).toBe(true);
         await expectText(note.getByRole("alert")).toBe("Running sessions unavailable");
         expect(await historyReads()).toBe(history);
 
@@ -159,6 +160,7 @@ suite.define(() => {
         before = await runningReads();
         await retry.click();
         await expect.poll(runningReads).toBe(before + 1);
+        await expect.poll(() => retry.isEnabled()).toBe(true);
         await expectCount(note.getByRole("alert")).toBe(1);
         expect(await row.count()).toBe(1);
 
