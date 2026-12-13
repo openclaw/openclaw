@@ -390,6 +390,10 @@ export async function resumeExistingCodexThread(
           : response.instructionSources,
       lifecycle: {
         action: "resumed",
+        resumeInstructionSources:
+          params.environmentSelection?.length === 1 && response.cwd === params.cwd
+            ? response.instructionSources
+            : undefined,
         ...(activeTurnIds.length ? { activeTurnIds } : {}),
       },
     };

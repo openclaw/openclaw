@@ -114,7 +114,12 @@ import {
   ensureCodexSandboxExecServerEnvironment,
   releaseCodexSandboxExecServerEnvironment,
 } from "./sandbox-exec-server.js";
-import { createClient, createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
+import {
+  createClient,
+  createSandboxContext,
+  openSocket,
+  rpc,
+} from "./sandbox-exec-server.test-helpers.js";
 import {
   createCodexTestBindingStore,
   resetCodexTestBindingStore,
@@ -2314,32 +2319,65 @@ describe("runCodexAppServerAttempt", () => {
 
   registerCodexMemoryInstructionTests();
 
-  it("identifies an override in the mounted execution workspace", async () => {
-    const { workspaceDir, params } = createRunFixture();
-    await fs.mkdir(workspaceDir, { recursive: true });
-    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Use tabs.");
-    setAgentWorkspaceForTest(params, workspaceDir);
-    enableRuntimeTools(params);
-    params.sandbox = { ...createSandboxContext({}), workspaceDir, agentWorkspaceDir: workspaceDir };
-    const harness = createStartedThreadHarness(async (method) =>
-      method === "thread/start"
-        ? { ...threadStartResult(), instructionSources: ["/workspace/AGENTS.override.md"] }
-        : undefined,
-    );
-    const result = await finishRun(
-      runCodexAppServerAttempt(params, {
+  it.each(["start", "resume", "changed"])(
+    "checks the mounted workspace override on %s",
+    async (scenario) => {
+      const { workspaceDir, params, sessionFile } = createRunFixture();
+      await fs.mkdir(workspaceDir, { recursive: true });
+      await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Use tabs.");
+      setAgentWorkspaceForTest(params, workspaceDir);
+      enableRuntimeTools(params);
+      setCodexTestToolFactory(params, () => []);
+      const sandbox = createSandboxContext({ readFile: async () => Buffer.from("Use spaces.") });
+      params.sandbox = { ...sandbox, workspaceDir, agentWorkspaceDir: workspaceDir };
+      const threadId = "thread-1";
+      const response = {
+        ...threadStartResult(threadId, { cwd: "/workspace" }),
+        instructionSources: ["/workspace/AGENTS.override.md"],
+      };
+      if (scenario !== "start") {
+        await writeExistingBinding(sessionFile, "/workspace", {
+          threadId,
+          dynamicToolsFingerprint: "[]",
+        });
+      }
+      const harness =
+        scenario === "start"
+          ? createStartedThreadHarness(async (method) =>
+              method === "thread/start" ? response : undefined,
+            )
+          : createResumeHarness(threadId, async (method) =>
+              method === "thread/resume" ? response : undefined,
+            );
+      const run = runCodexAppServerAttempt(params, {
         pluginConfig: { appServer: { experimental: { sandboxExecServer: true } } },
-      }),
-      harness,
-    );
-    expect(result.systemPromptReport?.injectedWorkspaceFiles).toContainEqual(
-      expect.objectContaining({
-        name: "AGENTS.md",
-        injectionStatus: "overridden",
-        injectedChars: 0,
-      }),
-    );
-  });
+      });
+      await awaitTurnStart(harness, run);
+      if (scenario !== "start") {
+        await emit(harness, "turn/started", { turn: turnStartResult().turn });
+        await run.waitForTurnAccepted();
+        const url = getRequestParams(harness.requests, "environment/add")?.execServerUrl;
+        assert(url);
+        const socket = await openSocket(url);
+        try {
+          await rpc(socket, "initialize", { clientName: "test" });
+          socket.send(JSON.stringify({ method: "initialized" }));
+          const file = scenario === "changed" ? "AGENTS.md" : "AGENTS.override.md";
+          await rpc(socket, "fs/readFile", { path: `file:///workspace/${file}` });
+          await emitItem(harness, "started", { type: "userMessage", id: "input", content: [] });
+        } finally {
+          socket.close();
+        }
+      }
+      await harness.completeTurn({ threadId, turnId: "turn-1" });
+      const file = (await run).systemPromptReport?.injectedWorkspaceFiles.find(
+        (f) => f.name === "AGENTS.md",
+      );
+      expect(file?.injectionStatus).toBe(
+        scenario === "changed" ? "native_unverified" : "overridden",
+      );
+    },
+  );
 
   it("routes AGENTS.md natively and MEMORY.md through tools", async () => {
     const { workspaceDir, params } = createRunFixture();

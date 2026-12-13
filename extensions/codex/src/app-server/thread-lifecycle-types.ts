@@ -24,6 +24,7 @@ type CodexAppServerThreadLifecycle = {
   preserveExistingBinding?: true;
   rotatedContextEngineBinding?: boolean;
   activeTurnIds?: string[];
+  resumeInstructionSources?: readonly string[];
 };
 
 export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding & {
