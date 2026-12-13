@@ -27,7 +27,6 @@ extensions/browser/src/browser/chrome-mcp-tabs.ts	1
 extensions/browser/src/browser/engines/lightpanda-cdp.ts	4
 extensions/browser/src/browser/extension-install-registration.ts	1
 extensions/browser/src/browser/extension-relay/owner-auth-client.ts	2
-extensions/browser/src/browser/extension-relay/relay-auth.ts	1
 extensions/browser/src/browser/extension-relay/relay-bridge.ts	8
 extensions/browser/src/browser/extension-relay/relay-session-owner.ts	4
 extensions/browser/src/browser/extension-setup.ts	1
@@ -1186,7 +1185,6 @@ src/infra/device-pairing-token-policy.ts	2
 src/infra/directory-durability.ts	1
 src/infra/doctor-capture-retention.ts	2
 src/infra/doctor-capture-reuse.ts	2
-src/infra/exec-approval-text-sanitize.ts	1
 src/infra/exec-approvals-authorization.kernel.ts	10
 src/infra/exec-approvals-cron-policy.ts	1
 src/infra/exec-request-context.ts	24
