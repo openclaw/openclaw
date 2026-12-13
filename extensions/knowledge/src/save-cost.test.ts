@@ -69,12 +69,10 @@ async function fixture() {
   return { ...f, storage, access, remember };
 }
 
-// Saving one claim must not reread or rehash records it did not change.
 it("a one-claim save reuses settled records instead of rereading the vault", async () => {
   const { storage, access, remember } = await fixture();
   const existing = await remember(Array.from({ length: 12 }, (_, n) => `Existing fact ${n}.`));
   const paths = new Set(existing.receipt!.items!.map((i) => `private/${i.path}`));
-  // Every existing file is older than the racy window, so its stamp is trusted.
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.now() + 10_000);
   await storage.run(access, (vault) => vault.scan());
@@ -207,8 +205,6 @@ it("overlapping project recalls share one cold parse and stat unchanged files on
   expect(reads.approvals).toBe(1);
 });
 
-// Overlay validation shares the parse cache; a descriptor it supplies must not
-// stand in for an unsafe copy on disk in later scans.
 it("an overlay-supplied source descriptor never masks an unsafe one on disk", async () => {
   const { root, storage, access, remember } = await fixture();
   const saved = await remember(["A fact citing its excerpt."]);
@@ -222,7 +218,6 @@ it("an overlay-supplied source descriptor never masks an unsafe one on disk", as
     (await storage.run(access, (vault) => vault.scan(overlay))).records.find((r) => r.id === id)
       ?.valid ?? false;
   expect(await valid()).toBe(true);
-  // A second hard link makes guarded descriptor reads reject the file.
   fs.linkSync(path.join(sources, name), path.join(root, "descriptor-backup.json"));
   expect(await valid()).toBe(false);
   expect(await valid({ artifacts: { [`artifacts/sources/${name}`]: raw } })).toBe(true);

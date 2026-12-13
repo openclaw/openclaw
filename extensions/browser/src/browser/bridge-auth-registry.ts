@@ -1,9 +1,3 @@
-/**
- * Ephemeral auth registry for loopback browser bridge servers.
- *
- * Dynamic sandbox/host ports need auth lookup without persisting tokens in
- * config files, so callers store credentials only for the current process.
- */
 import type { BrowserControlAuth } from "./control-auth.js";
 
 const authByPort = new Map<number, BrowserControlAuth>();

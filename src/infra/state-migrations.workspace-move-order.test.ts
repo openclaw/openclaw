@@ -18,7 +18,6 @@ describe("Doctor workspace move ordering", () => {
 
   it("repairs the workspace owner before importing a carried legacy setup generation", async () => {
     const fixture = setup();
-    // This core workspace-ordering fixture has no plugin-owned migration inputs.
     const bundledRoot = path.join(fixture.homeDir, "bundled-plugins");
     fs.mkdirSync(bundledRoot);
     const context = {

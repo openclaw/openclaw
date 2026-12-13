@@ -1,6 +1,3 @@
-// Covers the edge cases of adopting a root DM message into the topic a client just created.
-// The happy path lives at the resolver boundary (thread-spec.test.ts) and the ingress
-// boundary (telegram-ingress-drain.test.ts).
 import type { Message } from "grammy/types";
 import { describe, expect, it } from "vitest";
 import { adoptTelegramDmTopicUpdate, createTelegramDmTopicAdoptState } from "./dm-topic-adopt.js";
@@ -42,7 +39,6 @@ describe("adoptTelegramDmTopicUpdate", () => {
         state,
       ),
     ).toBeUndefined();
-    // The service message is spent: a redelivered copy must not rearm the window.
     adoptTelegramDmTopicUpdate({ message: topicCreated() }, state);
     expect(state.pending.size).toBe(0);
     expect(
@@ -112,7 +108,6 @@ describe("adoptTelegramDmTopicUpdate", () => {
     const created = topicCreated();
     adoptTelegramDmTopicUpdate({ message: created }, state);
     expect(adoptTelegramDmTopicUpdate({ message: rootMessage() }, state)).toBe(500);
-    // Drain inspection resolves the same service update again.
     adoptTelegramDmTopicUpdate({ message: created }, state);
     adoptTelegramDmTopicUpdate({ message: topicCreated() }, state);
     expect(state.pending.size).toBe(0);

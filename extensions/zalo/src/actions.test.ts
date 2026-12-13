@@ -1,4 +1,3 @@
-// Zalo tests cover actions plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
 import { zaloPlugin } from "./channel.js";
