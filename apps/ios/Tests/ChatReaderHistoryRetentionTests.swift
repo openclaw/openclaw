@@ -32,6 +32,41 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         XCTAssertNil(scroll.pinnedHistory)
     }
 
+    func testPinnedReaderRefreshesOnlyAfterCompleteHistoryReplacement() throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        let old = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Old")], timestamp: 1)
+        let kept = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Kept")], timestamp: 2)
+        let new = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "New")], timestamp: 3)
+        model.replaceMessages([old, kept])
+        let scroll = ChatScrollFollowState()
+        scroll.pinHistory(from: model)
+        let changes = Mutex(0)
+        _ = withObservationTracking { scroll.pinnedHistory } onChange: { changes.withLock { $0 += 1 } }
+
+        for hasMore in [true, false] {
+            let page = [kept, new]
+            var next = page
+            let payload = OpenClawChatHistoryPayload(
+                sessionKey: "main", sessionId: "main", messages: [], thinkingLevel: nil, hasMore: hasMore)
+            model.applyOlderHistoryBoundary(
+                payload, page: page, isDelta: false, replacingCanonicalHistory: true, to: &next)
+            model.replaceMessages(next)
+            scroll.pinHistory(from: model)
+            let snapshot = try XCTUnwrap(scroll.pinnedHistory)
+            XCTAssertEqual(snapshot.messages.map(\.id), hasMore ? [old.id, kept.id] : [kept.id, new.id])
+            XCTAssertEqual(changes.withLock { $0 }, hasMore ? 0 : 1)
+        }
+
+        model.replaceMessages([new])
+        let snapshot = try XCTUnwrap(scroll.pinnedHistory)
+        let visible = snapshot.presentation(
+            current: model.transcriptMessages,
+            deletionRevision: model.readerHistoryDeletionRevision)
+        XCTAssertEqual(visible.map(\.id), [kept.id, new.id])
+    }
+
     func testHarnessContextLeavesVisibleRowsAndReadAnchorUnchanged() throws {
         let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
         [

@@ -213,6 +213,9 @@ enum IOSDeviceSettingsActions {
               !PushBuildConfig.current.usesOpenClawHostedRelay || PushEnrollmentConsent.disclosureAccepted,
               SettingsNotificationStatus(status).allowsNotifications
         else { return }
+        #if DEBUG
+        NotificationDeliveryInputs.tokenRequestedAgain = true
+        #endif
         UIApplication.shared.registerForRemoteNotifications()
     }
 
