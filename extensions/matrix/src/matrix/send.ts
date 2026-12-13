@@ -1,5 +1,6 @@
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
-import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
+import { isVoiceMessageCompatibleAudio, MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl, readMediaDurationMs } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { PollInput } from "openclaw/plugin-sdk/poll-runtime";
@@ -130,6 +131,7 @@ export async function sendMessageMatrix(
           })
         : null;
       let plannedEvents: readonly MatrixPreparedEvent[] | undefined = storedPlan?.events;
+      let missingFileError: MediaFetchError | undefined;
       if (!plannedEvents) {
         const preparedText = chunkMatrixText(messageText, {
           cfg,
@@ -168,60 +170,74 @@ export async function sendMessageMatrix(
             mediaAccess: opts.mediaAccess,
             mediaLocalRoots: opts.mediaLocalRoots,
             mediaReadFile: opts.mediaReadFile,
-          });
-          const uploaded = await uploadMediaWithEncryption(client, roomId, media.buffer, {
-            contentType: media.contentType,
-            filename: media.fileName,
-          });
-          const durationMs =
-            media.kind === "audio" || media.kind === "video"
-              ? await readMediaDurationMs(media.buffer, media)
-              : undefined;
-          const baseMsgType = resolveMatrixMsgType(media.contentType);
-          const useVoice = opts.audioAsVoice === true && isVoiceMessageCompatibleAudio(media);
-          const msgtype = useVoice ? MsgType.Audio : baseMsgType;
-          const receiptKind: MessageReceiptPartKind = useVoice ? "voice" : "media";
-          const imageInfo =
-            msgtype === MsgType.Image
-              ? await prepareImageInfo({
-                  buffer: media.buffer,
-                  client,
-                  roomId,
-                })
-              : undefined;
-          const [firstChunk, ...rest] = chunks;
-          const captionMarkdown = useVoice ? "" : (firstChunk ?? "");
-          const content: MatrixMediaContent = {
-            msgtype,
-            body: useVoice ? "Voice message" : captionMarkdown || media.fileName || "(file)",
-            filename: media.fileName,
-            info: {
-              size: media.buffer.byteLength,
-              ...(media.contentType ? { mimetype: media.contentType } : {}),
-              ...imageInfo,
-              ...(typeof durationMs === "number" ? { duration: durationMs } : {}),
-            },
-          };
-          if (!uploaded.file && uploaded.url) {
-            content.url = uploaded.url;
-          }
-          if (uploaded.file) {
-            content.file = uploaded.file;
-          }
-          if (useVoice) {
-            content["org.matrix.msc3245.voice"] = {};
-            if (typeof durationMs === "number") {
-              content["org.matrix.msc1767.audio"] = {
-                duration: durationMs,
-              };
+          }).catch((error: unknown) => {
+            if (error instanceof MediaFetchError && error.status === 404 && messageText.trim()) {
+              missingFileError = error;
+              return undefined;
             }
+            throw error;
+          });
+          if (!media) {
+            const notice = "[File not found. Send a working link or attach the file directly.]";
+            const pending = [...chunks];
+            const last = pending.pop();
+            pending.push(last ? `${last}\n\n${notice}` : notice);
+            textChunks = pending;
+          } else {
+            const uploaded = await uploadMediaWithEncryption(client, roomId, media.buffer, {
+              contentType: media.contentType,
+              filename: media.fileName,
+            });
+            const durationMs =
+              media.kind === "audio" || media.kind === "video"
+                ? await readMediaDurationMs(media.buffer, media)
+                : undefined;
+            const baseMsgType = resolveMatrixMsgType(media.contentType);
+            const useVoice = opts.audioAsVoice === true && isVoiceMessageCompatibleAudio(media);
+            const msgtype = useVoice ? MsgType.Audio : baseMsgType;
+            const receiptKind: MessageReceiptPartKind = useVoice ? "voice" : "media";
+            const imageInfo =
+              msgtype === MsgType.Image
+                ? await prepareImageInfo({
+                    buffer: media.buffer,
+                    client,
+                    roomId,
+                  })
+                : undefined;
+            const [firstChunk, ...rest] = chunks;
+            const captionMarkdown = useVoice ? "" : (firstChunk ?? "");
+            const content: MatrixMediaContent = {
+              msgtype,
+              body: useVoice ? "Voice message" : captionMarkdown || media.fileName || "(file)",
+              filename: media.fileName,
+              info: {
+                size: media.buffer.byteLength,
+                ...(media.contentType ? { mimetype: media.contentType } : {}),
+                ...imageInfo,
+                ...(typeof durationMs === "number" ? { duration: durationMs } : {}),
+              },
+            };
+            if (!uploaded.file && uploaded.url) {
+              content.url = uploaded.url;
+            }
+            if (uploaded.file) {
+              content.file = uploaded.file;
+            }
+            if (useVoice) {
+              content["org.matrix.msc3245.voice"] = {};
+              if (typeof durationMs === "number") {
+                content["org.matrix.msc1767.audio"] = {
+                  duration: durationMs,
+                };
+              }
+            }
+            if (relation) {
+              content["m.relates_to"] = relation;
+            }
+            await prepareContent(content, receiptKind, captionMarkdown);
+            textChunks = useVoice ? chunks : rest;
+            textRelation = useVoice || threadId ? relation : undefined;
           }
-          if (relation) {
-            content["m.relates_to"] = relation;
-          }
-          await prepareContent(content, receiptKind, captionMarkdown);
-          textChunks = useVoice ? chunks : rest;
-          textRelation = useVoice || threadId ? relation : undefined;
         }
         for (const chunk of textChunks) {
           if (!chunk.trim()) {
@@ -290,15 +306,30 @@ export async function sendMessageMatrix(
         });
       }
 
+      const receipt = createMatrixSendReceipt({
+        roomId,
+        events: acceptedEvents,
+        threadId,
+      });
+      if (missingFileError) {
+        if (!receipt.platformMessageIds.length) {
+          throw missingFileError;
+        }
+        throw createChannelPartialDeliveryError(
+          new Error("File not found. Send a working link or attach the file directly."),
+          {
+            messageIds: receipt.platformMessageIds,
+            threadId: receipt.threadId,
+            receipt,
+            visibleReplySent: true,
+          },
+        );
+      }
       return {
         messageId: lastMessageId || "unknown",
         roomId,
         primaryMessageId: acceptedEvents[0]?.messageId ?? (lastMessageId || "unknown"),
-        receipt: createMatrixSendReceipt({
-          roomId,
-          events: acceptedEvents,
-          threadId,
-        }),
+        receipt,
         content: acceptedContents.join("\n"),
       };
     },
