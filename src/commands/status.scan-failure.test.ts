@@ -10,7 +10,8 @@ import { statusCommand } from "./status.command.js";
 const mocks = vi.hoisted(() => ({
   scan: vi.fn(),
   overview: vi.fn(),
-  gateway: vi.fn(),
+  readCommand: vi.fn(),
+  stateProbe: vi.fn(),
   node: vi.fn(),
 }));
 vi.mock("./node-runtime-diagnostics.js", () => ({ collectNodeRuntimeFindings: async () => [] }));
@@ -23,8 +24,13 @@ vi.mock("./status.scan-overview.ts", () => ({
 }));
 vi.mock("../daemon/service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service.js")>()),
-  resolveGatewayService: () => createMockGatewayService(),
-  readGatewayServiceState: mocks.gateway,
+  resolveGatewayService: () =>
+    createMockGatewayService({
+      readCommand: mocks.readCommand,
+      hasInstalledDefinition: mocks.stateProbe,
+      isLoaded: mocks.stateProbe,
+      readRuntime: mocks.stateProbe,
+    }),
 }));
 vi.mock("../daemon/node-service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/node-service.js")>()),
@@ -75,14 +81,11 @@ it.each([
     mocks.scan.mockImplementation(refuse);
     mocks.overview.mockImplementation(refuse);
     if (unavailable) {
-      mocks.gateway.mockRejectedValue(new Error("native service inspection unavailable"));
+      mocks.readCommand.mockRejectedValue(new Error("native service inspection unavailable"));
     } else {
-      mocks.gateway.mockResolvedValue({
-        installed: false,
-        loadState: { status: "not-loaded" },
-        running: false,
-        command: null,
-        env: {},
+      mocks.readCommand.mockResolvedValue({
+        programArguments: [],
+        environment: { OPENCLAW_GATEWAY_PORT: "19876" },
       });
     }
     const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
@@ -91,7 +94,8 @@ it.each([
         ? statusJsonCommand({ timeoutMs }, runtime)
         : statusCommand({ all: mode === "all", timeoutMs }, runtime);
     await expect(result).rejects.toBe(original);
-    expect(mocks.gateway).toHaveBeenCalledExactlyOnceWith(
+    expect(mocks.stateProbe).not.toHaveBeenCalled();
+    expect(mocks.readCommand).toHaveBeenCalledExactlyOnceWith(
       expect.anything(),
       expect.objectContaining({ timeoutMs: timeoutMs === undefined ? 5000 : 2000 }),
     );
@@ -100,6 +104,11 @@ it.each([
     if (unavailable) {
       expect(runtime.error).not.toHaveBeenCalled();
     } else {
+      expect(formatGatewayServiceInstallationDrift).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ OPENCLAW_GATEWAY_PORT: "19876" }),
+        expect.anything(),
+      );
       expect(runtime.error).toHaveBeenCalledExactlyOnceWith(installationDrift);
     }
   },
@@ -111,9 +120,9 @@ it.each(["layout", "drift"])(
     using clock = vi.spyOn(performance, "now").mockReturnValue(0);
     const original = new Error("Offline maintenance");
     mocks.scan.mockRejectedValueOnce(original);
-    const command =
-      stage === "layout" ? { programArguments: ["node", "/service/index.js", "gateway"] } : null;
-    mocks.gateway.mockResolvedValueOnce({ command, loadState: { status: "loaded" } });
+    mocks.readCommand.mockResolvedValueOnce({
+      programArguments: stage === "layout" ? ["node", "/service/index.js", "gateway"] : [],
+    });
     using lookup = vi.spyOn(manifest, "readPackageName").mockResolvedValue(null);
     using realpath = vi.spyOn(paths, "realpathOrResolve").mockImplementation(async (path) => {
       clock.mockReturnValue(900);

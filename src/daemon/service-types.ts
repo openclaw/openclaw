@@ -131,7 +131,6 @@ export type GatewayServiceRestartResult = { outcome: "completed" } | { outcome: 
 export type GatewayServiceEnvArgs = {
   env?: GatewayServiceEnv;
   timeoutMs?: number;
-  checkDeadline?: () => void;
   requireEffective?: boolean;
 };
 

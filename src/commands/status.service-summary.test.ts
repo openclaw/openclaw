@@ -155,10 +155,7 @@ it("preserves running service state when optional layout diagnostics fail", asyn
     readRuntime: vi.fn(async () => ({ status: "running", pid: 1234 })),
   });
 
-  expect(layoutSpy).toHaveBeenCalledWith(
-    { programArguments: ["openclaw", "gateway", "run"] },
-    undefined,
-  );
+  expect(layoutSpy).toHaveBeenCalledWith({ programArguments: ["openclaw", "gateway", "run"] });
   expect(summary).toMatchObject({
     label: "systemd",
     installed: true,

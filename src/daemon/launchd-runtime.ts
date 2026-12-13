@@ -631,17 +631,11 @@ export async function hasInstalledLaunchAgentDefinition(
   args: GatewayServiceEnvArgs,
 ): Promise<boolean> {
   const env = args.env ?? process.env;
-  if (await launchAgentPlistExists(env)) {
+  if ((await launchAgentPlistExists(env)) || (await isLaunchAgentLoaded(args))) {
     return true;
   }
-  args.checkDeadline?.();
-  if (await isLaunchAgentLoaded(args)) {
-    return true;
-  }
-  args.checkDeadline?.();
   const system = await inspectSystemLaunchDaemonOwnership(resolveLaunchAgentLabel(env), {
     timeoutMs: args.timeoutMs,
-    checkDeadline: args.checkDeadline,
   });
   if (system.status === "unverifiable") {
     throw new ServiceInspectionError(system.reason);
@@ -651,7 +645,7 @@ export async function hasInstalledLaunchAgentDefinition(
 
 export async function readLaunchAgentRuntime(
   env: Record<string, string | undefined>,
-  opts?: Pick<GatewayServiceReadOptions, "timeoutMs" | "requireLoaded" | "checkDeadline">,
+  opts?: Pick<GatewayServiceReadOptions, "timeoutMs" | "requireLoaded">,
 ): Promise<GatewayServiceRuntime> {
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(env);
@@ -672,7 +666,6 @@ export async function readLaunchAgentRuntime(
       },
     };
   }
-  opts?.checkDeadline?.();
   const plistExists = await launchAgentPlistExists(env);
   if (probe.state === "not-loaded") {
     return plistExists ? { status: "stopped" } : { status: "unknown", missingUnit: true };

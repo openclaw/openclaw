@@ -6,11 +6,7 @@ import {
   SystemdServiceAccountRefusalError,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
-import {
-  findInstalledSystemdGatewayScope,
-  findSystemdGatewayInstallation,
-  isNonFatalSystemdInstallProbeError,
-} from "./systemd.js";
+import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
 
 const findServices = vi.hoisted(() =>
   vi.fn<typeof import("./inspect.js").findSystemGatewayServices>(async () => []),
@@ -72,7 +68,7 @@ it("stops unit discovery after an expired user probe", async () => {
     }
   };
   await expect(
-    findSystemdGatewayInstallation({ HOME, OPENCLAW_SYSTEMD_UNIT: "fixture" }, { checkDeadline }),
+    findInstalledSystemdGatewayScope({ HOME, OPENCLAW_SYSTEMD_UNIT: "fixture" }, { checkDeadline }),
   ).rejects.toThrow("expired");
   expect(fs.access).toHaveBeenCalledExactlyOnceWith(userPath("fixture"));
 });

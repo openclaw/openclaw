@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../config/types.js";
 import { resolveNodeService } from "../daemon/node-service.js";
 import { OPENCLAW_WRAPPER_ENV_KEY } from "../daemon/program-args.js";
 import { formatServiceLabel } from "../daemon/runtime-format.js";
+import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import {
   inspectGatewayServiceInstallationDrift,
   summarizeGatewayServiceLayout,
@@ -166,42 +167,22 @@ type ServiceStatusSummary = {
   installationDrift?: string;
 };
 
-async function buildDaemonStatusSummary(
-  serviceLabel: "gateway" | "node",
-  timeoutMs: number,
-  checkDeadline?: () => number,
-) {
+async function buildDaemonStatusSummary(serviceLabel: "gateway" | "node", timeoutMs?: number) {
   const service = serviceLabel === "gateway" ? resolveGatewayService() : resolveNodeService();
   const fallbackLabel = serviceLabel === "gateway" ? "Daemon" : "Node";
   const activePackageRoot =
     serviceLabel === "gateway"
-      ? await resolveOpenClawPackageRoot({
-          moduleUrl: import.meta.url,
-          argv1: process.argv[1],
-          signal: checkDeadline ? resolveCommandProcessSignal() : undefined,
-          checkDeadline,
-        })
+      ? await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url, argv1: process.argv[1] })
       : null;
   let summary: ServiceStatusSummary;
   try {
-    const state = await readGatewayServiceState(service, {
-      env: process.env,
-      timeoutMs: Math.min(timeoutMs, checkDeadline?.() ?? Infinity),
-      checkDeadline,
-    });
-    checkDeadline?.();
-    const layout = await summarizeGatewayServiceLayout(state.command, checkDeadline).catch(
-      () => undefined,
-    );
-    checkDeadline?.();
+    const state = await readGatewayServiceState(service, { env: process.env, timeoutMs });
+    const layout = await summarizeGatewayServiceLayout(state.command).catch(() => undefined);
     const installationDrift = activePackageRoot
-      ? await inspectGatewayServiceInstallationDrift(
-          layout,
-          activePackageRoot,
-          checkDeadline,
-        ).catch(() => undefined)
+      ? await inspectGatewayServiceInstallationDrift(layout, activePackageRoot).catch(
+          () => undefined,
+        )
       : undefined;
-    checkDeadline?.();
     const wrapperPath = state.command?.environment?.[OPENCLAW_WRAPPER_ENV_KEY]?.trim();
     const managedByOpenClaw = state.installed;
     const externallyManaged = !managedByOpenClaw && state.running;
@@ -232,9 +213,6 @@ async function buildDaemonStatusSummary(
         : {}),
     };
   } catch (error) {
-    if (checkDeadline) {
-      throw error;
-    }
     summary = {
       label: fallbackLabel,
       installed: null,
@@ -275,21 +253,43 @@ export async function reportStatusScanFailureUnlessInterrupted(
     }
     return remaining;
   };
-  const timeoutMs = budget.timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS;
+  const inspectInstallation = async () => {
+    const activeRoot = await resolveOpenClawPackageRoot({
+      moduleUrl: import.meta.url,
+      argv1: process.argv[1],
+      signal: resolveCommandProcessSignal(),
+      checkDeadline,
+    });
+    if (!activeRoot) {
+      return;
+    }
+    const command = await resolveGatewayService().readCommand(process.env, {
+      timeoutMs: Math.min(budget.timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS, checkDeadline()),
+      checkDeadline,
+      ...(process.platform === "win32" ? { requireLoaded: true } : {}),
+    });
+    if (!command) {
+      return;
+    }
+    checkDeadline();
+    const layout = await summarizeGatewayServiceLayout(command, checkDeadline);
+    checkDeadline();
+    const drift = await inspectGatewayServiceInstallationDrift(layout, activeRoot, checkDeadline);
+    return drift && { command, drift };
+  };
   try {
-    const summary = await withCommandProcessScope(
-      () =>
-        awaitWithinDeadline(
-          () =>
-            buildDaemonStatusSummary("gateway", timeoutMs, checkDeadline).catch(() => undefined),
-          deadline,
-          () => performance.now(),
-        ),
+    const result = await withCommandProcessScope(
+      () => awaitWithinDeadline(inspectInstallation, deadline, () => performance.now()),
       signal,
     );
-    if (summary !== ABSOLUTE_DEADLINE_EXPIRED && summary?.installationDrift) {
+    if (result && result !== ABSOLUTE_DEADLINE_EXPIRED) {
+      const env = mergeGatewayServiceEnv(process.env, result.command);
       checkDeadline();
-      runtime.error(sanitizeTerminalText(summary.installationDrift));
+      const warning = formatGatewayServiceInstallationDrift(result.drift, env, {
+        command: result.command,
+      });
+      checkDeadline();
+      runtime.error(sanitizeTerminalText(warning));
     }
   } catch {}
   throw error;

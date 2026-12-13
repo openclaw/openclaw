@@ -91,7 +91,6 @@ export async function readGatewayServiceState(
           (await findSystemdGatewayInstallation(baseEnv, {
             requireLoaded: args.requireLoadedCommand,
             loadForInspection: args.loadForInspection,
-            checkDeadline: args.checkDeadline,
             timeoutMs:
               inspectionDeadline === undefined ? undefined : inspectionDeadline - budget.now(),
           }));
@@ -236,7 +235,6 @@ async function readGatewayServiceStateWithBinding(
     const scheduledTask = service.readCommand === readScheduledTaskCommand;
     const readOptions = {
       timeoutMs: remainingTimeoutMs("effective service command"),
-      ...(args.checkDeadline ? { checkDeadline: args.checkDeadline } : {}),
       onEffectiveExecutable: (executable: string) => {
         effectiveExecutable = executable;
       },
@@ -320,7 +318,6 @@ async function readGatewayServiceStateWithBinding(
           .hasInstalledDefinition?.({
             env: statusEnv,
             timeoutMs: remainingTimeoutMs("installed definition"),
-            ...(args.checkDeadline ? { checkDeadline: args.checkDeadline } : {}),
           })
           .catch((error: unknown) => {
             if (args.requireEffective) {
@@ -339,7 +336,6 @@ async function readGatewayServiceStateWithBinding(
     service
       .readRuntime(env, {
         timeoutMs: remainingTimeoutMs("service runtime"),
-        ...(args.checkDeadline ? { checkDeadline: args.checkDeadline } : {}),
         ...(args.requireEffective ? { requireEffective: true } : {}),
         ...(systemdReadTarget ? { systemdReadTarget } : {}),
         ...(commandInspection ? { commandInspection } : {}),
