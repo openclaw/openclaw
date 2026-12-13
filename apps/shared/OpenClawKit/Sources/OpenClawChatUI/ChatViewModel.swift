@@ -207,7 +207,7 @@ public final class OpenClawChatViewModel {
     var readerHistoryDeletionRevision: UInt64 = 0
 
     public private(set) var streamingAssistantText: String?
-    @ObservationIgnored private(set) var streamingAssistantRunID: String?
+    private(set) var streamingAssistantRunID: String?
     @ObservationIgnored private(set) var streamingPriorMessageIDs = Set<UUID>()
     @ObservationIgnored var streamingRetiredFinalIDs = Set<UUID>()
     @ObservationIgnored var streamingRetiredSource: (finalID: UUID, raw: String, displayed: String?)?
@@ -269,10 +269,7 @@ public final class OpenClawChatViewModel {
     var localSendRevision: UInt64 = 0
     // Capped or filtered rosters can omit the active row. Reset this projection with session-owned state.
     var retainedActiveSession: OpenClawChatSessionEntry?
-    var legacySessions: [OpenClawChatSessionEntry] = [] {
-        didSet { self.sessionRosterIndex = nil }
-    }
-
+    var legacySessions: [OpenClawChatSessionEntry] = []
     @ObservationIgnored var sessionRosterIndex: ChatSessionRosterIndex?
     var rosterClock = OpenClawChatSessionSnooze.RosterClock()
 
@@ -376,7 +373,7 @@ public final class OpenClawChatViewModel {
     /// Recent canonical keys let the MainActor resolve proof that arrives
     /// after SQLite cancellation commits but before its UI continuation runs.
     @ObservationIgnored
-    var canonicalOutboxMessageKeys: [String] = []
+    var canonicalOutboxMessageKeys = CanonicalMessageKeys()
     @ObservationIgnored
     var outboxFlushTask: Task<Void, Never>?
     @ObservationIgnored
@@ -937,7 +934,7 @@ extension OpenClawChatViewModel {
             self.streamingRetiredFinalIDs.removeAll()
             self.streamingRetiredSource = nil
         }
-        self.streamingAssistantRunID = owner
+        if ownerChanged { self.streamingAssistantRunID = owner }
         guard self.streamingAssistantText != text || ownerChanged else { return }
         self.streamingAssistantText = text
         self.scheduleStreamingAssistantDisplay(text)
@@ -1196,6 +1193,9 @@ extension OpenClawChatViewModel {
                 res = try await self.transport.listSessions(
                     limit: limit, search: nil, archived: false, agentID: session.deliveryAgentID)
             } catch {
+                guard self.isCurrentSession(session), metadataGeneration == self.sessionMetadataGeneration else {
+                    return
+                }
                 if self.outbox != nil, self.healthOK, !self.hasCurrentSessionMetadata {
                     applyTransportHealth(false)
                 }
