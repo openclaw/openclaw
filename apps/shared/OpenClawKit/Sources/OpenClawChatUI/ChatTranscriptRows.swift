@@ -93,6 +93,9 @@ enum ChatTranscriptRow: Hashable, Identifiable {
         }
     }
 
+    #if os(iOS)
+    case pluginViews(PluginViews)
+    #endif
     case message(OpenClawChatMessage)
     case systemNotice(SystemNotice)
     case historyDivider(HistoryDivider)
@@ -100,6 +103,9 @@ enum ChatTranscriptRow: Hashable, Identifiable {
 
     var id: UUID {
         switch self {
+        #if os(iOS)
+        case let .pluginViews(views): views.id
+        #endif
         case let .message(message): message.presentationID
         case let .systemNotice(notice): notice.id
         case let .historyDivider(divider): divider.id
@@ -109,6 +115,9 @@ enum ChatTranscriptRow: Hashable, Identifiable {
 
     var timestamp: Double? {
         switch self {
+        #if os(iOS)
+        case let .pluginViews(views): views.timestamp
+        #endif
         case let .message(message): message.timestamp
         case let .systemNotice(notice): notice.timestamp
         case let .historyDivider(divider): divider.timestamp
@@ -125,6 +134,9 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                 (message.turnBoundary == true && !message.resumesProjectedTurn) || message.isForwardedTurnBoundary
         case .systemNotice:
             true
+        #if os(iOS)
+        case .pluginViews: false
+        #endif
         case .historyDivider, .completedWork:
             false
         }
@@ -205,7 +217,21 @@ enum ChatTranscriptRow: Hashable, Identifiable {
     }
 
     static func build(from messages: [OpenClawChatMessage]) -> [Self] {
+        #if os(iOS)
+        var rows: [Self] = []
+        rows.reserveCapacity(messages.count)
+        var seen = Set<PluginViews.Invocation>()
+        for message in messages {
+            guard let row = Self(message) else { continue }
+            rows.append(row)
+            if let views = PluginViews(message, seen: &seen) {
+                rows.append(.pluginViews(views))
+            }
+        }
+        return rows
+        #else
         messages.compactMap(Self.init)
+        #endif
     }
 
     private static func savedTokens(for marker: OpenClawChatHistoryMarker) -> Double? {

@@ -360,6 +360,9 @@ extension ChatTranscriptRow {
             let messages: [OpenClawChatMessage] = switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
+            #if os(iOS)
+            case .pluginViews: []
+            #endif
             case .systemNotice, .historyDivider: []
             }
             for message in messages where !message.isForwardedTurnBoundary {
@@ -571,6 +574,9 @@ extension ChatTranscriptRow {
             let messages: [OpenClawChatMessage] = switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
+            #if os(iOS)
+            case .pluginViews: []
+            #endif
             case .systemNotice, .historyDivider: []
             }
             for message in messages where message.role.lowercased() == "assistant" &&
