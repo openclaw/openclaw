@@ -419,14 +419,7 @@ export async function runPreparedEmbeddedLoop(
               },
               assertAdmittedActive,
               turnTaintState.isTainted,
-              {
-                continueFromTranscript:
-                  sessionPromptState.activePrompt.persisted &&
-                  params.modelRun !== true &&
-                  params.promptMode !== "none",
-                includeToolFailureInstruction:
-                  sessionPromptState.activePrompt.includeToolFailureInstruction,
-              },
+              { continueFromTranscript: false },
             ),
           );
         }

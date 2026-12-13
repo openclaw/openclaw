@@ -38,7 +38,10 @@ function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig
  * A settle wake prepares its parent turn, then a configuration publication retires the account
  * catalog it captured before any model request. The turn must reprepare, not fail.
  */
-async function runWithPublicationDuringPreparation(params: { republishEveryPreparation: boolean }) {
+async function runWithPublicationDuringPreparation(params: {
+  republishEveryPreparation: boolean;
+  modelOnlyPrompt?: string;
+}) {
   return await withOpenClawTestState({ label: "superseded-preparation" }, async (state) => {
     await bindSessionMcpRuntimeTestScheduler();
     const sessionId = "superseded-preparation";
@@ -106,10 +109,18 @@ async function runWithPublicationDuringPreparation(params: { republishEveryPrepa
     const admission = prepareSystemAgentRunAdmission(config, runId, "main", "preparation-proof");
     try {
       const outcome = await runEmbeddedAgent({
-        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-          target: { ...target, sessionEntry: undefined },
-          input: { text: "Children finished.", timestamp: 1, idempotencyKey: `${runId}:user` },
-        }),
+        ...(params.modelOnlyPrompt
+          ? { suppressNextUserMessagePersistence: true }
+          : {
+              userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+                target: { ...target, sessionEntry: undefined },
+                input: {
+                  text: "Children finished.",
+                  timestamp: 1,
+                  idempotencyKey: `${runId}:user`,
+                },
+              }),
+            }),
         preparedRunAdmission: admission,
         agentId: "main",
         sessionId,
@@ -129,7 +140,7 @@ async function runWithPublicationDuringPreparation(params: { republishEveryPrepa
         trigger: "user",
         runId,
         timeoutMs: 60_000,
-        prompt: "Children finished.",
+        prompt: params.modelOnlyPrompt ?? "Children finished.",
         // Runtime admission has completed; attempt setup has not read the account catalog yet.
         onExecutionStarted: async () => {
           preparations += 1;
@@ -195,4 +206,17 @@ it("still fails visibly when every preparation is superseded", async () => {
   expect(requests).toHaveLength(0);
   expect(preparations).toBe(MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES + 1);
   expect(error ?? result?.meta.error).toBeDefined();
+}, 120_000);
+
+it("resends an unsent model-only prompt instead of continuing from the transcript", async () => {
+  const prompt = "Check the saved plan before replying.";
+  const { result, error, requests, preparations } = await runWithPublicationDuringPreparation({
+    republishEveryPreparation: false,
+    modelOnlyPrompt: prompt,
+  });
+  expect(error).toBeUndefined();
+  expect(result?.meta.error).toBeUndefined();
+  expect(preparations).toBe(2);
+  expect(requests).toHaveLength(1);
+  expect(userTexts(requests[0]).filter((text) => text.includes(prompt))).toHaveLength(1);
 }, 120_000);
