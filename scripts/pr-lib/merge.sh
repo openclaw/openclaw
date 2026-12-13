@@ -1392,6 +1392,8 @@ merge_run() {
   ') || return 1
   if [ "$retain_resources" = true ]; then
     intent=$(printf '%s\n' "$intent" | jq -c --argjson retention "$retention_resources" '.version=2 | .retention=$retention | .previous=null') || return 1
+  elif [ -n "$default_fork_proof" ]; then
+    intent=$(jq -c --argjson proof "$default_fork_proof" '.admittedFork=($proof | del(.protection))' <<< "$intent") || return 1
   fi
   local acceptance_oid acceptance_bytes
   acceptance_oid=$(awk '$1 == ".local/pending-proof-acceptance.json" { print $2 }' <<< "$correction_authority") || return 1
@@ -1575,13 +1577,10 @@ merge_run() {
 
   # Only this uninterrupted completion path owns cleanup. The exact-head lease
   # protects advanced/different-head recreations, but cannot detect same-SHA recreation.
-  local cleanup_head cleanup_ref cleanup_ownership cleanup_complete=true
+  local cleanup_head cleanup_ref cleanup_complete=true
   cleanup_head=$(merge_outcome_receipt_head) || return 1
   if [ -n "$default_fork_proof" ]; then
-    if cleanup_ownership=$(merge_rest head-ownership "$pr" "$cleanup_head") &&
-      jq -e --argjson admitted "$default_fork_proof" '
-        .ownership == "fork" and del(.ownership) == ($admitted | del(.protection))
-      ' <<< "$cleanup_ownership" >/dev/null; then
+    if merge_outcome_verify_completion_fork "$pr" "$default_fork_proof"; then
       echo "Contributor fork ownership verified; no remote deletion attempted."
     else
       cleanup_complete=false

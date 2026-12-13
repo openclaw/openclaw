@@ -160,13 +160,17 @@ describePosix("default fork landing", () => {
   );
 
   it.each(["repository", "ref"])(
-    "leaves completion pending if the admitted fork %s changes after merge",
+    "finishes delayed completion only for the admitted fork %s after merge",
     (changed) => {
       const { f, fork, assertNoDeletion } = forkFixture({ delete_branch_on_merge: false });
+      const restoreUnboundEnvironment = f.checkpointExecutionEnvironment();
       f.bindWorkflow();
+      const { retentionSourceRepository, retentionForkRepository, pr } = f.state();
+      const cleanup = changed === "repository" ? "advanced" : "absent";
+      configureMerge(f, { cleanup });
       if (changed === "repository") {
         const replacement = {
-          ...f.state().retentionForkRepository,
+          ...retentionForkRepository,
           id: 333,
           node_id: "R_replacedFork",
         };
@@ -183,10 +187,75 @@ describePosix("default fork landing", () => {
         version: 1,
         phase: "commented",
         head: f.head,
+        admittedFork: {
+          repository: {
+            id: retentionForkRepository.id,
+            nameWithOwner: retentionForkRepository.full_name,
+            url: retentionForkRepository.html_url,
+          },
+          repositoryNodeId: retentionForkRepository.node_id,
+          ref: sourceRef,
+          head: f.head,
+        },
       });
-      expect(f.git(["for-each-ref", "--format=%(refname)", bindingRef])).toBe(bindingRef);
-      expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
-      assertNoDeletion();
+      const binding = f.git(["rev-parse", bindingRef]);
+      const receipt = f.git(["rev-parse", outcomeRef]);
+      const pending = f.state();
+      expect(pending).toMatchObject({ mutations: 1, posts: 1 });
+      const forkHead = cleanup === "advanced" ? pending.cleanupHead : "";
+      if (cleanup === "advanced") {
+        expect(f.git(["--git-dir=" + fork, "rev-parse", forkHead + "^"])).toBe(f.head);
+      }
+      const traceStart = f.trace().length;
+      const expectPending = () => {
+        const refusal = expectExit(f.complete(receipt), 1);
+        expect(refusal.output).toContain("original contributor fork");
+        expect(f.git(["rev-parse", outcomeRef])).toBe(receipt);
+        expect(f.git(["rev-parse", bindingRef])).toBe(binding);
+        expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
+      };
+      expectPending();
+      if (changed === "repository") {
+        configureMerge(f, { retentionSourceRepository: pending.repoAuthority });
+        expectPending();
+      }
+
+      configureMerge(f, {
+        retentionSourceRepository,
+        retentionForkRepository,
+        pr: { headRefName: pr.headRefName },
+      });
+      expectExit(f.complete(receipt));
+      const final = f.git(["rev-parse", outcomeRef]);
+      expect(f.record()).toMatchObject({
+        phase: "complete",
+        head: f.head,
+        landed: pending.pr.mergeCommit?.oid,
+      });
+      expectLocalRetirement(f);
+      restoreUnboundEnvironment();
+      expectExit(f.complete(final));
+      expect(f.git(["rev-parse", outcomeRef])).toBe(final);
+      expectLocalRetirement(f);
+      const state = f.state();
+      expect(state).toMatchObject({ mutations: 1, posts: 1 });
+      expect(
+        state.calls
+          .slice(pending.calls.length)
+          .flat()
+          .filter((arg) => /^repos\/fork\/repo\/(?:branches|git\/refs?)(?:[/?]|$)/u.test(arg)),
+      ).toEqual([]);
+      expect(
+        f
+          .trace()
+          .slice(traceStart)
+          .filter(
+            ({ event, argv }) =>
+              event === "start" &&
+              argv?.some((arg) => arg.includes(fork) || arg.includes("github.com/fork/repo")),
+          ),
+      ).toEqual([]);
+      assertNoDeletion(forkHead);
     },
   );
 

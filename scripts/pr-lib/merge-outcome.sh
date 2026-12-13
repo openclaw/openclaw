@@ -295,6 +295,13 @@ merge_outcome_load_local() {
           (.forkSource | keys == ["ref","repository"] and (.ref | type == "string" and startswith("refs/heads/")) and
             (.repository | keys == ["id","nameWithOwner","url"] and fork_repository($record.repo)))
          else true end) and
+        (if has("admittedFork") then . as $record | .version == 1 and
+          (.admittedFork | keys == ["head","ref","repository","repositoryNodeId"] and .head == $record.head and
+            (.ref | type == "string" and startswith("refs/heads/") and length > 11) and
+            (.repositoryNodeId | type == "string" and length > 0 and . != $record.repo.id) and
+            (.repository | keys == ["id","nameWithOwner","url"] and fork_repository($record.repo)) and
+            (($record | has("forkSource") | not) or {repository,ref} == $record.forkSource))
+         else true end) and
         (if has("forkRefusalRecovery") then has("forkSource") and (has("recovery") | not) and
           (.forkRefusalRecovery | (keys - ["workflow"]) == ["actor","attempt","outcome"] and
             (.outcome | oid) and (.attempt | attempt) and (.actor | type == "string" and length > 0) and
@@ -1720,6 +1727,24 @@ merge_outcome_matches_acquired_head() {
   ' <<< "$1" >/dev/null
 }
 
+merge_outcome_verify_completion_fork() {
+  local pr="$1" source head remote
+  source=$(jq -c --argjson inline "${2:-null}" '
+    .admittedFork // ($inline | del(.protection)) // .forkSource // empty' <<< "$MERGE_OUTCOME_RECORD") || return 1
+  [ -n "$source" ] || return 0
+  head=$(merge_outcome_receipt_head) || return 1
+  jq -e '.isCrossRepository == true' <<< "$MERGE_ENTRY_OBSERVATION" >/dev/null &&
+    remote=$(merge_rest head-ownership "$pr" "$head") &&
+    merge_outcome_matches_acquired_head "$remote" &&
+    jq -e --argjson source "$source" --arg head "$head" '
+      .ownership == "fork" and .head == $head and
+      .repository == $source.repository and .ref == $source.ref and
+      (($source | has("repositoryNodeId") | not) or .repositoryNodeId == $source.repositoryNodeId)
+    ' <<< "$remote" >/dev/null || {
+      merge_outcome_stop "cannot verify the original contributor fork; completion remains pending"; return 1;
+    }
+}
+
 merge_outcome_default_fork_proof() {
   local pr="$1" head="$2" expected="${3:-null}" remote
   remote=$(merge_rest retention "$pr" "$head") &&
@@ -1849,6 +1874,7 @@ merge_complete() {
   fi
   phase=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .phase) || return 1
   if [ "$phase" = complete ]; then
+    [ -z "${PR_WORKFLOW_BINDING_OID:-}" ] || merge_outcome_verify_completion_fork "$pr" || return 1
     retire_pr_workflow_binding "$pr" || return 1
     echo "merge-complete already complete for PR #$pr; no side effects."
     return 0
@@ -1870,6 +1896,7 @@ merge_complete() {
     echo "Reconstructed after merge landing-parent audit: $(printf '%s\n' "$audit" | jq -c .)"
   fi
   # Delayed completion only observes cleanup; it never deletes recreated resources.
+  merge_outcome_verify_completion_fork "$pr" || return 1
   merge_outcome_require_cleanup_absent "$pr" || return 1
   merge_outcome_find_comment "$pr" || return 1
   if [ -n "$MERGE_COMPLETION_COMMENT_URL" ]; then
@@ -1881,6 +1908,7 @@ merge_complete() {
     echo "Completion comment is missing or uncertain; no second POST. Inspect the recorded attempt marker." >&2
     return 1
   fi
+  merge_outcome_verify_completion_fork "$pr" || return 1
   merge_outcome_require_cleanup_absent "$pr" || return 1
   merge_outcome_stable "$pr" || return 1
   merge_outcome_write "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c '.phase="complete"')" || return 1
@@ -1909,6 +1937,7 @@ merge_outcome_resume() {
     return
   fi
   if [ "$phase" = commenting ]; then
+    merge_outcome_verify_completion_fork "$pr" || return 1
     # Absence never permits a second POST: the first response may have been lost.
     if merge_outcome_find_comment "$pr" && [ -n "$MERGE_COMPLETION_COMMENT_URL" ]; then
       echo "Completion comment observed: $MERGE_COMPLETION_COMMENT_URL"
@@ -1916,6 +1945,7 @@ merge_outcome_resume() {
     fi
   fi
   if [ "$phase" = complete ]; then
+    [ -z "${PR_WORKFLOW_BINDING_OID:-}" ] || merge_outcome_verify_completion_fork "$pr" || return 1
     echo "merge-run already complete for PR #$pr; no side effects."
     retire_pr_workflow_binding "$pr" || return 1
   else
