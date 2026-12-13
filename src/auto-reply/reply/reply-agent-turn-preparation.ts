@@ -356,15 +356,25 @@ export async function prepareReplyAgentTurn<TConfigured>(
       const lifecycle = queuedSource?.turnAdoptionLifecycle;
       const message = lifecycle?.queuedMessage;
       const sourceBody = queuedSource?.summaryLine ?? message?.original;
+      const bodyOffset =
+        message?.original && sourceBody ? sourceBody.indexOf(message.original) : -1;
+      const promptOffset =
+        queuedSource && sourceBody
+          ? queuedSource.prompt.length - sourceBody.length + bodyOffset
+          : -1;
       const recorder = queuedSource?.userTurnTranscriptRecorder;
       if (
         kind === "queued_followup" &&
         queuedSource &&
         lifecycle?.admission === "exclusive" &&
         message?.original &&
-        sourceBody?.startsWith(message.original) &&
+        sourceBody &&
+        bodyOffset >= 0 &&
         queuedSource.prompt.endsWith(sourceBody) &&
-        (queuedSource.transcriptPrompt ?? queuedSource.prompt).endsWith(sourceBody) &&
+        (queuedSource.transcriptPrompt === undefined ||
+          queuedSource.transcriptPrompt.startsWith(
+            queuedSource.prompt.slice(0, promptOffset + message.original.length),
+          )) &&
         !recorder?.hasPersisted() &&
         !recorder?.getPendingInputMessage?.()
       ) {
@@ -380,15 +390,15 @@ export async function prepareReplyAgentTurn<TConfigured>(
         }
         assertAdmissionCurrent();
         if (latest && latest !== message.original && !isFollowupRunAborted(queuedSource)) {
-          const summaryLine = latest + sourceBody.slice(message.original.length);
-          const update = (body: string) => body.slice(0, -sourceBody.length) + summaryLine;
+          const update = (body: string, offset: number) =>
+            body.slice(0, offset) + latest + body.slice(offset + message.original.length);
           const edited = {
-            summaryLine,
-            prompt: update(queuedSource.prompt),
+            summaryLine: update(sourceBody, bodyOffset),
+            prompt: update(queuedSource.prompt, promptOffset),
             transcriptPrompt:
               queuedSource.transcriptPrompt === undefined
                 ? undefined
-                : update(queuedSource.transcriptPrompt),
+                : update(queuedSource.transcriptPrompt, promptOffset),
           };
           recorder?.replaceTextBeforePersistence?.(edited.transcriptPrompt ?? edited.prompt);
           Object.assign(queuedSource, edited);

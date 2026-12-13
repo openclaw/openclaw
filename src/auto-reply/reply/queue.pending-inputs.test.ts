@@ -309,15 +309,17 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
-  it("keeps the queued edit and extracted file across lookup and staging retries", async ({
+  it("keeps a queued edit inside enriched input across lookup and staging retries", async ({
     signal,
   }) => {
     const { createFollowupRunner } = await import("./followup-runner.js");
-    const body = "BLUE\n\n<file>BLUE</file>";
-    const prompt = `[attachment: BLUE]\n${body}`;
-    const expected = "[attachment: BLUE]\nGREEN BLUE\n\n<file>BLUE</file>";
+    const body = "[Audio]\nUser text:\nBLUE\nTranscript:\nBLUE\n\n<file>BLUE</file>";
+    const transcriptPrompt = `[attachment: BLUE]\n${body}`;
+    const expected =
+      "[attachment: BLUE]\n[Audio]\nUser text:\nGREEN BLUE\nTranscript:\nBLUE\n\n<file>BLUE</file>";
+    const marker = "\n\n[Image not processed]";
     const recorder = createUserTurnTranscriptRecorder({
-      input: { text: prompt, idempotencyKey: "edit:user" },
+      input: { text: transcriptPrompt, idempotencyKey: "edit:user" },
       target: { ...scope(), sessionEntry: undefined, config },
       updateMode: "none",
     });
@@ -326,9 +328,9 @@ describe("followup queue durable input consumption", () => {
     const read = vi.fn(async () => "GREEN BLUE");
     const run = createQueueTestRun(
       {
-        prompt,
-        transcriptPrompt: prompt,
-        summaryLine: body,
+        prompt: transcriptPrompt + marker,
+        transcriptPrompt,
+        summaryLine: body + marker,
         messageId: "edit",
         userTurnTranscriptRecorder: recorder,
         turnAdoptionLifecycle: {
@@ -363,7 +365,7 @@ describe("followup queue durable input consumption", () => {
     expect(stage).toHaveBeenCalledTimes(2);
     expect(read).toHaveBeenCalledTimes(2);
     expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ commandBody: expected, transcriptCommandBody: expected }),
+      expect.objectContaining({ commandBody: expected + marker, transcriptCommandBody: expected }),
     );
     expect(await loadMessages()).toMatchObject([{ message: { content: expected } }]);
   });
