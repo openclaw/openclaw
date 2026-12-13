@@ -176,19 +176,21 @@ export async function executeGatewayAction(
     return null;
   }
   const channelPlugin = ctx.channelPlugin;
+  const executionMode =
+    channelPlugin.actions?.resolveExecutionMode?.({ action: params.action, args: ctx.params }) ??
+    "local";
   const supportsCanonicalGatewayDelivery =
-    Boolean(ctx.input.messageActionAuthorization?.scheduled && ctx.gateway.request) &&
-    channelPlugin.outbound?.deliveryMode === "gateway" &&
+    (executionMode === "gateway" ||
+      (Boolean(ctx.input.messageActionAuthorization?.scheduled && ctx.gateway.request) &&
+        channelPlugin.outbound?.deliveryMode === "gateway")) &&
     ((params.action === "send" &&
-      Boolean(channelPlugin.message?.send?.text || channelPlugin.outbound.sendText)) ||
-      (params.action === "poll" && Boolean(channelPlugin.outbound.sendPoll))) &&
+      Boolean(channelPlugin.message?.send?.text || channelPlugin.outbound?.sendText)) ||
+      (params.action === "poll" && Boolean(channelPlugin.outbound?.sendPoll))) &&
     (!channelPlugin.actions?.handleAction ||
       channelPlugin.actions.supportsAction?.({ action: params.action }) === false);
   if (!channelPlugin.actions?.handleAction && !supportsCanonicalGatewayDelivery) {
     return null;
   }
-  const executionMode =
-    channelPlugin.actions?.resolveExecutionMode?.({ action: params.action }) ?? "local";
   if (executionMode !== "gateway" && !supportsCanonicalGatewayDelivery) {
     return null;
   }

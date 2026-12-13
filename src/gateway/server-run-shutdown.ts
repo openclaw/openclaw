@@ -3,6 +3,7 @@ import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
+import { resolveShutdownReserveMs } from "../infra/gateway-shutdown-budget.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasGatewayContextOwner } from "../plugins/runtime/gateway-request-scope.js";
 import { getProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
@@ -50,11 +51,11 @@ export async function prepareGatewayRunShutdown(
   const effects = captureGatewaySessionWorkAdmissionInterruption(params.resolveGatewayContext);
   const persistence = new AbortController();
   const notices: RestartResumeNotice[] = [];
-  // Leave time for abort finalizers and resource retirement within the owner's deadline.
   const budget = getProcessCleanupBudget();
   const remainingCleanupMs = () =>
-    budget ? Math.min(10_000, Math.max(0, budget.deadline - performance.now())) : 1_000;
-  const persistenceMs = remainingCleanupMs();
+    budget ? Math.max(0, budget.deadline - performance.now()) : 1_000;
+  const remainingMs = remainingCleanupMs();
+  const persistenceMs = budget ? remainingMs - resolveShutdownReserveMs(remainingMs) : remainingMs;
   let failure: { error: unknown } | undefined;
   try {
     await raceWithTimeout(
@@ -122,7 +123,7 @@ export async function prepareGatewayRunShutdown(
   const reason = createAgentRunRestartAbortError();
   params.cancelReceivedWork?.(reason);
   const interrupted = effects.interrupt(reason);
-  const subagentMs = remainingCleanupMs();
+  const subagentMs = Math.min(10_000, remainingCleanupMs());
   try {
     await raceWithTimeout(
       () => subagents,

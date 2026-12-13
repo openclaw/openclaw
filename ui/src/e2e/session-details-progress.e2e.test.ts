@@ -118,7 +118,7 @@ suite.define(() => {
         });
         await options.waitFor();
         await page
-          .getByText("Could not clear saved progress card.", { exact: true })
+          .getByText("Couldn’t confirm that saved progress was cleared.", { exact: true })
           .first()
           .waitFor();
         expect(await composer.inputValue()).toBe("Keep these edits.");

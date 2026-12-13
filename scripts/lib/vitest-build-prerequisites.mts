@@ -100,6 +100,12 @@ const runtimeConsumers: readonly {
     dir: "extensions",
   })),
   {
+    file: "src/entry.release-launcher.test.ts",
+    configs: ["test/vitest/vitest.unit.config.ts", "test/vitest/vitest.unit-src.config.ts"],
+    mode: "runtime",
+    dir: "",
+  },
+  {
     file: "src/node-host/linux-node-plugin.integration.test.ts",
     configs: ["test/vitest/vitest.unit.config.ts", "test/vitest/vitest.unit-src.config.ts"],
     mode: "runtime",

@@ -11,6 +11,7 @@ import type { WorkerExecutionMode } from "../../plugins/types.js";
 import {
   NODE_WORKSPACE_DRAIN_COMMAND,
   parseNodeWorkerWorkspaceExecResult,
+  type NodeWorkerWorkspaceExecInput,
 } from "../../worker/node-workspace-protocol.js";
 import type {
   NodeWorkerSupervisorNodeProof,
@@ -62,6 +63,7 @@ export async function stopNodeWorkerWorkspaceOwner(
   owner: {
     executionMode: WorkerExecutionMode;
     drainLocalWork?: () => Promise<void>;
+    nativeWorkspaceLeases?: Map<string, NodeWorkerWorkspaceExecInput>;
   },
   params: NodeWorkerWorkspaceDrainRequest,
   reason?: WorkerTunnelStopReason,
@@ -83,6 +85,42 @@ export async function stopNodeWorkerWorkspaceOwner(
       ? run("drain", drainNodeWorkerWorkspace)
       : undefined;
   await joinWorkerTunnelStops([stopped, stopped.then(drain, drain)]);
+  if (reason === "provider-destroying" || reason === "provider-destroyed") {
+    return;
+  }
+  for (const [nonce, acquisition] of owner.nativeWorkspaceLeases ?? []) {
+    const signal = AbortSignal.any([
+      AbortSignal.timeout(params.timeoutMs),
+      ...(params.signal ? [params.signal] : []),
+    ]);
+    const { transport, node } = await params.findNode(signal);
+    const result = await raceNodeWorkerOperation(
+      transport.invoke({
+        node,
+        command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
+        params: { ...acquisition, quiescence: { action: "release", nonce } },
+        timeoutMs: params.timeoutMs,
+        signal,
+        isDispatchAuthorized: params.isAuthorized,
+      }),
+      signal,
+    );
+    if (!result.ok) {
+      const code = result.error?.code ?? "UNAVAILABLE";
+      const message = `Workspace cleanup failed (${code}). Reconnect the device and retry Stop.`;
+      throw RETRYABLE_NODE_WORKER_TRANSPORT_CODES.has(code)
+        ? new WorkerTunnelOwnerDisconnectedError(message)
+        : new Error(message);
+    }
+    if (!params.isAuthorized()) {
+      throw new Error("Node workspace cleanup authority closed");
+    }
+    const parsed = parseNodeWorkerWorkspaceExecResult(JSON.parse(result.payloadJSON ?? "null"));
+    if (parsed?.termination !== "exit" || parsed.code !== 0) {
+      throw new Error("Workspace cleanup was not confirmed. Reconnect the device and retry Stop.");
+    }
+    owner.nativeWorkspaceLeases?.delete(nonce);
+  }
 }
 
 /** Cancellation is only a request. This acknowledgement joins the node's physical workspace queue. */

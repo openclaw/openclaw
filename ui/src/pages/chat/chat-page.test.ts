@@ -761,8 +761,7 @@ describe("chat page split layout host", () => {
           ".chat-split-view__drop-indicator--center",
         ),
       );
-      expect(indicator.style.left).toBe("0px");
-      expect(indicator.style.top).toBe("0px");
+      expect(indicator.style.transform).toBe("translate(0px, 0px)");
 
       dispatchSessionDrag(header, "dragover", 105);
       if (ending === "hidden") {

@@ -268,15 +268,29 @@ public final class OpenClawQuestionCardModel: Identifiable {
         return max(0, Double(self.record.expiresatms) / 1000 - date.timeIntervalSince1970)
     }
 
-    public func terminalSummaryText(for question: Question) -> String {
+    /// The card's title: the question itself when it asks one, otherwise the agent's message.
+    public var cardTitle: String {
+        if self.record.questions.count == 1, let question = self.record.questions.first {
+            return question.question
+        }
+        return self.record.message ?? self.record.questions.first?.question ?? ""
+    }
+
+    /// The answer a settled question shows, by option label. Nil when it was not answered or is secret.
+    public func terminalAnswer(for question: Question) -> String? {
+        let status = self.status()
+        guard status == .answered || status == .answeredElsewhere else { return nil }
         // Secret questions never echo answer text into the persisted timeline;
         // the record only carries a synthetic marker, but masking here keeps the
         // summary honest for every secret producer, not just store-bound ones.
-        let echoedAnswers = question.issecret == true
-            ? nil
-            : self.answerValues(questionID: question.questionid)?.map { value in
-                question.options.first(where: { ($0.value ?? $0.label) == value })?.label ?? value
-            }.joined(separator: ", ")
+        guard question.issecret != true else { return nil }
+        return self.answerValues(questionID: question.questionid)?.map { value in
+            question.options.first(where: { ($0.value ?? $0.label) == value })?.label ?? value
+        }.joined(separator: ", ")
+    }
+
+    public func terminalSummaryText(for question: Question) -> String {
+        let echoedAnswers = self.terminalAnswer(for: question)
         return switch self.status() {
         case .answered:
             echoedAnswers ?? String(localized: "Answered")
@@ -364,6 +378,176 @@ struct OpenClawQuestionCard: View {
         }
     }
 
+    #if os(iOS)
+    private var pendingCard: some View {
+        let status = self.model.status()
+        let title = self.model.cardTitle
+        return OpenClawDecisionCard(Text(verbatim: title), error: self.model.errorText) {
+            OpenClawQuestionCountdown(model: self.model, onExpire: self.onExpire)
+        } content: {
+            VStack(alignment: .leading, spacing: 12) {
+                if let message = self.model.record.message, message != title {
+                    QuestionMessageText(message: message)
+                        .foregroundStyle(OpenClawChatTheme.muted)
+                        .padding(.horizontal, 2)
+                }
+                ForEach(self.model.record.questions, id: \.questionid) { question in
+                    self.choices(question, showsQuestion: question.question != title)
+                }
+            }
+        } footer: {
+            Button {
+                Task { await self.onSkip(self.model) }
+            } label: {
+                if self.model.isSkipping {
+                    Text("Skipping…")
+                } else {
+                    Text("Skip")
+                }
+            }
+            .buttonStyle(OpenClawDecisionButtonStyle.quiet)
+            .disabled(status == .submitting)
+            Button {
+                Task { await self.onSubmit(self.model) }
+            } label: {
+                if status == .submitting, !self.model.isSkipping {
+                    Text("Submitting…")
+                } else {
+                    Text("Submit")
+                }
+            }
+            .buttonStyle(OpenClawDecisionButtonStyle.prominent)
+            .disabled(!self.model.canSubmit || status == .submitting)
+        }
+    }
+
+    /// Settled, each question stays in the history as an activity line with the outcome in words.
+    private var terminalSummary: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(self.model.record.questions, id: \.questionid) { question in
+                let answer = self.model.terminalAnswer(for: question)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    ChatToolRowLabel(asset: answer == nil ? "shieldQuestion" : "shieldCheck") {
+                        Text(Self.summaryLine(header: question.header, answer: answer))
+                    }
+                    Spacer(minLength: 8)
+                    if answer == nil {
+                        Text(self.model.terminalSummaryText(for: question))
+                            .font(OpenClawChatTypography.body(size: 13, weight: .regular, relativeTo: .footnote))
+                            .foregroundStyle(Color(uiColor: OpenClawIOSBrand.tertiaryText))
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Question summary")
+    }
+
+    private static func summaryLine(header: String, answer: String?) -> AttributedString {
+        guard let answer else { return AttributedString(header) }
+        var line = AttributedString("\(header): ")
+        var value = AttributedString(answer)
+        value.font = OpenClawChatTypography.body(
+            size: OpenClawChatTypography.transcriptBodySize,
+            weight: .medium,
+            relativeTo: .body)
+        value.foregroundColor = OpenClawChatTheme.muted
+        line.append(value)
+        return line
+    }
+
+    private func choices(_ question: Question, showsQuestion: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if showsQuestion {
+                Text(verbatim: question.question)
+                    .font(OpenClawChatTypography.body(size: 15, weight: .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(Color(uiColor: OpenClawIOSBrand.strongText))
+                    .padding(.horizontal, 2)
+            }
+            if let store = question.secretstore {
+                self.secretStoreConsent(question: question, store: store)
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(question.options.enumerated()), id: \.element.label) { index, option in
+                    if index > 0 { QuestionChoiceSeparator() }
+                    self.choiceRow(question: question, option: option)
+                }
+                if question.options.isEmpty || question.isother == true {
+                    if !question.options.isEmpty { QuestionChoiceSeparator() }
+                    self.otherRow(question)
+                }
+            }
+            .openClawDecisionWell()
+        }
+    }
+
+    private func choiceRow(question: Question, option: QuestionOption) -> some View {
+        let value = option.value ?? option.label
+        let selected = self.model.selectedOptions[question.questionid]?.contains(value) == true
+        return Button {
+            self.model.toggleOption(questionID: question.questionid, value: value)
+        } label: {
+            HStack(spacing: QuestionChoiceMetrics.markerSpacing) {
+                QuestionChoiceMarker(isMultiSelect: question.multiselect == true, isSelected: selected)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: option.label)
+                        .font(OpenClawChatTypography.body(
+                            size: OpenClawDecisionCardMetrics.textSize,
+                            weight: .regular,
+                            relativeTo: .subheadline))
+                        .foregroundStyle(Color(uiColor: OpenClawIOSBrand.strongText))
+                    if let description = option.description, !description.isEmpty {
+                        Text(verbatim: description)
+                            .font(OpenClawChatTypography.body(size: 13, weight: .regular, relativeTo: .footnote))
+                            .foregroundStyle(Color(uiColor: OpenClawIOSBrand.tertiaryText))
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .modifier(QuestionChoiceRowLayout())
+        }
+        .buttonStyle(.plain)
+        .disabled(self.model.status() != .pending)
+        .accessibilityLabel(option.label)
+        .accessibilityValue(selected ? "Selected" : "Not selected")
+    }
+
+    /// The last row: the free answer. Alone, without choices above it, it needs no marker.
+    private func otherRow(_ question: Question) -> some View {
+        let text = Binding(
+            get: { self.model.otherText[question.questionid] ?? "" },
+            set: { self.model.setOtherText(questionID: question.questionid, value: $0) })
+        return HStack(spacing: QuestionChoiceMetrics.markerSpacing) {
+            if !question.options.isEmpty {
+                QuestionChoiceMarker(
+                    isMultiSelect: question.multiselect == true,
+                    isSelected: !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            if question.issecret == true {
+                // Secret answers must never render on screen: masked entry, no
+                // autocorrect/prediction capture, same submit path as free text.
+                SecureField(text: text) {
+                    Text("Secret value")
+                }
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .accessibilityLabel("Secret value")
+            } else {
+                TextField("Other answer", text: text, axis: .vertical)
+                    .accessibilityLabel("Other answer")
+            }
+        }
+        .font(OpenClawChatTypography.body(
+            size: OpenClawDecisionCardMetrics.textSize,
+            weight: .regular,
+            relativeTo: .subheadline))
+        .foregroundStyle(Color(uiColor: OpenClawIOSBrand.strongText))
+        .disabled(self.model.status() != .pending)
+        .modifier(QuestionChoiceRowLayout())
+    }
+    #else
     private var pendingCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let message = self.model.record.message {
@@ -465,55 +649,6 @@ struct OpenClawQuestionCard: View {
         #endif
     }
 
-    private func secretStoreConsent(
-        question: Question,
-        store: QuestionSecretStoreBinding) -> some View
-    {
-        let protectedSecret = store.kind.value as? String == "secret"
-        let agent = self.model.record.agentid ?? String(localized: "Unknown")
-        let session = self.model.record.sessionkey ?? String(localized: "Unknown")
-        let kind = protectedSecret ? String(localized: "Protected secret") :
-            String(localized: "Agent-readable environment")
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(String(format: String(localized: "Requested by %@ • %@"), agent, session))
-                .font(OpenClawChatTypography.caption)
-                .foregroundStyle(.secondary)
-            Text(String(format: String(localized: "Stores %@ as %@"), store.name, kind))
-                .font(OpenClawChatTypography.body)
-            if let reason = store.reason, !reason.isEmpty {
-                Text(reason).font(OpenClawChatTypography.body)
-            }
-            if let existing = question.secretstoreexisting {
-                let updated = Date(timeIntervalSince1970: Double(existing.updatedatms) / 1000)
-                    .formatted(date: .abbreviated, time: .shortened)
-                Text(String(format: String(localized: "Replaces %@ — last updated %@"), store.name, updated))
-                    .font(OpenClawChatTypography.captionSemiBold)
-                    .foregroundStyle(OpenClawChatTheme.danger)
-                if let updatedBy = existing.updatedby {
-                    Text(String(format: String(localized: "Updated by %@"), updatedBy))
-                        .font(OpenClawChatTypography.caption)
-                }
-            }
-            if protectedSecret {
-                Text("Allowed HTTPS hosts").font(OpenClawChatTypography.captionSemiBold)
-                TextField(text: self.$model.secretStoreAllowedHostsText, axis: .vertical) {
-                    Text("api.example.com, uploads.example.com").font(OpenClawChatTypography.body)
-                }
-                .font(OpenClawChatTypography.body)
-                .textFieldStyle(.roundedBorder)
-                .autocorrectionDisabled()
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-                .disabled(self.model.status() != .pending)
-                .accessibilityLabel("Allowed HTTPS hosts")
-                Text("Exact HTTPS hosts, separated by commas or spaces. Empty allows config SecretRefs only.")
-                    .font(OpenClawChatTypography.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
     private func optionRow(question: Question, option: QuestionOption) -> some View {
         let selected = self.model.selectedOptions[question.questionid]?.contains(option.value ?? option.label) == true
         return Button {
@@ -593,6 +728,57 @@ struct OpenClawQuestionCard: View {
         }
     }
 
+    #endif
+
+    private func secretStoreConsent(
+        question: Question,
+        store: QuestionSecretStoreBinding) -> some View
+    {
+        let protectedSecret = store.kind.value as? String == "secret"
+        let agent = self.model.record.agentid ?? String(localized: "Unknown")
+        let session = self.model.record.sessionkey ?? String(localized: "Unknown")
+        let kind = protectedSecret ? String(localized: "Protected secret") :
+            String(localized: "Agent-readable environment")
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(String(format: String(localized: "Requested by %@ • %@"), agent, session))
+                .font(OpenClawChatTypography.caption)
+                .foregroundStyle(.secondary)
+            Text(String(format: String(localized: "Stores %@ as %@"), store.name, kind))
+                .font(OpenClawChatTypography.body)
+            if let reason = store.reason, !reason.isEmpty {
+                Text(reason).font(OpenClawChatTypography.body)
+            }
+            if let existing = question.secretstoreexisting {
+                let updated = Date(timeIntervalSince1970: Double(existing.updatedatms) / 1000)
+                    .formatted(date: .abbreviated, time: .shortened)
+                Text(String(format: String(localized: "Replaces %@ — last updated %@"), store.name, updated))
+                    .font(OpenClawChatTypography.captionSemiBold)
+                    .foregroundStyle(OpenClawChatTheme.danger)
+                if let updatedBy = existing.updatedby {
+                    Text(String(format: String(localized: "Updated by %@"), updatedBy))
+                        .font(OpenClawChatTypography.caption)
+                }
+            }
+            if protectedSecret {
+                Text("Allowed HTTPS hosts").font(OpenClawChatTypography.captionSemiBold)
+                TextField(text: self.$model.secretStoreAllowedHostsText, axis: .vertical) {
+                    Text("api.example.com, uploads.example.com").font(OpenClawChatTypography.body)
+                }
+                .font(OpenClawChatTypography.body)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                .disabled(self.model.status() != .pending)
+                .accessibilityLabel("Allowed HTTPS hosts")
+                Text("Exact HTTPS hosts, separated by commas or spaces. Empty allows config SecretRefs only.")
+                    .font(OpenClawChatTypography.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     #if os(macOS)
     private func handleNumberKey(
         _ keyPress: KeyPress,
@@ -622,9 +808,69 @@ private struct QuestionMessageText: View {
             styled.append(span)
         }
         return Text(styled.characters.isEmpty ? AttributedString(self.message) : styled)
-            .font(OpenClawChatTypography.body)
+            #if os(iOS)
+                .font(OpenClawChatTypography.body(
+                    size: OpenClawDecisionCardMetrics.textSize,
+                    weight: .regular,
+                    relativeTo: .subheadline))
+            #else
+                .font(OpenClawChatTypography.body)
+            #endif
     }
 }
+
+#if os(iOS)
+private enum QuestionChoiceMetrics {
+    static let markerWidth: CGFloat = 22
+    static let markerSpacing: CGFloat = 10
+    static let rowInset: CGFloat = 12
+}
+
+private struct QuestionChoiceMarker: View {
+    let isMultiSelect: Bool
+    let isSelected: Bool
+
+    private var symbol: String {
+        switch (self.isMultiSelect, self.isSelected) {
+        case (true, true): "checkmark.square.fill"
+        case (true, false): "square"
+        case (false, true): "largecircle.fill.circle"
+        case (false, false): "circle"
+        }
+    }
+
+    var body: some View {
+        Image(systemName: self.symbol)
+            .font(.system(size: 15))
+            .foregroundStyle(Color(uiColor: self.isSelected ? OpenClawIOSBrand.strongText : OpenClawIOSBrand
+                    .tertiaryText))
+            .frame(width: QuestionChoiceMetrics.markerWidth)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A choice row is at least 44 pt tall, the cell's touch height.
+private struct QuestionChoiceRowLayout: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, QuestionChoiceMetrics.rowInset)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, minHeight: OpenClawDecisionCardMetrics.rowHeight, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+}
+
+/// Rows are separated from the text column on, past the marker, like a system list.
+private struct QuestionChoiceSeparator: View {
+    var body: some View {
+        Divider()
+            .padding(
+                .leading,
+                QuestionChoiceMetrics.rowInset + QuestionChoiceMetrics.markerWidth + QuestionChoiceMetrics
+                    .markerSpacing)
+    }
+}
+#endif
 
 private struct OpenClawQuestionCountdown: View {
     let model: OpenClawQuestionCardModel
@@ -635,8 +881,10 @@ private struct OpenClawQuestionCountdown: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let seconds = self.model.remainingSeconds(at: context.date)
             Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
-                .font(OpenClawChatTypography.caption)
-                .foregroundStyle(.secondary)
+                #if os(macOS)
+                    .font(OpenClawChatTypography.caption)
+                    .foregroundStyle(.secondary)
+                #endif
                 // A forward wall-clock jump can beat the scheduled expiry task. Notify the same owner once.
                 .onChange(of: seconds == 0, initial: true) { _, expired in
                     if expired { self.onExpire(self.model) }

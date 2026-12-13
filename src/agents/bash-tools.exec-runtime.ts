@@ -8,7 +8,6 @@ import {
 } from "../infra/diagnostic-tool-execution-liveness.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import {
-  DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   resolveExecApprovalAllowedDecisions,
   type ExecApprovalDecision,
 } from "../infra/exec-approvals.js";
@@ -110,9 +109,6 @@ export const DEFAULT_PENDING_MAX_OUTPUT = clampWithDefault(
 /** Fallback PATH used when the process environment has no PATH. */
 export const DEFAULT_PATH =
   process.env.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-export const DEFAULT_APPROVAL_TIMEOUT_MS = DEFAULT_EXEC_APPROVAL_TIMEOUT_MS;
-/** Gateway request timeout for approval registration/wait calls. */
-export const DEFAULT_APPROVAL_REQUEST_TIMEOUT_MS = DEFAULT_APPROVAL_TIMEOUT_MS + 10_000;
 const DEFAULT_APPROVAL_RUNNING_NOTICE_MS = 10_000;
 const APPROVAL_SLUG_LENGTH = 8;
 
@@ -245,6 +241,7 @@ export async function runExecProcess({
   requestOwners?: readonly ExecRequestOwner[];
   scopeKey?: string;
   sessionKey?: string;
+  startedByRunId?: string;
   runtimePolicySessionKey?: string;
   agentId?: string;
   /** Start-time routing policy for detached exec system events. */
@@ -305,6 +302,7 @@ export async function runExecProcess({
         title: opts.title,
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
+        startedByRunId: opts.startedByRunId,
         sandboxContainerName: opts.sandbox?.containerName,
         cleanupMs: resolveProcessCleanupMs(opts.cleanupMs),
         agentId: opts.agentId,
@@ -509,7 +507,10 @@ export async function runExecProcess({
           message: joinExecFailureOutput(outcome.message, detail),
           reason: joinExecFailureOutput(outcome.reason, detail),
         };
-        logWarn(`exec: finalization after process failure failed (${detail}).`);
+        const owner = opts.sessionKey ? `, agent session ${opts.sessionKey}` : "";
+        logWarn(
+          `exec: finalization after process failure failed (${detail}); process session ${sessionId}${owner}.`,
+        );
       }
       // Failed commands retain cleanup failures in the same bounded tool output.
       appendOutput(session, "stderr", `\n${detail}\n`);

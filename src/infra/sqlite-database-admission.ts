@@ -186,7 +186,7 @@ export function settleSqliteDatabaseAdmissionPublication(database: DatabaseSync)
   }
   const record = admission(database);
   if (record) {
-    exchange(record, undefined, true);
+    exchange(record, undefined, "changed");
   }
   return true;
 }
@@ -255,7 +255,7 @@ function retainConnection(database: DatabaseSync, record: Admission): Admission 
       let retained = false;
       try {
         if (publish) {
-          exchange(current);
+          exchange(current, undefined, "references");
         }
         if (!isRetired(current)) {
           state.connections.set(database, current);
@@ -300,14 +300,14 @@ export function releaseSqliteDatabaseAdmission(database: DatabaseSync): void {
 
 function retainReference(record: Admission): void {
   if (state.registry.changeReferences(record, 1)) {
-    exchange(record);
+    exchange(record, undefined, "references");
   }
 }
 
 function releaseReference(record: Admission): void {
   if (state.registry.changeReferences(record, -1)) {
     state.localSchemaRevisions.delete(record.identity);
-    exchange(record);
+    exchange(record, undefined, "references");
   }
 }
 

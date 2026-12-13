@@ -202,8 +202,12 @@ describe("CommandPalette pending searches", () => {
   );
 
   it.each([
-    ["partial", {}, "Couldn’t search messages"],
-    ["model failure", {}, "Couldn’t search models"],
+    [
+      "partial",
+      {},
+      "OpenClaw couldn’t search messages. You can still search session titles and details.",
+    ],
+    ["model failure", {}, "OpenClaw couldn’t load the model list. Edit your search to try again."],
     ["indexing", { indexing: true }, "Results may be incomplete. Search again shortly."],
   ] as const)(
     "does not announce empty success for %s transcript results",
@@ -460,7 +464,7 @@ describe("CommandPalette session search", () => {
     expect(items[1]?.textContent).toContain("Unrelated title");
     expect(items[1]?.textContent).toContain("needle appears only in the conversation body");
     expect(palette.textContent).not.toMatch(
-      /Search notices|may be incomplete|Couldn’t search sessions/,
+      /Search notices|may be incomplete|OpenClaw couldn’t finish the search/,
     );
     findPaletteOption(palette, "needle")!.click();
     expect(palette.onSelectSession).toHaveBeenCalledWith("agent:main:metadata");

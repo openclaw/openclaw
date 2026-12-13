@@ -1,5 +1,6 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import {
+  formatSharedInstallGatewayFailure,
   formatUpdateFailureFact,
   selectUpdateFailureReportSteps,
 } from "./update-failure-facts-format.js";
@@ -213,6 +214,7 @@ export function renderUpdateRunSummary(
           : keptServing && run.verification.serviceRunning
             ? run.verification.runningVersion
             : undefined);
+    const sharedGatewayBlocker = formatSharedInstallGatewayFailure(run);
     const stepName = failedStep ? ` Failed step: ${failedStep.step}.` : "";
     return [
       headline,
@@ -223,10 +225,14 @@ export function renderUpdateRunSummary(
               : `The previous version (${serving}) is still serving.`,
           ]
         : []),
-      `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE} (${reason}).${detail ? ` ${detail}` : ""}${stepName}`,
-      run.origin?.nextAction && !options.manualCommand
-        ? `Next: ${run.origin.nextAction.replace(/\s+/gu, " ")}`
-        : nextStep,
+      sharedGatewayBlocker
+        ? `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE}. ${sharedGatewayBlocker}`
+        : `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE} (${reason}).${detail ? ` ${detail}` : ""}${stepName}`,
+      sharedGatewayBlocker && !options.manualCommand
+        ? UPDATE_RUN_DETAILS
+        : run.origin?.nextAction && !options.manualCommand
+          ? `Next: ${run.origin.nextAction.replace(/\s+/gu, " ")}`
+          : nextStep,
     ].join("\n");
   }
   const repaired = run.steps
@@ -292,8 +298,9 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
         )) &&
       [...FAILED_PHASE_DESCRIPTIONS.values(), UNKNOWN_FAILED_PHASE].some(
         (description) =>
-          failure.startsWith(`${operation} failed ${description} (`) &&
-          /\)\.(?: .+)?$/u.test(failure),
+          (failure.startsWith(`${operation} failed ${description} (`) &&
+            /\)\.(?: .+)?$/u.test(failure)) ||
+          failure.startsWith(`${operation} failed ${description}. `),
       )
     ) {
       return true;

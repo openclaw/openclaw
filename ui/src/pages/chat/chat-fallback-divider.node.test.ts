@@ -83,6 +83,10 @@ describe("model fallback transcript dividers", () => {
   });
 
   it("shows a different fallback, restoration and later reuse of the same fallback", () => {
+    const requestedSpeedNotice = {
+      ...notice,
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, requestedFastMode: false },
+    };
     const restored = {
       ...notice,
       timestamp: 4000,
@@ -90,6 +94,7 @@ describe("model fallback transcript dividers", () => {
       openclawDeliveryMirror: {
         kind: "model-fallback",
         phase: "restored",
+        requestedFastMode: "ultrafast",
         runId: "run-2",
         fromModel: "secondary/model-c",
         toModel: "primary/model-a",
@@ -106,14 +111,18 @@ describe("model fallback transcript dividers", () => {
       timestamp: 5000,
       __openclaw: { id: "switch-3", runId: "run-3", seq: 5 },
     };
-    const history = [notice, other, restored, again];
+    const history = [requestedSpeedNotice, other, restored, again];
     const items = buildItems({ messages: structuredClone(history) });
     expect(items.filter((item) => item.kind === "divider")).toEqual([
-      expect.objectContaining({ label: "Model fallback: primary/model-a → secondary/model-b" }),
+      expect.objectContaining({
+        label: "Model fallback: primary/model-a → secondary/model-b",
+        description: "Speed: Standard · Reason: empty response",
+      }),
       expect.objectContaining({ label: "Model fallback: primary/model-a → secondary/model-c" }),
       expect.objectContaining({
         key: expect.stringContaining("restore-1"),
         label: "Returned to selected model: secondary/model-c → primary/model-a",
+        description: "Speed: Ultrafast",
         timestamp: 4000,
       }),
       expect.objectContaining({

@@ -154,10 +154,12 @@ export type Admission = {
   writeScopes: Map<string, ScopedWriteRevision>;
   writeScopeRevision: number;
   /** Each worker shares its handle count and unsettled native-write count. */
-  references: Map<number, SharedArrayBuffer>;
-  facts: Map<string, AdmissionFact>;
+  references: ReadonlyMap<number, SharedArrayBuffer>;
+  facts: ReadonlyMap<string, AdmissionFact>;
 };
-type AdmissionSnapshot = Omit<Admission, "writeScopes"> & { writeScopes: WriteScopeBuckets };
+type AdmissionSnapshot = Readonly<Omit<Admission, "writeScopes">> & {
+  readonly writeScopes: readonly ReadonlyMap<string, ScopedWriteRevision>[];
+};
 export type SqliteDatabaseAdmissions = AdmissionSnapshot[];
 type AdmissionPublications = Map<Admission, string[] | undefined>;
 export type SqliteDatabaseAdmissionKey<T> = {
@@ -247,7 +249,7 @@ export function publishSqliteDatabaseFact(
   }
   const current = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
   Atomics.store(new Int32Array(current), 0, 1);
-  record.facts.set(key.name, {
+  record.facts = new Map(record.facts).set(key.name, {
     ...value,
     revision,
     schemaDependent: key.schemaDependent === true,
@@ -278,18 +280,22 @@ const EMPTY_WRITE_SCOPE_BUCKETS = Array.from(
 );
 type WriteScopeBuckets = typeof EMPTY_WRITE_SCOPE_BUCKETS;
 type PublishedAdmission = {
-  metadata: Omit<Admission, "writeScopes">;
+  owner: Admission;
   writeScopes: WriteScopeBuckets;
   snapshot: AdmissionSnapshot;
 };
+const NO_SCOPE_KEYS: readonly string[] = [];
 
 function snapshotWriteScopes(
   current: Admission["writeScopes"],
   previous: WriteScopeBuckets = EMPTY_WRITE_SCOPE_BUCKETS,
   keys?: readonly string[],
 ): WriteScopeBuckets {
-  let buckets = previous;
+  let buckets: WriteScopeBuckets = previous;
   const retention = scopeRetention.get(current);
+  if (keys?.length === 0 && !retention?.retired.size) {
+    return previous;
+  }
   const visit = (value: ScopedWriteRevision | undefined, key: string) => {
     let hash = 0;
     for (let index = 0; index < key.length; index++) {
@@ -333,7 +339,7 @@ function snapshotWriteScopes(
 
 export type SqliteDatabaseAdmissionCursor = {
   revision: number;
-  records: WeakMap<SharedArrayBuffer, PublishedAdmission>;
+  records: WeakMap<Admission, PublishedAdmission>;
 };
 
 export function createSqliteDatabaseAdmissionCursor(): SqliteDatabaseAdmissionCursor {
@@ -353,6 +359,7 @@ export class SqliteDatabaseAdmissionRegistry {
   private readonly published = new Map<string, PublishedAdmission>();
   private readonly scopeSweeps = new WeakMap<Admission, number>();
   readonly descriptors = new Map<string, SqliteDatabaseDescriptorCustody>();
+  private bootstrap: SqliteDatabaseAdmissions = [];
   private revision = 0;
   private retainProcessFacts = true;
 
@@ -364,7 +371,7 @@ export class SqliteDatabaseAdmissionRegistry {
     const previous = record.references.get(threadId);
     const references = previous ?? new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT);
     if (!previous) {
-      record.references.set(threadId, references);
+      record.references = new Map(record.references).set(threadId, references);
     }
     const count = Atomics.add(new Int32Array(references), 0, change) + change;
     if (count !== (change === 1 ? 1 : 0)) {
@@ -373,10 +380,7 @@ export class SqliteDatabaseAdmissionRegistry {
     if (change === -1) {
       this.retireUnreferenced(record);
     }
-    // A published cell already exposes its count. Workers still report boundary
-    // transitions so the host can acknowledge an open or retire the final borrow.
     if (
-      threadId !== 0 ||
       !previous ||
       isSqliteDatabaseAdmissionRetired(record) ||
       this.scopeSweeps.get(record) !== readSqliteDatabaseGeneration(record, "writeScopeRevision")
@@ -395,18 +399,18 @@ export class SqliteDatabaseAdmissionRegistry {
         return;
       }
     }
-    for (const [name, fact] of record.facts) {
-      if (
-        !this.retainProcessFacts ||
-        fact.lifetime !== "process" ||
-        !isSqliteDatabaseAdmissionFactCurrent(record, fact)
-      ) {
-        record.facts.delete(name);
+    const custody = this.descriptors.get(record.identity);
+    const facts = new Map<string, AdmissionFact>();
+    if (this.retainProcessFacts) {
+      for (const [name, fact] of record.facts) {
+        if (fact.lifetime === "process" && isSqliteDatabaseAdmissionFactCurrent(record, fact)) {
+          facts.set(name, fact);
+        }
       }
     }
-    const custody = this.descriptors.get(record.identity);
+    record.facts = facts;
     if (custody) {
-      custody.facts = record.facts;
+      custody.facts = facts;
     }
     // Row facts and receipts retire; shared-owner physical facts can stay with descriptor custody.
     Atomics.compareExchange(
@@ -438,6 +442,9 @@ export class SqliteDatabaseAdmissionRegistry {
   }
 
   observeLocation(location: string, identity: string | undefined): void {
+    if (identity !== undefined && this.locations.get(location) === identity) {
+      return;
+    }
     const pathname = normalizeDatabasePath(path.resolve(location));
     if (identity === undefined) {
       this.locations.delete(pathname);
@@ -447,16 +454,20 @@ export class SqliteDatabaseAdmissionRegistry {
   }
 
   forLocation(location: string): Admission | undefined {
-    return this.forPathname(normalizeDatabasePath(path.resolve(location)));
+    return this.forIdentity(
+      this.locations.get(location) ??
+        this.locations.get(normalizeDatabasePath(path.resolve(location))),
+    );
   }
 
   prepareLocation(location: string): () => Admission | undefined {
-    const pathname = normalizeDatabasePath(path.resolve(location));
-    return () => this.forPathname(pathname);
+    const pathname = this.locations.has(location)
+      ? location
+      : normalizeDatabasePath(path.resolve(location));
+    return () => this.forIdentity(this.locations.get(pathname));
   }
 
-  private forPathname(pathname: string): Admission | undefined {
-    const identity = this.locations.get(pathname);
+  forIdentity(identity: string | undefined): Admission | undefined {
     const record = identity === undefined ? undefined : this.records.get(identity);
     return record && !isSqliteDatabaseAdmissionRetired(record) ? record : undefined;
   }
@@ -511,8 +522,18 @@ export class SqliteDatabaseAdmissionRegistry {
 
   retainDescriptor(location: string, descriptor: number, opened: BigIntStats): Admission {
     const retained = this.retainDescriptorCustody(location, descriptor, opened);
+    const identity = readSqliteDatabaseAdmissionIdentity(opened);
+    const current = this.records.get(identity);
+    this.observeLocation(location, identity);
+    if (
+      current &&
+      current.racingDescriptor === retained.racingDescriptor &&
+      !isSqliteDatabaseAdmissionRetired(current)
+    ) {
+      return current;
+    }
     const record: Admission = {
-      identity: readSqliteDatabaseAdmissionIdentity(opened),
+      identity,
       physicalIdentity: {
         key: `file:${opened.dev}:${opened.ino}`,
         birthtime: readDatabaseIdentityBirthtime(opened),
@@ -539,7 +560,6 @@ export class SqliteDatabaseAdmissionRegistry {
     // The first descriptor and custody object remain canonical across generations.
     retained.location = location;
     retained.facts = new Map();
-    this.observeLocation(location, record.identity);
     this.publish(record);
     return record;
   }
@@ -567,80 +587,114 @@ export class SqliteDatabaseAdmissionRegistry {
     return true;
   }
 
-  publish(selected?: Admission | AdmissionPublications, scopeKeys?: readonly string[]): void {
+  publish(
+    selected?: Admission | AdmissionPublications,
+    scopeKeys?: readonly string[],
+    source?: "parent" | "bootstrap",
+  ): void {
     const isBatch = selected instanceof Map;
-    if (selected && !isBatch && this.records.get(selected.identity) !== selected) {
-      return;
-    }
-    // A logical row can retire before another isolate closes its shared custody.
-    // Reclaim closed physical owners even when no logical row remains to point to them.
-    for (const [identity, retained] of this.descriptors) {
-      if (Atomics.load(retained.racingDescriptor, 0) === CLOSED_DESCRIPTOR) {
-        this.descriptors.delete(identity);
+    const scanAll = !selected || source === "bootstrap";
+    if (scanAll) {
+      for (const [identity, custody] of this.descriptors) {
+        if (Atomics.load(custody.racingDescriptor, 0) === CLOSED_DESCRIPTOR) {
+          this.descriptors.delete(identity);
+        }
       }
     }
-    for (const current of this.records.values()) {
-      if (isSqliteDatabaseAdmissionRetired(current)) {
+    let changed = false;
+    const records =
+      selected && source !== "bootstrap"
+        ? isBatch
+          ? selected.keys()
+          : [selected]
+        : this.records.values();
+    for (const current of records) {
+      if (!scanAll && this.records.get(current.identity) !== current) {
+        continue;
+      }
+      const generation = new Int32Array(current.generation);
+      if (isSqliteDatabaseAdmissionRetired(current, generation)) {
         this.forget(current.identity);
         continue;
       }
-      if (selected && selected !== current && !(isBatch && selected.has(current))) {
+      if (scanAll && isBatch && !selected.has(current)) {
         continue;
       }
-      let changed = selected === current || isBatch;
+      let liveReferences: Map<number, SharedArrayBuffer> | undefined;
       for (const [owner, references] of current.references) {
         if (Atomics.load(new Int32Array(references), 0) < 0) {
-          current.references.delete(owner);
-          changed = true;
+          (liveReferences ??= new Map(current.references)).delete(owner);
         }
       }
-      const previous = this.published.get(current.identity);
-      const scopeRevision = readSqliteDatabaseGeneration(current, "writeScopeRevision");
+      current.references = liveReferences ?? current.references;
+      const published = this.published.get(current.identity);
+      const previous = published?.owner === current ? published : undefined;
+      const scopeRevision = Atomics.load(
+        generation,
+        SqliteDatabaseGenerationSlot.writeScopeRevision,
+      );
       const keys = previous && selected ? (isBatch ? selected.get(current) : scopeKeys) : undefined;
       const sweep = keys === undefined && this.scopeSweeps.get(current) !== scopeRevision;
       const writeScopes = snapshotWriteScopes(
         current.writeScopes,
         previous?.writeScopes,
-        keys ?? (sweep ? undefined : []),
+        keys ?? (sweep ? undefined : NO_SCOPE_KEYS),
       );
       // Keyed publications can acknowledge a revision without sweeping remote retirements.
       if (sweep) {
         this.scopeSweeps.set(current, scopeRevision);
       }
-      changed ||= writeScopes !== previous?.writeScopes;
-      if (!changed) {
+      if (threadId === 0) {
+        current.writeScopeRevision = Atomics.load(
+          generation,
+          SqliteDatabaseGenerationSlot.writeScopeRevision,
+        );
+      }
+      const hostRevision =
+        threadId === 0
+          ? Atomics.load(generation, SqliteDatabaseGenerationSlot.hostRevision)
+          : current.hostRevision;
+      const prior = previous?.snapshot;
+      if (
+        prior &&
+        prior.facts === current.facts &&
+        prior.references === current.references &&
+        prior.hostRevision === hostRevision &&
+        prior.writeScopeRevision === current.writeScopeRevision &&
+        prior.cleanCloseRefusal === current.cleanCloseRefusal &&
+        previous?.writeScopes === writeScopes
+      ) {
         continue;
       }
-      if (threadId === 0) {
-        current.writeScopeRevision = readSqliteDatabaseGeneration(current, "writeScopeRevision");
-      }
-      const { writeScopes: _ownedScopes, ...fields } = current;
-      const metadata = {
-        ...fields,
-        facts: new Map(current.facts),
-        references: new Map(current.references),
-        hostRevision:
-          threadId === 0
-            ? readSqliteDatabaseGeneration(current, "hostRevision")
-            : current.hostRevision,
-      };
-      // Clone the immutable buckets directly; receivers install cells into their owned Map.
       const snapshot: AdmissionSnapshot = {
-        ...metadata,
-        writeScopes: writeScopes.filter((bucket) => bucket.size > 0),
+        ...current,
+        hostRevision,
+        writeScopes:
+          previous && writeScopes === previous.writeScopes
+            ? previous.snapshot.writeScopes
+            : writeScopes.filter((bucket) => bucket.size > 0),
       };
-      this.published.set(current.identity, { metadata, writeScopes, snapshot });
+      const publication = { owner: current, writeScopes, snapshot };
+      this.published.set(current.identity, publication);
+      if (
+        source === "parent" &&
+        (!previous || this.exchangeCursor.records.get(current) === previous)
+      ) {
+        this.exchangeCursor.records.set(current, publication);
+      }
+      changed = true;
     }
-    this.revision++;
-    setEnvironmentData(
-      SQLITE_DATABASE_ADMISSIONS_KEY,
-      [...this.published.values()].map((record) => record.snapshot),
-    );
+    if (changed || this.bootstrap.length !== this.published.size) {
+      this.revision++;
+      this.bootstrap = Array.from(this.published.values(), (record) => record.snapshot);
+      setEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY, this.bootstrap);
+    }
   }
 
   capture(
     cursor?: SqliteDatabaseAdmissionCursor,
     scope?: { location?: string; admissions?: readonly Pick<Admission, "identity">[] },
+    notifyReferences?: Admission,
   ): SqliteDatabaseAdmissions {
     const identities = scope
       ? new Set([
@@ -670,25 +724,26 @@ export class SqliteDatabaseAdmissionRegistry {
       cursor.revision = this.revision;
     }
     return records.flatMap((record) => {
-      const previous = cursor.records.get(record.metadata.generation);
-      if (previous === record) {
+      const { owner, snapshot } = record;
+      const previous = cursor.records.get(owner);
+      if (previous === record && notifyReferences !== owner) {
         return [];
       }
-      cursor.records.set(record.metadata.generation, record);
+      cursor.records.set(owner, record);
       // One cursor follows one ordered receiver. Shared cells already carry revocation;
       // resend only replaced entries, not every session's buffer after each publication.
       return [
         previous
           ? {
-              ...record.metadata,
-              facts: changedAdmissionEntries(record.metadata.facts, previous.metadata.facts),
+              ...snapshot,
+              facts: changedAdmissionEntries(snapshot.facts, previous.snapshot.facts),
               writeScopes: [changedWriteScopes(record.writeScopes, previous.writeScopes)],
               references: changedAdmissionEntries(
-                record.metadata.references,
-                previous.metadata.references,
+                snapshot.references,
+                previous.snapshot.references,
               ),
             }
-          : record.snapshot,
+          : snapshot,
       ];
     });
   }
@@ -696,21 +751,30 @@ export class SqliteDatabaseAdmissionRegistry {
   captureExchange(
     scope?: { location?: string; admissions?: readonly Pick<Admission, "identity">[] },
     target?: string | Admission,
+    notifyReferences?: boolean,
   ) {
     return target && typeof target !== "string" && isSqliteDatabaseAdmissionRetired(target)
       ? [{ ...target, facts: new Map(), writeScopes: [], references: new Map() }]
-      : this.capture(this.exchangeCursor, scope);
+      : this.capture(
+          this.exchangeCursor,
+          scope,
+          notifyReferences && typeof target === "object" ? target : undefined,
+        );
   }
 
   resetExchangeCursor(): void {
     this.exchangeCursor = createSqliteDatabaseAdmissionCursor();
   }
 
-  install(admissions: SqliteDatabaseAdmissions): boolean {
+  install(admissions: SqliteDatabaseAdmissions, source?: "parent" | "bootstrap"): boolean {
     let changedRecords: AdmissionPublications | undefined;
     for (const incoming of admissions) {
       let record = this.records.get(incoming.identity);
       if (incoming.descriptorOwner !== 0 || isSqliteDatabaseAdmissionRetired(incoming)) {
+        const custody = this.descriptors.get(incoming.identity);
+        if (custody && Atomics.load(custody.racingDescriptor, 0) === CLOSED_DESCRIPTOR) {
+          this.descriptors.delete(incoming.identity);
+        }
         if (record && isSqliteDatabaseAdmissionRetired(record)) {
           (changedRecords ??= new Map()).set(record, undefined);
         }
@@ -723,9 +787,7 @@ export class SqliteDatabaseAdmissionRegistry {
       if (!record) {
         record = {
           ...incoming,
-          facts: new Map(incoming.facts),
           writeScopes: new Map(),
-          references: new Map(incoming.references),
           hostRevision: undefined,
         };
         this.records.set(incoming.identity, record);
@@ -739,15 +801,16 @@ export class SqliteDatabaseAdmissionRegistry {
         record.cleanCloseRefusal = incoming.cleanCloseRefusal;
         changed = true;
       }
+      let facts: Map<string, AdmissionFact> | undefined;
       for (const [key, fact] of incoming.facts) {
         if (
-          isSqliteDatabaseAdmissionFactCurrent(incoming, fact) &&
-          record.facts.get(key)?.publication !== fact.publication
+          record.facts.get(key)?.publication !== fact.publication &&
+          isSqliteDatabaseAdmissionFactCurrent(incoming, fact)
         ) {
-          record.facts.set(key, fact);
-          changed = true;
+          (facts ??= new Map(record.facts)).set(key, fact);
         }
       }
+      record.facts = facts ?? record.facts;
       let scopeKeys = changedRecords?.get(record);
       for (const bucket of incoming.writeScopes) {
         for (const [key, revision] of bucket) {
@@ -771,7 +834,6 @@ export class SqliteDatabaseAdmissionRegistry {
           }
           retainSqliteDatabaseWriteScope(record, key, revision);
           (scopeKeys ??= []).push(key);
-          changed = true;
         }
       }
       const writeScopeRevision = readSqliteDatabaseGeneration(record, "writeScopeRevision");
@@ -779,12 +841,13 @@ export class SqliteDatabaseAdmissionRegistry {
         changed ||= record.writeScopeRevision !== writeScopeRevision;
         record.writeScopeRevision = writeScopeRevision;
       }
+      let liveReferences: Map<number, SharedArrayBuffer> | undefined;
       for (const [owner, references] of incoming.references) {
         if (!record.references.has(owner) && Atomics.load(new Int32Array(references), 0) >= 0) {
-          record.references.set(owner, references);
-          changed = true;
+          (liveReferences ??= new Map(record.references)).set(owner, references);
         }
       }
+      record.references = liveReferences ?? record.references;
       if (
         threadId !== 0 &&
         incoming.hostRevision !== undefined &&
@@ -796,13 +859,19 @@ export class SqliteDatabaseAdmissionRegistry {
       }
       // Only the host has every borrower's reference cell; worker snapshots can omit later peers.
       this.retireUnreferenced(record);
-      if (changed || isSqliteDatabaseAdmissionRetired(record)) {
+      if (
+        changed ||
+        facts ||
+        liveReferences ||
+        scopeKeys ||
+        isSqliteDatabaseAdmissionRetired(record)
+      ) {
         // Reuse the admitted snapshot; only imported cells need keyed publication.
         (changedRecords ??= new Map()).set(record, scopeKeys);
       }
     }
-    if (changedRecords) {
-      this.publish(changedRecords);
+    if (changedRecords || source === "bootstrap") {
+      this.publish(changedRecords, undefined, source);
     }
     return changedRecords !== undefined;
   }

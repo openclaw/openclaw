@@ -1,5 +1,6 @@
 import type { AgentRuntimeRestrictionErrorDetails } from "../../../../packages/gateway-protocol/src/agent-runtime-restriction-error-details.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { resolvePreferredServerChatModelValue } from "../../lib/chat/model-ref.ts";
@@ -28,11 +29,6 @@ async function confirmChatNativeRuntimeRecovery(
   retriesMessage = false,
 ): Promise<boolean> {
   const { owner, ownsSelection, agentScope } = selection;
-  const explanation = t(`chat.nativeRuntimeRecovery.reasons.${restriction.reason}`, {
-    runtime: restriction.runtimeLabel,
-  });
-  const blocked = () =>
-    setChatError(host, `${explanation} ${t("chat.nativeRuntimeRecovery.chooseAnother")}`);
   const canRecover = () => ownsSelection() && selectionUnchanged();
   try {
     const materializedSessionId = restriction.recovery?.sessionId;
@@ -49,8 +45,9 @@ async function confirmChatNativeRuntimeRecovery(
       return false;
     }
     // Consent is a refusal-only action, not part of ordinary settings or send startup.
-    const { confirmNativeRuntimePermissionRecovery } =
-      await import("./chat-native-runtime-recovery.ts");
+    const { confirmNativeRuntimePermissionRecovery } = await retryControlUiImport(
+      () => import("./chat-native-runtime-recovery.ts"),
+    );
     const recovered = await confirmNativeRuntimePermissionRecovery(
       host,
       targetSessionKey,
@@ -65,7 +62,10 @@ async function confirmChatNativeRuntimeRecovery(
       },
     );
     if (!recovered && canRecover()) {
-      blocked();
+      const explanation = t(`chat.nativeRuntimeRecovery.reasons.${restriction.reason}`, {
+        runtime: restriction.runtimeLabel,
+      });
+      setChatError(host, `${explanation} ${t("chat.nativeRuntimeRecovery.chooseAnother")}`);
     }
     if (!ownsSelection() || !recovered) {
       return false;

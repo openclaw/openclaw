@@ -125,6 +125,7 @@ export type ToolSearchCatalogRef = {
   baselineDirectOnlyToolNames?: ReadonlySet<string>;
   closedTelemetry?: ToolSearchCatalogTelemetry;
   onDispose?: Set<() => void>;
+  recordSearchDiscovery?: (data: { parentToolCallId: string; toolIds: string[] }) => void;
 };
 
 export type ToolSearchCatalogApplyResult = {

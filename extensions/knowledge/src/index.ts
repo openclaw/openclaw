@@ -1,10 +1,17 @@
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
-import { definePluginEntry, buildJsonPluginConfigSchema } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  definePluginEntry,
+  buildJsonPluginConfigSchema,
+  type OpenClawPluginToolFactory,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin-sdk/tool-plugin";
 import { contract } from "./contract.js";
+import { hasMemorySourceSelection } from "./memory-import-sources.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
 import { leanToolResults } from "./tool-results.js";
+
+const isMemoryScribe = (scope: unknown) => scope === "memory" || hasMemorySourceSelection(scope);
 
 const feature = defineFeaturePlugin({
   contract,
@@ -34,13 +41,15 @@ const feature = defineFeaturePlugin({
         !mode && order !== "desc" && input.since ? input : undefined,
     },
   },
-  isToolAvailable(operation, { toolBindings }) {
+  isToolAvailable(operation, { toolBindings, memoryFlush }) {
     switch (operation) {
       case "plan_conversations":
       case "finish_conversation":
         return toolBindings?.knowledge_scribe === "conversations";
       case "memory_import_progress":
-        return toolBindings?.knowledge_scribe === "memory";
+        return isMemoryScribe(toolBindings?.knowledge_scribe);
+      case "remember":
+        return Boolean(memoryFlush) || !hasMemorySourceSelection(toolBindings?.knowledge_scribe);
       default:
         return true;
     }
@@ -66,17 +75,23 @@ const entry = definePluginEntry({
           api.registerTool(factory, options);
           return;
         }
-        api.registerTool((context) => {
+        const create: OpenClawPluginToolFactory = (context) => {
           const registered = factory(context);
           const scribe = context.toolBindings?.knowledge_scribe;
-          if (registered && (scribe === "memory" || scribe === "conversations")) {
+          if (registered && (isMemoryScribe(scribe) || scribe === "conversations")) {
             // Grouped-operation policy metadata belongs to the original tool object.
             for (const tool of Array.isArray(registered) ? registered : [registered]) {
               tool.catalogMode = "direct-only";
             }
           }
           return registered;
-        }, options);
+        };
+        api.registerTool(
+          options?.name === "knowledge_memory_import_progress"
+            ? { contextVersion: 2, create }
+            : create,
+          options,
+        );
       },
     });
   },

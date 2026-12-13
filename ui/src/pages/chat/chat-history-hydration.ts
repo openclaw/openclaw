@@ -24,7 +24,7 @@ import {
 import {
   beginHistoryRequest,
   chatHistoryRequests,
-  getAcceptedChatHistorySession,
+  ownsChatInputHistory,
   ownsHistoryRequest,
   acceptsHistoryResult,
   resetChatHistoryProjection,
@@ -93,7 +93,7 @@ export async function hydrateChatHistory(
   const previousRunId = state.chatRunId;
   // A new pane can already own the dock’s composer before its first history arrives.
   if (
-    (requests.acceptedHistory && !getAcceptedChatHistorySession(state)) ||
+    (requests.acceptedHistory && !ownsChatInputHistory(state)) ||
     requests.windowReset?.isCurrent()
   ) {
     state.resetChatInputHistoryNavigation?.();

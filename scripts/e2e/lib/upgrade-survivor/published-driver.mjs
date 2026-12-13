@@ -40,6 +40,7 @@ import {
 } from "./published-driver-sqlite.mjs";
 import {
   assertPublishedDriverResidentVerification,
+  publishedDriverActivationPath,
   publishedDriverFixtureVersion,
   readPublishedDriverConfigBackup,
   withPublishedDriverUpdate,
@@ -804,11 +805,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       bytes: installedTree.bytes,
       contributors: installedTree.contributors.slice(0, 10),
     });
-    assert.deepEqual(
-      evaluateInstalledPackageBudget(installedTree),
-      [],
-      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
-    );
     assert.equal(fs.readFileSync(orphanSidecar, "utf8"), orphanSidecarBytes);
     if (!observedTarget) {
       await ready("after-ready", port);
@@ -838,33 +834,72 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
     inspectIncognito("incognito-artifacts-after");
     if (sqliteBefore) {
-      const sqliteAfter = inspectPublishedDriverSqlite(state, 2);
-      writeJson("sqlite-after-update", sqliteAfter);
+      const converted =
+        publishedDriverActivationPath({
+          updateSteps: result.steps,
+          recordedSteps: recorded.steps,
+          selectedRelease: selectedPackageRelease,
+        }) === "candidate-doctor";
+      const seededSqlite = readJson(path.join(artifacts, "sqlite-seeded.json"));
+      writeJson("sqlite-after-update", inspectPublishedDriverSqlite(state, converted ? 2 : 0));
       await run("stop-before-repeat", path.join(bin, "systemctl"), [
         "--user",
         "stop",
         "openclaw-gateway.service",
       ]);
-      const settledSqlite = inspectPublishedDriverSqlite(state, 2);
+      const settledSqlite = inspectPublishedDriverSqlite(state, converted ? 2 : 0);
       writeJson("sqlite-after-stop", settledSqlite);
-      assertPublishedDriverReclaimed(
-        readJson(path.join(artifacts, "sqlite-seeded.json")),
-        settledSqlite,
-      );
+      if (converted) {
+        assertPublishedDriverReclaimed(seededSqlite, settledSqlite);
+      } else {
+        assert.deepEqual(
+          settledSqlite.map((database) => database.logicalSha256),
+          seededSqlite.map((database) => database.logicalSha256),
+          "Resident activation changed a store",
+        );
+      }
       env.OPENCLAW_UPDATE_IN_PROGRESS = "1";
       try {
-        await run("repeat-maintenance", "openclaw", ["doctor", "--fix", "--non-interactive"]);
+        await run("repeat-maintenance", process.execPath, [
+          path.join(fs.realpathSync(servingPackageRoot), "openclaw.mjs"),
+          "doctor",
+          "--fix",
+          "--non-interactive",
+        ]);
       } finally {
         delete env.OPENCLAW_UPDATE_IN_PROGRESS;
       }
-      writeJson("sqlite-after-repeat", inspectPublishedDriverSqlite(state, 2));
-      assert(
-        !fs
+      const repeatedSqlite = inspectPublishedDriverSqlite(state, 2);
+      writeJson("sqlite-after-repeat", repeatedSqlite);
+      assert.equal(
+        fs
           .readFileSync(path.join(artifacts, "repeat-maintenance.stdout"), "utf8")
           .includes("Enabling incremental SQLite reclamation once:"),
-        "Second maintenance repeated conversion",
+        !converted,
+        converted
+          ? "Second maintenance repeated conversion"
+          : "Candidate Doctor did not convert after resident activation",
       );
+      if (!converted) {
+        assertPublishedDriverReclaimed(seededSqlite, repeatedSqlite);
+        await run("restart-after-repeat", path.join(bin, "systemctl"), [
+          "--user",
+          "start",
+          "openclaw-gateway.service",
+        ]);
+        await ready("after-repeat-ready", port);
+        await run("stop-after-repeat", path.join(bin, "systemctl"), [
+          "--user",
+          "stop",
+          "openclaw-gateway.service",
+        ]);
+      }
     }
+    assert.deepEqual(
+      evaluateInstalledPackageBudget(installedTree),
+      [],
+      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
+    );
     if (scopedRestore) {
       const afterUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
       assert.equal(

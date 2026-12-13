@@ -9,6 +9,7 @@ import { loadPatternListFromEnv } from "../test/vitest/vitest.pattern-file.ts";
 import { formatMs } from "./lib/check-timing-summary.mts";
 import { isExclusiveCiTestConfig } from "./lib/local-check-runtime.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
+import { findRepoRoot, resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   prepareE2eVitestRuntime,
   prepareVitestRuntime,
@@ -411,6 +412,11 @@ export async function runTestProjects(
     return;
   }
 
+  const { prepareProtocolValidators } = await import("./prepare-protocol-validators.mjs");
+  prepareProtocolValidators(
+    "available",
+    findRepoRoot(process.cwd()) ?? resolveRepoRoot(import.meta.url),
+  );
   const { parseCLI } = await import("vitest/node");
   let exactTargetRun = false;
   const selectedTargets = changedTargetArgs ?? targetArgs;

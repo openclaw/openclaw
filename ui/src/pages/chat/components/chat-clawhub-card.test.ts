@@ -459,6 +459,47 @@ describe("ClawHub chat recommendations", () => {
     },
   );
 
+  it.each([
+    [true, "Sign-in session ended"],
+    [false, "Couldn’t finish sign-in"],
+  ])(
+    "describes a stopped sign-in without reporting a lost connection (missing=%s)",
+    async (missing, label) => {
+      vi.spyOn(window, "open").mockReturnValue(null);
+      const { card, harness, client } = mount(async (method) => {
+        if (method === "plugins.inspect") {
+          return createInspectResult({
+            mcpAuth: [{ serverName: "fixture-calendar", state: "pending-authorization" }],
+          });
+        }
+        if (method === "mcp.authLogin") {
+          return { done: false, status: "running" };
+        }
+        if (method === "wizard.next") {
+          if (missing) {
+            throw new GatewayRequestError({
+              code: "INVALID_REQUEST",
+              message: "Fictional wizard is no longer present",
+              details: { code: "WIZARD_NOT_FOUND" },
+            });
+          }
+          return { done: true, status: "error", error: "Fictional wizard failed" };
+        }
+        return detail(true, {}, { pluginId: "fixture-calendar" });
+      });
+      harness.emit(client, false);
+      harness.emit(client, true, {
+        hello: gatewayHelloForMethods(["plugins.inspect", "mcp.authLogin", "wizard.next"]),
+      });
+      await vi.waitFor(() => expect(part(card, "sign-in")?.textContent?.trim()).toBe("Sign in"));
+      part(card, "sign-in")!.click();
+      await vi.waitFor(() => expect(part(card, "retry")?.textContent?.trim()).toBe("Retry"));
+      expect(part(card, "status")?.textContent?.trim()).toBe(label);
+      expect(part(card, "details")?.textContent?.trim()).toBe("Details");
+      expect(part(card, "manage")).toBeNull();
+    },
+  );
+
   it.each(["install", "unavailable"])(
     "only offers community installation when the catalog allows it (%s)",
     async (action) => {
@@ -467,11 +508,11 @@ describe("ClawHub chat recommendations", () => {
       const { card, context, request } = mount(async () => result);
       await vi.waitFor(() =>
         expect(part(card, action === "install" ? "install" : "status")?.textContent?.trim()).toBe(
-          action === "install" ? "Install" : "Unavailable",
+          action === "install" ? "Install" : "Not available to install",
         ),
       );
       expect(part(card, "status")?.textContent?.trim()).toBe(
-        action === "install" ? "Ready to install" : "Unavailable",
+        action === "install" ? "Ready to install" : "Not available to install",
       );
       expect(card.querySelector(".plugin-official-badge")).toBeNull();
       expect(part(card, "dismiss")).toBeNull();

@@ -1,3 +1,6 @@
+import fsSync from "node:fs";
+import fsPromises from "node:fs/promises";
+import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import type { ModelProviderConfig } from "../../config/types.models.js";
@@ -146,4 +149,117 @@ it("isolates runtime-resolved marker credentials without writing a synthetic pro
   expect(call.agentDir).toContain("openclaw-auth-probe-");
   expect(call.authProfileId).toBeUndefined();
   expect(upsert).not.toHaveBeenCalled();
+});
+
+function setupIsolatedProbeTmpDir(subdir: string) {
+  const isolatedTmpDir = path.join(state.workspaceDir, subdir);
+  fsSync.mkdirSync(isolatedTmpDir, { recursive: true });
+  vi.stubEnv("TMPDIR", isolatedTmpDir);
+  vi.stubEnv("TEMP", isolatedTmpDir);
+  vi.stubEnv("TMP", isolatedTmpDir);
+
+  const realMkdtemp = fsPromises.mkdtemp.bind(fsPromises);
+  const probePrefix = path.join(isolatedTmpDir, "openclaw-auth-probe-");
+  let createdDir: string | undefined;
+  vi.spyOn(fsPromises, "mkdtemp").mockImplementation(async (prefix, options) => {
+    const dir = await realMkdtemp(prefix, options as never);
+    if (prefix === probePrefix && typeof dir === "string") {
+      createdDir = dir;
+    }
+    return dir;
+  });
+  return {
+    isolatedTmpDir,
+    getCreatedDir: () => createdDir,
+    resetCreatedDir: () => {
+      createdDir = undefined;
+    },
+  };
+}
+
+it("removes the temporary probe directory when fs.realpath rejects after fs.mkdtemp", async () => {
+  await state.writeAuthProfiles({ version: 1, profiles: {} });
+  const tmp = setupIsolatedProbeTmpDir("probe-tmpdir");
+  const realRealpath = fsPromises.realpath.bind(fsPromises);
+  let shouldFailRealpath = true;
+  let existedBeforeRealpath = false;
+  vi.spyOn(fsPromises, "realpath").mockImplementation((async (
+    targetPath: fsSync.PathLike,
+    options?: unknown,
+  ) => {
+    const createdDir = tmp.getCreatedDir();
+    if (createdDir && String(targetPath) === createdDir) {
+      existedBeforeRealpath = fsSync.existsSync(createdDir);
+      if (shouldFailRealpath) {
+        throw Object.assign(new Error("EIO: i/o error, realpath"), { code: "EIO" });
+      }
+    }
+    return await realRealpath(targetPath, options as never);
+  }) as typeof fsPromises.realpath);
+
+  const input = probeInput(config(providerConfig({ apiKey: "direct-probe-key" })), {
+    includeDirectKeys: true,
+  });
+
+  const failedReport = await probe.runAuthProbes(input);
+  const failedDir = tmp.getCreatedDir();
+  assert(failedDir);
+  expect(existedBeforeRealpath).toBe(true);
+  expect(failedDir).toContain("openclaw-auth-probe-");
+  expect(fsSync.existsSync(failedDir)).toBe(false);
+  expect(fsSync.readdirSync(tmp.isolatedTmpDir)).toEqual([]);
+  expect(failedReport.results).toMatchObject([
+    { status: "unknown", error: expect.stringContaining("EIO: i/o error, realpath") },
+  ]);
+  expect(mocks.runner).not.toHaveBeenCalled();
+
+  tmp.resetCreatedDir();
+  existedBeforeRealpath = false;
+  shouldFailRealpath = false;
+  const okReport = await probe.runAuthProbes(input);
+  const okDir = tmp.getCreatedDir();
+  assert(okDir);
+  expect(existedBeforeRealpath).toBe(true);
+  expect(okReport.results).toMatchObject([{ status: "ok", latencyMs: 13 }]);
+  expect(mocks.runner).toHaveBeenCalledTimes(1);
+  expect(fsSync.existsSync(okDir)).toBe(false);
+  expect(fsSync.readdirSync(tmp.isolatedTmpDir)).toEqual([]);
+});
+
+it("preserves the original fs.realpath error when temporary probe directory removal also rejects", async () => {
+  await state.writeAuthProfiles({ version: 1, profiles: {} });
+  const tmp = setupIsolatedProbeTmpDir("probe-tmpdir-rm-fail");
+  const realRealpath = fsPromises.realpath.bind(fsPromises);
+  const realRm = fsPromises.rm.bind(fsPromises);
+  let rmAttempted = false;
+  vi.spyOn(fsPromises, "realpath").mockImplementation((async (
+    targetPath: fsSync.PathLike,
+    options?: unknown,
+  ) => {
+    const createdDir = tmp.getCreatedDir();
+    if (createdDir && String(targetPath) === createdDir) {
+      throw Object.assign(new Error("EIO: primary realpath failure"), { code: "EIO" });
+    }
+    return await realRealpath(targetPath, options as never);
+  }) as typeof fsPromises.realpath);
+  vi.spyOn(fsPromises, "rm").mockImplementation(async (targetPath, options) => {
+    const createdDir = tmp.getCreatedDir();
+    if (createdDir && String(targetPath) === createdDir) {
+      rmAttempted = true;
+      throw Object.assign(new Error("EPERM: secondary rm failure"), { code: "EPERM" });
+    }
+    return await realRm(targetPath, options);
+  });
+
+  const report = await probe.runAuthProbes(
+    probeInput(config(providerConfig({ apiKey: "direct-probe-key" })), {
+      includeDirectKeys: true,
+    }),
+  );
+  assert(tmp.getCreatedDir());
+  expect(rmAttempted).toBe(true);
+  expect(report.results).toMatchObject([
+    { status: "unknown", error: expect.stringContaining("EIO: primary realpath failure") },
+  ]);
+  expect(report.results[0]?.error).not.toContain("EPERM: secondary rm failure");
 });

@@ -283,10 +283,15 @@ it("preserves an explicit same-space origin thread in a DM without sessions", as
   getGoogleChatSpace.mockRejectedValue(new GoogleChatApiError(429, "Metadata unavailable"));
   const view = createPendingView();
   view.commandText = "&".repeat(16_384);
-  sendGoogleChatMessage.mockImplementation(async () => ({
-    messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
-    threadName: "spaces/AAA/threads/origin",
-  }));
+  sendGoogleChatMessage.mockImplementation(async ({ messageReplyOption }) => {
+    if (messageReplyOption === "REPLY_MESSAGE_OR_FAIL") {
+      throw new GoogleChatApiError(400, "Strict replies are unsupported in this DM");
+    }
+    return {
+      messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+      threadName: "spaces/AAA/threads/origin",
+    };
+  });
   const { deliver } = await preparePendingDelivery(
     view,
     handlerContext,
@@ -299,7 +304,7 @@ it("preserves an explicit same-space origin thread in a DM without sessions", as
   expect(sent[0].messageReplyOption).toBeUndefined();
   for (const payload of sent.slice(1)) {
     expect(payload.thread).toBe("spaces/AAA/threads/origin");
-    expect(payload.messageReplyOption).toBe("REPLY_MESSAGE_OR_FAIL");
+    expect(payload.messageReplyOption).toBeUndefined();
   }
   expect(entry?.threadName).toBe("spaces/AAA/threads/origin");
   expect(JSON.stringify(sent.at(-1)?.cardsV2)).toContain("buttonList");

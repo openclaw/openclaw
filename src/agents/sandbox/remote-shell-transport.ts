@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pipeline } from "node:stream";
 import { createAbortError } from "../../infra/abort-signal.js";
 import { resolveRootPath } from "../../infra/boundary-path.js";
 import { toErrorObject } from "../../infra/errors.js";
@@ -257,15 +258,12 @@ async function uploadDirectoryToRemoteCommand(
   };
   const pending = [completion(tar, "tar"), completion(remote, "remote")];
   remote.stdout?.resume();
-  remote.stdin?.on("error", fail);
-
-  try {
-    // Readable pipe errors do not close the writable peer automatically.
-    if (tar.stdout && remote.stdin) {
-      tar.stdout.pipe(remote.stdin);
-    }
-  } catch (error) {
-    fail(error);
+  if (tar.stdout && remote.stdin) {
+    pipeline(tar.stdout, remote.stdin, (error) => {
+      if (error) {
+        fail(error);
+      }
+    });
   }
   // Neither a pipe error nor an unknown exit status proves a completed transfer.
   const results = await Promise.all(pending);

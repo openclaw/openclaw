@@ -2,6 +2,7 @@
 // The Gateway's run ledger owns every fact here; durations are derived, never stored.
 import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
 import { UPDATE_RUN_PHASES } from "../../../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import { formatSharedInstallGatewayFailure } from "../../../../src/infra/update-failure-facts-format.ts";
 import {
   isUpdateRepairRun,
   type UpdateRunPhase,
@@ -109,7 +110,7 @@ function revision(version?: string | null, sha?: string | null, other?: string |
 }
 
 export function updateTarget(run: UpdateRunRecord): string | undefined {
-  return revision(run.target.version, run.target.sha, run.before.version);
+  return revision(run.target.version, run.target.sha, run.before.version) ?? run.target.tag;
 }
 
 function versionLabel(run: UpdateRunRecord) {
@@ -120,6 +121,7 @@ function versionLabel(run: UpdateRunRecord) {
 
 /** What went wrong and where that left the install, in the reader's words. */
 export function describeUpdateFailure(run: UpdateRunRecord) {
+  const sharedGatewayBlocker = formatSharedInstallGatewayFailure(run);
   const cause = run.origin.cause && run.origin.cause !== "none" ? run.origin.cause : "unknown";
   const plugin = run.steps.flatMap((step) => step.failureFacts ?? []).find((fact) => fact.pluginId);
   const activated = run.steps.some(
@@ -132,9 +134,10 @@ export function describeUpdateFailure(run: UpdateRunRecord) {
     cause,
     plugin: plugin?.pluginId,
     summary: [
-      cause === "plugin-failed" && plugin?.pluginId
-        ? t("updates.history.cause.pluginNamed", { plugin: plugin.pluginId })
-        : t(`updates.history.cause.${cause}`),
+      sharedGatewayBlocker ||
+        (cause === "plugin-failed" && plugin?.pluginId
+          ? t("updates.history.cause.pluginNamed", { plugin: plugin.pluginId })
+          : t(`updates.history.cause.${cause}`)),
       rolledBack && version
         ? t(activated ? "updates.history.wentBack" : "updates.history.wentBackEarly", { version })
         : !activated && run.status !== "running"
@@ -143,15 +146,16 @@ export function describeUpdateFailure(run: UpdateRunRecord) {
     ]
       .filter(Boolean)
       .join(" "),
-    next:
-      run.origin.nextAction ??
-      t(
-        cause === "plugin-failed"
-          ? "updates.history.next.plugin"
-          : cause === "network" || cause === "interrupted"
-            ? "updates.history.next.retry"
-            : "updates.history.next.other",
-      ),
+    next: sharedGatewayBlocker
+      ? undefined
+      : (run.origin.nextAction ??
+        t(
+          cause === "plugin-failed"
+            ? "updates.history.next.plugin"
+            : cause === "network" || cause === "interrupted"
+              ? "updates.history.next.retry"
+              : "updates.history.next.other",
+        )),
   };
 }
 
@@ -251,7 +255,7 @@ export function UpdateSteps(props: { run: UpdateRunRecord; nowMs?: number }) {
 }
 
 /** The failed command's output; the summary and steps above already say what happened. */
-export function UpdateFailureDetails(props: { run: UpdateRunRecord }) {
+export function UpdateFailureDetails(props: { run: UpdateRunRecord; shownNextAction?: string }) {
   const failed = () => props.run.steps.filter((step) => step.status === "failed");
   const output = () => {
     const steps = failed();
@@ -261,16 +265,13 @@ export function UpdateFailureDetails(props: { run: UpdateRunRecord }) {
       text(steps.find(text))
     );
   };
-  // The summary above already shows the run's next action and a finished run's plugin retry.
-  const next = props.run.origin.nextAction;
   const facts = () =>
     failed().flatMap((step) =>
       (step.failureFacts ?? []).filter(
         (fact) =>
           fact.message &&
           !output()?.includes(fact.message) &&
-          !(next && fact.message.includes(next)) &&
-          !(props.run.status === "succeeded" && fact.code === "plugin-maintenance-retry"),
+          !props.shownNextAction?.includes(fact.message),
       ),
     );
   return (
@@ -529,7 +530,10 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
             <UpdateSteps run={run()} />
           </Show>
           <Show when={failed() || partial()}>
-            <UpdateFailureDetails run={run()} />
+            <UpdateFailureDetails
+              run={run()}
+              shownNextAction={partial() ? run().origin.nextAction || pluginRetry() : undefined}
+            />
           </Show>
           <Show when={props.client}>
             {(client) => <DebugReport client={client()} runId={run().runId} />}

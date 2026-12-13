@@ -292,6 +292,36 @@ suite.define(() => {
     });
   });
 
+  it("shows the shared error toast when Run setup was refused before it started", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const { gateway, detail } = await openChannels(page);
+      const before = await gateway.deferNext("wizard.start");
+      await detail.getByRole("button", { name: "Run setup", exact: true }).click();
+      await gateway.waitForRequest("wizard.start", { after: before });
+      const wizard = page.locator(".channels-wizard");
+      await wizard.waitFor();
+      await gateway.rejectDeferred("wizard.start", {
+        code: "UNAVAILABLE",
+        message: "The server could not start the request within 30 seconds. Please try again.",
+        retryable: true,
+        details: { reason: "request-start-timeout" },
+      });
+
+      const toast = page.locator('openclaw-toast-host .app-toast[role="alert"]');
+      await toast.waitFor({ timeout: 4_000 });
+      expect(await toast.locator(".app-toast__message").textContent()).toBe(
+        "The server could not start the request within 30 seconds.",
+      );
+      expect(await toast.locator(".app-toast__description").textContent()).toBe(
+        "Please try again.",
+      );
+      await wizard.waitFor({ state: "hidden" });
+      expect(await toast.count()).toBe(1);
+      expect(await gateway.getRequests("wizard.start")).toHaveLength(1);
+      expect(await gateway.getRequests("wizard.cancel")).toHaveLength(0);
+    });
+  });
+
   it("replaces a stored token only with what was typed", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const { gateway, detail, token } = await openChannels(page, storedSnapshot);

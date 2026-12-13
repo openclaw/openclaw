@@ -285,6 +285,7 @@ export function createWorkerGatewayToolRuntime(params: {
         const errors = formatToolArgumentErrors(
           Value.Errors(tool.parameters, request.arguments),
           request.arguments,
+          tool.parameters,
         );
         throw new Error(`Worker tool arguments are invalid:\n${errors}`);
       }

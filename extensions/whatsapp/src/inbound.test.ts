@@ -143,25 +143,18 @@ describe("web inbound helpers", () => {
     expect(extractMediaKind(message(input))).toBe(expected);
   });
 
-  it("keeps externalAdReply metadata out of the media kind", () => {
-    const input = message({
-      videoMessage: {
-        gifPlayback: true,
-        contextInfo: {
-          externalAdReply: {
-            title: "This Is Fine",
-            sourceUrl: "https://giphy.com/gifs/this-is-fine-3o7TK",
-            body: "A dog in a burning room",
-          },
-        },
-      },
-    });
-    expect(extractMediaKind(input)).toBe("video");
-    expect(extractExternalAdReplyContext(input)).toEqual({
+  it("reads ad referrals from text and GIF messages", () => {
+    const externalAdReply = {
       title: "This Is Fine",
       sourceUrl: "https://giphy.com/gifs/this-is-fine-3o7TK",
       body: "A dog in a burning room",
-    });
+    };
+    const contextInfo = { externalAdReply };
+    const video = message({ videoMessage: { gifPlayback: true, contextInfo } });
+    const text = message({ extendedTextMessage: { text: "Tell me more", contextInfo } });
+    expect(extractMediaKind(video)).toBe("video");
+    expect(extractExternalAdReplyContext(video)).toEqual(externalAdReply);
+    expect(extractExternalAdReplyContext(text)).toEqual(externalAdReply);
   });
 
   it.each([

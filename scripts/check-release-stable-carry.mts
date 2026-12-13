@@ -15,6 +15,7 @@ export function checkPublishedStableCarry(
   historyRoot = process.cwd(),
   toolingRoot?: string,
   candidateRoot = historyRoot,
+  fetchHistory = false,
 ) {
   if (currentLatest === tag) {
     return;
@@ -51,24 +52,25 @@ export function checkPublishedStableCarry(
     toolingRoot,
   });
   const record = notes.record ?? notes.section;
-  if (frozenStableBaseline(tag, record) !== previous) {
-    throw new Error(
-      `The contribution record does not name ${previous}, the stable observed at publication. Refresh the record before promotion.`,
-    );
-  }
+  frozenStableBaseline(tag, record, previous);
   for (const warning of validateStableCarry({
     rootDir: historyRoot,
     tag,
     targetSha,
     previous,
     record,
+    fetchHistory,
   })) {
     console.warn(warning);
   }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [path, tag, sha, latest, historyRoot, toolingRoot, candidateRoot] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const fetchHistory = args[0] === "--fetch-history";
+  const [path, tag, sha, latest, historyRoot, toolingRoot, candidateRoot] = args.slice(
+    fetchHistory ? 1 : 0,
+  );
   if (!path || !tag || !sha || !latest) {
     throw new Error("Pass the manifest, release tag, target SHA and current npm latest tag.");
   }
@@ -80,5 +82,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     historyRoot,
     toolingRoot,
     candidateRoot,
+    fetchHistory,
   );
 }

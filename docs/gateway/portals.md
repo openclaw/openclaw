@@ -136,8 +136,9 @@ Set up the operator-owned reverse proxy as follows:
    inaccessible to untrusted hosts. Authentication for the Gateway hostname does
    not automatically protect the preview wildcard. Remove edge-injected identity
    and credential headers before forwarding to the backend. The portal strips
-   Tailscale and Cloudflare Access headers, but cannot identify every custom
-   authentication edge's headers. Application `Authorization` headers are preserved.
+   Tailscale, Cloudflare Access, and configured Gateway identity headers, but cannot
+   identify every other custom authentication edge's headers. Application
+   `Authorization` headers are preserved unless configured as Gateway identity headers.
 4. Open a portal and verify the exact returned HTTPS URL from the remote browser,
    including assets, navigation, and WebSocket live reload. A host-local fetch or
    successful Gateway connection is not this verification.
@@ -408,7 +409,7 @@ deleted, its attachment is retired, its environment stops, or the Gateway
 restarts. Losing the provider's explicit dedicated-machine qualification also
 withdraws a scoped preview. Close the portal to withdraw a shared link immediately.
 
-Portals proxy only the selected development server on the Gateway host or a node-backed cloud worker. Worker connections use single-use tickets and the enrolled node's TLS-pinned Gateway connection; they never expose a public worker port or require SSH forwarding. Portals never serve Gateway data, and every portal ends when the Gateway restarts. Permanent portals are opened again afterwards with new links.
+Portals proxy only the selected development server on the Gateway host or a node-backed cloud worker. Gateway-owned local listeners cannot be portal targets. Worker connections use single-use tickets and the enrolled node's TLS-pinned Gateway connection; they never expose a public worker port or require SSH forwarding. Portals never serve Gateway data, and every portal ends when the Gateway restarts. Permanent portals are opened again afterwards with new links.
 
 ## Limitations
 

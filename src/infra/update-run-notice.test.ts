@@ -140,6 +140,33 @@ describe("update conversation notices", () => {
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });
 
+  it.each([
+    ["runtime-artifact-publication", "runtime-artifact-publication"],
+    ["service-restart-failed", "shared-install-gateway"],
+  ])("keeps other failure details and recovery advice for %s (%s)", (reason, check) => {
+    const detail = "The selected Gateway could not be restarted.";
+    const action = "Inspect the selected service before restarting it.";
+    const text = renderUpdateRunSummary({
+      status: "failed",
+      reason,
+      origin: { nextAction: action },
+      steps: [
+        {
+          step: "runtime-artifact-publication",
+          status: "failed",
+          detail,
+          failureFacts: [
+            { check, code: "runtime-artifact-publication", message: "Publication was refused." },
+          ],
+        },
+      ],
+    });
+    expect(text).toContain(`(${reason}).`);
+    expect(text).toContain(detail);
+    expect(text).toContain(`Next: ${action}`);
+    expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+  });
+
   it.each(["succeeded", "failed"] as const)("labels a standalone %s repair", (status) => {
     const run = {
       status,

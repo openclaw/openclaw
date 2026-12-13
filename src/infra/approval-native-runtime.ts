@@ -226,7 +226,12 @@ export function createChannelNativeApprovalRuntimeAsync<
             const entry = await adapter.deliverTarget({
               ...target,
               preparedTarget: preparedTarget.target,
-              onDeliveryUncertain: () => uncertainTargets.push(plannedTarget),
+              onDeliveryUncertain: (partialEntry) => {
+                uncertainTargets.push(plannedTarget);
+                if (partialEntry !== undefined) {
+                  entries.push(partialEntry);
+                }
+              },
             });
             if (!entry) {
               continue;

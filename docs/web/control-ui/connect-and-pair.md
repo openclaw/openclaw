@@ -16,6 +16,17 @@ access, then choose **Connect**. Returning to the tab or restoring your network
 does not retry an access denial. Temporary connection failures still reconnect
 with capped exponential backoff and jitter.
 
+## Reconnect after the Gateway secret changes
+
+Changing the Gateway token or password invalidates browser device tokens issued
+with the old secret. The browser asks you to pair again and stops reconnecting.
+These genuine tokens remain refused, but their reconnects do not count as failed
+authentication guesses. Incorrect token values still count toward the rate limit.
+
+Use [browser code pairing](/web/control-ui/connect-and-pair#pair-a-browser-with-a-code), or open a fresh
+one-time pairing link from `openclaw dashboard` on the Gateway host. Rotating the
+old device token does not replace browser pairing.
+
 ## Device pairing (first connection)
 
 After gateway auth succeeds, connecting from a new browser or device usually requires a **one-time pairing approval**, shown as `disconnected (1008): pairing required`. On the Gateway host, `openclaw dashboard` is the preferred owner path: it opens a short-lived, single-use pairing link and leaves that exact signed browser with a durable administrator credential. Opening a fresh link in the same browser also repairs a previously limited credential; another browser profile cannot inherit or replay the grant.
@@ -47,7 +58,7 @@ again. Rejecting one browser does not affect another browser's pending request.
 If the login screen says **Pairing link is no longer valid**, the one-time dashboard
 link may have expired or already been used. Run `openclaw dashboard` on the Gateway
 host and open the fresh link it opens or copies. Without browser or clipboard access
-on that host, run `openclaw dashboard --json` and open its `browserUrl` within ten
+on that host, run `openclaw dashboard --json --browser-only` and open its `browserUrl` within ten
 minutes. This error does not mean the shared Gateway token or password needs changing.
 
 If the browser retries pairing with changed auth details (role/scopes/public key), the previous pending request is superseded and a new `requestId` is created; re-run `openclaw devices list` before approving.
@@ -58,7 +69,7 @@ If this browser needs administrator access, open **Settings > Profile > Your acc
 
 Limited access does not appear in **Notifications**. If your assigned role cannot grant administrator access, this section explains the limit without offering **Request admin**. Ask a Gateway administrator to change the role, then reconnect. Once the role permits administrator access, **Request admin** becomes available for this browser; separate device approval is still required. Requesting access does not grant it automatically.
 
-If the device was previously approved for admin access but its token was later narrowed, approving the request preserves that token limit. The UI explains that pairing was approved without restoring the requested access, rather than reporting rejection or offering a retry that cannot lift the limit. Run `openclaw dashboard --json` on the Gateway host and open its fresh one-time `browserUrl` in the same browser to restore administrator access through the owner handoff.
+If the device was previously approved for admin access but its token was later narrowed, approving the request preserves that token limit. The UI explains that pairing was approved without restoring the requested access, rather than reporting rejection or offering a retry that cannot lift the limit. Run `openclaw dashboard --json --browser-only` on the Gateway host and open its fresh one-time `browserUrl` in the same browser to restore administrator access through the owner handoff.
 
 For a LAN or remote browser, keep the same Control UI origin and Gateway URL so the handoff repairs the existing browser identity. If `browserUrl` uses loopback, replace its base address with the current Control UI address and its `gatewayUrl` fragment parameter with the current Gateway WebSocket URL. Preserve the remaining one-time pairing fragment values, and open the link within ten minutes. Only use addresses for the same Gateway; do not send the pairing link to another host.
 

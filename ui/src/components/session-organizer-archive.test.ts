@@ -15,6 +15,7 @@ import { waitForFast } from "../test-helpers/wait-for.ts";
 import { isArchiveHeld } from "./session-archive-hold.ts";
 import {
   archiveConfirmedSessionsWithUndo,
+  archiveSessionGroupWithUndo,
   archiveSessionWithUndo,
   confirmSessionArchive,
 } from "./session-organizer-archive.runtime.ts";
@@ -69,7 +70,67 @@ function guardedTarget(index: number) {
   };
 }
 
+it("explains how to retry incomplete group enumeration before confirming or archiving", async () => {
+  const h = createHarness();
+  const group = "Projects";
+  const page = {
+    ...sessionsResult([gatewayRow(1, { category: group })]),
+    totalCount: 2,
+    hasMore: true,
+    nextOffset: 1,
+  };
+  h.request.mockResolvedValue(page);
+
+  await expect(archiveSessionGroupWithUndo(h.host, group, h.scope)).rejects.toThrow(
+    "OpenClaw couldn’t load every session in this group, so it didn’t archive any. Choose Archive all again.",
+  );
+  expect(h.request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+    ["sessions.list", expect.objectContaining({ group, offset: 0 })],
+    ["sessions.list", expect.objectContaining({ group, offset: 1 })],
+  ]);
+  expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
+  expect(h.patch).not.toHaveBeenCalled();
+});
+
 describe("session organizer nested archive choice", () => {
+  it.each(["missing parent", "replaced parent", "child without a stable ID"] as const)(
+    "reports that the attempt did not archive anything before confirmation (%s)",
+    async (cause) => {
+      const h = createHarness();
+      const parent = { ...sessionRow(0), hasArchiveDescendants: true };
+      const root = gatewayRow(0);
+      const reads = prepareArchiveTree(h, [
+        root,
+        gatewayRow(1, { parentSessionKey: parent.key, sessionId: "" }),
+      ]);
+      h.scope.sessions.describe = vi.fn(async () => ({
+        session:
+          cause === "missing parent"
+            ? null
+            : cause === "replaced parent"
+              ? { ...root, sessionId: "replacement" }
+              : root,
+      }));
+
+      await archiveSessionWithUndo(h.host, parent, h.scope);
+
+      expect(h.publishSessionMutationError).toHaveBeenCalledExactlyOnceWith(
+        h.scope,
+        expect.objectContaining({
+          message:
+            "OpenClaw couldn’t verify which sessions to archive. This attempt didn’t archive any. Open the menu and try again.",
+        }),
+      );
+      expect(reads.refreshList).toHaveBeenCalledTimes(
+        cause === "child without a stable ID" ? 1 : 0,
+      );
+      expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
+      expect(h.beginArchive).not.toHaveBeenCalled();
+      expect(h.patch).not.toHaveBeenCalled();
+      expect(h.request).not.toHaveBeenCalled();
+    },
+  );
+
   it("confirms only the selected offline parent without discovering or archiving its subtree", async () => {
     const h = createHarness({ phase: "reconnecting" });
     h.scope.allowDeferred = true;

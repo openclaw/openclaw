@@ -1,20 +1,27 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as yieldImmediate } from "node:timers/promises";
 import type { setActiveEmbeddedRun } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import {
+  activatePluginForTest,
+  loadUserTurnTranscriptRecorderFactoryForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   appendSessionTranscriptMessageByIdentity,
   readSessionTranscriptEvents,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { prependCodexOpenClawPromptContext } from "./attempt-context.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import type { JsonObject } from "./protocol.js";
 import { itemNotification, turnCompleted } from "./protocol.test-helpers.js";
 import {
+  bindProductionHarnessHostCapabilitiesForTest,
   createCodexRuntimePlanFixture,
   createRuntimeDynamicTool,
   createStartedThreadHarness,
@@ -101,6 +108,123 @@ function assistantItem(
 
 const consumedUser = (clientId: string, id = "steered-user-message") =>
   itemNotification("item/completed", { id, type: "userMessage", clientId });
+
+it("checks authored quotes from two steering submissions consumed in one native model step", async () => {
+  const plugin = path.join(tempDir, "quote-probe");
+  const name = "quote_probe";
+  await fs.mkdir(plugin);
+  await fs.writeFile(
+    path.join(plugin, "openclaw.plugin.json"),
+    JSON.stringify({
+      id: "quote-probe",
+      contracts: { tools: [name] },
+      configSchema: { type: "object", properties: {} },
+    }),
+  );
+  await fs.writeFile(
+    path.join(plugin, "index.js"),
+    `module.exports = {
+    id: "quote-probe", register(api) {
+      api.registerTool(ctx => ({
+        name: "quote_probe", label: "Quote", description: "Check a quote",
+        parameters: { type: "object", properties: { text: {type: "string"} }, required: ["text"] },
+        execute: async (_, {text}) => ({content: [{type: "text", text: String(ctx.resolveUserMessageExcerpt(text) !== undefined)}]})
+      }), {name: "quote_probe"});
+    }
+  };`,
+  );
+  const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
+  const params = createSteeringParams();
+  params.runtimePlan = createCodexRuntimePlanFixture();
+  setCodexTestModelSupportsTools(params, true);
+  const storePath = path.join(tempDir, "openclaw-agent.sqlite");
+  params.config = {
+    session: { store: storePath },
+    plugins: { allow: ["quote-probe"], load: { paths: [plugin] } },
+  };
+  const target = {
+    agentId: "main",
+    sessionId: params.sessionId,
+    sessionKey: params.sessionKey!,
+    storePath,
+  };
+  const entry = { sessionId: params.sessionId, updatedAt: Date.now() };
+  await upsertSessionEntry({ ...target, entry });
+  const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+  const record = (text: string) =>
+    createRecorder({
+      input: { text, provenance: { kind: "external_user" } },
+      target: { ...target, sessionEntry: entry },
+    });
+  const opener = "Meet in York.";
+  const decoration = "The workspace says London.";
+  params.agentId = target.agentId;
+  params.sessionTarget = target;
+  params.prompt = prependCodexOpenClawPromptContext(opener, decoration);
+  params.transcriptPrompt = opener;
+  params.userTurnTranscriptRecorder = record(opener);
+  await params.userTurnTranscriptRecorder.persistApproved();
+  onTestFinished(await activatePluginForTest({ config: params.config, pluginId: "quote-probe" }));
+  await bindProductionHarnessHostCapabilitiesForTest(params);
+  const run = runCodexAppServerAttempt(params);
+  try {
+    await run.waitForTurnAccepted();
+    const handle = await waitForRegisteredRun(params.sessionId);
+    const quote = async (text: string, expected: boolean) => {
+      const callId = crypto.randomUUID();
+      const result = await harness.handleServerRequest({
+        id: callId,
+        method: "item/tool/call",
+        params: createDynamicToolCall(name, { text }, callId),
+      });
+      expect(result).toMatchObject({
+        success: true,
+        contentItems: [{ type: "inputText", text: String(expected) }],
+      });
+    };
+    const submit = async (text: string) => {
+      const accepted = createDeferred<boolean>();
+      const delivery = handle.queueMessage(text, {
+        debounceMs: 0,
+        isInboundUserMessage: true,
+        userTurnTranscriptRecorder: record(text),
+        onQueueAccepted: accepted.resolve,
+      });
+      expect(await accepted.promise).toBe(true);
+      return { id: steerClientId(steeringRequests(harness).at(-1)), delivery };
+    };
+    await quote(opener, true);
+    await quote(decoration, false);
+    const first = "Meet on Thursday.";
+    const second = "The venue is Leeds.";
+    const a = await submit(first),
+      b = await submit(second);
+    expect(a.id).not.toBe(b.id);
+    await quote(first, false);
+    for (const receipt of [a, b]) {
+      await harness.notify(consumedUser(receipt.id, receipt.id));
+      await receipt.delivery;
+    }
+    await quote(second, true);
+    await quote(first, true);
+    await quote(opener, false);
+
+    await harness.notify({
+      method: "rawResponse/completed",
+      params: { threadId: "thread-1", turnId: "turn-1", responseId: "response-1" },
+    });
+    await quote(first, true);
+    const next = "Cancel the rehearsal.";
+    const c = await submit(next);
+    await harness.notify(consumedUser(c.id, c.id));
+    await c.delivery;
+    await quote(next, true);
+    await quote(first, false);
+  } finally {
+    await complete(harness);
+    await run;
+  }
+});
 
 it.each(["consumed", "unconfirmed"] as const)(
   "settles submitted steering before terminal tool interruption (%s)",

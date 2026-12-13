@@ -357,7 +357,7 @@ describe("chat pane composer controls", () => {
       expect(state.chatModelCatalogError).toContain("Previous runtime preparation failed");
       expect(state.chatModelCatalog).toEqual(retained ? cachedModels : []);
       const failureLabel = retained
-        ? "Couldn’t refresh some models. Open Models to try again."
+        ? "Couldn’t refresh the model list. Reopen the model picker to try again."
         : "Models unavailable";
       await menuReady(container);
 

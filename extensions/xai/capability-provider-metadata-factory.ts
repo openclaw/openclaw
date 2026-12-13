@@ -139,6 +139,7 @@ const XAI_VIDEO_15_MODEL_IDS = new Set([
   XAI_VIDEO_15_MODEL,
   "grok-imagine-video-1.5-preview",
   "grok-imagine-video-1.5-2026-05-30",
+  "grok-imagine-video-1.5-lite",
 ]);
 
 export function isXaiVideo15Model(model: string | undefined): boolean {

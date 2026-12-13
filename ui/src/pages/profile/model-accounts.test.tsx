@@ -233,6 +233,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("shows Address unavailable for a connected relative Gateway URL", async () => {
+  const h = await mount(undefined, { gatewayUrl: "/?probe=fictional-address" });
+  await h.openSignIn();
+  expect(h.query(".settings-row__value--mono")?.textContent).toBe("Address unavailable");
+});
+
 it.each(["identity", "write", "profile", "disconnected"] as const)(
   "explains the %s restriction without changing saved accounts",
   async (reason) => {
@@ -252,7 +258,13 @@ it.each(["identity", "write", "profile", "disconnected"] as const)(
     } else {
       h.emit({ phase: "reconnecting" });
     }
-    await waitForSolid(() => expect(h.text()).toContain(copy(`unavailable.${reason}`)));
+    const expected =
+      reason === "identity"
+        ? "The Gateway hasn’t identified you for personal sign-in. Ask your admin which Gateway address to use."
+        : reason === "write"
+          ? "Adding or changing accounts requires write access. Ask your admin for access, then reconnect to the Gateway."
+          : copy(`unavailable.${reason}`);
+    await waitForSolid(() => expect(h.text()).toContain(expected));
     for (const other of ["identity", "write", "profile", "disconnected"]) {
       if (other !== reason) {
         expect(h.text()).not.toContain(copy(`unavailable.${other}`));
@@ -265,6 +277,7 @@ it.each(["identity", "write", "profile", "disconnected"] as const)(
       expect(h.current()).toContain(personal.label);
     } else {
       expect(h.query(auth("add-account"))).toBeNull();
+      expect(h.query(auth("account-picker"))).toBeNull();
     }
   },
 );
@@ -580,23 +593,48 @@ it("polls one authorization at a time and uses its recorded outcome", async () =
   expect(polls).toBe(2);
 });
 
-it.each(["failed", "deadline"] as const)(
-  "stops polling on %s without inventing expiry",
-  async (outcome) => {
-    const deadline = outcome === "deadline";
-    const h = await mount(
-      async () => (deadline ? { status: "pending" } : { status: "failed", reason: "identity" }),
-      { expiresInMs: deadline ? 2_500 : 60_000 },
-    );
-    await h.start();
-    await advance(deadline ? 5_000 : 2_000);
-    expect(h.text()).toContain(copy(deadline ? "statusTimedOut" : "connectErrors.identity"));
-    expect(h.query(ui.flow) === null).toBe(!deadline);
-    expect(h.button(deadline ? auth("connect-cancel") : auth("add-account")).disabled).toBe(false);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(h.calls("users.authConnect.status")).toHaveLength(deadline ? 3 : 2);
+it.each([
+  {
+    outcome: "exchange",
+    alert: "OpenClaw couldn’t finish the provider sign-in. Use Add account to start a new attempt.",
   },
-);
+  {
+    outcome: "identity",
+    alert:
+      "OpenClaw couldn’t verify the account for this provider. Use Add account to start a new sign-in.",
+  },
+  { outcome: "deadline", alert: null },
+] as const)("stops polling on $outcome without inventing expiry", async ({ outcome, alert }) => {
+  const deadline = outcome === "deadline";
+  const h = await mount(
+    async () =>
+      outcome === "deadline" ? { status: "pending" } : { status: "failed", reason: outcome },
+    { expiresInMs: deadline ? 2_500 : 60_000 },
+  );
+  await h.start();
+  await advance(deadline ? 5_000 : 2_000);
+  expect(h.query(ui.alert)?.textContent).toBe(alert ?? copy("statusTimedOut"));
+  expect(h.query(ui.notice)).toBeNull();
+  expect(h.query(ui.flow) === null).toBe(!deadline);
+  expect(h.button(deadline ? auth("connect-cancel") : auth("add-account")).disabled).toBe(false);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(h.calls("users.authConnect.status")).toHaveLength(deadline ? 3 : 2);
+});
+
+it("offers a new account chooser when the Gateway reports the attempt unavailable", async () => {
+  const h = await mount(async () => ({ status: "expired" }));
+  await h.start();
+  await advance(2_000);
+  expect(h.query(ui.notice)?.textContent).toBe(
+    "This sign-in attempt is no longer available. Use Add account to start a new one.",
+  );
+  expect(h.query(ui.flow)).toBeNull();
+  expect(h.button(auth("add-account")).disabled).toBe(false);
+  await h.openSignIn();
+  expect(h.query(ui.notice)).toBeNull();
+  expect(h.calls("users.authConnect.catalog")).toHaveLength(2);
+  expect(h.calls("users.authConnect.start")).toHaveLength(1);
+});
 
 it("waits for cancellation and ignores a late completion from the cancelled attempt", async () => {
   const completion = createDeferred<UsersAuthConnectStatusResult>();
@@ -676,15 +714,17 @@ it("keeps repeated failed status checks retryable and retains the answer while c
   });
   await h.start();
   await advance(2_000);
-  expect(h.error()).toContain(copy("statusFailed"));
-  expect(h.error()).toContain("Gateway disconnected");
+  expect(h.error()).toBe(
+    "Couldn’t check sign-in status. Select Check status or Cancel. Gateway disconnected",
+  );
+  expect(h.button(auth("connect-check")).disabled).toBe(false);
+  expect(h.button(auth("connect-cancel")).disabled).toBe(false);
   await vi.advanceTimersByTimeAsync(10_000);
   expect(polls).toBe(1);
   const answer = await h.input(ui.answer, "https://example.test/callback");
   h.button(auth("connect-check")).click();
   await waitForSolid(() => {
-    expect(h.error()).toContain(copy("actionFailed"));
-    expect(h.error()).toContain("Gateway disconnected");
+    expect(h.error()).toBe("Couldn’t update saved accounts. Try again. Gateway disconnected");
     expect(h.button(auth("connect-check")).disabled).toBe(false);
   });
   expect(answer.value).toBe("https://example.test/callback");

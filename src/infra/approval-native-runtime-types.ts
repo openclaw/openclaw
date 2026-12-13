@@ -29,8 +29,8 @@ export type ChannelNativeApprovalTransportSpec<
     request: TRequest;
     approvalKind: ChannelApprovalKind;
     pendingContent: TPendingContent;
-    /** Report a possibly accepted send without manufacturing a pending entry. */
-    onDeliveryUncertain?: () => void;
+    /** Report uncertainty, optionally retaining confirmed partial receipts for terminal cleanup. */
+    onDeliveryUncertain?: (entry?: TPendingEntry) => void;
   }) => TPendingEntry | null | Promise<TPendingEntry | null>;
 };
 

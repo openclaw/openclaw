@@ -1,5 +1,10 @@
 import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
+import { wrapPluginSystemContextSection } from "../../../../src/agents/hook-system-context-boundary.js";
+import {
+  buildProjectContextSection,
+  prepareContextFilesForPrompt,
+} from "../../../../src/agents/system-prompt-context-files.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { measuredRequestPressure, type OpenAICompletionsOptions } from "../provider-options.js";
 import { FAILED_ASSISTANT_REPLAY_TEXT } from "../replay-turn-classification.js";
@@ -121,38 +126,63 @@ it("derives relocated instructions once for repeated requests using one prompt r
   }
 });
 
-it("keeps attempt metadata out of provider instructions without changing user comments", () => {
-  const comments =
-    "<!-- ordinary comment -->\n&lt;!-- openclaw:attempt:STABLE -->\n<!-- openclaw:attempt:OTHER -->";
-  const systemPrompt =
-    `<!-- openclaw:attempt:STABLE -->\nStable\n${comments}\n<!-- /openclaw:attempt:STABLE -->` +
-    SYSTEM_PROMPT_CACHE_BOUNDARY +
-    "<!-- openclaw:attempt:DYNAMIC -->\nDynamic\n<!-- /openclaw:attempt:DYNAMIC -->" +
-    "\nHook addition\n<!-- openclaw:attempt:PERMISSION -->\nPermission notice\n<!-- /openclaw:attempt:PERMISSION -->";
-  const userText =
-    "<!-- openclaw:attempt:STABLE -->\nUser comment\n<!-- /openclaw:attempt:STABLE -->";
-  const context: Context = {
-    systemPrompt,
-    preparedSystemPrompt: prepareSystemPrompt(systemPrompt),
-    messages: [{ role: "user", content: userText, timestamp: 1 }],
-  };
-  const expected = `Stable\n${comments}\nDynamic\nHook addition\nPermission notice`;
-  const responses = buildOpenAIResponsesParams(
-    { ...native, api: "openai-responses" },
-    context,
-    undefined,
-  );
-  expect(responses.instructions).toBe(expected);
-  expect(responses.input).toEqual([
-    { type: "message", role: "user", content: [{ type: "input_text", text: userText }] },
-  ]);
-  expect(buildOpenAICompletionsParams(native, context, undefined).messages).toEqual([
-    { role: "developer", content: expected },
-    { role: "user", content: userText },
-  ]);
-  expect(context.systemPrompt).toBe(systemPrompt);
-  expect(context.preparedSystemPrompt?.text).toBe(systemPrompt);
-});
+it.each(["raw override", "hook addition", "workspace"] as const)(
+  "preserves literal attempt markers from %s in provider requests",
+  (source) => {
+    const literal = [
+      "<!-- ordinary comment -->",
+      "&lt;!-- openclaw:attempt:STABLE -->",
+      ...["STABLE", "DYNAMIC", "PERMISSION"].flatMap((section) => [
+        `<!-- openclaw:attempt:${section} -->`,
+        `${section} authored content`,
+        `<!-- /openclaw:attempt:${section} -->`,
+      ]),
+    ].join("\n");
+    const opaque =
+      source === "hook addition"
+        ? wrapPluginSystemContextSection(literal)
+        : source === "workspace"
+          ? buildProjectContextSection(
+              prepareContextFilesForPrompt([{ path: "EXAMPLE.md", content: literal }]),
+            ).join("\n")
+          : literal;
+    assert(opaque !== undefined);
+    const systemPrompt = `${opaque}${SYSTEM_PROMPT_CACHE_BOUNDARY}Runtime`;
+    const context: Context = {
+      systemPrompt,
+      preparedSystemPrompt: prepareSystemPrompt(systemPrompt),
+      messages: [{ role: "user", content: "Question", timestamp: 1 }],
+    };
+    const expected = `${opaque}\nRuntime`;
+    const responses = buildOpenAIResponsesParams(
+      { ...native, api: "openai-responses" },
+      context,
+      undefined,
+    );
+    expect(responses.instructions).toBe(expected);
+    expect(buildOpenAICompletionsParams(native, context, undefined).messages[0]).toEqual({
+      role: "developer",
+      content: expected,
+    });
+    const cached = buildOpenAICompletionsParams(
+      makeCompletionsModel({
+        provider: "openrouter",
+        id: "anthropic/claude-sonnet-4-6",
+        baseUrl: "https://openrouter.ai/api/v1",
+        reasoning: false,
+      }),
+      context,
+      { cacheRetention: "short" },
+    );
+    expect(cached.messages[0]).toEqual({
+      role: "system",
+      content: [
+        { type: "text", text: opaque.trimEnd(), cache_control: { type: "ephemeral" } },
+        { type: "text", text: `${opaque.slice(opaque.trimEnd().length)}\nRuntime` },
+      ],
+    });
+  },
+);
 
 describe("OpenAI completions output budgets", () => {
   it.each([
@@ -722,15 +752,30 @@ describe("OpenAI completions sampling and response format", () => {
     expect(request(nonReasoningNative, options)).toMatchObject(expected);
   });
 
-  it("infers JSON Schema support from model families and snapshot boundaries", () => {
+  it("gives every OpenAI model JSON Schema except legacy families and early snapshots", () => {
     const build = (id: string) =>
       buildOpenAICompletionsParams(makeCompletionsModel({ id, reasoning: false }), emptyContext(), {
         responseFormat: schema,
       });
-    for (const id of ["gpt-4o-audio-preview", "gpt-4o-2024-05-13"]) {
+    for (const id of [
+      "gpt-4o-audio-preview",
+      "gpt-4o-2024-05-13",
+      "gpt-4-turbo",
+      "gpt-3.5-turbo",
+      "ft:gpt-3.5-turbo-0125:acme:assistant:abc123",
+    ]) {
       expect(build(id)).not.toHaveProperty("response_format");
     }
-    for (const id of ["gpt-4o", "gpt-4o-2024-08-06", "gpt-4o-mini-2024-07-18", "gpt-4.1", "o1"]) {
+    for (const id of [
+      "gpt-4o",
+      "gpt-4o-2024-08-06",
+      "gpt-4o-mini-2024-07-18",
+      "gpt-4.1",
+      "o1",
+      "gpt-6.2-sol",
+      "o5-mini",
+      "ft:gpt-4.1-2025-04-14:acme::abc123",
+    ]) {
       expect(build(id).response_format).toMatchObject({ type: "json_schema" });
     }
   });

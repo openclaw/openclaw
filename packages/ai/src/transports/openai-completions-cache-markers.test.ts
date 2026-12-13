@@ -21,7 +21,7 @@ const model = makeCompletionsModel({
   reasoning: false,
 });
 const context: Context = {
-  systemPrompt: `<!-- openclaw:attempt:STABLE -->\nSTABLE\n<!-- /openclaw:attempt:STABLE -->${SYSTEM_PROMPT_CACHE_BOUNDARY}<!-- openclaw:attempt:DYNAMIC -->\nToday: 2026-09-06\n<!-- /openclaw:attempt:DYNAMIC -->`,
+  systemPrompt: `STABLE${SYSTEM_PROMPT_CACHE_BOUNDARY}Today: 2026-09-06`,
   tools: ["zeta", "alpha"].map((name) => ({
     name,
     description: name,
@@ -32,7 +32,7 @@ const context: Context = {
 const marker = { type: "ephemeral" };
 const marked = (text: string) => [{ type: "text", text, cache_control: marker }];
 const promptWithRuntime = (session: string) =>
-  `<!-- openclaw:attempt:STABLE -->\nSTABLE\n<!-- /openclaw:attempt:STABLE -->${SYSTEM_PROMPT_CACHE_BOUNDARY}<!-- openclaw:attempt:DYNAMIC -->\nShared guidance${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: ${session}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}\n<!-- /openclaw:attempt:DYNAMIC -->`;
+  `STABLE${SYSTEM_PROMPT_CACHE_BOUNDARY}Shared guidance${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: ${session}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`;
 const systemMessage = (suffix: string, cache = true) => ({
   role: "system",
   content: cache

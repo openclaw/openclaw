@@ -1255,8 +1255,9 @@ function absolutizeLocalRunPaths(commandArgs: string[]) {
   const invocation = parseCommandInvocation(help.text, normalizedArgs);
   for (const { index, name: optionName } of invocation.optionEntries) {
     const arg = normalizedArgs[index] ?? "";
-    const absolutize = optionName === "download" ? repoRelativeDownload : repoRelativePath;
-    if (localPathRunOptions.has(optionName) || optionName === "download") {
+    const download = optionName === "download" || optionName === "download-on-failure";
+    const absolutize = download ? repoRelativeDownload : repoRelativePath;
+    if (localPathRunOptions.has(optionName) || download) {
       const equals = arg.indexOf("=");
       if (equals >= 0) {
         normalizedArgs[index] = `${arg.slice(0, equals + 1)}${absolutize(arg.slice(equals + 1))}`;

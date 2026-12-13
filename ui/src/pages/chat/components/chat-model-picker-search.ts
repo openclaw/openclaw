@@ -31,6 +31,7 @@ export type ChatModelSearchCatalog = {
 type SearchMatch = { row: ChatModelSearchRow; rank: number };
 export type ChatModelSearchView = {
   focusSearch(): void;
+  focusOnRowMount(key: string): void;
   onPickerKeydown(event: KeyboardEvent): void;
   rowRef(readKey: () => string): (node: HTMLElement) => HTMLElement;
   matches(): SearchMatch[];

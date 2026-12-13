@@ -885,11 +885,11 @@ function createServerMcpRuntime(
     async getPrompt(requestedServer, name, args) {
       const session = await getActiveSession(requestedServer);
       return toLegacyMcpGetPromptResult(
-        await runGuardedMcpRequest(session, (signal) =>
+        await runInteractiveMcpRequest(session, (requestOptions) =>
           session.client.request(
             { method: "prompts/get", params: { name, ...(args ? { arguments: args } : {}) } },
             mcpGetPromptResultSchema,
-            { timeout: session.requestTimeoutMs, signal },
+            requestOptions,
           ),
         ),
       );

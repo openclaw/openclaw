@@ -369,7 +369,10 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
               space: spaceName,
               cardsV2,
               thread,
-              ...(!flatOverflow && detailMessageNames.length
+              // An explicit origin can be an ordinary DM whose space kind was
+              // deliberately not fetched. Use the supported default there;
+              // every returned receipt must still match the pinned thread.
+              ...(!hasOriginThread && !flatOverflow && detailMessageNames.length
                 ? { messageReplyOption: "REPLY_MESSAGE_OR_FAIL" as const }
                 : {}),
             }),

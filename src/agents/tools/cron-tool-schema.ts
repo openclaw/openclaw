@@ -355,7 +355,7 @@ function createCronDeliverySchema(): TSchema {
         to: deliveryStringSchema("Delivery target"),
         threadId: Type.Optional(
           Type.Union([Type.String(), Type.Number(), Type.Null()], {
-            description: "Thread/topic id",
+            description: "Thread/topic id; set only when the user names that topic",
           }),
         ),
         bestEffort: Type.Optional(

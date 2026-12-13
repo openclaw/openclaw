@@ -120,8 +120,12 @@ export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
     onChangeTarget: (value) => {
       const input = props.custom ? customInput : undefined;
       if (input) {
-        input.hidden = value !== choices().customValue;
-        if (!input.hidden) {
+        const isCustom = value === choices().customValue;
+        if (isCustom && input.hidden) {
+          input.value = selectedValue();
+        }
+        input.hidden = !isCustom;
+        if (isCustom) {
           queueMicrotask(() => input.focus());
           return;
         }

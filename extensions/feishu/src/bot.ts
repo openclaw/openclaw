@@ -813,7 +813,13 @@ export async function handleFeishuMessage(params: {
           try {
             const { transcribeFirstAudio } = await import("openclaw/plugin-sdk/media-runtime");
             audioTranscript = await transcribeFirstAudio({
-              ctx: { media: audioMedia, ChatType: isGroup ? "group" : "direct" },
+              ctx: {
+                media: audioMedia,
+                Provider: "feishu",
+                Surface: "feishu",
+                ChatType: isGroup ? "group" : "direct",
+                SessionKey: route.sessionKey,
+              },
               cfg: effectiveCfg,
             });
           } catch (err) {
@@ -1308,6 +1314,7 @@ export async function handleFeishuMessage(params: {
         runtime: runtime as RuntimeEnv,
         chatId: ctx.chatId,
         sendTarget: feishuReplyTarget,
+        sourceTarget: feishuTo,
         replyToMessageId: replyTargetMessageId,
         typingTargetMessageId,
         skipReplyToInMessages: !isGroup && !directThreadReply,

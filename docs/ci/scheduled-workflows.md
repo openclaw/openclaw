@@ -223,13 +223,15 @@ Those variables do not disable weekly store releases. Store runs use the
 existing `ios-store-release` and `android-store-release` environments and their
 credentials; environment approval rules still apply.
 
-**Mobile Store Release Notifications** observes completed weekly attempts and
-posts one short status message per platform with the run link. Successful runs
+Each store workflow has a final notification job that runs after qualification
+and upload, including when qualification fails and upload is skipped. It posts
+one short status message per platform with the run link, without depending on a
+separate `workflow_run` event. Successful releases
 say **iOS release uploaded successfully** or **Android release uploaded successfully**;
 other outcomes say **iOS release needs attention** or **Android release needs attention**. Manual store
 releases, daily distributions, and screenshot-only runs stay silent. A rerun
-posts its own result with the attempt number. Reporting success requires a successful run
-and a successful upload job and step; it does not mean the app is publicly
+posts its own result with the attempt number. Reporting success requires successful
+qualification and upload jobs and a successful upload step; it does not mean the app is publicly
 available. Cancellation, timeout, skipped releases, and unconfirmed outcomes
 report that the release needs attention. Details come from job/step metadata, never raw logs. If the combined
 preparation/upload command fails, store acceptance is unconfirmed; the notifier
@@ -240,11 +242,13 @@ channel and save its URL as `DISCORD_MOBILE_RELEASE_WEBHOOK_URL` in each of the
 `ios-store-release` and `android-store-release` **GitHub environments**. Each
 notification job enters its matching environment and receives only the webhook
 secret; it does not access signing assets or run release code. It checks out
-trusted default-branch notification code, reads only
-the completed attempt's job metadata, disables mentions and link embeds, and waits for Discord
+the scheduled main revision's notification code, reads only
+the current attempt's job metadata, disables mentions and link embeds, and waits for Discord
 to confirm message creation. Transient delivery errors receive bounded retries;
 an ambiguous network failure can produce a duplicate message. Exhausted retries
-or a missing webhook fail only the notification workflow, never rerun an upload.
+or a missing webhook fail the notification job and its parent workflow; they
+never rerun an upload. Check the upload job's result separately when notification
+delivery fails.
 
 The schedule is best-effort: GitHub can delay or drop a scheduled run. There is
 no missed-run watchdog, and no completion notification if a run never starts.
@@ -695,7 +699,7 @@ See [Security review checks](/ci/pipeline#security-review-checks).
 
 QA Lab has dedicated CI lanes outside the main smart-scoped workflow. Agentic parity is nested under the broad QA and release harnesses, not a standalone PR workflow. Use `Full Release Validation` with `rerun_group=qa-parity` when parity should ride with a broad validation run.
 
-- The `QA-Lab - All Lanes` workflow runs nightly on `main` and on manual dispatch; it fans out mock parity plus live Matrix, Telegram, Discord, WhatsApp, and Slack jobs. Live jobs use the `qa-live-shared` environment; Telegram, Discord, WhatsApp, and Slack use Convex leases, while Matrix provisions disposable local credentials.
+- `QA-Lab - All Lanes` runs mock parity, live runtime checks, Matrix, Telegram, and Slack nightly on `main`. Nightly Discord checks are paused until a voice channel is reserved. Nightly WhatsApp checks are paused until credentials are available. Both lanes remain available on manual dispatch. Live channel jobs use the `qa-live-shared` environment. Matrix provisions disposable local credentials and the other channels use Convex leases.
 - Manual and scheduled aggregate runs retain the default `all` concurrency scope. Trusted release calls use separate `matrix` and `buzz` scopes so those lanes can run together for one target SHA; Matrix calls for the same SHA still serialize, while Buzz calls serialize across SHAs because they share pooled credentials.
 - Release Matrix catalog validation uses GitHub-hosted Ubuntu in `github` and `boat` modes and the 4-vCPU Blacksmith class otherwise, with a 90-minute job budget. Changes to that timeout, runner size, or concurrency require a matching workflow guard and exact-candidate release proof.
 - `QA Profile Evidence` balances taxonomy category groups across eight isolated jobs, keeps non-isolating live channels on one shard, then asks QA Lab to merge their validated evidence into one attested `qa-evidence.json`. A timed-out or missing shard always fails aggregation; `allow_failures` applies only when every shard completed and produced valid evidence. Direct `Maturity scorecard` dispatches default `allow_failures` on so incomplete evidence can still render a diagnostic docs artifact. A terminal result gate runs after optional generated-PR publication and fails the run when any scenario failed or remained blocked; reusable release calls remain strict by default.
@@ -955,6 +959,9 @@ remains: a successful named CI gate, or a product check with a successful aggreg
 
 Security/P0/P1, current maintainer authors/assignees, `no-stale`, `bad-barnacle`,
 pinned/hold/in-progress labels and `clawsweeper:queueable-fix` are protected.
+On PRs, `merge-risk: 🚨 security-boundary` describes merge risk; by itself it does
+not block an inactivity warning or closure after the full notice grace. It still
+protects issues and Barnacle’s non-stale responses.
 Issues with `enhancement` retain their existing exemption.
 `clawsweeper:source-repro` and `clawsweeper:fix-shape-clear` describe review evidence,
 not ownership holds. Alone, they do not block the inactivity lifecycle or existing

@@ -596,6 +596,35 @@ describe("CLI process harness cleanup", () => {
     expect(dispatch.memoryClosed).toHaveBeenCalledOnce();
   });
 
+  it("disposes a plugin-owned harness acquired in a turn that ended before command exit", async () => {
+    const { createOwnedInstance } = await import("../plugins/plugin-instance.test-support.js");
+    const { PluginInvocationScope } = await import("../plugins/plugin-invocation-scope.js");
+    const { instance, registry } = createOwnedInstance("turn-harness");
+    const resource = resourceHarness("turn-harness");
+    registry.agentHarnesses.push({
+      pluginId: instance.pluginId,
+      source: "runtime",
+      harness: instance.adopt(resource.harness),
+    });
+    dispatch.run = async () => {
+      const turn = new PluginInvocationScope(registry, [instance], { retained: true });
+      try {
+        await turn.run(() =>
+          scopes.withPluginRuntimeRegistryScope(registry, () => acquire("turn-harness")),
+        );
+      } finally {
+        turn.release();
+      }
+    };
+    try {
+      await runProcessEntry();
+      expect(resource.snapshot()).toEqual({ disposeCalls: 1, exitCode: 0, signalCode: null });
+    } finally {
+      await resource.closeAndJoin();
+      await instance.dispose();
+    }
+  });
+
   it("retains transient cleanup from the primary executable bootstrap", async () => {
     const registry = emptyRegistry.createEmptyPluginRegistry();
     const resource = resourceHarness("primary-entry");

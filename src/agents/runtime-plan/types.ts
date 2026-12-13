@@ -284,6 +284,7 @@ export type BuildAgentRuntimePlanParams = BuildAgentRuntimeDeliveryPlanParams & 
   extraParamsOverride?: Record<string, unknown>;
   /** Programs the selected account advertises for this model, route, and runtime; omit when unknown. */
   cyberAccessPrograms?: readonly CyberAccessProgram[];
+  permittedCyberAccessPrograms?: readonly CyberAccessProgram[];
   resolvedTransport?: AgentRuntimeTransport;
   /** Omit only when a standalone caller intentionally resolves provider hooks lazily. */
   providerRuntimeHandle?: PreparedAgentRuntimeProviderHandle;

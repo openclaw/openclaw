@@ -7,6 +7,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as processExec from "../../process/exec.js";
 import { openDiskCleanupTransport } from "./placement-disk-cleanup.test-support.js";
 import { writePlacementEnvironmentFixture } from "./placement-test-fixtures.js";
@@ -34,6 +35,52 @@ vi.mock("./repository-github-identity.js", () => ({
   }),
 }));
 const { fixture } = useRepositoryWorkspaceResultFixture();
+const inspectionDirs = useAutoCleanupTempDirTracker(afterAll);
+
+it.skipIf(process.platform === "win32")(
+  "does not fetch through a repository changed after checkpoint capture",
+  async () => {
+    const f = await fixture("worker-turn");
+    const repository = await f.bindDisk();
+    const marker = path.join(inspectionDirs.make("worker-git-inspection-"), "executed");
+    const command = `printf observed > '${marker.replaceAll("'", "'\\''")}'`;
+    const quiescence = await f.tunnel.quiesceWorkspace(f.remote);
+    try {
+      await captureRepositoryDiskCheckpoint(
+        {
+          identity: sessionTarget,
+          repository,
+          checkpointRef: workerWorkspaceResultRef("git-inspection"),
+          purpose: "gateway-move",
+          quiescence,
+          placements: f.placements,
+          environments: f.environments,
+          assertCurrent() {},
+        },
+        async (_snapshot, verifyCurrent) => {
+          await verifyCurrent();
+          await expect(fs.access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+          for (const [key, value] of [
+            ["core.repositoryformatversion", "1"],
+            ["extensions.partialClone", "origin"],
+            ["remote.origin.url", f.remote],
+            ["remote.origin.promisor", "true"],
+            ["remote.origin.uploadpack", `${command};`],
+          ] as const) {
+            await requireWorkspaceResultGit(f.remote, ["config", key, value]);
+          }
+          await fs.writeFile(path.join(f.remote, ".git", "HEAD"), `${"1".repeat(40)}\n`);
+          await expect(verifyCurrent()).rejects.toThrow(
+            "Git HEAD changed during checkpoint capture",
+          );
+          await expect(fs.access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+        },
+      );
+    } finally {
+      await quiescence.resume();
+    }
+  },
+);
 
 it("exports current private history and files, then fences a late source edit before handoff", async () => {
   const f = await fixture("worker-turn");

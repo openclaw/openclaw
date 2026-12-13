@@ -60,7 +60,7 @@ import { requestBodyHasStreamTrue } from "./provider-transport-request-body.js";
 import { swapSecretSentinelsForEgress } from "./provider-transport-secret-egress.js";
 import {
   cancelReaderBestEffort,
-  findSseEventBoundary,
+  findSseEventEnd,
   hasReadableSseData,
   isProviderJsonContentType,
   prepareOpenAISdkSseResponse,
@@ -95,8 +95,8 @@ function classifyOpenAISdkStreamBodyPrefix(text: string): OpenAISdkStreamBodyKin
   if (/^(?::|(?:data|event|id|retry)(?::|\r?\n|\r))/u.test(trimmed)) {
     return "sse";
   }
-  const boundary = findSseEventBoundary(text);
-  if (boundary && hasReadableSseData(text.slice(0, boundary.index))) {
+  const end = findSseEventEnd(text);
+  if (end !== -1 && hasReadableSseData(text.slice(0, end))) {
     return "sse";
   }
   return "unknown";

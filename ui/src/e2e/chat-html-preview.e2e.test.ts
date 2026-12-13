@@ -531,7 +531,10 @@ suite.define(() => {
             const document = outer.contentFrame().frameLocator("iframe");
             const heading = document.getByRole("heading", { name: "Review notes", exact: true });
             await heading.waitFor();
-            await panel.getByRole("status").filter({ hasText: "Use Source or Download" }).waitFor();
+            await panel
+              .getByRole("status")
+              .filter({ hasText: "Switch to Source to see the HTML." })
+              .waitFor();
             expect(
               await document
                 .locator('meta[http-equiv="Content-Security-Policy"]')

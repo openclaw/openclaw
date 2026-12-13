@@ -2,10 +2,13 @@ import { createMemo, createSignal, Errored, For, latest, Loading, onSettled, Sho
 import type { ProjectRecord } from "../../../../packages/gateway-protocol/src/index.js";
 import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import "../../components/modal-dialog.tsx";
+import { titleForRoute } from "../../app-navigation.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
+import { iconButtonClass } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { AgentIdentityAvatar } from "../../components/solid/identity-avatar.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
 import {
@@ -17,17 +20,24 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { Switch } from "../../components/solid/switch.tsx";
+import { normalizeAgentLabel, resolveAgentTextAvatar } from "../../lib/agents/display.ts";
+import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
+import { shortenHomePath } from "../../lib/path-display.ts";
+import { projectAgentRowContext } from "../../lib/reactive/agent-row-context.ts";
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { PlaceBrowser } from "../new-session/place-browser.tsx";
 import { sessionHubTabs, type SessionHubTab } from "../sessions/session-hub-tabs.ts";
+import { SessionSkeletonRows } from "../sessions/session-skeleton-rows.tsx";
 import "../../styles/settings.css";
 import "../../styles/hub-tabs.css";
 import "../../styles/new-session.css";
+import "../../styles/sessions.css";
 import {
   readConfiguredRoles,
   roleProjectAccess,
@@ -36,8 +46,7 @@ import {
 } from "./project-access.ts";
 import { ProjectsModel } from "./projects-model.ts";
 
-const PROJECTS_DOCS_URL =
-  "https://docs.openclaw.ai/web/control-ui/sessions-and-sidebar#projects-tab";
+const PHONE_LAYOUT_QUERY = "(max-width: 640px)";
 
 export const projectsRouteView = {
   renderSolid: () => (
@@ -87,7 +96,13 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
   model.gateway = useGatewayPage({
     getGateway: () => model.context.gateway,
     onIdentityChange: () =>
-      model.update({ records: [], listLoaded: false, error: null, selectedId: null }),
+      model.update({
+        records: [],
+        listLoaded: false,
+        listError: null,
+        accessRecoveryError: null,
+        selectedId: null,
+      }),
     invalidateRequests: () => model.invalidateRequests(),
     ensureInitialData: () => void model.load(),
   });
@@ -99,8 +114,8 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
   const receipt = createMemo(() => view().listRead);
   const listRead = createMemo(() =>
     receipt().result.then(() => {
-      if (!model.listLoaded && model.error) {
-        throw new Error(model.error);
+      if (!model.listLoaded && model.listError) {
+        throw new Error(model.listError);
       }
     }),
   );
@@ -145,23 +160,142 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
     });
   };
 
-  const AccessChips = (props: { project: ProjectRecord }) => {
-    const access = createMemo(() => accessFor(props.project));
+  const agentContext = projectAgentRowContext(model.context);
+  const phoneLayout = createMediaQuery(
+    PHONE_LAYOUT_QUERY,
+    globalThis.matchMedia?.(PHONE_LAYOUT_QUERY).matches ?? false,
+  );
+  const groups = createMemo(() =>
+    (
+      [
+        ["repositories", "projectsPage.groupRepositories", false],
+        ["workspaces", "projectsPage.groupWorkspaces", true],
+      ] as const
+    )
+      .map(([id, label, workspace]) => ({
+        id,
+        label: t(label),
+        rows: filtered().filter((project) => (project.source === "workspace") === workspace),
+      }))
+      .filter((group) => group.rows.length > 0),
+  );
+
+  const ProjectRow = (props: { project: ProjectRecord }) => {
+    const [menuOpen, setMenuOpen] = createSignal(false);
+    const workspace = () => props.project.source === "workspace";
+    const hasMenu = () => canAdmin() && !workspace();
+    const agent = createMemo(() => {
+      const id = props.project.agentId;
+      if (!workspace() || !id) {
+        return null;
+      }
+      const app = agentContext.read();
+      const entry = app?.agents.state.agentsList?.agents.find((row) => row.id === id) ?? { id };
+      const identity = app?.agentIdentity.get(id);
+      return {
+        id,
+        name: normalizeAgentLabel(entry, identity),
+        avatar: resolveAgentAvatarUrl(entry, identity),
+        textAvatar: resolveAgentTextAvatar(entry, identity),
+      };
+    });
+    const facts = createMemo(() =>
+      [
+        props.project.repositoryIdentity,
+        agent()?.name,
+        props.project.source === "cloned" ? t("projectsPage.cloned") : undefined,
+      ].filter((fact): fact is string => Boolean(fact)),
+    );
+    const shared = createMemo(() => {
+      const access = accessFor(props.project);
+      return access === null
+        ? t("projectsPage.accessEveryone")
+        : (access
+            ?.filter((entry) => entry.enabled)
+            .map((entry) => entry.role)
+            .join(", ") ?? "");
+    });
+    const factsId = () => "project-facts-" + encodeURIComponent(props.project.id);
     return (
-      <Show when={access() !== undefined} fallback={<span class="muted">—</span>}>
-        <Show
-          when={access()}
-          fallback={<span class="muted">{t("projectsPage.accessEveryone")}</span>}
+      <div class="session-row-item" role="listitem">
+        <div
+          class={["session-row", { "session-row--menu-open": menuOpen() }]}
+          data-project-id={props.project.id}
         >
-          {(entries) => (
-            <span class="chip-row">
-              <For each={entries().filter((entry) => entry.enabled)} keyed={(entry) => entry.role}>
-                {(entry) => <span class="chip">{entry().role}</span>}
-              </For>
+          <span class="session-row__lead">
+            <Show
+              when={agent()}
+              fallback={
+                <span class="session-row__agent projects-row__icon">
+                  <Icon name="folder" />
+                </span>
+              }
+            >
+              {(identity) => <AgentIdentityAvatar agent={identity()} class="session-row__agent" />}
+            </Show>
+          </span>
+          <button
+            type="button"
+            class="session-row__main projects-row__main"
+            aria-label={props.project.displayName}
+            aria-describedby={factsId()}
+            onClick={() => model.select(props.project.id)}
+          >
+            <span class="session-row__title">{props.project.displayName}</span>
+            <span class="session-row__facts" id={factsId()}>
+              <For each={facts()}>{(fact) => <span class="session-row__fact">{fact}</span>}</For>
+              <Show when={props.project.repoRoot}>
+                {(root) => (
+                  <span class="session-row__fact session-row__fact--mono">
+                    {shortenHomePath(root())}
+                  </span>
+                )}
+              </Show>
             </span>
-          )}
-        </Show>
-      </Show>
+          </button>
+          <span class="session-row__end">
+            <Show when={shared()}>
+              <span
+                class={[
+                  "session-row__fact projects-row__shared",
+                  { "session-row__state": hasMenu() },
+                ]}
+              >
+                <Icon name="users" aria-label={t("projectsPage.sharedWith")} />
+                {shared()}
+              </span>
+            </Show>
+            <Show when={hasMenu()}>
+              <span class="session-row__actions">
+                <Menu
+                  id={"project-menu-" + encodeURIComponent(props.project.id)}
+                  lazy
+                  label={t("projectsPage.projectMenu") + ": " + props.project.displayName}
+                  placement="bottom-end"
+                  triggerClass={[iconButtonClass({ size: 28, glyph: "row" })]}
+                  trigger={<Icon name="moreHorizontal" />}
+                  disabled={!model.gateway.connected || busy()}
+                  items={[
+                    { id: "rename", label: t("projectsPage.rename"), icon: <Icon name="pencil" /> },
+                    {
+                      id: "remove",
+                      label: t("projectsPage.remove"),
+                      icon: <Icon name="trash" />,
+                      variant: "danger",
+                    },
+                  ]}
+                  onOpenChange={setMenuOpen}
+                  onSelect={(item) =>
+                    void (item.id === "rename"
+                      ? model.rename(props.project)
+                      : model.remove(props.project))
+                  }
+                />
+              </span>
+            </Show>
+          </span>
+        </div>
+      </div>
     );
   };
 
@@ -171,11 +305,16 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
       lazy
       label={t("projectsPage.register")}
       placement="bottom-end"
-      triggerClass="btn"
+      triggerClass="btn primary projects-register"
       trigger={
         <>
-          {t("projectsPage.register")}
-          <Icon name="chevronDown" />
+          <Icon name="plus" />
+          <Show when={!phoneLayout()}>
+            <span class="projects-register__label">
+              {t("projectsPage.register")}
+              <Icon name="chevronDown" />
+            </span>
+          </Show>
         </>
       }
       disabled={!model.gateway.connected || busy()}
@@ -199,14 +338,15 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
     <>
       <HubPageHeader<SessionHubTab>
         active="projects"
-        tabs={sessionHubTabs("projects", (tab) => model.context.navigate(tab))}
-        docsUrl={PROJECTS_DOCS_URL}
-        class="sessions-hub-header"
-        actions={
-          <Show when={canAdmin()}>
-            <RegisterMenu />
-          </Show>
+        title={
+          <>
+            {t("tabs.sessions")}
+            <span class="sr-only"> – {titleForRoute("projects")}</span>
+          </>
         }
+        tabs={sessionHubTabs("projects", (tab) => model.context.navigate(tab))}
+        subtitle=""
+        class="sessions-hub-header"
       />
       <SettingsWorkspace id="sessions-hub-panel">
         <SettingsPage wide>
@@ -215,97 +355,79 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
               {t("projectsPage.adminRequired")}
             </InlineAlert>
           </Show>
-          <Show when={!view().selectedId && view().error}>
-            <InlineAlert tone="danger" role="alert">
-              {view().error}
-            </InlineAlert>
+          <Show when={!view().selectedId && (view().accessRecoveryError || view().listError)}>
+            {(error) => (
+              <InlineAlert tone="danger" role="alert">
+                {error()}
+              </InlineAlert>
+            )}
           </Show>
-          <SettingsSection
-            notice={
-              <div class="data-table-search">
+          <section class="sessions-hub" aria-label={titleForRoute("projects")}>
+            <div class="sessions-controls">
+              <div class="sessions-search">
+                <span class="sessions-search__icon" aria-hidden="true">
+                  <Icon name="search" />
+                </span>
                 <input
                   type="search"
+                  class="sessions-search__input"
                   aria-label={t("projectsPage.search")}
                   placeholder={t("projectsPage.search")}
                   value={search()}
                   onInput={(event) => setSearch(event.currentTarget.value)}
                 />
               </div>
-            }
-          >
+              <span class="sessions-controls__fill" />
+              <Show when={canAdmin()}>
+                <RegisterMenu />
+              </Show>
+            </div>
             <Errored
               fallback={(_error, reset) => (
-                <button
-                  class="btn"
-                  onClick={() => {
-                    void model.load();
-                    reset();
-                  }}
-                >
-                  {t("common.retry")}
-                </button>
+                <div class="sessions-empty">
+                  <button
+                    class="btn btn--ghost"
+                    onClick={() => {
+                      void model.load();
+                      reset();
+                    }}
+                  >
+                    {t("common.retry")}
+                  </button>
+                </div>
               )}
             >
-              <Loading
-                on={latest(scope)}
-                fallback={<SettingsEmpty message={t("common.loading")} />}
-              >
+              <Loading on={latest(scope)} fallback={<SessionSkeletonRows />}>
                 {(latest(listRead), null)}
                 <Show
-                  when={filtered().length > 0}
-                  fallback={<SettingsEmpty message={emptyMessage()} />}
+                  when={groups().length > 0}
+                  fallback={
+                    <div class="sessions-empty" role="status">
+                      <div class="sessions-empty__message">{emptyMessage()}</div>
+                    </div>
+                  }
                 >
-                  <div class="data-table-container">
-                    <table class="data-table">
-                      <thead>
-                        <tr>
-                          <th>{t("projectsPage.columnProject")}</th>
-                          <th>{t("projectsPage.columnType")}</th>
-                          <th>{t("projectsPage.columnLocation")}</th>
-                          <th>{t("projectsPage.columnAccess")}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={filtered()} keyed={(project) => project.id}>
-                          {(project) => (
-                            <tr
-                              tabindex="0"
-                              onClick={() => model.select(project().id)}
-                              onKeyDown={(event) => {
-                                if (event.key === "Enter" || event.key === " ") {
-                                  event.preventDefault();
-                                  model.select(project().id);
-                                }
-                              }}
-                            >
-                              <td>
-                                <div>{project().displayName}</div>
-                                <Show when={project().repositoryIdentity}>
-                                  {(identity) => <div class="muted">{identity()}</div>}
-                                </Show>
-                              </td>
-                              <td>{projectType(project())}</td>
-                              <td>
-                                <Show
-                                  when={project().repoRoot}
-                                  fallback={<span class="muted">—</span>}
-                                >
-                                  {(root) => <span class="mono">{root()}</span>}
-                                </Show>
-                              </td>
-                              <td>
-                                <AccessChips project={project()} />
-                              </td>
-                            </tr>
-                          )}
-                        </For>
-                      </tbody>
-                    </table>
+                  <div class="session-list">
+                    <For each={groups()} keyed={(group) => group.id}>
+                      {(group) => (
+                        <section class="session-list__group" aria-label={group().label}>
+                          <div class="session-list__heading" aria-hidden="true">
+                            {group().label}
+                            <span class="projects-group__count">{group().rows.length}</span>
+                          </div>
+                          <div class="session-list__rows" role="list">
+                            <For each={group().rows} keyed={(project) => project.id}>
+                              {(project) => <ProjectRow project={project()} />}
+                            </For>
+                          </div>
+                        </section>
+                      )}
+                    </For>
                   </div>
                 </Show>
               </Loading>
             </Errored>
-          </SettingsSection>
+          </section>
         </SettingsPage>
       </SettingsWorkspace>
       <Show when={view().selected}>
@@ -383,10 +505,12 @@ function ProjectDetails(props: {
       <div class="oc-dialog projects-detail">
         <DialogHeader title={props.project.displayName} onClose={() => props.model.select(null)} />
         <div class="oc-dialog__body">
-          <Show when={props.view().error}>
-            <InlineAlert tone="danger" role="alert">
-              {props.view().error}
-            </InlineAlert>
+          <Show when={props.view().accessRecoveryError || props.view().listError}>
+            {(error) => (
+              <InlineAlert tone="danger" role="alert">
+                {error()}
+              </InlineAlert>
+            )}
           </Show>
           <SettingsSection title={t("projectsPage.sourceHeading")}>
             <For each={facts()} keyed={false}>

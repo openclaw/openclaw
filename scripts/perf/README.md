@@ -4199,6 +4199,18 @@ the lookup callback only counts demand, so registry allocation and whole-Gateway
 cost still require the workload below. Run baseline/candidate pairs under the
 benchmark host's measurement policy; keep import/startup outside these samples.
 
+To measure chat merge with real loopback WebSocket delivery, run:
+
+```sh
+node --import ./scripts/tsx.mjs scripts/perf/gateway-chat-delta-measure.ts \
+  /path/to/owned-benchmark baseline 1000,10000,50000,100000,200000 1,4 1 cpu
+```
+
+Repeat in `alloc` mode for allocation profiles. Alternate baseline and candidate
+runs and compare the saved chat frames byte for byte. The replay uses the
+production handler, broadcaster, and transport with synthetic agent events and
+pre-registered subscriptions.
+
 For provider request preparation alone, run the source owner directly:
 
 ```sh

@@ -519,10 +519,11 @@ export function* activityDisclosureCalls(
   items: readonly SystemEventRenderItem[],
   bubbleMode = false,
   inlineCommands = false,
+  previousCalls?: ReadonlySet<string>,
 ): Iterable<readonly [string, string]> {
   for (const item of items) {
     if (item.kind === "agent-run-frame") {
-      yield* activityDisclosureCalls(item.parts, bubbleMode, inlineCommands);
+      yield* activityDisclosureCalls(item.parts, bubbleMode, inlineCommands, previousCalls);
       continue;
     }
     const activityGroups =
@@ -541,22 +542,32 @@ export function* activityDisclosureCalls(
         if (segment.standalone && !segment.lifecycle) {
           continue;
         }
-        const entry = segment.entries[0]!;
-        const operation = entry.operation?.group ?? entry.message?.operations[0];
-        // The first disclosure retains its original invocation when a wrapper gains children.
-        const card =
-          segment.key === state.firstGroup.key
-            ? (operation?.executionCards?.[0] ?? operation?.card)
-            : operation?.card;
-        const prepared = entry.activity;
-        const identity = card?.callId
-          ? JSON.stringify([card.runId ?? state.toolContexts.get(card)?.runId, card.callId])
-          : prepared?.toolCallId
-            ? state.activityKeys.get(prepared)
-            : undefined;
-        if (identity) {
-          const kind = segment.lifecycle ? "lifecycle" : "activity";
-          yield [`${kind}:${segment.key}`, `${kind}:${identity}`];
+        const kind = segment.lifecycle ? "lifecycle" : "activity";
+        let selectedCall: string | undefined;
+        for (const entry of segment.entries) {
+          const operation = entry.operation?.group ?? entry.message?.operations[0];
+          // The first disclosure retains its original invocation when a wrapper gains children.
+          const card =
+            segment.key === state.firstGroup.key
+              ? (operation?.executionCards?.[0] ?? operation?.card)
+              : operation?.card;
+          const prepared = entry.activity;
+          const identity = card?.callId
+            ? JSON.stringify([card.runId ?? state.toolContexts.get(card)?.runId, card.callId])
+            : prepared?.toolCallId
+              ? state.activityKeys.get(prepared)
+              : undefined;
+          if (identity) {
+            const call = `${kind}:${identity}`;
+            selectedCall ??= call;
+            if (!previousCalls?.size || previousCalls.has(call)) {
+              selectedCall = call;
+              break;
+            }
+          }
+        }
+        if (selectedCall) {
+          yield [`${kind}:${segment.key}`, selectedCall];
         }
       }
     }

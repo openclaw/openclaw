@@ -12,8 +12,10 @@ import {
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { isTerminalSessionStatus } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
+import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { readAgentRunProviderReview } from "../sessions/provider-review-terminal.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
@@ -78,12 +80,18 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     : undefined;
   // The controller lookup selects one live operation; the lifecycle writer owns target checks.
   const restartOperatorSource = captureSessionRestartOperatorSource(operation);
-  const prepared = loadGatewaySessionEntryReadOnlyInWorker({
-    cfg: getRuntimeConfig(),
-    key: params.sessionKey,
-    excludeInternalEffects: true,
-    ...(params.agentId ? { agentId: params.agentId } : {}),
-  });
+  const config = getRuntimeConfig();
+  const prepared = measureDiagnosticsTimelineSpan(
+    "gateway.session_lifecycle.read",
+    () =>
+      loadGatewaySessionEntryReadOnlyInWorker({
+        cfg: config,
+        key: params.sessionKey,
+        excludeInternalEffects: true,
+        ...(params.agentId ? { agentId: params.agentId } : {}),
+      }),
+    { config, attributes: { runId: runId ?? null, phase }, omitErrorMessage: true },
+  );
   // Queue waits must not leave an early read rejection unobserved.
   void prepared.catch(() => undefined);
   return async () => {
@@ -93,6 +101,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         params,
         phase,
         sessionEntry,
+        config,
         resumeOnShutdown,
         restartOperatorSource,
       );
@@ -114,6 +123,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                 { ...params, assertCommitAllowed },
                 phase,
                 sessionEntry,
+                config,
                 resumeOnShutdown,
                 restartOperatorSource,
               ),
@@ -130,25 +140,32 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   params: GatewaySessionLifecycleEventParams,
   phase: LifecyclePhase,
   sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
+  config: OpenClawConfig,
   resumeOnShutdown?: true,
   restartOperatorSource?: ReturnType<typeof captureSessionRestartOperatorSource>,
 ): Promise<void> {
-  if (!sessionEntry.entry) {
+  const { entry: previousEntry } = sessionEntry;
+  if (!previousEntry) {
     return;
   }
+  const trace = {
+    config,
+    attributes: { runId: params.event.runId ?? null, phase },
+    omitErrorMessage: true,
+  };
   const startedRunId = phase === "start" ? normalizeLifecycleRunId(params.event.runId) : undefined;
   if (
     startedRunId &&
-    sessionEntry.entry.lifecycleRunId === startedRunId &&
-    sessionEntry.entry.status === undefined &&
-    sessionEntry.entry.endedAt === undefined &&
-    sessionEntry.entry.abortedLastRun !== true
+    previousEntry.lifecycleRunId === startedRunId &&
+    previousEntry.status === undefined &&
+    previousEntry.endedAt === undefined &&
+    previousEntry.abortedLastRun !== true
   ) {
     // Fresh plain-input admission already committed the marker. Live events carry backend
     // timing until settlement persists it; yielded runs still need a resume write.
     return;
   }
-  const lifecycleRevision = sessionEntry.entry.lifecycleRevision;
+  const lifecycleRevision = previousEntry.lifecycleRevision;
   // Incognito keeps its existing native lifecycle writer. The runtime's private fact
   // joins that same entry update; public event data cannot introduce a review pause.
   const terminalReview =
@@ -167,93 +184,104 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     params.event.ts >= terminalReview.capturedAtMs &&
     (terminalReview.lifecycleStartedAt === undefined ||
       terminalReview.lifecycleStartedAt === params.event.data?.startedAt) &&
-    matchesProviderReviewWriter(sessionEntry.entry, terminalReview)
+    matchesProviderReviewWriter(previousEntry, terminalReview)
       ? terminalReview
       : undefined;
   // Incognito transcripts stay in the Gateway process; the agent database has no row to read.
   const visibleActivityAt =
     phase === "start" || isIncognitoSessionKey(sessionEntry.canonicalKey)
       ? undefined
-      : await readVisibleSessionActivityAt({
-          agentId: sessionEntry.agentId,
-          storePath: sessionEntry.storePath,
-          sessionKey: sessionEntry.canonicalKey,
-          sessionId: sessionEntry.entry.sessionId,
-          sessionEntry: sessionEntry.entry,
-        });
+      : await measureDiagnosticsTimelineSpan(
+          "gateway.session_lifecycle.activity_backfill",
+          () =>
+            readVisibleSessionActivityAt({
+              agentId: sessionEntry.agentId,
+              storePath: sessionEntry.storePath,
+              sessionKey: sessionEntry.canonicalKey,
+              sessionId: previousEntry.sessionId,
+              sessionEntry: previousEntry,
+            }),
+          trace,
+        );
   let effects: SessionLifecyclePatchEffects | undefined;
-  const persisted = await applySessionEntryTargetOperation(
-    {
-      agentId: sessionEntry.agentId,
-      storePath: sessionEntry.storePath,
-      readSource: sessionEntry.capturedReadSource,
-      target: {
-        canonicalKey: sessionEntry.canonicalKey,
-        storeKeys: sessionEntry.storeKeys,
-      },
-    },
-    {
-      kind: "lifecycle",
-      lifecycle: {
-        // Runtime event metadata includes non-enumerable generation and host-only callbacks.
-        event: {
-          ts: params.event.ts,
-          sessionId: params.event.sessionId,
-          runId: params.event.runId,
-          clientRunId: params.clientRunId ?? params.event.clientRunId,
-          lifecycleGeneration: params.event.lifecycleGeneration,
-          contextClaimId: params.event.contextClaimId,
-          data: params.event.data,
+  const write = () =>
+    applySessionEntryTargetOperation(
+      {
+        agentId: sessionEntry.agentId,
+        storePath: sessionEntry.storePath,
+        readSource: sessionEntry.capturedReadSource,
+        target: {
+          canonicalKey: sessionEntry.canonicalKey,
+          storeKeys: sessionEntry.storeKeys,
         },
-        currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
-        lastRunError: resolveLifecycleFailureSummary(params.event),
-        canonicalKey: sessionEntry.canonicalKey,
-        lifecycleRevision,
-        exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
-        gatewayShutdown: resumeOnShutdown,
-        restartOperatorSource,
-        visibleActivityAt,
-        expectedWriter: params.expectedWriter,
-        providerReview: providerReview
-          ? {
-              target: providerReview.target,
-              expectedWriterRunId: providerReview.expectedWriterRunId,
-              review: providerReview.review,
-            }
-          : undefined,
       },
-    },
-    {
-      preserveActivity: params.event.preserveSessionActivity,
-      skipMaintenance: true,
-      takeCacheOwnership: true,
-      requireWriteSuccess: true,
-      workerGuard: {
-        source: composeSessionSourceAssertion([
-          params.assertCommitAllowed,
-          providerReview?.assertCurrent,
-        ]),
+      {
+        kind: "lifecycle",
+        lifecycle: {
+          // Runtime event metadata includes non-enumerable generation and host-only callbacks.
+          event: {
+            ts: params.event.ts,
+            sessionId: params.event.sessionId,
+            runId: params.event.runId,
+            clientRunId: params.clientRunId ?? params.event.clientRunId,
+            lifecycleGeneration: params.event.lifecycleGeneration,
+            contextClaimId: params.event.contextClaimId,
+            data: params.event.data,
+          },
+          currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+          lastRunError: resolveLifecycleFailureSummary(params.event),
+          canonicalKey: sessionEntry.canonicalKey,
+          lifecycleRevision,
+          exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
+          gatewayShutdown: resumeOnShutdown,
+          restartOperatorSource,
+          visibleActivityAt,
+          expectedWriter: params.expectedWriter,
+          providerReview: providerReview
+            ? {
+                target: providerReview.target,
+                expectedWriterRunId: providerReview.expectedWriterRunId,
+                review: providerReview.review,
+              }
+            : undefined,
+        },
       },
-      ...(providerReview ? { providerReviewMutation: true } : {}),
-      onCommitted: (entry, _predicate, lifecycleEffects) => {
-        effects = lifecycleEffects;
-        if (isTerminalSessionStatus(entry.status) && entry.lastRunId) {
-          subagentRuns.recordRequesterCompletion(
-            sessionEntry.canonicalKey,
-            sessionEntry.agentId,
-            entry.lastRunId,
-          );
-        }
-        sessionChanges.emit({
-          sessionKey: sessionEntry.canonicalKey,
-          agentId: sessionEntry.agentId,
-          storePath: sessionEntry.storePath,
-          // The writer already published stored facts; this adapter only projects run state.
-          scope: "runtime",
-          facts: { kind: "unchanged" },
-        });
+      {
+        preserveActivity: params.event.preserveSessionActivity,
+        skipMaintenance: true,
+        takeCacheOwnership: true,
+        requireWriteSuccess: true,
+        workerGuard: {
+          source: composeSessionSourceAssertion([
+            params.assertCommitAllowed,
+            providerReview?.assertCurrent,
+          ]),
+        },
+        ...(providerReview ? { providerReviewMutation: true } : {}),
+        onCommitted: (entry, _predicate, lifecycleEffects) => {
+          effects = lifecycleEffects;
+          if (isTerminalSessionStatus(entry.status) && entry.lastRunId) {
+            subagentRuns.recordRequesterCompletion(
+              sessionEntry.canonicalKey,
+              sessionEntry.agentId,
+              entry.lastRunId,
+            );
+          }
+          sessionChanges.emit({
+            sessionKey: sessionEntry.canonicalKey,
+            agentId: sessionEntry.agentId,
+            storePath: sessionEntry.storePath,
+            // The writer already published stored facts; this adapter only projects run state.
+            scope: "runtime",
+            facts: { kind: "unchanged" },
+          });
+        },
       },
-    },
+    );
+  const persisted = await measureDiagnosticsTimelineSpan(
+    "gateway.session_lifecycle.write",
+    write,
+    trace,
   );
   const { failedRun } = effects ?? {};
   if (persisted && failedRun && params.recordFailureNotice !== false) {
@@ -289,13 +317,18 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       assertCommitAllowed: params.assertCommitAllowed,
     };
     // An accepted terminal owns its receipt, independently of an ambient requester turn.
-    await withOwnedSessionTranscriptWrites(
-      {
-        sessionTarget: receipt.target,
-        assertCommitAllowed: params.assertCommitAllowed,
-        withTranscriptWrite: trackAsyncWork,
-      },
-      () => recordGatewaySessionRunFailure(receipt),
+    await measureDiagnosticsTimelineSpan(
+      "gateway.session_lifecycle.failure_notice",
+      () =>
+        withOwnedSessionTranscriptWrites(
+          {
+            sessionTarget: receipt.target,
+            assertCommitAllowed: params.assertCommitAllowed,
+            withTranscriptWrite: trackAsyncWork,
+          },
+          () => recordGatewaySessionRunFailure(receipt),
+        ),
+      trace,
     );
     params.onFailureNoticeRecorded?.();
   }

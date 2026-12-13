@@ -119,7 +119,13 @@ export async function resolveSessionWorktree(params: {
 }) {
   const { binding, sessionKey } = params;
   const context = captureWorktreeRunEndContext(process.env);
-  const accept = params.turn ? undefined : captureWorktreeRegistryReadGuard(context, "lifecycle");
+  const accept = params.turn
+    ? undefined
+    : captureWorktreeRegistryReadGuard(context, "lifecycle", {
+        id: binding.id,
+        ownerKind: "session",
+        ownerId: sessionKey,
+      });
   let worktree = await readRegistryWorktree(context, binding.id);
   const initiallyMissing = !worktree;
   let assertOwner = accept?.(worktree);

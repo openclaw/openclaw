@@ -22,8 +22,8 @@ export type AgentToolSurfacePlanParams = {
   modelId?: string;
   codeModeOverride?: boolean | "auto";
   disableToolSearch?: true;
-  /** Restore only the restricted catalog of a memory flush on its source's Tool Search pin. */
-  memoryFlushToolSearch?: boolean;
+  /** Restore only the restricted catalog of a memory flush on its source's dispatcher pin. */
+  memoryFlushDispatcher?: "tool-search" | "code-mode";
   toolsEnabled: boolean;
   disableTools?: boolean;
   isRawModelRun: boolean;
@@ -54,7 +54,7 @@ export function selectAgentToolSurfaceRuntimeConfig(
   return { runtimeConfig, selectedToolConfig };
 }
 
-const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 8_000;
+const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 13_000;
 const log = createSubsystemLogger("agents/tool-surface");
 let lastOverBudgetWarning: string | undefined;
 

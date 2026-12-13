@@ -36,6 +36,7 @@ import {
   listChromeMcpTabs,
   openChromeMcpTab,
 } from "./chrome-mcp-tabs.js";
+import { takeChromeMcpLabeledScreenshot } from "./chrome-mcp.snapshot-page.js";
 import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
 import {
   createFakeSession,
@@ -1457,66 +1458,122 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
     expect(effects).toBe(1);
   });
 
-  it("quarantines captures whose committed document changes", async () => {
-    let url = "https://page-1.example";
-    let documentId = "root";
-    let moveDuringCapture = false;
-    let moveDuringScreenshot = false;
-    let screenshots = 0;
-    const document = { nodeType: 9 };
-    const move = () => {
-      url = "http://127.0.0.1/admin";
-      documentId = "denied";
-    };
-    const { session, targets } = await setupSnapshotSession({
-      take_snapshot: () => {
-        if (moveDuringCapture) {
-          move();
+  it.each(["plain", "labeled"])(
+    "quarantines %s captures after document replacement",
+    async (mode) => {
+      let url = "https://page-1.example";
+      let documentId = "root";
+      let moveDuringCapture = false;
+      let moveDuringScreenshot = false;
+      let moveDuringFinalPolicy = false;
+      let captured = false;
+      let screenshots = 0;
+      class Element {
+        style = {};
+        setAttribute = vi.fn();
+        appendChild = vi.fn();
+        remove = vi.fn();
+        getBoundingClientRect() {
+          return { left: 0, top: 10, width: 20, height: 20 };
         }
-        return snapshotResult({ id: documentId, role: "RootWebArea" });
-      },
-      take_screenshot: async (call) => {
-        screenshots += 1;
-        await fs.writeFile(`${String(call.arguments?.filePath)}.png`, "allowed screenshot");
-        if (moveDuringScreenshot) {
-          move();
-        }
-        return textResult("captured");
-      },
-      evaluate_script: (call) => {
-        const args = call.arguments?.args;
-        if (Array.isArray(args) && args[0] !== documentId) {
-          throw new Error("Snapshot document changed. Take a new snapshot.");
-        }
-        const value: unknown = runInNewContext(`(${String(call.arguments?.function)})(...args)`, {
-          document,
-          location: { href: url },
-          args: args ? [document] : [],
-        });
-        return textResult(JSON.stringify(value));
+      }
+      const element = new Element();
+      const document = {
+        nodeType: 9,
+        createElement: () => new Element(),
+        documentElement: new Element(),
+        querySelectorAll: () => [element],
+      };
+      const move = () => {
+        url = "http://127.0.0.1/admin";
+        documentId = "denied";
+      };
+      const { session, targets } = await setupSnapshotSession({
+        take_snapshot: () => {
+          if (moveDuringCapture) {
+            move();
+          }
+          return snapshotResult({ ...buttonDocument(), id: documentId });
+        },
+        take_screenshot: async (call) => {
+          screenshots += 1;
+          captured = true;
+          await fs.writeFile(`${String(call.arguments?.filePath)}.png`, "allowed screenshot");
+          if (moveDuringScreenshot) {
+            documentId = "replacement-at-the-same-url";
+          }
+          return textResult("captured");
+        },
+        evaluate_script: (call) => {
+          const args = call.arguments?.args;
+          if (Array.isArray(args) && args[0] !== documentId) {
+            throw new Error("Snapshot document changed. Take a new snapshot.");
+          }
+          const value: unknown = runInNewContext(`(${String(call.arguments?.function)})(...args)`, {
+            document,
+            Element,
+            location: { href: url },
+            args: Array.isArray(args)
+              ? args.map((uid) => (uid === documentId ? document : element))
+              : [],
+          });
+          return textResult(JSON.stringify(value));
+        },
+      });
+      const target = {
+        ...targets[0]!,
+        assertCurrentUrlAllowed: async (checked: string) => {
+          if (checked.startsWith("http://127.")) {
+            throw new Error("blocked by policy");
+          }
+          if (captured && moveDuringFinalPolicy) {
+            await Promise.resolve();
+            documentId = "replacement-during-policy";
+          }
+        },
+      };
+      const capture = async () => {
+        captured = false;
+        return mode === "labeled"
+          ? (await takeChromeMcpLabeledScreenshot(target)).buffer
+          : await takeChromeMcpScreenshot(target);
+      };
+      await expect(capture()).resolves.toEqual(Buffer.from("allowed screenshot"));
+      moveDuringCapture = true;
+      await expect(takeChromeMcpSnapshot(target)).rejects.toThrow("blocked by policy");
+      expect(session.routing!.snapshotsByTarget.has(target.targetId)).toBe(false);
+      url = "https://page-1.example";
+      documentId = "root";
+      // Admit the screenshot's initial document, then replace it during the capture.
+      moveDuringCapture = false;
+      moveDuringScreenshot = true;
+      await expect(capture()).rejects.toThrow("Snapshot document changed");
+      expect(screenshots).toBe(2);
+      documentId = "root";
+      moveDuringScreenshot = false;
+      moveDuringFinalPolicy = true;
+      await expect(capture()).rejects.toThrow("Snapshot document changed");
+      expect(screenshots).toBe(3);
+    },
+  );
+
+  it("keeps existing snapshot refs usable after a failed screenshot", async () => {
+    const clicks: unknown[] = [];
+    const { targets } = await setupSnapshotSession({
+      take_snapshot: () => snapshotResult(buttonDocument()),
+      take_screenshot: () => textResult("capture failed", true),
+      evaluate_script: () => textResult(JSON.stringify("https://page-1.example")),
+      click: (call) => {
+        clicks.push(call.arguments?.uid);
+        return textResult("clicked");
       },
     });
-    const target = {
-      ...targets[0]!,
-      assertCurrentUrlAllowed: async (checked: string) => {
-        if (checked.startsWith("http://127.")) {
-          throw new Error("blocked by policy");
-        }
-      },
-    };
-    await expect(takeChromeMcpScreenshot(target)).resolves.toEqual(
-      Buffer.from("allowed screenshot"),
-    );
-    moveDuringCapture = true;
-    await expect(takeChromeMcpSnapshot(target)).rejects.toThrow("blocked by policy");
-    expect(session.routing!.snapshotsByTarget.has(target.targetId)).toBe(false);
-    url = "https://page-1.example";
-    documentId = "root";
-    // Admit the screenshot's initial document, then replace it during the capture.
-    moveDuringCapture = false;
-    moveDuringScreenshot = true;
-    await expect(takeChromeMcpScreenshot(target)).rejects.toThrow("Snapshot document changed");
-    expect(screenshots).toBe(2);
+    const target = { ...targets[0]!, assertCurrentUrlAllowed: async () => {} };
+    const snapshot = await takeChromeMcpSnapshot(target);
+    const uid = snapshot.children![0]!.id!;
+    await expect(takeChromeMcpScreenshot({ ...target, uid })).rejects.toThrow("capture failed");
+    await clickChromeMcpElement({ ...target, uid });
+    expect(clicks).toEqual(["button"]);
   });
 
   it("retires target refs before a failed snapshot refresh", async () => {

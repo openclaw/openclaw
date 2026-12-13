@@ -33,7 +33,7 @@ function approvalAction(decision: "allow-once" | "deny"): ExecApprovalActionDesc
   };
 }
 
-async function buildExecApprovalPayload(commandText: string) {
+async function buildExecApprovalPayload(commandText: string, commandPreview?: string) {
   const pending = await discordApprovalNativeRuntime.presentation.buildPendingPayload({
     ...handlerContext,
     request: request("approval-1", { command: commandText }),
@@ -45,14 +45,26 @@ async function buildExecApprovalPayload(commandText: string) {
       approvalId: "approval-1",
       title: "Exec Approval Required",
       commandText,
+      commandPreview: commandPreview ?? null,
       expiresAtMs: 1_000,
       metadata: [],
-      actions: [approvalAction("allow-once")],
+      actions: [approvalAction("allow-once"), approvalAction("deny")],
     },
   });
   expect(pending.body).not.toHaveProperty("nonce");
   expect(pending.body).not.toHaveProperty("enforce_nonce");
   return pending;
+}
+
+function approvalTextDisplays(payload: unknown): string[] {
+  const contents: string[] = [];
+  JSON.stringify(payload, (key, value: unknown) => {
+    if (key === "content" && typeof value === "string") {
+      contents.push(value);
+    }
+    return value;
+  });
+  return contents;
 }
 
 async function buildExecApprovalPayloadText(commandText: string): Promise<string> {
@@ -137,6 +149,9 @@ describe("discordApprovalNativeRuntime", () => {
     { phase: "decision", failure: "rejected", cleanup: false, deleteFails: false },
     { phase: "decision", failure: "missing", cleanup: true, deleteFails: false },
     { phase: "decision", failure: "ambiguous", cleanup: true, deleteFails: false },
+    { phase: "decision", failure: "ambiguous-then-rejected", cleanup: true, deleteFails: false },
+    { phase: "decision", failure: "pre-connect", cleanup: true, deleteFails: false },
+    { phase: "decision", failure: "ambiguous-then-pre-connect", cleanup: true, deleteFails: false },
   ] as const)(
     "settles confirmed details after $phase $failure with cleanup=$cleanup/deleteFails=$deleteFails",
     async ({ phase, failure, cleanup, deleteFails }) => {
@@ -146,6 +161,7 @@ describe("discordApprovalNativeRuntime", () => {
       const confirmed: string[] = [];
       const deleted: string[] = [];
       let interruptedNonce: string | undefined;
+      let interruptedAttempts = 0;
       const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
         if (init?.method === "DELETE") {
           deleted.push(String(url).split("/").at(-1)!);
@@ -160,8 +176,18 @@ describe("discordApprovalNativeRuntime", () => {
           interruptedNonce = body.nonce;
         }
         if (body.nonce === interruptedNonce) {
-          if (failure === "ambiguous") {
+          interruptedAttempts += 1;
+          if (
+            failure === "ambiguous" ||
+            ((failure === "ambiguous-then-rejected" || failure === "ambiguous-then-pre-connect") &&
+              interruptedAttempts === 1)
+          ) {
             throw new Error("socket hang up");
+          }
+          if (failure === "pre-connect" || failure === "ambiguous-then-pre-connect") {
+            throw new TypeError("fetch failed", {
+              cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+            });
           }
           return failure === "missing"
             ? Response.json({})
@@ -192,12 +218,31 @@ describe("discordApprovalNativeRuntime", () => {
           await expect(delivery).resolves.toBeNull();
         } else {
           await expect(delivery).rejects.toThrow(
-            failure === "rejected" ? "Create forbidden" : "socket hang up",
+            failure === "rejected" || failure === "ambiguous-then-rejected"
+              ? "Create forbidden"
+              : failure === "pre-connect" || failure === "ambiguous-then-pre-connect"
+                ? "fetch failed"
+                : "socket hang up",
           );
         }
-        const actionableUncertainty = phase === "decision" && failure !== "rejected";
+        const actionableUncertainty =
+          phase === "decision" && failure !== "rejected" && failure !== "pre-connect";
         expect(uncertain).toHaveBeenCalledTimes(actionableUncertainty ? 1 : 0);
         expect(deleted).toEqual(cleanup && !actionableUncertainty ? confirmed : []);
+        if (actionableUncertainty && cleanup) {
+          const entry = { discordChannelId: "123", detailMessageIds: confirmed };
+          expect(uncertain).toHaveBeenCalledExactlyOnceWith(entry);
+          await discordApprovalNativeRuntime.transport.updateEntry?.({
+            ...handlerContext,
+            context: { token: "discord-token", config: { cleanupAfterResolve: true } },
+            request: request("approval-1", { command }),
+            approvalKind: "exec",
+            entry,
+            payload: { type: 17, components: [{ type: 10, content: "Expired" }] },
+            phase: "expired",
+          });
+          expect(deleted).toEqual(confirmed);
+        }
       } finally {
         fetch.mockRestore();
       }
@@ -389,13 +434,74 @@ describe("discordApprovalNativeRuntime", () => {
   );
 
   it("keeps ordinary pending command tails and Allow in the same message", async () => {
-    const command = `${"a".repeat(3038)}😀🇺🇸; echo complete-tail`;
+    const command = `${"a".repeat(3038)}😀🇺🇸; echo \`one\` \`\`two\`\`; echo complete-tail`;
     const pending = await buildExecApprovalPayload(command);
     expect(JSON.stringify(pending.body)).toContain(command);
     expect(JSON.stringify(pending.body)).toContain(
       "execapproval:kind=exec;id=approval-1;action=allow-once",
     );
     expect(pending.detailBodies).toBeUndefined();
+  });
+
+  it("renders fence-containing complete evidence as labeled reversible JSON strings", async () => {
+    const command = "printf '\\`'\n```sh\n<@123> & \"quoted\"\n```";
+    const preview = '```\n\t\\"shell preview\n```';
+    const pending = await buildExecApprovalPayload(command, preview);
+    expect(pending.detailBodies).toBeUndefined();
+    const contents = approvalTextDisplays(pending.body);
+    for (const [label, expected] of [
+      ["Command", command],
+      ["Shell Preview", preview],
+    ] as const) {
+      const section = contents.find((text) => text.startsWith(`### ${label} (JSON string)\n`));
+      assert(section);
+      const encoded = section.split("\n```\n")[1]!.split("\n```")[0]!;
+      expect(encoded).not.toContain("`");
+      expect(encoded).toContain("\\u0060");
+      expect(JSON.parse(encoded)).toBe(expected);
+    }
+    expect(contents.join("").length).toBeLessThanOrEqual(4000);
+    expect(JSON.stringify(pending.body)).toContain(
+      "execapproval:kind=exec;id=approval-1;action=allow-once",
+    );
+    expect(JSON.stringify(pending.body)).toContain(
+      "execapproval:kind=exec;id=approval-1;action=deny",
+    );
+  });
+
+  it("renders fence-containing overflow with bounded lossless command and preview parts", async () => {
+    const command = `\`\`\`${'\u0001`\\"\t\n'.repeat(1800)}COMMAND-TAIL`;
+    const preview = `\`\`\`${"preview\t\\`\n".repeat(700)}PREVIEW-TAIL`;
+    const pending = await buildExecApprovalPayload(command, preview);
+    const parts = pending.detailBodies ?? [];
+    expect(parts.length).toBeGreaterThan(1);
+    const reconstructed = { Command: "", "Shell Preview": "" };
+    for (const [index, body] of parts.entries()) {
+      const contents = approvalTextDisplays(body);
+      expect(contents.join("").length).toBeLessThanOrEqual(4000);
+      expect(contents[0]).toContain(`Exec Approval Detail ${index + 1}/${parts.length}`);
+      expect(contents[0]).toContain("ID: approval\\-1");
+      const match = /\n(Command|Shell Preview) \(JSON string\)\n```\n([\s\S]*)\n```$/.exec(
+        contents[0]!,
+      );
+      assert(match);
+      expect(match[2]).not.toContain("`");
+      const value: unknown = JSON.parse(match[2]!);
+      assert(typeof value === "string");
+      reconstructed[match[1] as keyof typeof reconstructed] += value;
+      expect(JSON.stringify(body)).not.toContain("custom_id");
+    }
+    expect(reconstructed).toEqual({ Command: command, "Shell Preview": preview });
+    expect(approvalTextDisplays(pending.body).join("").length).toBeLessThanOrEqual(4000);
+    expect(JSON.stringify(pending.body)).toContain(
+      `Review all ${parts.length} preceding detail messages`,
+    );
+    expect(JSON.stringify(pending.body)).toContain(
+      "execapproval:kind=exec;id=approval-1;action=allow-once",
+    );
+    expect(JSON.stringify(pending.body)).toContain(
+      "execapproval:kind=exec;id=approval-1;action=deny",
+    );
   });
 
   it.each([
@@ -413,20 +519,9 @@ describe("discordApprovalNativeRuntime", () => {
       const pendingPayload = await buildExecApprovalPayload(command);
       const detailText: string[] = [];
       for (const body of pendingPayload.detailBodies ?? []) {
-        const contents: string[] = [];
-        JSON.stringify(body, (key, value: unknown) => {
-          if (key === "content" && typeof value === "string") {
-            contents.push(value);
-          }
-          return value;
-        });
+        const contents = approvalTextDisplays(body);
         expect(contents.join("").length).toBeLessThanOrEqual(4000);
-        detailText.push(
-          contents[0]!
-            .split("\n```\n")[1]!
-            .split("\n```")[0]!
-            .replace(/\u200b`/g, "`"),
-        );
+        detailText.push(contents[0]!.split("\n```\n")[1]!.split("\n```")[0]!);
         expect(JSON.stringify(body)).not.toContain("custom_id");
       }
       expect(detailText.join("")).toBe(command);

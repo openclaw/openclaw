@@ -1,4 +1,5 @@
-import { EventEmitter } from "node:events";
+import { spawn } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import { existsSync, mkdirSync, renameSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -6,11 +7,15 @@ import { Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as gatewayService from "../daemon/service.js";
+import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { getOpenClawStatePredecessorSchema } from "../state/openclaw-state-schema-runtime.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { getUpdateRunAsync } from "./update-run-reader.js";
 import {
   createUpdateRunAsync,
@@ -276,4 +281,50 @@ it("records Gateway update history off-thread and publishes merged writes to war
     sql.restore();
   }
   expect(nativeCalls).toBe(0);
+});
+
+it("waits for the running service's startup maintenance before recording update progress", async () => {
+  const options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("update-service-startup-") } };
+  const { runId } = await createUpdateRunAsync({ trigger: "cli" }, options);
+  await closeOpenClawStateDatabaseAsync();
+  const executable = resolveTestNodeExecPath();
+  const ownerUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.gatewayStateOwner);
+  const holder = spawn(
+    executable,
+    [
+      ...resolveRuntimeWorkerArgv(ownerUrl, executable).slice(0, -1),
+      "--input-type=module",
+      "-e",
+      `import { acquireGatewayStateOwner } from ${JSON.stringify(ownerUrl.href)};
+       const owner = acquireGatewayStateOwner({
+         databasePath: ${JSON.stringify(resolveOpenClawStateSqlitePath(options.env))},
+         payload: { pid: process.pid, role: "sqlite-maintenance", createdAt: new Date().toISOString() }
+       });
+       process.on("message", () => { owner.release(); process.send("released"); });
+       process.send("ready");`,
+    ],
+    { env: process.env, stdio: ["ignore", "ignore", "inherit", "ipc"] },
+  );
+  try {
+    await once(holder, "message");
+    const service = gatewayService.resolveGatewayService();
+    vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue({
+      ...service,
+      readRuntime: async () => ({ status: "running", pid: holder.pid }),
+    });
+    const recorded = recordUpdateRunStepAsync(
+      runId,
+      { step: "prepare:install", status: "in_progress" },
+      options,
+    );
+    setTimeout(() => holder.send("release"), 500);
+    await recorded;
+    expect(await getUpdateRunAsync(runId, options)).toMatchObject({
+      steps: expect.arrayContaining([
+        expect.objectContaining({ step: "prepare:install", status: "in_progress" }),
+      ]),
+    });
+  } finally {
+    holder.kill();
+  }
 });

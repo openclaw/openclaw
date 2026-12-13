@@ -422,7 +422,15 @@ export function createGatewayHttpRequestHandler(
         }),
       );
 
-      const devicePairingJoinShortcode = parseDevicePairingJoinRequestPath(scopedRequestPath);
+      const devicePairingJoinShortcode = await parseDevicePairingJoinRequestPath(
+        scopedRequestPath,
+        async (contextPath) =>
+          contextPath === "" ||
+          contextPath === controlUiRouteBasePath ||
+          (await (
+            await getDevicePairingJoinHttpModule()
+          ).isDevicePairingJoinContextPath(contextPath, configSnapshot)),
+      );
       if (devicePairingJoinShortcode !== null) {
         addAdmittedStage(true, async () =>
           (await getDevicePairingJoinHttpModule()).handleDevicePairingJoinHttpRequest({

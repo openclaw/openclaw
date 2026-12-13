@@ -35,7 +35,7 @@ import {
 import { createUserDmChannel } from "./internal/api.users.js";
 import { colorToNumber } from "./internal/components.base.js";
 import { serializePayload, type MessagePayloadObject } from "./internal/payload.js";
-import { DiscordError } from "./internal/rest-errors.js";
+import { classifyDiscordDeliveryFailure } from "./retry.js";
 import {
   createDiscordClient,
   createDiscordMessageNonce,
@@ -46,10 +46,9 @@ import { parseDiscordTarget } from "./target-parsing.js";
 export { buildExecApprovalCustomId };
 
 type PendingApproval = {
-  discordMessageId: string;
   discordChannelId: string;
   detailMessageIds?: string[];
-};
+} & ({ discordMessageId: string } | { discordMessageId?: undefined; detailMessageIds: string[] });
 type DiscordPendingDelivery = {
   body: ReturnType<typeof stripUndefinedFields>;
   detailBodies?: ReturnType<typeof stripUndefinedFields>[];
@@ -127,6 +126,13 @@ function formatCommandPreview(commandText: string, maxChars: number): string {
   return preview.replace(/`/g, "\u200b`");
 }
 
+function formatApprovalCodeSection(label: string, text: string, jsonString = text.includes("```")) {
+  // Discord documents triple-backtick blocks, not arbitrary-length fences.
+  // JSON unicode escapes keep nested fences inert and the source reversible.
+  const content = jsonString ? JSON.stringify(text).replace(/`/g, "\\u0060") : text;
+  return `${label}${jsonString ? " (JSON string)" : ""}\n\`\`\`\n${content}\n\`\`\``;
+}
+
 function createApprovalContainer(
   view: ApprovalViewModel,
   completeExec = false,
@@ -137,7 +143,7 @@ function createApprovalContainer(
   const approvalLabel = plugin ? "Plugin" : systemAgent ? "OpenClaw Change" : "Exec";
   const commandPreview =
     completeExec && view.approvalKind === "exec"
-      ? view.commandText.replace(/`/g, "\u200b`")
+      ? view.commandText
       : formatCommandPreview(
           plugin ? view.title : view.commandText,
           plugin ? 700 : pending ? 1000 : 500,
@@ -145,7 +151,7 @@ function createApprovalContainer(
   const secondaryText = plugin ? view.description : view.commandPreview;
   const commandSecondaryPreview = secondaryText
     ? completeExec
-      ? secondaryText.replace(/`/g, "\u200b`")
+      ? secondaryText
       : formatCommandPreview(secondaryText, plugin ? 1000 : pending ? 500 : 300)
     : null;
   const decisionLabel =
@@ -192,13 +198,16 @@ function createApprovalContainer(
     { type: ComponentType.Separator, divider: true, spacing: 1 },
     {
       type: ComponentType.TextDisplay,
-      content: `### ${systemAgent ? "Change" : "Command"}\n\`\`\`\n${commandPreview}\n\`\`\``,
+      content: formatApprovalCodeSection(
+        `### ${systemAgent ? "Change" : "Command"}`,
+        commandPreview,
+      ),
     },
   ];
   if (commandSecondaryPreview) {
     components.push({
       type: ComponentType.TextDisplay,
-      content: `### Shell Preview\n\`\`\`\n${commandSecondaryPreview}\n\`\`\``,
+      content: formatApprovalCodeSection("### Shell Preview", commandSecondaryPreview),
     });
   }
   if (view.metadata.length) {
@@ -248,22 +257,26 @@ function buildPendingExecDelivery(view: PendingApprovalView): DiscordPendingDeli
     return { body: serializeApprovalContainer(complete) };
   }
   // Every read-only part precedes the one actionable message for this exact ID.
-  // The raw chunk budget also leaves room for escaped backticks and card labels.
+  // JSON can expand each UTF-16 code unit to six ASCII characters. Its smaller
+  // raw chunk budget leaves room for quotes, fences, the exact ID, and part labels.
   const parts = [
     { label: "Command", text: view.commandText },
     ...(view.commandPreview && view.commandPreview !== view.commandText
       ? [{ label: "Shell Preview", text: view.commandPreview }]
       : []),
-  ].flatMap(({ label, text }) =>
-    chunkTextForOutbound(text, 1500, { preserveWhitespace: true }).map((part) => ({ label, part })),
-  );
-  const detailBodies = parts.map(({ label, part }, index) =>
+  ].flatMap(({ label, text }) => {
+    const jsonString = text.includes("```");
+    return chunkTextForOutbound(text, jsonString ? 500 : 1500, { preserveWhitespace: true }).map(
+      (part) => ({ label, part, jsonString }),
+    );
+  });
+  const detailBodies = parts.map(({ label, part, jsonString }, index) =>
     serializeApprovalContainer({
       type: ComponentType.Container,
       components: [
         {
           type: ComponentType.TextDisplay,
-          content: `### Exec Approval Detail ${index + 1}/${parts.length}\nID: ${formatDiscordApprovalDisplayValue(view.approvalId)}\n${label}\n\`\`\`\n${part.replace(/`/g, "\u200b`")}\n\`\`\``,
+          content: `### Exec Approval Detail ${index + 1}/${parts.length}\nID: ${formatDiscordApprovalDisplayValue(view.approvalId)}\n${formatApprovalCodeSection(label, part, jsonString)}`,
         },
       ],
     }),
@@ -394,21 +407,38 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
       // Each destination is a distinct logical create. Reuse its nonce only across
       // retries so multi-target approvals cannot deduplicate into the wrong channel.
       const detailMessageIds: string[] = [];
+      const reportUncertain = () =>
+        onDeliveryUncertain?.(
+          resolved.context.config.cleanupAfterResolve && detailMessageIds.length
+            ? { discordChannelId: preparedTarget.discordChannelId, detailMessageIds }
+            : undefined,
+        );
       let message: Awaited<ReturnType<typeof createChannelMessage>> | undefined;
       let decisionAttempted = false;
+      let decisionMayHaveDelivered = false;
       try {
         const bodies = [...(pendingPayload.detailBodies ?? []), pendingPayload.body];
         for (const [index, pendingBody] of bodies.entries()) {
           decisionAttempted = index === bodies.length - 1;
           const body = { ...pendingBody, nonce: createDiscordMessageNonce(), enforce_nonce: true };
           message = await discordRequest(
-            () => createChannelMessage(rest, preparedTarget.discordChannelId, { body }),
+            async () => {
+              try {
+                return await createChannelMessage(rest, preparedTarget.discordChannelId, { body });
+              } catch (error) {
+                // A later rejection cannot disprove an earlier accepted create
+                // whose response was lost. Keep its complete approval evidence.
+                decisionMayHaveDelivered ||=
+                  decisionAttempted && classifyDiscordDeliveryFailure(error) === "ambiguous";
+                throw error;
+              }
+            },
             plannedTarget.surface === "origin" ? "send-approval-channel" : "send-approval",
             { safety: "nonce-protected-create" },
           );
           if (!message?.id) {
             if (decisionAttempted) {
-              onDeliveryUncertain?.();
+              reportUncertain();
             } else if (resolved.context.config.cleanupAfterResolve) {
               await deleteApprovalDetailMessages(
                 { rest, request: discordRequest },
@@ -421,16 +451,12 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
           detailMessageIds.push(message.id);
         }
       } catch (error) {
+        const finalFailure = classifyDiscordDeliveryFailure(error);
         if (
           decisionAttempted &&
-          !(
-            error instanceof DiscordError &&
-            error.status >= 400 &&
-            error.status < 500 &&
-            error.status !== 408
-          )
+          (decisionMayHaveDelivered || finalFailure === "ambiguous" || finalFailure === "unknown")
         ) {
-          onDeliveryUncertain?.();
+          reportUncertain();
         } else if (resolved.context.config.cleanupAfterResolve) {
           await deleteApprovalDetailMessages(
             { rest, request: discordRequest },
@@ -464,6 +490,16 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
       const container = payload as APIContainerComponent;
       const { token } = resolved.context;
       const { discordChannelId, discordMessageId } = entry;
+      if (discordMessageId === undefined) {
+        if (resolved.context.config.cleanupAfterResolve) {
+          await deleteApprovalDetailMessages(
+            createDiscordClient({ cfg, token, accountId: resolved.accountId }),
+            discordChannelId,
+            entry.detailMessageIds,
+          );
+        }
+        return;
+      }
       const operations = resolved.context.config.cleanupAfterResolve
         ? ["delete", "update"]
         : ["update"];

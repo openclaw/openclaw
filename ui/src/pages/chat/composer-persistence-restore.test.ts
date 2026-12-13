@@ -97,6 +97,24 @@ afterEach(async () => {
   }
 });
 
+it("keeps recovered dictation out of presentation when its draft write fails", async () => {
+  draftRead().mockResolvedValue({ ...missing, pendingDictationIds: ["recording"] });
+  const state = createState({ settings: { gatewayUrl: "ws://dictation-empty.test/control" } });
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
+  const recovery = persistence.dictationRecovery("session", () => true)!;
+  await expect(
+    recovery.commit(
+      "recording",
+      () => "Keep these words",
+      () => true,
+    ),
+  ).resolves.toBeUndefined();
+  expect(state.chatMessage).toBe("");
+  expect(await recovery.list()).toEqual(["recording"]);
+});
+
 it.each([
   { boundary: "gateway", privateSource: false },
   { boundary: "credential", privateSource: false },
