@@ -398,7 +398,7 @@ export function createSlackProgressRuntime(runtimeParams: {
       return false;
     }
     const { sent } = await nativeStream.send();
-    if (delivery.streamSession && useStreamRollover && !livenessTick) {
+    if (delivery.streamSession && !nativeUpdatesStopped && !livenessTick) {
       livenessTick = setInterval(() => {
         // Never opens a stream, and skipped while stream work is in flight (a
         // rate-limited Slack call waits there), so ticks never queue.
