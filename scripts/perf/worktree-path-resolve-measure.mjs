@@ -1,8 +1,3 @@
-/** Exact resolver owner benchmark; registry transport is a fixed synthetic boundary.
- * node --expose-gc scripts/perf/worktree-path-resolve-measure.mjs --base <sha> --output <fresh-dir>
- * 800 real directories, 5 counterbalanced A1/A2/B arms, separate timing/allocation.
- * Does not measure registry SQL/transport or full agent turns; directory contents are unread.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -122,7 +117,6 @@ try {
     );
     delete records[799].removedAt;
   }
-  // Overlapping custom storage roots keep registry precedence, not nearest-root precedence.
   records.unshift({ id: "outer", path: path.dirname(records[0].path) });
   for (const resolve of Object.values(owners)) {
     assert.equal((await resolve({ candidatePaths: [nested] }))?.record.id, "outer");

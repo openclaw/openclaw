@@ -64,7 +64,6 @@ function createQueuedRegistrationFixture(runs = new Map<string, SubagentRunRecor
                   await hold.gate.promise;
                 } catch (error) {
                   if (hold.loseNativeReceipt && admission) {
-                    // Losing only the transport reply is recoverable from this native receipt.
                     Object.defineProperty(admission, "committed", { value: undefined });
                   }
                   throw error;

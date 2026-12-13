@@ -1,6 +1,3 @@
-// Covers the shared CLI delivery bridge's subscription scope. Every concurrent
-// CLI run builds up to eight of these bridges, so a bridge that subscribes
-// globally and discards foreign runs makes per-delta cost grow with agent count.
 import { beforeEach, describe, expect, test } from "vitest";
 import { emitAgentEvent, onAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
 import { registerAgentRunContext } from "../../infra/agent-run-registry.js";

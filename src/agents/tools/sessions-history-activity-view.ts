@@ -71,14 +71,12 @@ function toolCallKey(runId: string | undefined, toolCallId: string) {
   return JSON.stringify([runId, toolCallId]);
 }
 
-// undefined means path evidence was omitted or unusable: do not report a partial group.
 function fileTargets(name: string, args: Block, maxBytes: number): FileTarget[] | undefined {
   if (name === "read" || name === "edit" || name === "write") {
     const path = args.path ?? args.file_path ?? args.filePath;
     return typeof path === "string" && path.length > 0 ? [{ operation: name, path }] : undefined;
   }
   if (typeof args.input === "string") {
-    // Only the named patch tool's formal input, never a command, result, or transcript string.
     if (Buffer.byteLength(args.input) > maxBytes) {
       return undefined;
     }
@@ -92,10 +90,9 @@ function fileTargets(name: string, args: Block, maxBytes: number): FileTarget[] 
       if (!(error instanceof ToolInputError)) {
         throw error;
       }
-      return []; // Malformed input does not describe any valid patch operations.
+      return [];
     }
   }
-  // Native fileChange imports carry changes[].kind and path separately from their diffs.
   if (!Array.isArray(args.changes)) {
     return undefined;
   }
@@ -128,8 +125,6 @@ function clippedAtSource(source: Block, result = false) {
   );
 }
 
-// A normal tool return (including a completed tool card) does not prove a shell process exited
-// or that an optional file existed. Never use text output to fill in missing outcomes.
 function resultStatus(
   name: string,
   block: Block,
@@ -174,8 +169,6 @@ function resultStatus(
     return "succeeded";
   }
   if (exitCode !== undefined) {
-    // The Gateway classified the exit before stripping its reason. A requested stop
-    // can be completed with a nonzero code; a lost reason can leave no status.
     if (receipt) {
       return receipt.status === "completed" ? "completed" : undefined;
     }
@@ -195,7 +188,6 @@ function resultStatus(
     : undefined;
 }
 
-/** Join only the visible source window, never pending inputs, files, or JS. */
 export function projectActivityHistory(
   messages: unknown[],
   {
@@ -231,7 +223,6 @@ export function projectActivityHistory(
     uniqueId: boolean;
   };
   type Group = { rows: ActivityRow[]; name: string; result?: Result | null };
-  // A reused ID or an unprojected call must never own another tool's result.
   const calls = new Map<string, Group | null>();
   const results: Result[] = [];
   const receipts = createChatHistoryActivityProjection(messages, activity);
@@ -249,7 +240,6 @@ export function projectActivityHistory(
   }
 
   function visit(source: Block, block: Block, kind: "call" | "result") {
-    // A result's own item ID is not a reference to a tool call.
     const ids = collectToolCallIds(kind === "call" ? block : { ...block, id: undefined });
     const [toolCallId] = ids;
     const rawName = readToolCallName(block);
@@ -351,7 +341,6 @@ export function projectActivityHistory(
         (role === "custom" &&
           (!source.customType || source.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE)))
     ) {
-      // The Gateway replaced the whole source; even the presence of a call is unknown.
       retainedSources?.push(source);
       incomplete = true;
       const messageId = readChatHistoryMessageId(source);
@@ -369,7 +358,6 @@ export function projectActivityHistory(
       visit(source, source, "result");
       continue;
     }
-    // Only this custom row carries the Gateway's validated, display-projected nested activity.
     const nested =
       role === "custom" &&
       source.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE &&
@@ -404,8 +392,6 @@ export function projectActivityHistory(
     const { source, toolCallId, name, uniqueId } = result;
     const group = calls.get(result.key);
     const messageId = readChatHistoryMessageId(source);
-    // A seek boundary can separate a failed result from the identifying call.
-    // Offer an anchored reread, never a fabricated command or path.
     if (
       unresolvedFailures &&
       group === undefined &&
@@ -433,14 +419,12 @@ export function projectActivityHistory(
       uniqueId &&
       isShellToolDisplayName(name)
     ) {
-      // Code Mode and shell exec share a name. An orphan is an anchor, not proof of shell output.
       rows.push({
         source,
         message: { toolCallId, messageId, timestamp: asFiniteNumber(source.timestamp) },
         truncated: clippedAtSource(source, true),
       });
     } else if (group) {
-      // Count all results, including incompatible names or conflicting result references.
       const compatible = !name || name === group.name;
       group.result = uniqueId && compatible && group.result === undefined ? result : null;
     }
@@ -485,7 +469,6 @@ export function projectActivityHistory(
     const row = group.rows[0]!;
     let content =
       block.content ?? (block.type === "function_call_output" ? block.output : block.text);
-    // A native envelope can mirror its own typed result instead of carrying direct text.
     if (source === block && Array.isArray(content) && content.length === 1) {
       const mirror = asOptionalRecord(content[0]);
       if (

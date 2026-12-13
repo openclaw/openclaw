@@ -71,7 +71,6 @@ it("batches export metadata while observing committed appends, rewrites and cold
       }),
     ).toMatchObject({ ok: true });
     replace(scopes[1]!, [userEvent("replacement", "The rewritten preference.")]);
-    // This owner consumes the cold marker; archive restoration is covered by its own tests.
     runOpenClawAgentWriteTransaction(
       (database) => {
         const db = database.db;
@@ -129,7 +128,6 @@ it("keeps repeated sessions isolated by their admitted input bounds", async () =
         contentEntry("User: First.\nUser: Second."),
       ]);
       expect(bodyReads(observer.queries)).toHaveLength(1);
-      // Each admission range needs at most one session and one sequence bound.
       expect(payloadBindings).toBeLessThanOrEqual(4);
     } finally {
       observer.restore();
@@ -166,7 +164,6 @@ it("waits for delivery before reading later export batches and retries a failed 
         pending,
         "Export finished before delivery was acknowledged",
       );
-      // Two sources exceed the byte group: none of the later bodies may be prefetched.
       expect(bodyReads(observer.queries)).toHaveLength(1);
       resume.resolve();
       await expect(pending).rejects.toThrow("delivery unavailable");
@@ -175,7 +172,6 @@ it("waits for delivery before reading later export batches and retries a failed 
       await observed;
       observer.restore();
     }
-    // Above snapshot retention, each request renders and consumes its own export snapshot.
     replace(requests[2]!.options, [userEvent("newer", "Later. ".repeat(684_000))]);
     const delivered: number[] = [];
     expect(
@@ -196,7 +192,6 @@ it.each([true, false])("resets a changed sliced export (rendered pages: %s)", as
   await withOpenClawTestState({ label: "session-memory-entry-restart" }, async (state) => {
     const scope = scopeFor(path.join(state.sessionsDir(), "sessions.json"), "restart");
     replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    // Six 1 MB rows exceed snapshot retention and the 2 MiB slice budget.
     const rows = Array.from({ length: 6 }, (_, index) =>
       userEvent(`row-${index}`, `row${index} `.repeat(200_000)),
     );
@@ -231,7 +226,6 @@ it.each([true, false])("resets a changed sliced export (rendered pages: %s)", as
       },
     );
     assert(exported && "entry" in exported && exported.entry, "Expected a hot export");
-    // The restarted export reads the transcript current at its fresh head.
     expect(updates).toContain("reset");
     expect(updates.indexOf("reset")).toBeGreaterThan(0);
     if (pages) {

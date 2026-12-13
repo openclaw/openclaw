@@ -13,9 +13,6 @@ const PLUGIN_SDK_API_RELEASE_POOLED_EVIDENCE_SET_SCHEMA =
   "openclaw.plugin-sdk-api-release-evidence-set/v2";
 const PLUGIN_SDK_API_DIFF_SET_SCHEMA = "openclaw.plugin-sdk-api-diff-set/v1";
 
-// A versioned transport, not a new logical acknowledgement format.
-// 16 MiB fits the existing 17 MiB publish manifest reader with its 1 MiB
-// metadata allowance. Expansion is separately bounded before JSON parsing.
 const ENCODED_SDK_SCHEMA = "openclaw.plugin-sdk-api-encoded/v1";
 const MAX_ENCODED_SDK_BYTES = 16 * 1024 * 1024;
 const MAX_EXPANDED_SDK_BYTES = 64 * 1024 * 1024;
@@ -64,8 +61,6 @@ export function decodePluginSdkApiArtifact(value) {
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const DIGEST_PATTERN = /^[a-f0-9]{64}$/u;
 
-// Release workflows fetch this file directly from their trusted workflow SHA,
-// so it must stay runnable without a workspace install.
 function isReleaseEvidenceObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -144,8 +139,6 @@ function requireSelectors(selectors) {
   }
 }
 
-// The renderer already reuses comparisons by predecessor commit. Preserve that
-// sharing on disk without changing the v1 logical diff or acknowledgement digest.
 export function createPluginSdkApiDiffSet(selectors) {
   requireSelectors(selectors);
   /** @type {Record<string, ReturnType<typeof diffPayload> & { digest: string }>} */
@@ -189,8 +182,6 @@ export function expandPluginSdkApiDiffSet(input) {
   const selectors = Object.fromEntries(
     Object.entries(value.selectors).map(([selector, ref]) => [selector, value.diffs[ref]]),
   );
-  // Hash the complete payload, including the unselected channel; a pool reference
-  // never replaces payload verification or the selected channel's acknowledgement.
   createPluginSdkApiDiffSet(selectors);
   return selectors;
 }
@@ -233,7 +224,6 @@ export function selectPluginSdkApiReleaseEvidence({ evidence: input, npmDistTag 
 }
 
 export function createPluginSdkApiReleaseEvidenceSet(selectors) {
-  // Check the existing identity contract before compacting either channel.
   selectPluginSdkApiReleaseEvidence({
     evidence: { schema: PLUGIN_SDK_API_RELEASE_EVIDENCE_SET_SCHEMA, selectors },
     npmDistTag: "beta",
@@ -298,9 +288,6 @@ export function findPluginSdkApiReleaseNoteOmissions({
   return { missing, removals: uniqueRemovals };
 }
 
-// An acknowledgement is the reviewed diff digest. When the npm selector moved after
-// qualification, the operator must also name the sealed predecessor
-// (`<digest>@<tag>`), accepting that review instead of a comparison to the new selector.
 const ACKNOWLEDGEMENT_PATTERN = /^(?<digest>[a-f0-9]{8})?(?:@(?<predecessor>v[0-9A-Za-z.+-]+))?$/u;
 
 export function isPluginSdkApiAcknowledgement(value) {

@@ -204,8 +204,6 @@ function readSessionEntry(sessionId) {
   }
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    // Keep the aggregate check and row materialization on one SQLite snapshot.
-    // The release runner never loads transcript JSON until SQL proves the whole set is bounded.
     db.exec("BEGIN");
     try {
       const row = db
@@ -670,8 +668,6 @@ function assertFollowthroughTranscript({ transcriptEvents, progressMarker, compl
       (call, index) =>
         call.text !== expected[index] ||
         call.args.action !== "send" ||
-        // Extended-stable candidates can predate this optional Codex control.
-        // Current progress sends use `false`; completion may omit it or use `true`.
         (index === 0
           ? call.args.final !== undefined && call.args.final !== false
           : call.args.final !== undefined && call.args.final !== true),
@@ -829,8 +825,6 @@ function assertAudit() {
   if (!cliPath) {
     throw new Error("assert-audit requires the installed OPENCLAW_E2E_CLI_BIN");
   }
-  // CLI runs mint independent run ids. This fresh state contains exactly the three
-  // completed local turns; select retained identity keys, never session/route guesses.
   const database = new DatabaseSync(path.join(stateDir(), "state", "openclaw.sqlite"), {
     readOnly: true,
   });
@@ -861,9 +855,6 @@ function assertAudit() {
   console.log(`codex_audit_identity: ${JSON.stringify(result)}`);
 }
 
-// Project only route shape and settlement, never message text, destination values,
-// tool errors, or credentials. Use the existing bounded transcript reader so a
-// failed prerequisite remains diagnosable without exporting the transcript.
 function diagnoseFollowthrough(sessionId = process.argv[3]) {
   let diagnostic;
   try {
@@ -891,7 +882,6 @@ function diagnoseFollowthrough(sessionId = process.argv[3]) {
       truncated: calls.length > 16,
     };
   } catch {
-    // Missing/oversized/unreadable evidence must not replace the original failure.
     diagnostic = { status: "unavailable" };
   }
   console.log("codex_followthrough_routing: " + JSON.stringify(diagnostic));

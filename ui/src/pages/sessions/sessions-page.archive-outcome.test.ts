@@ -259,7 +259,6 @@ describe("Sessions archive outcome lifetime", () => {
       }
       await closeArchiveUndoToast();
       if (event === "reconnect") {
-        // Accepted edge: a retired connection drops the held archive and the row returns.
         await waitForSolid(() =>
           expect(page.result?.sessions.map((row) => row.key)).toEqual([target.key]),
         );

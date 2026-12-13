@@ -23,7 +23,6 @@ type ModelAccountsSnapshot = {
 export type ModelAccountsTargetSource = {
   read: () => ModelAccountsSnapshot;
   subscribe: (listener: () => void) => () => void;
-  /** The page's Refresh covers the inventory, so the section has no refresh of its own. */
   subscribeRefresh?: (listener: () => void) => () => void;
 };
 
@@ -44,7 +43,6 @@ function onlyOption<T>(options: readonly T[] | undefined) {
   return options?.length === 1 ? options[0] : undefined;
 }
 
-/** Model-account actions belong to the connection, not the profile editor's refresh cycle. */
 export class ModelAccountsState {
   links: UserProfileAuthLink[] = [];
   accounts: UserModelAccount[] = [];
@@ -114,8 +112,6 @@ export class ModelAccountsState {
     const identityId = connected
       ? (snapshot.selfUser?.id ?? null)
       : (this.target?.identityId ?? null);
-    // users.self returns canonical IDs while presence may still name a merged alias.
-    // Bind the parent's canonical result to its exact authenticated connection identity.
     const profileId = client && identityId === profileIdentityId ? canonicalProfileId : null;
     const canAdmin = transportConnected
       ? canWrite && hasOperatorAdminAccess(snapshot.hello?.auth ?? null)
@@ -419,7 +415,6 @@ export class ModelAccountsState {
     if (!this.connected || !flow || !step || step.id !== stepId || step.type === "progress") {
       return undefined;
     }
-    // Do not retain submitted secrets while the Gateway runs the provider-owned step.
     if (step.sensitive) {
       this.stepValue = undefined;
     }
@@ -477,8 +472,6 @@ export class ModelAccountsState {
       this.applyConnectStatus(result);
       this.publish();
       if (this.connectFlow) {
-        // Poll serially and only through the server deadline. If clocks disagree,
-        // leave the attempt cancellable instead of inventing an expiry outcome.
         if (Date.now() >= flow.expiresAtMs) {
           this.statusUnavailable = true;
           this.error = t("profilePage.modelAccounts.statusTimedOut");

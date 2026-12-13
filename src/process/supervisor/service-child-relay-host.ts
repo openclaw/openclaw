@@ -40,6 +40,7 @@ import {
 import {
   createServiceChildRelayRetirement,
   retainServiceChildNativeCustody,
+  retireAnchor,
   stopServiceChildOwner,
 } from "./service-child-relay-retirement.js";
 import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
@@ -148,6 +149,10 @@ export async function createServiceChildRelayAdapter(
   }
 
   let state: "starting" | "active" | "closing" | "closed" | "identity-lost" = "starting";
+  const isTerminal = () => state === "closed" || state === "identity-lost";
+  const isRunning = () => state === "starting" || state === "active";
+  const canCancel = () => (commandOptions ? isRunning() : state === "active");
+  const outputEnded = () => stdoutRelay.ended && stderrRelay.ended;
   let commandPid: number | undefined;
   let anchorPid: number | undefined = useLinuxSubreaper ? child.pid : undefined;
   let outboundSequence = 0;
@@ -182,6 +187,12 @@ export async function createServiceChildRelayAdapter(
   void startup.promise.catch(() => {});
   const constructionAbort = createDeferredCore<never>();
   void constructionAbort.promise.catch(() => {});
+  const rejectStartup = (error: Error) => {
+    startup.reject(error);
+    if (commandOptions) {
+      constructionAbort.reject(error);
+    }
+  };
   let startupErrorAckDelivery: Promise<void> | undefined;
   let completionSettled = false;
   void Promise.allSettled([resultCompletion.promise, cleanup.outcome]).then(() => {
@@ -201,22 +212,37 @@ export async function createServiceChildRelayAdapter(
       resultCompletion.reject(error);
       return;
     }
-    if (!rootResult || !stdoutRelay.ended || !stderrRelay.ended) {
-      return;
-    }
-    if (requestedSignal && state !== "closed" && state !== "identity-lost") {
+    if (!rootResult || !outputEnded() || (requestedSignal && !isTerminal())) {
       return;
     }
     resultCompletion.resolve(rootResult);
   };
+  const recordExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (!rootResult && !resultError) {
+      rootResult = { code, signal };
+      events.emitExit(code, signal);
+    }
+    settleWait();
+  };
 
-  child.stdout?.once("end", settleWait);
-  child.stdout?.once("close", settleWait);
-  child.stderr?.once("end", settleWait);
-  child.stderr?.once("close", settleWait);
+  for (const stream of [child.stdout, child.stderr]) {
+    stream?.once("end", settleWait);
+    stream?.once("close", settleWait);
+  }
+
+  const rejectCleanup = (reason: unknown) => {
+    settleWait();
+    cleanup.completion.reject(reason);
+    if (!params.ownedWorker) {
+      lineage?.destroy();
+    }
+    if (!useWindowsJobAnchor && child.connected) {
+      child.disconnect();
+    }
+  };
 
   const loseIdentity = (message: string, options?: ErrorOptions) => {
-    if (state === "closed" || state === "identity-lost") {
+    if (isTerminal()) {
       return;
     }
     state = "identity-lost";
@@ -227,19 +253,9 @@ export async function createServiceChildRelayAdapter(
       waitError = toErrorObject(error, "service child cleanup error observer failed");
     }
     if (!commandPid) {
-      startup.reject(waitError);
-      if (commandOptions) {
-        constructionAbort.reject(waitError);
-      }
+      rejectStartup(waitError);
     }
-    settleWait();
-    cleanup.completion.reject(waitError);
-    if (!params.ownedWorker) {
-      lineage?.destroy();
-    }
-    if (!useWindowsJobAnchor && child.connected) {
-      child.disconnect();
-    }
+    rejectCleanup(waitError);
   };
 
   const expireCleanup = () => {
@@ -266,10 +282,7 @@ export async function createServiceChildRelayAdapter(
       retirement.diagnostics(),
     );
     resultError ??= error;
-    startup.reject(error);
-    if (commandOptions) {
-      constructionAbort.reject(error);
-    }
+    rejectStartup(error);
     resultCompletion.reject(error);
     cleanup.completion.reject(error);
     try {
@@ -283,10 +296,12 @@ export async function createServiceChildRelayAdapter(
       child.stderr?.destroy();
     }
   };
+  const skipRetire = Boolean(custody || commandOptions);
   const cleanupDeadline = createServiceChildCleanupDeadline({
     enabled: () => !useWindowsJobAnchor && !completionSettled,
     expire: expireCleanup,
-    force: () => kill("SIGKILL"),
+    force: (hard) =>
+      hard ? retireAnchor(child, anchorPid, state, skipRetire, control, loseIdentity) : kill(),
   });
   const recordControlError = (error: unknown) => {
     controlError ??= toErrorObject(error, "service child control delivery failed");
@@ -311,6 +326,8 @@ export async function createServiceChildRelayAdapter(
     outputs: [stdoutRelay, stderrRelay],
   });
 
+  const anchorGone = () =>
+    useLinuxSubreaper || (anchorPid !== undefined && isOwnedProcessGroupGone(anchorPid));
   const retirement = createServiceChildRelayRetirement({
     child,
     generation,
@@ -318,11 +335,7 @@ export async function createServiceChildRelayAdapter(
     startedAt: () => cleanupDeadline.startedAt!,
     anchorGone: () => {
       try {
-        return useLinuxSubreaper
-          ? retainNativeCustody
-            ? custody!.confirmed
-            : closingReceipt === "linux-subreaper"
-          : anchorPid !== undefined && isOwnedProcessGroupGone(anchorPid);
+        return anchorGone();
       } catch {
         return false;
       }
@@ -333,19 +346,18 @@ export async function createServiceChildRelayAdapter(
       state === "closing" &&
       control?.closed === true &&
       lineage?.readableEnded === true &&
-      stdoutRelay.ended &&
-      stderrRelay.ended &&
+      outputEnded() &&
       performance.now() < cleanupDeadline.at!,
   });
 
   lineage?.once("end", () => {
     lineageEnd.resolve();
     retirement.reconcile();
-    if (state !== "starting" && state !== "active") {
+    if (!isRunning()) {
       return;
     }
     void sendControlMessage({ type: "lineage-closed" }).catch((error: unknown) => {
-      if (state === "starting" || state === "active") {
+      if (isRunning()) {
         recordAuthorityError(error, "lineage notification failed");
       }
     });
@@ -364,25 +376,14 @@ export async function createServiceChildRelayAdapter(
     constructionAbort.reject(waitError ?? new Error("service child construction aborted"));
   };
 
-  const finishAuthorityClose = (missingReceiptError: string) => {
-    if (state === "closed" || state === "identity-lost") {
-      return;
-    }
-    if (!closingReceipt && !custody?.confirmed) {
-      loseIdentity(missingReceiptError);
-      return;
-    }
+  const finishAuthorityClose = () => {
     state = "closed";
     if (!commandPid && requestedSignal) {
       const error = new Error("Command stopped during startup");
       startup.reject(error);
       constructionAbort.reject(error);
     }
-    if (!rootResult && !resultError && !waitError) {
-      rootResult = { code: null, signal: requestedSignal ?? null };
-      events.emitExit(rootResult.code, rootResult.signal);
-    }
-    settleWait();
+    recordExit(null, requestedSignal ?? null);
     cleanup.completion.resolve();
     if (retirement.result) {
       cleanupDeadline.budget?.warn(
@@ -397,7 +398,7 @@ export async function createServiceChildRelayAdapter(
       controlError?.message ??
       "anchor channel closed without a matching closing receipt";
     retirement.reconcile();
-    if (state === "closed" || state === "identity-lost") {
+    if (isTerminal()) {
       return;
     }
     if (custody) {
@@ -423,7 +424,6 @@ export async function createServiceChildRelayAdapter(
       loseIdentity("native owner closed without kernel descendant extinction");
       return;
     }
-    cleanupDeadline.begin();
     if (!lineage?.readableEnded) {
       const lineageBound = createDeferredCore();
       const lineageWaitMs = cleanupDeadline.lineageWaitMs;
@@ -441,21 +441,21 @@ export async function createServiceChildRelayAdapter(
         return;
       }
     }
-    if (state !== "closing") {
-      return;
-    }
     for (;;) {
+      if (state !== "closing") {
+        return;
+      }
       retirement.reconcile();
       if (childExited) {
-        let extinct = useLinuxSubreaper;
+        let extinct: boolean;
         try {
-          extinct ||= isOwnedProcessGroupGone(anchorPid);
+          extinct = anchorGone();
         } catch (cause) {
           loseIdentity("owned process group disappearance could not be confirmed", { cause });
           return;
         }
         if (extinct) {
-          finishAuthorityClose(missingReceiptError);
+          finishAuthorityClose();
           return;
         }
       }
@@ -469,9 +469,6 @@ export async function createServiceChildRelayAdapter(
         ...(!childExited ? [relayExit.promise] : []),
         cleanup.completion.promise,
       ]);
-      if (state !== "closing") {
-        return;
-      }
     }
   };
 
@@ -481,11 +478,7 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     inboundSequence = message.sequence;
-    if (
-      message.type === "prepared" &&
-      state === "starting" &&
-      (params.initiateSpawn || params.prepareTargetSpawn)
-    ) {
+    if (message.type === "prepared" && state === "starting" && start.type === "prepare") {
       grantServiceChildLaunch({
         params,
         isStarting: () => state === "starting" && !(commandOptions && requestedSignal),
@@ -507,11 +500,7 @@ export async function createServiceChildRelayAdapter(
       startup.resolve();
     } else if (message.type === "root-result") {
       stdin?.destroy?.();
-      if (!resultError && !rootResult) {
-        rootResult = { code: message.code, signal: message.signal };
-        events.emitExit(message.code, message.signal);
-      }
-      settleWait();
+      recordExit(message.code, message.signal);
     } else if (message.type === "stdin-closed") {
       stdin?.destroy?.();
     } else if (message.type === "worker-message" && params.ownedWorker) {
@@ -521,38 +510,43 @@ export async function createServiceChildRelayAdapter(
     } else if (message.type === "result-error") {
       resultError ??= new Error(`service child result unavailable: ${message.error}`);
       settleWait();
-    } else if (message.type === "output") {
-      if (!(message.stream === "stdout" ? stdoutRelay : stderrRelay).push(message.chunk)) {
+    } else if (message.type === "output" || message.type === "output-end") {
+      const output = message.stream === "stdout" ? stdoutRelay : stderrRelay;
+      if (message.type === "output-end") {
+        output.end();
+      } else if (output.push(message.chunk)) {
+        return;
+      } else {
         resultError ??= new Error(
           `service child ${message.stream} exceeded its pre-subscription buffer`,
         );
-        settleWait();
       }
-    } else if (message.type === "output-end") {
-      (message.stream === "stdout" ? stdoutRelay : stderrRelay).end();
       settleWait();
-    } else if (message.type === "released" && preparation.releaseOnRootExit && state === "active") {
+    } else if (message.type === "closing" || message.type === "released") {
+      if (isTerminal()) {
+        return;
+      }
+      if (message.type === "released" && (!preparation.releaseOnRootExit || state !== "active")) {
+        return;
+      }
       if (message.forced) {
         deliveredSignal = "SIGKILL";
       }
-      state = "closed";
-      handOff.accept(message.survivors, message.sequence);
-      settleWait();
-      cleanup.completion.resolve();
-    } else if (message.type === "closing") {
-      if (state === "closed" || state === "identity-lost") {
+      if (message.type === "released") {
+        state = "closed";
+        handOff.accept(message.survivors, message.sequence);
+        settleWait();
+        cleanup.completion.resolve();
         return;
       }
       closingReceipt = message.descendantsReaped === true ? "linux-subreaper" : "process-group";
-      if (message.forced) {
-        deliveredSignal = "SIGKILL";
-      }
       state = "closing";
       cleanupDeadline.begin();
       if (useLinuxSubreaper && closingReceipt === "linux-subreaper") {
         retirement.request();
+      } else {
+        retirement.reconcile();
       }
-      retirement.reconcile();
       if (control) {
         void sendControlMessage({
           type: "closing-ack",
@@ -598,14 +592,7 @@ export async function createServiceChildRelayAdapter(
       state = "identity-lost";
       waitError = toErrorObject(reason, "service child authority close failed");
       startup.reject(reason);
-      settleWait();
-      cleanup.completion.reject(reason);
-      if (!params.ownedWorker) {
-        lineage?.destroy();
-      }
-      if (child.connected) {
-        child.disconnect();
-      }
+      rejectCleanup(reason);
     });
     control.once("end", finishControl);
     control.once("close", () => {
@@ -618,21 +605,15 @@ export async function createServiceChildRelayAdapter(
 
   child.on("message", (raw: unknown) => {
     const message = readServiceChildMessage(raw);
-    if (!message || typeof message !== "object") {
-      if (useWindowsJobAnchor) {
-        loseIdentity("invalid anchor message");
-      }
-      return;
-    }
     if (useWindowsJobAnchor) {
-      if (!("sequence" in message)) {
+      if (!message || typeof message !== "object" || !("sequence" in message)) {
         loseIdentity("invalid anchor message");
         return;
       }
       handleAnchorMessage(message);
       return;
     }
-    if (message.generation !== generation) {
+    if (message?.generation !== generation) {
       return;
     }
     if (message.type === "custody-closed") {
@@ -648,10 +629,14 @@ export async function createServiceChildRelayAdapter(
     events.emitError(error, "process");
   });
   const finishChildAuthority = () => {
-    if (useWindowsJobAnchor && childDisconnected && childExited) {
-      finishAuthorityClose(
-        childError?.message ?? "Windows service child anchor exited without a closing receipt",
-      );
+    if (useWindowsJobAnchor && childDisconnected && childExited && !isTerminal()) {
+      if (closingReceipt) {
+        finishAuthorityClose();
+      } else {
+        loseIdentity(
+          childError?.message ?? "Windows service child anchor exited without a closing receipt",
+        );
+      }
     }
   };
   child.once("disconnect", () => {
@@ -705,9 +690,8 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     const normalized = signal === "SIGTERM" ? "SIGTERM" : "SIGKILL";
-    const starting = commandOptions && state === "starting";
-    const active = (state === "active" || starting) && !custody?.confirmed;
-    if (starting) {
+    const active = canCancel() && !custody?.confirmed;
+    if (commandOptions && state === "starting") {
       cleanupDeadline.begin();
     }
     cleanupDeadline.cancel(normalized, active ? commandOptions?.forceKillAfterDelay : undefined);
@@ -738,7 +722,7 @@ export async function createServiceChildRelayAdapter(
       type: "cancel",
       signal: normalized,
     }).then(sent, (error: unknown) => {
-      if (state === "active" || (commandOptions && state === "starting")) {
+      if (canCancel()) {
         recordAuthorityError(error, "service child cancellation failed");
       }
     });
@@ -789,9 +773,8 @@ export async function createServiceChildRelayAdapter(
         anchorPid &&
         childExited &&
         lineage?.readableEnded &&
-        stdoutRelay.ended &&
-        stderrRelay.ended &&
-        isOwnedProcessGroupGone(anchorPid),
+        outputEnded() &&
+        anchorGone(),
       ),
     get cleanupResult() {
       return state === "closed" ? retirement.result : undefined;
@@ -828,7 +811,7 @@ export async function createServiceChildRelayAdapter(
   const exited = ready.then(() => adapter.wait());
   const completion = exited
     .then(
-      ({ code, signal }) => code === 0 && !signal && stdoutRelay.ended && stderrRelay.ended,
+      ({ code, signal }) => code === 0 && !signal && outputEnded(),
       () => false,
     )
     .then(async (cleanExit): Promise<CommandCleanup> => {

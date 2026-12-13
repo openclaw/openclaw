@@ -149,6 +149,8 @@ export async function prepareSessionColdBatchInWorker(
   result.detachCandidates = selection.value.detachCandidates;
   result.cleanupSessionIds = selection.value.cleanupSessionIds;
   result.cleanupCursor = selection.value.cleanupCursor;
+  result.cleanupFingerprint = selection.value.cleanupFingerprint;
+  result.cleanupSkipped = selection.value.cleanupSkipped;
   result.needsReconcile = selection.value.needsReconcile;
   if (result.needsReconcile) {
     return result;
@@ -167,8 +169,9 @@ export async function prepareSessionColdBatchInWorker(
     if (remaining <= 0) {
       break;
     }
-    const budget =
-      result.envelopeBytes === 0 && maxBytes === MAX_COLD_ARCHIVE_BYTES ? Infinity : remaining;
+    const canExceedRemainingBudget =
+      result.envelopeBytes === 0 && maxBytes === MAX_COLD_ARCHIVE_BYTES;
+    const budget = canExceedRemainingBudget ? Infinity : remaining;
     try {
       if (candidate.kind === "archive") {
         const lowerBoundBytes = readLargestSessionColdEvent(candidate.plan);

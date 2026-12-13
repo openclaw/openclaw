@@ -86,6 +86,5 @@ export default config;
         resultFor("agent-runner-memory.private-transcript.test.ts").endTime,
       ).toBeLessThanOrEqual(resultFor("bundle-mcp.requester-lifecycle.test.ts").startTime);
     }),
-  // A cold nested Vitest run of both files takes over 180s on loaded 4-CPU hosts.
   600_000,
 );

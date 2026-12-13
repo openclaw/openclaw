@@ -39,7 +39,6 @@ type QuestionDisclosure = {
   questionCollapsed: boolean;
 };
 
-/** One disclosure lifetime belongs to the pane, above replaceable composer renderers. */
 export function createComposerQuestions(
   paneId: string,
   readProps: () => QuestionInput | null,
@@ -143,7 +142,6 @@ export function createComposerQuestions(
         return;
       }
       const { requests, gatewayIds, asyncIds, editing } = data;
-      // Preserve explicit choices across reconnects; only a newly arriving request chooses a default.
       draft.asyncQuestionIds = asyncIds.filter((id) => draft.asyncQuestionIds.includes(id));
       const newGateway = gatewayIds.find((id) => !draft.gatewayQuestionIds.includes(id));
       draft.gatewayQuestionIds = gatewayIds;

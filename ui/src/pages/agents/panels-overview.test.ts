@@ -192,7 +192,6 @@ const thinkingLevels = [
 
 it("edits the agent's thinking default from the levels its model accepts", () => {
   const onThinkingDefaultChange = vi.fn();
-  // The Gateway's resolved level wins over agents.defaults (per-model params, clamping).
   const container = renderAgents({
     configForm: agentConfig({ thinkingDefault: "low" }),
     overview: { onThinkingDefaultChange },
@@ -227,8 +226,6 @@ it("keeps a saved thinking default the model no longer offers", () => {
 });
 
 it("names the level clearing an override resolves to, not the global default", () => {
-  // Global Low, a per-model param of High, and an agent override of Medium: the Gateway
-  // resolves the cleared agent to High, so the inherit option must say High.
   const container = renderAgents({
     configForm: agentConfig({ thinkingDefault: "low" }, { thinkingDefault: "medium" }),
     readData: readBeta({
@@ -256,8 +253,6 @@ it("edits the thinking default while the model catalog restricts model choices",
 });
 
 it("names no inherited level when a restricted roster omits it", () => {
-  // A model-restricted roster drops thinkingInheritedDefault and its thinkingDefault is the
-  // agent's own override (Medium); clearing may resolve elsewhere, so no level is claimed.
   const container = renderAgents({
     configForm: agentConfig({ thinkingDefault: "low" }, { thinkingDefault: "medium" }),
     overview: { modelSelectionPolicy: { restricted: true, defaultModel: inheritedAgentModel } },

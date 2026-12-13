@@ -109,7 +109,6 @@ export function createNodeWorkspaceTransferService(options: {
 
   const ensureTemporaryRoot = () => {
     temporaryRootReady ??= (async () => {
-      // The Gateway state lock proves no previous process still owns this private namespace.
       await fsp.rm(temporaryBaseRoot, { recursive: true, force: true });
       await fsp.mkdir(temporaryBaseRoot, { recursive: true, mode: 0o700 });
     })();
@@ -139,8 +138,6 @@ export function createNodeWorkspaceTransferService(options: {
               await removeNodeWorkspaceUpload(operation.uploaded);
             }
           } finally {
-            // Keep the slot until cleanup settles, including errors. Duplicate discard
-            // and context close join the same owner before a replacement can start.
             context.uploads.delete(operation.token);
           }
         }
@@ -151,7 +148,6 @@ export function createNodeWorkspaceTransferService(options: {
 
   const closeContext = async (context: TransferContext) => {
     context.abortController.abort(new Error("Node workspace transfer context closed"));
-    // Readers and pack processes must release scratch before its parent is removed.
     const settled = await Promise.allSettled([
       context.pack?.catch(() => undefined),
       ...[...context.uploads.values()].map((operation) => discardUpload(context, operation)),
@@ -213,7 +209,6 @@ export function createNodeWorkspaceTransferService(options: {
     if (!isCurrentContext(context) || capability.expiresAtMs <= now()) {
       return false;
     }
-    // Exact object membership binds the capability to this live context's owner.
     return capability.direction === "download"
       ? context.downloads.get(capability.token) === capability &&
           !capability.signal?.aborted &&
@@ -307,8 +302,6 @@ export function createNodeWorkspaceTransferService(options: {
           context.currentManifestRef = snapshot.manifestRef;
         }
         contexts.set(context.environmentId, context);
-        // Only this download retains initiating-turn authority; future workspace
-        // operations keep their independent placement owner.
         return snapshot
           ? {
               snapshot,
@@ -349,7 +342,6 @@ export function createNodeWorkspaceTransferService(options: {
       if (!isCurrentContext(context) || !params.isAuthorized()) {
         throw new Error("Worker attachment transfer authority closed");
       }
-      // Attachment snapshots are claim-scoped and must not advance the workspace base.
       const snapshot = {
         ...actual,
         root,
@@ -467,7 +459,6 @@ export function createNodeWorkspaceTransferService(options: {
       }
       const upload = context?.uploads.get(token);
       if (context && upload?.token === token) {
-        // Join the receiver before releasing its slot and staging data.
         await discardUpload(context, upload);
       }
     },
@@ -505,7 +496,6 @@ export function createNodeWorkspaceTransferService(options: {
       ) {
         return undefined;
       }
-      // Claim before body streaming. A retry must mint a fresh operation instead of replaying bytes.
       upload.state = "receiving";
       return { context, capability: upload, route: params.route };
     },
@@ -547,8 +537,6 @@ export function createNodeWorkspaceTransferService(options: {
         return undefined;
       }
       if (!context.pack) {
-        // Origin/seed sync needs only the manifest. Materialize its immutable Git base
-        // on first download; accepted manifests share this context-owned operation.
         context.pack = prepareWorkerWorkspaceGitPack({
           root: context.localPath,
           baseCommit,
@@ -627,8 +615,6 @@ export function createNodeWorkspaceTransferService(options: {
               context.pack = undefined;
               context.baseCommit = uploaded.base.baseCommit;
             }
-            // Reconnect may snapshot newer local files. Retain the authenticated original
-            // base before upload-token revocation; accepted publication needs its exact pack.
             context.snapshots.set(uploaded.baseManifestRef, {
               manifest: uploaded.base,
               manifestRef: uploaded.baseManifestRef,
@@ -671,8 +657,6 @@ export function createNodeWorkspaceTransferService(options: {
 
     fenceEnvironment(environmentId: string, reason?: Error): void {
       const context = contexts.get(environmentId);
-      // Abort synchronously so every in-flight response and capability for this owner is
-      // fenced at once; cleanup (scratch removal, map entry) settles behind the queue.
       if (context) {
         context.abortController.abort(reason ?? new Error("Worker environment credential revoked"));
       }
@@ -684,7 +668,6 @@ export function createNodeWorkspaceTransferService(options: {
     async closeAll(): Promise<void> {
       await temporaryRootReady;
       const closed = await Promise.allSettled([...contexts.keys()].map(closeEnvironment));
-      // Shared scratch outlives every transfer context, including failed sibling cleanup.
       closed.push(
         ...(await Promise.allSettled([
           fsp.rm(temporaryBaseRoot, { recursive: true, force: true }),

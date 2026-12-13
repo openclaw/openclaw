@@ -132,7 +132,6 @@ suite.define(() => {
       ).toBe("underline");
       await participant.hover();
 
-      // The decorative avatar link stays out of the tab order; the name link is the target.
       await trigger.focus();
       await page.keyboard.press("Tab");
       expect(await identity.evaluate((element) => document.activeElement === element)).toBe(true);
@@ -150,7 +149,6 @@ suite.define(() => {
         await activityPage.locator(`[data-activity-session="${selectedSessionKey}"]`).count(),
       ).toBe(0);
 
-      // Reopen the session with its Sessions list; Activity shows the People list.
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, selectedSessionKey));
       await expect.poll(() => ownerTitle.getAttribute("aria-label")).toBe("Owners: All owners");
       await row.waitFor({ state: "visible" });
@@ -165,22 +163,20 @@ suite.define(() => {
       await page.goto(new URL(adaPath, suite.server.baseUrl).href);
       await waitForActivity(page, adaPath);
       await expectVisible(adaIdentity);
-      await activityPage.getByRole("button", { name: "Last 30 days", exact: true }).click();
-      await waitForActivity(page, adaPath, "?time=30d");
+      await activityPage.locator(".activity-feed__period-trigger").click();
+      await page.getByRole("menuitemradio", { name: "Last 90 days" }).click();
+      await waitForActivity(page, adaPath, "?time=90d");
       await activityPage.getByRole("searchbox").fill("Ada");
-      const filterSearch = "?time=30d&q=Ada";
+      const filterSearch = "?time=90d&q=Ada";
       await waitForActivity(page, adaPath, filterSearch);
       await page.reload();
       await waitForActivity(page, adaPath, filterSearch);
       await expect.poll(() => activityPage.getByRole("searchbox").inputValue()).toBe("Ada");
       await expectVisible(adaIdentity);
-      // An exact missing bookmark must never broaden into another person's shared prefix.
       const missingUrl = new URL(`/activity?person=${missingId}`, suite.server.baseUrl);
       await page.goto(missingUrl.href);
       await expectVisible(missingPerson);
       expect(page.url()).toBe(missingUrl.href);
-      await activityPage.getByRole("button", { name: "Last 30 days", exact: true }).click();
-      await waitForActivity(page, `/activity/${missingId.replaceAll("-", "")}`, "?time=30d");
       await page.reload();
       await expectVisible(missingPerson);
       expect(await adaIdentity.count()).toBe(0);

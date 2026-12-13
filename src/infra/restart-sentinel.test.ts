@@ -183,7 +183,6 @@ async function expectPayload(payload: Partial<Parameters<typeof writeRestartSent
   await expect(readRestartSentinel()).resolves.toMatchObject({ version: 1, payload });
 }
 
-// Fixture SQL deliberately seeds invalid or historical rows outside the sentinel writer.
 function sentinelDb() {
   return openOpenClawStateDatabase().db;
 }
@@ -407,7 +406,6 @@ describe("restart sentinel", () => {
 
   it("upgrades pre-floor rows only when the captured revision still exists", async () => {
     const written = await writeRestartSentinel(restartPayload());
-    // Persist a future revision so the worker must advance the floor independently of its clock.
     const first = { ...written, revision: Number.MAX_SAFE_INTEGER - 100 };
     updateSentinelRow({ updated_at_ms: first.revision });
     deleteSentinelRevisionFloor();
@@ -606,11 +604,9 @@ describe("restart sentinel", () => {
             stats: { mode: "npm", root: releases.slot, after: { version: "expected-version" } },
           }),
         );
-      // A restarted Gateway discovers its root by real path: the selected release.
       await write();
       await finalizeUpdateRestartSentinelRunningVersion("2026.12.1", process.env, "", selected);
       await expectPayload({ status: "ok", stats: { root: releases.slot } });
-      // A Gateway still running the release the link no longer names is another installation.
       await write();
       await finalizeUpdateRestartSentinelRunningVersion("2026.11.3", process.env, "", previous);
       await expectPayload({ status: "error", stats: { reason: "restart-root-mismatch" } });

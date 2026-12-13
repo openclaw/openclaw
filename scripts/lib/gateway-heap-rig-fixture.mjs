@@ -4,7 +4,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runManagedCommand } from "./managed-child-process.mts";
 
-/** Generate synthetic state at its final path before Gateway startup; keep the rig config. */
 export async function prepareHeapRigFixture({
   gib,
   port,
@@ -32,7 +31,6 @@ export async function prepareHeapRigFixture({
     });
     assert.equal(code, 0, "Synthetic fixture preparation failed");
   };
-  // The generator binds its isolated config/environment before importing storage owners.
   await run("scripts/perf/team-shape-fixture.ts", [
     "--state-dir",
     destination,
@@ -58,7 +56,6 @@ export async function prepareHeapRigFixture({
   if (gib > 0) {
     let previousBytes = 0;
     for (;;) {
-      // Pilot completion checkpoints each batch; 5000 also initializes every fixture session.
       await run("scripts/perf/session-resource-loader-fixture.mjs", [
         "--root",
         destination,
@@ -78,7 +75,6 @@ export async function prepareHeapRigFixture({
       previousBytes = finalBytes;
     }
   }
-  // Verification uses the outer rig config, after the generator closes its native owners.
   await run("scripts/perf/team-shape-fixture-verify.mjs", [sourceRoot]);
   const summary = JSON.parse(
     readFileSync(path.join(destination, "team-shape-summary.json"), "utf8"),

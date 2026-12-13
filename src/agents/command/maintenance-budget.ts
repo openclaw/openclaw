@@ -7,8 +7,6 @@ const log = createSubsystemLogger("agents/agent-command");
 
 export function createCommandBudget(startedAt: number, timeoutMs: number, parent?: AbortSignal) {
   const controller = new AbortController();
-  // Project the caller's epoch-valued start once: setTimeout counts down on the monotonic
-  // clock, so a wall-clock correction must not move the deadline it is counting toward.
   const startedAtMonotonic = monotonicNow() - Math.max(0, Date.now() - startedAt);
   const deadline = timeoutMs === MAX_TIMER_TIMEOUT_MS ? undefined : startedAtMonotonic + timeoutMs;
   const expire = () => {

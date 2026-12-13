@@ -78,7 +78,6 @@ describe("talk.catalog handler", () => {
           code: ErrorCodes.INVALID_REQUEST,
           message: "No session found: agent:main:unknown",
         });
-        // A caller who cannot start the conversation gets the same answer as for a hidden one.
         expectRespondError(await catalog("agent:main:main", readClient()), {
           code: ErrorCodes.INVALID_REQUEST,
           message: "No session found: agent:main:main",
@@ -475,12 +474,14 @@ describe("talk.catalog handler", () => {
           transports: ["webrtc", "provider-websocket", "gateway-relay", "managed-room"],
           brains: ["agent-consult", "direct-tools", "none"],
           speech: {
+            ready: true,
             activeProvider: "elevenlabs",
             providers: [
               {
                 ...expected.speech,
                 configured: true,
                 modes: ["stt-tts"],
+                transports: ["managed-room"],
                 brains: ["agent-consult"],
               },
             ],
@@ -634,9 +635,6 @@ describe("talk.catalog handler", () => {
       },
     });
     expect(JSON.stringify(catalog)).not.toContain("gpt-live-test-canary");
-    // Catalog readiness must mirror talk.client.create: top-level
-    // talk.realtime.model overrides the provider-level model and the resolved
-    // agent scope is consulted, or GPT-Live over OAuth reads as unconfigured.
     expect(mocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         providerConfigOverrides: { model: "gpt-live-test-canary" },
@@ -834,7 +832,6 @@ describe("talk.catalog handler", () => {
       }) as OpenClawConfig,
     });
 
-    // Options for xAI name no provider: the runtime still picks by order and readiness.
     expect(mockCallArg(respond, 0, 1)).toMatchObject({
       transcription: {
         source: "streaming-auto",
@@ -939,7 +936,6 @@ describe("talk.catalog handler", () => {
           : {},
       });
       const catalog = mockCallArg(respond, 0, 1) as Record<string, Record<string, unknown>>;
-      // Without a named provider the runtime picks one automatically.
       expect(catalog.transcription).toMatchObject({
         source: explicit ? "streaming" : "streaming-auto",
       });

@@ -1,4 +1,3 @@
-// Synthetic retained-storage proof, not a throughput benchmark. Run with --expose-gc.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -82,8 +81,6 @@ function observe(bytes: Buffer) {
     ready();
   }
 }
-// Attribute only allocations made by the actual buffered-command owner. Weak
-// references cannot keep its output alive; sparse pool churn models other work.
 Buffer.from = function (...args: Parameters<typeof Buffer.from>) {
   const owned = new Error().stack?.includes("/src/process/exec.ts:");
   if (owned) {

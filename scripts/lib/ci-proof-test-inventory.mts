@@ -1,7 +1,5 @@
 import { isOwnerSelectedUiE2eTest } from "./ci-test-tier-policy.mts";
 
-// TV1 high-value inventory from 2026-09-27, plus verified post-window regressions.
-// Owner-area changes retain these tests alongside ordinary targeted PR coverage.
 export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "apps/android/app/src/test/java/ai/openclaw/app/AndroidLicenseNoticesTest.kt",
   "apps/android/app/src/test/java/ai/openclaw/app/AndroidScreenshotFixtureRuntimeTest.kt",
@@ -3751,7 +3749,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "ui/src/lib/sessions/session-roster-refresh.test.ts",
   "ui/src/lib/sessions/swarm-activity.integration.test.ts",
   "ui/src/lib/toast.test.ts",
-  "ui/src/pages/activity/current-work.test.ts",
   "ui/src/pages/activity/session-activity-view.browser.test.ts",
   "ui/src/pages/agents-home/agents-home-page-orphans.test.ts",
   "ui/src/pages/agents-home/agents-home-page.test.ts",

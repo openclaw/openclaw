@@ -51,7 +51,6 @@ function extractTranscriptText(value: unknown): string {
 
 function extractTranscriptToolCalls(message: Record<string, unknown>): Record<string, unknown>[] {
   const calls: Record<string, unknown>[] = [];
-  // OpenClaw mirrors provider arguments separately; a placeholder input can be empty.
   for (const { block, id, tool, args } of readQaMessageToolCalls(message, {
     preferArguments: true,
   })) {
@@ -94,7 +93,6 @@ function extractTranscriptToolResults(message: Record<string, unknown>): Record<
   const results: Record<string, unknown>[] = [];
   const isToolEnvelope =
     (message.role === "tool" || message.role === "toolResult") && message.content !== undefined;
-  // The tool envelope owns its result; nested display blocks are its payload.
   const blocks = isToolEnvelope ? [message] : Array.isArray(message.content) ? message.content : [];
   const idFields = isToolEnvelope
     ? ["tool_call_id", "toolCallId", "toolUseId", "id"]
@@ -138,7 +136,6 @@ function extractTranscriptToolResults(message: Record<string, unknown>): Record<
 }
 
 export function readTranscriptToolEvidence(transcriptBytes: string, toolName: string) {
-  // Adapt provider wire shapes once; the shared projection owns correlation and settlement.
   const messages: Record<string, unknown>[] = [];
   for (const message of readQaTranscriptMessages(transcriptBytes)) {
     if (message.role === "custom") {

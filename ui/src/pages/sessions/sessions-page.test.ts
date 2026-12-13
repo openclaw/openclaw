@@ -598,9 +598,7 @@ describe("sessions page lifecycle", () => {
     const target = sessionRow("gained-automation");
     const { page, sessions } = await mountMutation();
     page.result = sessionsResult([target], 1);
-    // Selecting captures a row copy through the page's real selection owner.
     selectRows(page, target);
-    // A refreshed row for the same incarnation keeps the captured selection copy.
     page.result = sessionsResult([{ ...target, hasAutomation: true }], 2);
     await page.deleteSelected();
     expect(showConfirmDialog).toHaveBeenCalledOnce();

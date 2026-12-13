@@ -98,7 +98,6 @@ export function installSpawnAuthorityFixture() {
   }
 
   beforeEach(async () => {
-    // Failed cleanup retains the prior owner instead of replacing its live stores.
     if (stateDir) {
       throw new Error("Previous spawn authority fixture cleanup is incomplete");
     }
@@ -143,7 +142,6 @@ export function installSpawnAuthorityFixture() {
       recordFailure(error);
     }
     await settle().catch(recordFailure);
-    // Settled delivery failures still permit cleanup; live roots retain their stores.
     if (schedulerClosed && getActiveGatewayRootWorkCount() === 0) {
       try {
         await resetSubagentRegistryForTests({ persist: false });
@@ -155,7 +153,6 @@ export function installSpawnAuthorityFixture() {
         config.clearConfigCache();
         await flushLogger();
         resetLogger();
-        // Resource cleanup finished; removal failure must not retain a retired owner.
         await rm(stateDir, { recursive: true, force: true }).catch(recordFailure);
         plugins.restoreActivePluginRegistrySnapshot(pluginSnapshot);
         env.restore();
@@ -206,7 +203,6 @@ export function installSpawnAuthorityFixture() {
       operationalRunInstance: admission.operationalRunInstance,
     });
     const admitted = await admission.admit(runtime);
-    // Match agent-run-execution-phase: bind the admitted owner before tools run.
     bindGatewayContextResolver(admitted, () => context as unknown as GatewayRequestContext);
     const authority = runContext.getAdmittedRunDelegatedAuthority(admitted)!;
     parent.bindAgentRunDelegatedAuthority(authority);
