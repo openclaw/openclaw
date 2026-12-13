@@ -1,4 +1,3 @@
-// Install the shared GitHub fixture before loading the registered action owners.
 // oxfmt-ignore
 import { interruptCanonicalWorkspaceAcceptance, bindFixtureRuntime, fixture, mocks } from "./github-pr-workspace-preparation.test-support.js";
 import fs from "node:fs/promises";
@@ -24,8 +23,6 @@ describe("imported PR source refresh", () => {
     const { runCommandBuffered } =
       await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
     const transport = mocks.runCommand.getMockImplementation()!;
-    // The shared small-workspace fixture caps Git replies at 256 KiB; this
-    // scenario must retain the production owner's manifest/tree byte limits.
     mocks.runCommand.mockImplementation(
       async (argv: string[], options: Parameters<typeof runCommandBuffered>[1]) =>
         argv[0] === "git" && (argv.includes("cat-file") || argv.includes("ls-tree"))
@@ -46,8 +43,6 @@ describe("imported PR source refresh", () => {
     const originalHead = await git("rev-parse", "HEAD");
     const originalTree = await git("rev-parse", "HEAD^{tree}");
     const blob = await gitWithInput(["hash-object", "-w", "--stdin"], "synthetic\n");
-    // The donor is fetched as Git objects. Preserve the oversized tree without
-    // materializing its 50,001 identical files in a second working directory.
     await git("read-tree", originalTree);
     await gitWithInput(
       ["update-index", "-z", "--index-info"],
@@ -128,8 +123,6 @@ describe("imported PR source refresh", () => {
       f.pr.base.ref = "new-destination";
       f.pr.base.sha = f.headCommit;
       if (boundRuntime) {
-        // Canonical-only acceptance has not mutated the guest. Recovery must
-        // preserve writes made before it acquires the guest application pause.
         expect(runtime?.isPaused()).toBe(false);
         await fs.writeFile(path.join(f.projection, "during-refresh.txt"), "later guest write\n");
       } else {
@@ -163,7 +156,6 @@ describe("imported PR source refresh", () => {
         path.join(f.projection, "artifact.txt"),
         "remote PR change\nguest saved conflict\n",
       );
-      // A version the guest staged only while resolving conflicts is guest work, not refresh output.
       await fs.writeFile(path.join(f.projection, "untracked.txt"), "staged-only guest work\n");
       await f.guestGit("add", "untracked.txt");
       await fs.writeFile(path.join(f.projection, "untracked.txt"), "retained through recovery\n");
@@ -172,7 +164,6 @@ describe("imported PR source refresh", () => {
       ).rejects.toThrow("Commit the staged changes");
       expect(await f.guestGit("show", ":untracked.txt")).toBe("staged-only guest work");
       await f.guestGit("rm", "--cached", "-f", "--quiet", "untracked.txt");
-      // The same holds for a file the integration changed.
       await fs.writeFile(path.join(f.projection, "artifact.txt"), "staged-only resolution\n");
       await f.guestGit("add", "artifact.txt");
       await fs.writeFile(
@@ -210,7 +201,6 @@ describe("imported PR source refresh", () => {
       expect(f.writes).toEqual([]);
     },
   );
-  // GitHub serves the session's earlier publication as a PR authored by its managed publisher.
   async function ownBotPublishedPr(linked: boolean, fork = false) {
     const f = await fixture({ priorPublication: true, linked, fork });
     const published = f.priorPublication;
@@ -293,7 +283,6 @@ describe("imported PR source refresh", () => {
       await upstreamGit("commit", "-m", "Advance the unchanged target branch");
       const liveBase = await upstreamGit("rev-parse", "HEAD");
       expect(liveBase).not.toBe(staleBase);
-      // An uncommitted edit to a PR file sits beside the staged PR version; it is not index-only work.
       const [prFile = ""] = (await f.guestGit("diff", "--cached", "--name-only")).split("\n");
       await fs.writeFile(path.join(f.projection, prFile), "uncommitted guest edit\n");
       expect(await f.guestGit("status", "--porcelain", "--", prFile)).toMatch(/^[AM]M /u);
@@ -394,7 +383,6 @@ describe("imported PR source refresh", () => {
       const head = await f.git("rev-parse", "HEAD");
       await fs.writeFile(path.join(f.projection, "artifact.txt"), "saved guest work\n");
       const transport = mocks.runCommand.getMockImplementation()!;
-      // The shared publisher can read a private fork; that is not the guest's grant.
       mocks.runCommand.mockImplementation(async (argv, options) =>
         argv.at(-1)?.endsWith("/permission")
           ? commandResult(JSON.stringify({ permission: "admin", user: { id: 42 } }))
@@ -447,7 +435,6 @@ describe("imported PR source refresh", () => {
         preparedHeadCommit: published.headCommit,
       });
       if (legacy) {
-        // Supported pre-origin bindings retain their existing missing-field semantics.
         const entry = f.readSession();
         const binding = { ...entry.worktree!.githubPullRequest! };
         delete binding.origin;
@@ -472,7 +459,6 @@ describe("imported PR source refresh", () => {
       expect(f.writes).toEqual([]);
     },
   );
-  // A maintainer appends to the PR branch outside the session, which holds an unpublished fix.
   async function advancedOwnBotPublishedPr(linked: boolean) {
     const own = await ownBotPublishedPr(linked);
     const { f, published, upstreamGit } = own;
@@ -486,7 +472,6 @@ describe("imported PR source refresh", () => {
     await fs.writeFile(path.join(f.projection, "artifact.txt"), "unpublished fix\n");
     return { ...own, advanced };
   }
-  // Serve publication's GitHub reads and pushes from the upstream repository.
   function servePublishedRemote({
     f,
     published,
@@ -559,7 +544,6 @@ describe("imported PR source refresh", () => {
       expect(await f.git("merge-base", "--is-ancestor", advanced, "HEAD")).toBe("");
       expect(f.writes).toEqual([]);
 
-      // The saved fix publishes onto the same PR as a fast-forward of the maintainer's commit.
       const pushes = servePublishedRemote(own);
       const continued = await f.coordinator.requestForSessionV2(f.request("continue-pr", f.guest));
       expect(continued).toMatchObject({ status: "published", url: published.url });
@@ -696,7 +680,6 @@ describe("imported PR source refresh", () => {
     expect(await fs.readFile(path.join(f.projection, "artifact.txt"), "utf8")).toBe("base\n");
     expect(f.writes).toEqual([]);
   });
-  // Authority is checked once at the start; only Stop interrupts a started refresh.
   it.each(["Stop"])("preserves the imported source after %s during refresh", async () => {
     const f = await fixture({ fork: true });
     await f.invoke();
@@ -803,9 +786,7 @@ describe("imported PR source refresh", () => {
     });
     await expect(f.invoke()).rejects.toThrow("review-base preparation failed");
     expect(failed).toBe(true);
-    // The host merge completed, so the imported file stays staged at its pre-refresh entry.
     expect(await f.guestGit("status", "--porcelain", "pr.txt")).toBe("AM pr.txt");
-    // A version the guest stages before the retry is its own work; the retry would restage it.
     await fs.writeFile(path.join(f.projection, "pr.txt"), "staged by the guest\n");
     await f.guestGit("add", "pr.txt");
     await fs.writeFile(path.join(f.projection, "pr.txt"), "advanced PR\n");

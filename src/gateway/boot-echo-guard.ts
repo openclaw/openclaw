@@ -1,10 +1,5 @@
-// Suppress substantial boot-prompt echoes even when the model omits the
-// internal-runtime-context delimiters that normally keep BOOT.md private.
-
 const MIN_ECHO_CHARS = 80;
 const ECHO_WINDOW_LENGTHS = [MIN_ECHO_CHARS, MIN_ECHO_CHARS + 1];
-// Two wrapping 32-bit polynomial hashes; the first and 20 bits of the second
-// pack exactly into one double. Hash hits are always confirmed by exact search.
 const HASH_BASES = [0x01000193, 0x5bd1e995] as const;
 const SECOND_HASH_BITS = 2 ** 20;
 const SURROGATE_CODE_UNIT = /[\uD800-\uDFFF]/;
@@ -17,7 +12,6 @@ function isLowSurrogate(codeUnit: number): boolean {
   return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
 }
 
-// Matches sliceUtf16Safe: an echo window never starts or ends inside a surrogate pair.
 function isWindowEdge(text: string, index: number): boolean {
   return (
     index === 0 ||
@@ -35,7 +29,6 @@ function includesSafeWindow(text: string, window: string): boolean {
   return false;
 }
 
-/** Visits each surrogate-safe window hash in O(text.length) time; stops when visit returns true. */
 function someWindowHash(
   text: string,
   length: number,
@@ -95,12 +88,8 @@ function hasSortedHash(hashes: Float64Array, hash: number): boolean {
   return false;
 }
 
-// Memory stays proportional to the shorter text: its window hashes go into one
-// typed array (no Set size limit), and hash hits are confirmed by exact search.
 function sharesEchoWindow(first: string, second: string): boolean {
   const [shorter, longer] = first.length <= second.length ? [first, second] : [second, first];
-  // Without surrogates in the shorter text, every shared 81-unit window starts with a
-  // shared 80-unit window at safe edges, so the second scan of the longer text is redundant.
   const lengths = SURROGATE_CODE_UNIT.test(shorter) ? ECHO_WINDOW_LENGTHS : [MIN_ECHO_CHARS];
   return lengths.some((length) => {
     const hashes = new Float64Array(Math.max(shorter.length - length + 1, 0));
@@ -151,7 +140,6 @@ export function getBootEchoContextForSession(sessionKey: string | undefined): st
   return bootContextBySessionKey.get(sessionKey)?.bootPrompt;
 }
 
-// Short prompts never suppress legitimate BOOT.md-directed sends such as "good morning".
 function containsSubstantialBootEcho(outboundText: string, bootPrompt: string): boolean {
   const haystack = normalizeEchoComparisonText(outboundText);
   if (haystack.length < MIN_ECHO_CHARS) {
@@ -164,7 +152,6 @@ function containsSubstantialBootEcho(outboundText: string, bootPrompt: string): 
   return sharesEchoWindow(haystack, needle);
 }
 
-/** Empty output lets the delivery owner discard substantial boot-prompt echoes. */
 export function stripBootEchoFromOutboundText(
   outboundText: string,
   bootPrompt: string | undefined,

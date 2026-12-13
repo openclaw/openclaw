@@ -8,25 +8,15 @@ import { shouldUseTransientCooldownProbeSlot } from "../../failover-policy.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import type { AuthProfileFailurePolicy } from "./auth-profile-failure-policy.types.js";
 
-/**
- * Returns the subset of failover reasons that should affect shared auth-profile
- * health. Local helper failures and request-shape/transport outcomes stay
- * session-local so one bad transcript or connection does not cool down an
- * otherwise healthy provider profile.
- */
 export function resolveAuthProfileFailureReason(params: {
   failoverReason: FailoverReason | null;
   providerStarted?: boolean;
   transientRateLimit?: boolean;
   policy?: AuthProfileFailurePolicy;
 }): AuthProfileFailureReason | null {
-  // A rejected transcript is session-local; cooling its profile can block every
-  // healthy session sharing that credential.
   if (
     params.policy === "local" ||
     !params.failoverReason ||
-    // Provider-scoped overload must not cool one credential.
-    // Preserve credential scoping by rotating without a profile-health write.
     params.failoverReason === "overloaded" ||
     (params.policy === "local_transient" &&
       params.failoverReason === "rate_limit" &&
@@ -44,7 +34,6 @@ export function resolveAuthProfileFailureReason(params: {
   return params.failoverReason;
 }
 
-/** Decides whether one automatic profile may bypass its current cooldown. */
 export function resolveEmbeddedAuthCooldownProbePolicy(params: {
   authStore: AuthProfileStore;
   profileCandidates: Array<string | undefined>;

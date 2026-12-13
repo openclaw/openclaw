@@ -12,9 +12,7 @@ import type { SubagentRunSqliteRow } from "./subagent-registry.store.row.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 type SubagentRegistryDatabase = Pick<OpenClawStateKyselyDatabase, "subagent_runs">;
-// Eight bound columns per row keep each statement within 1,024 parameters.
 const MAX_SUBAGENT_UPSERT_ROWS = 128;
-// RETURNING payloads are needed for removal receipts, but not all at once.
 const MAX_SUBAGENT_DELETE_ROWS = 16;
 
 export function hasParentStoreColumns(db: EngineConnection): boolean {
@@ -26,7 +24,6 @@ export function hasParentStoreColumns(db: EngineConnection): boolean {
   return columns.has("requester_store_path") && columns.has("controller_store_path");
 }
 
-/** Applies selected row changes inside the caller's transaction. */
 export function writeSubagentRunValuesInDatabase(
   database: OpenClawStateDatabase,
   values: readonly SubagentRunSqliteRow[],
@@ -67,7 +64,6 @@ export function writeSubagentRunValuesInDatabase(
         .where("run_id", "in", deleteRunIds.slice(offset, offset + MAX_SUBAGENT_DELETE_ROWS))
         .returningAll(),
     ).rows;
-    // A removal and its terminal receipt commit together, including native completion retirement.
     recordSessionStateEventsInDatabase(
       db,
       removed.map((row) => {

@@ -43,7 +43,6 @@ type InlineImageMetadata = {
   height?: number;
 };
 
-// Upload metadata belongs to persistence, never the serialized model-facing image part.
 const inlineImageMetadata = new WeakMap<ChatImageContent, InlineImageMetadata>();
 
 export type OffloadedRef = {
@@ -72,7 +71,6 @@ function projectOffloadedMediaFact(ref: OffloadedRef, durable: boolean): MediaFa
     sizeBytes: ref.sizeBytes,
   };
   for (const field of ["durationMs", "width", "height"] as const) {
-    // Durable facts preserve measured zeroes; parsed input retains its existing omission policy.
     if (durable ? ref[field] !== undefined : ref[field]) {
       fact[field] = ref[field];
     }
@@ -83,13 +81,11 @@ function projectOffloadedMediaFact(ref: OffloadedRef, durable: boolean): MediaFa
   return fact;
 }
 
-/** Deletes prepared inbound files that never reached a durable owner. */
 export async function discardPreparedInboundMedia(
   refs: readonly Pick<OffloadedRef, "id">[],
   log?: { warn: (message: string) => void },
 ): Promise<void> {
   const deletion = Promise.allSettled(refs.map((ref) => deleteMediaBuffer(ref.id, "inbound")));
-  // Request cleanup can detach after ACK or rejection; shutdown still owns its file removals.
   registerMediaCleanupDrain(deletion.then(() => undefined));
   const results = await deletion;
   for (const [index, result] of results.entries()) {
@@ -212,7 +208,6 @@ export async function persistInboundImagesForTranscript(params: {
           },
         });
       } catch (err) {
-        // An ended input admission is not a best-effort image omission.
         if (err instanceof SessionMutationAuthorizationChangedError) {
           throw err;
         }
@@ -296,7 +291,6 @@ function normalizeAttachment(att: ChatAttachment, idx: number): NormalizedAttach
     throw new Error(`attachment ${label}: content must be base64 string`);
   }
   let base64 = content.trim();
-  // Inspect metadata only; never capture a multi-megabyte payload in a regex.
   const commaIndex = base64.startsWith("data:") ? base64.indexOf(",") : -1;
   if (commaIndex >= 0 && /^data:[^;,]+;base64$/.test(base64.slice(0, commaIndex))) {
     base64 = base64.slice(commaIndex + 1);
@@ -314,7 +308,6 @@ export async function parseMessageWithAttachments(
     claimVideo?: (id: string) => Promise<SavedMedia & { contentType: string }>;
     supportsInlineImages?: boolean;
     acceptNonImage?: boolean | { allowedMimes: ReadonlySet<string>; maxBytes: number };
-    /** Ephemeral image-only callers keep bounded image bytes in their request, not the media store. */
     imageStorage?: "inline";
     signal?: AbortSignal;
     assertCurrent?: () => void;
@@ -430,8 +423,6 @@ export async function parseMessageWithAttachments(
           att.fileName && getFileExtension(att.fileName)
             ? mimeTypeFromFilePath(att.fileName)
             : documentType;
-        // The extension hands us untrusted names and MIME hints. Only allow readable
-        // documents, with a matching signature or text content independent of hints.
         const bytes = prepared.buffer
           ? Buffer.from(
               prepared.buffer.buffer,
@@ -456,13 +447,6 @@ export async function parseMessageWithAttachments(
           );
         }
       }
-      // Agent-side hydration (loadImageFromRef via optimizeAndClampImage / GIF
-      // direct compare) caps at MAX_IMAGE_BYTES. Accepting images above that
-      // would offload a file the runner later drops to null — a successful
-      // response with a silently missing image. Reject here so the client
-      // sees an explicit 4xx. Non-image attachments keep the full maxBytes
-      // ceiling because their host path (media facts → Read/Bash) doesn't
-      // load into the model.
       if (isImage && sizeBytes > MAX_IMAGE_BYTES) {
         throw new Error(
           `attachment ${label}: image exceeds size limit (${sizeBytes} > ${MAX_IMAGE_BYTES} bytes)`,
@@ -554,7 +538,6 @@ export async function parseMessageWithAttachments(
         ...(att.origin === "paste" || att.origin === "file" ? { origin: att.origin } : {}),
       };
       for (const field of ["durationMs", "width", "height"] as const) {
-        // Only byte-derived image geometry is authoritative; absent metadata stays unknown.
         const value = isImage && field !== "durationMs" ? prepared[field] : att[field];
         if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
           offloaded[field] = value;
