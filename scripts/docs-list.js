@@ -143,8 +143,7 @@ function extractMetadata(fullPath) {
         if (hint) {
           readWhen.push(hint);
         }
-      } else if (line === "") {
-      } else {
+      } else if (line !== "") {
         collectingField = null;
       }
     }
