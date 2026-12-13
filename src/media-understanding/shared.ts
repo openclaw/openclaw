@@ -123,7 +123,7 @@ function resolveProviderOperationClocks() {
 export type ProviderOperationTimeoutMs = number | (() => number);
 
 type GuardedProviderRequestParams = {
-  headerOrigin?: string;
+  providerHeaderNames?: readonly string[];
   beforeRequest?: () => void;
   pinDns?: boolean;
   allowPrivateNetwork?: boolean;
@@ -396,6 +396,7 @@ function sanitizeAuditContext(auditContext: string | undefined): string | undefi
 }
 
 type ResolvedProviderHttpRequestConfig = {
+  providerHeaderNames?: readonly string[];
   baseUrl: string;
   allowPrivateNetwork: boolean;
   headers: Headers;
@@ -431,6 +432,9 @@ export function resolveProviderHttpRequestConfigWithOriginTrust(params: {
       }
     }
   }
+  const providerHeaders = params.providerHeaders
+    ? sanitizeConfiguredProviderRequest({ headers: params.providerHeaders })?.headers
+    : undefined;
   const requestConfig = resolveProviderRequestPolicyConfig({
     provider: params.provider ?? "",
     baseUrl: params.baseUrl,
@@ -439,9 +443,7 @@ export function resolveProviderHttpRequestConfigWithOriginTrust(params: {
     transport: params.transport ?? "http",
     callerHeaders,
     discoveredHeaders: params.defaultHeaders,
-    providerHeaders: params.providerHeaders
-      ? sanitizeConfiguredProviderRequest({ headers: params.providerHeaders })?.headers
-      : undefined,
+    providerHeaders,
     precedence: "caller-wins",
     allowPrivateNetwork: params.allowPrivateNetwork,
     api: params.api,
@@ -465,6 +467,9 @@ export function resolveProviderHttpRequestConfigWithOriginTrust(params: {
 
   return {
     baseUrl: requestConfig.baseUrl,
+    ...(providerHeaders
+      ? { providerHeaderNames: Object.keys(providerHeaders).filter((name) => headers.has(name)) }
+      : {}),
     allowPrivateNetwork: requestConfig.allowPrivateNetwork,
     headers,
     dispatcherPolicy: buildProviderRequestDispatcherPolicy(requestConfig),
@@ -475,13 +480,9 @@ export function resolveProviderHttpRequestConfigWithOriginTrust(params: {
 export function resolveProviderHttpRequestConfig(
   params: Parameters<typeof resolveProviderHttpRequestConfigWithOriginTrust>[0],
 ): ResolvedProviderHttpRequestConfig {
-  const resolved = resolveProviderHttpRequestConfigWithOriginTrust(params);
-  return {
-    baseUrl: resolved.baseUrl,
-    allowPrivateNetwork: resolved.allowPrivateNetwork,
-    headers: resolved.headers,
-    dispatcherPolicy: resolved.dispatcherPolicy,
-  };
+  const { trustConfiguredBaseUrlOrigin: _trust, ...resolved } =
+    resolveProviderHttpRequestConfigWithOriginTrust(params);
+  return resolved;
 }
 
 export async function fetchWithTimeoutGuarded(
@@ -490,7 +491,7 @@ export async function fetchWithTimeoutGuarded(
   timeoutMs: number | undefined,
   fetchFn: typeof fetch,
   options?: {
-    headerOrigin?: string;
+    providerHeaderNames?: readonly string[];
     beforeRequest?: () => void;
     ssrfPolicy?: SsrFPolicy;
     lookupFn?: LookupFn;
@@ -512,7 +513,12 @@ export async function fetchWithTimeoutGuarded(
   return await fetchWithSsrFGuard({
     outboundHttpFamily: "media",
     url,
-    headerOrigin: options?.headerOrigin,
+    ...(options?.providerHeaderNames?.length
+      ? {
+          headerOrigin: URL.parse(url)?.origin,
+          capture: { sensitiveRequestHeaderNames: options.providerHeaderNames },
+        }
+      : {}),
     fetchImpl: fetchFn,
     beforeRequest: options?.beforeRequest,
     init,
@@ -536,7 +542,7 @@ function resolveGuardedRequestOptions(
     ? { ...params.ssrfPolicy, allowPrivateNetwork: true }
     : params.ssrfPolicy;
   const options = {
-    ...(params.headerOrigin ? { headerOrigin: params.headerOrigin } : {}),
+    ...(params.providerHeaderNames ? { providerHeaderNames: params.providerHeaderNames } : {}),
     ...(params.beforeRequest ? { beforeRequest: params.beforeRequest } : {}),
     ...(ssrfPolicy ? { ssrfPolicy } : {}),
     ...(params.pinDns !== undefined ? { pinDns: params.pinDns } : {}),

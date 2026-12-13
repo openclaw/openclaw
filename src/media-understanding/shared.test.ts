@@ -439,9 +439,9 @@ describe("fetchWithTimeoutGuarded", () => {
     expect(call.auditContext).not.toContain(String.fromCharCode(0xd83d));
   });
 
-  it.each([false, true])(
-    "limits configured headers on redirects without changing transcription (scoped=%s)",
-    async (scoped) => {
+  it.each(["transcription", "empty", "configured"])(
+    "limits configured headers on redirects and in debug capture (%s)",
+    async (mode) => {
       const { fetchWithSsrFGuard } = await vi.importActual<
         typeof import("../infra/net/fetch-guard.js")
       >("../infra/net/fetch-guard.js");
@@ -450,15 +450,21 @@ describe("fetchWithTimeoutGuarded", () => {
         .fn<typeof fetch>()
         .mockResolvedValueOnce(Response.redirect("https://cdn.example/out", 303))
         .mockResolvedValueOnce(new Response());
-      const params = {
-        url: "https://provider.example/start",
-        headers: new Headers({ "User-Agent": "tenant-relay" }),
-        fetchFn,
-      };
-      const result = scoped
-        ? await postJsonRequest({ ...params, headerOrigin: "https://provider.example", body: {} })
-        : await postTranscriptionRequest({ ...params, body: "audio" });
+      const scoped = mode === "configured";
+      const config = resolveProviderHttpRequestConfig({
+        defaultBaseUrl: "https://provider.example",
+        providerHeaders: scoped ? { "User-Agent": "tenant-relay" } : {},
+        request: scoped ? undefined : { headers: { "User-Agent": "tenant-relay" } },
+      });
+      const params = { ...config, url: config.baseUrl, fetchFn };
+      const result =
+        mode === "transcription"
+          ? await postTranscriptionRequest({ ...params, body: "audio" })
+          : await postJsonRequest({ ...params, body: {} });
       await result.release();
+      expect(getFirstGuardedFetchCall().capture).toEqual(
+        scoped ? { sensitiveRequestHeaderNames: ["User-Agent"] } : undefined,
+      );
       const agent = (n: number) =>
         new Headers(fetchFn.mock.calls[n]?.[1]?.headers).get("user-agent");
       expect(agent(0)).toBe("tenant-relay");

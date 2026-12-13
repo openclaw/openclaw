@@ -206,26 +206,19 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         }
         configuredBaseUrl = PIXVERSE_BASE_URL_BY_REGION[normalized ?? DEFAULT_PIXVERSE_REGION];
       }
-      const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
-        resolveProviderHttpRequestConfig({
-          baseUrl: configuredBaseUrl,
-          defaultBaseUrl: DEFAULT_PIXVERSE_BASE_URL,
-          providerHeaders: providerConfig?.headers,
-          request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
-          defaultHeaders: {
-            "API-KEY": auth.apiKey,
-          },
-          provider: PIXVERSE_PROVIDER_ID,
-          capability: "video",
-          transport: "http",
-        });
-
-      const transport = {
-        fetchFn,
-        allowPrivateNetwork,
-        dispatcherPolicy,
-        headerOrigin: providerConfig?.headers ? URL.parse(baseUrl)?.origin : undefined,
-      };
+      const { baseUrl, headers, ...policy } = resolveProviderHttpRequestConfig({
+        baseUrl: configuredBaseUrl,
+        defaultBaseUrl: DEFAULT_PIXVERSE_BASE_URL,
+        providerHeaders: providerConfig?.headers,
+        request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
+        defaultHeaders: {
+          "API-KEY": auth.apiKey,
+        },
+        provider: PIXVERSE_PROVIDER_ID,
+        capability: "video",
+        transport: "http",
+      });
+      const transport = { fetchFn, ...policy };
       const image = req.inputImages?.[0];
       let imageId: number | undefined;
       if (image) {
