@@ -13,9 +13,12 @@ import {
 } from "../src/gateway/server.subagent-stop-settlement.product.test-support.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
 import { openNodeSqliteDatabase } from "../src/infra/node-sqlite.js";
+import { closeOpenClawStateDatabaseAsync } from "../src/state/openclaw-state-db.js";
+import { setUserProfileRole } from "../src/state/user-profile-writes.worker.js";
 import { reserveTestPortListener } from "../src/test-utils/port-claims.js";
 import { restartResumeConfig } from "./gateway-restart-resume.test-support.js";
 import {
+  connectProxiedRestartOperator,
   connectRestartClient,
   readRestartSession,
   restartEnv,
@@ -43,6 +46,8 @@ it
     "announcing",
     "preparing-announcing",
     "announcing-crash",
+    "announcing-revoked",
+    "announcing-revoked-crash",
     "private-announcing",
     "private-queued-announcing",
     "spawned-private-announcing",
@@ -56,7 +61,10 @@ it
   { timeout: 180_000 },
   async (kind, { signal, onTestFailed, onTestFinished }) => {
     const interruptAnnounce = kind.includes("announcing");
-    const refusesInterruptedAnnounce = kind.endsWith("-crash");
+    const crash = kind.endsWith("-crash");
+    const revoked = kind.includes("-revoked");
+    const refusesInterruptedAnnounce = revoked || kind === "private-announcing-crash";
+    const checkSettleRecovery = kind.startsWith("announcing");
     const preparingAnnounce = kind === "preparing-announcing";
     const rewriteRequesterMarkers =
       kind === "unmarked-requester" || kind === "stale-settle-requester";
@@ -89,6 +97,7 @@ it
     let heldResponse: ServerResponse | undefined;
     let releasePreparation: (() => void) | undefined;
     let rootReceivedRecovery = false;
+    let rootRecoveryRequests = 0;
     let rootReceivedChildError = false;
     let resumedChildRequests = 0;
     const reservation = await reserveTestPortListener({
@@ -142,9 +151,13 @@ it
               return;
             }
             if (text.includes("CUSTODY_ROOT_TASK")) {
-              rootReceivedRecovery ||= text.includes(
+              const hasRecovery = text.includes(
                 "A running child resumes on its own only after a graceful restart.",
               );
+              rootReceivedRecovery ||= hasRecovery;
+              if (hasRecovery && restarted) {
+                rootRecoveryRequests++;
+              }
               rootReceivedChildError ||= text.includes("Gateway stopped");
               const latestUserInput = input.findLast(
                 (item) =>
@@ -324,11 +337,49 @@ it
     });
     const model = buildMockOpenAiResponsesProvider(`http://127.0.0.1:${reservation.claim.port}/v1`);
     const base = restartResumeConfig(model);
+    const origin = "https://completion.restart.example.test";
+    const requester = "requester@completion.restart.example.test";
+    const observer = "observer@completion.restart.example.test";
+    const scopes = ["operator.read", "operator.write"];
     const instance = await createOpenClawTestInstance({
       name: "gateway-completion-restart",
       signal,
       config: {
         ...base,
+        ...(checkSettleRecovery && {
+          gateway: {
+            mode: "local",
+            bind: "loopback",
+            roles: {
+              default: "operator",
+              definitions: {
+                operator: {
+                  scopes: ["operator.admin"],
+                  agents: "*",
+                  sessions: { others: "write" },
+                },
+                reader: {
+                  scopes: ["operator.read"],
+                  agents: "*",
+                  sessions: { others: "view" },
+                },
+              },
+            },
+            trustedProxies: ["127.0.0.1", "::1"],
+            auth: {
+              mode: "trusted-proxy",
+              token: undefined,
+              trustedProxy: {
+                userHeader: "x-forwarded-user",
+                requiredHeaders: ["x-forwarded-proto"],
+                allowLoopback: true,
+                deviceAutoApprove: { enabled: true, scopes },
+              },
+              identityScopes: { [observer]: ["operator.admin"] },
+            },
+            controlUi: { enabled: false, allowedOrigins: [origin] },
+          },
+        }),
         tools: { ...base.tools, allow: ["sessions_send", "sessions_spawn", "sessions_yield"] },
       },
       env: {
@@ -376,6 +427,18 @@ it
     onTestFinished(() => {
       vi.unstubAllEnvs();
     });
+    const connect = async (user = requester) => {
+      if (!checkSettleRecovery) {
+        return connectRestartClient(instance, {}, signal);
+      }
+      const client = await connectProxiedRestartOperator(instance, {
+        user,
+        origin,
+        scopes: user === observer ? ["operator.admin"] : scopes,
+        signal,
+      });
+      return { request: client.call, stopAndWait: client.close };
+    };
     const readRun = (runId: string) => {
       const db = openNodeSqliteDatabase(path.join(instance.stateDir, "state", "openclaw.sqlite"), {
         readOnly: true,
@@ -492,7 +555,7 @@ it
           JSON.stringify(message.content).includes("CAPTURED_CUSTODY_RESULT")
         );
       });
-    let client: GatewayClient | undefined;
+    let client: Pick<GatewayClient, "request" | "stopAndWait"> | undefined;
     let phase = "startup";
     onTestFailed(() => {
       process.stderr.write(`completion restart phase=${phase}\n${instance.logs()}\n`);
@@ -500,7 +563,10 @@ it
     await runQaGatewayFixture(
       async () => {
         await instance.startGateway();
-        client = await connectRestartClient(instance, {}, signal);
+        client = await connect();
+        const requesterProfile = revoked
+          ? (await client.request<{ profile: { id: string } }>("users.self", {})).profile.id
+          : undefined;
         await client.request("sessions.create", { key: rootKey, agentId: "main" });
         if (spawnedRequester) {
           const create = await client.request<{ runId: string }>("chat.send", {
@@ -681,16 +747,18 @@ it
         if (kind === "nested") {
           expect(readRun(childRunId)).toMatchObject({ pauseReason: "sessions_yield" });
         }
-        if (refusesInterruptedAnnounce) {
+        if (checkSettleRecovery || refusesInterruptedAnnounce) {
           const requesterRunId = readRestartSession(
             instance.state.agentDir("main"),
             rootKey,
           )?.lifecycleRunId;
           assert(typeof requesterRunId === "string");
           crashedRequesterRunId = requesterRunId;
-          expect(crashedRequesterRunId).toMatch(/^announce:/);
+          expect(crashedRequesterRunId).toMatch(
+            checkSettleRecovery ? /^announce:requester-settle:/ : /^announce:/,
+          );
         }
-        if (refusesInterruptedAnnounce || retryingRequester) {
+        if (crash || retryingRequester) {
           await instance.crashGateway();
         } else {
           const stopping = instance.stopGateway();
@@ -708,6 +776,10 @@ it
         }
         await client.stopAndWait();
         client = undefined;
+        if (requesterProfile) {
+          setUserProfileRole(requesterProfile, "reader", { env: instance.env });
+          await closeOpenClawStateDatabaseAsync();
+        }
         if (refusesInterruptedAnnounce) {
           refusedRequesterRunId = crashedRequesterRunId;
         } else if (kind === "nested" || preparingAnnounce) {
@@ -795,7 +867,7 @@ it
         }
         restarted = true;
         await instance.startGateway();
-        client = await connectRestartClient(instance, {}, signal);
+        client = await connect(revoked ? observer : requester);
         phase = "completion delivery after restart";
         if (spawnedRequester) {
           // Spawned sessions resume through their root. A later turn must see the
@@ -810,9 +882,16 @@ it
             await client.request("agent.wait", { runId: followup.runId, timeoutMs: 15_000 }),
           ).toMatchObject({ status: "ok" });
         }
+        const expectCapturedDelivery = () => {
+          expect(readRun(capturedRunId!)).toMatchObject({
+            delivery: revoked
+              ? { requesterDelivery: { state: "consumed" } }
+              : { status: "delivered" },
+          });
+        };
         await vi.waitFor(
           async () => {
-            expect(readRun(capturedRunId!)).toMatchObject({ delivery: { status: "delivered" } });
+            expectCapturedDelivery();
             expect(readCapturedInputs()).toHaveLength(1);
             const history = await client!.request<{ messages: unknown[] }>("chat.history", {
               sessionKey: rootKey,
@@ -832,7 +911,11 @@ it
               }
               for (const notice of notices) {
                 expect(notice).toMatchObject({
-                  content: expect.stringContaining(MISSING_REQUESTER_NOTICE),
+                  content: expect.stringContaining(
+                    revoked
+                      ? "Your role on this Gateway does not allow it."
+                      : MISSING_REQUESTER_NOTICE,
+                  ),
                   openclawRunError: {
                     // Startup can select the child-result continuation after the
                     // stopped root marker; both use the normal recovery refusal.
@@ -869,14 +952,17 @@ it
             }
             // Later child partitions legitimately run with earlier results in history.
             // Join those turns before the second restart tests settled-receipt idempotence.
-            const requester = readRestartSession(instance.state.agentDir("main"), rootKey);
-            expect(requester).toBeDefined();
-            expect(requester?.lifecycleRunId).toBeUndefined();
-            expect(requester?.resumeAfterRestart).toBeUndefined();
+            const rootEntry = readRestartSession(instance.state.agentDir("main"), rootKey);
+            expect(rootEntry).toBeDefined();
+            expect(rootEntry?.lifecycleRunId).toBeUndefined();
+            expect(rootEntry?.resumeAfterRestart).toBeUndefined();
           },
           { timeout: 30_000 },
         );
-        if (refusesInterruptedAnnounce) {
+        if (checkSettleRecovery) {
+          expect(rootRecoveryRequests).toBe(revoked ? 0 : 1);
+        }
+        if (refusesInterruptedAnnounce && !revoked) {
           // The saved completion stays in history; a new authenticated request can use it.
           const followup = await client.request<{ runId: string }>("chat.send", {
             sessionKey: rootKey,
@@ -897,14 +983,14 @@ it
         await client.stopAndWait();
         client = undefined;
         await instance.startGateway();
-        client = await connectRestartClient(instance, {}, signal);
+        client = await connect(revoked ? observer : requester);
         const after = await client.request<{ messages: unknown[] }>("chat.history", {
           sessionKey: rootKey,
         });
-        if (!retryingRequester && !queuedPrivateAnnounce) {
+        if (!retryingRequester && !queuedPrivateAnnounce && !revoked) {
           expect(JSON.stringify(after.messages)).toContain("HUB_RECEIVED_RESTART_COMPLETION");
         }
-        expect(readRun(capturedRunId)).toMatchObject({ delivery: { status: "delivered" } });
+        expectCapturedDelivery();
         if (refusedRequesterRunId) {
           expect(
             after.messages.filter(
@@ -925,6 +1011,9 @@ it
           expect(rootReceivedRecovery).toBe(false);
         }
         expect(readCapturedInputs()).toHaveLength(1);
+        if (checkSettleRecovery) {
+          expect(rootRecoveryRequests).toBe(revoked ? 0 : 1);
+        }
         if (kind === "captured" || kind === "stale-settle-requester") {
           expect(resumedChildRequests).toBe(1);
         }

@@ -14,7 +14,7 @@ import type { restartResumeSkipReason } from "../config/sessions/session-run-lif
 import { prepareSessionStoreTargetInventory } from "../config/sessions/session-store-target-inventory.js";
 import { prepareSessionStoreTargetInventoryRead } from "../config/sessions/session-store-target-runtime.js";
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets-configured-agents.js";
-import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { isTerminalSessionStatus, type InternalSessionEntry } from "../config/sessions/types.js";
 import { hasAgentRunContextExecutionOwner } from "../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import type { GatewayRestartResumeWindow } from "../infra/gateway-boot-lifecycle.js";
@@ -234,13 +234,15 @@ export function resolveStartupRestartMarker(
     ? selected.resumeAfterRestart
     : undefined;
   const savedMarker = admitted ? undefined : selected.resumeAfterRestart;
+  if (stale) {
+    return { orphanedRun, marker: undefined, reason: "scope-changed" };
+  }
   if (
-    stale ||
-    (selected.status === "done" &&
-      savedMarker?.sourceRunId !== undefined &&
-      restartResumeMarkerMatchesRun(savedMarker, selected.lastRunId))
+    selected.status === "done" &&
+    selected.resumeAfterRestart?.sourceRunId !== undefined &&
+    restartResumeMarkerMatchesRun(selected.resumeAfterRestart, selected.lastRunId)
   ) {
-    return { orphanedRun, stale, marker: undefined };
+    return { orphanedRun, marker: undefined, reason: "marker-run-completed" };
   }
   const inCrashWindow = windows?.some(
     (window) =>
@@ -275,5 +277,35 @@ export function resolveStartupRestartMarker(
             : {},
         )
       : undefined);
-  return { orphanedRun, stale, marker };
+  if (marker) {
+    return { orphanedRun, marker, reason: undefined };
+  }
+  if (orphanedRun) {
+    return { orphanedRun, marker, reason: "orphaned-run-interrupted" };
+  }
+  if (!sameRunAsSnapshot) {
+    return { orphanedRun, marker, reason: "run-changed" };
+  }
+  if (skip) {
+    return { orphanedRun, marker, reason: skip };
+  }
+  const currentRunId = selected.lifecycleRunId ?? selected.lastRunId;
+  if (
+    admitted?.sourceRunId &&
+    currentRunId &&
+    !restartResumeMarkerMatchesRun(admitted, currentRunId)
+  ) {
+    return { orphanedRun, marker, reason: "marker-run-superseded" };
+  }
+  if (selected.status === "interrupted" && selected.mainRestartRecovery) {
+    return { orphanedRun, marker, reason: "legacy-interrupted-ineligible" };
+  }
+  if (isTerminalSessionStatus(selected.status)) {
+    return { orphanedRun, marker, reason: `session-${selected.status}` };
+  }
+  return {
+    orphanedRun,
+    marker,
+    reason: selected.lifecycleRunId ? "run-still-owned" : "no-interrupted-run",
+  };
 }

@@ -586,6 +586,7 @@ export async function prepareAgentRunDispatch(
     assertInputAdmissionCurrent?.();
     userTurn = await prepareAgentRunUserTurn({
       ...params,
+      admittedOperatorAuthority: capturedOperator.authority,
       senderIsOwner: capturedOperator.authority?.grant.owner === true,
       assertCurrent: () => {
         assertInputOwnerCurrent();

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { resolveTimestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { decodeQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
+import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { canonicalizePersistedUserMessageMedia } from "../../media/media-facts.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -9,10 +11,11 @@ import type {
   TranscriptMessageAppendOptions,
   TranscriptMessageAppendResult,
 } from "./session-accessor.sqlite-contract.js";
-import { readSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
+import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import {
   consumeSessionPendingInput,
   resolveSessionPendingInputAppend,
+  type SessionPendingInputAppend,
 } from "./session-accessor.sqlite-pending-inputs.js";
 import { readTranscriptIdentityByEventId } from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
@@ -51,6 +54,11 @@ import {
   resolvePendingInputRelocation,
   withPendingInputContextExclusion,
 } from "./session-pending-input-value.js";
+import { createRestartResumeMarker } from "./session-restart-resume-scope.js";
+import {
+  derivePersistedSessionLifecyclePatch,
+  restartResumeSkipReason,
+} from "./session-run-lifecycle-projection.js";
 import type {
   SessionMentionInvitationCommit,
   PreparedSessionMentionInvitation,
@@ -100,6 +108,52 @@ type TranscriptMessageEnvelope = {
 
 function serializePreparedMessageEvent(envelope: TranscriptMessageEnvelope, messageJson: string) {
   return `${JSON.stringify(envelope).slice(0, -1)},"message":${messageJson}}`;
+}
+
+function persistRequesterSettleRecovery(
+  database: OpenClawAgentDatabase,
+  scope: ResolvedTranscriptScope,
+  recovery: NonNullable<SessionPendingInputAppend["requesterSettleRecovery"]>,
+): void {
+  const { runId, originSourceJson } = recovery;
+  const selected = readSessionEntryRow(database, scope.sessionKey);
+  const entry = selected?.entry;
+  if (
+    entry?.sessionId !== scope.sessionId ||
+    entry.activeWriterRunId !== runId ||
+    entry.lastRunId === runId ||
+    restartResumeSkipReason(scope.sessionKey, entry)
+  ) {
+    return;
+  }
+  let admittedSource;
+  try {
+    admittedSource = decodeQueuedOperatorRecoverySource(JSON.parse(originSourceJson));
+  } catch {
+    return;
+  }
+  if (admittedSource.kind === "unavailable") {
+    return;
+  }
+  const now = Date.now();
+  const lifecycle =
+    entry.lifecycleRunId === runId
+      ? undefined
+      : derivePersistedSessionLifecyclePatch({
+          entry,
+          event: { runId, ts: now, data: { phase: "start", startedAt: now } },
+          currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+        });
+  writeSessionEntry(
+    database,
+    scope.sessionKey,
+    {
+      ...entry,
+      ...lifecycle,
+      resumeAfterRestart: createRestartResumeMarker({ sourceRunId: runId, admittedSource }),
+    },
+    { canonicalPreviousEntry: entry, canonicalPreviousRow: selected?.row },
+  );
 }
 
 /** The append owner retains its canonical message and storage bytes across retries. */
@@ -352,6 +406,12 @@ export function appendTranscriptMessageInTransaction<TMessage>(
   pendingGoal?: SessionTurnGoalIntent,
 ): TranscriptMessageCommit<TMessage> | undefined {
   const pending = resolveSessionPendingInputAppend(database, resolved, options.message);
+  const consumePending = (input: SessionPendingInputAppend) => {
+    if (input.requesterSettleRecovery) {
+      persistRequesterSettleRecovery(database, resolved, input.requesterSettleRecovery);
+    }
+    consumeSessionPendingInput(database, input, pendingGoal);
+  };
   // Accepted input already owns its hook and normalization decision. A host-prepared
   // candidate must never replace those bytes during promotion or terminal replay.
   const storagePreparation = pending ? undefined : preparedMessage;
@@ -393,7 +453,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
       ) {
         throw new Error("Pending input is no longer active in its admitted transcript");
       }
-      consumeSessionPendingInput(database, pending);
+      consumePending(pending);
     }
     return {
       result: {
@@ -611,7 +671,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     if (pending.stageRelocation) {
       pending.stageRelocation(messageId);
     } else {
-      consumeSessionPendingInput(database, pending, pendingGoal);
+      consumePending(pending);
     }
   }
   return retainTranscriptAppendPostimage(

@@ -13,9 +13,7 @@ export function hasAdmittedRestartSource(
   marker: RestartResumeMarker | undefined,
   runId: string | undefined,
 ) {
-  return Boolean(
-    runId && marker?.memoryImport && marker.admittedSource && marker.sourceRunId === runId,
-  );
+  return Boolean(runId && marker?.admittedSource && marker.sourceRunId === runId);
 }
 
 /**
@@ -108,7 +106,7 @@ export function createLiveRestartResumeMarker(
       // A later cancellation callback can arrive after its input custody closed. An
       // exact saved requester survives that loss; a newly captured source otherwise wins.
       operatorSource:
-        (exact?.memoryImport ? captured : undefined) ??
+        (exact?.memoryImport || exact?.admittedSource ? captured : undefined) ??
         (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
           ? (captured ?? marker.operatorSource)
           : (marker.operatorSource ?? previous?.operatorSource)),

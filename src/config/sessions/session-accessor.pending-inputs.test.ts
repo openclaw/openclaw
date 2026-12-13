@@ -22,6 +22,7 @@ import {
   appendTranscriptMessage as appendMessage,
   appendTranscriptMessageSync as appendMessageSync,
   deleteSessionEntryLifecycle,
+  loadExactSessionEntry,
   loadTranscriptEvents,
   readActiveTranscriptEntryAnchor as readActiveAnchor,
   readSessionSubmittedInput,
@@ -350,6 +351,41 @@ it("rolls transcript promotion and custody consumption back together", async () 
   custodyFault.disable();
   expect(await promote(receipt)).toMatchObject(appendResult(receipt.inputId));
   expect(await readPending(receipt.inputId)).toBeUndefined();
+});
+
+it("commits helper recovery with the transcript before the caller publishes lifecycle", async () => {
+  const runId = "announce:requester-settle:child-result";
+  const recoverySource = {
+    kind: "channel-owner",
+    sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
+  } as const;
+  await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1, activeWriterRunId: runId });
+  const receipt = await stage(runId, {
+    message: {
+      ...message(runId, "Helper result"),
+      provenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+    },
+    recoverySource,
+    trackCompletion: true,
+  });
+  const readEntry = () => loadExactSessionEntry(scope())?.entry;
+  const before = readEntry();
+  expect(before?.lifecycleRunId).toBeUndefined();
+  expect(before?.resumeAfterRestart).toBeUndefined();
+
+  custodyFault.enable();
+  await expect(promote(receipt)).rejects.toThrow("consume failed");
+  expect(readEntry()).toEqual(before);
+  expect((await readPending(receipt.inputId))?.state).toBe("queued");
+
+  custodyFault.disable();
+  expect(await promote(receipt)).toMatchObject(appendResult(receipt.inputId));
+  await closeOpenClawAgentDatabasesAsync();
+  expect(readEntry()).toMatchObject({
+    lifecycleRunId: runId,
+    resumeAfterRestart: { sourceRunId: runId, admittedSource: recoverySource },
+  });
+  expect(await submitted(`${runId}:user`)).toEqual(receipt.message);
 });
 
 it("lets a channel redelivery reopen its own cancelled attempt under a fresh run", async () => {
