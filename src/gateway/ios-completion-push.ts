@@ -98,7 +98,8 @@ export function createIosCompletionDestination(
                     !matchesRun(cfg) ||
                     !current?.target ||
                     current.target.agentId !== run.agentId ||
-                    current.target.canonicalKey !== run.canonicalKey
+                    current.target.canonicalKey !== run.canonicalKey ||
+                    current.target.entry.sessionId !== sessionId
                   ) {
                     return false;
                   }

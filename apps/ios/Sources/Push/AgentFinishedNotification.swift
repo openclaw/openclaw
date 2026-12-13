@@ -3,8 +3,13 @@ import Foundation
 struct AgentFinishedNotification: Equatable {
     static let storageKey = "notifications.agentFinished.enabled"
 
+    static var preference: Bool? {
+        guard NotificationServingPreference.isEnabled() else { return false }
+        return UserDefaults.standard.object(forKey: self.storageKey) as? Bool
+    }
+
     static var enabled: Bool {
-        NotificationServingPreference.isEnabled() && UserDefaults.standard.bool(forKey: self.storageKey)
+        self.preference == true
     }
 
     let gatewayDeviceID: String

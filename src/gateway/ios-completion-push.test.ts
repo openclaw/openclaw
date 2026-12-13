@@ -10,6 +10,7 @@ import type { GatewayClient } from "./server-methods/types.js";
 
 const state = vi.hoisted(() => ({
   sessionId: "8cb333dc-b9ce-47b7-a643-07ccbd8e1026",
+  currentSessionId: vi.fn<() => string>(),
   allowed: vi.fn(() => true),
   registration: vi.fn(),
   paired: vi.fn(),
@@ -36,7 +37,7 @@ vi.mock("./session-sharing-preparation.js", async (original) => ({
   }) => ({
     prepareRead: () => undefined,
     readCurrent: () => ({
-      target: { agentId, canonicalKey: sessionKey, entry: { sessionId: state.sessionId } },
+      target: { agentId, canonicalKey: sessionKey, entry: { sessionId: state.currentSessionId() } },
       membership: new Set<string>(),
     }),
     release: () => {},
@@ -61,6 +62,7 @@ const client: GatewayClient = {
 const key = "agent:main:private-session-name";
 function setup(sessionKey = key, agentId = "main", cfg = {}) {
   const send = mockApnsRelayFetch({ ok: true, status: 200 });
+  state.currentSessionId.mockReturnValue(state.sessionId);
   state.registration.mockResolvedValue({
     nodeId: deviceId,
     transport: "relay",
@@ -158,6 +160,16 @@ it("rechecks session access after relay preparation", async () => {
   state.allowed.mockReturnValueOnce(true).mockReturnValueOnce(false);
   finish();
   await vi.waitFor(() => expect(state.allowed).toHaveBeenCalledTimes(2));
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("skips a conversation replaced under the same key during delivery", async () => {
+  const { finish, send } = setup();
+  state.currentSessionId
+    .mockReturnValueOnce(state.sessionId)
+    .mockReturnValue("ad49c0ea-5a81-4c98-9e1d-cce62b7b9e44");
+  finish();
+  await vi.waitFor(() => expect(state.currentSessionId).toHaveBeenCalledTimes(2));
   expect(send).not.toHaveBeenCalled();
 });
 

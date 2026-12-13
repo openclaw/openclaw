@@ -4176,7 +4176,7 @@ extension NodeAppModel {
         self.apnsLastRegisteredTokenHex = nil
         self.apnsLastRegisteredGatewayStableID = nil
         self.apnsRegistrationReceipt = nil
-        self.completionConfirmationPending = AgentFinishedNotification.enabled
+        self.completionConfirmationPending = AgentFinishedNotification.preference != nil
         self.chatSessionRoutingRestoreTask = Task { [weak self] in
             guard !Task.isCancelled,
                   GatewayStableIdentifier.matches(self?.connectedGatewayID, stableID)
@@ -8350,19 +8350,21 @@ extension NodeAppModel {
 
     private func revokeCompletionAlerts(shouldContinue: @MainActor @Sendable () -> Bool) async {
         self.apnsRegistrationReceipt = nil
-        self.apnsLastRegisteredTokenHex = nil
-        self.apnsLastRegisteredGatewayStableID = nil
+        if !NotificationServingPreference.isEnabled() {
+            self.apnsLastRegisteredTokenHex = nil
+            self.apnsLastRegisteredGatewayStableID = nil
+        }
         self.completionConfirmationPending = true
         guard self.gatewayConnected, let route = await self.nodeGateway.currentRoute(),
               await self.nodeGateway.supportsServerCapability(.iosAgentFinished, ifCurrentRoute: route) == true,
-              shouldContinue(), !NotificationServingPreference.isEnabled()
+              shouldContinue(), AgentFinishedNotification.preference == false
         else { return }
         let result = try? await self.nodeGateway.requestEventResult(
             event: "push.apns.register",
             payloadJSON: PushRegistrationReceipt.revokeOnlyPayload,
             ifCurrentRoute: route)
         guard await self.nodeGateway.currentRoute() == route,
-              shouldContinue(), !NotificationServingPreference.isEnabled(),
+              shouldContinue(), AgentFinishedNotification.preference == false,
               let receipt = PushRegistrationReceipt.revocation(result)
         else { return }
         self.apnsRegistrationReceipt = receipt
@@ -8373,16 +8375,19 @@ extension NodeAppModel {
         shouldContinue: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard shouldContinue() else { return }
-        guard NotificationServingPreference.isEnabled() else {
+        let preference = AgentFinishedNotification.preference
+        if preference == false,
+           !NotificationServingPreference.isEnabled() || self.apnsRegistrationReceipt?.agentFinished != false
+        {
             await self.revokeCompletionAlerts(shouldContinue: shouldContinue)
-            return
-        }
-        let agentFinished = AgentFinishedNotification.enabled
-        if agentFinished || self.apnsRegistrationReceipt?.agentFinished == true {
-            self.completionConfirmationPending = self.apnsRegistrationReceipt?.agentFinished != agentFinished ||
+            guard shouldContinue(), NotificationServingPreference.isEnabled(),
+                  AgentFinishedNotification.preference == false, !self.hasSubmittedNotificationRegistration
+            else { return }
+        } else if preference == true {
+            self.completionConfirmationPending = self.apnsRegistrationReceipt?.agentFinished != true ||
                 !self.hasSubmittedNotificationRegistration
         }
-        await self.publishNotificationRegistration(agentFinished: agentFinished, shouldContinue: shouldContinue)
+        await self.publishNotificationRegistration(agentFinished: preference == true, shouldContinue: shouldContinue)
     }
 
     private func publishNotificationRegistration(

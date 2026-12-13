@@ -83,6 +83,34 @@ struct AgentFinishedNotificationTests {
         #expect(!model.hasSubmittedNotificationRegistration)
     }
 
+    @Test @MainActor func `offline completion opt out stays pending across reconnect`() async {
+        let defaults = UserDefaults.standard
+        let keys = [NotificationServingPreference.storageKey, AgentFinishedNotification.storageKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, saved) {
+                defaults.set(value, forKey: key)
+            }
+        }
+        defaults.set(true, forKey: NotificationServingPreference.storageKey)
+        defaults.removeObject(forKey: AgentFinishedNotification.storageKey)
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        let gateway = UUID().uuidString
+        model.prepareForGatewayConnect(stableID: gateway)
+        #expect(!model.completionConfirmationPending)
+        defaults.set(true, forKey: AgentFinishedNotification.storageKey)
+        await model.retryNotificationRegistration(shouldContinue: { true })
+        defaults.set(false, forKey: AgentFinishedNotification.storageKey)
+        await model.retryNotificationRegistration(shouldContinue: { true })
+        #expect(model.completionConfirmationPending)
+        model.prepareForGatewayConnect(stableID: gateway)
+        #expect(model.completionConfirmationPending)
+        await model.retryNotificationRegistration(shouldContinue: { true })
+        #expect(model.completionConfirmationPending)
+        #expect(!AgentFinishedNotification.enabled)
+        #expect(NotificationServingPreference.isEnabled())
+    }
+
     @Test func `registration carries explicit preference`() async throws {
         let manager = PushRegistrationManager(buildConfig: PushBuildConfig(infoDictionary: [:]))
         for enabled in [false, true] {
