@@ -131,7 +131,6 @@ afterEach(async () => {
   for (const source of activeGateways) {
     source.stop();
   }
-  // Credential changes start lazy cache cleanup; finish it before clearing the environment.
   await vi.dynamicImportSettled();
   activeGateways.clear();
   activeSessions.clear();

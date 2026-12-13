@@ -63,7 +63,6 @@ function isModelAliasOnlyReload(
   return changed;
 }
 
-/** Retains unfinished model preparation across superseding config publications. */
 export function createGatewayModelRuntimeReload() {
   let pending: { config: OpenClawConfig; sourceConfig: OpenClawConfig } | undefined;
   return {
@@ -114,7 +113,6 @@ export function createGatewayModelRuntimeReload() {
   };
 }
 
-/** Returns agent-local model/auth changes; undefined requires a global refresh. */
 function resolveReloadAgentIds(changedPaths: readonly string[]): ReadonlySet<string> | undefined {
   const agentIds = new Set<string>();
   for (const path of changedPaths) {
@@ -130,7 +128,6 @@ function resolveReloadAgentIds(changedPaths: readonly string[]): ReadonlySet<str
   return agentIds;
 }
 
-/** Apply known endpoint removals before publishing the replacement model inventory. */
 export async function pruneRemovedProviderModelCatalogs(
   previousConfig: OpenClawConfig,
   nextConfig: OpenClawConfig,

@@ -64,10 +64,8 @@ import {
 } from "./session-catalog-registration.js";
 import { fetchAnthropicUsage, resolveAnthropicUsageAuth } from "./usage.js";
 
-// Registration needs descriptors, not auth persistence or external credential discovery.
 const loadAuthRuntime = createLazyRuntimeModule(() => import("./auth.runtime.js"));
 const loadStreamRuntime = createLazyRuntimeModule(() => import("./stream-wrappers.js"));
-// Static registration must not initialize live catalog transport and policy.
 const buildOpenAICompatibleProviderCatalog = createLazyRuntimeMethod(
   createLazyRuntimeModule(() => import("openclaw/plugin-sdk/provider-catalog-live-runtime")),
   (runtime) => runtime.buildOpenAICompatibleProviderCatalog,
@@ -75,7 +73,6 @@ const buildOpenAICompatibleProviderCatalog = createLazyRuntimeMethod(
 
 const PROVIDER_ID = "anthropic";
 
-// Anthropic-native error descriptors stay with the Anthropic provider hook.
 function classifyAnthropicFailoverDescriptor(value: string | undefined) {
   switch (value?.trim().toUpperCase()) {
     case "RATE_LIMIT_ERROR":
@@ -95,12 +92,6 @@ function buildAnthropicCatalogProvider() {
   });
 }
 
-/**
- * Live discovery replaces the seed catalog with whatever `/v1/models` returns.
- * Anthropic does not publish every model it serves, so replacement alone would
- * hide shipped entries that have no live row. Re-add the manifest models the
- * live response omitted; discovered rows still win on shared ids.
- */
 function restoreUnpublishedAnthropicModels(result: ProviderCatalogResult): ProviderCatalogResult {
   if (!result || !("provider" in result)) {
     return result;
@@ -116,8 +107,6 @@ function restoreUnpublishedAnthropicModels(result: ProviderCatalogResult): Provi
   if (unpublished.length === 0) {
     return result;
   }
-  // Discovered rows arrive id-sorted; keep the appended tail sorted too so the
-  // catalog stays byte-stable for prompt caching.
   return {
     ...result,
     provider: {
@@ -128,8 +117,6 @@ function restoreUnpublishedAnthropicModels(result: ProviderCatalogResult): Provi
 }
 
 function resolveAnthropicModelCost(modelId: string) {
-  // Snapshots share their dateless model's price; unlisted deployments retain
-  // their discovered cost instead of inheriting a different version's pricing.
   const normalized = resolveClaudeModelIdentity({ id: modelId }).replace(/-\d{8}$/, "");
   const id = CLAUDE_MODEL_ID_ALIASES.get(normalized) ?? normalized;
   return manifest.modelCatalog.providers.anthropic.models.find((model) => model.id === id)?.cost
@@ -164,17 +151,10 @@ function resolveAnthropicSnapshotModel(
   return template ? { ...template, id: modelId, name: modelId } : undefined;
 }
 
-/**
- * Claude ids from a generation newer than anything this plugin encodes. Request
- * shaping is selected by version predicates in `@openclaw/llm-core`, so such an
- * id would otherwise fall through to pre-4.6 shaping — manual `budget_tokens`
- * plus caller sampling params — which current models reject outright.
- */
 function isAnthropicUnreleasedGenerationModel(modelId: string): boolean {
   if (matchesAnthropicModernModel(modelId)) {
     return false;
   }
-  // Accept either Claude id order; two-digit minors exclude trailing snapshot dates.
   const match =
     /claude-[a-z]+-(\d{1,2})(?:-(\d{1,2}))?(?![0-9])/.exec(modelId) ??
     /claude-(\d{1,2})(?:-(\d{1,2}))?(?![0-9])/.exec(modelId);
@@ -182,22 +162,13 @@ function isAnthropicUnreleasedGenerationModel(modelId: string): boolean {
     return false;
   }
   const major = Number(match[1]);
-  // Claude 5.0 is the newest generation whose request contract this plugin encodes.
   return major > 5 || (major === 5 && Number(match[2] ?? 0) > 0);
 }
 
-/**
- * Route an unreleased id onto the newest contract we encode, matching family
- * when we recognize it. Stamping `canonicalModelId` is the same seam Bedrock and
- * Mantle use to map a provider-native id onto a canonical Claude contract, so
- * shaping follows without teaching the shared contracts about unknown ids.
- */
 function resolveAnthropicUnreleasedCanonicalModelId(modelId: string): string {
   return /(?:^|-)claude-sonnet-/.test(modelId) ? "claude-sonnet-5-5" : "claude-opus-5-5";
 }
 
-// Dynamic rows use the manifest as the provider-owned offline contract when a lifecycle registry
-// has no template yet. Keeping one normalized index avoids reparsing catalog metadata per run.
 let anthropicManifestModelIndex: Map<string, ProviderRuntimeModel> | undefined;
 
 function resolveAnthropicManifestModel(modelId: string): ProviderRuntimeModel | undefined {
@@ -238,8 +209,6 @@ function buildAnthropicForwardCompatModel(
   }
   const provider =
     normalizedProvider === CLAUDE_CLI_BACKEND_ID ? CLAUDE_CLI_BACKEND_ID : PROVIDER_ID;
-  // Plugin-resolved Anthropic rows retain manifest capabilities and context-window choices.
-  // Registry compat overrides the manifest default.
   const catalogModel = ctx.modelRegistry.find(provider, trimmedModelId);
   const manifestModel =
     provider === PROVIDER_ID ? resolveAnthropicManifestModel(trimmedModelId) : undefined;
@@ -248,7 +217,6 @@ function buildAnthropicForwardCompatModel(
     id: trimmedModelId,
     name: trimmedModelId,
     provider,
-    // These rows are created by the native owner, whose catalog declares one developer.
     family: manifest.modelCatalog.providers.anthropic.family,
     ...(compat ? { compat } : {}),
     ...(manifestModel?.contextWindows
@@ -284,7 +252,6 @@ function isAnthropicMandatoryClaude5Model(modelId: string): boolean {
   );
 }
 
-// Claude 5 models ship 1M context as the model default (no [1m] CLI opt-in).
 function isAnthropicExact1MClaude5Model(modelId: string): boolean {
   return (
     isAnthropicMandatoryClaude5Model(modelId) ||
@@ -378,7 +345,6 @@ function normalizeAnthropicResolvedModel(
       },
     };
   }
-  // Catalog defaults must not raise an operator-configured output cap.
   if (
     model.maxTokensSource !== "configured" &&
     isAnthropic128kOutputModel(contractModelId) &&
@@ -430,7 +396,6 @@ function normalizeAnthropicResolvedModel(
       patch.contextTokens = contextTokens;
     }
   }
-  // Provider catalog defaults must not replace explicit operator pricing.
   const cost = resolveAnthropicModelCost(contractModelId);
   if (
     provider === PROVIDER_ID &&
@@ -508,9 +473,6 @@ export function buildAnthropicProvider(): ProviderPlugin {
         run: async (ctx) => (await loadAuthRuntime()).runAnthropicApiKeyAuth(ctx, apiKeyAuth.run),
       },
     ],
-    // A single-provider result is republished under every hook alias, which would
-    // list these API rows as `claude-cli/*` too. Claude CLI membership comes
-    // from its native initialize menu, not from the Anthropic API catalog.
     catalog: {
       order: "simple",
       run: async (ctx) => {
@@ -518,7 +480,6 @@ export function buildAnthropicProvider(): ProviderPlugin {
           import("./live-model-projection.js"),
           import("openclaw/plugin-sdk/provider-stream-shared"),
         ]);
-        // OAuth and API-key discovery require mutually exclusive auth headers.
         const buildAuthHeaders = (key: string | undefined): Record<string, string> =>
           !key
             ? {}
@@ -541,8 +502,6 @@ export function buildAnthropicProvider(): ProviderPlugin {
             },
           }),
         );
-        // Keep the discovery outcomes: retention after a later transient failure
-        // matches on the profile that last published successfully.
         return result && "provider" in result
           ? {
               providers: { [providerId]: result.provider },
@@ -580,7 +539,6 @@ export function buildAnthropicProvider(): ProviderPlugin {
       (!isAnthropicMandatoryClaude5Model(modelId) ||
         normalizeLowercaseStringOrEmpty(provider) === PROVIDER_ID),
     resolveReasoningOutputMode: () => "native",
-    // Funding refusals arrive as HTTP 429 rate_limit_error; only error.details.error_code tells them apart.
     classifyFailoverReason: ({ code, errorType, errorMessage }) =>
       /"error_code"\s*:\s*"credits_required"/.test(errorMessage)
         ? "billing"
@@ -632,7 +590,6 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
           identity,
         ),
       );
-      // Stored "no fast mode" answers must be loaded before the fast-mode plan runs.
       return async (...args) => {
         const stream = await loadStream();
         if (args[0].provider === PROVIDER_ID) {

@@ -493,7 +493,6 @@ describe("scheduled session execution custody", () => {
       await vi.advanceTimersByTimeAsync(120_000);
       expect(triggerTimeout).not.toHaveBeenCalled();
       options.scheduledAutomation?.onLaneWait?.({ waiting: false });
-      // The controller has the turn, but workspace/account preparation never finishes.
       await vi.advanceTimersByTimeAsync(59_999);
       expect(triggerTimeout).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);

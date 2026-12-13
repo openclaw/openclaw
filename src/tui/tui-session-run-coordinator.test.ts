@@ -169,7 +169,6 @@ describe("TuiSessionRunCoordinator", () => {
           coordinator.noteSessionRun(runId, { protectStream: true });
         }
         const reconcile = coordinator.captureHistoryRunMembership();
-        // The clock intentionally does not advance: timestamps are not revisions.
         coordinator.noteSessionRun("run-reobserved", { protectStream: true });
         coordinator.noteSessionRun("run-new");
         reconcile([]);

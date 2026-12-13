@@ -34,7 +34,6 @@ const COMPACTED_NULL_COLUMNS = [
   "platform_send_started_at",
 ] as const;
 
-/** The row operations {@link compactLegacyDeliveryQueueFailures} applies, in row order. */
 function* planLegacyDeliveryQueueFailureCompaction(
   db: DatabaseSync,
   migrationNow: number,
@@ -48,7 +47,6 @@ function* planLegacyDeliveryQueueFailureCompaction(
   select.setReadBigInts(true);
   const rows = select.all() as Array<Record<string, unknown>>;
   for (const row of rows) {
-    // Failed send custody can still own a restartable completion projection.
     if (row.recovery_state === "settlement_pending") {
       continue;
     }
@@ -126,10 +124,6 @@ function* planLegacyDeliveryQueueFailureCompaction(
   }
 }
 
-/**
- * Read-only: whether {@link compactLegacyDeliveryQueueFailures} at `now` would change a row:
- * retain a pending row, remove or rewrite a failed one, or prune an expired receipt.
- */
 export function hasLegacyDeliveryQueueFailureCompactionWork(
   db: DatabaseSync,
   now: number,
@@ -144,7 +138,6 @@ export function hasLegacyDeliveryQueueFailureCompactionWork(
   );
 }
 
-/** Compact every preexisting failed row without inferring replay or owner policy. */
 export function compactLegacyDeliveryQueueFailures(db: DatabaseSync): void {
   const migrationNow = Date.now();
   const retainPending = db.prepare(
@@ -166,7 +159,6 @@ export function compactLegacyDeliveryQueueFailures(db: DatabaseSync): void {
             enqueued_at = @failedAt, failed_at = @failedAt, recovery_state = @recoveryState
       WHERE queue_name = @queueName AND id = @id AND status = 'failed'`,
   );
-  // The planner reads every row before yielding, so these writes cannot change its input.
   for (const operation of planLegacyDeliveryQueueFailureCompaction(db, migrationNow)) {
     if (operation.kind === "retain") {
       retainPending.run(operation.params);

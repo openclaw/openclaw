@@ -17,7 +17,6 @@ describe("Workboard dispatch comment limits", () => {
     const running = await store.create({ title: "Expired run", status: "running" });
     const body = `  ${"x".repeat(2001)}\n`;
     for (const card of [expired, scheduled, running]) {
-      // Seed legacy data through the persistence owner, below new-input validation.
       await stores.cards.register(card.id, {
         version: 1,
         card: {

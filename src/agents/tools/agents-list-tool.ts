@@ -49,7 +49,6 @@ type AgentListEntry = Static<typeof AgentsListOutputSchema>["agents"][number];
 
 export function createAgentsListTool(opts?: {
   agentSessionKey?: string;
-  /** Explicit agent ID override for cron/hook sessions. */
   requesterAgentIdOverride?: string;
 }): AnyAgentTool {
   return {
@@ -95,14 +94,11 @@ export function createAgentsListTool(opts?: {
       const ordered = all.includes(requesterAgentId) ? [requesterAgentId, ...rest] : rest;
       const agents: AgentListEntry[] = ordered.map((id) => {
         const resolvedModel = resolveDefaultModelForAgent({ cfg, agentId: id });
-        // Publish the resolved identity (aliases are routing-only) so the model
-        // field matches the agentRuntime derived from the same resolvedModel.
         const entry: AgentListEntry = {
           id,
           name: configuredNameMap.get(id),
           configured: configuredIds.includes(id),
         };
-        // An agent without a configured model lists no model or runtime.
         if (resolvedModel) {
           entry.model = `${resolvedModel.provider}/${resolvedModel.model}`;
           entry.agentRuntime = resolveModelAgentRuntimeMetadata({

@@ -89,25 +89,17 @@ function isExplicitlyAllowedAcpAgent(cfg: OpenClawConfig, agentId: string): bool
   );
 }
 
-/**
- * Describe the sessions_spawn `agentId` parameter for `runtime="acp"`.
- * Pass `subagentRequesterId` when the requester is a subagent or sender-restricted:
- * ACP spawns then also go through its requireAgentId and allowAgents policy. Pass
- * `sender` to apply the inherited sender restrictions ACP admission enforces.
- */
 export function describeAcpSpawnTargetParameter(
   cfg: OpenClawConfig,
   subagentRequesterId?: string,
   sender?: Omit<Parameters<typeof resolveAcpSenderSpawnError>[0], "targetAgentId" | "cwd">,
 ): string {
   const senderRestricted = sender?.inheritedToolPolicySource === "sender";
-  // Ask the real admission path so the text never advertises a rejected id.
   const isAccepted = (requestedAgentId?: string) => {
     const target = resolveTargetAcpAgentId({ requestedAgentId, cfg });
     if (!target.ok) {
       return false;
     }
-    // The tool checks the requested id before ACP resolves it to a harness.
     const senderTargetIds = requestedAgentId
       ? [requestedAgentId, target.agentId]
       : [target.agentId];

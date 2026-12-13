@@ -1,4 +1,3 @@
-// Combines configured agents and existing on-disk agent state for lightweight UI use.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
@@ -69,7 +68,6 @@ export function resolveGatewayAgentSelectionState(cfg: OpenClawConfig): GatewayA
   };
 }
 
-/** Lists gateway-visible agents with canonical membership, ordering, and semantic kind. */
 export async function listGatewayAgentsBasic(
   cfg: OpenClawConfig,
   signal?: AbortSignal,

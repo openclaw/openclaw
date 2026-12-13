@@ -26,7 +26,6 @@ export function projectScoreMultiplier(
   return stored.every((key) => activeProjectKeys.has(key)) ? 1.15 : 0.9;
 }
 
-/** Chunks with a malformed project annotation never reach retrieval results. */
 export function hasValidProjectAnnotation(entry: { projectKey?: string }): boolean {
   return !entry.projectKey
     ?.split(";")

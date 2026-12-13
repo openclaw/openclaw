@@ -1,4 +1,3 @@
-// Session/runtime facade for memory transcript helpers.
 import path from "node:path";
 import { isValidAgentId, normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { cloneEnvWithPlatformSemantics } from "../../../../src/config/config-env-vars.js";
@@ -24,7 +23,6 @@ export type SessionEntrySnapshot = NonNullable<
   >
 >;
 
-/** Capture the memory namespace once; reads never create a missing owner or session. */
 export function captureIncognitoMemoryReader(scope: SessionTranscriptReadScope) {
   const namespace = captureMemoryOwner(scope);
   if (!namespace) {
@@ -85,7 +83,6 @@ export function captureIncognitoMemoryReader(scope: SessionTranscriptReadScope) 
             sessionKey: snapshot.sessionKey,
           },
           snapshot,
-          // A plugin callback is a disclosure effect; use the captured actor's live permission.
           () => {
             memory.actor.snapshot(memory.authority);
           },
@@ -106,7 +103,6 @@ export function captureIncognitoMemoryReader(scope: SessionTranscriptReadScope) 
   };
 }
 
-/** Keep worker launch machinery behind the memory host's existing lazy runtime bridge. */
 const bindTranscriptRead = createLazyRuntimeMethodBinder(
   () => import("../../../../src/config/sessions/session-transcript-read-worker-runtime.js"),
 );
@@ -139,15 +135,12 @@ export {
 } from "../../../../src/plugin-sdk/session-store-runtime.js";
 export { onSessionTranscriptUpdate } from "../../../../src/sessions/transcript-events.js";
 
-/** Extracts the agent id from a canonical `agents/<id>/sessions` directory path. */
 export function extractAgentIdFromSessionsDir(sessionsDir: string): string | null {
   const parts = path.normalize(path.resolve(sessionsDir)).split(path.sep).filter(Boolean);
   const sessionsSegment = parts.at(-1);
   const agentId = parts.at(-2);
   const agentsSegment = parts.at(-3);
   const isWindows = process.platform === "win32";
-  // Windows preserves path casing while matching canonical segments without it.
-  // Reject malformed ids before normalization to prevent cross-agent aliasing.
   if (
     !sessionsSegment ||
     !agentId ||
@@ -161,7 +154,6 @@ export function extractAgentIdFromSessionsDir(sessionsDir: string): string | nul
   return isWindows ? normalizeAgentId(agentId) : agentId;
 }
 
-/** Finds the nearest canonical sessions owner without escaping its directory. */
 export function extractAgentIdFromSessionPath(absPath: string): string | null {
   let currentDir = path.dirname(path.resolve(absPath));
   while (true) {
@@ -170,8 +162,6 @@ export function extractAgentIdFromSessionPath(absPath: string): string | null {
       (process.platform === "win32" ? currentSegment.toLowerCase() : currentSegment) === "sessions";
     if (isSessionsDir) {
       const agentId = extractAgentIdFromSessionsDir(currentDir);
-      // Nested transcript folders may also be named `sessions`; only a
-      // canonical agents/<id>/sessions ancestor establishes ownership.
       if (agentId) {
         return agentId;
       }

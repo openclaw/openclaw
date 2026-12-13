@@ -1,7 +1,3 @@
-/**
- * Subagent spawn target policy. Requesters can self-spawn by default, or opt
- * into a configured allowlist that is still intersected with known agents.
- */
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isValidAgentId, normalizeAgentId } from "../../../routing/session-key.js";
 import { summarizeStringEntries } from "../../../shared/string-sample.js";
@@ -9,7 +5,6 @@ import { resolveAgentConfig } from "../../agent-scope-config.js";
 import { describeAgentIdForName } from "../../identity.js";
 import { resolveSenderRestrictedSpawnError } from "../../spawn-requester-policy.js";
 
-// Normalized agent ids are at most 64 chars, so this count also bounds the listed bytes.
 const MAX_LISTED_TARGET_IDS = 20;
 
 type SubagentTargetPolicyResult = { ok: true } | { ok: false; error: string };
@@ -26,7 +21,6 @@ function normalizeAllowAgents(allowAgents: readonly string[] | undefined): Set<s
   );
 }
 
-/** Resolve the normalized agent IDs a requester may target with sessions_spawn. */
 export function resolveSubagentAllowedTargetIds(params: {
   requesterAgentId: string;
   allowAgents?: readonly string[];
@@ -59,7 +53,6 @@ export function resolveSubagentAllowedTargetIds(params: {
   };
 }
 
-/** Resolve a requester's effective spawn target settings: agent override, then defaults. */
 export function resolveSubagentSpawnTargetConfig(
   cfg: OpenClawConfig,
   requesterAgentId: string,
@@ -72,7 +65,6 @@ export function resolveSubagentSpawnTargetConfig(
   };
 }
 
-/** Render `label: ids.` for model-facing guidance, capped to the first sorted ids. */
 export function describeTargetIdList(label: string, ids: readonly string[]): string {
   const list = summarizeStringEntries({ entries: ids, limit: MAX_LISTED_TARGET_IDS });
   const overflow =
@@ -82,24 +74,17 @@ export function describeTargetIdList(label: string, ids: readonly string[]): str
   return `${label}: ${list}.${overflow}`;
 }
 
-/**
- * Describe the sessions_spawn `agentId` parameter's allowed targets for a requester.
- * Returns undefined when the requester is the only configured agent and nothing
- * else constrains the call, so single-agent setups carry no extra prompt text.
- */
 export function describeSubagentSpawnTargetParameter(params: {
   requesterAgentId: string;
   allowAgents?: readonly string[];
   configuredAgentIds?: readonly string[];
   requireAgentId?: boolean;
-  /** `tools.swarm.defaultAgentId`, used when collect=true omits agentId. */
   collectDefaultAgentId?: string;
   inheritedToolPolicySource?: "sender";
 }): string | undefined {
   const requesterAgentId = normalizeAgentId(params.requesterAgentId);
   const senderRestricted = params.inheritedToolPolicySource === "sender";
   const policyAllowed = resolveSubagentAllowedTargetIds(params);
-  // Sender restrictions apply on top of the allowlist; reuse their owner to filter targets.
   const allowed = senderRestricted
     ? {
         ...policyAllowed,
@@ -144,7 +129,6 @@ export function describeSubagentSpawnTargetParameter(params: {
   return `${describeTargetIdList("Configured agent to target", allowed.allowedIds)} ${omitClause}${collectClause}`;
 }
 
-/** Check a spawn target against the requester's `requireAgentId` and `allowAgents`. */
 export function resolveRequesterSpawnTargetPolicy(params: {
   cfg: OpenClawConfig;
   requesterAgentId: string;
@@ -174,7 +158,6 @@ export function resolveRequesterSpawnTargetPolicy(params: {
   return { ok: false, error: hint ? `${policy.error}. ${hint}` : policy.error };
 }
 
-/** Validate one requested target against subagent spawn policy. */
 export function resolveSubagentTargetPolicy(params: {
   requesterAgentId: string;
   targetAgentId: string;

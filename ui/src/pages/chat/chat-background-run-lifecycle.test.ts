@@ -139,7 +139,6 @@ describe("background run lifecycle projection", () => {
       expect(frames(result.chain)).toMatchObject([
         { runId: "background", outcome: { kind: "active" } },
       ]);
-      // Session membership must not invent ownership for the independent live stream.
       expect(
         result.chain.transcriptItems.find((item) => item.kind === "stream-run")?.runId,
       ).toBeUndefined();
@@ -307,7 +306,6 @@ describe("self-woken continuation projection", () => {
     ];
     const [first, second, ...rest] = historyFrames(sessionKey, messages);
     expect(rest).toEqual([]);
-    // One block per prompt; the earlier answer stays visible in place.
     expect(first!.parts.map((part) => [part.kind, chatItemGroups(part)[0]?.runId])).toEqual([
       ["group", "ask"],
       ["activity-run", "late"],
@@ -332,7 +330,6 @@ describe("self-woken continuation projection", () => {
     ];
     const [first, ...rest] = historyFrames(sessionKey, messages, false);
     expect(rest).toEqual([]);
-    // The hidden tool row stays as the part that opens with the Resumed rule.
     expect(
       first!.parts.map((part) =>
         readProjectedContinuation(chatItemGroups(part)[0]?.messages[0]?.message),
@@ -441,7 +438,6 @@ describe("self-woken continuation projection", () => {
       }),
       row("reported", 4, "announce", { content: "W found the cause.", stopReason: "stop" }),
     ];
-    // Before and after the parent writes anything, the receipt heads its own turn.
     for (const visible of [messages.slice(0, 3), messages]) {
       const sessionKey = `agent:main:dashboard:late-receipt-${visible.length}`;
       expect(

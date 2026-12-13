@@ -345,7 +345,6 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
       if (scenario !== "pending import") {
         await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
       }
-      // Same revision, package fields and code; only the loaded owner lost eligibility.
       descriptor = { ...descriptor, bundledDistribution: undefined };
       await runtime.refresh();
       pending.resolve();

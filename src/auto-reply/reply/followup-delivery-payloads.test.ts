@@ -1,4 +1,3 @@
-// Tests payload visibility, threading, and source-send deduplication.
 import { describe, expect, it, vi } from "vitest";
 import {
   getReplyPayloadMetadata,

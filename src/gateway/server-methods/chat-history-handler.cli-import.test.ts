@@ -617,7 +617,6 @@ it("shares archive visibility across CLI previews and full messages", async () =
           ],
           ["native-pair", "assistant", 600, "Hidden native pair"],
           ["native-visible", "assistant", 3000, "Visible native original"],
-          // Missing native announce context must not revive an ID rejected by canonical history.
           ["reused-hidden", "assistant", 4000, "Native copy of hidden ID"],
         ] as const
       ).map(([uuid, role, timestamp, content]) => ({
@@ -927,9 +926,6 @@ it("does not substitute byte-capped tails for missing imported anchors", async (
   });
 });
 
-// Closed interval: old-question, old-answer, reset. The latest window starts at
-// fresh-question (or at a retained old-answer), and the bound Claude CLI
-// transcript adds a post-reset CLI-only answer.
 async function withPreResetCliHistory(
   keepOldAnswer: boolean,
   bindCli: boolean,
@@ -960,16 +956,12 @@ async function withPreResetCliHistory(
       ...(keepOldAnswer ? { firstKeptEntryId: "old-answer" } : {}),
     });
     await append("user", "Fresh question", resetAt + 1, {}, "fresh-question");
-    // Reset clears CLI bindings, so the bound Claude transcript only knows
-    // post-reset rows; this CLI-only row makes the merge expand.
     await write([native("cli-only-answer", "assistant", "CLI-only answer", resetAt + 2)]);
     await run(await historyReader(scope.sessionKey));
   });
 }
 
 it("keeps reopened cursors bound across reset markers", async () => {
-  // Walk old-answer -> newer (closing reset marker) -> older. The marker is also
-  // indexed in the current window; the bound walk must match the unbound one.
   const walk = async (bindCli: boolean) => {
     const pages: Array<{ ids: unknown[]; windowReset?: boolean }> = [];
     await withPreResetCliHistory(false, bindCli, async (read) => {
@@ -999,7 +991,6 @@ it("paginates reopened intervals into retained messages", async () => {
     const reopened = await read({ messageId: "old-question", limit: 1 });
     expect(ids(reopened)).toEqual(["old-question"]);
 
-    // old-answer lives in both the closed interval and the current index.
     const newer = await read({ cursor: reopened.newerCursor, limit: 1 });
     expect(newer.windowReset).toBeUndefined();
     expect(ids(newer)).toEqual(["old-answer"]);

@@ -33,8 +33,6 @@ export function usePersistentRelayTestState(
 
   beforeEach(async () => {
     testState.applyEnv();
-    // The RPC owner creates this row before starting a relay. Explicit missing-key
-    // tests keep their own target and isolated state instead of inheriting this row.
     await ensureClientVoiceAgentSessionEntry({ agentId: "main", sessionKey: "agent:main:main" });
   });
 

@@ -99,7 +99,6 @@ class RequesterProfile {
   }
 }
 
-/** Host-only, live identity fact: survives context copies, never JSON or plugin-authored fields. */
 export function bindRequesterProfile(context: MsgContext, profile: PreparedRequesterProfile): void {
   Object.assign(context, { [REQUESTER_PROFILE]: new RequesterProfile(context, profile) });
 }
@@ -109,15 +108,9 @@ export function getRequesterProfile(context: MsgContext): PreparedRequesterProfi
   return identity && "id" in identity ? identity : undefined;
 }
 
-/**
- * A linked channel sender whose role or access refuses them never starts work. Read where a turn
- * would start; the refusal text goes to messages addressed to the agent, never to ambient room
- * traffic. A role-bound link that stopped being current since ingress refuses too.
- */
 export function readChannelOperatorRefusal(context: MsgContext): { text?: string } | undefined {
   const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context, false);
   const authority = identity && "id" in identity ? identity.operatorAuthority : undefined;
-  // A configured owner keeps owner authority; only a role-bound link refuses once it changes.
   const refusal = !authority
     ? undefined
     : "refusal" in authority
@@ -131,7 +124,6 @@ export function readChannelOperatorRefusal(context: MsgContext): { text?: string
   return context.InboundEventKind === "room_event" ? {} : { text: operatorRefusalText(refusal) };
 }
 
-/** Transfer ingress identity to its runtime carriers, never serialized requester facts. */
 export function transferRequesterProfile(
   context: MsgContext,
   carrier: object,
@@ -152,14 +144,12 @@ export function readTransferredRequesterProfile(
   return identity && "id" in identity ? identity : undefined;
 }
 
-/** Ingress resolved this exact authenticated sender/account and found no linked profile. */
 export function bindUnlinkedChannelRequester(context: MsgContext, isCurrent: () => boolean): void {
   Object.assign(context, {
     [REQUESTER_PROFILE]: new RequesterProfile(context, { originallyUnlinked: true, isCurrent }),
   });
 }
 
-/** Ingress verified this exact sender: `profileId` is its linked profile, or null when unlinked. */
 export function readVerifiedChannelRequester(
   context: MsgContext,
 ): { profileId: string | null } | undefined {
@@ -167,7 +157,6 @@ export function readVerifiedChannelRequester(
   return identity && { profileId: "id" in identity ? identity.id : null };
 }
 
-/** The finding belongs to one admitted run, never its children or later system turns. */
 export function admitUnlinkedChannelRequester(
   carrier: object,
   run: OperationalRunInstanceRef,

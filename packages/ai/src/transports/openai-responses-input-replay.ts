@@ -188,8 +188,6 @@ function restoreTiming(
 }
 
 export function responsesInputFingerprint(item: unknown): string {
-  // The call owns result placement even when payload hooks rewrite its body.
-  // Matching result text would lose deferred ordering on saved-history replay.
   if (
     isRecord(item) &&
     (item.type === "function_call_output" || item.type === "custom_tool_call_output") &&
@@ -200,7 +198,6 @@ export function responsesInputFingerprint(item: unknown): string {
   return sha256Hex(stableStringify(item));
 }
 
-/** Reconstruct delivery order without rewriting durable local completion events. */
 export function createResponsesInputReplay(context: ProviderReplayContext) {
   const starts = new Map<string, ResponseInput[number]>();
   const ends = new Map<string, ResponseInput[number]>();
@@ -234,8 +231,6 @@ export function createResponsesInputReplay(context: ProviderReplayContext) {
     ) {
       const take = (keys: string[]) => {
         const moved: ResponseInput = [];
-        // Match the most recent occurrence within this parent's suffix. Identical
-        // older user inputs must not be moved when history was edited or compacted.
         for (const inputKey of keys.toReversed()) {
           const boundary = input.indexOf(parent);
           const index = input.findLastIndex(
@@ -254,7 +249,6 @@ export function createResponsesInputReplay(context: ProviderReplayContext) {
       input.push(...after);
     }
     if (message.responseId && end) {
-      // Deferred inputs are not part of this response's prefix.
       ends.set(message.responseId, end);
     }
   };

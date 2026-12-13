@@ -88,7 +88,6 @@ describe("agents_list tool", () => {
   ])(
     "reports canonical model and runtime for $selection",
     async ({ primary, model, agentRuntime }) => {
-      // Alias expansion must not redirect an explicitly named registered provider.
       configureAgents({
         model: { primary },
         models: {

@@ -420,7 +420,6 @@ it("drains only its own pending work and sessions during shutdown", async () => 
     }
     return method === "sessions.list" ? sessions([]) : { ok: true };
   });
-  // Both owners must see the shared store to prove shutdown isolation.
   const agentA = createAcpGatewayAgent(
     createAcpConnection(),
     createAcpGateway(request as GatewayClient["request"]),

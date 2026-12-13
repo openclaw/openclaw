@@ -1,4 +1,3 @@
-// Combines mutable runtime handles with startup-resolved services for request contexts.
 import type { PluginServicesHandle } from "../plugins/services.js";
 import type { createControlUiSessionPullRequestSubscriptions } from "./control-ui-session-pr-subscriptions.js";
 import type { HooksConfigResolved } from "./hooks.js";
@@ -10,7 +9,6 @@ import {
 import type { HookClientIpConfig } from "./server/hooks-request-handler.js";
 import type { createSessionViewerPresenceDeclarations } from "./session-viewer-presence.js";
 
-/** Mutable gateway server state shared across request contexts. */
 export type GatewayServerLiveState = GatewayServerMutableState & {
   hooksConfig: HooksConfigResolved | null;
   hookClientIpConfig: HookClientIpConfig;

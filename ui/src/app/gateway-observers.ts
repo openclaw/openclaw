@@ -43,7 +43,6 @@ export function createGatewayEventObserver(options: {
     try {
       options.record(event);
     } catch (error) {
-      // A broken log observer must not prevent application observers from updating.
       console.error("[gateway] event handler error:", error);
     }
     notifyGatewayObservers(options.listeners, event, "event listener", options.isCurrent);
@@ -56,7 +55,6 @@ export function notifyGatewayObservers<T>(
   errorLabel: string,
   isCurrent?: (value: T) => boolean,
 ): void {
-  // Snapshot membership because callbacks may mutate subscriptions or replace their owner.
   for (const listener of Array.from(listeners)) {
     if (isCurrent && !isCurrent(value)) {
       return;
@@ -108,7 +106,6 @@ export function createGatewayEventLog() {
   };
 }
 
-/** Reserve within the connected publication before subscribers can supersede the read. */
 export function createGatewayMetadataObserver(
   isCurrent: (snapshot: ApplicationGatewaySnapshot) => boolean,
 ) {

@@ -36,7 +36,6 @@ import { withEngineStoreAdmission as admit } from "./admission-scope.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
 import { getPostgresPhysicalFacts } from "./physical-facts.js";
 
-// Drop only an acknowledged real COMMIT reply; every other bridge operation stays native.
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:worker_threads")>();
   return { ...actual, receiveMessageOnPort: vi.fn(actual.receiveMessageOnPort) };

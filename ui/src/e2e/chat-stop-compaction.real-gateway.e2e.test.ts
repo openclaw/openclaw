@@ -20,7 +20,6 @@ import {
 
 const sessionKey = "agent:main:stop-compaction";
 
-/** Chat turns answer at once; the compaction summary request stays open until the client leaves. */
 async function startCompactionProvider() {
   const held = createDeferred();
   const closed = createDeferred();

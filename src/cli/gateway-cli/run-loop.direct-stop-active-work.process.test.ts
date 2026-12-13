@@ -135,7 +135,6 @@ posixIt.for(["SIGTERM", "SIGUSR2", "historical-SIGTERM"] as const)(
     const historical = stopSignal === "historical-SIGTERM";
     const env = createFixtureEnv("openclaw-retained-shutdown-", historical);
     if (historical) {
-      // This case verifies that shutdown reaps the Linux spawn broker.
       fs.writeFileSync(
         env.OPENCLAW_CONFIG_PATH,
         JSON.stringify({ gateway: { resources: { profile: "standard" } } }),
@@ -250,7 +249,6 @@ posixIt(
       process.exitCode = code;
     `;
     const start = (mode: string) => {
-      // The existing deadline clock uses node:test; Bun parents use the pinned Node fixture.
       const child = spawn(
         resolveTestNodeExecPath(),
         ["--import", "tsx", "--input-type=module", "--eval", script, mode],

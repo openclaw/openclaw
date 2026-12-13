@@ -70,7 +70,6 @@ export async function withSessionTranscriptWrite<T>(
   );
 }
 
-/** Resolves, locks, and publishes one projected transcript write context. */
 export async function withProjectedSessionTranscriptWriteLock<
   T,
   TContext extends InternalSessionTranscriptWriteLockContext,
@@ -111,8 +110,6 @@ export async function withProjectedSessionTranscriptWriteLock<
     ...params,
     ...storageTarget,
   };
-  // Keep the selected store and owner through awaits and publication. Individual appends
-  // commit independently, but a failed callback must not publish its queued updates.
   const queuedUpdates: Array<TranscriptUpdatePayload | undefined> = [];
   let callbackClosed = false;
   const whileOpen = <R>(operation: () => Promise<R>): Promise<R> => {

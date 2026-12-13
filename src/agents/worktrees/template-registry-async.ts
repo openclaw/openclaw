@@ -90,7 +90,6 @@ async function runTemplateCommand<Key extends TemplateOperation>(
   } catch (error) {
     outcome = { error };
   }
-  // Result delivery can succeed even when the worker cannot confirm native cleanup.
   const settlement = await settled;
   if (settlement?.kind === "unknown") {
     const error = new SqliteWorkerError(
@@ -238,7 +237,6 @@ export async function readTemplateManifest(record: WorktreeTemplateRecord, polic
   );
 }
 
-/** Callers retain the immutable generation until capture settles, excluding retirement. */
 export async function prepareTemplateManifest(
   record: WorktreeTemplateRecord,
   policyKey: string,
@@ -254,7 +252,6 @@ export async function prepareTemplateManifest(
     try {
       return await racePromiseWithAbortSignal(pending, signal);
     } catch {
-      // Another caller can cancel its capture. Active waiters retry under their own custody.
       signal?.throwIfAborted();
     }
   }

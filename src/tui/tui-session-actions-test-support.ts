@@ -1,4 +1,3 @@
-// Provides typed dependency fixtures for TUI session-action tests.
 import { TuiMainScreen, type TUI } from "@earendil-works/pi-tui";
 import { vi } from "vitest";
 import { ChatLog } from "./components/chat-log.js";
@@ -27,7 +26,6 @@ export function makeTuiSessionDescription(
   return { session: null, defaults: {}, ...overrides };
 }
 
-/** Creates a complete backend fixture while keeping scenario overrides type-checked. */
 export function makeTuiBackend(overrides: Partial<TuiBackend> = {}): TuiBackend {
   const backend: TuiBackend = {
     connection: { url: "ws://test.invalid" },
@@ -64,14 +62,12 @@ export function makeTuiBackend(overrides: Partial<TuiBackend> = {}): TuiBackend 
   return { ...backend, ...overrides };
 }
 
-/** Creates a real chat log with optional typed method spies. */
 export function makeChatLog(): ChatLog;
 export function makeChatLog<T extends Partial<ChatLog>>(overrides: T): ChatLog & T;
 export function makeChatLog(overrides: Partial<ChatLog> = {}): ChatLog {
   return Object.assign(new ChatLog(), overrides);
 }
 
-/** Creates a real TUI backed by an inert terminal and a render spy. */
 export function makeTui(overrides: Partial<TUI> = {}): TUI {
   const terminal = {
     start: vi.fn(),

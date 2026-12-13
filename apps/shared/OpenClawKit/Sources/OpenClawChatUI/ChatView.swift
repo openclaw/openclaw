@@ -1029,7 +1029,11 @@ extension OpenClawChatView {
 
     private func rowPassInputs(_ transcript: TranscriptPresentation) -> ChatRowPassInputs {
         // Hidden tool activity never draws, so live tool updates must not reach the rows.
+        #if os(iOS)
+        let calls = self.displayOptions.contains(.toolActivity) ? self.viewModel.transcriptTools : []
+        #else
         let calls = self.displayOptions.contains(.toolActivity) ? self.viewModel.toolActivities : []
+        #endif
         #if os(iOS)
         let contextWindowTokens: Int? = nil
         #else
@@ -1100,7 +1104,7 @@ extension OpenClawChatView {
         #endif
         let bubble = self.attachingUserAccessories(to: ChatMessageBubble(
             message: msg,
-            liveToolCalls: msg.workRunID.flatMap { inputs.liveToolCalls[$0] } ?? [],
+            liveToolCalls: inputs.tools(for: msg, model: self.viewModel),
             metadata: metadata,
             sourcePreviews: sourcePreviews,
             style: self.style,

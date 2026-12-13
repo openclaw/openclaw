@@ -32,7 +32,6 @@ import { createLogbookDatabase, LOGBOOK_SQLITE_BUSY_TIMEOUT_MS } from "./store-s
 import { toBatch, toCard, toFrame, type LogbookDatabase } from "./store-schema.js";
 import type { LogbookBatch, LogbookCard, LogbookFrame, LogbookObservation } from "./types.js";
 
-// Twelve card columns keep each batch below SQLite’s parameter limit.
 const WRITE_BATCH_SIZE = 64;
 const FRAME_PRUNE_BATCH_SIZE = 64;
 
@@ -65,7 +64,6 @@ class LogbookDatabaseStore {
     dbPath: string,
     private readonly postgresInput?: DatabaseEngineInput,
   ) {
-    // Screen captures and their database remain owner-only even in a permissive state directory.
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     chmodSync(dataDir, 0o700);
     this.framesDir = path.join(dataDir, "frames");
@@ -77,7 +75,6 @@ class LogbookDatabaseStore {
       this.db = db;
       this.database = database;
       this.query = getNodeSqliteKysely<LogbookDatabase>(db);
-      // Timestamp ties follow insertion ids, matching existing SQLite reads.
       const framesQuery = this.query
         .selectFrom("frames")
         .select([
@@ -125,7 +122,6 @@ class LogbookDatabaseStore {
               return eb.or([
                 eb("total", "<=", MAX_FRAMES_PER_CALL),
                 ...Array.from({ length: MAX_FRAMES_PER_CALL }, (_, index) =>
-                  // FLOOR keeps positive Math.round ordinals independent of integer-cast rounding.
                   eb(
                     "ordinal",
                     "=",
@@ -147,7 +143,6 @@ class LogbookDatabaseStore {
         },
       );
       this.framesQuery = framesQuery;
-      // Keep native integer overflow rejection while omitting unused frame strings.
       this.frameMetadataQuery = framesQuery
         .clearSelect()
         .select(["id", "captured_at_ms", "screen_index", "width", "height", "byte_size", "idle"]);
@@ -395,12 +390,10 @@ class LogbookDatabaseStore {
     return row ? toBatch(row) : null;
   }
 
-  /** Requeues batches stuck in `running` after a crash so frames are not orphaned. */
   resetRunningBatches(): void {
     this.statements.resetRunningBatches(Date.now());
   }
 
-  /** Requeues failed batches for an explicit user-driven retry (analyze now). */
   resetErrorBatches(): number {
     const result = this.statements.resetErrorBatches(Date.now());
     return Number(expectDefined(result.numAffectedRows, "Logbook reset batch count"));
@@ -421,11 +414,9 @@ class LogbookDatabaseStore {
   sampledBatchFrames({
     batchId,
   }: LogbookOperations["sampledBatchFrames"]["input"]): LogbookFrame[] {
-    // The ordinal scan and sampled payload read share one statement.
     return this.statements.sampledBatchFrames(batchId).rows.map(toFrame);
   }
 
-  // Replace batch evidence atomically so manual retries cannot duplicate it.
   replaceObservations({
     batchId,
     day,
@@ -469,7 +460,6 @@ class LogbookDatabaseStore {
       query = query.limit(tailLimit);
     }
     const rows = executeSqliteQuerySync(this.db, query).rows;
-    // Reverse the stable timestamp/id tail so prompts keep their original chronology.
     if (tailLimit !== undefined) {
       rows.reverse();
     }
@@ -503,7 +493,6 @@ class LogbookDatabaseStore {
     return expectDefined(row, "Logbook card count").count;
   }
 
-  // Replace the overlapping window atomically so revision cannot expose partial timeline spans.
   replaceCardsInWindow({
     day,
     startMs,
@@ -621,12 +610,10 @@ class LogbookDatabaseStore {
       return 0;
     }
     if (this.postgresInput) {
-      // Authorize irreversible file removal before BEGIN, then renew after filesystem work.
       requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
     }
     const days = new Set<string>();
     for (const row of rows) {
-      // Keep metadata until every file is removed; force makes interrupted passes retryable.
       rmSync(row.path, { force: true });
       days.add(row.day);
     }
@@ -635,7 +622,6 @@ class LogbookDatabaseStore {
       for (let offset = 0; offset < rows.length; offset += FRAME_PRUNE_BATCH_SIZE) {
         const batch = rows.slice(offset, offset + FRAME_PRUNE_BATCH_SIZE);
         const ids = batch.map((row) => row.id);
-        // ON DELETE SET NULL clears surviving cards' keyframes in the same commit.
         const result = executeSqliteQuerySync(
           this.db,
           this.query.deleteFrom("frames").where("id", "in", ids),
@@ -648,7 +634,6 @@ class LogbookDatabaseStore {
       ? runAdmittedTransaction(this.db, deleteMetadata)
       : this.runTransaction("logbook.frames.prune", deleteMetadata);
     for (const day of days) {
-      // Best-effort: removes now-empty day directories, keeps non-empty ones.
       try {
         rmdirSync(path.join(this.framesDir, day));
       } catch {}
@@ -675,7 +660,6 @@ export function createSqliteWorkerBackend(
   return {
     assertSettled() {
       const db = store.connection;
-      // A lost PostgreSQL client must retire this worker before the next command.
       assertTransactionUsable(db);
       if (!db.isOpen) {
         throw new Error("Logbook database is closed");
@@ -686,7 +670,6 @@ export function createSqliteWorkerBackend(
     },
     execute(command) {
       const execute = () => dispatch(command);
-      // Pruning owns its SQL transaction so filesystem work does not hold the writer lock.
       return isLogbookWriteOperation(command.type) && command.type !== "pruneFrames"
         ? runEngineWorkerWrite(input.postgresInput, execute, (operation) =>
             runAdmittedTransaction(store.connection, operation),

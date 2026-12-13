@@ -1,4 +1,3 @@
-// Physical runtime publication remains part of the managed-service maintenance boundary.
 import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -39,8 +38,6 @@ import {
 import { assertManagedGatewayArtifactPublication } from "./update-command-service-revalidation.js";
 
 export async function isManagedGatewayServiceOffline(state: GatewayServiceState): Promise<boolean> {
-  // Loaded LaunchAgents can respawn even while disabled. Windows needs the live
-  // numeric task state; enabled systemd units may be manually stopped.
   return (
     state.runtime?.status === "stopped" &&
     (process.platform === "darwin"
@@ -53,8 +50,6 @@ export async function isManagedGatewayServiceOffline(state: GatewayServiceState)
   );
 }
 
-/** Changed runtime artifacts require an offline physical target, not logical
- * ownership of a deployment's current/releases namespace. No service is stopped here. */
 export async function withGatewayRuntimeArtifactPublication<T>(
   params: {
     root: string;
@@ -108,8 +103,6 @@ export async function withGatewayRuntimeArtifactPublication<T>(
       } catch (error) {
         assertCurrent();
         ignoreMissingPath(error);
-        // Missing descendants retain their existing ancestor's physical namespace;
-        // a dangling symlink cannot attest a disjoint publication destination.
         const present = await fs.lstat(file).catch(ignoreMissingPath);
         assertCurrent();
         if (present) {
@@ -137,8 +130,6 @@ export async function withGatewayRuntimeArtifactPublication<T>(
     }
     const readInspection = async () => {
       assertCurrent();
-      // Parents are stable across publication; output roots themselves are renamed.
-      // Record missing descendants too, so creating them cannot redirect a later effect.
       const parents = await Promise.all(
         [...parentPaths].map((relative) =>
           relative ? outputIdentity(path.join(params.root, relative)) : identity(params.root),
@@ -186,8 +177,6 @@ export async function withGatewayRuntimeArtifactPublication<T>(
       let linuxBindingsVerified = false;
       let linuxInspectionError: unknown;
       if (process.platform === "linux") {
-        // Discover both managers: an unloaded user unit cannot hide a live system unit.
-        // Artifact separation needs loaded commands, not service credentials.
         const serving = await (async () => {
           const bindings = await discoverManagedGatewayBindings(params.env, {
             requireComplete: true,
@@ -215,8 +204,6 @@ export async function withGatewayRuntimeArtifactPublication<T>(
               observedServing ??= located;
               continue;
             }
-            // A risky sibling must prove its own safety; the invoking service's
-            // readable environment cannot replace this exact manager observation.
             const boundState = await readManagedGatewayBindingState(binding, {
               timeoutMs: params.timeoutMs,
             });
@@ -263,8 +250,6 @@ export async function withGatewayRuntimeArtifactPublication<T>(
         timeoutMs: params.timeoutMs,
       });
       assertCurrent();
-      // Only the native owner's proven non-systemd host can supersede an
-      // incomplete inventory; ordinary invoking-service absence proves no sibling safe.
       if (
         linuxInspectionError &&
         !(
@@ -341,7 +326,6 @@ export async function withGatewayRuntimeArtifactPublication<T>(
       refuse();
     }
     const assertPublicationCurrent = async () => {
-      // Pin write destinations, but let current service facts replace older observations.
       const current = await inspect();
       if (
         current.root !== before.root ||
@@ -378,7 +362,6 @@ export async function withGatewayRuntimeArtifactPublication<T>(
         } catch (error) {
           inspectionFailed(error);
         }
-        // The publisher joins its rollback before settling, keeping both exclusions held.
         const result = await publish(assertPublicationCurrent);
         assertCurrent();
         return result;
