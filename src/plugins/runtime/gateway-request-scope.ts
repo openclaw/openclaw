@@ -297,6 +297,19 @@ export function runOutsidePluginRuntimeRegistryScope<T>(run: () => T): T {
   return runWithPluginGatewayScope(scoped, run);
 }
 
+export function withSessionActionModelTarget<T>(
+  target: PluginRuntimeGatewayRequestScope["sessionActionModelTarget"],
+  run: () => T,
+): T {
+  const current = getPluginRuntimeGatewayRequestScope();
+  if (!target && !current?.sessionActionModelTarget) {
+    return run();
+  }
+  const scope = copyGatewayScope(current);
+  scope.sessionActionModelTarget = target;
+  return runWithPluginGatewayScope(scope, run);
+}
+
 export function getPluginRuntimeGatewayRequestScope():
   | PluginRuntimeGatewayRequestScope
   | undefined {
