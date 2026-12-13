@@ -18,6 +18,10 @@ const ROOT_TYPE_ERROR_MESSAGES = new Set([
   "must be boolean",
   "must be null",
 ]);
+const COMPOSITE_TYPE_MISMATCH_MESSAGES = new Set([
+  "must match a schema in anyOf",
+  "must match exactly one schema in oneOf",
+]);
 
 export function peekSwarmStructuredOutput(runId: string): SwarmStructuredOutputState | undefined {
   return states.get(runId);
@@ -106,14 +110,16 @@ export function createStructuredOutputTool(params: {
               const decodedSchemaError = decoded.ok
                 ? undefined
                 : decoded.errors.map((error) => error.text).join("; ");
+              const hasRootTypeError = validation.errors.some(
+                (error) => error.path === "<root>" && ROOT_TYPE_ERROR_MESSAGES.has(error.message),
+              );
               const rawIsRootTypeMismatch =
-                validation.errors.length > 0 &&
+                hasRootTypeError &&
                 validation.errors.every(
                   (error) =>
                     error.path === "<root>" &&
                     (ROOT_TYPE_ERROR_MESSAGES.has(error.message) ||
-                      error.message === "must match a schema in anyOf" ||
-                      error.message === "must match a schema in oneOf"),
+                      COMPOSITE_TYPE_MISMATCH_MESSAGES.has(error.message)),
                 );
               // A decoded field error is more useful than root type/union mismatches, but
               // decoding a string to another JSON scalar must not hide its constraint error.

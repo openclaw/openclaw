@@ -98,12 +98,29 @@ describe("structured_output", () => {
     expect(retry.details).toMatchObject({ schemaError: expected });
   });
 
-  it("matches the direct diagnostic for a JSON-encoded nullable object", async () => {
-    const schema = {
-      type: ["object", "null"],
-      properties: { summary: { type: "string", maxLength: 10 } },
-      required: ["summary"],
-    };
+  it.each([
+    [
+      "nullable type",
+      {
+        type: ["object", "null"],
+        properties: { summary: { type: "string", maxLength: 10 } },
+        required: ["summary"],
+      },
+    ],
+    [
+      "oneOf object/null",
+      {
+        oneOf: [
+          {
+            type: "object",
+            properties: { summary: { type: "string", maxLength: 10 } },
+            required: ["summary"],
+          },
+          { type: "null" },
+        ],
+      },
+    ],
+  ])("matches the direct diagnostic for a JSON-encoded %s", async (_kind, schema) => {
     const result = { summary: "longer than ten characters" };
     const direct = makeTool({ schema });
     await expect(direct.submit(result)).rejects.toThrow(
@@ -122,6 +139,22 @@ describe("structured_output", () => {
     const encodedRetry = await encoded.submit(JSON.stringify(result));
     expectRejected(encodedRetry);
     expect(encodedRetry.details).toMatchObject({ schemaError: directSchemaError });
+  });
+
+  it("keeps a oneOf overlap aggregate when the string decodes to a scalar", async () => {
+    const { submit } = makeTool({
+      schema: {
+        oneOf: [
+          { type: "string", minLength: 4 },
+          { type: "string", maxLength: 10 },
+        ],
+      },
+    });
+    const expected = "<root>: must match exactly one schema in oneOf";
+    await expect(submit("123456")).rejects.toThrow(expected);
+    const retry = await submit("123456");
+    expectRejected(retry);
+    expect(retry.details).toMatchObject({ schemaError: expected });
   });
 
   it("keeps the root type error for a malformed string result", async () => {
