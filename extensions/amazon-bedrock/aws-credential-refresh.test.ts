@@ -30,6 +30,16 @@ async function awsFiles(prefix: string, credentials = "") {
   return { credentialsFile, configFile };
 }
 
+function metadataCredentials(accessKeyId: string, ttlMs: number) {
+  return JSON.stringify({
+    Code: "Success",
+    AccessKeyId: accessKeyId,
+    SecretAccessKey: "synthetic-secret",
+    Token: "synthetic-session",
+    Expiration: new Date(Date.now() + ttlMs).toISOString(),
+  });
+}
+
 function captureEmbeddingCredentials() {
   const resolved: string[] = [];
   const pending: Promise<void>[] = [];
@@ -453,7 +463,7 @@ describe("Bedrock IMDS recovery, SDK contract preservation, and isolation", () =
     });
   });
 
-  it("does not retry permanent EC2 404 role absence, disabled IMDS, or ECS errors, and stops retry backoff on turn abort", async () => {
+  it("does not retry permanent EC2 404 role absence or disabled IMDS, and stops retry backoff on turn abort", async () => {
     const { credentialsFile, configFile } = await awsFiles("bedrock-imds-perm-");
     useAwsFiles(credentialsFile, configFile);
     vi.stubEnv("AWS_REGION", "us-east-1");
@@ -509,16 +519,68 @@ describe("Bedrock IMDS recovery, SDK contract preservation, and isolation", () =
       });
       expect(retryTokenPuts).toBe(1);
     });
+  });
 
-    let ecsRequests = 0;
-    const ecs500: RequestListener = (_req, res) => {
-      ecsRequests += 1;
-      res.statusCode = 500;
-      res.end("ECS failure");
+  it("closes an active warm IMDS request when its only chat caller aborts", async () => {
+    const { credentialsFile, configFile } = await awsFiles("bedrock-imds-warm-abort-");
+    useAwsFiles(credentialsFile, configFile);
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    const controller = new AbortController();
+    let tokenPuts = 0;
+    let closed = false;
+    const imds: RequestListener = (req, res) => {
+      if (req.url === "/latest/api/token") {
+        if (++tokenPuts === 1) {
+          res.end("synthetic-token");
+        } else {
+          req.socket.once("close", () => {
+            closed = true;
+          });
+          controller.abort();
+        }
+      } else if (req.url === "/latest/meta-data/iam/security-credentials/") {
+        res.end("synthetic-role");
+      } else {
+        res.end(metadataCredentials("TEST_WARM", 180_000));
+      }
     };
-    await withAwsServer(ecs500, "AWS_CONTAINER_CREDENTIALS_FULL_URI", async () => {
+    await withServer(imds, async (url) => {
+      vi.stubEnv("AWS_EC2_METADATA_SERVICE_ENDPOINT", url);
+      const seed = await bedrockCredentialDefaultProvider({})({ forceRefresh: true });
+      expect(seed.accessKeyId).toBe("TEST_WARM");
+      expect(tokenPuts).toBe(1);
+      const result = await streamSimpleBedrock(bedrockModel({ baseUrl: url }), userContext(), {
+        signal: controller.signal,
+      }).result();
+      expect(result.stopReason).toBe("aborted");
+      await vi.waitFor(() => expect(closed).toBe(true));
+      expect(tokenPuts).toBe(2);
+    });
+  });
+
+  it("keeps ECS probes bounded while signing clients retry transient credential failures", async () => {
+    const { credentialsFile, configFile } = await awsFiles("bedrock-ecs-retry-");
+    useAwsFiles(credentialsFile, configFile);
+    let lookups = 0;
+    const ecs: RequestListener = (_req, res) => {
+      if (++lookups <= 2) {
+        res.writeHead(500).end("ECS failure");
+        return;
+      }
+      res.end(metadataCredentials("TEST_ECS", 3_600_000));
+    };
+    await withAwsServer(ecs, "AWS_CONTAINER_CREDENTIALS_FULL_URI", async () => {
       expect(await hasAwsCredentials()).toBe(false);
-      expect(ecsRequests).toBeLessThanOrEqual(4);
+      expect(lookups).toBe(2);
+      lookups = 0;
+      const sdk = await loadBedrockControlPlaneSdk();
+      const client = sdk.createClient("us-east-1");
+      try {
+        expect((await client.config.credentials()).accessKeyId).toBe("TEST_ECS");
+        expect(lookups).toBe(3);
+      } finally {
+        client.destroy();
+      }
     });
   });
 
@@ -605,7 +667,7 @@ describe("Bedrock IMDS recovery, SDK contract preservation, and isolation", () =
 
     const stsRegions: string[] = [];
     const stsServer: RequestListener = (req, res) => {
-      const auth = String(req.headers.authorization ?? "");
+      const auth = req.headers.authorization ?? "";
       const region = /Credential=[^/]+\/\d+\/([^/]+)\/sts\/aws4_request/.exec(auth)?.[1] ?? "none";
       stsRegions.push(region);
       if (region === "us-east-1") {

@@ -8,11 +8,11 @@ import path from "node:path";
 import type { BedrockRuntimeClientConfig } from "@aws-sdk/client-bedrock-runtime";
 import type { DefaultProviderInit, defaultProvider } from "@aws-sdk/credential-provider-node";
 import type { AwsCredentialIdentity } from "@smithy/types";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
 const METADATA_REFRESH_WINDOW_MS = 300_000;
 const METADATA_RETRY_DELAYS_MS = [150, 300] as const;
 const IMDS_DEFAULT_TIMEOUT_MS = 2_000;
-const NON_EC2_REMOTE_DEFAULT_TIMEOUT_MS = 1_000;
 const MAX_METADATA_CACHE_ENTRIES = 16;
 const IMDS_TOKEN_PATH = "/latest/api/token";
 const IMDS_CREDENTIALS_PATH = "/latest/meta-data/iam/security-credentials/";
@@ -62,7 +62,10 @@ class SdkAttemptFailure extends Error {
 const observationStorage = new AsyncLocalStorage<AttemptObservation>();
 const trackedRequests = new WeakMap<ClientRequest, ImdsRequestOutcome>();
 const sharedImdsCache = new Map<string, CachedMetadataEntry>();
-const warmRefreshInFlight = new Map<string, Promise<AwsCredentialIdentity>>();
+const warmRefreshInFlight = new Map<
+  string,
+  { controller: AbortController; promise: Promise<AwsCredentialIdentity>; waiters: number }
+>();
 let activeObserverCount = 0;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -284,29 +287,6 @@ function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) {
-    return promise;
-  }
-  if (signal.aborted) {
-    return Promise.reject(createAbortError(signal));
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(createAbortError(signal));
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
-}
-
 async function hashFileOrMissing(filePath: string): Promise<string> {
   try {
     return createHash("sha256")
@@ -374,10 +354,12 @@ async function runSdkChainWithImdsRetry(
   signal?: AbortSignal,
 ) {
   const { defaultProvider } = await import("@aws-sdk/credential-provider-node");
-  const nonEc2Remote = isContainerMetadataEnv() || isEc2MetadataDisabledEnv();
-  const timeoutMs =
-    init.timeout ?? (nonEc2Remote ? NON_EC2_REMOTE_DEFAULT_TIMEOUT_MS : IMDS_DEFAULT_TIMEOUT_MS);
-  const maxRetries = init.maxRetries ?? 0;
+  if (isContainerMetadataEnv() || isEc2MetadataDisabledEnv()) {
+    signal?.throwIfAborted();
+    const provider = defaultProvider({ ...init, ignoreCache: true });
+    return { credentials: await provider(...args), directEc2Imds: false };
+  }
+  const timeoutMs = init.timeout ?? IMDS_DEFAULT_TIMEOUT_MS;
 
   for (let attempt = 0; ; attempt += 1) {
     if (signal?.aborted) {
@@ -395,7 +377,7 @@ async function runSdkChainWithImdsRetry(
         ...init,
         ignoreCache: true,
         timeout: timeoutMs,
-        maxRetries,
+        maxRetries: init.maxRetries ?? 0,
       });
       const credentials = await withAttemptObservation(obs, () => provider(...args));
       const directEc2Imds =
@@ -443,91 +425,84 @@ export function bedrockCredentialDefaultProvider(init: DefaultProviderInit, sign
     if (signal?.aborted) {
       throw createAbortError(signal);
     }
-    if (!canUseSharedImdsCache(init)) {
-      closureInFlight ??= runSdkChainWithImdsRetry(init, args, signal)
-        .then((res) => res.credentials)
-        .catch((err) => {
-          throw err instanceof SdkAttemptFailure ? err.originalError : err;
-        })
-        .finally(() => {
-          closureInFlight = undefined;
-        });
-      return await closureInFlight;
-    }
-
-    const cacheKey = await resolveEc2CacheKey(init);
-    let cached = sharedImdsCache.get(cacheKey);
+    const cacheKey = canUseSharedImdsCache(init) ? await resolveEc2CacheKey(init) : undefined;
+    signal?.throwIfAborted();
+    let cached = cacheKey ? sharedImdsCache.get(cacheKey) : undefined;
     const now = Date.now();
     if (cached && cached.expiresAtMs - METADATA_REFRESH_WINDOW_MS > now) {
       return cached.credentials;
     }
-    if (cached && cached.expiresAtMs <= now) {
+    if (cacheKey && cached && cached.expiresAtMs <= now) {
       sharedImdsCache.delete(cacheKey);
       cached = undefined;
     }
 
-    if (cached) {
-      const fallback = cached;
-      let refresh = warmRefreshInFlight.get(cacheKey);
-      if (!refresh) {
-        const run = runSdkChainWithImdsRetry(init, args)
-          .then((result) => {
-            if (
-              result.directEc2Imds &&
-              result.expiresAtMs !== undefined &&
-              result.expiresAtMs > Date.now()
-            ) {
-              setSharedImdsCache(cacheKey, {
-                credentials: result.credentials,
-                expiresAtMs: result.expiresAtMs,
-              });
-            } else {
-              sharedImdsCache.delete(cacheKey);
-            }
-            return result.credentials;
-          })
-          .catch((failure) => {
-            if (
-              failure instanceof SdkAttemptFailure &&
-              failure.transientImds &&
-              fallback.expiresAtMs > Date.now()
-            ) {
-              return fallback.credentials;
-            }
+    async function resolveCredentials(requestSignal?: AbortSignal) {
+      try {
+        const result = await runSdkChainWithImdsRetry(init, args, requestSignal);
+        requestSignal?.throwIfAborted();
+        if (cacheKey && (!cached || sharedImdsCache.get(cacheKey) === cached)) {
+          if (
+            result.directEc2Imds &&
+            result.expiresAtMs !== undefined &&
+            result.expiresAtMs > Date.now()
+          ) {
+            setSharedImdsCache(cacheKey, {
+              credentials: result.credentials,
+              expiresAtMs: result.expiresAtMs,
+            });
+          } else if (cached) {
             sharedImdsCache.delete(cacheKey);
-            throw failure instanceof SdkAttemptFailure ? failure.originalError : failure;
-          })
-          .finally(() => {
-            if (warmRefreshInFlight.get(cacheKey) === run) {
-              warmRefreshInFlight.delete(cacheKey);
-            }
-          });
-        warmRefreshInFlight.set(cacheKey, run);
-        refresh = run;
-      }
-      return await raceWithAbort(refresh, signal);
-    }
-
-    closureInFlight ??= runSdkChainWithImdsRetry(init, args, signal)
-      .then((result) => {
-        if (
-          result.directEc2Imds &&
-          result.expiresAtMs !== undefined &&
-          result.expiresAtMs > Date.now()
-        ) {
-          setSharedImdsCache(cacheKey, {
-            credentials: result.credentials,
-            expiresAtMs: result.expiresAtMs,
-          });
+          }
         }
         return result.credentials;
-      })
-      .catch((failure) => {
+      } catch (failure) {
+        if (
+          cacheKey &&
+          cached &&
+          !requestSignal?.aborted &&
+          sharedImdsCache.get(cacheKey) === cached
+        ) {
+          if (
+            failure instanceof SdkAttemptFailure &&
+            failure.transientImds &&
+            cached.expiresAtMs > Date.now()
+          ) {
+            return cached.credentials;
+          }
+          sharedImdsCache.delete(cacheKey);
+        }
         throw failure instanceof SdkAttemptFailure ? failure.originalError : failure;
-      })
-      .finally(() => {
-        closureInFlight = undefined;
-      });
+      }
+    }
+
+    if (cacheKey && cached) {
+      let refresh = warmRefreshInFlight.get(cacheKey);
+      if (!refresh) {
+        const controller = new AbortController();
+        const promise = resolveCredentials(controller.signal).finally(() => {
+          if (warmRefreshInFlight.get(cacheKey)?.controller === controller) {
+            warmRefreshInFlight.delete(cacheKey);
+          }
+        });
+        refresh = { controller, promise, waiters: 0 };
+        warmRefreshInFlight.set(cacheKey, refresh);
+      }
+      refresh.waiters += 1;
+      try {
+        return await racePromiseWithAbortSignal(refresh.promise, signal, createAbortError);
+      } finally {
+        refresh.waiters -= 1;
+        if (refresh.waiters === 0 && warmRefreshInFlight.get(cacheKey) === refresh) {
+          warmRefreshInFlight.delete(cacheKey);
+          refresh.controller.abort();
+        }
+      }
+    }
+
+    closureInFlight ??= resolveCredentials(signal).finally(() => {
+      closureInFlight = undefined;
+    });
     return await closureInFlight;
   };
 }

@@ -287,6 +287,7 @@ export async function hasAwsCredentials(
   if (loadCredentialProvider === loadDefaultCredentialProvider) {
     try {
       const init = {
+        maxRetries: 0,
         ...(env.AWS_PROFILE?.trim() ? { profile: env.AWS_PROFILE.trim() } : {}),
         ...(env.AWS_SHARED_CREDENTIALS_FILE?.trim()
           ? { filepath: env.AWS_SHARED_CREDENTIALS_FILE.trim() }
