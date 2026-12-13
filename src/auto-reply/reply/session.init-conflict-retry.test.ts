@@ -193,14 +193,14 @@ describe("initSessionState conflict retry wiring", () => {
         signal: controller.signal,
       });
       const observed = initialization.then(
-        () => ({ ok: true as const }),
-        (error: unknown) => ({ ok: false as const, error }),
+        () => undefined,
+        (error: unknown) => error,
       );
       await vi.waitFor(() => expect(WRITER_QUEUES.get(storePath)?.pending).toHaveLength(1));
       const reason = new Error("turn canceled before writer admission");
       controller.abort(reason);
       expect(WRITER_QUEUES.get(storePath)?.pending).toHaveLength(0);
-      await expect(withinTest(observed, signal)).resolves.toEqual({ ok: false, error: reason });
+      await expect(withinTest(observed, signal)).resolves.toBe(reason);
       next = runExclusiveSessionStoreWrite(storePath, async () => {
         order.push("next entered");
       });
