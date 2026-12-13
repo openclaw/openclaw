@@ -3,7 +3,10 @@ import {
   buildDynamicTools,
   shouldEnableCodexAppServerNativeToolSurface,
 } from "./dynamic-tool-build.js";
-import { setCodexTestToolFactory } from "./host-capability.test-support.js";
+import {
+  createCodexTestHostCapabilities,
+  setCodexTestToolFactory,
+} from "./host-capability.test-support.js";
 import { prepareTestNativeExecutionPolicy } from "./native-execution-policy.test-support.js";
 import { threadStartResult } from "./run-attempt-test-harness.js";
 import { readCodexAppServerBinding } from "./session-binding.test-helpers.js";
@@ -153,5 +156,95 @@ export function registerThreadWebSearchBindingTests({
       ...`thread/start thread/unsubscribe config/read thread/start thread/unsubscribe
       config/read thread/read thread/resume thread/inject_items`.split(/\s+/),
     ]);
+  });
+
+  it("keeps hosted web search on start and resume when hostExecutionRequired disables native local tools", async () => {
+    const { sessionFile, workspaceDir } = createPaths();
+    const params = createParams(sessionFile, workspaceDir);
+    params.model = createCodexTestModel("codex");
+    params.preparedWebSearchPolicy = { allowed: true, persistentAllowed: true };
+    params.hostCapabilities = createCodexTestHostCapabilities({
+      preparedEnvironment: () => ({
+        credentialScrubEnv: {},
+        localIdentityEnv: {},
+        localProcessEnv: {},
+        managedLocalIdentity: true,
+        hostExecutionRequired: true,
+      }),
+    });
+    setCodexTestToolFactory(params, () => []);
+
+    const fixture = await createSequentialLifecycleHarness((requestParams) =>
+      threadStartResult((requestParams as { threadId: string }).threadId),
+    );
+    const { client, request } = fixture;
+    const runTurn = async () => {
+      const nativeToolSurfaceEnabled = shouldEnableCodexAppServerNativeToolSurface(
+        params,
+        undefined,
+        { nativeExecutionPolicy: await prepareTestNativeExecutionPolicy(params) },
+      );
+      expect(nativeToolSurfaceEnabled).toBe(false);
+      let persistentWebSearchAllowed: boolean | undefined;
+      let webSearchAllowed = false;
+      await buildDynamicTools({
+        params,
+        resolvedWorkspace: workspaceDir,
+        effectiveWorkspace: workspaceDir,
+        sandboxSessionKey: params.sessionKey!,
+        sandbox: null,
+        nativeToolSurfaceEnabled,
+        runAbortController: new AbortController(),
+        sessionAgentId: "main",
+        policyAgentId: "main",
+        pluginConfig: {},
+        onYieldDetected: () => {},
+        onPersistentWebSearchPolicyResolved: (allowed) => {
+          persistentWebSearchAllowed = allowed;
+        },
+        onWebSearchPolicyResolved: (allowed) => {
+          webSearchAllowed = allowed;
+        },
+      });
+      expect(persistentWebSearchAllowed).toBe(true);
+      expect(webSearchAllowed).toBe(true);
+      return startOrResumeThread({
+        client,
+        params,
+        nativeCodeModeEnabled: nativeToolSurfaceEnabled,
+        nativeProviderWebSearchSupport: "supported",
+        persistentWebSearchAllowed,
+        webSearchAllowed,
+      });
+    };
+
+    const started = await runTurn();
+    await fixture.endTurn(started.threadId);
+    const resumed = await runTurn();
+
+    expect(started.threadId).toBe("thread-1");
+    expect(resumed.threadId).toBe("thread-1");
+    const lifecycle = request.mock.calls.filter(
+      ([method]) => method === "thread/start" || method === "thread/resume",
+    );
+    expect(lifecycle.map(([method]) => method)).toEqual(["thread/start", "thread/resume"]);
+    expect(lifecycle[0]?.[1]).toMatchObject({
+      config: {
+        "features.code_mode": false,
+        "features.shell_tool": false,
+        "features.unified_exec": false,
+        "features.standalone_web_search": false,
+        web_search: "cached",
+      },
+    });
+    expect(lifecycle[1]?.[1]).toMatchObject({
+      config: {
+        "features.code_mode": false,
+        "features.shell_tool": false,
+        "features.unified_exec": false,
+        "features.standalone_web_search": false,
+        web_search: "cached",
+      },
+    });
   });
 }

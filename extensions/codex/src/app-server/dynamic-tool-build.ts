@@ -93,6 +93,7 @@ type DynamicToolBuildParams = {
   sandbox: OpenClawSandboxContext;
   sessionPermissionPolicy?: CodexEffectiveSessionPermissionPolicy;
   nativeToolSurfaceEnabled?: boolean;
+  hostedWebSearchSurfaceEnabled?: boolean;
   nativeExecutionPolicy?: PreparedCodexNativeExecutionPolicy;
   nativeProviderWebSearchSupport?: CodexNativeWebSearchSupport;
   runAbortController: AbortController;
@@ -179,10 +180,19 @@ export async function buildDynamicTools(
     }));
   try {
     const nativeExecutionPolicy = preparedExecution.policy;
+    const hostedWebSearchSurfaceEnabled =
+      input.hostedWebSearchSurfaceEnabled ??
+      (input.nativeToolSurfaceEnabled !== false ||
+        ((isCodexResponsesOAuthRun(params) || isCodexHostExecutionRequired(params)) &&
+          shouldEnableCodexAppServerHostedWebSearchSurface(params, input.sandbox ?? undefined, {
+            agentId: input.policyAgentId,
+            runtimeSessionKey: input.sandboxSessionKey,
+            nativeExecutionPolicy: preparedExecution,
+          })));
     const webSearchPlan = resolveCodexWebSearchPlan({
       config: params.config,
       disableTools: params.disableTools,
-      nativeToolSurfaceEnabled: isCodexResponsesOAuthRun(params) || input.nativeToolSurfaceEnabled,
+      nativeToolSurfaceEnabled: hostedWebSearchSurfaceEnabled,
       nativeProviderWebSearchSupport: input.nativeProviderWebSearchSupport,
     });
     const messageToolProvider = resolveCodexMessageToolProvider(params);
@@ -499,7 +509,12 @@ export async function buildDynamicTools(
     }
   }
 }
-export function shouldEnableCodexAppServerNativeToolSurface(
+export function isCodexHostExecutionRequired(
+  params: Pick<CodexRunAttemptParams, "hostCapabilities">,
+): boolean {
+  return params.hostCapabilities.preparedEnvironment?.().hostExecutionRequired === true;
+}
+export function shouldEnableCodexAppServerHostedWebSearchSurface(
   params: CodexRunAttemptParams,
   sandbox: OpenClawSandboxContext | undefined,
   options: {
@@ -510,13 +525,11 @@ export function shouldEnableCodexAppServerNativeToolSurface(
   },
 ): boolean {
   if (
-    isCodexResponsesOAuthRun(params) ||
     params.requireWorkspaceOnly === true ||
     params.pluginHarnessToolPolicyRestricted === true ||
     isCodexMemoryFlushRun(params) ||
     params.disableTools ||
-    params.oneShotCliRun === true ||
-    params.hostCapabilities.preparedEnvironment?.().hostExecutionRequired === true
+    params.oneShotCliRun === true
   ) {
     return false;
   }
@@ -529,6 +542,21 @@ export function shouldEnableCodexAppServerNativeToolSurface(
       toolsAllow.some((name) => normalizeCodexDynamicToolName(name) === "*")) &&
     canCodexAppServerNativeToolSurfaceHonorSandbox(sandbox, options)
   );
+}
+export function shouldEnableCodexAppServerNativeToolSurface(
+  params: CodexRunAttemptParams,
+  sandbox: OpenClawSandboxContext | undefined,
+  options: {
+    agentId?: string;
+    runtimeSessionKey?: string;
+    sandboxExecServerEnabled?: boolean;
+    nativeExecutionPolicy: PreparedCodexNativeExecutionPolicy;
+  },
+): boolean {
+  if (isCodexResponsesOAuthRun(params) || isCodexHostExecutionRequired(params)) {
+    return false;
+  }
+  return shouldEnableCodexAppServerHostedWebSearchSurface(params, sandbox, options);
 }
 function canCodexAppServerNativeToolSurfaceHonorSandbox(
   sandbox: OpenClawSandboxContext | undefined,

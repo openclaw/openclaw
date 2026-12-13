@@ -85,6 +85,7 @@ import {
   CODEX_RING_ZERO_BASE_INSTRUCTIONS,
   CODEX_RING_ZERO_RESTRICTED_FEATURES,
   readCodexInheritedMcpServerNames,
+  resolveCodexThreadHostedWebSearchSurfaceEnabled,
 } from "./thread-requests.js";
 import { mergeCodexNativeShellEnvironment } from "./thread-shell-environment.js";
 import { resolveCodexWebSearchPlan } from "./web-search.js";
@@ -531,7 +532,10 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     resolveCodexWebSearchPlan({
       config: params.params.config,
       disableTools: params.params.disableTools,
-      nativeToolSurfaceEnabled: params.nativeCodeModeEnabled,
+      nativeToolSurfaceEnabled: resolveCodexThreadHostedWebSearchSurfaceEnabled(
+        params.params,
+        params,
+      ),
       nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
       webSearchAllowed: webSearchDenied ? false : params.webSearchAllowed,
     }),
