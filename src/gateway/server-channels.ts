@@ -1333,7 +1333,10 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     });
   };
 
-  const captureChannelSnapshot = (plugin: ChannelPlugin, inspectAccounts = true) => {
+  const captureChannelSnapshot = (
+    plugin: ChannelPlugin,
+    { inspectAccounts = true, onAccountInventory }: ChannelRuntimeSnapshotOptions = {},
+  ) => {
     const channelId = plugin.id;
     const store = getStore(channelId);
     const cfg = getRuntimeConfig();
@@ -1346,6 +1349,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       cfg,
       accountIds: configuredAccountIds,
     });
+    onAccountInventory?.(plugin, cfg, configuredAccountIdSet, defaultAccountId);
     const defaultRuntime = { ...plugin.status?.defaultRuntime };
     const accounts = Object.fromEntries(
       accountIds.map((id): [string, ChannelAccountSnapshot] => {
@@ -1417,7 +1421,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
   const getRuntimeSnapshot = (
     options: ChannelRuntimeSnapshotOptions = {},
   ): ChannelRuntimeSnapshot => {
-    const { channelId, inspectAccounts = true } = options;
+    const { channelId } = options;
     const channels: ChannelRuntimeSnapshot["channels"] = {};
     const channelAccounts: ChannelRuntimeSnapshot["channelAccounts"] = {};
     const reloadingChannels = new Map<ChannelId, string | undefined>();
@@ -1429,7 +1433,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       const snapshot =
         fence && fence.state !== "published"
           ? fence.snapshot
-          : captureChannelSnapshot(plugin, inspectAccounts);
+          : captureChannelSnapshot(plugin, options);
       if (fence?.state === "paused") {
         reloadingChannels.set(plugin.id, snapshot?.defaultAccountId);
       }

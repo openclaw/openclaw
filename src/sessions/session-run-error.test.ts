@@ -104,6 +104,19 @@ it.each([
     undefined,
     "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.",
   ],
+  [
+    "MCP_AUTHORIZATION_UNAVAILABLE",
+    undefined,
+    "OpenClaw couldn't check your sign-in. Wait a moment, then try again.",
+    "auth_unavailable",
+  ],
+  [
+    "refresh_contention",
+    undefined,
+    "Another sign-in is still in progress. Wait a moment, then try again.",
+    "refresh_contention",
+    "auth",
+  ],
   ["unrecognized_provider_code", undefined, "Your request couldn't be completed."],
   ["ECONNREFUSED not a structured code", undefined, "Your request couldn't be completed."],
   [{ code: "degenerate_output" }, undefined, "Your request couldn't be completed."],
@@ -112,17 +125,19 @@ it.each([
     "Host-authored recovery instructions.",
     "Host-authored recovery instructions.",
   ],
-])("renders only approved copy from a provider code (%j)", async (code, notice, content) => {
+])("keeps approved failure guidance (%j)", async (code, notice, content, kind?, reason?) => {
   expect.hasAssertions();
   vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
     if (report.kind !== "custom") {
       throw new Error("Expected a custom run-failure notice");
     }
-    expect(report.selectReport(undefined)).toMatchObject({
+    const saved = report.selectReport(undefined);
+    expect(saved).toMatchObject({
       content,
-      details: { cause: { provider: "fixture" } },
+      details: { cause: { provider: "fixture" }, ...(kind ? { summaryAsTitle: true } : {}) },
     });
-    expect(report.selectReport(undefined)?.details).not.toHaveProperty("cause.code");
+    expect(saved?.details).not.toHaveProperty("cause.code");
+    expect(saved?.details).not.toHaveProperty("cause.failoverReason");
     return { ok: true, value: undefined };
   });
 
@@ -135,7 +150,12 @@ it.each([
     },
     runId: "failed-run",
     error: "Opaque upstream diagnostic /fixture/private",
-    errorObservation: { provider: "fixture", providerErrorCode: code },
+    errorObservation: {
+      provider: "fixture",
+      providerErrorCode: code,
+      providerRuntimeFailureKind: kind,
+      failoverReason: reason,
+    },
     notice,
   });
 });

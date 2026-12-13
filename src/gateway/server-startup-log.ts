@@ -13,10 +13,7 @@ import { resolveThinkingDefault } from "../agents/model-thinking-default.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatGatewayNodePrefixStartupWarning } from "../daemon/node-version-prefix.js";
-import {
-  inspectGatewayServiceInstallationDrift,
-  summarizeGatewayServiceLayout,
-} from "../daemon/service-layout.js";
+import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import {
   ensureSqliteLibrarySelected,
   getSqliteRuntimeCapabilities,
@@ -85,8 +82,7 @@ export async function logGatewayStartup(params: {
         gatewayRoot &&
         cli?.packageRootReal &&
         cli.packageVersion &&
-        ((await inspectGatewayServiceInstallationDrift(cli, gatewayRoot)) ||
-          cli.packageVersion !== VERSION)
+        cli.packageVersion !== VERSION
       ) {
         params.log.warn(
           `PATH CLI ${cli.packageVersion} at ${cli.packageRootReal} differs from this Gateway ${VERSION} at ${gatewayRoot}. Run openclaw update or use the CLI from ${gatewayRoot}.`,

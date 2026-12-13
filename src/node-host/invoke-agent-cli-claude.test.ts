@@ -439,23 +439,24 @@ process.stdout.write(JSON.stringify({
     },
   );
 
-  it("streams stdin-driven stdout and cleans up a node-local system prompt file", async () => {
+  it.each(["--session-id", "--resume"])("replaces system prompt file with %s", async (flag) => {
     const executable = await executableScript(`
 const fs = require("node:fs");
-const promptFlag = process.argv.indexOf("--append-system-prompt-file");
-const promptPath = process.argv[promptFlag + 1];
+const argv = process.argv.slice(2);
+const promptPath = argv[argv.findIndex((arg) => arg.endsWith("system-prompt-file")) + 1];
 const systemPrompt = fs.readFileSync(promptPath, "utf8");
 let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => { input += chunk; });
 process.stdin.on("end", () => {
-  process.stdout.write(JSON.stringify({ type: "result", session_id: "node-session", result: input }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "result", session_id: "node-session", result: input, argv }) + "\\n");
   process.stderr.write("node stderr\\nprompt=" + promptPath + "\\ncontent=" + systemPrompt);
 });`);
     const calls: Calls = [];
+    const argv = ["-p", flag, "node-session"];
     const result = await runCommand(
       executable,
-      { stdin: "hello from gateway", systemPrompt: "node system prompt" },
+      { argv, stdin: "hello from gateway", systemPrompt: "node system prompt" },
       { client: client(calls) },
     );
     expectSuccessfulRun(result);
@@ -466,14 +467,16 @@ process.stdin.on("end", () => {
     expect(result.stderr).toContain("content=node system prompt");
     const promptPath = result.stderr.match(/^prompt=(.+)$/mu)?.[1];
     expect(promptPath).toBeTruthy();
-    await expect(fs.stat(promptPath ?? "")).rejects.toThrow();
+    const parsed = JSON.parse(progress) as { argv: string[] };
+    expect(parsed.argv).toEqual([...argv, "--system-prompt-file", promptPath]);
+    await expect(fs.stat(promptPath ?? "")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it.for(["job-unavailable", "job-create-failed", "job-observation-failed"] as const)(
     "retains prompt artifacts and command success after %s certification",
     async (reason, { signal }) => {
       const executable = await executableScript(
-        'process.stderr.write(process.argv[process.argv.indexOf("--append-system-prompt-file") + 1]);',
+        'process.stderr.write(process.argv[process.argv.indexOf("--system-prompt-file") + 1]);',
       );
       const certification: ProcessExtinctionResult =
         reason === "job-unavailable"
@@ -581,7 +584,7 @@ await awaitRelease(${JSON.stringify(marker)}, "read");
 writeFileSync(${JSON.stringify(marker)}, readFileSync(process.argv[1], "utf8"));`;
         const executable = await executableScript(`
 const { spawn } = require("node:child_process");
-const prompt = process.argv[process.argv.indexOf("--append-system-prompt-file") + 1];
+const prompt = process.argv[process.argv.indexOf("--system-prompt-file") + 1];
 const child = spawn(process.execPath, ["--input-type=module", "-e",
   ${JSON.stringify(descendant)}, prompt
 ], { stdio: ["ignore", "ignore", "ignore", 3] });

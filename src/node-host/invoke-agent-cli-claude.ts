@@ -103,7 +103,7 @@ export async function runClaudeCliNodeCommand(params: {
       promptDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-node-claude-prompt-"));
       const promptPath = path.join(promptDir, "system-prompt.md");
       await fs.writeFile(promptPath, systemPrompt, { mode: 0o600 });
-      argv = [...argv, "--append-system-prompt-file", promptPath];
+      argv = [...argv, "--system-prompt-file", promptPath];
     }
     if (params.signal?.aborted) {
       return cancelledResult();
