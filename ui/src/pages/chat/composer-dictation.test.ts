@@ -11,7 +11,7 @@ import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { renderComposerVoiceButtonSolid } from "./components/chat-composer-controls.tsx";
 import { ComposerDictationSession } from "./composer-dictation-session.ts";
-import { pointer, sessionResult } from "./composer-dictation.test-support.ts";
+import { sessionResult } from "./composer-dictation.test-support.ts";
 import { ComposerDictationOwner } from "./composer-dictation.ts";
 import { MockDictationAudioContext, type MockAudioProcessor } from "./talk/input.test-support.ts";
 
@@ -853,6 +853,7 @@ describe("ComposerDictationOwner", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(onCommit).not.toHaveBeenCalled();
         expect(controller.failedRecording?.retrying).toBe(true);
+        expect(controller.failedRecording?.hasRecording).toBe(true);
         await expect(controller.retry()).resolves.toBe(false);
       } else {
         controller.discardRecovery();
@@ -878,8 +879,7 @@ describe("ComposerDictationOwner", () => {
   );
 
   it("retains the recording when fresh retry admission is busy", async () => {
-    const dismiss = vi.fn();
-    const { controller, onCommit } = createHarness({ onError: () => dismiss });
+    const { controller, onCommit, onError } = createHarness();
     await startDirect(controller);
     captureAudio();
     const first = controller.finishActive();
@@ -904,7 +904,7 @@ describe("ComposerDictationOwner", () => {
     await expect(retried).resolves.toBe(true);
     expect(onCommit).toHaveBeenCalledExactlyOnceWith("Recovered words", true);
     expect(controller.failedRecording).toBeUndefined();
-    expect(dismiss).toHaveBeenCalledTimes(2);
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it.each(["escape", "draft", "replacement"])("releases retained audio on %s", async (action) => {
@@ -1034,6 +1034,63 @@ describe("ComposerDictationOwner", () => {
     expectClosed();
   });
 
+  it("retries a retained failure with the new connection's draft tracking", async () => {
+    let created = 0;
+    recordRequests(async () => ({
+      ...sessionResult(`dictation-${++created}`),
+      recoverDraft: true,
+    }));
+    const pending = new Set<string>();
+    const tracked = vi.fn();
+    const failure = vi.fn();
+    const { controller, options, onCommit } = createHarness({
+      sessionKey: "agent:main:dictation",
+      onError: failure,
+      recovery: {
+        sessionId: "session-id",
+        scopeIdentity: "scope",
+        list: async () => [...pending],
+        track: async (id, isCurrent) => {
+          const current = isCurrent();
+          tracked(id, current);
+          if (current) {
+            pending.add(id);
+          }
+          return current;
+        },
+        discard: async (id) => pending.delete(id),
+        commit: async () => "saved",
+      },
+    });
+    controller.update(options);
+    await startDirect(controller);
+    captureAudio();
+    const first = controller.finishActive();
+    emit({ transcriptionSessionId: "dictation-1", type: "error", message: "Provider failed" });
+    await expect(first).resolves.toBe(false);
+    Object.assign(options.client, { connected: false, connectionGeneration: 1 });
+    controller.update({ ...options, connected: false });
+    expect(failure).not.toHaveBeenCalled();
+    expect(controller.failedRecording?.failureMessage).toBe("Provider failed");
+    Object.assign(options.client, { connected: true });
+    controller.update(options);
+    const retried = controller.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tracked).toHaveBeenLastCalledWith("dictation-2", true);
+    const appended = request.mock.calls.filter(([method]) => method === "talk.session.appendAudio");
+    expect(appended).toHaveLength(2);
+    expect(appended[1]?.[1].audioBase64).toBe(appended[0]?.[1].audioBase64);
+    transcript("Recovered after reconnect", "dictation-2");
+    emit({ transcriptionSessionId: "dictation-2", type: "close", reason: "completed" });
+    await expect(retried).resolves.toBe(true);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith("Recovered after reconnect", true, undefined, {
+      id: "dictation-2",
+      canSave: expect.any(Function),
+    });
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(controller.failedRecording).toBeUndefined();
+  });
+
   it.each(["recording", "awaiting Send"])(
     "recovers after disconnect while %s without committing a preview",
     async (phase) => {
@@ -1119,6 +1176,184 @@ describe("ComposerDictationOwner", () => {
       expect(reads).toBe(2);
     },
   );
+
+  it("preserves the original recording when a tracked retry disconnects", async () => {
+    let created = 0;
+    recordRequests(async () => ({
+      ...sessionResult(`dictation-${++created}`),
+      recoverDraft: true,
+    }));
+    const { controller, options, onCommit } = createHarness({
+      sessionKey: "agent:main:dictation",
+      recovery: {
+        sessionId: "session-id",
+        scopeIdentity: "scope",
+        list: async () => [],
+        track: async () => true,
+        discard: async () => true,
+        commit: async () => "saved",
+      },
+    });
+    await startDirect(controller);
+    captureAudio();
+    const first = controller.finishActive();
+    emit({ type: "error", message: "Provider failed" });
+    await expect(first).resolves.toBe(false);
+    const recording = controller.failedRecording;
+    assert(recording);
+    const retry = controller.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expectAppended("dictation-2");
+    Object.assign(options.client, { connected: false, connectionGeneration: 1 });
+    controller.update({ ...options, connected: false });
+    await expect(retry).resolves.toBe(false);
+    expect(recording.hasRecording).toBe(true);
+    expect(controller.failedRecording).toBe(recording);
+    Object.assign(options.client, { connected: true });
+    controller.update(options);
+    const recovered = controller.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expectAppended("dictation-3");
+    transcript("Recovered after retry disconnected", "dictation-3");
+    emit({ transcriptionSessionId: "dictation-3", type: "close", reason: "completed" });
+    await expect(recovered).resolves.toBe(true);
+    expect(onCommit).toHaveBeenCalledOnce();
+    expect(recording.hasRecording).toBe(false);
+    expect(getUserMedia).toHaveBeenCalledOnce();
+  });
+
+  it("observes provider failure before pending draft tracking admits the microphone", async () => {
+    const tracking = createDeferred<boolean>();
+    const track = vi.fn(() => tracking.promise);
+    recordRequests(async () => ({ ...sessionResult(), recoverDraft: true }));
+    const { controller } = createHarness({
+      sessionKey: "agent:main:dictation",
+      recovery: {
+        sessionId: "session-id",
+        scopeIdentity: "scope",
+        list: async () => [],
+        track,
+        discard: async () => true,
+        commit: async () => "saved",
+      },
+    });
+    controller.startDirect();
+    await waitForFast(() => expect(track).toHaveBeenCalledOnce());
+    emit({ type: "error", message: "Provider ended while tracking" });
+    tracking.resolve(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(controller.active).toBe(false);
+  });
+
+  it("offers a failed recording without letting its retry overtake earlier pending text", async () => {
+    let created = 0;
+    recordRequests(async () => sessionResult(`dictation-${++created}`));
+    const { controller, onCommit } = createHarness();
+    await startDirect(controller);
+    captureAudio();
+    const first = controller.finishActive();
+    await startDirect(controller);
+    captureAudio();
+    const second = controller.finishActive();
+    emit({ transcriptionSessionId: "dictation-2", type: "error", message: "Second failed" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.failedRecording?.recordingNumber).toBe(2);
+    expect(controller.failedRecording?.failureMessage).toBe("Second failed");
+    const retry = controller.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    transcript("Second words", "dictation-3");
+    emit({ transcriptionSessionId: "dictation-3", type: "close", reason: "completed" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(controller.failedRecording?.hasRecording).toBe(true);
+    transcript("First words", "dictation-1");
+    emit({ transcriptionSessionId: "dictation-1", type: "close", reason: "completed" });
+    await expect(first).resolves.toBe(true);
+    await expect(second).resolves.toBe(false);
+    await expect(retry).resolves.toBe(true);
+    expect(onCommit.mock.calls).toEqual([
+      ["First words", true],
+      ["Second words", true],
+    ]);
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+  });
+
+  it("retires only the retained recording recovered by the Gateway", async () => {
+    let created = 0;
+    const pending = new Set<string>();
+    let draft = "";
+    const restored = vi.fn();
+    request.mockImplementation(async (method, params) => {
+      if (method === "talk.session.create") {
+        return { ...sessionResult(`dictation-${++created}`), recoverDraft: true };
+      }
+      if (method === "talk.dictation.recovery") {
+        return params.recordingId === "dictation-3"
+          ? { status: "ready", text: "Recovered first" }
+          : { status: "failed" };
+      }
+      return {};
+    });
+    const { controller, options, onCommit } = createHarness({
+      sessionKey: "agent:main:dictation",
+      onRecovered: restored,
+      recovery: {
+        sessionId: "session-id",
+        scopeIdentity: "scope",
+        list: async () => [...pending],
+        track: async (id, isCurrent) => {
+          if (!isCurrent()) {
+            return false;
+          }
+          pending.add(id);
+          return true;
+        },
+        discard: async (id) => pending.delete(id),
+        commit: async (id, prepare, isCurrent) => {
+          if (!isCurrent()) {
+            return undefined;
+          }
+          const text = prepare(draft);
+          if (text === undefined) {
+            return undefined;
+          }
+          draft = text;
+          pending.delete(id);
+          return "saved";
+        },
+      },
+    });
+    controller.update(options);
+    await startDirect(controller);
+    captureAudio();
+    const first = controller.finishActive();
+    await startDirect(controller);
+    captureAudio();
+    const second = controller.finishActive();
+    emit({ transcriptionSessionId: "dictation-1", type: "error", message: "Provider failed" });
+    emit({ transcriptionSessionId: "dictation-2", type: "error", message: "Provider failed" });
+    await first;
+    await second;
+    const recording = controller.failedRecording;
+    assert(recording);
+    const retry = controller.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    Object.assign(options.client, { connected: false, connectionGeneration: 1 });
+    controller.update({ ...options, connected: false });
+    await expect(retry).resolves.toBe(false);
+    expect(recording.hasRecording).toBe(true);
+    Object.assign(options.client, { connected: true });
+    controller.update(options);
+    await waitForFast(() => expect(restored).toHaveBeenCalledOnce());
+    expect(draft).toBe("Recovered first");
+    expect(recording.hasRecording).toBe(false);
+    expect(controller.failedRecording?.recordingNumber).toBe(2);
+    expect(controller.failedRecording?.hasRecording).toBe(true);
+    expect(controller.failedRecording?.failureMessage).toBe("Provider failed");
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+  });
 
   it("drops a pending recovery lookup when the composer switches sessions", async () => {
     const pending = createDeferred<string[]>();

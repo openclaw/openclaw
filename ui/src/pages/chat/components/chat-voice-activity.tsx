@@ -174,7 +174,7 @@ export function ComposerDictationStatus(props: {
       when={
         props.readDictation()?.active ||
         props.readDictation()?.transcribing ||
-        props.readDictation()?.recovery
+        props.readDictation()?.failedRecording
       }
     >
       <ChatLazyBoundary>

@@ -97,20 +97,13 @@ export function createComposerDictationOptions(
     ) => {
       if (failure.kind === "busy" || failure.kind === "recovering") {
         setError(message);
-        return undefined;
+        return;
       }
       const recovery =
         failure.kind === "interrupted" && failure.preservesText
           ? t("chat.composer.dictationInterruptedRecovery")
           : t("chat.composer.dictationStartRecovery");
-      const error = `${message} ${recovery}`;
-      setError(error);
-      return () =>
-        state.updatePresentation((draft) => {
-          if (draft.dictationError === error) {
-            draft.dictationError = null;
-          }
-        });
+      setError(`${message} ${recovery}`);
     },
     onOpenDictationSettings: devicePicker.canConfigure ? props.onOpenDictationSettings : undefined,
   };

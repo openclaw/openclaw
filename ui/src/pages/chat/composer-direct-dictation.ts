@@ -82,7 +82,7 @@ type DirectDictationOptions = {
   isConnected: () => boolean;
   canCommit: () => boolean;
   onMessage: (message: string) => void;
-  onError: (message: string) => void | (() => void);
+  onError: (message: string) => void;
   onSubmit: () => void;
   onOpenDictationSettings?: () => void;
 };
@@ -172,7 +172,7 @@ export class DirectDictationControl extends EventTarget {
       },
       onError: (message: string) => {
         if (ownsDraft()) {
-          return this.options.onError(message);
+          this.options.onError(message);
         }
       },
       onOpenDictationSettings: this.devicePicker.canConfigure

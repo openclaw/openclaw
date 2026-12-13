@@ -1,10 +1,12 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { encodeMulaw8kWav } from "../../../../src/shared/mulaw-wav.ts";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import { loadSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatDictationEnglish } from "../../i18n/locales/en-chat-dictation.ts";
-import { bytesToBase64 } from "../../lib/bytes-base64.ts";
+import { base64ToBytes, bytesToBase64 } from "../../lib/bytes-base64.ts";
+import { downloadBlobFile } from "../../lib/download.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
@@ -38,7 +40,7 @@ type DictationSessionResult = {
 };
 
 type ComposerDictationSessionCallbacks = {
-  onError: (message: string, preservesText: boolean) => void | (() => void);
+  onError: (message: string, preservesText: boolean) => void;
   onLevel?: (level: number) => void;
   onTranscriptChange: () => void;
   onReady: () => void;
@@ -60,6 +62,7 @@ function formatDictationError(error: unknown): string {
 }
 
 export class ComposerDictationCommits {
+  nextRecordingNumber = 1;
   private readonly sessions = new Set<ComposerDictationSession>();
   private tail: Promise<unknown> = Promise.resolve();
   readonly place = placeComposerDictation;
@@ -99,30 +102,53 @@ export class ComposerDictationCommits {
     const settled = result
       .catch(() => "")
       .then(async (transcript) => {
+        if (!transcript) {
+          if (!this.sessions.has(session)) {
+            return false;
+          }
+          session.retrying = false;
+          session.recovery = session.hasRecording ? session : undefined;
+          if (!session.recovery) {
+            this.sessions.delete(session);
+            session.releaseRecording();
+          }
+          return deliver("");
+        }
         await previous;
-        session.retrying = false;
         if (!this.sessions.has(session)) {
           return false;
         }
-        session.recovery = !transcript && session.hasRecording ? session : undefined;
         try {
           return await deliver(transcript);
         } finally {
-          if (!session.recovery) {
-            this.sessions.delete(session);
-          }
+          session.retrying = false;
+          session.recovery = undefined;
+          this.sessions.delete(session);
+          session.releaseRecording();
         }
       })
       .catch(() => false);
-    this.tail = settled;
-    return settled;
+    const ordered = previous.then(() => settled);
+    this.tail = ordered;
+    return ordered;
+  }
+
+  retireRecovered(recordingId: string): void {
+    for (const session of this.sessions) {
+      if (session.recovery && !session.retrying && session.recoveryRecordingId === recordingId) {
+        this.retire(true, session);
+      }
+    }
   }
 
   markGatewayDisconnected(): boolean {
     let recovering = false;
     for (const session of this.sessions) {
       session.markGatewayDisconnected();
-      recovering ||= Boolean(session.recoveryRecordingId);
+      recovering ||=
+        (!session.recovery || session.retrying) &&
+        Boolean(session.recoveryRecordingId) &&
+        !session.failureMessage;
     }
     return recovering;
   }
@@ -228,7 +254,7 @@ export class ComposerDictationSession {
   private readonly recording: string[] = [];
   recovery: ComposerDictationSession | undefined;
   retrying = false;
-  private dismissFailure: (() => void) | undefined;
+  private failureMessageValue: string | undefined;
   private gatewayDisconnected = false;
   private settleLateFinalDrain: ((discard: boolean) => void) | null = null;
   private pauseFinalDrain: (() => void) | null = null;
@@ -237,7 +263,7 @@ export class ComposerDictationSession {
   private silentSamples = 0;
   private pendingAudio?: Float32Array;
   private pendingSamples = 0;
-  private readonly connectionGeneration: number;
+  private connectionGeneration: number;
 
   constructor(
     private readonly client: GatewayBrowserClient,
@@ -248,6 +274,7 @@ export class ComposerDictationSession {
       silenceTimeoutMs?: number;
       fastFirstFrame?: boolean;
       recovery?: ComposerDictationRecoveryTarget;
+      recordingNumber?: number;
     },
   ) {
     this.connectionGeneration = client.connectionGeneration;
@@ -305,34 +332,15 @@ export class ComposerDictationSession {
       await this.closeRemote();
       throw new Error(t("chat.composer.dictationAudioUnsupported"));
     }
-    const recovery = this.options?.recovery;
-    const recordingId = result.recoverDraft ? result.transcriptionSessionId : undefined;
-    if (
-      recovery &&
-      recordingId &&
-      (await recovery.track(
-        recordingId,
-        () =>
-          (!this.stopped || this.retrying) &&
-          !this.discarded &&
-          this.client.connected &&
-          this.client.connectionGeneration === this.connectionGeneration,
-      ))
-    ) {
-      this.recoveryRecordingId = recordingId;
-      if (this.discarded && !this.preserveRecovery) {
-        await recovery.discard(recordingId);
-      }
+    if (this.stopped && !this.retrying) {
+      return;
     }
-  }
-
-  private async startCapture(inputDeviceId: string | undefined): Promise<void> {
     this.unsubscribe = this.client.addEventListener((frame) => {
       const payload = eventPayload(frame);
       if (
         !payload ||
         payload.transcriptionSessionId !== this.transcriptionSessionId ||
-        this.stopped
+        (this.stopped && !this.retrying)
       ) {
         return;
       }
@@ -363,6 +371,29 @@ export class ComposerDictationSession {
         this.reportFailure(t("chat.composer.dictationDisconnected"));
       }
     });
+    const recovery = this.options?.recovery;
+    const recordingId = result.recoverDraft ? result.transcriptionSessionId : undefined;
+    if (
+      recovery &&
+      recordingId &&
+      (await recovery.track(
+        recordingId,
+        () =>
+          (!this.stopped || this.retrying) &&
+          !this.discarded &&
+          !this.failed &&
+          this.client.connected &&
+          this.client.connectionGeneration === this.connectionGeneration,
+      ))
+    ) {
+      this.recoveryRecordingId = recordingId;
+      if (this.discarded && !this.preserveRecovery) {
+        await recovery.discard(recordingId);
+      }
+    }
+  }
+
+  private async startCapture(inputDeviceId: string | undefined): Promise<void> {
     if (
       this.stopped ||
       this.failed ||
@@ -432,7 +463,9 @@ export class ComposerDictationSession {
     void this.stopAndClose(true).catch(() => undefined);
     const text = await transcript;
     if (this.recoveryInterrupted) {
-      this.recording.length = 0;
+      if (!this.failed && !this.retrying) {
+        this.releaseRecording();
+      }
       return "";
     }
     if (requireTranscript && !text && !this.discarded && !this.failed) {
@@ -444,10 +477,32 @@ export class ComposerDictationSession {
         ),
       );
     }
-    if (text || !requireTranscript) {
-      this.recording.length = 0;
+    if (!requireTranscript) {
+      this.releaseRecording();
     }
     return text;
+  }
+
+  get failureMessage(): string | undefined {
+    return this.failureMessageValue;
+  }
+
+  releaseRecording(): void {
+    this.recording.length = 0;
+    this.failureMessageValue = undefined;
+  }
+
+  get recordingNumber(): number {
+    return this.options?.recordingNumber ?? 1;
+  }
+
+  saveRecording(): void {
+    if (this.hasRecording) {
+      downloadBlobFile(
+        `dictation-recording-${this.recordingNumber}.wav`,
+        new Blob([encodeMulaw8kWav(this.recording.map(base64ToBytes))], { type: "audio/wav" }),
+      );
+    }
   }
 
   get hasRecording(): boolean {
@@ -458,11 +513,12 @@ export class ComposerDictationSession {
     playback.prepare(this.client, superseded);
     this.retrying = true;
     this.callbacks.onTranscriptChange();
-    this.gatewayDisconnected = false;
     await this.stopAndClose(false);
-    if (this.discarded || this.gatewayDisconnected) {
+    if (this.discarded || !this.client.connected) {
       return "";
     }
+    this.gatewayDisconnected = false;
+    this.connectionGeneration = this.client.connectionGeneration;
     if (this.recoveryRecordingId) {
       await this.options?.recovery?.discard(this.recoveryRecordingId);
       this.recoveryRecordingId = undefined;
@@ -474,7 +530,9 @@ export class ComposerDictationSession {
     this.finalTranscripts.length = 0;
     this.currentPartial = "";
     this.startPromise = this.createRemote().then(() => {
-      if (this.discarded || this.gatewayDisconnected) {
+      this.unsubscribe?.();
+      this.unsubscribe = null;
+      if (this.discarded || this.gatewayDisconnected || this.failed) {
         return;
       }
       this.pauseFinalDrain?.();
@@ -482,18 +540,14 @@ export class ComposerDictationSession {
         this.appendAudio(audio);
       }
     });
-    const transcript = await this.finish(true);
-    if (transcript) {
-      this.dismissFailure?.();
-      this.dismissFailure = undefined;
-    }
-    return transcript;
+    return this.finish(true);
   }
 
   async cancel(preserveRecovery = false): Promise<void> {
     this.discarded = true;
     this.recovery = undefined;
-    this.recording.length = 0;
+    this.retrying = false;
+    this.releaseRecording();
     this.preserveRecovery = preserveRecovery;
     if (this.recoveryRecordingId && !preserveRecovery) {
       void this.options?.recovery?.discard(this.recoveryRecordingId);
@@ -522,6 +576,9 @@ export class ComposerDictationSession {
 
   markGatewayDisconnected(): boolean {
     this.gatewayDisconnected = true;
+    if (this.retrying && this.hasRecording) {
+      this.failureMessageValue = t("chat.composer.dictationDisconnected");
+    }
     this.settleLateFinalDrain?.(false);
     return this.hasTranscript();
   }
@@ -570,13 +627,13 @@ export class ComposerDictationSession {
       return;
     }
     this.failed = true;
+    this.failureMessageValue = this.hasRecording && !this.hasTranscript() ? message : undefined;
     if (this.recoveryInterrupted) {
       this.markGatewayDisconnected();
       return;
     }
     this.settleLateFinalDrain?.(false);
-    this.dismissFailure?.();
-    this.dismissFailure = this.callbacks.onError(message, this.hasTranscript()) || undefined;
+    this.callbacks.onError(message, this.hasTranscript());
   }
 
   private hasTranscript(): boolean {
@@ -584,6 +641,8 @@ export class ComposerDictationSession {
   }
 
   private async stopCapture(): Promise<void> {
+    this.unsubscribe?.();
+    this.unsubscribe = null;
     if (this.stopped) {
       return;
     }
@@ -595,8 +654,6 @@ export class ComposerDictationSession {
     this.pendingSamples = 0;
     this.input.stop();
     this.inputPump.stop();
-    this.unsubscribe?.();
-    this.unsubscribe = null;
     this.inputMeter?.stop();
     this.inputMeter = null;
     await this.context?.close();

@@ -30,7 +30,7 @@ export class ComposerDictationRecovery {
     readonly sessionKey: string,
     readonly target: ComposerDictationRecoveryTarget,
     private readonly canApply: () => boolean,
-    private readonly onChange: (settled: boolean) => void,
+    private readonly onChange: (settled: boolean, recordingId: string) => void,
     readonly generation: number,
     pending: readonly string[],
   ) {
@@ -88,6 +88,7 @@ export class ComposerDictationRecovery {
         }
         if (result.status === "ready" && result.text) {
           this.ready = { recordingId, text: result.text };
+          this.onChange(false, recordingId);
           return;
         }
         await this.target.discard(recordingId);
@@ -108,7 +109,7 @@ export class ComposerDictationRecovery {
     const recording = this.ready!;
     this.busy = true;
     if (action !== "auto") {
-      this.onChange(false);
+      this.onChange(false, recording.recordingId);
     }
     let settled = false;
     try {
@@ -136,7 +137,7 @@ export class ComposerDictationRecovery {
           this.remaining = 64;
           void this.fetch();
         }
-        this.onChange(settled);
+        this.onChange(settled, recording.recordingId);
       }
     }
   }

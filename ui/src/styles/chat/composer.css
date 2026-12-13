@@ -597,6 +597,13 @@
   flex-wrap: wrap;
 }
 
+.agent-chat__dictation-failure {
+  flex-basis: 100%;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 @container chat-composer (max-width: 480px) {
   .agent-chat__composer-footer:has([data-transcribing], [data-recovery]) {
     flex-wrap: wrap;

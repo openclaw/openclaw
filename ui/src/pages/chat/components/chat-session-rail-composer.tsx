@@ -87,11 +87,7 @@ export function SessionRailComposer(props: {
     isConnected: () => props.connected,
     canCommit: () => props.connected,
     onMessage: (message) => props.onDraftChange?.(message),
-    onError: (message) => {
-      const notice = new AbortController();
-      showToast({ severity: "error", message, signal: notice.signal });
-      return () => notice.abort();
-    },
+    onError: (message) => showToast({ severity: "error", message }),
     onSubmit: () => props.submit(),
     onOpenDictationSettings: application ? () => application.navigate("talk") : undefined,
   });

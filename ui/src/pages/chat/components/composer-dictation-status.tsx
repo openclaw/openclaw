@@ -33,36 +33,47 @@ export function ActiveDictationStatus(props: {
         ? "thinking"
         : "listening";
   });
-  const recovery = () => !props.readDictation()?.active && props.readDictation()?.failedRecording;
+  const recording = () => props.readDictation()?.failedRecording;
+  const recovery = () => !props.readDictation()?.active && recording();
   return (
     <Show when={phase() || recovery()}>
       <div
         class="agent-chat__dictation-status"
         data-transcribing={phase() === "thinking" ? "" : undefined}
-        data-recovery={recovery() ? "" : undefined}
+        data-recovery={recording() ? "" : undefined}
         role={phase() === "listening" ? undefined : "status"}
         aria-live={phase() === "listening" ? undefined : "polite"}
         aria-atomic={phase() === "listening" ? undefined : "true"}
       >
-        <span
-          class={[
-            "agent-chat__dictation-phase",
-            { "agent-chat__dictation-phase--listening text-shimmer": phase() === "listening" },
-          ]}
-          style={{ "--text-shimmer-duration": "4s" }}
-        >
-          {props.readDictation()?.failedRecording?.retrying ? (
-            t("chat.dictation.retrying")
-          ) : phase() === "connecting" ? (
-            <DictationStartingLabel />
-          ) : phase() === "thinking" ? (
-            t("chat.composer.dictationFinalizing")
-          ) : phase() === "listening" ? (
-            t("chat.composer.dictationListening")
-          ) : (
-            t("chat.dictation.retained")
-          )}
-        </span>
+        <Show when={recording()}>
+          <span class="agent-chat__dictation-failure" role="alert">
+            {t("chat.dictation.retained", {
+              number: String(props.readDictation()?.failedRecording?.recordingNumber ?? 1),
+            })}
+            :{" "}
+            {props.readDictation()?.failedRecording?.failureMessage ??
+              t("chat.composer.dictationFailed")}
+          </span>
+        </Show>
+        <Show when={phase()}>
+          <span
+            class={[
+              "agent-chat__dictation-phase",
+              { "agent-chat__dictation-phase--listening text-shimmer": phase() === "listening" },
+            ]}
+            style={{ "--text-shimmer-duration": "4s" }}
+          >
+            {props.readDictation()?.failedRecording?.retrying ? (
+              t("chat.dictation.retrying")
+            ) : phase() === "connecting" ? (
+              <DictationStartingLabel />
+            ) : phase() === "thinking" ? (
+              t("chat.composer.dictationFinalizing")
+            ) : (
+              t("chat.composer.dictationListening")
+            )}
+          </span>
+        </Show>
         <Show when={phase()} keyed>
           {(current) => (
             <MicrophoneActivity
@@ -75,6 +86,9 @@ export function ActiveDictationStatus(props: {
           <button
             type="button"
             class="btn btn--sm"
+            aria-label={t("chat.dictation.retrySelected", {
+              number: String(props.readDictation()?.failedRecording?.recordingNumber ?? 1),
+            })}
             disabled={props.readDictation()?.failedRecording?.retrying}
             onClick={() => void props.readDictation()?.retry()}
           >
@@ -83,6 +97,19 @@ export function ActiveDictationStatus(props: {
           <button
             type="button"
             class="btn btn--sm"
+            aria-label={t("chat.dictation.saveSelected", {
+              number: String(props.readDictation()?.failedRecording?.recordingNumber ?? 1),
+            })}
+            onClick={() => props.readDictation()?.failedRecording?.saveRecording()}
+          >
+            {t("chat.dictation.save")}
+          </button>
+          <button
+            type="button"
+            class="btn btn--sm"
+            aria-label={t("chat.dictation.discardSelected", {
+              number: String(props.readDictation()?.failedRecording?.recordingNumber ?? 1),
+            })}
             onClick={() => props.readDictation()?.discardRecovery()}
           >
             {t("chat.dictation.discard")}

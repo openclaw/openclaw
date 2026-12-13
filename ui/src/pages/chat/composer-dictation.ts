@@ -48,7 +48,7 @@ type ComposerDictationOwnerOptions = {
     preservePreview?: true,
     recording?: { id: string; canSave: () => boolean },
   ) => void | boolean | Promise<boolean>;
-  onError: (message: string, failure: ComposerDictationFailure) => void | (() => void);
+  onError: (message: string, failure: ComposerDictationFailure) => void;
   onOpenDictationSettings?: () => void;
 };
 
@@ -155,7 +155,7 @@ export class ComposerDictationOwner extends EventTarget {
   async retry(): Promise<boolean> {
     const session = this.failedRecording;
     if (!session || session.retrying || this.active || !this.canStart()) {
-      return Promise.resolve(false);
+      return false;
     }
     return (
       (await this.complete(
@@ -283,7 +283,9 @@ export class ComposerDictationOwner extends EventTarget {
           !this.locksComposer &&
           !this.transcribing &&
           this.options.canRestore?.() !== false,
-        (restored) => {
+        (restored, recordingId) => {
+          this.commits?.retireRecovered(recordingId);
+          this.syncCancellationListeners();
           if (restored) {
             this.options.onRecovered?.();
           }
@@ -377,7 +379,9 @@ export class ComposerDictationOwner extends EventTarget {
               return;
             }
             try {
-              return this.options.onError(message, { kind: "interrupted", preservesText });
+              if (!session.failureMessage) {
+                this.options.onError(message, { kind: "interrupted", preservesText });
+              }
             } finally {
               if (this.session === session) {
                 void this.stop({ commit: true });
@@ -397,6 +401,7 @@ export class ComposerDictationOwner extends EventTarget {
           sessionKey,
           fastFirstFrame: true,
           recovery: this.options.recovery,
+          recordingNumber: commits.nextRecordingNumber++,
         },
       );
       this.session = session;
@@ -445,8 +450,11 @@ export class ComposerDictationOwner extends EventTarget {
     const committed = this.commits!.add(
       session,
       async (lateTranscript) => {
+        if (!lateTranscript) {
+          this.pendingCommitsChanged();
+          return false;
+        }
         if (
-          !lateTranscript ||
           !wasActive ||
           this.disposed ||
           !this.options.enabled ||
@@ -476,11 +484,11 @@ export class ComposerDictationOwner extends EventTarget {
         return true;
       },
       result,
-    ).then((result) => {
+    ).then((outcome) => {
       this.releasePlayback();
       this.pendingCommitsChanged();
       this.recovery?.controller?.resume();
-      return result;
+      return outcome;
     });
     this.pendingCommitsChanged();
     return committed;
