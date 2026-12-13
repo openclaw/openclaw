@@ -36,7 +36,6 @@ it.each([
     expected: { autonomous: { mode: "auto" } },
   },
   {
-    // Releases from 2026.10.1 ignored this entry while Workshop was built in.
     name: "a stale plugin entry from before Workshop moved into core",
     workshop: { autonomous: { mode: "off" } },
     staleEntry: { enabled: false, config: { legacySetting: true } },
@@ -55,17 +54,14 @@ it.each([
       const saved = await repair(configPath);
 
       expect(saved.skills).toEqual({ load: { watch: false } });
-      // The plugin owns the skill_workshop tool, so Doctor's tool-config auto-enable marks it on.
       expect(saved.plugins.entries["skill-workshop"]).toEqual({ enabled: true, config: expected });
       expect(saved.meta.migrations.skillWorkshopPlugin).toBe(true);
       const snapshot = await readConfigFileSnapshot();
       expect(snapshot.valid, JSON.stringify(snapshot.issues)).toBe(true);
-      // The runtime reads the moved settings from the plugin's own config path.
       expect(
         snapshot.config.plugins?.entries?.["skill-workshop"]?.config?.autonomous,
       ).toMatchObject(expected.autonomous);
 
-      // A second Doctor run finds nothing left to move.
       const again = await repair(configPath);
       expect(again.plugins.entries["skill-workshop"]).toEqual({ enabled: true, config: expected });
       expect(again.skills).toEqual({ load: { watch: false } });

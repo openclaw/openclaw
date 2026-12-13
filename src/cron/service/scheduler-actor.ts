@@ -65,8 +65,6 @@ function executeScheduler(
   if (connection.lease) {
     return connection.lease.execute(command);
   }
-  // Disabled scheduling needs reconciliation, but no timer that pins the native actor.
-  // Serialize each borrow through Stop so one finalizer cannot remove its successor.
   const pending = connection.pending
     .catch(() => {})
     .then(async () => {
@@ -76,8 +74,6 @@ function executeScheduler(
       const lease = connection.acquireLease();
       connection.borrowedLease = lease;
       try {
-        // A prior borrow may have retired the actor. With automatic runs disabled,
-        // Start performs the same snapshot/settlement work as Refresh without catch-up.
         return await lease.execute({ type: "cron.schedulerStart", input: command.input });
       } finally {
         try {
@@ -235,12 +231,9 @@ export async function startCronScheduler(
     state.schedulerStarted = true;
     const publishedRevision = await publish(state, result, observedRevision);
     await locked(state, () => launchCronRunQueueResult(state, result, context, publishedRevision));
-    // The run queue owns accepted execution and shutdown settlement. Recovery must
-    // release its busy owner so another native loss can reconnect while jobs run.
     if (!waitForStartupRuns) {
       return;
     }
-    // Readiness observers keep queued custody without holding Gateway initialization.
     const preparingReceiptIds = new Set(
       result.preparing.map(({ runReceipt }) => runReceipt.receiptId),
     );
@@ -268,8 +261,6 @@ function recoverCronScheduler(state: CronServiceState): void {
   recoveries.add(state);
   const generation = state.lifecycleGeneration;
   const recovery = runInDetachedAsyncContext(async () => {
-    // Other borrowers keep a dead store published until they settle, so a
-    // replacement can lose its worker at once; retry until a live store answers.
     for (let retryMs = 250; ; retryMs = Math.min(retryMs * 2, 30_000)) {
       const lost = connections.get(state);
       const current = () =>
@@ -287,8 +278,6 @@ function recoverCronScheduler(state: CronServiceState): void {
         if (!current()) {
           return;
         }
-        // Keep the retired slot while paused; resume can request the same recovery.
-        // Join native settlement and host publication before registering another actor.
         await closeConnection(state, lost, true, true);
         if (!current()) {
           return;
@@ -298,7 +287,6 @@ function recoverCronScheduler(state: CronServiceState): void {
         try {
           await startCronScheduler(state, new Set(), false);
         } catch (error) {
-          // Failed startup removed its own connection; keep the lost slot for the next attempt.
           if (!connections.has(state)) {
             connections.set(state, lost);
           }
@@ -325,7 +313,6 @@ function recoverCronScheduler(state: CronServiceState): void {
   state.schedulerDrain = Promise.all([state.schedulerDrain, recovery]).then(() => undefined);
 }
 
-/** The worker decides which slots are due; the host only launches committed requests. */
 function tickCronScheduler(state: CronServiceState): Promise<void> {
   const connection = connections.get(state);
   if (!connection?.lease || state.stopped || state.schedulingPaused) {
@@ -392,7 +379,6 @@ async function runCronSchedulerTick(
   }
 }
 
-/** Queue a config/row notification after the current host mutation releases its lock. */
 export function refreshCronScheduler(state: CronServiceState): void {
   const connection = connections.get(state);
   if (!connection || state.stopped) {
@@ -409,7 +395,6 @@ export function refreshCronScheduler(state: CronServiceState): void {
   connection.refreshAfter = operation;
   void operation
     .then(async () => {
-      // Share only notifications before capture, behind this same mutation boundary.
       if (connection.refreshAfter === operation) {
         connection.refreshAfter = undefined;
       }

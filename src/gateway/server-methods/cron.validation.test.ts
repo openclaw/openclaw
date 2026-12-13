@@ -1,6 +1,4 @@
 import { performance } from "node:perf_hooks";
-// Cron validation tests cover channel target validation against plugin
-// prefixes/aliases and runtime config for cron delivery destinations.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -2025,8 +2023,6 @@ describe("cron method validation", () => {
     createCronJob({ failureAlert: legacyWebhook }),
   );
 
-  // An explicit job channel selects announce routing ahead of the global
-  // webhook destination, so the canonical resolver must validate it.
   failureAlertUpdateRejected(
     "validates an explicit failureAlert channel ahead of a global webhook on cron.update",
     { failureAlert: { channel: "C0EXAMPLE01", to: "https://example.invalid/hook" } },
@@ -2043,8 +2039,6 @@ describe("cron method validation", () => {
     globalFailureAlertConfig(slackConfig(), { enabled: true, mode: "webhook" }),
   );
 
-  // Route-backed alerts are already active by default, so a threshold-only edit
-  // must not revalidate a legacy channel that the patch does not change.
   failureAlertUpdateAccepted(
     "does not revalidate a route-backed legacy channel for a threshold-only edit",
     { failureAlert: { after: 3 } },
@@ -2087,8 +2081,6 @@ describe("cron method validation", () => {
     }),
   );
 
-  // Creation records no host inference account for a CLI-backed model, so an
-  // edit must accept the same model ref instead of demanding a stored account.
   const cliBackedModelRef = "anthropic/claude-sonnet-4-6";
   const embeddedModelRef = "anthropic/claude-opus-4-6";
   function cliBackedModelConfig(runtime = "claude-cli"): OpenClawConfig {
@@ -2182,7 +2174,6 @@ describe("cron method validation", () => {
         });
       } else {
         expectCronSuccess(respond);
-        // The reminder keeps its definition; only an older recorded account is removed.
         expect(context.cron.updateWithPrecondition).toHaveBeenCalledWith(
           "cron-1",
           {},
@@ -2583,8 +2574,6 @@ describe("cron method validation", () => {
     });
 
     it("rejects a contradictory explicit agentId + agent-prefixed sessionKey pair", async () => {
-      // The cron target resolver treats agentId as authoritative; a
-      // contradictory pair would silently wake a lane the caller never named.
       const { context, respond } = await invokeWake({
         mode: "now",
         text: "ping",

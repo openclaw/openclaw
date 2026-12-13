@@ -1,4 +1,3 @@
-// Install the shared GitHub fixture before loading the registered action owners.
 // oxfmt-ignore
 import { interruptCanonicalWorkspaceAcceptance, bindFixtureRuntime, admitSharedParent, fixture, mocks, observeManagedLayoutCaptures } from "./github-pr-workspace-preparation.test-support.js";
 import { randomUUID } from "node:crypto";
@@ -122,7 +121,6 @@ describe("existing PR preparation through the registered agent action", () => {
       const f = await fixture({ empty });
       await f.invoke();
       await fs.writeFile(path.join(f.projection, "pr.txt"), "guest edit after the import\n");
-      // A restart after the PR files were installed leaves the binding without its completion.
       const scope = { agentId: "main", sessionKey: f.session.sessionKey };
       await patchSessionEntryCore(scope, (entry) => ({
         worktree: {
@@ -264,7 +262,6 @@ describe("existing PR preparation through the registered agent action", () => {
         (await f.guestGit("diff", "--cached", "--name-only", f.commonAncestor)).split("\n"),
       ).toContain("pr.txt");
 
-      // Work produced after this PR is accepted belongs to its continuation.
       await fs.writeFile(path.join(f.projection, "guest-commit.txt"), "unpublished guest commit\n");
       await f.guestGit("add", "guest-commit.txt");
       await f.guestGit("commit", "-m", "Guest work after PR preparation");
@@ -335,7 +332,6 @@ describe("existing PR preparation through the registered agent action", () => {
           "newer remote PR work\n",
         );
       }
-      // Publication accepts only the head this preparation integrated.
       await f.advanceHead({ "newest-pr.txt": "unaccepted remote PR work\n" });
       await expect(
         f.invoke({ action: "publish", pullRequestUrl: undefined }),
@@ -350,7 +346,6 @@ describe("existing PR preparation through the registered agent action", () => {
         status: "refreshed",
         baseCommit: f.pr.base.sha,
       });
-      // Updating the base does not accept a different writer's remote PR head.
       await expect(
         f.invoke({ action: "publish", pullRequestUrl: undefined }),
       ).resolves.toMatchObject({
@@ -431,7 +426,6 @@ describe("existing PR preparation through the registered agent action", () => {
     expect(f.writes).toEqual([]);
   });
 
-  // Git does not track empty directories, so an authored empty directory is not refused as work.
   it.each(["clean", "authored directory", "cache-only directory"] as const)(
     "admits only pristine source after native managed sandbox layout (%s)",
     async (contents) => {
@@ -445,7 +439,6 @@ describe("existing PR preparation through the registered agent action", () => {
         docker: { user: "1000:1000" },
       };
       using gatewayOwner = acquireSandboxGatewayOwner(process.env.OPENCLAW_STATE_DIR!);
-      // Only container transport is synthetic; layout, projection and source import stay real.
       const create = vi
         .spyOn(sandboxBackend, "createSandboxBackend")
         .mockResolvedValue(f.sandbox.backend!);
@@ -601,7 +594,6 @@ describe("existing PR preparation through the registered agent action", () => {
       await expect(fs.stat(path.join(f.projection, "pr.txt"))).rejects.toMatchObject({
         code: "ENOENT",
       });
-      // Restore only this rejected fixture change before exercising the next independent input.
       if (condition === "staged-only") {
         await f.guestGit("restore", "--staged", "artifact.txt");
       } else if (condition === "dirty") {
@@ -666,8 +658,6 @@ describe("existing PR preparation through the registered agent action", () => {
     expect(f.externalWrites).toEqual([]);
   });
 
-  // Authority is checked once when preparation starts; a revocation during an in-flight
-  // transfer applies to the next request.
   it.each(["authorized", "wrong author", "aborted", "sharing"])(
     "keeps private source transfer on its bound requester and destination (%s)",
     async (variant) => {
@@ -877,7 +867,6 @@ describe("existing PR preparation through the registered agent action", () => {
       expect(await f.git("rev-parse", "ORIG_HEAD")).toBe(originalHead);
       expect(await f.git("show", "ORIG_HEAD:newer-base.txt")).toBe("base advanced after PR");
       if (boundRuntime) {
-        // Canonical acceptance precedes the guest freeze for projection application.
         expect(runtime?.isPaused()).toBe(false);
         await fs.writeFile(path.join(f.projection, "during-install.txt"), "later guest write\n");
       }

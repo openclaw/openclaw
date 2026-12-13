@@ -10,8 +10,6 @@ if (!directory) {
   throw new Error("Retired checkout path is required");
 }
 
-// 2026-11-20: one 392s removal stalled writers below the reservation watermark.
-// Exit 75 yields the remaining tree to the serialized owner for another pass.
 const deadline = process.platform === "linux" ? performance.now() + 30_000 : Infinity;
 const hasIoPressure = createHostIoPressureProbe(directory, process.argv[3] === "resume");
 let entries = 0;
@@ -21,8 +19,6 @@ const MAX_BYTES = 8 * 1024 * 1024;
 const removalRoot = fs.lstatSync(directory, { throwIfNoEntry: false });
 const canonicalRemovalRoot = removalRoot?.isDirectory() ? fs.realpathSync(directory) : undefined;
 
-// Bound metadata bursts even before PSI or commit counters report distress.
-// A single oversized file cannot be split: unlink it alone, then pause.
 async function remove(target: string): Promise<boolean> {
   if (performance.now() >= deadline) {
     return false;
@@ -32,10 +28,7 @@ async function remove(target: string): Promise<boolean> {
     return true;
   }
   if (stat.isDirectory()) {
-    // Go module caches and pnpm stores leave read-only directories. Restore write access
-    // only on directories this user owns, never on files (pnpm hardlinks them to its store).
     if ((stat.mode & 0o200) === 0 && stat.uid === process.getuid?.()) {
-      // Pin the directory so a replaced leaf cannot chmod a symlink target.
       const fd = fs.openSync(
         target,
         fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
@@ -98,7 +91,6 @@ try {
     process.exitCode = 75;
   }
 } catch (error) {
-  // Preserve the parent's existing permission-repair classification across exec.
   if (isWorktreePermissionError(error)) {
     throw new Error("Retired checkout permission denied", { cause: error });
   }

@@ -12,7 +12,6 @@ import {
 } from "../../sessions/session-controller.wait.js";
 import type { ReplyTurnAdmissionParams } from "./reply-turn-admission.types.js";
 
-/** Observe the captured controller's custody; the admission owner decides wait policy. */
 export function createReplyTurnAdmissionWaiter(
   controller: SessionControllerEntry,
   params: Pick<ReplyTurnAdmissionParams, "sessionKey" | "runId" | "upstreamAbortSignal">,
@@ -51,8 +50,6 @@ export function createReplyTurnAdmissionWaiter(
       observedInputs?: readonly SessionControllerInput[],
     ): Promise<boolean> {
       using _ = observeDiagnosticsTimelinePhases("reply.admission.inputs_wait");
-      // Raw preparation can own the mailbox before an active operation exists.
-      // Fencing may admit a successor while the old producer retains cleanup custody.
       const changed = lifecycle(controller).changed.promise;
       const inputs =
         observedInputs ??

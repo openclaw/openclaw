@@ -10,7 +10,6 @@ import {
   withMentionInbox,
 } from "./mention-inbox.test-support.js";
 
-// Exercise the existing retention boundary with a small real store, not 10,000 worker reads.
 vi.mock("./mention-inbox-store.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./mention-inbox-store.js")>()),
   MAX_MENTION_SOURCES: 3,

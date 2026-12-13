@@ -7,7 +7,6 @@ import {
 } from "./media-generation-activity.js";
 import type { MediaGenerationTaskHandle } from "./tools/media-generate-background-completion.js";
 
-/** Literal completion handles in transport tests still need real native admission. */
 export function admitMediaHandle<
   T extends Omit<MediaGenerationTaskHandle, "detach" | "acceptedOperation"> & { detach?: boolean },
 >(
@@ -46,7 +45,6 @@ export function admitMediaHandle<
   };
 }
 
-/** Reset the existing owner's maps without replacing the shared singleton. */
 export function resetGeneratedMediaTaskActivityForTests(): void {
   const state: unknown = Reflect.get(globalThis, Symbol.for("openclaw.mediaGenerationOperations"));
   if (!state || typeof state !== "object") {

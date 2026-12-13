@@ -36,13 +36,11 @@ import { projectOwner } from "../lib/reactive/projection.ts";
 import { themeBrandingProjection } from "../lib/reactive/theme-branding.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
+  createSettingsSearchTextMatcher,
   settingsNavigationLabelForRoute,
   settingsNavigationOwnerRoute,
-} from "../lib/settings-navigation.ts";
-import {
-  createSettingsSearchTextMatcher,
   settingsSearchTitleRank,
-} from "../lib/settings-search-text.ts";
+} from "../lib/settings-navigation.ts";
 import type { AgentSelectOption } from "./agent-select-types.ts";
 import type { GatewayStatusProps } from "./gateway-status.ts";
 import { isIconName } from "./icon-data.ts";

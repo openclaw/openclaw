@@ -69,7 +69,6 @@ it.skipIf(process.platform !== "win32")(
             schedule: { kind: "at", at: new Date().toISOString() },
             sessionTarget: "main",
             wakeMode: "next-heartbeat",
-            // Exercise receipt ownership without waiting for a session to adopt a reminder.
             payload: { kind: "script", script: "return {};", toolsAllow: [] },
           },
           { signal },
@@ -77,7 +76,6 @@ it.skipIf(process.platform !== "win32")(
         jobId = job.id;
         signal.throwIfAborted();
 
-        // History is recorded before receipt finalization; the finished event follows its commit.
         const terminal = earlyFinishes.get(jobId) ?? (await withinTest(finished.promise, signal));
 
         signal.throwIfAborted();

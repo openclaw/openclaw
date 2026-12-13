@@ -16,7 +16,6 @@ import {
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 vi.hoisted(() => {
-  // The custody runner can preload these owners before the Windows path mock.
   vi.resetModules();
 });
 
@@ -27,7 +26,6 @@ vi.mock("node:path", async (importOriginal) => {
 
 beforeEach(() => {
   mockProcessPlatform("win32");
-  // These locators are synthetic; canonical-root cases supply their own observed root.
   vi.spyOn(pathExistence, "resolveIdentityPathViaExistingAncestorSync").mockImplementation(
     (root) => root,
   );

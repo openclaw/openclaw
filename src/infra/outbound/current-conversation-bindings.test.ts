@@ -210,7 +210,6 @@ it("inspects expired ownership without deleting the durable row", async () => {
     status: "available",
     binding: null,
   });
-  // Rewinding exposes whether inspection pruned the existing SQLite row.
   vi.setSystemTime(new Date(1_000_500));
   expect(resolveWorkspace("user:inspection")).not.toBeNull();
 });
@@ -323,7 +322,6 @@ it("touches the latest committed target and complete opaque metadata", async () 
 
 it("does not persist or publish a rejected synchronous generic touch", async () => {
   const conversation = workspaceConversation("user:held");
-  // An account-policy binding now owns the conversation the stale generic ID names.
   seedPersisted(persistedRecord(conversation, { bindingId: "default:user:held" }));
   const rows = openOpenClawStateDatabase().db.prepare(
     "SELECT * FROM current_conversation_bindings ORDER BY binding_key",

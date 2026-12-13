@@ -166,7 +166,6 @@ export function registerGatewayStartupFailureSettlementTests(
         onRestartStartupFailure,
       });
       await expect(loop).rejects.toBe(failure);
-      // Stop records its own clean_stop; the failed startup must still be accounted for.
       expect(completeBoot).toHaveBeenCalledWith({
         outcome: "startup_failed",
         reason: failure.message,

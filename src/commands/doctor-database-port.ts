@@ -103,8 +103,6 @@ async function preflight(ctx: Context, options: DatabasePortOptions) {
   const authored = current.snapshot.authoredConfig ?? current.snapshot.sourceConfig;
   const canonical = normalizeLegacyWorkboardDatabaseConfig(authored, ctx.env);
   if (!options.dryRun && canonical !== authored) {
-    // Capture/recovery must start with explicit intent: publication removes the
-    // legacy anchor, including when the port is interrupted before config commit.
     await writeConfigFile(canonical, {
       ...current.writeOptions,
       baseSnapshot: current.snapshot,
@@ -126,7 +124,6 @@ async function preflight(ctx: Context, options: DatabasePortOptions) {
   const from = engines[ctx.family ?? "state"],
     to = options.to!;
   if (getDatabaseEngineInput("state")) {
-    // Both migration gates and resource discovery need cold PostgreSQL facts from a worker.
     const activate = await preparePluginMetadataMachineStateAsync({
       env: ctx.env,
       stateDir: ctx.stateDir,
@@ -167,7 +164,6 @@ async function preflight(ctx: Context, options: DatabasePortOptions) {
   const stores = selected.filter((file) => !localCompanions.has(file));
   const outOfScope: { path: string; engine: DatabaseEngineId }[] = [];
   const inspected = new Map<string, DatabasePortInspection>();
-  // Admit the shared target before its exact local companion can leave the portable set.
   for (const file of all.filter((candidate) => !localCompanions.has(candidate))) {
     ctx.target = file;
     privatePaths(ctx, [file]);
@@ -485,7 +481,6 @@ async function switchConfig(ctx: Context, restoring: boolean) {
         skipRuntimeSnapshotRefresh: true,
         beforeCommit: async () => {
           await publishStores(ctx);
-          // Source reads are finished; every config publication effect now belongs to the target.
           await selectDatabasePortEngine(
             ctx,
             current.snapshot.config,
@@ -553,7 +548,6 @@ async function finishPort(ctx: Context, config: OpenClawConfig, restoring: boole
   );
   try {
     const preparingRollback = restoring && manifest(ctx).state === "preparing";
-    // Reverse recovery can already have SQLite config while its PG originals need restoration.
     if (!preparingRollback || manifest(ctx).direction.from === "postgres") {
       ctx.engineSelection.postgres ??= await resolveDatabaseEngineInput(
         postgresConfig(config),
@@ -617,7 +611,6 @@ async function loadRecovery(ctx: Context) {
     ctx.inputs.stores.length !== saved.targets.length ||
     saved.targets.some((target, index) => {
       const file = ctx.inputs?.stores[index]?.original.path;
-      // Agents can live outside the state root; require the manifest-bound private input.
       return !file || file !== livePath(target);
     })
   ) {
