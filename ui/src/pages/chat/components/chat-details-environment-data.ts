@@ -23,12 +23,15 @@ export function detailsEnvironmentWork<
   >,
 >(candidate: Work | undefined): Work | undefined {
   const publication = candidate?.publication;
-  // A live PR replaces the branch unless an unresolved publication still needs attention.
+  const published = publication?.result?.status === "published";
+  // A live PR replaces the branch unless a pending, failed or uncertain publication needs attention.
+  // The pane's presentation already retired a receipt whose PR closed, merged or was hidden, or
+  // whose branch moved, so a published receipt here is live.
   if (
     !candidate ||
-    publication?.result?.status === "published" ||
+    published ||
     (!candidate.branch &&
-      !publication?.locked &&
+      !retainedPublication(publication) &&
       candidate.pullRequests.some((pr) => pr.state === "open" || pr.state === "draft"))
   ) {
     return undefined;

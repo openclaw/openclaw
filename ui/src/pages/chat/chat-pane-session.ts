@@ -30,6 +30,7 @@ import {
   chatPullRequestId,
   dismissChatPullRequest,
   listDismissedChatPullRequests,
+  publicationPullRequestTarget,
 } from "./components/chat-pull-requests.ts";
 import { scheduleControlUiAfterPaint } from "./performance.ts";
 
@@ -194,23 +195,6 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
         pullRequestEpoch,
       );
     }
-    const published =
-      this.publication.binding?.result?.status === "published"
-        ? this.publication.binding?.result
-        : undefined;
-    const publishedPullRequest = published
-      ? result.pullRequests.find((pullRequest) => pullRequest.url === published.url)
-      : undefined;
-    if (
-      result.branch &&
-      published &&
-      (result.branch.branch !== published.branch ||
-        (publishedPullRequest &&
-          publishedPullRequest.state !== "open" &&
-          publishedPullRequest.state !== "draft"))
-    ) {
-      this.publication.binding?.reset();
-    }
     return refreshAdmitted;
   }
 
@@ -229,10 +213,21 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
   protected readonly dismissSessionPullRequest = (
     pullRequest: Parameters<typeof chatPullRequestId>[0],
   ): void => {
-    this.dismissSessionPullRequestId(chatPullRequestId(pullRequest));
+    const id = chatPullRequestId(pullRequest);
+    // Hiding a PR also retires the receipt that names it, or the receipt returns once the PR leaves the list.
+    const publication = this.publication.binding?.view();
+    const target = publicationPullRequestTarget(publication);
+    if (target && chatPullRequestId(target) === id) {
+      publication?.dismiss();
+    }
+    this.dismissSessionPullRequestId(id);
   };
 
   protected readonly dismissSessionPullRequestsBranch = (branch: ControlUiSessionBranch): void => {
+    // Hiding the branch also hides its failed publication, which would otherwise keep it shown.
+    if (this.publication.binding?.view()?.result?.status === "failed") {
+      this.publication.binding.view()?.dismiss();
+    }
     this.dismissSessionPullRequestId(chatBranchId(branch));
   };
 

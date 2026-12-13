@@ -727,7 +727,7 @@ it.each([false, true])(
     const element = await mount({
       detailsWorkspace: { root: "/synthetic/project", label: "project", branch: branch.branch },
       pullRequestsBranch: branch,
-      githubPublication: publication({ onPublish }),
+      githubPublication: publication({ publish: onPublish }),
       onOpenSessionDiff,
     });
     element.desktop = desktop;
@@ -815,14 +815,16 @@ it("keeps local Changes after publication and accepts a confirmed clean working 
   );
 });
 
-it("keeps unresolved publication recovery and a different unpublished branch available", async () => {
+it("keeps failed and in-flight publication and a different unpublished branch available", async () => {
+  const publisher = { source: "system-configured", accountId: 1, login: "system-bot" } as const;
   const failed = publication({
     result: {
       requestId: "failed",
       status: "failed",
+      publisher,
       code: "unavailable",
       message: "Publication failed.",
-      nextAction: "Check publication.",
+      nextAction: "Retry publication.",
     },
   });
   const element = await mount({
@@ -831,14 +833,25 @@ it("keeps unresolved publication recovery and a different unpublished branch ava
     githubPublication: failed,
   });
   const environment = element.querySelector('[data-details-group="environment"]')!;
-  expect(environment.querySelector(".chat-pr__publication-actions")).toBeNull();
+  // The live PR does not hide the failure or its Retry.
+  await waitForSolid(() =>
+    expect(environment.querySelector(".chat-pr__create")?.textContent).toBe("Retry"),
+  );
+  expect(environment.querySelector(".chat-pr__publication-status")?.textContent).toBe(
+    "Couldn’t publish: Retry publication.",
+  );
   await updateDetails(element, {
     githubPublication: publication({
-      locked: true,
+      result: { requestId: "pending", status: "publishing", publisher, message: "Pushing." },
     }),
   });
   await waitForSolid(() =>
-    expect(environment.querySelector(".chat-pr__create")?.textContent).toBe("Check publication"),
+    expect(environment.querySelector(".chat-pr__create")?.textContent).toBe("Publishing…"),
+  );
+  // A publish whose outcome is unknown keeps its locked Retry beside the live PR.
+  await updateDetails(element, { githubPublication: publication({ unconfirmed: true }) });
+  await waitForSolid(() =>
+    expect(environment.querySelector(".chat-pr__create")?.textContent).toBe("Retry"),
   );
   await updateDetails(element, {
     githubPublication: failed,

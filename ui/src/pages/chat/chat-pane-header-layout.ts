@@ -138,11 +138,10 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
       publication: chatProps.githubPublication
         ? {
             // One PR keeps one pill: once its PR is listed, the PR pill continues the lifecycle.
-            eligible: Boolean(
+            eligible:
               ((!chatProps.pullRequestsBranchDismissed && chatProps.pullRequestsBranch) ||
                 retainedPublication(chatProps.githubPublication)) &&
               !publicationPullRequest(chatProps.githubPublication, chatProps.pullRequests ?? []),
-            ),
             onOpen: (source) =>
               openDetailsPage(
                 { kind: "publication" },

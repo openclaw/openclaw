@@ -27,7 +27,7 @@ import {
   readSessionProgressCard,
   sessionProgressCardsForGateway,
 } from "../../lib/session-progress-cards.ts";
-import type { GitHubPublicationBinding } from "../../lib/sessions/session-capability.ts";
+import type { GitHubPublicationBinding } from "../../lib/sessions/github-publication-owner.ts";
 import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,

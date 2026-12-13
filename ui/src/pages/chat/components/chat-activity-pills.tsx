@@ -281,40 +281,34 @@ function pullRequestView(
 }
 
 function publicationView(view: GitHubPublicationView): PillView {
-  if (view.activity !== null) {
+  if (view.busy) {
     return {
-      label:
-        view.activity === "read"
-          ? view.result || view.locked
-            ? t("chat.activityPills.publication.verifying")
-            : t("chat.activityPills.publication.checkingOptions")
-          : t("chat.activityPills.publication.publishing"),
+      label: t(
+        view.busy === "loading"
+          ? "chat.activityPills.publication.checkingOptions"
+          : "chat.activityPills.publication.publishing",
+      ),
       icon: "gitPullRequest",
       badge: { icon: "spinner", tone: "normal", label: t("chat.activityPills.pending") },
     };
   }
-  if (view.optionsUnavailable) {
+  if (view.error) {
     return {
       label: t("chat.activityPills.publication.unavailable"),
       icon: "gitPullRequest",
       badge: {
         icon: "alertTriangle",
         tone: "warn",
-        label: t("chat.activityPills.publication.discoveryUnavailable"),
+        label: t("githubPublication.statusUnavailable"),
       },
       attention: true,
     };
   }
-  // A failed verification must stay visible over the retained request/result.
-  if (view.error || (view.locked && !view.result)) {
+  if (view.unconfirmed) {
     return {
       label: t("chat.activityPills.publication.unconfirmed"),
       icon: "gitPullRequest",
-      badge: {
-        icon: "alertTriangle",
-        tone: "warn",
-        label: t("chat.activityPills.publication.verifyBeforeRetry"),
-      },
+      badge: { icon: "alertTriangle", tone: "warn", label: t("common.retry") },
       attention: true,
     };
   }

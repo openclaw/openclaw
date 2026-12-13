@@ -13,11 +13,10 @@ import type { PresentationValue } from "../../../lib/presentation.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import { sessionPullRequestStateIcons } from "../../../lib/session-pull-request-presentation.ts";
-import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import { HoverMarquee } from "../../../lib/solid/hover-marquee.tsx";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { ChatCiAutomationPanel, ChatCiDetailsPanel } from "./chat-ci-panels.tsx";
-import { GitHubPublicationAction, GitHubPublicationDetails } from "./chat-github-publication.tsx";
+import { GitHubPublication } from "./chat-github-publication.tsx";
 import { PullRequestActions } from "./chat-pull-request-actions.tsx";
 import { ChatPullRequestChecks } from "./chat-pull-request-checks.tsx";
 import { chatPullRequestRows, type PullRequestRowEntry } from "./chat-pull-request-rows.ts";
@@ -203,14 +202,27 @@ export function ChatPullRequestsContent(props: ChatPullRequestsProps) {
             }
           >
             {(publication) => (
-              <GitHubPublicationAction publication={publication()} presented={props.presented} />
+              <GitHubPublication
+                publication={publication()}
+                hideLabel={t("chat.pullRequests.dismissBranch", {
+                  branch: childProps.branch?.branch ?? "",
+                })}
+                onHide={
+                  childProps.branch && !workPublished() && props.onDismissBranch
+                    ? () => childProps.branch && props.onDismissBranch?.(childProps.branch)
+                    : undefined
+                }
+              />
             )}
           </Show>
-          <Show when={childProps.branch && !workPublished() && props.onDismissBranch}>
+          <Show
+            when={
+              !props.publication && childProps.branch && !workPublished() && props.onDismissBranch
+            }
+          >
             <button
               class="chat-pr__dismiss"
               type="button"
-              disabled={props.publication?.activity != null}
               aria-label={t("chat.pullRequests.dismissBranch", {
                 branch: childProps.branch?.branch ?? "",
               })}
@@ -224,9 +236,6 @@ export function ChatPullRequestsContent(props: ChatPullRequestsProps) {
             </button>
           </Show>
         </span>
-        <Show when={props.publication}>
-          {(publication) => <GitHubPublicationDetails publication={publication()} />}
-        </Show>
       </article>
     );
   }
@@ -263,7 +272,9 @@ export function ChatPullRequestsContent(props: ChatPullRequestsProps) {
               </For>
               <Show when={recovery()}>
                 {(publication) => (
-                  <PublicationRecovery publication={publication()} presented={props.presented} />
+                  <div class="chat-pr__publication-recovery">
+                    <GitHubPublication publication={publication()} />
+                  </div>
                 )}
               </Show>
             </>
@@ -287,10 +298,10 @@ function PullRequestRow(props: {
   };
   let row: HTMLElement | undefined;
   const dismissLabel = () => t("chat.pullRequests.dismiss", { reference: props.entry.reference });
-  const disabled = () => props.published && props.owner.publication?.activity !== null;
+  const disabled = () => props.published && Boolean(props.owner.publication?.busy);
   const dismiss = () => {
     if (props.published) {
-      void props.owner.publication?.onNewAction?.();
+      props.owner.publication?.dismiss();
     }
     const pullRequest = props.entry.request;
     if (pullRequest) {
@@ -422,31 +433,5 @@ function PullRequestRow(props: {
         />
       </Show>
     </article>
-  );
-}
-
-function PublicationRecovery(props: {
-  publication: GitHubPublicationView;
-  presented?: PresentationValue;
-}) {
-  const failed = () => props.publication.result?.status === "failed";
-  const content = () => (
-    <div class="chat-pr__publication-recovery">
-      <GitHubPublicationDetails publication={props.publication} inline={failed()} />
-      <Show when={props.publication.result?.status !== "published"}>
-        <div>
-          <GitHubPublicationAction publication={props.publication} presented={props.presented} />
-        </div>
-      </Show>
-    </div>
-  );
-  // A session receipt has no proven relationship to any listed PR.
-  return (
-    <Show when={failed()} fallback={content()}>
-      <details class="chat-pr__publication-history">
-        <summary>{t("githubPublication.failedAttempt")}</summary>
-        {content()}
-      </details>
-    </Show>
   );
 }

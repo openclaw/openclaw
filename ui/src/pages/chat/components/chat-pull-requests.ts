@@ -25,11 +25,12 @@ export function chatBranchId(branch: ControlUiSessionBranch): string {
   return `${branch.owner}/${branch.repo}`.toLowerCase() + `@${branch.branch}`;
 }
 
+/** An outcome that needs the publication surface; published PRs continue as PR rows. */
 export function retainedPublication(publication: GitHubPublicationView | undefined) {
-  return (
-    publication?.result ||
-    publication?.locked ||
-    (publication?.error && !publication.optionsUnavailable)
+  return Boolean(
+    publication?.error ||
+    publication?.unconfirmed ||
+    (publication?.result && publication.result.status !== "published"),
   );
 }
 
@@ -54,6 +55,28 @@ export function publicationPullRequest(
   return id ? pullRequests.find((pr) => chatPullRequestId(pr) === id) : undefined;
 }
 
+/** A receipt is finished once its PR merged or closed, or the checkout moved to another branch. */
+export function presentedPublication(
+  publication: GitHubPublicationView | undefined,
+  pullRequests: readonly ControlUiSessionPullRequest[],
+  branch: ControlUiSessionBranch | undefined,
+  dismissedPullRequests: ReadonlySet<string>,
+): GitHubPublicationView | undefined {
+  const result = publication?.result;
+  if (!publication || result?.status !== "published") {
+    return publication;
+  }
+  const state = publicationPullRequest(publication, pullRequests)?.state;
+  const moved = branch !== undefined && branch.branch !== result.branch;
+  // A PR the viewer hid stays hidden after reload, listed or not; a receipt whose PR is
+  // simply not listed yet still shows.
+  const target = publicationPullRequestTarget(publication);
+  const hidden = target !== undefined && dismissedPullRequests.has(chatPullRequestId(target));
+  return state === "merged" || state === "closed" || moved || hidden
+    ? { ...publication, result: null }
+    : publication;
+}
+
 export function showWorkRow(
   props: Pick<ChatPullRequestsProps, "branch" | "branchDismissed" | "publication" | "pullRequests">,
 ): boolean {
@@ -62,10 +85,9 @@ export function showWorkRow(
     (!props.pullRequests.length &&
       (retainedPublication(props.publication) ||
         (!props.branchDismissed &&
-          (props.publication?.choosingNewPublication ||
-            (props.publication?.canPublishShared &&
-              !props.publication.canPublishPersonal &&
-              props.publication.options?.shared))))),
+          props.publication?.canPublishShared &&
+          !props.publication.canPublishPersonal &&
+          props.publication.options?.shared))),
   );
 }
 

@@ -190,8 +190,7 @@ openclaw-pending-session-create {
 .chat-workspace-conflict-notice:not([open]) .chat-workspace-conflict-notice__chevron,
 .chat-pr__checks[open] .chat-pr__checks-chevron svg,
 .chat-ci__job[open] > summary .chat-ci__chevron,
-.chat-ci__skipped[open] > summary .chat-ci__chevron,
-.chat-pr__publication-status[open] .chat-pr__publication-chevron {
+.chat-ci__skipped[open] > summary .chat-ci__chevron {
   transform: rotate(180deg);
 }
 
@@ -1338,8 +1337,7 @@ openclaw-pending-session-create {
 }
 .chat-pr__checks-chevron svg,
 .chat-ci__chevron svg,
-.chat-ci__job-link svg,
-.chat-pr__publication-chevron svg {
+.chat-ci__job-link svg {
   width: 12px;
   height: 12px;
 }
@@ -2310,6 +2308,7 @@ openclaw-chat-ci-details {
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
+  text-decoration: none;
   white-space: nowrap;
 }
 
@@ -2325,86 +2324,58 @@ openclaw-chat-ci-details {
   box-shadow: var(--focus-ring);
 }
 
-.chat-pr__publication-outcome {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  column-gap: 8px;
-  row-gap: 2px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.chat-pr__publication-note {
-  grid-column: 1 / -1;
-}
-
-.chat-pr__publication-status {
+.github-publication {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
   min-width: 0;
 }
 
-.chat-pr__publication-status > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 24px;
-  cursor: var(--cursor-action);
-  list-style: none;
-}
-
-.chat-pr__publication-status > summary::-webkit-details-marker {
-  display: none;
-}
-
-.chat-pr__publication-status > summary:hover {
-  color: var(--text);
-}
-
-.chat-pr__publication-status > summary:focus-visible {
-  border-radius: 4px;
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-
-.chat-pr__publication-status [role="alert"] {
-  color: var(--danger);
-}
-
-.chat-pr__publication-chevron {
-  display: inline-flex;
-}
-
-.chat-pr__publication-more {
-  display: grid;
-  gap: 2px;
-  padding: 2px 0 4px;
-  overflow-wrap: anywhere;
-}
-
-.chat-pr__publication-outcome .chat-pr__publication-refresh {
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
-  min-height: 24px;
-  padding: 4px;
-}
-
-.chat-pr__publication-history {
-  padding: 2px 12px;
+.chat-pr__publication-status {
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
   font-size: 12px;
+  line-height: 1.4;
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.chat-pr__publication-history > summary {
+/* Failure guidance and the details being confirmed must stay readable, not clipped. */
+.chat-pr__publication-status:is([role="alert"], [data-full]) {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.chat-pr__publication-status[role="alert"] {
   color: var(--danger);
-  cursor: var(--cursor-action);
 }
 
 .chat-pr__publication-recovery {
-  display: grid;
-  gap: 6px;
   padding: 6px 0;
+}
+
+.chat-pr-mobile__publication {
+  padding: 12px 16px;
+}
+
+/* The mobile page has room for one full-width action above its status line. */
+.chat-details .chat-pr-mobile__publication .chat-pr__publication-actions {
+  flex: 1 1 100%;
+}
+
+.chat-details .chat-pr-mobile__publication .chat-pr__publication-actions > .chat-pr__create {
+  flex: 1;
+  min-height: 40px;
+}
+
+.chat-pr-mobile__publication .chat-pr__publication-status {
+  text-align: start;
 }
 
 .chat-pr__dismiss {

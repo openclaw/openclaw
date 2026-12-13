@@ -81,6 +81,7 @@
 .chat-environment__branch-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-2);
   min-width: 0;
   padding-inline: calc(
@@ -99,8 +100,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.chat-environment__branch-controls > .chat-pr__publication-actions {
-  margin-inline-start: auto;
+.chat-environment__branch-controls > .github-publication {
+  flex: 1 1 auto;
 }
 
 .chat-details .chat-environment__branch .chat-environment__branch-name {

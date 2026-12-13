@@ -2,7 +2,10 @@ import type {
   ControlUiSessionBranch,
   ControlUiSessionPullRequest,
 } from "../../../../../src/gateway/control-ui-contract.js";
-import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import {
+  publicationChoices,
+  type GitHubPublicationView,
+} from "../../../lib/sessions/github-publication-owner.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";
 import { ChatPullRequestsContent } from "./chat-pull-requests-content.tsx";
@@ -25,25 +28,41 @@ export const pullRequest = fixture<ControlUiSessionPullRequest>(() => ({
   checksUrl: "https://github.com/openclaw/openclaw/pull/103469/checks",
 }));
 
-export const publication = fixture<GitHubPublicationView>(() => ({
-  readiness: { read: null, retired: new Promise(() => {}) },
-  activity: null,
+const publicationFixture = fixture<GitHubPublicationView>(() => ({
+  busy: null,
   canPublishShared: true,
   canPublishPersonal: true,
-  locked: false,
-  options: null,
-  selection: {
-    source: "shared",
-    expected: { source: "system-configured", accountId: 1, login: "system-bot" },
+  personalReady: true,
+  options: {
+    shared: { source: "system-configured", accountId: 1, login: "system-bot" },
+    personal: null,
+    pendingPersonal: null,
+    latestShared: null,
   },
+  source: "shared",
+  account: null,
   result: null,
   confirmation: null,
   error: null,
-  optionsUnavailable: false,
-  personalReady: true,
-  onPublish: () => {},
-  onRefresh: () => {},
+  unconfirmed: false,
+  select: () => {},
+  publish: () => {},
+  confirm: () => {},
+  dismiss: () => {},
+  refresh: () => {},
+  retry: () => {},
 }));
+
+/** Like the owner, the account defaults to the shown source's offer unless a test captures one. */
+export function publication(overrides: Partial<GitHubPublicationView> = {}): GitHubPublicationView {
+  const view = publicationFixture(overrides);
+  if ("account" in overrides) {
+    return view;
+  }
+  const { shared, personal } = publicationChoices(view);
+  const login = view.source === "personal" ? personal?.account.login : shared?.login;
+  return { ...view, account: login ?? null };
+}
 
 export const sessionBranch = fixture<ControlUiSessionBranch>(() => ({
   owner: "openclaw",

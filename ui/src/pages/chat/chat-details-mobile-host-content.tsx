@@ -440,8 +440,12 @@ function MobileHostContent(
         branch !== undefined &&
         details.pullRequestsBranch === branch &&
         !details.pullRequestsBranchDismissed &&
-        !retainedPublication(details.githubPublication) &&
-        details.githubPublication?.activity === null &&
+        // A failed outcome hides with its branch; an unanswered or unreadable one cannot.
+        (details.githubPublication?.result?.status === "failed" ||
+          !retainedPublication(details.githubPublication)) &&
+        !details.githubPublication?.error &&
+        !details.githubPublication?.unconfirmed &&
+        details.githubPublication?.busy === null &&
         Boolean(details.onDismissPullRequestsBranch);
       result.push({
         kind: "publication",
@@ -506,10 +510,6 @@ function MobileHostContent(
                 !details.onDismissPullRequest
               ) {
                 return;
-              }
-              // The receipt would otherwise reappear as this PR's pill.
-              if (publicationPullRequest(details.githubPublication, [request])) {
-                void details.githubPublication?.onNewAction?.();
               }
               details.onDismissPullRequest(request);
               if (props.host === owner.host && owner.host.destination === owner.destination) {

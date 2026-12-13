@@ -157,7 +157,6 @@ export function createSessionCapability(
         reconnectListRevision = null;
       }
     }
-    githubPublication.observeRows(next.result?.sessions ?? [], next.agentId);
     notifySubscribers();
   };
 
@@ -260,7 +259,6 @@ export function createSessionCapability(
       return projected;
     },
     onCanonicalList(result, requestRevision, agentId, observed) {
-      githubPublication.observeRows(observed?.sessions ?? result?.sessions ?? [], agentId);
       mutations.settlePrepared(result);
       for (const row of observed?.sessions ?? []) {
         thinkingClaims.settle(row, requestRevision, agentId);
@@ -441,7 +439,6 @@ export function createSessionCapability(
     roster.observeGateway(next, connectionChanged);
     cacheLifecycle.synchronize(next);
     connectionClient = next.client;
-    githubPublication.observeRows([]);
     if (connectionChanged) {
       if (identityChanged) {
         deletions.retireConnection(retainDeferredIntents);
@@ -534,7 +531,6 @@ export function createSessionCapability(
 
   const stopEvents = gateway.subscribeEvents((event) => {
     if (event.event === CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT) {
-      githubPublication.observePullRequests(event.payload);
       return;
     }
     const listInvalidated = isSessionListInvalidation(event);

@@ -26,7 +26,6 @@ import { projectChatFields } from "./chat-field-projection.ts";
 import {
   account,
   confirmation,
-  generation,
   options as publicationOptions,
   requestId,
   shared,
@@ -187,7 +186,7 @@ function createPublicationPane(
   const settled = async () => {
     await vi.waitFor(() => {
       pane.render();
-      expect(pane.chatProps?.githubPublication?.activity).toBeNull();
+      expect(pane.chatProps?.githubPublication?.busy).toBeNull();
     });
     return pane.chatProps!.githubPublication!;
   };
@@ -314,10 +313,10 @@ it.each(["global", "per-sender"] as const)(
     responses.set("sessions.github.publish", result);
     responses.set("sessions.github.status", { result, confirmation });
     responses.set("sessions.github.confirm", { ...result, status: "published" });
-    (await settled()).onSelect?.("personal");
+    (await settled()).select("personal");
     pane.render();
-    void pane.chatProps!.githubPublication!.onPublish?.();
-    void (await settled()).onConfirm?.();
+    pane.chatProps!.githubPublication!.publish();
+    (await settled()).confirm();
     await settled();
     expect(request.mock.calls.filter(([method]) => method.startsWith("sessions.github."))).toEqual(
       ["options", "publish", "status", "confirm"].map((method) => [
@@ -325,99 +324,6 @@ it.each(["global", "per-sender"] as const)(
         expect.objectContaining({ sessionKey: "global", agentId: "research" }),
       ]),
     );
-  },
-);
-
-it("retires hidden publication feedback while retaining the admitted write and its result", async () => {
-  const { pane, request, responses, publications, settled } = createPublicationPane();
-  const response = Promise.withResolvers<unknown>();
-  responses.set("sessions.github.publish", response.promise);
-  const ready = await settled();
-  let retired = false;
-  void ready.readiness.retired.then(() => {
-    retired = true;
-  });
-  const completion = ready.onPublish?.();
-  let completed = false;
-  void Promise.resolve(completion).then(() => {
-    completed = true;
-  });
-  expect(publications()).toHaveLength(1);
-
-  pane.presented = false;
-  // Hiding must retire the receipt before any render of the parked frame or RPC settlement.
-  await Promise.resolve();
-  expect(retired).toBe(true);
-  expect(completed).toBe(false);
-
-  const result = {
-    requestId,
-    publisher: shared,
-    status: "published",
-    url: "https://github.com/openclaw/openclaw/pull/111532",
-    repository: "openclaw/openclaw",
-    branch: "feature/publication",
-    headCommit: "a".repeat(40),
-  };
-  response.resolve(result);
-  await completion;
-  pane.presented = true;
-  expect((await settled()).result).toEqual(result);
-  expect(publications()).toHaveLength(1);
-  expect(
-    request.mock.calls.filter(([method]) => method === "sessions.github.options"),
-  ).toHaveLength(1);
-});
-
-it.each(["shared", "personal"] as const)(
-  "retains an unknown %s publication across a retained-pane navigation",
-  async (source) => {
-    const { pane, state, request, options, settled, publications } = createPublicationPane();
-    (await settled()).onSelect?.(source);
-    pane.render();
-    void pane.chatProps!.githubPublication!.onPublish?.();
-    let unknown = await settled();
-    expect(unknown.locked).toBe(true);
-    const first = publications()[0];
-    expect(first?.[1]).toEqual({
-      sessionKey: state.sessionKey,
-      agentId: "main",
-      idempotencyKey: expect.any(String),
-      selection:
-        source === "shared" ? { source, expected: shared } : { source, generation, account },
-    });
-    if (source === "shared") {
-      options.shared = null;
-      void unknown.onRefresh();
-      unknown = await settled();
-      expect(unknown.onPublish).toBeTypeOf("function");
-    }
-
-    pane.presented = false;
-    pane.render();
-    expect(pane.chatProps?.githubPublication).toBeUndefined();
-    const hiddenRequests = request.mock.calls.length;
-    void unknown.onPublish?.();
-    void unknown.onRefresh();
-    expect(request).toHaveBeenCalledTimes(hiddenRequests);
-    pane.presented = true;
-    const returned = await settled();
-
-    expect([returned.locked, returned.selection]).toEqual([true, unknown.selection]);
-    const knownRoster = state.sessionsResult!;
-    state.sessionsResult = { ...knownRoster, count: 0, sessions: [] };
-    const beforeMissingRow = request.mock.calls.length;
-    void returned.onPublish?.();
-    void returned.onRefresh();
-    expect(request).toHaveBeenCalledTimes(beforeMissingRow);
-    pane.render();
-    expect(pane.chatProps?.githubPublication).toBeUndefined();
-    state.sessionsResult = knownRoster;
-    const restored = await settled();
-    expect([restored.locked, restored.selection]).toEqual([true, unknown.selection]);
-    void restored.onPublish?.();
-    await settled();
-    expect(publications()).toEqual([first, first]);
   },
 );
 
@@ -556,14 +462,16 @@ it.each([
     options.shared = null;
   }
   const guest = await settled();
-  expect(guest).toMatchObject({ onSelect: undefined, onConfirm: undefined });
+  expect(guest.canPublishPersonal).toBe(false);
   if (access !== "worktree" && access !== "repository") {
-    expect(guest.onPublish).toBeUndefined();
+    // Without a shared publisher there is nothing to choose, even with permission.
+    expect(guest.canPublishShared).toBe(access === "no shared publisher");
+    guest.publish();
     expect(publications()).toHaveLength(0);
     return;
   }
-  expect(guest.onPublish).toBeTypeOf("function");
-  void guest.onPublish?.();
+  expect(guest.canPublishShared).toBe(true);
+  guest.publish();
   await settled();
   expect(request).toHaveBeenLastCalledWith("sessions.github.publish", {
     sessionKey: state.sessionKey,
@@ -571,41 +479,12 @@ it.each([
     idempotencyKey: expect.any(String),
     selection: { source: "shared", expected: shared },
   });
-  const previous = pane.chatProps!.githubPublication!;
   context.gateway.snapshot.hello = gatewayHelloForMethods(
     ["sessions.github.publish", "sessions.github.options"],
     ["operator.sessions.read"],
   );
-  void previous.onPublish?.();
-  expect(publications()).toHaveLength(1);
-  expect((await settled()).onPublish).toBeUndefined();
+  expect((await settled()).canPublishShared).toBe(false);
 });
-
-it.each(["incarnation", "sharing", "archive-projection"] as const)(
-  "rejects a stale idle publication before render: %s",
-  async (change) => {
-    const { pane, state, context, publications, settled } = createPublicationPane();
-    const idle = await settled();
-    const current = state.sessionsResult!.sessions[0]!;
-    const row = { ...current, updatedAt: 2 };
-    if (change === "incarnation") {
-      row.sessionId = "replacement";
-    }
-    if (change === "sharing") {
-      row.visibility = "draft";
-      row.sharingRole = "viewer";
-    }
-    if (change === "archive-projection") {
-      state.selectedChatSessionArchived = true;
-    }
-    state.sessionsResult = { ...state.sessionsResult!, sessions: [row] };
-    context.sessions.reconcile(row);
-    // Invoke the captured action before rendering its replacement.
-    void idle.onPublish?.();
-    expect(publications()).toHaveLength(0);
-    pane.render();
-  },
-);
 
 it.each([
   ["identical finals on separate frames", "duplicate"],

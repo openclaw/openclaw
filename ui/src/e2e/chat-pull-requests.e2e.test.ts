@@ -156,8 +156,8 @@ suite.define(() => {
 
     await emitPullRequests(gateway, watchedKey, publicationState("openclaw/ready"));
     await pill.click();
-    await page.getByRole("button", { name: "Publish PR", exact: true }).click();
-    await pollCount(page.locator('.chat-pr__publication-outcome[data-state="failed"]')).toBe(1);
+    await page.getByRole("button", { name: "Create PR", exact: true }).click();
+    await pollCount(page.locator('.chat-pr__publication-status[role="alert"]')).toBe(1);
     await closeChatDetails(page);
     await emitPullRequests(gateway, watchedKey, empty);
     await pollText(pill).toContain("Couldn’t publish");
@@ -186,7 +186,7 @@ suite.define(() => {
     await emitPullRequests(gateway, watchedKey, publicationState("openclaw/lifecycle"));
     await pollText(publication).toContain("Publish PR");
     await publication.click();
-    await page.getByRole("button", { name: "Publish PR", exact: true }).click();
+    await page.getByRole("button", { name: "Create PR", exact: true }).click();
     await closeChatDetails(page);
     // Until the PR snapshot lists it, the receipt bridges as that PR's number.
     await pollText(publication).toContain("#4321");
@@ -260,7 +260,7 @@ suite.define(() => {
     const publication = page.locator('.activity-pill[data-family="publication"]');
     await emitPullRequests(gateway, watchedKey, publicationState("openclaw/hide"));
     await publication.click();
-    await page.getByRole("button", { name: "Publish PR", exact: true }).click();
+    await page.getByRole("button", { name: "Create PR", exact: true }).click();
     await closeChatDetails(page);
     await pollText(publication).toContain("#4500");
 
@@ -583,16 +583,16 @@ suite.define(() => {
       }
       const publication = await openChatPublication(page);
       const row = publication.locator(
-        mobile ? ".github-publication-mobile" : ".chat-environment__branch",
+        mobile ? ".chat-pr-mobile__publication" : ".chat-environment__branch",
       );
       await pollCount(row).toBe(1);
-      await pollText(
-        row.locator(
-          mobile ? ".github-publication-mobile__branch" : ".chat-environment__branch-name",
-        ),
-      ).toBe("claude/cloud-workers-live-events");
-      await pollText(row.locator(".chat-pr__additions")).toBe("+2,819");
-      await pollText(row.locator(".chat-pr__deletions")).toBe("−205");
+      if (!mobile) {
+        await pollText(row.locator(".chat-environment__branch-name")).toBe(
+          "claude/cloud-workers-live-events",
+        );
+        await pollText(row.locator(".chat-pr__additions")).toBe("+2,819");
+        await pollText(row.locator(".chat-pr__deletions")).toBe("−205");
+      }
       if (mobile) {
         const group = await openDetailsPullRequests(page);
         await expect
@@ -602,11 +602,8 @@ suite.define(() => {
       } else {
         await pollCount(row.locator(".chat-pr__warning")).toBe(1);
       }
-      const create = row.getByRole("button", {
-        name: mobile ? "Publish PR" : "Create PR",
-        exact: true,
-      });
-      await pollText(create).toContain(mobile ? "Publish PR" : "Create PR");
+      const create = row.getByRole("button", { name: "Create PR", exact: true });
+      await pollText(create).toContain("Create PR");
       await pollAttr(create, "href").toBeNull();
       const dismiss = publication.getByRole("button", {
         name: "Hide claude/cloud-workers-live-events for this session",
@@ -697,15 +694,9 @@ suite.define(() => {
       sessionKey: "agent:main:main",
       selection: { source: "shared", expected: sharedPublisher },
     });
-    await pollText(page.locator("[data-publication-account]")).toContain("Publish as @system-bot");
-    await pollCount(page.getByRole("button", { name: "Publication account", exact: true })).toBe(0);
     expect(request.params).not.toHaveProperty("title");
     expect(JSON.stringify(request.params)).not.toContain("token");
     expect(request.params).not.toHaveProperty("repository");
-    // Admission moves the action into a menu that can close during the handoff.
-    await openChatPublication(page);
-    await page.keyboard.press("Escape");
-    await expect.poll(() => page.locator(".chat-pr-branch-menu").isVisible()).toBe(false);
     await openChatPublication(page);
     await expect
       .poll(() => page.getByRole("button", { name: "Publishing…" }).isDisabled())
@@ -859,9 +850,7 @@ suite.define(() => {
     expect(
       await page.locator('a[href="https://github.com/openclaw/openclaw/pull/125301"]').count(),
     ).toBe(0);
-    expect(await page.locator('.chat-pr__publication-outcome[data-state="failed"]').count()).toBe(
-      0,
-    );
+    expect(await page.locator('.chat-pr__publication-status[role="alert"]').count()).toBe(0);
 
     await gateway.resolveDeferred("sessions.github.publish", {
       requestId: "publication-b",
@@ -905,19 +894,17 @@ suite.define(() => {
       message: "Publication response was lost.",
     });
     await openChatPublication(page);
-    await pollCount(page.getByRole("button", { name: "Retry publication" })).toBe(1);
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    await pollCount(retry).toBe(1);
 
     requestCount = (await gateway.getRequests("sessions.github.publish")).length;
-    await page.getByRole("button", { name: "Retry publication" }).click();
+    await retry.click();
     const second = await gateway.waitForRequest("sessions.github.publish", {
       after: requestCount,
     });
     expect(publicationRequestKey(second.params)).toBe(publicationRequestKey(first.params));
-    const failure = page.locator('.chat-pr__publication-outcome[data-state="failed"]');
-    await pollText(failure).toContain("Couldn’t publish");
-    await pollText(failure).toContain("Check repository write access");
-    await pollCount(page.getByRole("button", { name: "Choose a new publication" })).toBe(1);
-    await pollText(page.locator("[data-publication-account]")).toContain("Publish as @system-bot");
+    const failure = page.locator('.chat-pr__publication-status[role="alert"]');
+    await pollText(failure).toBe(`Couldn’t publish: ${terminalFailure.nextAction}`);
     expect(
       await page
         .locator(
@@ -926,32 +913,31 @@ suite.define(() => {
         .count(),
     ).toBe(0);
 
-    requestCount = (await gateway.getRequests("sessions.github.publish")).length;
     await gateway.setMethodResponse("sessions.github.options", {
       ...publicationOptions,
       latestShared: { result: terminalFailure, confirmation: null },
     });
-    await gateway.setMethodResponse("sessions.diff", {
-      sessionKey: watchedKey,
-      branch,
-      baseRef: "main",
-      additions: 1,
-      deletions: 0,
-      files: [{ path: "notes.md", status: "modified", additions: 1, deletions: 0 }],
+    const target = (await gateway.waitForRequest("sessions.github.options")).params;
+    await gateway.emitGatewayEvent("sessions.changed", {
+      ...(target as Record<string, unknown>),
+      reason: "github-publication",
     });
-    await emitPullRequests(gateway, watchedKey, {
-      repository: { owner: "openclaw", repo: "openclaw" },
-      pullRequests: [],
-      rateLimited: false,
-      status: "ready",
-    });
-    await page.getByRole("button", { name: "Choose a new publication" }).click();
+    requestCount = (await gateway.getRequests("sessions.github.publish")).length;
     await selectPublicationAccount(page, "personal");
-    await page.getByRole("button", { name: "Create PR" }).click();
+    // A different account than the failed receipt's is named instead of Retry.
+    await page.getByRole("button", { name: /^Publish as @/ }).click();
     const third = await gateway.waitForRequest("sessions.github.publish", {
       after: requestCount,
     });
     expect(publicationRequestKey(third.params)).not.toBe(publicationRequestKey(second.params));
     expect(third.params).toMatchObject({ selection: { source: "personal" } });
+
+    // Hiding the branch also hides its failed publication instead of leaving it behind.
+    await pollText(failure).toBe(`Couldn’t publish: ${terminalFailure.nextAction}`);
+    await page
+      .getByRole("button", { name: `Hide ${branch} for this session`, exact: true })
+      .first()
+      .click();
+    await pollCount(failure).toBe(0);
   });
 });
