@@ -63,7 +63,6 @@ it.each([
 );
 beforeEach(() => {
   usesProxy.mockReturnValue(false);
-  // Every provider operation is guarded; tests drive the transport through fetchImpl.
   guardedFetch.mockImplementation(async (params) => ({
     response: await params.fetchImpl!(params.url, params.init),
     finalUrl: params.url,
@@ -310,7 +309,6 @@ describe("provider operation deadlines", () => {
 
     const response = await fetchProviderDownloadResponse({
       ...downloadOptions(fetchFn),
-      // Keep the shipped timeoutMs call shape working for external plugins.
       timeoutMs: 5_000,
       retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0, sleep },
     });
@@ -486,7 +484,6 @@ describe("fetchWithTimeoutGuarded", () => {
   });
 
   it("does not auto-upgrade when caller passes explicit dispatcherPolicy", async () => {
-    // Auto-upgrade would discard the caller's explicit dispatcher overrides.
     usesProxy.mockReturnValue(true);
 
     const explicitPolicy = {
