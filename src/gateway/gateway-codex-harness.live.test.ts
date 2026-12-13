@@ -44,6 +44,7 @@ import {
   renderBitmapTextPngBase64,
   renderSolidColorPngBase64,
 } from "../../test/helpers/live-image-probe.js";
+import type { AcceptedSessionSpawn } from "../agents/accepted-session-spawn.js";
 import { isLiveTestEnabled } from "../agents/live-test-helpers.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { AgentEventPayload } from "../infra/agent-events.js";
@@ -532,7 +533,9 @@ async function requestAgentTextWithEvents(params: {
   eventPrefixes?: readonly string[];
   message: string;
   sessionKey: string;
-}): Promise<CodexHarnessAgentResult> {
+}): Promise<
+  CodexHarnessAgentResult & { yielded: boolean; acceptedSessionSpawns?: AcceptedSessionSpawn[] }
+> {
   const { extractPayloadText } = await import("./test-helpers.agent-results.js");
   const capture = createCodexHarnessEventCapture(params);
   const { events } = capture;
@@ -560,7 +563,9 @@ async function requestAgentTextWithEvents(params: {
     }
     const result = payload.result as
       | {
+          acceptedSessionSpawns?: AcceptedSessionSpawn[];
           meta?: {
+            yielded?: boolean;
             stopReason?: string;
             agentMeta?: { compactionCount?: number; usage?: CodexHarnessAttemptUsage };
           };
@@ -568,6 +573,8 @@ async function requestAgentTextWithEvents(params: {
       | undefined;
     return {
       runId,
+      yielded: result?.meta?.yielded === true,
+      acceptedSessionSpawns: result?.acceptedSessionSpawns,
       text: extractPayloadText(payload.result),
       events,
       capture,
@@ -2543,6 +2550,7 @@ describeLive("gateway live (Codex harness)", () => {
                     runId: parent.runId,
                     sessionKey,
                   });
+                  return parent;
                 },
               });
               logCodexLiveStep("subagent-probe:done");

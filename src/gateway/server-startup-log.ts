@@ -13,10 +13,7 @@ import { resolveThinkingDefault } from "../agents/model-thinking-default.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatGatewayNodePrefixStartupWarning } from "../daemon/node-version-prefix.js";
-import {
-  inspectGatewayServiceInstallationDrift,
-  summarizeGatewayServiceLayout,
-} from "../daemon/service-layout.js";
+import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import {
   ensureSqliteLibrarySelected,
   getSqliteRuntimeCapabilities,
@@ -85,8 +82,7 @@ export async function logGatewayStartup(params: {
         gatewayRoot &&
         cli?.packageRootReal &&
         cli.packageVersion &&
-        ((await inspectGatewayServiceInstallationDrift(cli, gatewayRoot)) ||
-          cli.packageVersion !== VERSION)
+        cli.packageVersion !== VERSION
       ) {
         params.log.warn(
           `PATH CLI ${cli.packageVersion} at ${cli.packageRootReal} differs from this Gateway ${VERSION} at ${gatewayRoot}. Run openclaw update or use the CLI from ${gatewayRoot}.`,
@@ -198,6 +194,15 @@ export async function logGatewayStartup(params: {
       `security warning: dangerous config flags enabled: ${enabledDangerousFlags.join(", ")}. ` +
       "Run `openclaw security audit`.";
     params.log.warn(warning);
+  }
+  // Not a dangerous flag; the audit owns its marker (security.audit.suppressions.active),
+  // and this keeps hidden findings visible in the startup log.
+  const auditSuppressionCount = params.cfg.security?.audit?.suppressions?.length ?? 0;
+  if (auditSuppressionCount > 0) {
+    params.log.warn(
+      `security warning: security.audit.suppressions configured (${auditSuppressionCount}); ` +
+        "audit output is filtered. Run `openclaw security audit --json` to review suppressedFindings.",
+    );
   }
 }
 

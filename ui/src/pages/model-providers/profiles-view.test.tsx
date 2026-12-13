@@ -77,7 +77,11 @@ it("shows the refresh grant deadline in the account row, then sign-in recovery",
   const h = mount(card({ profiles: [profile] }));
   expectContent(h.container, ["Sign in again by Sun, Dec 6"]);
   h.update(
-    card({ profiles: [{ ...profile, refreshExpiresAt: Date.now() - 1, status: "expired" }] }),
+    card({
+      profiles: [
+        { ...profile, refreshExpiresAt: Date.now() - 1, status: "expired", reasonCode: "expired" },
+      ],
+    }),
   );
   expectContent(h.container, ["Sign-in expired"], ["Sign in again by"]);
 });
@@ -488,15 +492,12 @@ it.each([undefined, "auth-rejected"] as const)(
       [...buttons].map(
         (button) => button.closest<HTMLElement>("[data-profile-id]")?.dataset.profileId,
       ),
-    ).toEqual([failed.profileId, missing.profileId]);
+    ).toEqual([expiring.profileId, expired.profileId, failed.profileId, missing.profileId]);
     const summary = mountSolid(() => <ProviderAccountSummary cards={[providerCard]} />).container;
     flush();
     for (const root of [container, summary]) {
-      expectContent(rowFor(root, expiring.profileId), [
-        "Access token expires in 1h",
-        "Access-token expiry alone does not mean you need to sign in again.",
-      ]);
-      expectContent(rowFor(root, expired.profileId), ["Access token expired"], ["Sign in again"]);
+      expectContent(rowFor(root, expiring.profileId), ["Account access expires in 1h"]);
+      expectContent(rowFor(root, expired.profileId), ["Sign-in expired"]);
       expectContent(rowFor(root, refreshing.profileId), ["Refreshing"], ["Sign in again"]);
       expectContent(rowFor(root, failed.profileId), ["Sign-in expired"]);
       expectContent(rowFor(root, missing.profileId), ["A credential needs attention"]);
@@ -505,11 +506,8 @@ it.each([undefined, "auth-rejected"] as const)(
         [root === container ? "External CLI" : "Managed externally"],
         ["Signed in"],
       );
-      expectContent(
-        rowFor(root, staticToken.profileId),
-        ["Expired"],
-        ["Access-token expiry alone"],
-      );
+      expectContent(rowFor(root, staticToken.profileId), ["Expired"]);
+      expectContent(rowFor(root, healthy.profileId), [], ["expires", "expired"]);
     }
   },
 );

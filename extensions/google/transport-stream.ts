@@ -37,8 +37,7 @@ import {
   failTransportStream,
   mergeTransportHeaders,
   notifyProviderHttpResponse,
-  sanitizeTransportPayloadText,
-  stripSystemPromptCacheBoundary,
+  prepareSystemPrompt,
   transformTransportMessages,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import {
@@ -48,6 +47,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
+import { readGooglePlanAuthError } from "./plan-errors.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { isOfficialGoogleAiStudioBaseUrl, normalizeGoogleApiBaseUrl } from "./provider-policy.js";
 import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js";
@@ -288,12 +288,13 @@ export function buildGoogleGenerativeAiParams(
     params.generationConfig = generationConfig;
   }
   if (!cachedContent && context.systemPrompt) {
+    const prompt = prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt);
+    const relocation = prompt.relocation;
+    if (relocation) {
+      contents.unshift({ role: "user", parts: [{ text: relocation.relocatable }] });
+    }
     params.systemInstruction = {
-      parts: [
-        {
-          text: sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(context.systemPrompt)),
-        },
-      ],
+      parts: [{ text: relocation?.remainingPrompt ?? prompt.instructions }],
     };
   }
   if (!cachedContent && context.tools?.length) {
@@ -710,6 +711,19 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
           // The adapter emits start only after the guarded HTTP request succeeds.
           // Retry opening failures, never an error after streaming has started.
           const first = await iterator.next();
+          if (!first.done && first.value.type === "error" && perUserQuota) {
+            const planAuthError = readGooglePlanAuthError(first.value.error.errorMessage ?? "");
+            if (planAuthError) {
+              first.value.error.errorCode =
+                planAuthError === "scope-missing"
+                  ? "google_plan_scope_missing"
+                  : "google_plan_client_disabled";
+              if (planAuthError === "scope-missing") {
+                const { requestGooglePlanReconsent } = await import("./plan-oauth.js");
+                await requestGooglePlanReconsent();
+              }
+            }
+          }
           if (!first.done && first.value.type === "error" && !perUserQuota) {
             await iterator.return?.();
             throw new Error(first.value.error.errorMessage ?? "Google Interactions request failed");

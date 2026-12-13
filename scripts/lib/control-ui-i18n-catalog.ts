@@ -300,7 +300,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     ["filterControls", "assignTo"],
     ["snoozeWakes", "snoozed"],
     ["deleteAllArchived", "archiving"],
-    ["agent", "session"],
+    ["updated", "session"],
     ["statusLive", "status"],
     ["pinned", "archived"],
     ["sessionColor", "setIconColorMenu"],
@@ -700,6 +700,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         sessionDetails,
         sessionSharing,
         subagentsPanel,
+        recovery: { ...en.chat.recovery, ...registerChatSystemNoticeEnglish.catalog.chat.recovery },
         pendingInputs: {
           ...registerChatSessionEnglish.catalog.chat.pendingInputs,
           ...registerChatSystemNoticeEnglish.catalog.chat.pendingInputs,

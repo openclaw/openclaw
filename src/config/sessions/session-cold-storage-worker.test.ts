@@ -24,6 +24,7 @@ import {
   currentId,
   historicalId,
 } from "./session-cold-storage.test-support.js";
+import { TRANSCRIPT_PAYLOAD_SLICE_BYTES } from "./session-transcript-read-bytes.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import * as payloads from "./transcript-payload.js";
 
@@ -126,9 +127,23 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
         navigation,
       );
     }, fixture.options);
-    const version = fixture.database().prepare("SELECT sqlite_version() AS version").get()!.version;
+    const fixtureDb = fixture.database();
+    const version = fixtureDb.prepare("SELECT sqlite_version() AS version").get()!.version;
     assert(typeof version === "string");
     const streamsFilteredPages = (compareValidSemver(version, "3.47.0") ?? -1) >= 0;
+    let oversizedByteCountReads = 0;
+    if (streamsFilteredPages) {
+      fixtureDb.function("observe_cold_byte_count", (sessionId, seq, bytes) => {
+        if (sessionId === lastId && seq === 1) {
+          oversizedByteCountReads++;
+        }
+        return bytes;
+      });
+      fixtureDb.exec(`CREATE TEMP VIEW transcript_events AS
+        SELECT session_id, seq, created_at, event_json, event_zstd, navigation_json,
+          observe_cold_byte_count(session_id, seq, event_utf8_bytes) AS event_utf8_bytes
+        FROM main.transcript_events`);
+    }
     const decode = vi.spyOn(payloads, "readTranscriptPayload");
     const counts: { archives: number; events: number; textBytes: number; blobBytes: number }[] = [];
     const snapshot = snapshots.runSqliteReadSnapshotSync;
@@ -192,6 +207,8 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
     expect(continuedAfterSeq).toBeLessThan(65_537 * 2);
     expect(discovered).toEqual([boundaryId, lastId]);
     if (streamsFilteredPages) {
+      fixtureDb.exec("DROP VIEW temp.transcript_events");
+      expect(oversizedByteCountReads).toBe(0);
       // Only the 10,000 retained headers and the legacy boundary event need their text.
       expect(counts.reduce((bytes, pass) => bytes + pass.textBytes, 0)).toBeLessThanOrEqual(
         10_000 * Buffer.byteLength(header) + payloads.MAX_COMPRESSED_EVENT_BYTES,
@@ -231,7 +248,13 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
         type: "message",
         id: `large-${index}`,
         parentId: index ? `large-${index - 1}` : null,
-        message: { role: "user", content: "synthetic repeated payload ".repeat(100) },
+        message: {
+          role: "user",
+          content:
+            index === 3
+              ? "x".repeat(TRANSCRIPT_PAYLOAD_SLICE_BYTES)
+              : "synthetic repeated payload ".repeat(100),
+        },
       })),
     );
     await waitForSessionTranscriptIndexReconcile(fixture.options);
@@ -247,16 +270,25 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
       sql.startsWith('update "transcript_events"') ? "update" : null,
     );
     try {
-      runOpenClawAgentWriteTransaction(
-        (current) => retainSessionColdNavigationInTransaction(current, historicalId, -1, 3),
-        fixture.options,
-      );
+      const sweep = (afterSeq: number, maxRows: number) =>
+        runOpenClawAgentWriteTransaction(
+          (current) =>
+            retainSessionColdNavigationInTransaction(current, historicalId, afterSeq, maxRows),
+          fixture.options,
+        );
+      const first = sweep(-1, 3);
+      expect(first).toEqual({ rows: 3, afterSeq: before[2]!.seq });
       expect(work.counts.update).toBe(1);
       expect(read()).toEqual(
         before.map((row, index) =>
           index < 3 ? Object.assign({}, row, { event_json: null, event_zstd: null }) : row,
         ),
       );
+      const large = sweep(first.afterSeq, 256);
+      expect(large).toEqual({ rows: 1, afterSeq: before[3]!.seq });
+      expect(read().slice(4)).toEqual(before.slice(4));
+      expect(sweep(large.afterSeq, 256)).toEqual({ rows: 4, afterSeq: before[7]!.seq });
+      expect(read().every((row) => row.event_json === null && row.event_zstd === null)).toBe(true);
     } finally {
       work.restore();
     }

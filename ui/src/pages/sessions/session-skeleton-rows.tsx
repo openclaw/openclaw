@@ -1,8 +1,11 @@
-import { Repeat } from "solid-js";
+import { Repeat, Show } from "solid-js";
 
-export function SessionSkeletonRows() {
+export function SessionSkeletonRows(props: { grouped?: boolean }) {
   return (
     <div class="session-list session-list--skeleton" aria-hidden="true">
+      <Show when={props.grouped}>
+        <div class="session-list__heading" />
+      </Show>
       <Repeat count={4}>
         {(index) => (
           <div class="session-row session-row--skeleton">

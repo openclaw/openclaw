@@ -174,18 +174,17 @@ export function warnWhenAllowlistIsOpen(params: {
   const inspectCommands = autoDiscoverable
     .map((entry) => `'${formatPluginInspectCommand(entry.id)}'`)
     .join(", ");
-  // Skip the snippet when truncated: a previewed-only allowlist would silently disable the rest
   const remediation = truncated
     ? "Run 'openclaw plugins list --enabled --verbose' to enumerate every discovered plugin id, inspect trusted ids with 'openclaw plugins inspect <id>', and add the ones you trust to plugins.allow in openclaw.json."
-    : `To trust them explicitly, set plugins.allow in openclaw.json (e.g. "plugins": { "allow": [${autoDiscoverable
-        .map((entry) => JSON.stringify(entry.id))
+    : `To enable trusted non-bundled plugins without restricting bundled plugins, set plugins.entries.<id>.enabled to true in openclaw.json (e.g. "plugins": { "entries": { ${autoDiscoverable
+        .map((entry) => `${JSON.stringify(entry.id)}: { "enabled": true }`)
         .join(
           ", ",
-        )}] }). Run 'openclaw plugins list --enabled --verbose' or ${inspectCommands} to confirm plugin ids.`;
+        )} } }). Run 'openclaw plugins list --enabled --verbose' or ${inspectCommands} to confirm plugin ids.`;
   params.warningCache.recordOpenAllowlistWarning(params.warningCacheKey);
   if (!hasConfiguredAllowlist) {
     params.logger.warn(
-      `[plugins] plugins.allow is empty; discovered non-bundled plugins may auto-load: ${preview}${extra}. ${remediation}`,
+      `[plugins] plugins.allow is empty; discovered non-bundled plugins may auto-load: ${preview}${extra}. A non-empty plugins.allow also restricts bundled plugins; include the bundled plugin ids you want to keep enabled. ${remediation}`,
     );
     return;
   }

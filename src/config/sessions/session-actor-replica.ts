@@ -1,7 +1,6 @@
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { sessionChangeAffectsStoredRow } from "../../sessions/session-row-facts.js";
-import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import { readSessionActivitySummary } from "./activity-summary.js";
 import {
@@ -23,6 +22,7 @@ import {
   sessionActorReplicaTargetKey,
   unindexSessionActorReplicaCell,
 } from "./session-actor-replica-index.js";
+import { discard, sessionActorReplicaPool as pool } from "./session-actor-replica-pool.js";
 import {
   readSessionActorParticipantPostimage,
   readSessionActorProjectionReceiptFromCells,
@@ -33,7 +33,6 @@ import {
 import type {
   FileTarget,
   ReplicaCell,
-  ReplicaPool,
   SessionActorEntryFacts,
 } from "./session-actor-replica.types.js";
 import { readSessionActorTranscriptAnchors } from "./session-actor-transcript-anchors.js";
@@ -56,28 +55,6 @@ const MAX_BYTES = 8 * 1024 * 1024;
 // Transcript producers replace changed rows and envelopes. Memoize array items
 // (rows or exact-context events), not their immutable payload descendants.
 const transcriptSizes = new WeakMap<object, number>();
-
-const pool = resolveGlobalSingleton<ReplicaPool>(
-  Symbol.for("openclaw.sessionActorReplicas"),
-  () => ({
-    cells: new Map(),
-    cellsBySessionKey: new Map(),
-    sharedFields: new Map(),
-    snapshots: 0,
-    bytes: 0,
-  }),
-  (owner) => {
-    owner.unsubscribe?.();
-    owner.unsubscribe = undefined;
-    for (const cell of owner.cells.values()) {
-      discard(cell);
-    }
-    owner.cells.clear();
-    owner.cellsBySessionKey.clear();
-    owner.snapshots = 0;
-    owner.bytes = 0;
-  },
-);
 
 export function ensureReplicaSubscription(): void {
   if (pool.unsubscribe) {
@@ -257,27 +234,6 @@ export function ensureReplicaSubscription(): void {
       }
     }
   });
-}
-
-function discard(cell: ReplicaCell): void {
-  if (cell.snapshot || cell.entry || cell.transcript) {
-    pool.snapshots -= 1;
-  }
-  // Shared charges live until the last resident cell releases the immutable field.
-  for (const field of cell.sharedFields ?? []) {
-    const retained = pool.sharedFields.get(field)!;
-    if (--retained.references === 0) {
-      pool.bytes -= retained.bytes;
-      pool.sharedFields.delete(field);
-    }
-  }
-  cell.sharedFields = undefined;
-  pool.bytes -= cell.bytes;
-  cell.transcript = undefined;
-  cell.transcriptBytes = 0;
-  cell.snapshot = undefined;
-  cell.entry = undefined;
-  cell.bytes = 0;
 }
 
 function retainEntry(cell: ReplicaCell, entry: SessionActorEntryFacts): void {

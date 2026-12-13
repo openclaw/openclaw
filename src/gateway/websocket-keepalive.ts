@@ -3,16 +3,23 @@ import type { Socket } from "node:net";
 export type WebSocketKeepaliveSocket = {
   readonly readyState: number;
   readonly bufferedAmount: number;
-  ping(data?: undefined, mask?: undefined, callback?: (error?: Error) => void): void;
-  on(event: "pong", listener: () => void): unknown;
-  off(event: "pong" | "close", listener: () => void): unknown;
+  ping(data?: Buffer, mask?: undefined, callback?: (error?: Error) => void): void;
+  on(event: "pong" | "ping" | "message", listener: (data?: Buffer) => void): unknown;
+  off(event: "pong" | "ping" | "message" | "close", listener: (data?: Buffer) => void): unknown;
   once(event: "close", listener: () => void): unknown;
   terminate(): void;
 };
 
+const KEEPALIVE_INTERVAL_MS = 25_000;
+const DEFAULT_PONG_GRACE_MS = 25_000;
+const CONTROL_UI_PONG_GRACE_MS = 90_000;
+const PING_WRITE_TIMEOUT_MS = 25_000;
+
 type PingWrite = { pingWriteState: "pending" | "completed" | "failed" };
+type PingAttempt = PingWrite & { payload?: Buffer };
 export type WebSocketHeartbeatDiagnostics = PingWrite & {
   lastPongAgeMs: number | undefined;
+  lastInboundAgeMs?: number;
   bufferedBytes: number;
 };
 
@@ -21,10 +28,18 @@ export function startWebSocketKeepalive(
   socket: WebSocketKeepaliveSocket,
   onMissedPong?: (diagnostics: WebSocketHeartbeatDiagnostics) => void,
   transport?: Pick<Socket, "setTimeout" | "on" | "off" | "timeout">,
+  options?: { controlUiOperator?: boolean },
 ): () => void {
-  let awaitingPong: PingWrite | undefined;
+  let awaitingPong: PingAttempt | undefined;
+  let pingSequence = 0;
+  let lastInboundAt: number | undefined;
   let lastPongAt: number | undefined;
   let pongDeadline: number | undefined;
+  let controlUiPongTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearControlUiPongTimer = () => {
+    clearTimeout(controlUiPongTimer);
+    controlUiPongTimer = undefined;
+  };
   let writeTimeoutActive = false;
   const previousTimeout = transport?.timeout ?? 0;
   const clearWriteTimeout = () => {
@@ -37,28 +52,55 @@ export function startWebSocketKeepalive(
   const reportMissedPong = () => {
     if (awaitingPong) {
       onMissedPong?.({
-        ...awaitingPong,
+        pingWriteState: awaitingPong.pingWriteState,
         lastPongAgeMs: lastPongAt === undefined ? undefined : performance.now() - lastPongAt,
+        ...(lastInboundAt === undefined
+          ? {}
+          : { lastInboundAgeMs: performance.now() - lastInboundAt }),
         bufferedBytes: socket.bufferedAmount,
       });
     }
   };
-  const onPong = () => {
+  const clearHeartbeat = () => {
     awaitingPong = undefined;
     pongDeadline = undefined;
+    clearControlUiPongTimer();
     clearWriteTimeout();
+  };
+  const onInbound = () => {
+    lastInboundAt = performance.now();
+  };
+  const onPong = (data?: Buffer) => {
+    const attempt = awaitingPong;
+    if (options?.controlUiOperator) {
+      lastInboundAt = performance.now();
+    }
+    const echoed = !attempt?.payload || data?.equals(attempt.payload) === true;
+    if (!echoed && data?.length) {
+      return;
+    }
+    clearHeartbeat();
     if (onMissedPong) {
       lastPongAt = performance.now();
     }
   };
   const stop = () => {
     clearInterval(timer);
+    clearControlUiPongTimer();
     awaitingPong = undefined;
     clearWriteTimeout();
     socket.off("pong", onPong);
+    if (options?.controlUiOperator) {
+      socket.off("message", onInbound);
+      socket.off("ping", onInbound);
+    }
     socket.off("close", stop);
   };
   socket.on("pong", onPong);
+  if (options?.controlUiOperator) {
+    socket.on("message", onInbound);
+    socket.on("ping", onInbound);
+  }
   socket.once("close", stop);
   const timer = setInterval(() => {
     if (socket.readyState !== 1 /* OPEN */) {
@@ -69,26 +111,33 @@ export function startWebSocketKeepalive(
     // Their existing control connection and stream owner still govern revocation.
     if (awaitingPong && onMissedPong) {
       // A queued write is governed by transport inactivity, which accounts for
-      // partial write progress. Incoming traffic also proves transport liveness;
-      // slow-consumer volume limits remain owned by the Gateway send paths.
+      // partial write progress and incoming traffic.
       // A flushed ping needs a pong regardless of unrelated incoming traffic.
-      if (writeTimeoutActive || (pongDeadline !== undefined && performance.now() < pongDeadline)) {
+      if (
+        writeTimeoutActive ||
+        (options?.controlUiOperator && awaitingPong.pingWriteState === "completed") ||
+        (pongDeadline !== undefined && performance.now() < pongDeadline)
+      ) {
         return;
       }
       reportMissedPong();
       return;
     }
-    const attempt: PingWrite = { pingWriteState: "pending" };
+    const attempt: PingAttempt = { pingWriteState: "pending" };
+    if (options?.controlUiOperator && onMissedPong) {
+      attempt.payload = Buffer.alloc(4);
+      attempt.payload.writeUInt32BE(++pingSequence >>> 0);
+    }
     awaitingPong = attempt;
     pongDeadline = undefined;
     if (onMissedPong && transport) {
       writeTimeoutActive = true;
       transport.on("timeout", reportMissedPong);
-      transport.setTimeout(25_000);
+      transport.setTimeout(PING_WRITE_TIMEOUT_MS);
     }
     try {
       socket.ping(
-        undefined,
+        attempt.payload,
         undefined,
         onMissedPong
           ? (error) => {
@@ -99,7 +148,16 @@ export function startWebSocketKeepalive(
               attempt.pingWriteState = error ? "failed" : "completed";
               clearWriteTimeout();
               if (!error) {
-                pongDeadline = performance.now() + 25_000;
+                if (options?.controlUiOperator) {
+                  controlUiPongTimer = setTimeout(() => {
+                    controlUiPongTimer = undefined;
+                    if (awaitingPong === attempt && socket.readyState === 1 /* OPEN */) {
+                      reportMissedPong();
+                    }
+                  }, CONTROL_UI_PONG_GRACE_MS);
+                } else {
+                  pongDeadline = performance.now() + DEFAULT_PONG_GRACE_MS;
+                }
               }
             }
           : undefined,
@@ -109,6 +167,6 @@ export function startWebSocketKeepalive(
       clearWriteTimeout();
       // The socket owner handles transport failure and closes the connection.
     }
-  }, 25_000);
+  }, KEEPALIVE_INTERVAL_MS);
   return stop;
 }

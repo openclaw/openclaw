@@ -31,6 +31,7 @@ import { throwIfAborted } from "./abort.js";
 import type { NormalizedOutboundPayload } from "./deliver.js";
 import {
   createChannelActionContext,
+  messageActionRequesterMediaContext,
   type ResolvedActionContext,
 } from "./message-action-contracts.js";
 import { collectActionMediaSourceHints } from "./message-action-params.js";
@@ -121,16 +122,12 @@ async function tryHandleWithPluginAction(params: {
     mediaSources: collectActionMediaSourceHints(params.ctx.params, undefined, {
       structuredAttachments: params.action === "send" ? "all" : undefined,
     }),
-    sessionKey: params.ctx.input.sessionKey,
+    ...messageActionRequesterMediaContext(params.ctx.input),
     messageProvider: params.ctx.input.sessionKey ? undefined : params.ctx.channel,
     accountId:
       (params.ctx.input.sessionKey
         ? (params.ctx.input.requesterAccountId ?? params.ctx.accountId)
         : params.ctx.accountId) ?? undefined,
-    requesterSenderId: params.ctx.input.requesterSenderId ?? undefined,
-    requesterSenderName: params.ctx.input.requesterSenderName ?? undefined,
-    requesterSenderUsername: params.ctx.input.requesterSenderUsername ?? undefined,
-    requesterSenderE164: params.ctx.input.requesterSenderE164 ?? undefined,
     mediaAccess: params.ctx.mediaAccess,
   });
   const handled = await dispatchChannelMessageAction(

@@ -920,6 +920,31 @@ describe("setup activation credentials and configuration", () => {
       expect(setup.run).toHaveBeenCalledOnce();
     },
   );
+
+  it("keeps distinct model rows added by setup and a concurrent editor", async () => {
+    const setup = await fixture();
+    const provider = setup.config.models!.providers!.openai!;
+    const row = (id: string) => ({ ...provider.models[0]!, id, name: id });
+    setup.login.mockResolvedValueOnce({
+      profiles: [{ profileId: "openai:fixture", credential }],
+      defaultModel: modelRef,
+      configPatch: {
+        models: {
+          providers: { openai: { ...provider, models: [...provider.models, row("prepared")] } },
+        },
+      },
+    });
+    const edited = structuredClone(setup.config);
+    edited.models!.providers!.openai!.models.push(row("concurrent"));
+    setup.run.mockImplementation(async (params) => {
+      await writeConfig(setup, `${JSON.stringify(edited)}\n`);
+      return setup.reply(params);
+    });
+
+    expect(await setup.activate()).toMatchObject({ ok: true, modelRef });
+    const models = (await readSnapshot()).sourceConfig.models?.providers?.openai?.models;
+    expect(models?.map((model) => model.id)).toEqual(["gpt-5.4-mini", "concurrent", "prepared"]);
+  });
 });
 
 describe("saved provider replacement", () => {
@@ -940,6 +965,7 @@ describe("saved provider replacement", () => {
     original.headers = {
       "X-Old-Provider-Key": "original-provider-key",
     };
+    original.models.push({ ...original.models[0]!, id: "retired" });
     const unrelatedProvider = {
       ...structuredClone(original),
       baseUrl: "https://unrelated.example/v1",

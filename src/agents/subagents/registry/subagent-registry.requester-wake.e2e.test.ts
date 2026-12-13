@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
@@ -17,15 +17,18 @@ import {
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import type { deliverAgentCommandResult } from "../../command/delivery.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
-import "../spawn/subagent-spawn-model.mocks.shared.js";
+import { createRequesterYieldCallback } from "../../openclaw-tools.requester-yield.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
+import "../spawn/subagent-spawn-model.mocks.shared.js";
 import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
+import { createSessionsYieldTool } from "../../tools/sessions-yield-tool.js";
 import { testing as subagentAnnounceDeliveryTesting } from "../announce/subagent-announce-delivery.test-support.js";
 import {
   announceTesting as subagentAnnounceTesting,
   outputTesting as subagentAnnounceOutputTesting,
 } from "../announce/subagent-announce-overrides.test-support.js";
 import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
+import { SessionFollowupCompletion } from "../completion/session-followup-completion.js";
 import * as completionStore from "../completion/subagent-completion-admission.store.js";
 import { registerRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -200,7 +203,9 @@ describe("requester settle wake product flow", () => {
   let previousFastTestEnv: string | undefined;
   let testState: OpenClawTestState;
   let settleRootWork: ReturnType<typeof observeRootWork>;
-  const { flushAsync, waitForDeliveredCleanup } = createLifecycleWaits(MAIN_REQUESTER_SESSION_KEY);
+  const { flushAsync, waitForRun, waitForDeliveredCleanup } = createLifecycleWaits(
+    MAIN_REQUESTER_SESSION_KEY,
+  );
   const flushOwnedWork = async () => {
     await flushAsync();
     await settleRootWork(true);
@@ -779,7 +784,8 @@ describe("requester settle wake product flow", () => {
     },
   );
 
-  it("keeps the requester yielded until its last missed child wake settles", async () => {
+  const lastWakeOutcomes = ["missed", "quiet", "retired", "consumed"] as const;
+  it.each(lastWakeOutcomes)("settles its last %s wake", async (outcome) => {
     const context = createGatewayContext();
     await registry.initSubagentRegistry();
     await registry.activateSubagentRegistry(() => context);
@@ -787,26 +793,124 @@ describe("requester settle wake product flow", () => {
     const scope = { storePath: sessionStorePath, sessionKey: MAIN_REQUESTER_SESSION_KEY };
     const first = visibleChild("first");
     const last = visibleChild("last");
+    const signal = new AbortController().signal;
+    const release = vi.fn();
+    const delivered = vi.fn();
+    const completion = SessionFollowupCompletion.bind({
+      runId,
+      targetSessionKey: scope.sessionKey,
+      custody: { signal, assertCurrent: () => signal.throwIfAborted(), release },
+    });
+    completion.markAccepted(runId);
+    const delivery = completion.take().then((reply) => {
+      delivered(reply);
+      completion.close();
+    });
+    onTestFinished(async () => {
+      completion.close();
+      await delivery.catch(() => {});
+    });
     for (const child of [first, last]) {
       await spawnVisibleChild({ ...child, requesterTurnRunId: runId });
     }
     await createRequesterYieldTool(scope.sessionKey, runId).execute("yield", {});
     await settleTurn(runId, [first, last], true);
+    expect(await completion.settle(runId, { status: "ok", yielded: true })).toEqual({
+      kind: "yielded",
+    });
+    completion.finishExecution(runId);
     await flushOwnedWork();
     await replaceSessionEntry(scope, {
       ...sessionStore[scope.sessionKey]!,
       lifecycleRunId: runId,
       endedAt: Date.now(),
     });
-    for (const child of [first, last]) {
-      rejectNextRequesterWake = true;
-      emitCompleted(child.runId, child.childSessionKey, child.runId);
-      await waitForDeliveredCleanup(child.runId);
-      await flushOwnedWork();
-      expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject(
-        child === first ? { lifecycleRunId: runId } : { status: "done", lastRunId: runId },
+    const commit = createDeferred();
+    onTestFinished(() => commit.resolve());
+    if (outcome === "quiet" || outcome === "consumed") {
+      vi.mocked(maybeWakeRequesterAfterAllChildrenSettled).mockImplementation(
+        async ({ settledEntry, completeBatch, recordRequesterDelivery }) => {
+          const batch = [settledEntry];
+          if (outcome === "consumed") {
+            await recordRequesterDelivery!(
+              batch,
+              { state: "consumed", runId: "intermediate-turn", at: Date.now() },
+              () => {},
+            );
+            await commit.promise;
+          }
+          await completeBatch(
+            batch,
+            settledEntry.requesterSettleWake?.rearmGeneration,
+            outcome === "consumed" ? { delivered: false, path: "none" } : undefined,
+          );
+          return false;
+        },
       );
     }
+    for (const child of [first, last]) {
+      if (outcome === "retired" || (outcome === "consumed" && child === last)) {
+        await registry.markSubagentRunTerminated({
+          runId: child.runId,
+          reason: "killed",
+          suppressTaskDelivery: true,
+        });
+        if (child === last && outcome === "retired") {
+          const stopped = registry.getSubagentRunByRunId(child.runId)!;
+          await registry.addSubagentRunForTests({
+            ...stopped,
+            requesterSettleWake: {
+              ...stopped.requesterSettleWake!,
+              pauseNotice: { acknowledgment: "Waiting for direction" },
+            },
+          });
+          expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toMatchObject({
+            requesterYieldBatch: true,
+            requesterRunId: runId,
+            pauseNotice: { acknowledgment: "Waiting for direction" },
+          });
+        }
+        await registry.retireSubagentObligations(
+          registry.getSubagentRunByRunId(child.runId)!,
+          () => {},
+          { requesterNotified: true },
+        );
+        expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toBeUndefined();
+        if (outcome === "consumed") {
+          expect(registry.getSubagentRunByRunId(first.runId)?.requesterSettleWake).toBeDefined();
+          expect(delivered).not.toHaveBeenCalled();
+          commit.resolve();
+        }
+      } else {
+        rejectNextRequesterWake = outcome === "missed";
+        emitCompleted(child.runId, child.childSessionKey, child.runId);
+        if (outcome === "consumed") {
+          await waitForRun(
+            child.runId,
+            (run) => run.delivery?.requesterDelivery?.state === "consumed",
+          );
+          continue;
+        }
+        if (outcome === "quiet") {
+          await waitForRun(child.runId, (run) => !run.requesterSettleWake);
+        } else {
+          await waitForDeliveredCleanup(child.runId);
+        }
+      }
+      await flushOwnedWork();
+      if (outcome === "missed") {
+        expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject(
+          child === first ? { lifecycleRunId: runId } : { status: "done", lastRunId: runId },
+        );
+      }
+      await vi.waitFor(() => {
+        expect(delivered).toHaveBeenCalledTimes(child === first ? 0 : 1);
+        expect(release).toHaveBeenCalledTimes(child === first ? 0 : 1);
+      });
+    }
+    expect(delivered).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "error", error: expect.any(String) }),
+    );
   });
 
   it.each(["after", "before"] as const)(
@@ -869,6 +973,7 @@ describe("requester settle wake product flow", () => {
       const first = findings(getRequesterWakeCalls()[0]);
       expect(first).toContain("done findings");
       expect(first).toContain("still working: run-slow");
+      expect(first).toContain("reply with exactly NO_REPLY");
       await waitForDeliveredCleanup(done.runId);
 
       // The background command finishes; its continuation completes the paused task.
@@ -957,6 +1062,118 @@ describe("requester settle wake product flow", () => {
     for (const child of wave) {
       expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toBeUndefined();
     }
+  });
+
+  // A task-owned nested requester that re-yields while an earlier partition's
+  // wake-armed children are still pending must re-pause, not finalize an interim
+  // turn as the task's final completion (#207095).
+  describe("nested requester yield partition (#207095)", () => {
+    it("re-pauses an adopted nested turn so the last partition delivers the final answer", async () => {
+      const context = createGatewayContext();
+      await registry.initSubagentRegistry();
+      await registry.activateSubagentRegistry(() => context);
+
+      // The outer requester yields for its nested child B, arming B's completion wake.
+      const nested = visibleChild("nested-b");
+      await spawnVisibleChild({ ...nested, requesterTurnRunId: "requester-a-turn" });
+      await createRequesterYieldTool(MAIN_REQUESTER_SESSION_KEY, "requester-a-turn").execute(
+        "outer-yield",
+        {},
+      );
+      await settleTurn("requester-a-turn", [nested], true);
+
+      // B's own turn spawns two grandchildren and yields for them.
+      const nestedFixture = createRequesterWakeSessionFixture({
+        requesterSessionKey: nested.childSessionKey,
+        getSessionStore: () => sessionStore,
+        getSessionStorePath: () => sessionStorePath,
+      });
+      const first = visibleChild("c1");
+      await nestedFixture.spawnVisibleChild({ ...first, requesterTurnRunId: nested.runId });
+      const second = visibleChild("c2");
+      await nestedFixture.spawnVisibleChild({ ...second, requesterTurnRunId: nested.runId });
+      const nestedYield = createRequesterYieldCallback({
+        requesterSessionKey: nested.childSessionKey,
+        requesterAgentId: "main",
+        requesterTurnRunId: nested.runId,
+      });
+      const firstYieldResult = await createSessionsYieldTool({
+        sessionId: `sess-${nested.runId}`,
+        claimYield: nestedYield,
+        onYield: () => {},
+      }).execute("nested-first-yield", {});
+      expect(firstYieldResult?.details).toMatchObject({ status: "yielded" });
+      lifecycleHandler?.({
+        stream: "lifecycle",
+        runId: nested.runId,
+        seq: 1,
+        ts: Date.now(),
+        sessionKey: nested.childSessionKey,
+        data: { phase: "end", startedAt: Date.now(), endedAt: Date.now(), yielded: true },
+      });
+      await nestedFixture.settleTurn(nested.runId, [first, second], true);
+      await flushAsync();
+
+      // The first partition settles and wakes B while the second is still running.
+      emitCompleted(first.runId, first.childSessionKey, "first partition result");
+      await flushOwnedWork();
+      const partialWake = getRequesterWakeCalls().find((call) =>
+        call.params?.idempotencyKey?.includes(`:${nested.childSessionKey}:`),
+      );
+      expect(partialWake?.params?.message).toContain(`still working: ${second.runId}`);
+
+      // B's adopted turn re-yields while the second partition is still pending.
+      const adoptedRunId = "run-nested-b-adopted";
+      expect(
+        await registry.adoptPausedSubagentRunForFollowUp({
+          childSessionKey: nested.childSessionKey,
+          runId: adoptedRunId,
+          task: "First partition settled; second still running",
+        }),
+      ).toBe(true);
+      const reYield = createRequesterYieldCallback({
+        requesterSessionKey: nested.childSessionKey,
+        requesterAgentId: "main",
+        requesterTurnRunId: adoptedRunId,
+      });
+      const reYieldResult = await createSessionsYieldTool({
+        sessionId: `sess-${nested.runId}`,
+        claimYield: reYield,
+        onYield: () => {},
+      }).execute("nested-re-yield", {});
+      expect(reYieldResult?.details).toMatchObject({ status: "yielded" });
+      lifecycleHandler?.({
+        stream: "lifecycle",
+        runId: adoptedRunId,
+        seq: 1,
+        ts: Date.now(),
+        sessionKey: nested.childSessionKey,
+        data: { phase: "end", startedAt: Date.now(), endedAt: Date.now(), yielded: true },
+      });
+      await flushOwnedWork();
+      expect(subagentRuns.get(adoptedRunId)?.pauseReason).toBe("sessions_yield");
+
+      // The last partition settles; its wake adopts the same task lineage again.
+      emitCompleted(second.runId, second.childSessionKey, "second partition result");
+      await flushOwnedWork();
+      const finalRunId = "run-nested-b-final";
+      expect(
+        await registry.adoptPausedSubagentRunForFollowUp({
+          childSessionKey: nested.childSessionKey,
+          runId: finalRunId,
+          task: "Both partitions settled",
+        }),
+      ).toBe(true);
+      emitCompleted(finalRunId, nested.childSessionKey, "final answer");
+      await flushOwnedWork();
+
+      expect(subagentRuns.get(finalRunId)?.execution.status).toBe("terminal");
+      const outerWakes = getRequesterWakeCalls().filter((call) =>
+        call.params?.idempotencyKey?.includes(`:${MAIN_REQUESTER_SESSION_KEY}:`),
+      );
+      expect(outerWakes).toHaveLength(1);
+      expect(outerWakes[0]?.params?.message).toContain("final answer");
+    });
   });
 
   registerRequesterWakeSettlementBoundaryTests({

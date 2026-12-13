@@ -77,6 +77,26 @@ docker_e2e_read_tcp_port_env() {
   printf '%s\n' "$value"
 }
 
+docker_e2e_cron_requester_image_definition() {
+  local base_image="${1:?missing functional image reference}"
+  local base_id="${2:?missing functional image ID}"
+  local context="${3:?missing image context}"
+  if [[ ! "$base_id" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+    echo "Invalid cron requester functional image ID: $base_id" >&2
+    return 2
+  fi
+  local playwright_core_version
+  playwright_core_version="$(node -p 'require(process.argv[1]).dependencies["playwright-core"]' "$ROOT_DIR/extensions/browser/package.json")" || return $?
+  printf '%s\n' \
+    "FROM $base_image" \
+    'USER root' \
+    "ARG EXPECTED_PLAYWRIGHT_CORE=$playwright_core_version" \
+    'ENV PLAYWRIGHT_BROWSERS_PATH=/home/appuser/.cache/ms-playwright' \
+    'RUN test "$(node -p '\''require("/app/node_modules/playwright-core/package.json").version'\'')" = "$EXPECTED_PLAYWRIGHT_CORE"  && mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"  && DEBIAN_FRONTEND=noninteractive node /app/node_modules/playwright-core/cli.js install --with-deps chromium  && chown -R appuser:appuser "$PLAYWRIGHT_BROWSERS_PATH"' \
+    'USER appuser' > "$context/Dockerfile" || return $?
+  node -e 'const fs=require("node:fs"),crypto=require("node:crypto");process.stdout.write("openclaw-cron-requester-browser:"+crypto.createHash("sha256").update(process.argv[2]).update("\0").update(fs.readFileSync(process.argv[1])).digest("hex")+"\n")' "$context/Dockerfile" "$base_id"
+}
+
 docker_e2e_build_or_reuse() {
   local image_name="$1"
   local label="$2"

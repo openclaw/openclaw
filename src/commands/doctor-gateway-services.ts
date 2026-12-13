@@ -32,6 +32,10 @@ import {
 } from "../daemon/service-audit.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import {
+  assertServiceInspectionFallbackAllowed,
+  sanitizeServiceInspectionError,
+} from "../daemon/service-inspection-error.js";
+import {
   inspectGatewayServiceInstallationDrift,
   summarizeGatewayServiceLayout,
 } from "../daemon/service-layout.js";
@@ -251,11 +255,35 @@ export async function maybeRepairGatewayServiceConfig(
 
   const platform = process.platform;
   const service = resolveGatewayService();
-  const command = await service.readCommand(process.env).catch(() => null);
-  if (!command) {
+  const inspectionFailed = (error: unknown) => {
+    if (platform === "win32") {
+      assertServiceInspectionFallbackAllowed(error);
+      note(sanitizeServiceInspectionError(error).message, "Gateway service config");
+    }
+    return null;
+  };
+  const ownershipCommand = await service
+    .readCommand(
+      process.env,
+      platform === "win32" ? { requireEffective: true, requireLoaded: true } : undefined,
+    )
+    .catch(inspectionFailed);
+  const command =
+    platform === "win32"
+      ? await service.readCommand(process.env).catch(inspectionFailed)
+      : ownershipCommand;
+  if (command) {
+    note(
+      formatGatewayHeapLimitReport(
+        inspectGatewayHeapLimit(command.environment?.NODE_OPTIONS, command.programArguments),
+      ),
+      "Gateway heap",
+    );
+  }
+  if (!command || !ownershipCommand) {
     const audit = await auditGatewayServiceConfig({
       env: process.env,
-      command: null,
+      command,
       platform,
     });
     auditUi.reportServiceDefinitionDrift(audit);
@@ -265,12 +293,6 @@ export async function maybeRepairGatewayServiceConfig(
     return cfg;
   }
   const managedDefinition = resolveManagedGatewayServiceCommand(command) ?? command;
-  note(
-    formatGatewayHeapLimitReport(
-      inspectGatewayHeapLimit(command.environment?.NODE_OPTIONS, command.programArguments),
-    ),
-    "Gateway heap",
-  );
   const managedWrapperPath = managedDefinition.environment?.[OPENCLAW_WRAPPER_ENV_KEY]?.trim();
   const pinSnapshot = await withDaemonRuntimePinMigration(process.env, () =>
     readDaemonRuntimePin({ kind: "gateway", env: process.env }, command),
@@ -345,6 +367,7 @@ export async function maybeRepairGatewayServiceConfig(
     platform,
     env: process.env,
     command,
+    windowsTaskAutoStartSuspended: options.serviceMaintenance?.windowsTaskAutoStartSuspended,
     expectedGatewayToken,
     expectedManagedServiceEnvKeys: readManagedServiceEnvKeysFromEnvironment(
       expectedPlan.environment,
@@ -512,7 +535,7 @@ export async function maybeRepairGatewayServiceConfig(
     try {
       await assertGatewayServiceInstallationRepairAllowed({
         service,
-        command,
+        command: ownershipCommand,
         activeRoot: expectedRoot,
         maintenance: options.serviceMaintenance,
       });
@@ -635,7 +658,7 @@ export async function maybeRepairGatewayServiceConfig(
   await installDoctorGatewayService({
     onFinding: options.onFinding,
     service,
-    command,
+    command: installationDrift ? ownershipCommand : command,
     maintenance: options.serviceMaintenance,
     runtime,
     repair:

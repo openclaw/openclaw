@@ -28,6 +28,8 @@ import {
   type OperatorRunRecoverySnapshot,
 } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
+import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import type { GatewayAuthenticatedUserProfile } from "./server/client-identity-types.js";
 import { prepareRecoveredParticipation } from "./session-participation-recovery.js";
 
@@ -212,26 +214,26 @@ async function admitQueuedSource(
 }
 
 /** A manual wake needs its actual submitter; missing authority cannot fall back to the destination. */
-export async function captureManualWakeRequester({
-  signal,
-  hasCurrentClientAuthority,
-  ...source
-}: Pick<
-  GatewayOperatorRunAdmissionInput,
-  "client" | "context" | "agentId" | "hasCurrentClientAuthority"
-> & { signal?: AbortSignal }) {
-  const assertCurrent = () => {
-    signal?.throwIfAborted();
-    if (hasCurrentClientAuthority?.() === false) {
-      throw new OperatorRefusalError("requester-access-ended", { action: "run this system event" });
-    }
-  };
+export async function captureManualWakeRequester(
+  request: GatewayRequestHandlerOptions,
+  agentId?: string,
+) {
+  const { client, context, signal, hasCurrentClientAuthority } = request;
+  const requestAuthority = readGatewayRequestMutationAuthority(request);
+  const assertCurrent =
+    requestAuthority.assertAdmittedInputCurrent ?? requestAuthority.assertLifetimeCurrent;
   const release = retainGatewayDeviceRevocation(hasCurrentClientAuthority);
   try {
     const requester = await captureGatewayOperatorContinuation({
-      ...source,
+      client,
+      context,
+      agentId,
       hasCurrentClientAuthority,
-      invocationAuthority: { signal, assertCurrent, release },
+      invocationAuthority: {
+        signal,
+        assertCurrent: requestAuthority.assertCurrent,
+        release,
+      },
     });
     if (!requester) {
       throw new OperatorRefusalError("requester-source-unavailable", {

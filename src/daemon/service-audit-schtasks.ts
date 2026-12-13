@@ -62,6 +62,7 @@ export async function auditScheduledTaskDefinition(
   timeoutMs?: number,
   expectedCommand?: GatewayServiceExpectedCommand,
   expectedXml?: string,
+  windowsTaskAutoStartSuspended = false,
 ): Promise<string> {
   const sourcePath = resolveTaskScriptPath(env);
   const hiddenPath = resolveTaskLauncherScriptPath(
@@ -206,6 +207,7 @@ export async function auditScheduledTaskDefinition(
       }
     }
     if (
+      (windowsTaskAutoStartSuspended && key === "Settings.Enabled" && current === "false") ||
       (!expectedXml && preserved.test(key)) ||
       (expectedXml &&
         (nativeRegistration ||

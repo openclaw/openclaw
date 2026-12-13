@@ -59,6 +59,7 @@ export default definePluginEntry({
     }
     const unregister = registerSandboxBackend("openshell", {
       factory: createOpenShellSandboxBackendFactory({
+        config: api.config,
         pluginConfig,
       }),
       manager: createOpenShellSandboxBackendManager({

@@ -1,5 +1,6 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import { createPreparedModelCatalogProviderNormalizer } from "../../agents/model-catalog-provider-normalizer.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
@@ -19,7 +20,11 @@ import type {
 } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
-import { claimAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
+import {
+  claimAgentRunContext,
+  clearAgentRunContext,
+  getAgentRunContext,
+} from "../../infra/agent-run-registry.js";
 import { isCronSessionKey } from "../../routing/session-key.js";
 import {
   isCronExecutionInputProvenance,
@@ -27,8 +32,10 @@ import {
 } from "../../sessions/input-provenance.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
+  getRpcSource,
   getRpcSourceIdentity,
   getRpcSourceForGateway,
+  hasRpcSource,
   hasRpcSourceForController,
   isRpcSourceRegistered,
   updateRpcSourceSessionId,
@@ -49,7 +56,6 @@ import {
   setGatewayDedupeEntries,
 } from "./agent-dedupe.js";
 import { canPrepareAgentSessionWorktree } from "./agent-handler-helpers.js";
-import { cleanupRejectedAgentRunAdmission } from "./agent-run-admission-cleanup.js";
 import { resolveAgentRunAdmissionModel } from "./agent-run-admission-model.js";
 import {
   createAgentRunAdmissionRevalidator,
@@ -66,6 +72,8 @@ import {
   consumeGatewaySubagentCompletionToolHandoff,
   prepareGatewaySubagentRun,
   resolveRegisteredSubagentTimeoutSeconds,
+  settleUnstartedGatewayFollowup,
+  settleUnstartedGatewayParentResume,
 } from "./agent-run-subagent.js";
 import {
   AgentRunUserTurnCleanupError,
@@ -373,21 +381,58 @@ export async function prepareAgentRunDispatch(
     try {
       await rejectPluginSubagent?.(failure ?? "Plugin subagent admission ended before acceptance.");
     } finally {
-      await cleanupRejectedAgentRunAdmission({
-        runId: params.runId,
-        context: params.context,
-        incognito: params.sessionEntry?.incognito,
-        activeRunAbort,
-        activeGatewayWorkAdmission,
-        admittedRunIdentity,
-        admittedRunContext,
-        releaseCallerAuthority,
-        lease,
-        completion,
-        adopted,
-        admissionReleased,
-        failure,
-      });
+      try {
+        if (adopted) {
+          await settleUnstartedGatewayParentResume(adopted, failure);
+        }
+        if (completion) {
+          await settleUnstartedGatewayFollowup({
+            completion,
+            runId: params.runId,
+            admittedRunEntry: activeRunAbort.entry,
+            admittedRunIdentity,
+            context: params.context,
+            isIncognito: params.sessionEntry?.incognito,
+            outcome: buildAgentRunTerminalOutcome({
+              status: activeRunAbort.controller.signal.aborted ? "timeout" : "error",
+              stopReason: activeRunAbort.controller.signal.aborted
+                ? (activeRunAbort.entry?.adapter.abortStopReason ?? "rpc")
+                : undefined,
+              error: failure ?? "Follow-up admission ended before acceptance.",
+            }),
+          });
+        }
+      } finally {
+        try {
+          await lease?.[Symbol.asyncDispose]();
+        } finally {
+          try {
+            try {
+              releaseCallerAuthority?.();
+            } finally {
+              // A retired source may release its context, but a successor with the
+              // same protocol ID owns its own registration and must remain intact.
+              if (
+                admittedRunContext &&
+                admittedRunIdentity &&
+                getAgentRunContext(params.runId) === admittedRunContext &&
+                (!hasRpcSource(params.runId) ||
+                  getRpcSource(params.runId) === activeRunAbort.entry) &&
+                activeRunAbort.entry?.adapter.operationalRunInstance ===
+                  admittedRunIdentity.operationalRunInstance
+              ) {
+                clearAgentRunContext(params.runId, admittedRunIdentity.lifecycleGeneration);
+              }
+            }
+            activeRunAbort.cleanup();
+            if (!admissionReleased) {
+              activeGatewayWorkAdmission?.release();
+            }
+          } finally {
+            completion?.finishExecution(params.runId);
+          }
+        }
+      }
     }
   };
   const rejectPreaccept = createAgentPreacceptRefusal(params, cleanupPreaccept);

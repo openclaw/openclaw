@@ -1,4 +1,4 @@
-import { MessageType } from "discord-api-types/v10";
+import { ChannelType, MessageType } from "discord-api-types/v10";
 import { createReplyToFanout, resolveOutboundSendDep } from "openclaw/plugin-sdk/channel-outbound";
 import {
   attachChannelToResult,
@@ -24,6 +24,7 @@ import {
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { createDiscordActionGate } from "./accounts.js";
 import { formatDiscordApprovalDisplayValue } from "./approval-message-safety.js";
+import { isDiscordThreadChannelType } from "./channel-type.js";
 import { resolveDiscordAttachedOutboundTarget } from "./channel.conversation.js";
 import { chunkDiscordTextWithMode } from "./chunk.js";
 import {
@@ -75,14 +76,32 @@ async function createDiscordOutboundSendContext(
   const target = resolveDiscordAttachedOutboundTarget(ctx);
   let replyToId = ctx.replyToId && (replyTarget ? replyTarget.replyToId : ctx.replyToId);
   if (!replyTarget && replyToId && target === `channel:${replyToId}`) {
-    const { fetchMessageDiscord } = await loadDiscordSendRuntime();
-    const starter = await fetchMessageDiscord(replyToId, replyToId, {
+    const { fetchChannelInfoDiscord, fetchMessageDiscord } = await loadDiscordSendRuntime();
+    const lookupOptions = {
       cfg: ctx.cfg,
       accountId: ctx.accountId ?? undefined,
       signal: ctx.signal,
-    }).catch(() => undefined);
+    };
+    const starter = await fetchMessageDiscord(replyToId, replyToId, lookupOptions).catch(
+      () => undefined,
+    );
     if (starter?.type === MessageType.ThreadStarterMessage) {
       replyToId = undefined;
+    } else if (!starter) {
+      const thread = await fetchChannelInfoDiscord(replyToId, lookupOptions).catch(() => undefined);
+      const parentId =
+        thread && isDiscordThreadChannelType(thread.type) && "parent_id" in thread
+          ? thread.parent_id
+          : undefined;
+      const parent = parentId
+        ? await fetchChannelInfoDiscord(parentId, lookupOptions).catch(() => undefined)
+        : undefined;
+      if (
+        parent?.type === ChannelType.GuildText ||
+        parent?.type === ChannelType.GuildAnnouncement
+      ) {
+        replyToId = undefined;
+      }
     }
   }
   const nextReplyToId = createReplyToFanout({ ...ctx, replyToId });

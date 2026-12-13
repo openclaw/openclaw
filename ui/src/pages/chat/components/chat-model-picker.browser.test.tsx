@@ -124,7 +124,9 @@ it("keeps numeric shortcuts functional without visible keycaps", async () => {
   await open();
   trigger.focus();
   expect(picker.querySelector("kbd")).toBeNull();
-  expect(option("example/beta").getAttribute("aria-keyshortcuts")).toBe("2");
+  expect(option("example/beta").getAttribute("aria-keyshortcuts")).toBe(
+    "2 Alt+ArrowUp Alt+ArrowDown",
+  );
   await userEvent.keyboard("2");
   expect(params.onModelSelect).toHaveBeenCalledExactlyOnceWith("example/beta", "main", undefined);
   expect(composer.value).toBe("Keep this draft");
@@ -357,7 +359,7 @@ it("leaves digit shortcuts to a nested native menu", async () => {
   menu.remove();
   trigger.focus();
   expect(document.activeElement).toBe(trigger);
-  expect(option("example/beta").getAttribute("aria-keyshortcuts")).toBe("2");
+  expect(option("example/beta").getAttribute("aria-keyshortcuts")?.split(" ")).toContain("2");
   await userEvent.keyboard("2");
   expect(params.onModelSelect).toHaveBeenCalledWith("example/beta", "main", undefined);
 });

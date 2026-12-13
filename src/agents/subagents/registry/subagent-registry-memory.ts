@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { revokeGoalContinuationReturn } from "../../../auto-reply/reply/goal-continuation-return.js";
 import { prepareGatewayContextBindingOwner } from "../../../plugins/runtime/gateway-context-binding-owner.js";
 import {
   bindGatewayContextResolver,
@@ -28,6 +27,10 @@ import {
   assertRequiredCompletionCustody,
 } from "./subagent-completion-batch-authority.js";
 import { projectSubagentRunForSessionList } from "./subagent-delivery-state.js";
+import {
+  bindSubagentExecRequestOwners,
+  readSubagentExecRequestOwners,
+} from "./subagent-exec-request-ownership.js";
 import { SubagentRunIndex } from "./subagent-registry-memory-index.js";
 import type { SubagentCompletionCustody } from "./subagent-registry-memory.types.js";
 import {
@@ -274,7 +277,6 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
 
   retireCompletionAuthority(observed: SubagentRunRecord): void {
     const entry = this.currentValue(observed);
-    revokeGoalContinuationReturn(entry);
     this.retiredCompletionEntries.add(getSubagentRunRuntimeKey(entry));
     this.releaseCompletionAuthority(entry);
   }
@@ -662,6 +664,14 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     this.publishRuntimeOwner(previous, current);
   }
 
+  bindExecRequestOwners(...args: Parameters<typeof bindSubagentExecRequestOwners>): void {
+    bindSubagentExecRequestOwners(...args);
+    const current = this.get(args[0].runId);
+    if (current) {
+      this.readLookup.set(current.runId, current, readSubagentExecRequestOwners(current));
+    }
+  }
+
   override set(runId: string, entry: SubagentRunRecord): this {
     const prev = this.get(runId);
     retainSubagentRunRuntimeOwner(prev, entry);
@@ -669,7 +679,7 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
       this.publishRuntimeOwner(prev, entry);
     }
     super.set(runId, entry);
-    this.readLookup.set(runId, entry);
+    this.readLookup.set(runId, entry, readSubagentExecRequestOwners(entry));
     for (const index of runIndexes) {
       index.update(prev, entry);
     }
@@ -690,7 +700,6 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
   }
 
   override clear(): void {
-    this.forEach(revokeGoalContinuationReturn);
     for (const { entry } of this.completionAuthorities.values()) {
       this.releaseCompletionAuthority(entry);
     }
@@ -737,7 +746,8 @@ subscribeSubagentRunChanges("projection", ({ runIds: ids }) => {
     subagentRuns.readLookup.invalidateSessions();
   } else {
     for (const id of ids) {
-      subagentRuns.readLookup.set(id, subagentRuns.get(id));
+      const entry = subagentRuns.get(id);
+      subagentRuns.readLookup.set(id, entry, entry && readSubagentExecRequestOwners(entry));
     }
   }
 });

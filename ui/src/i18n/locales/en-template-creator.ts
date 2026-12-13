@@ -85,7 +85,6 @@ const enTemplateCreator = {
     backToTemplate: "Back to Template",
     backToContents: "Back to contents",
     fileNavigation: "Package files",
-    emptyContents: "No files",
     job: "Job",
     notPublished: "Not published",
     notPublishedHint:

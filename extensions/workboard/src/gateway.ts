@@ -29,6 +29,7 @@ import {
 } from "./sessions-board-references.js";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./sqlite-store-paths.js";
+import { WorkboardBoardNotEmptyError } from "./store-boards.js";
 import { registerWorkboardStoreLifecycle } from "./store-lifecycle.js";
 import { assertSupportedMetadataKeys } from "./store-metadata-keys.js";
 import { WorkboardCardConflictError, WorkboardStore } from "./store.js";
@@ -81,6 +82,9 @@ function respondError(respond: GatewayRespond, error: unknown) {
   respond(false, undefined, {
     code: "workboard_error",
     message: formatErrorMessage(error),
+    ...(error instanceof WorkboardBoardNotEmptyError
+      ? { details: { type: "workboard_board_not_empty" } }
+      : {}),
   });
 }
 

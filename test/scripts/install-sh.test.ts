@@ -2038,6 +2038,24 @@ EOF
 
   defineInstallerNpmFreshnessContract(installerContract);
 
+  it("only cleans up installer files when the owning shell exits", () => {
+    const root = tempDirs.make("openclaw-install-cleanup-owner-");
+    const result = runInstallShell(
+      `set -e
+      source "${SCRIPT_PATH}"
+      mktempfile installer_log
+      printf 'installer log' > "$installer_log"
+      trap -p EXIT > "$HOME/installer-exit-trap"
+      ( source "$HOME/installer-exit-trap"; exit 0 )
+      cat "$installer_log"
+    `,
+      { TMPDIR: root },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("installer log");
+    expect(readdirSync(root)).toEqual([]);
+  });
+
   it.each([0, 17])("joins the finalization watchdog after probe exit %s", (probeExit) => {
     const root = tempDirs.make("openclaw-install-watchdog-");
     const sleep = join(root, "sleep");
@@ -4217,6 +4235,46 @@ describe("install.sh duplicate OpenClaw install detection", () => {
 });
 
 describe("install.sh final Gateway readiness", () => {
+  it.runIf(process.platform === "linux").each(["ready", "timeout"])(
+    "leaves the systemd Gateway verification deadline to the CLI (%s)",
+    (outcome) => {
+      const result = runInstallShell(`
+        source "${SCRIPT_PATH}"
+        VERIFY_INSTALL=1 OPENCLAW_BIN=fixture_claw GUM=""
+        fixture_claw() {
+          case "$*" in
+            --version) return 0 ;;
+            'daemon status --no-probe --json')
+              echo '{"service":{"loaded":true,"runtime":{"state":"activating","subState":"auto-restart","systemd":{"scope":"user","unit":"openclaw-gateway-work.service"}}},"gateway":{"port":28789}}' ;;
+            'gateway status --deep --require-rpc')
+              echo 'RPC verification' >&2
+              return ${outcome === "timeout" ? 1 : 0} ;;
+            *) touch "$HOME/gateway-mutated"; return 77 ;;
+          esac
+        }
+        curl() { touch "$HOME/downloader-used"; return 127; }
+        wget() { touch "$HOME/downloader-used"; return 127; }
+        systemctl() { echo "unit status: $*"; return 3; }
+        journalctl() { echo "journal tail: $*"; }
+        rc=0
+        verify_installation true || rc=$?
+        [[ ! -e "$HOME/gateway-mutated" && ! -e "$HOME/downloader-used" ]] || exit 77
+        exit "$rc"
+      `);
+      expect(result.status, result.stderr + result.stdout).toBe(outcome === "timeout" ? 1 : 0);
+      if (outcome === "timeout") {
+        expect(result.stderr).toContain("RPC verification");
+        expect(result.stderr).toContain(
+          "unit status: --user status --no-pager --lines=0 -- openclaw-gateway-work.service",
+        );
+        expect(result.stderr).toContain("journal tail: --user -u openclaw-gateway-work.service");
+      } else {
+        expect(result.stdout).toContain("Install verify complete");
+        expect(result.stderr).not.toContain("journal tail");
+      }
+    },
+  );
+
   it.each(["restart", "verify", "stage"])("honors the %s lifecycle mode", (mode) => {
     const result = runInstallShell(
       [

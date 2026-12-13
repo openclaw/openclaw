@@ -35,6 +35,39 @@ function usageRequest(
   );
 }
 
+it("does not repeat a manual refresh while only provider usage is pending", async () => {
+  vi.useFakeTimers();
+  focusDocument();
+  const provider = deferred<{ updatedAt: number; providers: never[] }>();
+  let holdProvider = false;
+  const request = usageRequest(
+    () => cacheSnapshot("fresh").result,
+    () => (holdProvider ? provider.promise : { updatedAt: 1, providers: [] }),
+  );
+  const { page } = await loadUsagePage(request);
+  await settleUsageTimers(page);
+  request.mockClear();
+
+  holdProvider = true;
+  const refreshing = page.refresh();
+  await settleUsageTimers(page);
+  expect(page.read().data.loading).toBe(false);
+  void page.refresh();
+  expect(usageCalls(request)).toHaveLength(1);
+  expect(usageCalls(request, "usage.status")).toHaveLength(1);
+  expect(refreshButton(page).disabled).toBe(true);
+  expect(refreshButton(page).getAttribute("aria-busy")).toBe("true");
+
+  holdProvider = false;
+  provider.resolve({ updatedAt: 2, providers: [] });
+  await refreshing;
+  await settleUsageTimers(page);
+  expect(refreshButton(page).disabled).toBe(false);
+  refreshButton(page).click();
+  expect(usageCalls(request)).toHaveLength(2);
+  expect(usageCalls(request, "usage.status")).toHaveLength(2);
+});
+
 it("retires usage before a restricted reconnect can refresh the mounted page", async () => {
   vi.useFakeTimers();
   focusDocument();

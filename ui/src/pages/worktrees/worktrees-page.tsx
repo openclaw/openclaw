@@ -45,8 +45,6 @@ import "../../styles/sessions.css";
 import { WorktreeReferenceChoice } from "./reference-choice.tsx";
 import { cleanupReason, WorktreesModel } from "./worktrees-model.ts";
 
-const WORKTREES_DOCS_URL = "https://docs.openclaw.ai/concepts/managed-worktrees";
-
 type Worktree = WorktreesModel["records"][number];
 
 export function WorktreesPage() {
@@ -406,7 +404,7 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
           </>
         }
         tabs={sessionHubTabs("worktrees", (tab) => model.context.navigate(tab))}
-        docsUrl={WORKTREES_DOCS_URL}
+        subtitle=""
         class="sessions-hub-header"
       />
       <SettingsWorkspace id="sessions-hub-panel">

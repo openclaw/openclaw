@@ -114,7 +114,7 @@ export const getExactSessionEntryQueries = createSqliteQueryCache((database: Eng
  * Session rows whose `entry_json` holds only `fields` (which include `sessionId` and
  * `updatedAt`), for the canonical parser. Exceptional rows keep their whole entry.
  */
-export function selectSessionEntryFieldRows(
+function selectSessionEntryFieldRows(
   database: Pick<OpenClawAgentDatabase, "db">,
   fields: readonly ["sessionId", "updatedAt", ...Array<keyof SessionEntry>],
 ) {
