@@ -5129,4 +5129,272 @@ describe("fold payment across the state and agent databases", () => {
     expect(entry(legChild)?.continuationChainTokens).toBe(BASE_TOKENS);
     expect(entry(legReq)?.continuationChainTokens).toBe(BASE_TOKENS);
   });
+
+  it("never mutates usage on an already-terminal R14/fleet record across duplicate callbacks and holds R7/fleet records missing chainId and counters (R17)", async () => {
+    const { spawn } = await import("node:child_process");
+    const { closeOpenClawAgentDatabasesForTestAsync } =
+      await import("../../state/openclaw-agent-db-lifecycle.js");
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const { subagentTerminalTransition } =
+      await import("../../agents/subagents/completion/subagent-terminal-transition.js");
+    const { createSubagentRegistrationRecord } =
+      await import("../../agents/subagents/registry/subagent-registry-run-launch-record.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
+
+    const stateDir = expectDefined(process.env.OPENCLAW_STATE_DIR, "OPENCLAW_STATE_DIR");
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+    // Path 1: R14-format already-terminal record (has chainId, neither `usage` nor `usageAbsentAtTerminal`)
+    // + duplicate terminal callback after live 700 appears.
+    const r14Child = "agent:main:subagent:r17-r14-dupwait-child";
+    const r14Req = "agent:main:subagent:r17-r14-dupwait-req";
+    const r14Run = "run-r17-r14-dupwait";
+    const r14ChildCohort = continuationFoldEventCohortId(r14Child, r14Run);
+    const r14ReqCohort = continuationFoldRequesterCohortId(r14Child, r14Run);
+
+    // Path 2: R7 / deployed fleet (f9fcd3a5 / 41dbb17d / ab5a30ea) format terminal record:
+    // `childSessionIdentity` has `{ sessionId, lifecycleRevision }` ONLY (NO `continuationChainId`),
+    // NO `completion.usage`, NO `completion.usageAbsentAtTerminal`, and EMPTY live counters.
+    const fleetChild = "agent:main:subagent:r17-fleet-empty-child";
+    const fleetReq = "agent:main:subagent:r17-fleet-empty-req";
+    const fleetRun = "run-r17-fleet-empty";
+    const fleetChildCohort = continuationFoldEventCohortId(fleetChild, fleetRun);
+    const fleetReqCohort = continuationFoldRequesterCohortId(fleetChild, fleetRun);
+
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: r14Child, storePath },
+      {
+        sessionId: "sess-r17-r14",
+        lifecycleRevision: "rev-r17-r14-1",
+        continuationChainId: "chain-r17-r14",
+        updatedAt: Date.now(),
+        continuationChainTokens: BASE_TOKENS,
+        continuationChainCount: 1,
+        continuationChainStartedAt: Date.now() - 10_000,
+      },
+    );
+    await seedChild(r14Req);
+
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: fleetChild, storePath },
+      {
+        sessionId: "sess-r17-fleet",
+        lifecycleRevision: "rev-r17-fleet-1",
+        continuationChainId: "chain-r17-fleet",
+        updatedAt: Date.now(),
+        continuationChainTokens: BASE_TOKENS,
+        continuationChainCount: 1,
+        continuationChainStartedAt: Date.now() - 10_000,
+      },
+    );
+    await seedChild(fleetReq);
+
+    const endedAt = Date.now() - 500;
+    const makeAlreadyTerminalLegacy = (
+      runId: string,
+      childSessionKey: string,
+      requesterSessionKey: string,
+      sessionEntry: { sessionId: string; lifecycleRevision: string; continuationChainId?: string },
+    ) => {
+      const base = createSubagentRegistrationRecord(
+        {
+          runId,
+          childSessionKey,
+          childAgentId: "main",
+          sessionEntry,
+          requesterSessionKey,
+          requesterDisplayKey: requesterSessionKey,
+          task: "[continuation:chain-hop:2] work",
+          cleanup: "keep",
+        },
+        {
+          now: endedAt - 1_000,
+          generation: 1,
+          lifecycleGeneration: "gen-r17",
+          childAgentId: "main",
+        },
+      );
+      return {
+        ...base,
+        execution: {
+          ...base.execution,
+          status: "terminal" as const,
+          endedAt,
+          outcome: { status: "ok" as const, endedAt },
+        },
+        endedReason: "subagent-complete" as const,
+        // Exact R14 / fleet terminal completion: exists, NO `usage`, NO `usageAbsentAtTerminal`.
+        completion: {
+          required: true,
+          resultText: "done",
+          capturedAt: endedAt,
+        },
+      };
+    };
+
+    const r14Terminal = makeAlreadyTerminalLegacy(r14Run, r14Child, r14Req, {
+      sessionId: "sess-r17-r14",
+      lifecycleRevision: "rev-r17-r14-1",
+      continuationChainId: "chain-r17-r14",
+    });
+    const fleetTerminal = makeAlreadyTerminalLegacy(fleetRun, fleetChild, fleetReq, {
+      sessionId: "sess-r17-fleet",
+      lifecycleRevision: "rev-r17-fleet-1",
+      // Fleet builds (f9fcd3a5 / 41dbb17d / ab5a30ea) & R7 omit continuationChainId here.
+    });
+
+    // Real pre-insert SIGKILL on canonical state/openclaw.sqlite.
+    resetContinuationCustodyProjection();
+    await closeOpenClawAgentDatabasesForTestAsync();
+    const killScript = [
+      'import { DatabaseSync } from "node:sqlite";',
+      'import { resolveOpenClawStateSqlitePath } from "./src/state/openclaw-state-db.paths.js";',
+      'import { ensureContinuationCustodySchema } from "./src/auto-reply/continuation/custody/custody-store.worker.js";',
+      "const db = new DatabaseSync(resolveOpenClawStateSqlitePath());",
+      "ensureContinuationCustodySchema(db);",
+      `const r = db.prepare("SELECT cohort_id FROM continuation_fold_cohorts WHERE cohort_id IN (?, ?)").all(${JSON.stringify(r14ChildCohort)}, ${JSON.stringify(fleetChildCohort)});`,
+      'if (r.length !== 0) { throw new Error("expected empty lookup"); }',
+      'process.kill(process.pid, "SIGKILL");',
+    ].join("\n");
+    const args = process.versions.bun ? ["-e", killScript] : ["--import", "tsx", "-e", killScript];
+    const killed = spawn(process.execPath, args, {
+      cwd: process.cwd(),
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const exited = await new Promise<{ signal: NodeJS.Signals | null; err: string }>(
+      (resolve, reject) => {
+        let err = "";
+        const timer = setTimeout(() => {
+          killed.kill("SIGKILL");
+          reject(new Error(`r17 SIGKILL helper timed out: err=${err}`));
+        }, 45_000);
+        killed.stderr.on("data", (chunk: Buffer) => {
+          err += chunk.toString("utf8");
+        });
+        killed.on("exit", (_code, signal) => {
+          clearTimeout(timer);
+          resolve({ signal, err });
+        });
+      },
+    );
+    expect(exited.signal, exited.err).toBe("SIGKILL");
+    resetContinuationCustodyProjection();
+    await closeOpenClawAgentDatabasesForTestAsync();
+
+    // Live 700 appears on r14Child; fleetChild keeps empty live counters.
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: r14Child, storePath },
+      { inputTokens: 700, outputTokens: 0 },
+    );
+
+    const terminalCtx = {
+      options: {
+        getRuntimeConfig: () => ({}),
+        suppressAnnounceForSteerRestart: () => false,
+      },
+      newerGenerationOwnsSession: () => false,
+    } as never;
+
+    // Duplicate `waitForSubagentCompletion` / `agent.wait` callback for the ALREADY-terminal R14
+    // record MUST NOT write live 700 into `completion.usage`.
+    const dupR14 = subagentTerminalTransition.complete(
+      terminalCtx,
+      {
+        runId: r14Run,
+        endedAt,
+        outcome: { status: "ok" },
+        reason: "subagent-complete",
+        triggerCleanup: true,
+        completionSnapshot: { resultText: "done", capturedAt: endedAt },
+      },
+      r14Terminal,
+      {
+        now: Date.now(),
+        suppressSessionEffects: false,
+        structuredOutput: undefined,
+        capture: undefined,
+      },
+    );
+    expect(dupR14?.entry.completion?.usage).toBeUndefined();
+
+    // Duplicate terminal callback on the fleet record also leaves usage absent.
+    const dupFleet = subagentTerminalTransition.complete(
+      terminalCtx,
+      {
+        runId: fleetRun,
+        endedAt,
+        outcome: { status: "ok" },
+        reason: "subagent-complete",
+        triggerCleanup: true,
+        completionSnapshot: { resultText: "done", capturedAt: endedAt },
+      },
+      fleetTerminal,
+      {
+        now: Date.now(),
+        suppressSessionEffects: false,
+        structuredOutput: undefined,
+        capture: undefined,
+      },
+    );
+    expect(dupFleet?.entry.completion?.usage).toBeUndefined();
+
+    vi.setSystemTime(Date.now() + 120_000);
+    await restart();
+
+    // Replay BOTH upgraded records through accounting + 2nd recovery.
+    const r14Comp = dupR14?.entry.completion;
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: r14Child,
+      childRunId: r14Run,
+      childSessionIdentity: dupR14?.entry.childSessionIdentity,
+      ...(r14Comp?.usage
+        ? { childUsageTokens: r14Comp.usage.inputTokens + r14Comp.usage.outputTokens }
+        : {}),
+      ...(r14Comp?.usageAbsentAtTerminal ? { childUsageAbsentAtTerminal: true } : {}),
+      requesterSessionKey: r14Req,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    const fleetComp = dupFleet?.entry.completion;
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: fleetChild,
+      childRunId: fleetRun,
+      childSessionIdentity: dupFleet?.entry.childSessionIdentity,
+      ...(fleetComp?.usage
+        ? { childUsageTokens: fleetComp.usage.inputTokens + fleetComp.usage.outputTokens }
+        : {}),
+      ...(fleetComp?.usageAbsentAtTerminal ? { childUsageAbsentAtTerminal: true } : {}),
+      requesterSessionKey: fleetReq,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    await restart();
+
+    const held = await listContinuationFoldCohorts({ states: ["held"] });
+    const byId = new Map(held.map((c) => [c.cohortId, c]));
+
+    // Path 1 (R14 already-terminal + duplicate wait + live 700): BOTH held amountUnknown, zero 700 charge.
+    expect(byId.get(r14ChildCohort)).toMatchObject({ state: "held", amountUnknown: true });
+    expect(byId.get(r14ReqCohort)).toMatchObject({ state: "held", amountUnknown: true });
+    expect(entry(r14Child)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(r14Req)?.continuationChainTokens).toBe(BASE_TOKENS);
+
+    // Path 2 (R7 / fleet record missing continuationChainId, flag, usage, and live counters):
+    // BOTH durably held amountUnknown (NEVER lost/absent!), zero charges.
+    expect(byId.get(fleetChildCohort)).toMatchObject({ state: "held", amountUnknown: true });
+    expect(byId.get(fleetReqCohort)).toMatchObject({ state: "held", amountUnknown: true });
+    expect(entry(fleetChild)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(fleetReq)?.continuationChainTokens).toBe(BASE_TOKENS);
+  });
 });

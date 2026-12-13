@@ -161,10 +161,8 @@ export async function prepareSubagentContinuationAccounting(params: {
     // A recorded durable zero (`childUsageTokens === 0`) is authoritative evidence of zero
     // obligation: settle with no charge and never consult live counters or mint a hold.
     const recordedZeroObligation = durableUsageTokens === 0;
-    const hasLiveUsageCounters =
-      typeof childEntry?.inputTokens === "number" || typeof childEntry?.outputTokens === "number";
     // Original obligation amount comes ONLY from durable terminal usage (`childUsageTokens`).
-    // Absent durable usage (whether flagged `usageAbsentAtTerminal` or legacy/R14 unflagged)
+    // Absent durable usage (whether flagged `usageAbsentAtTerminal` or legacy/R14/fleet unflagged)
     // is NEVER filled from live counters -> durable `amountUnknown` HOLD.
     const accumulatedChildTokens = durableUsageTokens ?? 0;
     const occupantMismatched =
@@ -173,36 +171,14 @@ export async function prepareSubagentContinuationAccounting(params: {
       !recordedZeroObligation &&
       durableUsageTokens === undefined &&
       (params.childUsageAbsentAtTerminal === true || childEntryMatchesExpected);
-    const missingBindingWithUsage =
-      !recordedZeroObligation &&
-      !expectedTarget &&
-      (durableUsageTokens !== undefined ||
-        params.childUsageAbsentAtTerminal === true ||
-        hasLiveUsageCounters);
-    if (!expectedTarget && !missingBindingWithUsage) {
-      // Zero-usage replay lacking durable binding: still hold any existing unpaid pair.
-      const cohortId = continuationFoldEventCohortId(params.childSessionKey, params.childRunId);
-      const reqCohortId = continuationFoldRequesterCohortId(
-        params.childSessionKey,
-        params.childRunId,
-      );
-      try {
-        await releaseContinuationFoldPayment({
-          cohortIds: [cohortId, reqCohortId],
-          from: "unpaid",
-          to: "held",
-          payer: "missing-child-identity",
-          now: Date.now(),
-        });
-      } catch {
-        // Best-effort hold when zero-usage replay lacks durable binding.
-      }
-    }
+    // Missing durable chain binding (e.g. R7 / fleet record without continuationChainId):
+    // NEVER infer a chain binding from the current session; persist a durable discoverable HOLD.
+    const missingBinding = !recordedZeroObligation && !expectedTarget;
     if (
       accumulatedChildTokens > 0 ||
       occupantMismatched ||
       missingUsageOnMatchingIncarnation ||
-      missingBindingWithUsage
+      missingBinding
     ) {
       const amountUnknown = accumulatedChildTokens === 0;
       const recordedAmount = accumulatedChildTokens > 0 ? accumulatedChildTokens : 1;
@@ -312,7 +288,14 @@ export async function prepareSubagentContinuationAccounting(params: {
                     ? { targetLifecycleRevision: expectedTarget.lifecycleRevision }
                     : {}),
                 }
-              : {}),
+              : {
+                  ...(params.childSessionIdentity?.sessionId
+                    ? { targetSessionId: params.childSessionIdentity.sessionId }
+                    : {}),
+                  ...(params.childSessionIdentity?.lifecycleRevision
+                    ? { targetLifecycleRevision: params.childSessionIdentity.lifecycleRevision }
+                    : {}),
+                }),
             ...(requesterCohort ? { requesterCohort } : {}),
             now: Date.now(),
           });

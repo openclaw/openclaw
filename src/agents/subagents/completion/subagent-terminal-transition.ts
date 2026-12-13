@@ -447,7 +447,12 @@ function planTerminalCompletion(
         : undefined,
     );
   } else {
+    const alreadyTerminal =
+      currentEntry.execution.status === "terminal" ||
+      currentEntry.completion?.capturedAt !== undefined ||
+      currentEntry.completion?.resultText !== undefined;
     if (
+      !alreadyTerminal &&
       !suppressSessionEffects &&
       !sessionSuperseded &&
       completion.usage === undefined &&
