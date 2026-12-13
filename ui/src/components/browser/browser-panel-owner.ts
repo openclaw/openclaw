@@ -46,10 +46,11 @@ registerBrowserEnglish();
 export type { BrowserPanelHost } from "./browser-panel-operation-ownership.ts";
 
 type TabClose = { confirmed: boolean };
+type CloseRecovery = { offerStart: boolean; resolvedEpoch?: number };
 
 export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   let activeClient: GatewayBrowserClient | null = null;
-  let actionError: "other" | { offerStart: boolean } | null = null;
+  let actionError: "other" | CloseRecovery | null = null;
   let pendingClose: TabClose | undefined;
   const operations = createBrowserPanelOperations(host);
   const pendingInput = new BrowserPanelPendingInput();
@@ -174,7 +175,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       panel.setState("errorRetry", retry);
     },
 
-    get closeRecovery(): { offerStart: boolean } | null {
+    get closeRecovery(): CloseRecovery | null {
       return typeof actionError === "object" ? actionError : null;
     },
 
@@ -213,6 +214,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       try {
         const snapshot = await snapshots.listTabs(client);
+        invocation.epoch = recovery?.resolvedEpoch ?? invocation.epoch;
         const selected = snapshot.tabs.find(
           (tab) => tab.id === panel.activeTargetId || tab.targetId === panel.activeTargetId,
         );
@@ -250,6 +252,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (panel.activeTargetId !== null && !selected) {
           invalidateViewOperations({ passive: true });
           invocation.epoch = operations.epoch;
+          if (recovery) {
+            recovery.resolvedEpoch = invocation.epoch;
+          }
           panel.setState("view", null);
           panel.exitCaptureModes();
         }
@@ -414,7 +419,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
             const targetId = panel.activeTargetId;
             const refreshed = await snapshots.refreshTabs(client, () => invocation.isCurrent());
             const active = panel.tabs.find((tab) => tab.id === targetId);
-            if (refreshed === "accepted" && invocation.isCurrent() && active) {
+            if (refreshed !== "failed" && invocation.isCurrent() && active) {
               panel.setState("view", null);
               await panel.refreshView(targetId, invocation.epoch);
               if (invocation.isCurrent() && panel.view?.targetId === targetId) {

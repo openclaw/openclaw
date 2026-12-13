@@ -352,7 +352,7 @@ describe("Browser panel streaming", () => {
     return controller;
   }
 
-  it.each(["error", "offline first", "offline second", "both running"])(
+  it.each(["error", "offline first", "offline second", "both running", "empty first"])(
     "keeps the newest usable list during close recovery (%s)",
     async (order) => {
       const healthy = createDeferred<unknown>();
@@ -367,10 +367,18 @@ describe("Browser panel streaming", () => {
       if (order === "error") {
         other.reject(new Error("Offline"));
       } else {
-        other.resolve(order === "both running" ? both : { running: false, tabs: [] });
+        other.resolve(
+          order === "both running" ? both : { running: order === "empty first", tabs: [] },
+        );
       }
       await (reverse ? second : first);
       healthy.resolve(remaining);
+      if (order === "empty first") {
+        await flush();
+        const socket = sockets.at(-1)!;
+        socket.receive(ready);
+        socket.receive(screencastFrame());
+      }
       await Promise.all([first, second]);
       expect(controller.errorText).toBeNull();
       expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
@@ -393,24 +401,38 @@ describe("Browser panel streaming", () => {
     expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
   });
 
-  it("captures the current navigation even if a background close supplies a newer list", async () => {
-    const list = createDeferred<unknown>();
-    const lists = [undefined, list.promise];
-    const { controller } = setup(async ({ path }) =>
-      path === "/tabs" ? lists.shift() : undefined,
-    );
-    await start(controller);
-    const navigation = controller.openUrl(NEXT_URL, { newTab: false });
-    await flush();
-    await controller.closeTab("tab-b");
-    list.resolve({ running: true, tabs: [] });
-    await flush();
-    const socket = sockets.at(-1)!;
-    socket.receive(nextReady);
-    socket.receive(screencastFrame(NEXT_URL));
-    await navigation;
-    expect(controller.view?.url).toBe(NEXT_URL);
-  });
+  it.each([false, true])(
+    "captures the committed page when a close wins the list race (queued failure: %s)",
+    async (queued) => {
+      const list = createDeferred<unknown>();
+      const lists = [both, list.promise, remaining];
+      const commit = createDeferred();
+      const { controller } = setup(async ({ path, body }) => {
+        if (path === "/navigate") {
+          if (body?.url !== NEXT_URL) {
+            throw new Error("Navigation rejected");
+          }
+          return commit.promise;
+        }
+        return path === "/tabs" ? lists.shift() : undefined;
+      });
+      await start(controller);
+      const navigate = (url: string) => controller.openUrl(url, { newTab: false });
+      const first = navigate(NEXT_URL);
+      await flush();
+      const latest = queued ? navigate(PAGE_URL) : first;
+      commit.resolve();
+      await flush();
+      await controller.closeTab("tab-b");
+      list.resolve(both);
+      await flush();
+      const socket = sockets.at(-1)!;
+      socket.receive(nextReady);
+      socket.receive(screencastFrame(NEXT_URL));
+      await Promise.all([first, latest]);
+      expect(controller.view?.url).toBe(NEXT_URL);
+    },
+  );
 
   it.each(["new tab", "close recovery"])(
     "keeps failed startup retryable during %s",
