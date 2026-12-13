@@ -95,7 +95,9 @@ function warnUnappliedDeclarationOptions(
     .filter((key) => gateway[key] !== undefined)
     .map((key) => `--${key}`);
   const repeatHint =
-    repeatFlags.length > 0 ? ` with the same ${repeatFlags.join(", ")} you passed to this add` : "";
+    repeatFlags.length > 0
+      ? `, adding the same options you passed to this add: ${repeatFlags.join(", ")}`
+      : "";
   defaultRuntime.error(
     theme.warn(
       `--declaration-key matched existing job ${jobId}; these options were not applied: ${kept.join(", ")}. ` +

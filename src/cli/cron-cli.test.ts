@@ -5,6 +5,7 @@ import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import { cronTestJob } from "../cron/service.fixture-builders.test-support.js";
 import type { CronDeliveryPreview, CronJob, CronJobCreate, CronJobPatch } from "../cron/types.js";
+import { redactSensitiveText } from "../logging/redact.js";
 import { ExitError } from "../runtime.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -650,7 +651,7 @@ it.each([
   {
     args: ["--port", "19100", "--token", "fixture-secret-token"],
     command: "openclaw automations edit job-1 --name second --port 19100`",
-    repeat: " with the same --token you passed to this add.",
+    repeat: ", adding the same options you passed to this add: --token.",
   },
   {
     args: [
@@ -660,7 +661,7 @@ it.each([
       "fixture-secret-password",
     ],
     command: "openclaw automations edit job-1 --name second`",
-    repeat: " with the same --url, --password you passed to this add.",
+    repeat: ", adding the same options you passed to this add: --url, --password.",
   },
 ])(
   "keeps the edit command on the Gateway that handled the keyed add without echoing credentials (%j)",
@@ -672,6 +673,7 @@ it.each([
       ...args,
     );
     expect(stderr).toContain(command + repeat);
+    expect(redactSensitiveText(stderr)).toBe(stderr);
     expect(stderr).not.toContain("fixture-secret-token");
     expect(stderr).not.toContain("fixture-secret-password");
     expect(stderr).not.toContain("gateway.invalid");
