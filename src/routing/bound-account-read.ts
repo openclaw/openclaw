@@ -55,7 +55,6 @@ export function resolveFirstBoundAccountId(params: {
   let memberRoleIds: Set<string> | undefined;
   const scope = {
     groupSpace: params.groupSpace,
-    // Keep role preparation behind guild/team checks and share it only within this call.
     get memberRoleIds() {
       return params.memberRoleIds ? (memberRoleIds ??= new Set(params.memberRoleIds)) : undefined;
     },
@@ -78,13 +77,9 @@ export function resolveFirstBoundAccountId(params: {
       continue;
     }
     if (!hasPeerContext) {
-      // Cron and other peerless callers historically used the first matching
-      // agent/channel binding. Keep that fallback order unless the caller has
-      // enough peer context for the stricter exact/wildcard routing below.
       return resolved.accountId;
     }
     if (resolved.peerId === "*") {
-      // Wildcards require both kinds; otherwise direct/* could select a channel identity.
       if (
         !resolved.peerKind ||
         !normalizedPeerKind ||
@@ -94,7 +89,6 @@ export function resolveFirstBoundAccountId(params: {
       }
       wildcardPeerMatch ??= resolved.accountId;
     } else if (resolved.peerId) {
-      // Exact ids suffice unless both kinds are present and disagree.
       if (
         resolved.peerKind &&
         normalizedPeerKind &&
