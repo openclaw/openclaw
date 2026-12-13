@@ -134,7 +134,7 @@ vi.mock("./monitor-ingress.js", async (importOriginal) => {
                 typeof payload.data?.post === "string"
                   ? (JSON.parse(payload.data.post) as MattermostPost)
                   : (payload.data?.post as MattermostPost | undefined);
-              if (payload.event !== "posted" || !post) {
+              if ((payload.event !== "posted" && payload.event !== "post_edited") || !post) {
                 return;
               }
               const senderId = post.user_id?.trim();
@@ -692,6 +692,47 @@ describe("mattermost inbound user posts", () => {
 
     expect(ctx).toMatchObject({ GroupSubject: "town-square", ConversationRoutePeerId: "chan-1" });
   });
+
+  it.each(["all", "allowlist"] as const)(
+    "admits renamed sender edits under %s history visibility without a turn",
+    async (contextVisibility) => {
+      const config = mattermostConfig(
+        {
+          chatmode: "oncall",
+          groupPolicy: "allowlist",
+          groupAllowFrom: ["alice"],
+          dangerouslyAllowNameMatching: true,
+        },
+        { channels: { defaults: { contextVisibility } } },
+      );
+      installRuntime(config);
+      mockState.dispatchInboundMessage.mockResolvedValue(undefined);
+      const provider = await openMonitor(config);
+      try {
+        await emitMattermostChannelPost(provider.socket, {
+          id: "note",
+          message: "Sunday",
+          senderName: "alice",
+        });
+        const edit = mattermostPostEvent({ id: "note", message: "Monday", senderName: "mallory" });
+        await provider.socket.emitMessage({ ...edit, event: "post_edited" });
+        await mockState.receiveMattermostEvent.mock.results.at(-1)?.value;
+        expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
+        expect(mockState.sendMessageMattermost).not.toHaveBeenCalled();
+        await emitMattermostChannelPost(provider.socket, {
+          id: "ask",
+          message: "@openclaw which day?",
+          senderName: "alice",
+        });
+        const ctx = mockState.dispatchInboundMessage.mock.calls.at(-1)?.[0].ctx;
+        expect(ctx?.InboundHistory?.map((entry: { body: string }) => entry.body)).toEqual([
+          contextVisibility === "all" ? "Monday" : "Sunday",
+        ]);
+      } finally {
+        await provider.stop();
+      }
+    },
+  );
 
   it.each([
     { name: "default visibility", contextVisibility: undefined, expectedHistory: true },

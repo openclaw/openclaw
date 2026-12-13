@@ -202,7 +202,7 @@ export function createMSTeamsActivityHandler(deps: MSTeamsMessageHandlerDeps) {
       activity?.type === "messageUpdate" &&
       activity.channelData?.eventType === "editMessage"
     ) {
-      return handleTeamsMessage(context);
+      return handleTeamsMessage(context, turnAdoptionLifecycle);
     } else if (activity?.type === "conversationUpdate") {
       await handleMembersAdded(context);
     } else if (activity?.type === "messageReaction") {

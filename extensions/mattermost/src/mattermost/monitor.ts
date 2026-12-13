@@ -211,7 +211,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
   type DebounceEntry = {
     post: MattermostIngressPost;
     payload: MattermostEventPayload;
-    turnAdoptionLifecycle?: MattermostIngressLifecycle;
+    turnAdoptionLifecycle: MattermostIngressLifecycle;
   };
   const pendingPosts = new Set<DebounceEntry>();
   const cancellationSettlements: Promise<void>[] = [];
@@ -236,11 +236,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     },
     serializeImmediate: true,
     shouldDebounce: (entry) => {
-      if (
-        entry.payload.event === "post_edited" ||
-        normalizeOptionalString(entry.post.type) !== undefined ||
-        entry.post.file_ids?.length
-      ) {
+      if (normalizeOptionalString(entry.post.type) !== undefined || entry.post.file_ids?.length) {
         return false;
       }
       const text = normalizeOptionalString(entry.post.message) ?? "";
@@ -309,30 +305,40 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
       });
     },
   });
-  const enqueuePost = async (
-    post: MattermostIngressPost,
-    payload: MattermostEventPayload,
-    turnAdoptionLifecycle?: MattermostIngressLifecycle,
-  ) => {
-    if (shutdown.signal.aborted || turnAdoptionLifecycle?.abortSignal.aborted) {
-      await fanInChannelIngressLifecycles([turnAdoptionLifecycle]).cancel();
-      return { kind: "deferred" } as const;
-    }
-    const entry = { post, payload, turnAdoptionLifecycle };
-    pendingPosts.add(entry);
-    try {
-      await debouncer.enqueue(entry);
-    } catch (error) {
-      pendingPosts.delete(entry);
-      throw error;
-    }
-    return { kind: "deferred" } as const;
-  };
   const ingress = createMattermostIngressMonitor({
     accountId: account.accountId,
     runtime,
     abortSignal: opts.abortSignal,
-    dispatch: enqueuePost,
+    dispatch: async (post, payload, turnAdoptionLifecycle) => {
+      if (shutdown.signal.aborted || turnAdoptionLifecycle.abortSignal.aborted) {
+        await fanInChannelIngressLifecycles([turnAdoptionLifecycle]).cancel();
+        return { kind: "deferred" } as const;
+      }
+      const entry = { post, payload, turnAdoptionLifecycle };
+      if (payload.event === "post_edited") {
+        const key = buildDebounceKey(entry);
+        if (key) {
+          await debouncer.flushKey(
+            key,
+            (pending) =>
+              pending.post.id === post.id &&
+              pending.post.user_id === post.user_id &&
+              normalizeOptionalString(pending.post.root_id) ===
+                normalizeOptionalString(post.root_id),
+          );
+        }
+        await handlePost(post, payload, turnAdoptionLifecycle);
+        return undefined;
+      }
+      pendingPosts.add(entry);
+      try {
+        await debouncer.enqueue(entry);
+      } catch (error) {
+        pendingPosts.delete(entry);
+        throw error;
+      }
+      return { kind: "deferred" } as const;
+    },
   });
   let sequence = 1;
   const connectOnce = createMattermostConnectOnce({
@@ -344,9 +350,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     nextSeq: () => sequence++,
     getBotUpdateAt: async () => (await fetchMattermostMe(client)).update_at ?? 0,
     onPosted: ingress.receive,
-    onPostEdited: async (post, payload) => {
-      await enqueuePost(post, payload);
-    },
     onReaction: handleReactionEvent,
   });
 

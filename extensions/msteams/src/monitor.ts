@@ -510,7 +510,10 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
         return;
       }
     }
-    if (activity?.type === "message") {
+    if (
+      activity?.type === "message" ||
+      (activity?.type === "messageUpdate" && activity.channelData?.eventType === "editMessage")
+    ) {
       await ingress.accept(activity, adaptedCtx);
       return;
     }

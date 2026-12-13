@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   createChannelIngressError,
   createChannelIngressMonitor,
@@ -49,6 +50,7 @@ const MSTeamsIngressPayloadError = createChannelIngressError<
 function isDispatchableActivity(activity: MSTeamsIngressActivity): boolean {
   return (
     activity.type === "message" ||
+    (activity.type === "messageUpdate" && activity.channelData?.eventType === "editMessage") ||
     (activity.type === "invoke" && activity.name === "adaptiveCard/action")
   );
 }
@@ -74,7 +76,13 @@ function inspectMSTeamsIngressActivity(activity: MSTeamsIngressActivity): {
       "Microsoft Teams dispatchable activity is missing conversation.id.",
     );
   }
-  return { eventId, laneKey };
+  return {
+    eventId:
+      activity.type === "messageUpdate"
+        ? `messageUpdate:${createHash("sha256").update(JSON.stringify(activity)).digest("hex")}`
+        : eventId,
+    laneKey,
+  };
 }
 
 function parseClaimedActivity(
@@ -112,7 +120,7 @@ function parseClaimedActivity(
   if (!facts) {
     throw new MSTeamsIngressPayloadError(
       "unsupported-activity",
-      "Microsoft Teams ingress row is not an agent-turn activity.",
+      "Microsoft Teams ingress row is not a message, edit or adaptive-card activity.",
     );
   }
   if (facts.eventId !== claimedId) {

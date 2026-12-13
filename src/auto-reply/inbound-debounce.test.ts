@@ -96,6 +96,52 @@ describe("createInboundDebouncer", () => {
     return { started, finished, entered, release, run };
   }
 
+  it("flushes a matching original without splitting an unrelated pending batch", async () => {
+    const { calls, debouncer } = createRecordingDebouncer({ debounceMs: 50 });
+    await debouncer.enqueue({ key: "room", id: "note" });
+    await debouncer.flushKey("room", (item) => item.id === "note");
+    expect(calls).toEqual([["note"]]);
+    await debouncer.enqueue({ key: "room", id: "first" });
+    await debouncer.flushKey("room", (item) => item.id === "note");
+    await debouncer.enqueue({ key: "room", id: "second" });
+    await tick(50, calls, [["note"], ["first", "second"]]);
+  });
+
+  it("waits for a matching in-flight original's admission, not its response", async () => {
+    const entered = createDeferred();
+    const admit = createDeferred();
+    const respond = createDeferred();
+    const debouncer = lifecycleDebouncer(
+      async (_id, lifecycle) => {
+        entered.resolve();
+        await admit.promise;
+        await lifecycle.onAdopted();
+        await respond.promise;
+      },
+      { serializeImmediate: true },
+    );
+    const original = debouncer.enqueue({ key: "room", id: "note" });
+    await entered.promise;
+    let editable = false;
+    const edit = debouncer
+      .flushKey("room", (item) => item.id === "note")
+      .then(() => {
+        editable = true;
+      });
+    try {
+      await Promise.resolve();
+      expect(editable).toBe(false);
+      admit.resolve();
+      await edit;
+      expect(editable).toBe(true);
+    } finally {
+      admit.resolve();
+      respond.resolve();
+      await original;
+      await debouncer.drain();
+    }
+  });
+
   it.each([false, true])(
     "waits for shipped flush callbacks when ordering and draining (thenable: %s)",
     async (thenable) => {

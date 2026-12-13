@@ -641,27 +641,28 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     }
   };
 
+  const buildDebounceKey = (entry: MSTeamsDebounceEntry) => {
+    const activity = entry.context.activity;
+    const rawConversationId = activity.conversation?.id ?? "";
+    const conversationId = normalizeMSTeamsConversationId(rawConversationId);
+    const threadId =
+      activity.conversation?.conversationType === "channel"
+        ? (extractMSTeamsConversationMessageId(rawConversationId) ?? activity.replyToId)
+        : undefined;
+    const senderId =
+      entry.context.activity.from?.aadObjectId ?? entry.context.activity.from?.id ?? "";
+    if (!senderId || !conversationId) {
+      return null;
+    }
+    return JSON.stringify(["msteams", appId, conversationId, threadId ?? null, senderId]);
+  };
+
   const inboundDebouncer = core.channel.debounce.createInboundDebouncer<MSTeamsDebounceEntry>({
     debounceMs: resolveDebounceMs(),
     resolveDebounceMs,
-    buildKey: (entry) => {
-      const activity = entry.context.activity;
-      const rawConversationId = activity.conversation?.id ?? "";
-      const conversationId = normalizeMSTeamsConversationId(rawConversationId);
-      const threadId =
-        activity.conversation?.conversationType === "channel"
-          ? (extractMSTeamsConversationMessageId(rawConversationId) ?? activity.replyToId)
-          : undefined;
-      const senderId =
-        entry.context.activity.from?.aadObjectId ?? entry.context.activity.from?.id ?? "";
-      if (!senderId || !conversationId) {
-        return null;
-      }
-      return JSON.stringify(["msteams", appId, conversationId, threadId ?? null, senderId]);
-    },
-    serializeImmediate: true,
+    buildKey: buildDebounceKey,
     shouldDebounce: (entry) => {
-      if (entry.context.activity.type === "messageUpdate" || !entry.text.trim()) {
+      if (!entry.text.trim()) {
         return false;
       }
       if (entry.attachments.length > 0) {
@@ -734,6 +735,17 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       accountId,
       turnAdoptionLifecycle,
     });
+    if (context.activity.type === "messageUpdate") {
+      const key = buildDebounceKey(entry);
+      if (key) {
+        await inboundDebouncer.flushKey(
+          key,
+          (pending) => pending.context.activity.id === context.activity.id,
+        );
+      }
+      await handleTeamsMessageNow(entry);
+      return undefined;
+    }
     await inboundDebouncer.enqueue(entry);
     if (turnAdoptionLifecycle) {
       return { kind: "deferred" } as const;

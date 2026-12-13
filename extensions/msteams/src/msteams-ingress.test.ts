@@ -229,7 +229,7 @@ describe("Microsoft Teams durable ingress", () => {
     expect(dispatch.mock.calls[0]?.[0]).toMatchObject({ text: "original" });
   });
 
-  it("journals only message turns and adaptive-card agent turns", async () => {
+  it("keeps dedicated non-edit workflows outside the journal", async () => {
     const ingress = makeIngress(vi.fn());
     for (const [id, type, name] of [
       ["message", "message"],
@@ -245,6 +245,28 @@ describe("Microsoft Teams durable ingress", () => {
     expect((await queue.listPending({ limit: "all" })).map((entry) => entry.id).toSorted()).toEqual(
       ["adaptive", "message"],
     );
+  });
+
+  it("replays a pending edit without consuming its original message identity", async () => {
+    const edit = {
+      ...activity({ id: "edited-message", type: "messageUpdate" }),
+      channelData: { eventType: "editMessage" },
+    };
+    const dispatch = vi.fn<IngressDispatch>();
+    const beforeRestart = makeIngress(dispatch);
+    await beforeRestart.accept(edit);
+    await beforeRestart.stop();
+    const ingress = makeIngress(dispatch);
+    ingress.start();
+    await ingress.accept(activity({ id: "edited-message" }));
+    await waitForVerdict("edited-message", "completed");
+    await ingress.accept(edit);
+    await ingress.accept(activity({ id: "edited-message" }));
+    await ingress.stop();
+    expect(dispatch.mock.calls.map(([entry]) => [entry.id, entry.type])).toEqual([
+      ["edited-message", "messageUpdate"],
+      ["edited-message", "message"],
+    ]);
   });
 
   it("dead-letters malformed persisted JSON without dispatch", async () => {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   createChannelIngressError,
   createChannelIngressMonitor,
@@ -84,12 +85,16 @@ function requiredString(value: unknown, field: string): string {
 
 function inspectMattermostIngressEvent(rawEvent: string) {
   const envelope = parseRawObject(rawEvent, "Mattermost WebSocket event");
-  if (envelope.event !== "posted") {
+  if (envelope.event !== "posted" && envelope.event !== "post_edited") {
     return null;
   }
   const data = isRecord(envelope.data) ? envelope.data : null;
   const post = parseRawPost(data?.post);
-  const eventId = requiredString(post.id, "post.id");
+  const postId = requiredString(post.id, "post.id");
+  const eventId =
+    envelope.event === "post_edited"
+      ? `post_edited:${createHash("sha256").update(rawEvent).digest("hex")}`
+      : postId;
   requiredString(post.user_id, "post.user_id");
   const broadcast = isRecord(envelope.broadcast) ? envelope.broadcast : null;
   const channelId =
@@ -151,10 +156,10 @@ export function createMattermostIngressMonitor(options: {
     },
     deliver: async (rawEvent, lifecycle, claim) => {
       const payload = parseMattermostEventPayload(rawEvent);
-      if (!payload || payload.event !== "posted") {
+      if (!payload || (payload.event !== "posted" && payload.event !== "post_edited")) {
         throw new MattermostIngressPermanentError(
           "invalid-event",
-          `Mattermost ingress row ${claim.id} is not a posted event.`,
+          `Mattermost ingress row ${claim.id} is not a post or edit event.`,
         );
       }
       const post = parseMattermostPost(payload.data?.post);
@@ -163,7 +168,14 @@ export function createMattermostIngressMonitor(options: {
         payload.data?.channel_id?.trim() ||
         payload.broadcast?.channel_id?.trim();
       const senderId = post?.user_id?.trim();
-      if (!post || post.id !== claim.id || !senderId || !claimedChannelId) {
+      if (
+        !post ||
+        (payload.event === "posted"
+          ? post.id
+          : inspectMattermostIngressEvent(rawEvent)?.eventId) !== claim.id ||
+        !senderId ||
+        !claimedChannelId
+      ) {
         throw new MattermostIngressPermanentError(
           "invalid-event",
           `Mattermost ingress row ${claim.id} has invalid post identity.`,

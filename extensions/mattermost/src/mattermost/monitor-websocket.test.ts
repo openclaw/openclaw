@@ -242,7 +242,7 @@ it("dispatches reaction events to the reaction handler", async () => {
   expect(onPosted).not.toHaveBeenCalled();
 });
 
-it("hands posted envelopes to ingress raw without duplicate decoding", async () => {
+it("hands posts and edits to ingress raw without duplicate decoding", async () => {
   const socket = new FakeWebSocket();
   const onPosted = vi.fn(async () => {});
   const connectOnce = createConnection(socket, { onPosted });
@@ -256,9 +256,9 @@ it("hands posted envelopes to ingress raw without duplicate decoding", async () 
   await new Promise<void>((resolve) => {
     queueMicrotask(resolve);
   });
-  expect(onPosted).not.toHaveBeenCalled();
+  expect(onPosted).toHaveBeenCalledWith(postEnvelope(post, "post_edited"));
   socket.emit("message", frame);
-  await vi.waitFor(() => expect(onPosted).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(onPosted).toHaveBeenCalledTimes(2));
   await closeConnection(socket, connected);
 
   expect(onPosted).toHaveBeenCalledWith(raw);

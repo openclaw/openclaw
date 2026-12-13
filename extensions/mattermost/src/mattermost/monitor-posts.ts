@@ -130,8 +130,37 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     const fileIds = uniqueStrings(normalizeTrimmedStringList(post.file_ids ?? []));
     const nativeMedia = fileIds.map(() => ({}));
     const pendingBody = formatMattermostPendingMediaText({ body: rawText, media: nativeMedia });
+    const senderName =
+      normalizeOptionalString(payload.data?.sender_name) ??
+      normalizeOptionalString((await resolveUserInfo(senderId))?.username) ??
+      senderId;
     if (payload.event === "post_edited") {
       if (kind === "direct" || typeof post.message !== "string" || post.delete_at) {
+        return;
+      }
+      const access = await resolveMattermostMonitorInboundAccess({
+        account,
+        cfg,
+        senderId,
+        senderName,
+        channelId,
+        threadId: thread.effectiveReplyToId,
+        kind,
+        groupPolicy,
+        readStoreAllowFrom: pairing.readAllowFromStore,
+        allowTextCommands: false,
+        hasControlCommand: false,
+        eventKind: "message",
+        mayPair: false,
+      });
+      if (
+        !shouldRetainMattermostSenderHistory({
+          cfg,
+          accountId: account.accountId,
+          kind,
+          ingress: access.ingress,
+        })
+      ) {
         return;
       }
       history.edit({
@@ -144,10 +173,6 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       });
       return;
     }
-    const senderName =
-      normalizeOptionalString(payload.data?.sender_name) ??
-      normalizeOptionalString((await resolveUserInfo(senderId))?.username) ??
-      senderId;
     const commandBody = normalizeMention(rawText, botUsername).trim();
     const { effectiveReplyToId, sessionKey } = thread;
     const { envelopeOptions, previousTimestamp } = await resolveInboundSessionEnvelopeContextAsync({

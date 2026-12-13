@@ -272,14 +272,25 @@ it("settles only the restarted account and recovers its durable row exactly once
   }
 });
 
-it("does not let ignored post_edited events tombstone a later posted event", async () => {
+it("keeps edit recovery and dedupe separate from the original post", async () => {
+  const beforeRestart = startMonitor(queue, async () => ({ kind: "deferred" }));
+  const edit = postedEvent("post-edit", "post_edited");
+  await beforeRestart.receive(edit);
+  await beforeRestart.waitForIdle();
+  await beforeRestart.stop();
+
   defaultDispatch.mockImplementation(adopt);
   const monitor = startMonitor(queue, defaultDispatch);
-  await monitor.receive(postedEvent("post-edit", "post_edited"));
   await monitor.waitForIdle();
-  await monitor.receive(postedEvent("post-edit", "posted"));
+  await monitor.receive(edit);
+  await monitor.receive(postedEvent("post-edit"));
   await monitor.waitForIdle();
-  expect(defaultDispatch).toHaveBeenCalledTimes(1);
+  await monitor.receive(postedEvent("post-edit"));
+  await monitor.waitForIdle();
+  expect(defaultDispatch.mock.calls.map(([post, payload]) => [post.id, payload.event])).toEqual([
+    ["post-edit", "post_edited"],
+    ["post-edit", "posted"],
+  ]);
 });
 
 it("preserves same-channel arrival order across an append retry backoff", async () => {
