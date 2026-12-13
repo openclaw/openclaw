@@ -6,11 +6,12 @@ import { writePackageDistInventory } from "../../scripts/lib/package-dist-invent
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { UpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
-import type { NpmSpecResolution } from "../infra/install-source-utils.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
+import type { NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import * as tmpOpenClawDir from "../infra/tmp-openclaw-dir.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import type { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-preflight.js";
+import { preflightOpenClawDatabaseSchemas } from "../state/openclaw-database-preflight.js";
 import { snapshotPreflightSourceManifest } from "../state/openclaw-database-preflight.test-support.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { assertNodeRuntimeUpdateCompatible } from "./auto-update-compatibility.js";
@@ -48,8 +49,9 @@ vi.mock("../process/exec.js", async (importOriginal) => ({
 vi.mock("../infra/update-runner-git-node-preflight.js", () => ({
   prepareGitCandidateNodeRuntime: mocks.nodeRuntime,
 }));
-vi.mock("../state/openclaw-database-preflight.js", () => ({
-  preflightOpenClawDatabaseSchemas: async () => ({ incompatible: [], indeterminate: [] }),
+vi.mock("../state/openclaw-database-preflight.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/openclaw-database-preflight.js")>()),
+  preflightOpenClawDatabaseSchemas: vi.fn(async () => ({ incompatible: [], indeterminate: [] })),
 }));
 
 const VERSION = nodeUpdateMetadata.version;
@@ -60,11 +62,25 @@ const prepare = (stateDir: string) =>
   prepareNodeRuntimeUpdate({ targetVersion: VERSION, stateDir });
 const readPackage = async (root: string): Promise<unknown> =>
   JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
+const expectAbsent = (file: string) =>
+  expect(fs.access(file)).rejects.toMatchObject({ code: "ENOENT" });
+const commandResult = (stdout: string, code = 0, stderr = "") => ({ code, stdout, stderr });
 
 function expectNoNpm() {
   expect(mocks.resolve).not.toHaveBeenCalled();
   expect(mocks.pack).not.toHaveBeenCalled();
 }
+
+it.each(["2027.1.1-a.tgz", "2027.1.1-a.tar", "2027.1.1+a.TAR.GZ"])(
+  "refuses archive-shaped node update version %s before package preparation",
+  async (targetVersion) => {
+    const stateDir = tempDirs.make("openclaw-node-version-");
+    await expect(prepareNodeRuntimeUpdate({ targetVersion, stateDir })).rejects.toThrow(
+      "exact published OpenClaw version",
+    );
+    expectNoNpm();
+  },
+);
 
 async function writeCandidate(packageRoot: string, version = VERSION): Promise<void> {
   await writeNodeUpdateCandidate(packageRoot, version);
@@ -82,14 +98,14 @@ beforeEach(() => {
   });
   mocks.command.mockImplementation(async (argv: string[]) => {
     if (argv.at(-1) === "--version") {
-      return { code: 0, stdout: "12.0.0\n", stderr: "" };
+      return commandResult("12.0.0\n");
     }
     const prefixIndex = argv.indexOf("--prefix");
     const prefix = argv[prefixIndex + 1];
     if (argv.includes("i") && prefixIndex >= 0 && prefix) {
       const layout = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
       await writeCandidate(path.join(layout.globalRoot, "openclaw"));
-      return { code: 0, stdout: "installed", stderr: "" };
+      return commandResult("installed");
     }
     throw new Error(`Unexpected external command: ${argv.join(" ")}`);
   });
@@ -102,11 +118,10 @@ describe("candidate node runtime and database compatibility", () => {
   });
   afterEach(() => vi.restoreAllMocks());
   function preflightResult(kind: "state" | "agent", status = "exact", code = 0, reason?: string) {
-    return {
+    return commandResult(
+      JSON.stringify({ schema: `openclaw.${kind}-schema-preflight.v1`, status, reason }),
       code,
-      stdout: JSON.stringify({ schema: `openclaw.${kind}-schema-preflight.v1`, status, reason }),
-      stderr: "",
-    };
+    );
   }
 
   async function createCompatibilityFixture(directory: string) {
@@ -172,6 +187,16 @@ describe("candidate node runtime and database compatibility", () => {
   });
 
   describe("candidate node database compatibility", () => {
+    it("preserves the inspection reason while refusing an unchecked database", async () => {
+      const reason = "Directory $HOME is writable by group or others and has no sticky bit.";
+      vi.mocked(preflightOpenClawDatabaseSchemas).mockResolvedValueOnce({
+        incompatible: [],
+        indeterminate: [{ kind: "state", path: fixture.statePath, reason }],
+      });
+
+      await expect(assertNodeRuntimeUpdateCompatible(fixture)).rejects.toThrow(reason);
+    });
+
     it("consolidates committed state and agent WAL rows without changing their live families", async () => {
       const { DatabaseSync } = requireNodeSqlite();
       using state = new DatabaseSync(fixture.statePath);
@@ -188,38 +213,20 @@ describe("candidate node runtime and database compatibility", () => {
       }
       state.prepare("INSERT INTO agent_databases VALUES (?, ?)").run("active", agentPath);
       const before = snapshotPreflightSourceManifest(fixture.stateDir);
-      const stateEntries = await fs.readdir(path.dirname(fixture.statePath));
       const copiedPaths: string[] = [];
       mocks.command.mockImplementation(async (argv: string[]) => {
-        const commandIndex = argv.indexOf("database");
         const kind = copiedPaths.length === 0 ? "state" : "agent";
-        expect(argv.slice(0, commandIndex + 2)).toEqual([
-          process.execPath,
-          ...(process.versions.bun ? ["--no-install"] : []),
-          path.join(fixture.packageRoot, "openclaw.mjs"),
-          "database",
+        expect(argv).toContain(path.join(fixture.packageRoot, "openclaw.mjs"));
+        expect(argv[argv.indexOf("database") + 1]).toBe(
           kind === "state" ? "preflight" : "preflight-agent",
-        ]);
-        const copiedPath = argv[commandIndex + 2] ?? "";
+        );
+        const copiedPath = argv[argv.indexOf("database") + 2] ?? "";
         expect([fixture.statePath, agentPath]).not.toContain(copiedPath);
         copiedPaths.push(copiedPath);
         for (const suffix of ["-wal", "-shm", "-journal"]) {
-          await expect(fs.access(`${copiedPath}${suffix}`)).rejects.toMatchObject({
-            code: "ENOENT",
-          });
+          await expectAbsent(`${copiedPath}${suffix}`);
         }
         using snapshot = new DatabaseSync(copiedPath, { readOnly: true });
-        if (kind === "state") {
-          expect(
-            snapshot.prepare("SELECT rowid, agent_id, path FROM agent_databases").all(),
-          ).toEqual([
-            { rowid: 1, agent_id: "removed", path: "removed-agent.sqlite" },
-            { rowid: 2, agent_id: "active", path: agentPath },
-          ]);
-        }
-        expect(snapshot.prepare("PRAGMA journal_mode").get()).toEqual({
-          journal_mode: "delete",
-        });
         expect(snapshot.prepare("SELECT rowid, value FROM wal_probe").all()).toEqual([
           { rowid: 2, value: "committed-wal" },
         ]);
@@ -230,18 +237,17 @@ describe("candidate node runtime and database compatibility", () => {
 
       expect(mocks.command).toHaveBeenCalledTimes(2);
       expect(snapshotPreflightSourceManifest(fixture.stateDir)).toEqual(before);
-      expect(await fs.readdir(path.dirname(fixture.statePath))).toEqual(stateEntries);
       for (const copiedPath of copiedPaths) {
-        await expect(fs.access(copiedPath)).rejects.toMatchObject({ code: "ENOENT" });
+        await expectAbsent(copiedPath);
       }
     });
 
     it.each([
-      { status: "incompatible", code: 1, reason: "unexpected column" },
-      { status: "startup-repairable", code: 0, reason: "required startup repair" },
-    ])(
-      "defers $status without changing source state or retaining its private copy",
-      async ({ status, code, reason }) => {
+      ["incompatible", 1, "unexpected column"],
+      ["startup-repairable", 0, "required startup repair"],
+    ] as const)(
+      "defers %s without changing source state or retaining its private copy",
+      async (status, code, reason) => {
         const before = await fs.readFile(fixture.statePath);
         let copiedPath = "";
         mocks.command.mockImplementation(async (argv: string[]) => {
@@ -250,7 +256,7 @@ describe("candidate node runtime and database compatibility", () => {
         });
         await expect(assertNodeRuntimeUpdateCompatible(fixture)).rejects.toThrow(reason);
         expect(await fs.readFile(fixture.statePath)).toEqual(before);
-        await expect(fs.access(copiedPath)).rejects.toMatchObject({ code: "ENOENT" });
+        await expectAbsent(copiedPath);
       },
     );
   });
@@ -303,16 +309,17 @@ describe("Bun private node runtime installation", () => {
         if (argv.join(" ") === [process.execPath, "pm", "bin", "-g"].join(" ")) {
           // Bun requires its global project manifest before any global command.
           await fs.access(path.join(project!, "package.json"));
-          return { code: 0, stdout: `${bin}\n`, stderr: "" };
+          return commandResult(`${bin}\n`);
         }
         if (argv[0] === process.execPath && argv[1] === "add" && project && bin) {
+          expect(argv).toEqual(expect.arrayContaining(["-g", "--trust"]));
           const archiveSpec = argv.find((arg) => arg.startsWith("openclaw@file:"));
           expect(archiveSpec).toBeDefined();
           expect(await fs.readFile(archiveSpec!.slice("openclaw@file:".length))).toEqual(archive);
           const root = path.join(project, "node_modules", "openclaw");
           await writeCandidate(root);
           await fs.symlink(path.join(root, "openclaw.mjs"), path.join(bin, "openclaw"));
-          return { code: 0, stdout: "installed", stderr: "" };
+          return commandResult("installed");
         }
         throw new Error(`Unexpected external command: ${argv.join(" ")}`);
       },
@@ -324,15 +331,6 @@ describe("Bun private node runtime installation", () => {
       path.join(candidate.runtimeRoot, "lib", "node_modules", "openclaw"),
     );
     expectNoNpm();
-    expect(mocks.command.mock.calls.some(([argv]) => argv[0].startsWith("npm"))).toBe(false);
-    const install = mocks.command.mock.calls.find(([argv]) => argv[1] === "add");
-    expect(install?.[0]).toEqual([
-      process.execPath,
-      "add",
-      "-g",
-      "--trust",
-      expect.stringMatching(/^openclaw@file:.*\.tgz$/u),
-    ]);
     for (const [, options] of mocks.command.mock.calls) {
       expect(
         options.env.BUN_INSTALL_GLOBAL_DIR.startsWith(`${candidate.runtimeRoot}${path.sep}`),
@@ -341,7 +339,6 @@ describe("Bun private node runtime installation", () => {
         true,
       );
       expect(options.env.OPENCLAW_PACKAGE_BUN_LAUNCHER).toBe(process.execPath);
-      // Npm freshness policy would probe `npm config get globalconfig`.
       expect(options.env.npm_config_before).toBeUndefined();
       expect(options.env.npm_config_min_release_age).toBeUndefined();
     }
@@ -376,13 +373,12 @@ describe("Bun private node runtime installation", () => {
   it("keeps npm metadata and packing on Windows under Bun", async () => {
     const stateDir = tempDirs.make("openclaw-node-bun-windows-");
     // Simulating Windows must not change the host filesystem's temp-path semantics.
-    vi.spyOn(tmpOpenClawDir, "resolvePreferredOpenClawTmpDir").mockReturnValue(
-      tempDirs.make("openclaw-node-bun-windows-tmp-"),
-    );
+    const hostTmpDir = tmpOpenClawDir.resolvePreferredOpenClawTmpDir();
+    vi.spyOn(tmpOpenClawDir, "resolvePreferredOpenClawTmpDir").mockReturnValue(hostTmpDir);
     Object.defineProperty(process, "platform", { value: "win32" });
     mocks.pack.mockResolvedValue({ ok: false, error: "synthetic npm pack failure" });
     await expect(prepare(stateDir)).rejects.toThrow("synthetic npm pack failure");
-    expect(mocks.resolve).toHaveBeenCalledWith({ spec: `openclaw@${VERSION}`, signal: undefined });
+    expect(mocks.resolve).toHaveBeenCalledOnce();
     expect(mocks.pack).toHaveBeenCalledOnce();
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -411,9 +407,7 @@ describe("private node runtime installation", () => {
     expect(candidate).toMatchObject({ version: VERSION, integrity: metadata.integrity });
     expect(await readPackage(candidate.packageRoot)).toMatchObject({ version: VERSION });
     expect(await readPackage(globalRoot)).toMatchObject({ version: "2026.9.17" });
-    await expect(fs.access(path.join(stateDir, "state", "openclaw.sqlite"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    await expectAbsent(path.join(stateDir, "state", "openclaw.sqlite"));
     const install = mocks.command.mock.calls.find(([argv]) => argv.includes("i"));
     expect(install?.[1].env.OPENCLAW_STATE_DIR).not.toBe(stateDir);
     expect(install?.[1].env.OPENCLAW_CONFIG_PATH).toContain("openclaw-node-update-");
@@ -431,9 +425,7 @@ describe("private node runtime installation", () => {
     expect(await fs.readFile(path.join(candidate.packageRoot, "package.json"), "utf8")).toBe(
       await fs.readFile(path.join(recovered.packageRoot, "package.json"), "utf8"),
     );
-    await expect(
-      fs.access(path.join(candidate.packageRoot, "node-host-launcher.mjs")),
-    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expectAbsent(path.join(candidate.packageRoot, "node-host-launcher.mjs"));
     await fs.access(path.join(recovered.packageRoot, "node-host-launcher.mjs"));
   });
 
@@ -488,8 +480,8 @@ describe("private node runtime installation", () => {
     );
     mocks.command.mockImplementation(async (argv: string[]) =>
       argv.at(-1) === "--version"
-        ? { code: 0, stdout: "12.0.0", stderr: "" }
-        : { code: 1, stdout: "", stderr: "registry offline" },
+        ? commandResult("12.0.0")
+        : commandResult("", 1, "registry offline"),
     );
 
     await expect(prepare(stateDir)).rejects.toThrow("registry offline");

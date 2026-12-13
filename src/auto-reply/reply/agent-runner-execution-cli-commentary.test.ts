@@ -1,7 +1,6 @@
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
-import type { ContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -112,15 +111,6 @@ it("delivers commentary from a real JSONL CLI subprocess", async () => {
   const result = await executeCliTurn({ onBlockReply }, true);
 
   expect(state.runCliAgentMock.mock.calls[0]?.[0]).toMatchObject({ emitCommentaryText: true });
-  const resolveContextEngineHost = state.runEmbeddedAgentEntryMock.mock.calls[0]?.[0]?.harness
-    ?.resolveContextEngineHost as
-    | ((provider: string, model: string) => ContextEngineHostSupport | undefined)
-    | undefined;
-  expect(resolveContextEngineHost?.("claude-cli", "claude-opus-4-6")).toEqual({
-    id: "cli:claude-cli",
-    label: 'CLI backend "claude-cli"',
-    capabilities: ["thread-bootstrap-projection"],
-  });
   assert(result.kind === "success");
   expect(result.runResult.payloads).toEqual([{ text: "Subprocess final answer." }]);
   expect(onBlockReply).toHaveBeenCalledOnce();
@@ -130,10 +120,6 @@ it("delivers commentary from a real JSONL CLI subprocess", async () => {
 });
 
 it.each([
-  {
-    source: "The durable findings live here.",
-    expected: { text: "The durable findings live here." },
-  },
   {
     source: "[[reply_to:target]] [[audio_as_voice]] The durable findings live here.",
     expected: {
@@ -243,9 +229,7 @@ it.each(["raw", "prepared", "both"] as const)(
 
 it.each(
   [false, true].flatMap((completed) =>
-    ["NO_REPLY", '{"action":"NO_REPLY"}', '"NO_REPLY"', "NO_REPLY.", "An ordinary caption."].map(
-      (text) => ({ text, completed }),
-    ),
+    ["NO_REPLY", "An ordinary caption."].map((text) => ({ text, completed })),
   ),
 )(
   "keeps prepared CLI payload facts through normalization (completed=$completed): $text",

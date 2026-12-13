@@ -58,7 +58,6 @@ const ref = {
   runId: "human-wait-run",
 };
 let manager: QuestionManager;
-let scheduler: ReturnType<typeof createTestGatewayScheduler>;
 let authority: AgentRunDelegatedAuthority;
 let unregister: () => void;
 let client: GatewayClient;
@@ -82,7 +81,7 @@ beforeEach(async () => {
   vi.useFakeTimers();
   vi.setSystemTime(Date.parse("2026-08-20T12:00:00Z"));
   setDiagnosticsEnabledForProcess(true);
-  scheduler = createTestGatewayScheduler("fake-timers");
+  const scheduler = createTestGatewayScheduler("fake-timers");
   manager = new QuestionManager(scheduler);
   onBroadcast = () => {};
   requesterActive = true;
@@ -172,7 +171,7 @@ async function call(
   method: string,
   params: Record<string, unknown>,
   trusted = true,
-  requestAuthority: Pick<GatewayRequestHandlerOptions, "signal" | "hasCurrentClientAuthority"> = {},
+  requestAuthority: Pick<GatewayRequestHandlerOptions, "signal"> = {},
 ) {
   const responses: Parameters<RespondFn>[] = [];
   const cfg = {};
@@ -210,10 +209,6 @@ async function request(trusted = true, timeoutMs = 3_600_000, id = "human-questi
     ],
   };
   expect((await call("question.request", params, trusted))?.[0]).toBe(true);
-  expect(manager.get(params.id)).toMatchObject({
-    status: "pending",
-    expiresAtMs: Date.now() + timeoutMs,
-  });
   return params.id;
 }
 
@@ -247,20 +242,9 @@ it("keeps an accepted one-hour question alive through default diagnostic recover
     const answer = manager.waitAnswer(id);
     await vi.advanceTimersByTimeAsync(2_500_000);
     expect(abort).not.toHaveBeenCalled();
-    expect(
-      (
-        await call("question.resolve", {
-          id,
-          answers: { answers: { answer: ["synthetic-human-answer"] } },
-        })
-      )?.[0],
-    ).toBe(true);
-    await expect(answer).resolves.toMatchObject({
-      status: "answered",
-      answers: {
-        answers: { answer: ["synthetic-human-answer"] },
-      },
-    });
+    const answers = { answers: { answer: ["synthetic-human-answer"] } };
+    expect((await call("question.resolve", { id, answers }))?.[0]).toBe(true);
+    await expect(answer).resolves.toMatchObject({ status: "answered", answers });
     await vi.advanceTimersByTimeAsync(30_000);
     expect(abort).not.toHaveBeenCalled();
     // Resolution is real progress, but a tool that stays hung is still recovered.
@@ -272,11 +256,13 @@ it("keeps an accepted one-hour question alive through default diagnostic recover
   });
 });
 
-function recover() {
-  vi.setSystemTime(Date.now() + 930_000);
+function recover(target = operation, advanceMs = 930_000) {
+  if (advanceMs > 0) {
+    vi.setSystemTime(Date.now() + advanceMs);
+  }
   return recoverStuckDiagnosticSession({
     ...ref,
-    operation,
+    operation: target,
     ageMs: 930_000,
     queueDepth: 0,
     allowActiveAbort: true,
@@ -391,52 +377,40 @@ it("does not expire a stopped RPC observer's question before its expiry callback
   }
 });
 
-it.each(["signal", "current client"] as const)(
-  "denies a stopped observer's local response when its %s authority closes",
-  async (source) => {
-    const id = await request(false, 100);
-    const events: string[] = [];
-    onBroadcast = (event) => events.push(event);
-    const observer = new AsyncWorkScope();
-    const controller = new AbortController();
-    let current = true;
-    const registered = vi.spyOn(manager, "waitAnswer");
-    const waiting = observer.track(() =>
-      call("question.waitAnswer", { id }, false, {
-        signal: controller.signal,
-        hasCurrentClientAuthority: () => current,
-      }),
-    );
-    const result = Promise.allSettled([waiting]);
-    try {
-      expect(registered).toHaveBeenCalledExactlyOnceWith(id, undefined, undefined);
-      observer.beginClose();
-      if (source === "signal") {
-        controller.abort(new Error("Question request source closed"));
-      } else {
-        current = false;
-      }
-      vi.setSystemTime(Date.now() + 101);
-      expect((await result)[0]).toMatchObject({
-        status: "rejected",
-        reason: {
-          message:
-            source === "signal"
-              ? "Question request source closed"
-              : "Gateway requester authority changed",
-        },
-      });
-      await observer.drain();
-      expect(manager.observe(id)?.record.status).toBe("pending");
-      expect(events).toEqual([]);
-    } finally {
-      observer.beginClose();
-      await result;
-      await observer.drain();
-      registered.mockRestore();
-    }
-  },
-);
+it("denies a stopped observer's local response when its signal closes", async () => {
+  const id = await request(false, 100);
+  const events: string[] = [];
+  onBroadcast = (event) => events.push(event);
+  const observer = new AsyncWorkScope();
+  const controller = new AbortController();
+  const registered = vi.spyOn(manager, "waitAnswer");
+  const waiting = observer.track(() =>
+    call("question.waitAnswer", { id }, false, {
+      signal: controller.signal,
+    }),
+  );
+  const result = Promise.allSettled([waiting]);
+  try {
+    expect(registered).toHaveBeenCalledExactlyOnceWith(id, undefined, undefined);
+    observer.beginClose();
+    controller.abort(new Error("Question request source closed"));
+    vi.setSystemTime(Date.now() + 101);
+    expect((await result)[0]).toMatchObject({
+      status: "rejected",
+      reason: {
+        message: "Question request source closed",
+      },
+    });
+    await observer.drain();
+    expect(manager.observe(id)?.record.status).toBe("pending");
+    expect(events).toEqual([]);
+  } finally {
+    observer.beginClose();
+    await result;
+    await observer.drain();
+    registered.mockRestore();
+  }
+});
 
 it("does not let operator questions or public diagnostic text suppress unrelated run recovery", async () => {
   const id = await request(false);
@@ -641,15 +615,7 @@ it("does not abort a replacement installed synchronously by question expiry", as
   });
   vi.setSystemTime(Date.now() + 900_000);
   try {
-    await expect(
-      recoverStuckDiagnosticSession({
-        ...ref,
-        operation: expiringOperation,
-        ageMs: 930_000,
-        queueDepth: 0,
-        allowActiveAbort: true,
-      }),
-    ).resolves.toMatchObject({
+    await expect(recover(expiringOperation, 0)).resolves.toMatchObject({
       status: "skipped",
       reason: "stale_session_state",
     });

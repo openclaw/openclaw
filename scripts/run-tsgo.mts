@@ -24,6 +24,7 @@ import {
   getSparseTsgoGuardError,
   shouldSkipSparseTsgoGuardError,
 } from "./lib/tsgo-sparse-guard.mts";
+import { prepareProtocolValidators } from "./prepare-protocol-validators.mjs";
 
 // Declared locally, as sibling scripts do, rather than imported from packages/:
 // a static import there resolves before the sparse-checkout guard can report a
@@ -96,10 +97,12 @@ export function prepareTsgoCommand(
 /** The caller holds artifact ownership until this compiler and its output are joined. */
 export async function runPreparedTsgoCommand(
   command: NonNullable<ReturnType<typeof prepareTsgoCommand>>,
-  evidence: { evidenceId?: string; onEvidence?: () => void; onTimeout?: () => void } = {},
+  evidence: { evidenceId?: string; onEvidence?: () => void } = {},
 ): Promise<number> {
   try {
-    await ensureKyselyTypes(findRepoRoot(command.cwd) ?? command.cwd);
+    const root = findRepoRoot(command.cwd) ?? command.cwd;
+    prepareProtocolValidators("available", root);
+    await ensureKyselyTypes(root);
     const tsBuildInfoFile = readFlagValue(command.args, "--tsBuildInfoFile");
     if (tsBuildInfoFile) {
       fs.mkdirSync(path.dirname(path.resolve(command.cwd, tsBuildInfoFile)), { recursive: true });
@@ -182,11 +185,11 @@ export async function runPreparedTsgoCommand(
     if ((error as { code?: string } | undefined)?.code !== "ETIMEDOUT") {
       throw error;
     }
-    evidence.onTimeout?.();
     console.error(
       `[tsgo] no completion after ${command.timeoutMs}ms; killed the tsgo process tree. Raise OPENCLAW_TSGO_TIMEOUT_MS for intentionally longer builds, or unset it to disable the watchdog.`,
     );
-    return 1;
+    // CI collectors stop admitting work for watchdog exit 124.
+    return 124;
   }
 }
 

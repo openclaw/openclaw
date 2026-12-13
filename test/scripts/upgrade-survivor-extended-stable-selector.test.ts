@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { packUpgradeCandidate } from "./upgrade-survivor-candidate.test-support.js";
 import * as io from "./upgrade-survivor-shard.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -22,11 +23,16 @@ it.skipIf(process.platform === "win32").each([
   ["2026.8.35", "2026.9.33", false, "selector"],
   ["2026.8.35", "2026.9.33", true, "selector"],
   ["2026.9.9", "2026.9.33", false, "target"],
+  ["2026.12.5", "2026.12.9-beta.1", false, "target"],
   ["2026.8.35", "2026.10.1", false, "stable"],
 ] as const)(
   "routes %s to %s (registry=%s, %s)",
-  (baselineVersion, candidateVersion, configureRegistry, route) => {
+  async (baselineVersion, candidateVersion, configureRegistry, route) => {
     const root = tempDirs.make("survivor-extended-selector-");
+    const tarball = await packUpgradeCandidate(root, "candidate.tgz", {
+      version: candidateVersion,
+      buildId: "selector-build",
+    });
     const calls = join(root, "calls.jsonl");
     const registries = join(root, "registries.jsonl");
     writeFileSync(calls, "");
@@ -68,7 +74,7 @@ ROOT_MANAGED_VPS=0
 UPDATE_RESTART_MODE=manual
 SCENARIO=base
 CANDIDATE_KIND=tarball
-CANDIDATE_SPEC=${JSON.stringify(join(root, "candidate.tgz"))}
+CANDIDATE_SPEC=${JSON.stringify(tarball)}
 candidate_tarball=""
 plugin_registry_pid=""
 candidate_selector_registry=0
@@ -85,7 +91,6 @@ update_candidate
     expect(result.status, result.stderr).toBe(2);
     const update = io.readJsonLines<Call>(calls).find((call) => call.argv[0] === "update");
     const registered = io.readJsonLines<{ tags: string | null; args: string[] }>(registries);
-    const tarball = join(root, "candidate.tgz");
     expect(update).toEqual({
       argv: [
         "update",
@@ -95,7 +100,7 @@ update_candidate
         ...(route === "stable" ? ["--channel", "stable"] : []),
         "--no-restart",
       ],
-      packageSpec: route === "selector" ? "openclaw" : null,
+      packageSpec: route === "selector" ? "openclaw" : `file:${tarball}`,
       registry:
         route === "selector" ? "http://127.0.0.1:4873" : (process.env.NPM_CONFIG_REGISTRY ?? null),
     });

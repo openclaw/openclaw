@@ -1,23 +1,27 @@
-// Covers stopping a CLI turn as soon as the stream-json parser refuses further
-// output, instead of leaving the CLI running while its records are dropped.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resetAgentEventsForTest } from "../../infra/agent-events.js";
 import { resetDiagnosticEventsForTest } from "../../infra/diagnostic-events.js";
+import type { CliBackendPlugin } from "../../plugins/cli-backend.types.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import type { getProcessSupervisor } from "../../process/supervisor/index.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { CLI_STREAM_JSON_OUTPUT_LIMITS } from "../cli-output-stream-limits.js";
+import { runPreparedCliAgent as runPreparedCliAgentImpl } from "../cli-runner.js";
+import * as cliTranscript from "../command/attempt-execution.helpers.js";
+import { hasModelFallbackStop } from "../failover-error.js";
 import { buildContext } from "./execute-events.tool-result-args.test-support.js";
-import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import {
   createManagedRun,
+  createSuccessfulProcessExit,
   supervisorSpawnMock,
   wrapPreparedCliRunWithTestAdmission,
 } from "./execute.test-support.js";
+import { createPreparedCliContext } from "./prepared-context.test-support.js";
 import type { PreparedCliRunContext } from "./types.js";
 
-const executePreparedCliRun = wrapPreparedCliRunWithTestAdmission(executePreparedCliRunImpl);
+const runPreparedCliAgent = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgentImpl);
 
 // mock-isolation: The supervisor fixture owns execution; never spawn host CLI processes.
 vi.mock("../../process/supervisor/adapters/child.js", () => ({
@@ -57,20 +61,88 @@ beforeEach(() => {
 });
 
 describe("CLI stream-json output limit", () => {
+  it("keeps the native summary checkpoint past the stdout capture limit", async () => {
+    const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
+      buildAnthropicCliBackend: () => CliBackendPlugin;
+    }>({ pluginId: "anthropic", artifactBasename: "api.js" });
+    const context = buildClaudeStreamJsonRunContext("large-manual-compaction");
+    context.params.controlOperation = "compact";
+    context.reusableCliSession = { mode: "reuse", sessionId: "native-session" };
+    context.backendResolved.manualCompaction = buildAnthropicCliBackend().manualCompaction;
+    supervisorSpawnMock.mockImplementationOnce(async (input) => {
+      for (const row of [
+        { type: "system", subtype: "compact_boundary" },
+        {
+          type: "user",
+          isSynthetic: true,
+          isReplay: false,
+          message: { content: "x".repeat(1024 * 1024) },
+          uuid: "summary",
+        },
+        { type: "result", subtype: "success", session_id: "native-session", result: "Compacted" },
+      ]) {
+        input.onStdout?.(JSON.stringify(row) + "\n");
+      }
+      return createManagedRun(createSuccessfulProcessExit());
+    });
+    const result = await runPreparedCliAgent(context);
+    expect(result.meta.agentMeta?.cliSessionBinding?.resumeCheckpointId).toBe("summary");
+  });
+
+  it("accepts a control-only JSONL acknowledgement beyond the raw capture", async () => {
+    const context = createPreparedCliContext(
+      {
+        provider: "fixture-cli",
+        model: "fixture",
+        runId: "large-control-only",
+        controlOperation: "compact",
+      },
+      {
+        id: "fixture-cli",
+        config: { command: process.execPath, output: "jsonl" },
+        bundleMcp: false,
+      },
+      { reusableCliSession: { mode: "reuse", sessionId: "native-session" } },
+    );
+    const acknowledgement = JSON.stringify({ type: "compaction_skipped" });
+    const skip = { ok: true, compacted: false, reason: "Already compacted." } as const;
+    const missing = { ok: false as const, reason: "Missing compaction acknowledgement" };
+    context.backendResolved.manualCompaction = {
+      input: "arg",
+      buildPrompt: () => "/compact",
+      validateOutput: (output) => (output.includes(acknowledgement) ? skip : missing),
+      createJsonlValidator() {
+        let skipped = false;
+        return {
+          observeLine(line) {
+            skipped ||= line === acknowledgement;
+          },
+          finish: () => (skipped ? skip : missing),
+        };
+      },
+    };
+    supervisorSpawnMock.mockImplementationOnce(async (input) => {
+      input.onStdout?.(JSON.stringify({ progress: "x".repeat(1024 * 1024) }) + "\n");
+      input.onStdout?.(acknowledgement + "\n");
+      return createManagedRun(createSuccessfulProcessExit());
+    });
+    const result = await runPreparedCliAgent(context);
+    expect(result.meta.agentMeta).toMatchObject({
+      compactionCount: 0,
+      compactionSkipReason: "Already compacted.",
+    });
+  });
+
   it.each(["before", "after"] as const)(
     "stops a supervised CLI when the line limit trips %s spawn settles",
     async (when) => {
       const waiting = createDeferred();
       const exited = createDeferred();
       const cancelledExit = {
+        ...createSuccessfulProcessExit(),
         reason: "manual-cancel" as const,
         exitCode: null,
         exitSignal: "SIGKILL" as const,
-        durationMs: 50,
-        stdout: "",
-        stderr: "",
-        timedOut: false,
-        noOutputTimedOut: false,
       };
       const managedRun = createManagedRun(cancelledExit);
       managedRun.wait.mockImplementation(async () => {
@@ -81,15 +153,15 @@ describe("CLI stream-json output limit", () => {
       managedRun.cancel.mockImplementation(() => exited.resolve());
       let spawnInput: SupervisorSpawnInput | undefined;
       const oversizedLine = "x".repeat(maxPendingLineChars + 1);
-      supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
-        spawnInput = args[0] as SupervisorSpawnInput;
+      supervisorSpawnMock.mockImplementationOnce(async (input) => {
+        spawnInput = input;
         if (when === "before") {
           spawnInput.onStdout?.(oversizedLine);
         }
         return managedRun;
       });
 
-      const run = executePreparedCliRun(buildClaudeStreamJsonRunContext(`run-limit-${when}`));
+      const run = runPreparedCliAgent(buildClaudeStreamJsonRunContext(`run-limit-${when}`));
       if (when === "after") {
         await waiting.promise;
         spawnInput?.onStdout?.(oversizedLine);
@@ -111,8 +183,10 @@ describe("CLI stream-json output limit", () => {
     },
   );
 
-  it("ends a plugin-owned turn with the output limit error once the budget is spent", async () => {
+  it("ends a plugin-owned turn at the output limit and keeps its first-turn native session", async () => {
     const context = buildClaudeStreamJsonRunContext("run-limit-plugin");
+    context.params.persistStoppedFirstCliSession = vi.fn();
+    vi.spyOn(cliTranscript, "claudeCliSessionTranscriptHasContent").mockResolvedValue(true);
     const record = { type: "system", subtype: "fixture_padding", padding: "x".repeat(1024 * 1024) };
     const recordChars = JSON.stringify(record).length + 1;
     let yielded = 0;
@@ -127,6 +201,7 @@ describe("CLI stream-json output limit", () => {
           aborted = true;
         });
         try {
+          yield { type: "system", subtype: "init", session_id: "native-first-turn" };
           // The baseline keeps pulling these records after the turn is already lost.
           while (yielded < 12) {
             yielded += 1;
@@ -139,14 +214,46 @@ describe("CLI stream-json output limit", () => {
       },
     };
 
-    await expect(executePreparedCliRun(context)).rejects.toMatchObject({
+    const failure = await runPreparedCliAgent(context).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
       name: "FailoverError",
       reason: "format",
       message: `CLI JSONL output exceeded ${maxTurnRawChars} characters; refusing to parse output.`,
     });
+    // No tool ran, so model fallback may replay the prompt.
+    expect(hasModelFallbackStop(failure)).toBe(false);
+    // The fallback retry resumes this refused first turn's native session.
+    expect(context.params.persistStoppedFirstCliSession).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "native-first-turn" }),
+    );
     // The record that crosses the budget is the last one pulled from the CLI.
     expect(yielded).toBe(Math.floor(maxTurnRawChars / recordChars) + 1);
     expect(aborted).toBe(true);
     expect(closed).toBe(true);
+  });
+
+  it("stops model fallback when a turn that already ran a tool exceeds the output limit", async () => {
+    const context = buildClaudeStreamJsonRunContext("run-limit-after-tool");
+    const tool = { type: "tool_use", id: "toolu-1", name: "exec", input: { command: "true" } };
+    const result = { type: "tool_result", tool_use_id: "toolu-1", content: "ok" };
+    const padding = { type: "system", subtype: "fixture_padding", padding: "x".repeat(1 << 20) };
+    context.preparedBackend.backend.command = process.execPath;
+    context.executionTarget = {
+      kind: "plugin",
+      async *execute() {
+        yield { type: "assistant", message: { id: "msg-1", role: "assistant", content: [tool] } };
+        yield { type: "user", message: { role: "user", content: [result] } };
+        for (let i = 0; i < 12; i += 1) {
+          yield padding;
+        }
+      },
+    };
+
+    const failure = await runPreparedCliAgent(context).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      message: expect.stringContaining("CLI JSONL output exceeded"),
+    });
+    // Another model replaying the prompt would run the completed tool again.
+    expect(hasModelFallbackStop(failure)).toBe(true);
   });
 });

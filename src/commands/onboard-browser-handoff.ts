@@ -8,8 +8,12 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { callGateway } from "../gateway/call.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
+import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
+import { resolveControlUiBrowser } from "../infra/control-ui-browser.js";
 import type { SystemPresence } from "../infra/system-presence.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import { sleep } from "../utils.js";
 import { t } from "../wizard/i18n/index.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
@@ -63,6 +67,8 @@ async function probeDashboardPresence(
     const presence = await callGateway<SystemPresence[]>({
       config: target.config,
       method: "system-presence",
+      // Session-only presence omits the connection identity needed for this probe.
+      scopes: [READ_SCOPE],
       timeoutMs,
       clientName: GATEWAY_CLIENT_NAMES.CLI,
       mode: GATEWAY_CLIENT_MODES.CLI,
@@ -116,7 +122,8 @@ export async function runBrowserHatchHandoff(params: {
     return false;
   }
   const browserSupport = await detectBrowserOpenSupport();
-  const canOpenBrowser = browserSupport.ok;
+  const browser = browserSupport.ok ? await resolveControlUiBrowser() : { canOpen: false };
+  const canOpenBrowser = browserSupport.ok && browser.canOpen;
   let target: BrowserHatchTarget;
   try {
     const config = params.config;
@@ -164,6 +171,7 @@ export async function runBrowserHatchHandoff(params: {
     const document = await waitForControlUiDocument({
       url: target.documentUrl,
       tlsConfig: target.tlsConfig,
+      signal: getAsyncWorkSignal(),
       onPending: () => {
         progress = params.prompter.progress(t("wizard.guided.controlUiPreparing"));
       },
@@ -175,6 +183,7 @@ export async function runBrowserHatchHandoff(params: {
     return false;
   } finally {
     progress?.stop();
+    getAsyncWorkSignal()?.throwIfAborted();
   }
 
   const baseline = await probeDashboardPresence(target, HANDOFF_PROBE_TIMEOUT_MS);
@@ -196,13 +205,18 @@ export async function runBrowserHatchHandoff(params: {
   }
 
   let opened = false;
+  if (browser.notice) {
+    await params.prompter.note(browser.notice, t("wizard.guided.browserHandoffTitle"));
+  }
   if (canOpenBrowser) {
     try {
       // The handoff URL carries the one-time pairing credential in its
       // fragment. Open it through a private file handoff so the credential
       // never appears in a browser-opener process argument, where another
       // OS user could read it from /proc on default procfs hosts.
-      opened = await openUrlPrivately(browserUrl);
+      opened = browser.openOptions
+        ? await openUrlPrivately(browserUrl, browser.openOptions)
+        : await openUrlPrivately(browserUrl);
     } catch {
       opened = false;
     }
@@ -263,9 +277,9 @@ export async function runBrowserHatchHandoff(params: {
   }
 
   const baselineClientKeys = new Set(baseline);
-  const deadline = Date.now() + (opened ? GUI_HANDOFF_TIMEOUT_MS : HEADLESS_HANDOFF_TIMEOUT_MS);
+  const deadline = monotonicNow() + (opened ? GUI_HANDOFF_TIMEOUT_MS : HEADLESS_HANDOFF_TIMEOUT_MS);
   while (true) {
-    const beforeProbeMs = deadline - Date.now();
+    const beforeProbeMs = deadline - monotonicNow();
     if (beforeProbeMs <= 0) {
       return false;
     }
@@ -279,7 +293,7 @@ export async function runBrowserHatchHandoff(params: {
     if (result.some((key) => !baselineClientKeys.has(key))) {
       break;
     }
-    const remainingMs = deadline - Date.now();
+    const remainingMs = deadline - monotonicNow();
     if (remainingMs <= 0) {
       return false;
     }

@@ -7,6 +7,11 @@ import {
   question,
   VendorResult,
 } from "../extensions/typesafe/src/schema-definition.js";
+import {
+  AutomationLastMeaningfulResultSchema,
+  AutomationResultSchema,
+} from "../packages/gateway-protocol/src/schema/cron-automation-result.js";
+import { CyberAccessProgramSchema } from "../packages/gateway-protocol/src/schema/sessions-row.js";
 import { ThemeJsonSchema } from "../src/agents/modes/interactive/theme/theme-schema.js";
 import { ModelRegistryConfigSchema } from "../src/agents/sessions/model-registry-schema-definition.js";
 import { PresenceLocationResultSchema } from "../src/gateway/server-methods/presence-location-schema.js";
@@ -27,10 +32,31 @@ import {
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const targets: Array<{
   outputBase: string;
+  declarationImports?: readonly string[];
   lintRules?: readonly string[];
   additionalLintRules?: readonly string[];
   entries: Array<{ name: string; schema: XSchema; type: string }>;
 }> = [
+  {
+    outputBase: "src/cron/persisted-validators.generated",
+    entries: [
+      {
+        name: "isAutomationResult",
+        schema: AutomationResultSchema,
+        type: 'import("../../packages/gateway-protocol/src/schema/cron-automation-result.js").AutomationResult',
+      },
+      {
+        name: "isAutomationLastMeaningfulResult",
+        schema: AutomationLastMeaningfulResultSchema,
+        type: 'NonNullable<import("./types.js").CronJobState["lastMeaningfulResult"]>',
+      },
+      {
+        name: "isCronCyberAccessProgram",
+        schema: CyberAccessProgramSchema,
+        type: 'import("../../packages/gateway-protocol/src/schema/sessions-row.js").CyberAccessProgram',
+      },
+    ],
+  },
   {
     outputBase: "src/agents/sessions/model-registry-validator.generated",
     entries: [
@@ -106,11 +132,14 @@ const targets: Array<{
   },
   {
     outputBase: "src/gateway/server-methods/presence-location-validator.generated",
+    declarationImports: [
+      'import type { PresenceLocationResult } from "./presence-location-schema.js";',
+    ],
     entries: [
       {
         name: "validatePresenceLocationResult",
         schema: PresenceLocationResultSchema,
-        type: 'import("./presence-location-schema.js").PresenceLocationResult',
+        type: "PresenceLocationResult",
       },
     ],
   },
@@ -141,11 +170,20 @@ if (args.some((arg) => arg !== "--check")) {
   throw new Error("Usage: pnpm static:validators:gen [--check]");
 }
 const check = args.includes("--check");
-for (const { outputBase, entries, lintRules, additionalLintRules } of targets) {
+for (const {
+  outputBase,
+  declarationImports = [],
+  entries,
+  lintRules,
+  additionalLintRules,
+} of targets) {
   const runtime = await compileStandaloneValidators(entries, { resolveDir: repoRoot });
-  const declaration = entries
-    .map(({ name, type }) => `export function ${name}(value: unknown): value is ${type};`)
-    .join("\n");
+  const declaration = [
+    ...declarationImports,
+    ...entries.map(
+      ({ name, type }) => `export function ${name}(value: unknown): value is ${type};`,
+    ),
+  ].join("\n");
   for (const [extension, content] of [
     ["js", runtime],
     ["d.ts", declaration],

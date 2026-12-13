@@ -1,18 +1,14 @@
+import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { ConfigAuditRecord } from "../../../config/io.audit.js";
+import { readRecentConfigAuditRecords, type ConfigAuditRecord } from "../../../config/io.audit.js";
+import { hashConfigRaw } from "../../../config/io.read-helpers.js";
 import { getRecord } from "../../../config/legacy.shared.js";
-import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   providerModelEntries,
   resolveConfiguredModelCatalogOwnership,
 } from "./legacy-config-migrations.runtime.models.catalog.js";
-
-export type ModelMetadataCorruptionRepair = {
-  config: OpenClawConfig;
-  changes: string[];
-  warnings: string[];
-};
 
 const GENERATED_MODEL_FALLBACK = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -23,7 +19,6 @@ const GENERATED_MODEL_FALLBACK = {
 // The old writer persisted this complete generic-default tuple into untouched rows.
 // Requiring every field avoids reclassifying ordinary explicit capability overrides.
 const GENERATED_MODEL_FIELDS = ["cost", "input", "maxTokens", "reasoning"] as const;
-export const MODEL_METADATA_CORRUPTION_AUDIT_LIMIT = 2048;
 
 type ConfigWriteRecord = Extract<ConfigAuditRecord, { event: "config.write" }>;
 
@@ -49,15 +44,10 @@ function isHistoricalMaterializingWriter(record: ConfigWriteRecord): boolean {
 function hasAuditProvenance(params: {
   auditRecords: readonly ConfigAuditRecord[];
   configPath: string;
-  currentHash: string | null;
-  providerId: string;
-  modelIndex: number;
+  currentHash: string;
+  modelPath: string;
 }): boolean {
-  if (!params.currentHash) {
-    return false;
-  }
   const configPath = path.resolve(params.configPath);
-  const prefix = `models.providers.${params.providerId}.models[${params.modelIndex}].`;
   return params.auditRecords.some(
     (record) =>
       record.event === "config.write" &&
@@ -68,40 +58,70 @@ function hasAuditProvenance(params: {
       GENERATED_MODEL_FIELDS.every((field) =>
         record.changedPaths?.some(
           (changedPath) =>
-            changedPath === `${prefix}${field}` || changedPath.startsWith(`${prefix}${field}.`),
+            changedPath === `${params.modelPath}.${field}` ||
+            changedPath.startsWith(`${params.modelPath}.${field}.`),
         ),
       ),
   );
 }
 
 /** Repairs audit-proven model metadata written by the historical runtime-materialization bug. */
-export function repairGeneratedModelMetadataCorruption(params: {
+export function repairSnapshotModelMetadata(
+  config: OpenClawConfig,
+  snapshot: ConfigFileSnapshot,
+  plannedConfig?: OpenClawConfig,
+) {
+  return repairGeneratedModelMetadataCorruption({
+    config,
+    plannedConfig,
+    authoredRoot: snapshot.parsed,
+    configPath: snapshot.path,
+    currentHash: hashConfigRaw(snapshot.raw),
+    loadAuditRecords: () =>
+      readRecentConfigAuditRecords({ env: process.env, homedir, limit: 2048 }),
+  });
+}
+
+function repairGeneratedModelMetadataCorruption(params: {
   config: OpenClawConfig;
+  plannedConfig?: OpenClawConfig;
   authoredRoot: unknown;
   configPath: string;
   currentHash: string | null;
-  auditRecords: readonly ConfigAuditRecord[];
-}): ModelMetadataCorruptionRepair {
-  const next: OpenClawConfig = structuredClone(params.config);
-  const providers = getRecord(getRecord(next.models)?.providers);
-  if (!providers) {
-    return { config: params.config, changes: [], warnings: [] };
-  }
+  loadAuditRecords: () => readonly ConfigAuditRecord[];
+}): { config: OpenClawConfig; changes: string[]; warnings: string[] } {
+  let next: OpenClawConfig | undefined;
+  let auditRecords: readonly ConfigAuditRecord[] | undefined;
   const changes: string[] = [];
   const warnings: string[] = [];
-  for (const { providerId, provider, modelIndex, model } of providerModelEntries(providers)) {
+  const authoredProviders = getRecord(getRecord(getRecord(params.authoredRoot)?.models)?.providers);
+  for (const { providerId, provider, modelIndex, model } of providerModelEntries(
+    params.config.models?.providers,
+  )) {
     const modelId = typeof model.id === "string" ? model.id : "";
     if (!modelId || !hasGeneratedFallbackFingerprint(model)) {
       continue;
     }
-    const authoredProvider = getRecord(
-      getRecord(getRecord(params.authoredRoot)?.models)?.providers,
-    )?.[providerId];
-    const authoredModels = getRecord(authoredProvider)?.models;
+    const authoredProvider = getRecord(authoredProviders?.[providerId]);
+    const authoredModels = authoredProvider?.models;
     const authoredCandidate = Array.isArray(authoredModels)
       ? getRecord(authoredModels[modelIndex])
       : undefined;
     const authoredModel = authoredCandidate?.id === modelId ? authoredCandidate : undefined;
+    if (params.plannedConfig && authoredModel) {
+      const targetProvider = params.plannedConfig.models?.providers?.[providerId];
+      const target = getRecord(targetProvider?.models?.[modelIndex]);
+      if (
+        !target ||
+        target.id !== modelId ||
+        !hasGeneratedFallbackFingerprint(target) ||
+        (target.api ?? targetProvider?.api) !== (authoredModel.api ?? authoredProvider?.api) ||
+        (target.baseUrl ?? targetProvider?.baseUrl) !==
+          (authoredModel.baseUrl ?? authoredProvider?.baseUrl)
+      ) {
+        continue;
+      }
+    }
     const catalog = resolveConfiguredModelCatalogOwnership({ providerId, provider, model });
     if (
       !catalog ||
@@ -118,25 +138,30 @@ export function repairGeneratedModelMetadataCorruption(params: {
       );
       continue;
     }
-    const auditProven = hasAuditProvenance({
-      auditRecords: params.auditRecords,
-      configPath: params.configPath,
-      currentHash: params.currentHash,
-      providerId,
-      modelIndex,
-    });
-    if (!authoredModel || !hasGeneratedFallbackFingerprint(authoredModel) || !auditProven) {
+    const auditProven =
+      authoredModel &&
+      hasGeneratedFallbackFingerprint(authoredModel) &&
+      params.currentHash &&
+      hasAuditProvenance({
+        auditRecords: (auditRecords ??= params.loadAuditRecords()),
+        configPath: params.configPath,
+        currentHash: params.currentHash,
+        modelPath,
+      });
+    if (!auditProven) {
       warnings.push(
         `${modelPath} matches the historical generated model-metadata fingerprint, but Doctor could not prove the responsible config write. It was left unchanged. If the provider catalog should own these capabilities, remove cost, input, maxTokens, and reasoning from this model entry.`,
       );
       continue;
     }
+    const repairedModel = (next ??= structuredClone(params.config)).models!.providers![providerId]!
+      .models[modelIndex]!;
     for (const field of GENERATED_MODEL_FIELDS) {
-      delete model[field];
+      Reflect.deleteProperty(repairedModel, field);
     }
     changes.push(
       `Removed audit-proven generated model metadata from ${modelPath}: cost, input, maxTokens, reasoning.`,
     );
   }
-  return { config: changes.length > 0 ? next : params.config, changes, warnings };
+  return { config: next ?? params.config, changes, warnings };
 }

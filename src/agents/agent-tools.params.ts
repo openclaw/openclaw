@@ -72,7 +72,7 @@ function isValidEditReplacement(value: unknown): boolean {
   const record = value as Record<string, unknown>;
   return (
     typeof record.oldText === "string" &&
-    record.oldText.trim().length > 0 &&
+    record.oldText.length > 0 &&
     typeof record.newText === "string"
   );
 }
@@ -93,6 +93,23 @@ export const REQUIRED_PARAM_GROUPS = {
     { keys: ["edits"], label: "edits", validator: hasValidEditReplacements },
   ],
 } as const;
+
+/** Models send `optional: false` for a required read; the read schema accepts only `true`. */
+export function prepareReadToolParams(args: unknown): unknown {
+  const record = getToolParamsRecord(args);
+  if (record?.optional !== false) {
+    return args;
+  }
+  const required = { ...record };
+  delete required.optional;
+  return required;
+}
+
+/** Canonical daily-memory journals, which a read without `optional` treats as optional. */
+export function isDailyMemoryReadPath(filePath: string): boolean {
+  const normalized = process.platform === "win32" ? filePath.replace(/\\/g, "/") : filePath;
+  return /^(?:\.\/)*memory\/\d{4}-\d{2}-\d{2}\.md$/u.test(normalized);
+}
 
 function stripMalformedXmlArgValueSuffix(value: string): string {
   return value.includes("</arg_value>") ? value.replace(XML_ARG_VALUE_SUFFIX_RE, "") : value;
@@ -196,6 +213,19 @@ export function assertRequiredParams(
   const missingLabels = missingRequiredParamLabels(record, groups);
 
   if (missingLabels.length > 0) {
+    if (
+      toolName === "edit" &&
+      missingLabels.length === 1 &&
+      missingLabels[0] === "edits" &&
+      Array.isArray(record.edits)
+    ) {
+      const index = record.edits.findIndex(
+        (edit: unknown) => getToolParamsRecord(edit)?.oldText === "",
+      );
+      if (index !== -1) {
+        throw parameterValidationError(`edits[${index}].oldText must be a non-empty string`);
+      }
+    }
     const joined = missingLabels.join(", ");
     const noun = missingLabels.length === 1 ? "parameter" : "parameters";
     const receivedHint = formatReceivedParamHint(record, groups);

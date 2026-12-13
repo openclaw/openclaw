@@ -1,14 +1,15 @@
 // Shared setup-wizard steps used by the classic wizard and the bootstrap onboarding flow.
 import fs from "node:fs";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import { setConfigValueAtPath } from "../config/config-paths.js";
 import { createConfigIO, resolveGatewayPort } from "../config/config.js";
 import type { ConfigWriteOptions } from "../config/io.js";
 import { assertBaseSnapshotStillCurrent } from "../config/io.write-safety.js";
-import { applyMergePatch, createMergePatch } from "../config/merge-patch.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { isMergePatchObjectKeyAllowed } from "../config/patch-replace-paths.js";
 import type { ConfigWriteAfterWrite } from "../config/runtime-snapshot.js";
+import { projectSetupConfigChanges } from "../config/source-value-projection.js";
 import type { GatewayAuthMode } from "../config/types.gateway.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { isPlainObject } from "../infra/plain-object.js";
@@ -70,7 +71,7 @@ export function formatQuickstartGatewaySummary(
     ...(defaults.bind === "custom" && defaults.customBindHost
       ? [
           t("wizard.setup.quickstartGatewayCustomIp", {
-            host: defaults.customBindHost,
+            host: terminalText`${defaults.customBindHost}`,
           }),
         ]
       : []),
@@ -170,16 +171,11 @@ export async function writeWizardConfigFile(
         : {}),
       ...(opts.baseSnapshot ? { baseSnapshot: opts.baseSnapshot } : {}),
     },
-    transform: (current) => {
-      // SAFETY: Both sides of the wizard delta are typed configs.
-      const nextConfig = opts.mergeBase
-        ? (applyMergePatch(current, createMergePatch(opts.mergeBase, config)) as OpenClawConfig)
-        : config;
-      for (const path of explicitNullPaths) {
-        setConfigValueAtPath(nextConfig, path, null);
-      }
-      return { nextConfig };
-    },
+    transform: (current) => ({
+      nextConfig: opts.mergeBase
+        ? projectSetupConfigChanges(current, opts.mergeBase, config)
+        : config,
+    }),
   });
 }
 
@@ -191,14 +187,15 @@ export function createWizardInferenceConfigTarget(
     options: SetupInferenceConfigWriteOptions,
     baseSnapshot?: ConfigFileSnapshot,
   ) => {
-    const { snapshot, nextConfig } = await commit(config, {
+    const { snapshot, nextConfig, persistedSourceConfig } = await commit(config, {
       baseSnapshot,
       writeOptions: options.writeOptions,
     });
+    // Undo what reached disk: the write pipeline adds metadata the candidate lacks.
     options.captureUndo(
       captureSetupInferenceFileUndo(
         { ...snapshot, sourceConfig: stripPendingPluginInstallRecords(snapshot.sourceConfig) },
-        nextConfig,
+        stripPendingPluginInstallRecords(persistedSourceConfig ?? nextConfig),
       ),
     );
     return nextConfig;

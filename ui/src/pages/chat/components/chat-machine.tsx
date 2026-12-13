@@ -1,7 +1,8 @@
 import { For, Show } from "solid-js";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerSessionMachineDetailsEnglish } from "../../../i18n/locales/en-session-machine-details.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import {
   ChatMachineFacts,
   createChatMachinePresentation,
@@ -9,10 +10,10 @@ import {
 } from "./chat-pane-placement.tsx";
 import "./chat-machine.css";
 
-export type ChatMachineProps = ChatPanePlacementProps;
+registerEnglishCatalog(registerSessionMachineDetailsEnglish);
 
 /** Mobile body only. Its native host owns Back, expansion, navigation and effects. */
-export function ChatMachine(props: ChatMachineProps) {
+export function ChatMachine(props: ChatPanePlacementProps) {
   const state = createChatMachinePresentation(props);
   const actions = (recovery: boolean) => (
     <div class="chat-machine__actions">

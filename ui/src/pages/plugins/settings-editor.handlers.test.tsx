@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 
+import { setTimeout as nextTask } from "node:timers/promises";
 import type { Result } from "@openclaw/normalization-core/result";
-import { createSignal, flush, type Setter } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import {
@@ -20,28 +21,63 @@ import { PluginSettingsReadStatus } from "./settings-read-status.tsx";
 
 afterEach(cleanupSolid);
 
+function editorModel(
+  overrides: Partial<PluginSettingsEditorModel> = {},
+): PluginSettingsEditorModel {
+  return {
+    pluginId: "fixture",
+    result: null,
+    connected: true,
+    configValue: {},
+    configSchema: {},
+    configHints: {},
+    configUnsupportedPaths: [],
+    canEditConfig: true,
+    configBusy: false,
+    configSchemaLoading: false,
+    configRead: undefined,
+    configSchemaRead: undefined,
+    configError: null,
+    onConfigPatch: vi.fn(),
+    onConfigRemove: vi.fn(),
+    onConfigReadRetry: vi.fn(),
+    onConfigWriteRetry: vi.fn(),
+    backHref: "/settings/plugins/fixture",
+    onBack: vi.fn(),
+    ...overrides,
+  };
+}
+
+function ReadStatus(props: { model: Partial<PluginSettingsEditorModel> }) {
+  const defaults = editorModel();
+  return (
+    <PluginSettingsReadStatus
+      model={{ ...defaults, ...props.model }}
+      loading={false}
+      rows={2}
+      renderError={(message, retry) => (
+        <div role="alert">
+          {message}
+          <button onClick={() => retry()}>Retry</button>
+        </div>
+      )}
+    />
+  );
+}
+
 async function retireSettingsReadView(read: ConfigRead) {
   const payload = { label: "retired settings view" };
   const view = mountSolid(() => (
-    <PluginSettingsReadStatus
+    <ReadStatus
       model={{
         configRead: read,
-        configSchemaRead: undefined,
-        configError: null,
-        configValue: {},
-        configSchema: {},
         onConfigReadRetry: () => payload.label,
         onConfigWriteRetry: () => payload.label,
       }}
-      loading={false}
-      rows={2}
-      renderError={(message) => <span>{message}</span>}
     />
   ));
   // Let the completed read leave Loading before retiring its rendering owner.
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, 0);
-  });
+  await nextTask(0);
   flush();
   view.unmount();
   flush();
@@ -63,36 +99,18 @@ it("releases retired settings views while the completed config read remains curr
   expect(currentConfigRead(state)).toBe(read);
 });
 
-it("dispatches retained retry controls to the current settings operation", () => {
+it("keeps the current read retry and leaves write failures to the Settings save indicator", () => {
   const initialRead = vi.fn();
   const currentRead = vi.fn();
   const currentWrite = vi.fn();
-  let setModel!: Setter<PluginSettingsEditorModel>;
-  const { container } = mountSolid(() => {
-    const [model, updateModel] = createSignal<PluginSettingsEditorModel>({
-      pluginId: "fixture",
-      result: null,
-      connected: true,
+  const [model, setModel] = createSignal<PluginSettingsEditorModel>(
+    editorModel({
       configValue: null,
-      configSchema: null,
-      configHints: {},
-      configUnsupportedPaths: [],
-      canEditConfig: true,
-      configBusy: false,
-      configSchemaLoading: false,
-      configRead: undefined,
-      configSchemaRead: undefined,
       configError: "Request failed",
-      onConfigPatch: vi.fn(),
-      onConfigRemove: vi.fn(),
       onConfigReadRetry: initialRead,
-      onConfigWriteRetry: vi.fn(),
-      backHref: "/settings/plugins/fixture",
-      onBack: vi.fn(),
-    });
-    setModel = updateModel;
-    return <PluginSettingsEditor model={model()} />;
-  });
+    }),
+  );
+  const { container } = mountSolid(() => <PluginSettingsEditor model={model()} />);
   flush();
   const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button')!;
   retry.click();
@@ -112,10 +130,32 @@ it("dispatches retained retry controls to the current settings operation", () =>
     onConfigWriteRetry: currentWrite,
   }));
   flush();
-  expect(container.querySelector('[role="alert"] button')).toBe(retry);
-  retry.click();
-  expect(currentWrite).toHaveBeenCalledOnce();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(currentWrite).not.toHaveBeenCalled();
+  expect(initialRead).toHaveBeenCalledOnce();
   expect(currentRead).toHaveBeenCalledOnce();
+});
+
+it("offers read-only retry for a current failed schema receipt even with cached data", async () => {
+  const readRetry = vi.fn();
+  const writeRetry = vi.fn();
+  const schemaRead = createDeferredCore<Result<void, string>>();
+  schemaRead.resolve({ ok: false, error: "Schema unavailable" });
+  const { container } = mountSolid(() => (
+    <PluginSettingsEditor
+      model={editorModel({
+        configSchemaRead: schemaRead.promise,
+        configError: "Schema unavailable",
+        onConfigReadRetry: readRetry,
+        onConfigWriteRetry: writeRetry,
+      })}
+    />
+  ));
+  const alert = () => container.querySelector('[role="alert"]');
+  await waitForSolid(() => expect(alert()?.textContent).toContain("Schema unavailable"));
+  alert()!.querySelector("button")!.click();
+  expect(readRetry).toHaveBeenCalledOnce();
+  expect(writeRetry).not.toHaveBeenCalled();
 });
 
 it("shows a later write failure after a caught configuration read failure", async () => {
@@ -123,38 +163,22 @@ it("shows a later write failure after a caught configuration read failure", asyn
   const writeRetry = vi.fn();
   const read = createDeferredCore<Result<void, string>>();
   read.resolve({ ok: false, error: "Schema unavailable" });
-  let setError!: Setter<string | null>;
-  const { container } = mountSolid(() => {
-    const [error, updateError] = createSignal<string | null>("Schema unavailable");
-    setError = updateError;
-    return (
-      <PluginSettingsReadStatus
-        model={{
-          get configError() {
-            return error();
-          },
-          configValue: {},
-          configSchema: { type: "object", properties: {} },
-          configRead: undefined,
-          configSchemaRead: read.promise,
-          onConfigReadRetry: readRetry,
-          onConfigWriteRetry: writeRetry,
-        }}
-        loading={false}
-        rows={2}
-        renderError={(message, retry) => (
-          <div role="alert">
-            {message}
-            <button onClick={() => retry()}>Retry</button>
-          </div>
-        )}
-      />
-    );
-  });
+  const [error, setError] = createSignal<string | null>("Schema unavailable");
+  const { container } = mountSolid(() => (
+    <ReadStatus
+      model={{
+        get configError() {
+          return error();
+        },
+        configSchema: { type: "object", properties: {} },
+        configSchemaRead: read.promise,
+        onConfigReadRetry: readRetry,
+        onConfigWriteRetry: writeRetry,
+      }}
+    />
+  ));
   // Let the async read reach its error boundary before the later write completes.
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, 0);
-  });
+  await nextTask(0);
   await waitForSolid(() => expect(container.textContent).toContain("Schema unavailable"));
   setError("Autosave failed");
   await waitForSolid(() => expect(container.textContent).toContain("Autosave failed"));

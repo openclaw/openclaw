@@ -134,7 +134,7 @@ export async function withGatewayServiceUpdateAuthority<T>(
           baseEnv: { ...commandOptions.baseEnv },
           env: { ...commandOptions.env },
         };
-        const now = getServiceInspectionClock(() => Date.now());
+        const now = getServiceInspectionClock();
         const deadline =
           selected.timeoutMs === undefined
             ? undefined
@@ -281,10 +281,13 @@ function retainServiceAuthorityFailure(error: unknown): unknown {
 export async function withGatewayServiceInstallationRecovery<T>(
   install: () => Promise<T>,
   restore: () => Promise<boolean>,
+  commit?: () => void,
 ): Promise<T> {
   try {
     const result = await install();
     assertGatewayServiceUpdateCurrent();
+    // Commit companion state after the final check so it stays in sync with the published files.
+    commit?.();
     return result;
   } catch (cause) {
     if (hasCommandProcessCleanupError(cause)) {

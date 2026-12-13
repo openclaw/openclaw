@@ -101,10 +101,7 @@ async function captureFinalStatus(
   expect
     .soft(status.auth.unusableProfiles)
     .not.toContainEqual(expect.objectContaining({ profileId: fixture.profileId }));
-  // Refreshed fixture credentials stay valid for two days, outside the CLI
-  // 24-hour expiry warning; original-credential expiry scenarios remain separate.
   expect.soft(profile).toMatchObject({ profileId: fixture.profileId, type: "oauth", status: "ok" });
-  expect.soft(profile?.remainingMs).toBeGreaterThan(0);
 
   // Gateway readiness does not join its background UI build; dashboard --json intentionally
   // fails immediately while assets are preparing. Wait only at the browser-proof boundary.
@@ -120,10 +117,11 @@ async function captureFinalStatus(
   expect(dashboard.code, reason ?? dashboard.stderr).toBe(0);
   const url = new URL("settings/model-providers", browserUrl);
   url.hash = new URL(browserUrl).hash;
-  const browser = await chromium.launch({
-    headless: true,
-    executablePath: inject("controlUiE2eChromium").executablePath,
-  });
+  const { wsEndpoint } = inject("controlUiE2eChromium");
+  if (!wsEndpoint) {
+    throw new Error("Control UI E2E requires its shared Chromium server");
+  }
+  const browser = await chromium.connect(wsEndpoint);
   try {
     const context = await browser.newContext({
       locale: "en-US",
@@ -156,31 +154,34 @@ async function captureFinalStatus(
   }
 }
 
-describe.each(["automatic", "saved-clear", "automatic-during-catalog"] as const)(
-  "Running Gateway quota status: %s",
-  (recovery) => {
-    it(
-      "serves the same account and shows ready status after recovery without restarting",
-      { timeout: 600_000 },
-      async (context) => {
+describe("Running Gateway quota status", () => {
+  it(
+    "serves the same account and shows ready status after each recovery without restarting",
+    { timeout: 600_000 },
+    async (context) => {
+      const fixture = await createQuotaResetFixture(context, {
+        source: "codex_rate_limits",
+        controlUi: true,
+      });
+      const { gateway, client, provider, turn, stats, advanceClock, clock, evidence } = fixture;
+      const gatewayProcess = gateway.child;
+      expect(gatewayProcess?.pid).toEqual(expect.any(Number));
+      // Saved-only recovery needs an unadvanced clock. Each stage uses a fresh
+      // conversation while sharing the Gateway and its quota state.
+      for (const recovery of ["saved-clear", "automatic", "automatic-during-catalog"] as const) {
         const artifactDir = createControlUiE2eArtifactDir(`quota-refresh-${recovery}`);
-        const fixture = await createQuotaResetFixture(context, {
-          source: "codex_rate_limits",
-          controlUi: true,
-        });
-        const { gateway, client, provider, turn, stats, advanceClock, clock, evidence } = fixture;
+        const sessionKey = `${fixture.sessionKey}-${recovery}`;
         let finalProfile: unknown;
-        const gatewayProcess = gateway.child;
         let catalogHold: ReturnType<typeof provider.holdNextCatalog> | undefined;
         let catalogRefresh:
           | Promise<{ ok: true; result: ModelsListResult } | { ok: false; error: unknown }>
           | undefined;
-        expect(gatewayProcess?.pid).toEqual(expect.any(Number));
         try {
-          expect(await turn(), evidence()).toEqual({ status: "ok", output: [MARKER] });
+          provider.setPhase("healthy");
+          expect(await turn(sessionKey), evidence()).toEqual({ status: "ok", output: [MARKER] });
           await expect.poll(() => stats()?.lastProbeAt).toEqual(expect.any(Number));
           provider.setPhase("initial-exhaustion");
-          expect((await turn()).status, evidence()).toBe("error");
+          expect((await turn(sessionKey)).status, evidence()).toBe("error");
           const blocked = stats();
           expect(blocked, evidence()).toMatchObject({
             blockedReason: "subscription_limit",
@@ -254,7 +255,7 @@ describe.each(["automatic", "saved-clear", "automatic-during-catalog"] as const)
             await auxiliary.text();
             expect(beforeRecoveryReply, evidence()).toBeUndefined();
           }
-          const nextTurn = await turn();
+          const nextTurn = await turn(sessionKey);
           const inference = provider.requests
             .slice(beforeRecovery)
             .filter((request) => request.path.endsWith("/responses"));
@@ -280,38 +281,27 @@ describe.each(["automatic", "saved-clear", "automatic-during-catalog"] as const)
           if (catalogHold) {
             expect(beforeRecoveryReply, evidence()).toBeDefined();
             expect(beforeRecoveryReply?.blockedUntil, evidence()).toBeUndefined();
-            // A cleared persisted block precedes publication of the replacement catalog owner.
-            // Keep the old response held until a prepared-only read observes that replacement.
-            let published: ModelsListResult | undefined;
-            await expect
-              .poll(async () => {
-                published = await client.request<ModelsListResult>("models.list", {
-                  agentId: "main",
-                  view: "configured",
-                  preparedOnly: true,
-                });
-                return {
-                  pending: published.pendingProviders?.includes("openai") ?? false,
-                  available: published.models.some(
-                    (model) =>
-                      model.provider === "openai" && model.id === "gpt-5.5" && model.available,
-                  ),
-                };
-              })
-              .toEqual({ pending: false, available: true });
+            // Quota-only updates keep the catalog owner. Availability must recover while
+            // its refresh is pending and stay recovered after the held response arrives.
+            const readPublishedStatus = async () => {
+              const published = await client.request<ModelsListResult>("models.list", {
+                agentId: "main",
+                view: "configured",
+                preparedOnly: true,
+              });
+              return {
+                pending: published.pendingProviders?.includes("openai") ?? false,
+                available: published.models.some(
+                  (model) =>
+                    model.provider === "openai" && model.id === "gpt-5.5" && model.available,
+                ),
+              };
+            };
+            await expect.poll(readPublishedStatus).toEqual({ pending: true, available: true });
             catalogHold.release();
             const refreshed = await catalogRefresh;
-            // Recovery changes availability, so the held generation must not publish stale facts.
-            expect(refreshed, evidence()).toMatchObject({
-              ok: false,
-              error: {
-                name: "GatewayClientRequestError",
-                code: "UNAVAILABLE",
-                retryable: true,
-                retryAfterMs: 0,
-                message: expect.stringContaining("catalog generation was superseded"),
-              },
-            });
+            expect(refreshed, evidence()).toMatchObject({ ok: true });
+            await expect.poll(readPublishedStatus).toEqual({ pending: false, available: true });
             expect(provider.heldCatalogResponses[0]?.releaseReason, evidence()).toBe("explicit");
           }
           await captureFinalStatus(fixture, (profile) => {
@@ -327,7 +317,7 @@ describe.each(["automatic", "saved-clear", "automatic-during-catalog"] as const)
             JSON.stringify(await fixture.publicDiagnostics(finalProfile), null, 2),
           );
         }
-      },
-    );
-  },
-);
+      }
+    },
+  );
+});

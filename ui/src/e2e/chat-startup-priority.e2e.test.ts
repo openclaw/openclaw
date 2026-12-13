@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
@@ -16,7 +17,6 @@ const sessionKey = "agent:research:dashboard:12345678-90ab-cdef-1234-567890abcde
 const historyText = "Authoritative selected conversation.";
 const bulkMethods = ["sessions.list", "sessions.catalog.list"];
 const secondaryMethods = [
-  "taskSuggestions.list",
   "progressCard.get",
   "sessions.groups.list",
   "sessions.groups.defaults",
@@ -29,29 +29,18 @@ const ownedSession = (key: string, label: string, updatedAt = 1) => ({
   kind: "direct",
   owner: { actor: { type: "human", id: "reader" } },
 });
-const task = (id: string, title: string, createdAt = Date.now()) => ({
-  id,
-  title,
-  createdAt,
-  sessionKey,
-  agentId: "research",
-  cwd: "/workspace/client",
-  prompt: "Review the current rollout.",
-  tldr: "A synthetic suggestion.",
-});
-
 async function installStartupGateway(page: Page) {
   const config = { tools: { swarm: { enabled: true } } };
   return installMockGateway(page, {
+    subscriptionInitialHistory: false,
     sessionKey,
     sessions: [ownedSession(sessionKey, "Selected conversation")],
     historyMessages: [{ role: "assistant", content: historyText }],
-    deferredMethods: ["chat.startup"],
-    heldMethods: bulkMethods,
+    // Keep replacement startup reads held across visibility changes.
+    heldMethods: ["chat.startup", ...bulkMethods],
     featureMethods: [
       ...defaultControlUiFeatureMethods,
       "sessions.catalog.list",
-      "taskSuggestions.dismiss",
       ...secondaryMethods,
     ],
     gatewayBootId: "startup-proof-boot",
@@ -59,15 +48,8 @@ async function installStartupGateway(page: Page) {
     sessionGroups: ["Client work"],
     sessionGroupDefaults: { "Client work": { cwd: "/workspace/client", worktree: true } },
     methodResponses: {
-      "agents.list": {
-        defaultId: "main",
-        mainKey: "main",
-        scope: "per-sender",
-        agents: [{ id: "main" }, { id: "research" }],
-      },
+      "agents.list": makeBootRoster({ agents: [{ id: "main" }, { id: "research" }] }),
       "sessions.catalog.list": { catalogs: [] },
-      "taskSuggestions.list": { suggestions: [] },
-      "taskSuggestions.dismiss": { taskId: "explicit-suggestion", dismissed: true },
       "progressCard.get": { card: null },
       "mentions.list": { gatewayInstanceId: "startup-proof-boot", revision: 1, items: [] },
       "config.get": {
@@ -110,6 +92,7 @@ async function openPendingChat(page: Page, gateway: Gateway) {
   await page
     .locator(".chat-pane-cache__pane--active .chat-thread .lazy-view-state--loading")
     .waitFor();
+  expect(await page.getByText(historyText, { exact: true }).count()).toBe(0);
 }
 
 async function expectBulkReadsHeld(gateway: Gateway) {
@@ -152,7 +135,7 @@ async function expectProgress(page: Page, text: string) {
 }
 
 async function openNewSession(page: Page) {
-  await page.locator("openclaw-app-sidebar .sidebar-rail .sidebar-new-session").click();
+  await page.locator("openclaw-app-sidebar .sidebar-session-toolbar .sidebar-new-session").click();
   await page.waitForURL((url) => url.pathname === "/new");
   await page.locator("openclaw-new-session-page").waitFor();
 }
@@ -205,41 +188,6 @@ suite.define(() => {
     },
   );
 
-  it.each([false, true])(
-    "reconciles an explicit suggestion refresh after an event while chat remains held (hidden: %s)",
-    async (hidden) => {
-      await withPendingChat(async (page, gateway) => {
-        const suggestion = task("explicit-suggestion", "Dismiss this suggestion");
-        await gateway.emitGatewayEvent("task.suggestion", { action: "created", suggestion });
-        await gateway.deferNext("taskSuggestions.list");
-        await page.locator(".task-suggestion__dismiss").click();
-        await gateway.waitForRequest("taskSuggestions.list");
-        if (hidden) {
-          await setVisibility(page, "hidden");
-        }
-        const latest = {
-          ...suggestion,
-          id: "latest-suggestion",
-          title: "Latest suggestion remains",
-        };
-        await gateway.setMethodResponse("taskSuggestions.list", { suggestions: [latest] });
-        await gateway.emitGatewayEvent("task.suggestion", {
-          action: "created",
-          suggestion: latest,
-        });
-        if (hidden) {
-          expect(await gateway.getRequests("taskSuggestions.list")).toHaveLength(1);
-          await setVisibility(page, "visible");
-        }
-        await gateway.waitForRequest("taskSuggestions.list", { after: 1 });
-        await gateway.resolveDeferred("taskSuggestions.list", { suggestions: [] });
-        await page.getByText(latest.title, { exact: true }).waitFor();
-        expect(await page.getByText(historyText, { exact: true }).count()).toBe(0);
-        await settleStartup(page, gateway);
-      });
-    },
-  );
-
   it("lets an explicit sidebar filter load while the selected transcript is still pending", async () => {
     await withPendingChat(async (page, gateway) => {
       await expectBulkReadsHeld(gateway);
@@ -253,7 +201,7 @@ suite.define(() => {
           },
         ],
       });
-      await page.getByRole("button", { name: "Filter & sort", exact: true }).click();
+      await page.getByRole("button", { name: /^Filter & sort · /, exact: true }).click();
       await chooseSidebarMenuOption(page, "Status", "Archived");
       await closeSidebarMenu(page);
       await gateway.waitForRequest("sessions.list", {
@@ -273,6 +221,28 @@ suite.define(() => {
         .locator(".chat-pane-cache__pane--active .chat-thread .lazy-view-state--loading")
         .waitFor();
       await settleStartup(page, gateway);
+    });
+  });
+
+  it("loads existing unread replies for inactive chips after the selected transcript", async () => {
+    await withPendingChat(async (page, gateway) => {
+      await expectBulkReadsHeld(gateway);
+      await settleStartup(page, gateway);
+      const chipQuery = { source: "agent-roster" };
+      const request = await gateway.waitForRequest("sessions.list", { match: chipQuery });
+      expect(request.params).not.toHaveProperty("includeLastMessage");
+      await gateway.resolveDeferred(
+        "sessions.list",
+        {
+          ts: 3,
+          defaults: { model: null, modelProvider: null, contextTokens: null },
+          sessions: [{ ...ownedSession("agent:main:main", "Unread Home", 2), unread: true }],
+        },
+        { match: chipQuery },
+      );
+      await page.locator(".sidebar-agent-card__menu-unread").waitFor();
+      await expectBulkReadsReleased(gateway);
+      expect(await gateway.getRequests("sessions.list", chipQuery)).toHaveLength(1);
     });
   });
 });

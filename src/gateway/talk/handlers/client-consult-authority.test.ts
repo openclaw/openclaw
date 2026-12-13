@@ -2,7 +2,11 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../../test/helpers/promise.js";
 import {
   isSessionEntryDataSql,
   observeHostDataSql,
@@ -23,6 +27,7 @@ import { captureSessionTarget } from "../../../sessions/session-controller.lifec
 import { closeOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent-db-lifecycle.js";
 import { getOpenClawAgentDatabaseIfOpen } from "../../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
+import * as agentExecutionOwner from "../../../state/openclaw-agent-execution-owner.js";
 import { runOpenClawAgentWriteAdmission } from "../../../state/openclaw-agent-write-admission.js";
 import * as voiceSessionReaders from "../../../talk/client-voice-session-read.js";
 import { readVoiceSessionRecord } from "../../../talk/client-voice-session-store.js";
@@ -159,6 +164,7 @@ function toolCall(
   authorization: SessionMutationAuthorization | undefined,
   client: GatewayRequestHandlerOptions["client"] = null,
   sessionMutationCommitGuard?: () => void,
+  signal?: AbortSignal,
 ) {
   const respond = vi.fn();
   const pending = Promise.resolve(
@@ -170,6 +176,7 @@ function toolCall(
       respond,
       sessionMutationAuthorization: authorization,
       sessionMutationCommitGuard,
+      signal,
     } as never),
   );
   return { respond, pending };
@@ -241,7 +248,10 @@ describe("voice consult registration authority", () => {
         session: { store: resolveOpenClawAgentSqlitePath({ agentId: scope.agentId }) },
       };
       const context = consultContext(config);
-      const client = { connId: `${origin}-${wait}-delegation-source` };
+      const client = {
+        connId: `${origin}-${wait}-delegation-source`,
+        connect: { scopes: ["operator.talk"] },
+      };
       const sessionTarget = await prepareTalkSessionTarget(config, scope.sessionKey);
       const created =
         origin === "relay"
@@ -299,12 +309,11 @@ describe("voice consult registration authority", () => {
         const { respond } = call;
         pending = call.pending;
         await withinTest(
-          Promise.race([
+          awaitGateBeforeSettlement(
             waiting.promise,
-            pending.then(() => {
-              throw new Error("Tool call ended before source handoff waited");
-            }),
-          ]),
+            pending,
+            "Tool call ended before source handoff waited",
+          ),
           signal,
         );
         setTestEnvValue("OPENCLAW_STATE_DIR", successor);
@@ -340,7 +349,7 @@ describe("voice consult registration authority", () => {
     async (successor, { signal }) => {
       const context = createGatewayRequestContext(makeContextParams());
       context.getRuntimeConfig = () => ({});
-      const client = { connId: "replacement-registration" };
+      const client = { connId: "replacement-registration", connect: { scopes: ["operator.talk"] } };
       const sessionTarget = await prepareTalkSessionTarget({}, scope.sessionKey);
       const created = createTalkRealtimeRelaySession({
         context,
@@ -439,6 +448,22 @@ describe("voice consult registration authority", () => {
       const params = consultParams("cold-consult-call");
       const authorized = await authorizeConsult(params, context);
       expect(getOpenClawAgentDatabaseIfOpen(scope)).toBeUndefined();
+      const requestSignal = new AbortController().signal;
+      const followRegistration = vi.fn();
+      const change = { previous: Symbol("previous"), current: Symbol("current") };
+      const createExecution = agentExecutionOwner.createAgentDatabaseExecution;
+      vi.spyOn(agentExecutionOwner, "createAgentDatabaseExecution").mockImplementationOnce(
+        (...args) => {
+          const execution = createExecution(...args);
+          const prepare = execution.prepare.bind(execution);
+          vi.spyOn(execution, "prepare").mockImplementationOnce((source, signal) => {
+            expect(signal).toBe(requestSignal);
+            source.onRegistryChange?.(change);
+            return prepare(source, signal);
+          });
+          return execution;
+        },
+      );
       const targetPath = resolveOpenClawAgentSqlitePath(scope);
       const targetPaths = new Set([
         targetPath,
@@ -475,10 +500,14 @@ describe("voice consult registration authority", () => {
         return execute.call(this, sql);
       });
       let checkedWhileCold = false;
+      let hostHandleAtDispatch: ReturnType<typeof getOpenClawAgentDatabaseIfOpen>;
+      chat.beforeRegistration.mockImplementationOnce(() => {
+        hostHandleAtDispatch = getOpenClawAgentDatabaseIfOpen(scope);
+      });
       const { respond, pending } = toolCall(
         params,
         context,
-        authorized.authorization,
+        { ...authorized.authorization!, followRegistration },
         null,
         sdk
           ? () => {
@@ -486,10 +515,13 @@ describe("voice consult registration authority", () => {
               checkedWhileCold ||= getOpenClawAgentDatabaseIfOpen(scope) === undefined;
             }
           : undefined,
+        requestSignal,
       );
       await pending;
       expect(respond.mock.lastCall?.[0], respond.mock.lastCall?.[2]?.message).toBe(true);
       expect(chat.dispatched).toHaveBeenCalledOnce();
+      expect(hostHandleAtDispatch).toBeUndefined();
+      expect(followRegistration).toHaveBeenCalledWith(scope, change);
       expect(coldSchemaSql).toEqual([]);
       expect(checkedWhileCold).toBe(sdk);
       expect(workerGrantReads.filter(isSessionEntryDataSql)).toEqual([]);
@@ -538,12 +570,11 @@ describe("voice consult registration authority", () => {
       );
       try {
         await withinTest(
-          Promise.race([
+          awaitGateBeforeSettlement(
             queued.promise,
-            Promise.resolve(running).then(() => {
-              throw new Error("Consult ended before real registration was queued");
-            }),
-          ]),
+            running,
+            "Consult ended before real registration was queued",
+          ),
           signal,
         );
         expect(chat.dispatched).not.toHaveBeenCalled();

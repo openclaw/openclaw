@@ -12,6 +12,13 @@ import {
   type MemorySource,
   type MemorySyncParams,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  clearConfigCache,
+  clearRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import type { OpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { vi } from "vitest";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
 import type { MemoryIndexEntry } from "./manager-index-preparation.js";
 import {
@@ -21,7 +28,23 @@ import {
 import { hasTargetedSessionSyncParams } from "./manager-sync-control.js";
 import { MemorySyncTestHarness } from "./manager-sync-ops.test-support.js";
 
-export const startupHarnessDatabases = new Set<MemoryIndexDatabase>();
+const startupHarnessDatabases = new Set<MemoryIndexDatabase>();
+
+export async function cleanupSessionStartupCatchupFixtures(
+  testState: OpenClawTestState,
+): Promise<void> {
+  vi.clearAllTimers();
+  vi.useRealTimers();
+  for (const database of startupHarnessDatabases) {
+    await database.closeShadow();
+  }
+  startupHarnessDatabases.clear();
+  await testState.restoreEnv();
+  clearRuntimeConfigSnapshot();
+  clearConfigCache();
+  resetPluginStateStoreForTests();
+  await testState.cleanup();
+}
 
 type SourceStateRow = { path: string; hash: string; mtime: number; size: number };
 type SessionUpdateBatchRunner = { processSessionUpdateBatch(): Promise<void> };
@@ -52,31 +75,7 @@ async function createStartupHarnessDatabase(
   }
   return database;
 }
-export abstract class SessionSyncHarness extends MemorySyncTestHarness {
-  protected readonly createProvider = (): never => {
-    throw new Error("Session sync harness does not acquire embedding providers");
-  };
-  protected readonly agentId = "main";
-  protected readonly workspaceDir = "/tmp/openclaw-test-workspace";
-  protected readonly batch = {
-    enabled: false,
-    wait: false,
-    concurrency: 1,
-    pollIntervalMs: 0,
-    timeoutMs: 0,
-  };
-  protected readonly cache = { enabled: false };
-  protected providerUnavailableReason?: string;
-  protected providerLifecycle = { mode: "active" as const, providerId: "test" };
-  protected computeProviderKey = () => "test";
-  protected resolveProviderIndexIdentities = () => [];
-  protected withTimeout = async <T>(promise: Promise<T>): Promise<T> => await promise;
-  protected async pruneEmbeddingCacheIfNeeded(): Promise<void> {}
-  protected resetProviderInitializationForRetry(): void {}
-  protected assertRequiredProviderAvailable(): void {}
-}
-
-export class SessionStartupCatchupHarness extends SessionSyncHarness {
+export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
   protected readonly settings = {
     chunking: { overlap: 0, tokens: 256 },
     extraPaths: [],
@@ -93,8 +92,11 @@ export class SessionStartupCatchupHarness extends SessionSyncHarness {
   readonly syncCalls: MemorySyncParams[] = [];
   readonly indexedPaths: string[] = [];
   readonly indexedContents: string[] = [];
-  readonly deletedSources: Array<{ path: string; source: MemorySource; expectedHash?: string }> =
-    [];
+  readonly deletedSources: Array<{
+    path: string;
+    source: MemorySource;
+    expectedHash?: string | null;
+  }> = [];
   corpusListCalls = 0;
   private afterNextCorpusList: (() => Promise<void>) | null = null;
   private corpusListWork: Promise<void> = Promise.resolve();
@@ -234,13 +236,22 @@ export class SessionStartupCatchupHarness extends SessionSyncHarness {
 
   protected async indexFile(entry: MemoryIndexEntry, _source: MemorySource): Promise<void> {
     this.indexedPaths.push(entry.path);
-    this.indexedContents.push(entry.content ?? "");
+    const lines: string[] = [];
+    await entry.streamSessionExport?.({
+      onPage: (page) => {
+        lines.push(...page.lines);
+      },
+      onReset: () => {
+        lines.length = 0;
+      },
+    });
+    this.indexedContents.push(lines.join("\n"));
   }
 
   protected override async deleteIndexedFile(
     pathname: string,
     source: MemorySource,
-    expectedHash?: string,
+    expectedHash?: string | null,
   ): Promise<void> {
     // This harness tests corpus selection. File-owned publication,
     // workspace locking and conditional deletion have separate integration tests.

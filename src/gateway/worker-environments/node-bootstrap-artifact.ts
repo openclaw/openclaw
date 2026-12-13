@@ -30,7 +30,11 @@ export function createNodeBootstrapArtifactProvider(options: NodeBootstrapArtifa
             options,
             temporaryRoot,
           });
-          return { ...artifact, installLock: await prepareNodeBootstrapInstallLock(artifact) };
+          return {
+            ...artifact,
+            installLock:
+              artifact.install === "npm" ? prepareNodeBootstrapInstallLock(artifact) : undefined,
+          };
         } catch (error) {
           if (temporaryRoot) {
             await fs.rm(temporaryRoot, { recursive: true, force: true });
@@ -45,7 +49,8 @@ export function createNodeBootstrapArtifactProvider(options: NodeBootstrapArtifa
     },
     async close(): Promise<void> {
       closed = true;
-      await prepared?.catch(() => undefined);
+      const artifact = await prepared?.catch(() => undefined);
+      await artifact?.installLock;
       // Enrollment overlapping a plugin reload may retry with the new producer.
       if (temporaryRoot) {
         await fs.rm(temporaryRoot, { recursive: true, force: true });

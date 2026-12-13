@@ -8,7 +8,7 @@ import type { SqliteWorkerOperationSettlement } from "../../infra/sqlite-worker-
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { registerListener } from "../../shared/listeners.js";
 import { requireOpenClawStateDatabaseIdentity } from "../../state/openclaw-state-db-cache.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { captureOpenClawStateReadContext } from "../../state/openclaw-state-worker-context.js";
 import {
   closePlacementAuthorityOwner as closeOwner,
   notifyPlacementClaimRevoked as notifyRevoked,
@@ -193,7 +193,7 @@ function commitChange(owner: PlacementAuthorityOwner, change: ClaimChange, seque
 }
 
 function capturePlacementObservation(pathname: string, sessionId?: string) {
-  const context = captureOpenClawStateWorkerContext({ path: pathname });
+  const context = captureOpenClawStateReadContext(pathname);
   const owner = ownerFor(context.admission.identity);
   const observation = { revoked: false, indeterminate: false };
   const observations = owner.observations.get(sessionId) ?? new Set<typeof observation>();
@@ -203,7 +203,7 @@ function capturePlacementObservation(pathname: string, sessionId?: string) {
   const changedMessage =
     sessionId === undefined
       ? "Worker placement inventory changed"
-      : `Session ${sessionId} placement authority changed`;
+      : `Session ${sessionId} placement changed. Retry.`;
   const changed = () => {
     const error = new Error(changedMessage);
     return attachErrorDiagnostic(error, formatErrorStackWithMessage(error));
@@ -474,7 +474,7 @@ export async function preparePlacementWorkspaceResultAuthority(
     pendingResults: ReadonlyMap<string, WorkerWorkspacePendingResult>;
   }>,
 ): Promise<void> {
-  const context = captureOpenClawStateWorkerContext({ path: pathname });
+  const context = captureOpenClawStateReadContext(pathname);
   const identity = context.admission.identity;
   const owner = ownerFor(identity);
   const claim = structuredClone(requestedClaim);
@@ -507,7 +507,7 @@ export async function preparePlacementWorkspaceResultAuthority(
       !pendingResult ||
       !matchesWorkspaceResultClaim(placement, pendingResult, claim)
     ) {
-      throw new Error(`Session ${claim.sessionId} workspace result authority changed`);
+      throw new Error(`Session ${claim.sessionId} workspace result changed. Retry.`);
     }
   } finally {
     observation.release();
@@ -663,7 +663,7 @@ export async function preparePlacementTurnClaimAuthority(
     sessionIds: readonly string[],
   ) => Promise<{ placements: ReadonlyMap<string, WorkerSessionTurnClaimFacts> }>,
 ): Promise<PlacementTurnClaimAuthority> {
-  const context = captureOpenClawStateWorkerContext({ path: pathname });
+  const context = captureOpenClawStateReadContext(pathname);
   const owner = ownerFor(context.admission.identity);
   const claim = structuredClone(requestedClaim);
   claim.sessionId = required(claim.sessionId, "session id");
@@ -722,7 +722,7 @@ export async function preparePlacementTurnClaimAuthority(
     retained.facts ??= projection.placements.get(claim.sessionId);
     const facts = retained.facts;
     if (!facts || !isCurrent()) {
-      throw new Error(`Session ${claim.sessionId} turn claim authority changed`);
+      throw new Error(`Session ${claim.sessionId} turn ended. Start a new turn.`);
     }
     return {
       claim,

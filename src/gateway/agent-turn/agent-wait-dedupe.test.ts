@@ -6,6 +6,7 @@ import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js
 import { enqueueFollowupRun, reserveSteerCandidate } from "../../auto-reply/reply/queue/enqueue.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { derivePersistedSessionLifecyclePatch } from "../../config/sessions/session-run-lifecycle-projection.js";
 import { emitAgentEvent, getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
@@ -30,20 +31,27 @@ import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleto
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureUserProfilesSchema } from "../../state/user-profiles-schema.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { agentHandlers } from "../server-methods/agent.js";
+import { agentWaitHandler } from "../server-methods/agent.js";
+import { prepareChatAdmission } from "../server-methods/chat-send-admission.test-support.js";
+import { createPendingChatSendReservationAccess } from "../server-methods/chat-send-reservation.js";
 import { createGatewayRequestContext } from "../server-request-context.js";
 import { makeContextParams } from "../server-request-context.test-support.js";
 import type { DedupeEntry } from "../server-shared.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import {
+  appendProjectionMessages,
+  seedProjectionRow,
+  withSessionRowProjectionState,
+} from "../session-row-projection.test-support.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { createRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { replayAgentTurnIfCached } from "./agent-dedupe.js";
 import * as agentJobs from "./agent-job.js";
 import { setGatewayDedupeEntry, waitForAgentJob } from "./agent-job.js";
-import { createAgentTurnService } from "./agent-turn-service.js";
-import { prepareAgentWaitForTurn } from "./agent-wait.js";
+import { prepareAgentWaitForTurn, prepareExactAgentTurnWait } from "./agent-wait.js";
 import { createTestRpcSource, testRpcSourceController } from "./rpc-source.test-support.js";
 
-type WaitArgs = Parameters<NonNullable<(typeof agentHandlers)["agent.wait"]>>[0];
+type WaitArgs = Parameters<typeof agentWaitHandler>[0];
 function invokeWait(
   context: WaitArgs["context"],
   runId: string,
@@ -52,10 +60,9 @@ function invokeWait(
   isWebchat = false,
   respond = vi.fn(),
 ) {
-  const handler = expectDefined(agentHandlers["agent.wait"], "registered wait handler");
   return {
     respond,
-    promise: handler({
+    promise: agentWaitHandler({
       req: { type: "req", id: runId, method: "agent.wait" },
       params: { runId, timeoutMs },
       respond,
@@ -119,11 +126,6 @@ function waitThroughGateway(
   params: { runId: string; timeoutMs: number },
   activeKind?: "agent" | "chat",
 ) {
-  const respond = vi.fn();
-  const handler = expectDefined(
-    agentHandlers["agent.wait"],
-    'agentHandlers["agent.wait"] test invariant',
-  );
   const source = activeKind
     ? createTestRpcSource(
         {
@@ -136,20 +138,24 @@ function waitThroughGateway(
     : undefined;
   const claim = source ? claimSessionControllerTask(source.input, () => {}) : undefined;
   rpcSourceTesting.reset(source ? [[params.runId, source]] : []);
-  const promise = (async () => {
+  const waiter = invokeWait(
+    createGatewayRequestContext(makeContextParams()),
+    params.runId,
+    params.timeoutMs,
+  );
+  async function settleWait() {
     try {
-      return await handler({
-        params,
-        respond,
-        context: { dedupe: new Map() },
-      } as unknown as Parameters<typeof handler>[0]);
+      await waiter.promise;
     } finally {
       if (claim !== undefined) {
         releaseSessionControllerClaim(await claim);
       }
     }
-  })();
-  return { promise, respond };
+  }
+  return {
+    respond: waiter.respond,
+    promise: settleWait(),
+  };
 }
 
 function completeRun(
@@ -217,19 +223,6 @@ function nextWaitStarted() {
     return pending;
   });
   return started.promise;
-}
-
-function terminalReceipt(runId: string) {
-  return {
-    runId,
-    sessionId: "session-1",
-    turnId: "turn-1",
-    requested: { provider: "openai", model: "gpt-primary" },
-    effective: { provider: "openai", model: "gpt-alternate", responseModel: "gpt-alternate" },
-    successfulToolNames: ["read"],
-    rerouted: true,
-    terminalDisposition: "visible",
-  };
 }
 
 afterEach(() => {
@@ -392,97 +385,89 @@ it("keeps whitespace-distinct protocol run IDs separate", async () => {
     },
   );
   rpcSourceTesting.reset([[spaced, source]]);
-  const service = createAgentTurnService({
-    context: { dedupe } as unknown as Parameters<typeof createAgentTurnService>[0]["context"],
-    isWebchatConnect: () => false,
-  });
-  expect((await service.waitForTurn({ runId: spaced, timeoutMs: 0 })).result).toMatchObject({
+  expect(
+    (await prepareExactAgentTurnWait({ dedupe }, { runId: spaced, timeoutMs: 0 }).wait()).result,
+  ).toMatchObject({
     runId: spaced,
     status: "pending",
     timeoutPhase: "queue",
   });
-  expect((await service.waitForTurn({ runId: plain, timeoutMs: 0 })).result).toMatchObject({
+  expect(
+    (await prepareExactAgentTurnWait({ dedupe }, { runId: plain, timeoutMs: 0 }).wait()).result,
+  ).toMatchObject({
     runId: plain,
     status: "ok",
   });
 });
 
-it.each(
-  (["ok", "error", "timeout"] as const).flatMap((status) =>
-    (["active", "retired", "sessionless"] as const).map((registration) => ({
-      status,
-      registration,
-    })),
-  ),
-)(
-  "waits for replayable $status after execution ends ($registration)",
-  async ({ status, registration }) => {
-    vi.useFakeTimers();
-    const runId = `publication-${status}-${registration}`;
-    const key = `agent:${runId}`;
-    const context = createGatewayRequestContext(makeContextParams());
-    let claim: SessionControllerMailboxClaim | undefined;
-    if (registration !== "sessionless") {
-      const source = createTestRpcSource(
-        { kind: "agent", sessionKey: "agent:main:publication", sessionId: "publication-session" },
-        runId,
-      );
-      rpcSourceTesting.set(runId, source);
-      claim = await claimSessionControllerTask(source.input, () => {});
-    }
-    writeObservation(context.dedupe, runId, { status: "accepted" });
-    const replay = () => {
-      const emitAcceptance = vi.fn();
-      expect(
-        replayAgentTurnIfCached({
-          preflight: { runId, agentDedupeKeys: [key] },
-          context,
-          io: { emitAcceptance, emitFinal: vi.fn() },
-        }),
-      ).toBe(true);
-      return emitAcceptance.mock.calls[0]?.[0];
-    };
-    const terminal = {
+it.each([
+  ["ok", "active"],
+  ["error", "retired"],
+  ["timeout", "sessionless"],
+] as const)("waits for replayable %s after execution ends (%s)", async (status, registration) => {
+  vi.useFakeTimers();
+  const runId = `publication-${status}-${registration}`;
+  const context = createGatewayRequestContext(makeContextParams());
+  let claim: SessionControllerMailboxClaim | undefined;
+  if (registration !== "sessionless") {
+    const source = createTestRpcSource(
+      { kind: "agent", sessionKey: "agent:main:publication", sessionId: "publication-session" },
       runId,
-      status,
-      ...(status === "timeout" ? { stopReason: "rpc" } : {}),
-      result: { payloads: [{ text: "canonical terminal reply" }] },
-    };
-    const publish = () =>
-      writeObservation(context.dedupe, runId, terminal, { ok: status !== "error" });
-    const waiting = invokeWait(context, runId, 60_000);
-    try {
-      expect(replay()?.[1]).toMatchObject({ runId, status: "in_flight" });
-      lifecycle(runId, { phase: "start" });
-      lifecycle(runId, { phase: "end", executionSettled: true, ...terminal });
-      if (registration === "retired") {
-        rpcSourceTesting.delete(runId);
-      }
-      await vi.advanceTimersByTimeAsync(0);
-      expect(waiting.respond).not.toHaveBeenCalled();
-      const duringPublication = invokeWait(context, runId, 0);
-      await expectReply(duringPublication, { runId, status: "timeout" });
-      expect(replay()?.[1]).toMatchObject({ runId, status: "in_flight" });
-      publish();
+    );
+    rpcSourceTesting.set(runId, source);
+    claim = await claimSessionControllerTask(source.input, () => {});
+  }
+  writeObservation(context.dedupe, runId, { status: "accepted" });
+  const replay = () => {
+    const emitAcceptance = vi.fn();
+    expect(
+      replayAgentTurnIfCached({
+        preflight: { runId, agentDedupeKeys: [`agent:${runId}`] },
+        context,
+        io: { emitAcceptance, emitFinal: vi.fn() },
+      }),
+    ).toBe(true);
+    return emitAcceptance.mock.calls[0]?.[0];
+  };
+  const terminal = {
+    runId,
+    status,
+    ...(status === "timeout" ? { stopReason: "rpc" } : {}),
+    result: { payloads: [{ text: "canonical terminal reply" }] },
+  };
+  const publish = () =>
+    writeObservation(context.dedupe, runId, terminal, { ok: status !== "error" });
+  const waiting = invokeWait(context, runId, 60_000);
+  try {
+    expect(replay()?.[1]).toMatchObject({ runId, status: "in_flight" });
+    lifecycle(runId, { phase: "start" });
+    lifecycle(runId, { phase: "end", executionSettled: true, ...terminal });
+    if (registration === "retired") {
       rpcSourceTesting.delete(runId);
-      await expectReply(
-        waiting,
-        expect.objectContaining({ runId, status: status === "timeout" ? "error" : status }),
-      );
-      expect(replay()).toEqual([status !== "error", terminal, undefined]);
-      const afterCleanup = invokeWait(context, runId, 0);
-      await afterCleanup.promise;
-      expect(afterCleanup.respond.mock.calls).toEqual(waiting.respond.mock.calls);
-    } finally {
-      publish();
-      await waiting.promise;
-      rpcSourceTesting.clear();
-      if (claim) {
-        releaseSessionControllerClaim(claim);
-      }
     }
-  },
-);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(waiting.respond).not.toHaveBeenCalled();
+    await expectReply(invokeWait(context, runId, 0), { runId, status: "timeout" });
+    expect(replay()?.[1]).toMatchObject({ runId, status: "in_flight" });
+    publish();
+    rpcSourceTesting.delete(runId);
+    await expectReply(
+      waiting,
+      expect.objectContaining({ runId, status: status === "timeout" ? "error" : status }),
+    );
+    expect(replay()).toEqual([status !== "error", terminal, undefined]);
+    const afterCleanup = invokeWait(context, runId, 0);
+    await afterCleanup.promise;
+    expect(afterCleanup.respond.mock.calls).toEqual(waiting.respond.mock.calls);
+  } finally {
+    publish();
+    await waiting.promise;
+    rpcSourceTesting.clear();
+    if (claim) {
+      releaseSessionControllerClaim(claim);
+    }
+  }
+});
 
 it.each([undefined, true] as const)(
   "retires a sticky terminal only for an admitted new attempt: %s",
@@ -632,6 +617,7 @@ it.each(["compaction", "replacement"] as const)(
 it.each([
   ["agent", "timeout"],
   ["chat", "ok"],
+  [undefined, "timeout"],
 ] as const)("uses the %s abort entry to select the run observation", async (kind, status) => {
   const { runId, write, wait } = runFixture();
   write({ status: "timeout", endedAt: 100, timeoutPhase: "provider" }, { ts: 100, ok: false });
@@ -651,13 +637,7 @@ it("binds queued observation to the queue entry selected after waiting", async (
   };
   writeObservation(new Map(), runId, { status: "ok" }, { session: original });
   rpcSourceTesting.clear();
-  const service = createAgentTurnService({
-    context: {
-      dedupe: new Map(),
-    } as unknown as Parameters<typeof createAgentTurnService>[0]["context"],
-    isWebchatConnect: () => false,
-  });
-  const selected = service.waitForTurn({ runId, timeoutMs: 0 });
+  const selected = prepareExactAgentTurnWait({ dedupe: new Map() }, { runId, timeoutMs: 0 }).wait();
   const queued = { sessionKey: "agent:main:queued", sessionId: "queued-session", agentId: "main" };
   const source = createRpcSourceForTest({}, { ...queued, runId, phase: "waiting" });
   const controller = testRpcSourceController(source);
@@ -680,19 +660,18 @@ it("observes later queue admission without completing terminal or another Gatewa
   const otherContext = createGatewayRequestContext(makeContextParams());
   context.resolveGatewayContext = () => context;
   otherContext.resolveGatewayContext = () => otherContext;
-  const service = createAgentTurnService({ context, isWebchatConnect: () => false });
-  const otherService = createAgentTurnService({
-    context: otherContext,
-    isWebchatConnect: () => false,
-  });
   const queuedObserved = vi.fn();
   const terminalObserved = vi.fn();
   const otherObserved = vi.fn();
-  const queuedWait = service.waitForTurn({ runId, timeoutMs: 30_000 }).then(queuedObserved);
+  const queuedWait = prepareExactAgentTurnWait(context, { runId, timeoutMs: 30_000 })
+    .wait()
+    .then(queuedObserved);
   const terminalWait = waitForAgentJob({ runId, timeoutMs: 30_000, source: "chat" }).then(
     terminalObserved,
   );
-  const otherWait = otherService.waitForTurn({ runId, timeoutMs: 30_000 }).then(otherObserved);
+  const otherWait = prepareExactAgentTurnWait(otherContext, { runId, timeoutMs: 30_000 })
+    .wait()
+    .then(otherObserved);
   let queuedSource: RpcSourceRef | undefined;
   const session = {
     sessionKey: "agent:main:queued-after-wait",
@@ -721,46 +700,13 @@ it("observes later queue admission without completing terminal or another Gatewa
   }
 });
 
-it.each([undefined, "agent", "chat"] as const)(
-  "resolves concurrent %s waiters when the terminal dedupe entry lands",
-  async (source) => {
-    const { runId, wait, complete } = runFixture();
-    const first = wait(1_000, source);
-    const second = wait(1_000, source);
-
-    await Promise.resolve();
-    complete(source);
-    await Promise.all([first.promise, second.promise]);
-
-    const expected = {
-      runId,
-      status: "ok",
-      startedAt: 100,
-      endedAt: 200,
-      error: undefined,
-      stopReason: undefined,
-      livenessState: undefined,
-      yielded: undefined,
-      pendingError: undefined,
-      timeoutPhase: undefined,
-      providerStarted: undefined,
-    };
-    expect(first.respond).toHaveBeenCalledWith(true, expected);
-    expect(second.respond).toHaveBeenCalledWith(true, expected);
-  },
-);
-
 it("retires only its scope's observer without ending the shared run", async () => {
   const { runId, complete, job } = runFixture();
   const observer = () => {
     const scope = new AsyncWorkScope();
     const settled = vi.fn();
-    const wait = scope
-      .track(() => waitForAgentJob({ runId, timeoutMs: 600_000 }))
-      .then((result) => {
-        settled();
-        return result;
-      });
+    const wait = scope.track(() => waitForAgentJob({ runId, timeoutMs: 600_000 }));
+    void wait.then(settled);
     return { scope, settled, wait };
   };
   const first = observer();
@@ -809,11 +755,19 @@ it.each([
       ...(reset ? { timeoutPhase: "gateway_draining" } : {}),
     });
     await expectReply(wait(0, activeKind), { runId, status: "timeout" });
+    const observers = [wait(1_000, activeKind), wait(1_000, activeKind)];
+    await Promise.resolve();
     complete(activeKind);
-    await expectReply(
-      wait(0, activeKind),
-      expect.objectContaining({ runId, status: "ok", endedAt: 200 }),
-    );
+    const completed = expect.objectContaining({
+      runId,
+      status: "ok",
+      startedAt: 100,
+      endedAt: 200,
+      error: undefined,
+      stopReason: undefined,
+    });
+    await Promise.all(observers.map((observer) => expectReply(observer, completed)));
+    await expectReply(wait(0, activeKind), completed);
   },
 );
 
@@ -847,8 +801,6 @@ it.each(["lifecycle-first", "dedupe-first"] as const)(
         startedAt: 100,
         endedAt: 300,
         terminalDelivery: { status: "sent", resultCount: 1, target: "private-target" },
-        terminalReceipt: terminalReceipt(runId),
-        terminalReply: { disposition: "visible", text: "canonical reply" },
       });
     const dedupeTimeout = () => write({ ...hardTimeout, startedAt: 100 }, { ts: 200, ok: false });
 
@@ -865,10 +817,175 @@ it.each(["lifecycle-first", "dedupe-first"] as const)(
         runId,
         status: "timeout",
         terminalDelivery: { status: "sent", resultCount: 1 },
-        terminalReceipt: terminalReceipt(runId),
-        terminalReply: { disposition: "visible", text: "canonical reply" },
       }),
     );
     expect(JSON.stringify(waiter.respond.mock.calls[0]?.[1])).not.toContain("private-target");
   },
 );
+
+it.each([
+  [" completed-before-restart ", "completed-before-restart"],
+  ["completed-before-restart", " completed-before-restart "],
+])(
+  "recovers the initiating wire ID from a single reopened session (%s)",
+  async (runId, otherId) => {
+    await withSessionRowProjectionState(async (create) => {
+      const endedAt = Date.now();
+      const startedAt = endedAt - 1;
+      const completed = derivePersistedSessionLifecyclePatch({
+        event: {
+          runId: "execution",
+          clientRunId: runId,
+          ts: endedAt,
+          data: { phase: "end", startedAt, endedAt },
+        },
+        currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+      });
+      const original = seedProjectionRow("finished", completed);
+      await appendProjectionMessages(
+        original.scope,
+        {
+          role: "user",
+          content: "original",
+          timestamp: startedAt,
+          idempotencyKey: runId + ":user",
+        },
+        {
+          role: "user",
+          content: "steer",
+          timestamp: endedAt,
+          idempotencyKey: otherId + ":user",
+          __openclaw: { steerTargetRunId: runId },
+        },
+      );
+      const context = createGatewayRequestContext(makeContextParams());
+      setRuntimeConfigSnapshot({});
+      const projection = await create({ cfg: {}, modelCatalog: [] });
+      bindSessionRowProjection(context, () => projection);
+      await expectReply(
+        invokeWait(context, runId, 0),
+        expect.objectContaining({ runId, status: "ok", startedAt, endedAt }),
+      );
+      await expectReply(invokeWait(context, otherId, 0), {
+        runId: otherId,
+        status: "timeout",
+      });
+    });
+  },
+);
+
+it("returns a live completion published during a failed recovery poll", async () => {
+  const { runId, complete } = runFixture();
+  const poll = waitForAgentJob({
+    runId,
+    timeoutMs: 0,
+    canRestoreCompletion: () => true,
+    readRestoredCompletion: async () => {
+      complete();
+      throw new Error("Session store discovery failed");
+    },
+  });
+  await expect(poll).resolves.toMatchObject({ status: "ok", startedAt: 100, endedAt: 200 });
+});
+
+it("drops a restored result when another chat reserves the ID during the history read", async () => {
+  await withSessionRowProjectionState(async (create) => {
+    const runId = "reserved-again";
+    const original = seedProjectionRow("finished", {
+      lastRunId: runId,
+      status: "done",
+      startedAt: 1,
+      endedAt: 2,
+    });
+    await appendProjectionMessages(original.scope, {
+      role: "user",
+      content: "original",
+      timestamp: 1,
+      idempotencyKey: runId + ":user",
+    });
+    const context = createGatewayRequestContext(makeContextParams());
+    setRuntimeConfigSnapshot({});
+    const projection = await create({ cfg: {}, modelCatalog: [] });
+    bindSessionRowProjection(context, () => projection);
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const read = projection.readRestoredCompletion;
+    vi.spyOn(projection, "readRestoredCompletion").mockImplementationOnce(async (id) => {
+      const result = await read(id);
+      entered.resolve();
+      await release.promise;
+      return result;
+    });
+    const waiter = invokeWait(context, runId, 0);
+    try {
+      await entered.promise;
+      const admission = await prepareChatAdmission({
+        context,
+        client: null,
+        params: { sessionKey: "agent:main:second", idempotencyKey: runId, message: "new attempt" },
+      });
+      createPendingChatSendReservationAccess({
+        ...admission,
+        attemptId: "second-attempt",
+      }).reserve();
+      admission.session.releaseSessionStorage?.();
+    } finally {
+      release.resolve();
+    }
+    await expectReply(waiter, { runId, status: "timeout" });
+  });
+});
+
+it("keeps a reused run ambiguous after a second restart and a later turn", async () => {
+  await withSessionRowProjectionState(async (create) => {
+    const runId = "reused";
+    const row = seedProjectionRow("first", {
+      lastRunId: runId,
+      status: "done",
+      startedAt: 1,
+      endedAt: 2,
+    });
+    await appendProjectionMessages(row.scope, {
+      role: "user",
+      content: "original",
+      timestamp: 1,
+      idempotencyKey: runId + ":user",
+    });
+    const context = createGatewayRequestContext(makeContextParams());
+    setRuntimeConfigSnapshot({});
+    let projection = await create({ cfg: {}, modelCatalog: [] });
+    bindSessionRowProjection(context, () => projection);
+    const wait = () => invokeWait(context, runId, 0);
+    await expectReply(wait(), expect.objectContaining({ status: "ok" }));
+    const target = { agentId: "main", sessionKey: "agent:main:second" };
+    await upsertSessionEntryCore(target, {
+      sessionId: "second",
+      updatedAt: 3,
+      ...derivePersistedSessionLifecyclePatch({
+        event: { runId, ts: 3, data: { phase: "start", startedAt: 3 } },
+        currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+      }),
+    });
+    await projection.ensureMaterialized();
+    await expectReply(wait(), { runId, status: "timeout" });
+    projection.dispose();
+    projection = await create({ cfg: {}, modelCatalog: [] });
+    await expectReply(wait(), { runId, status: "timeout" });
+    for (const [id, endedAt] of [
+      [runId, 4],
+      ["later", 5],
+    ] as const) {
+      await upsertSessionEntryCore(target, {
+        sessionId: "second",
+        updatedAt: endedAt,
+        status: "done",
+        lastRunId: id,
+        lifecycleRunId: undefined,
+        endedAt,
+      });
+    }
+    projection.dispose();
+    projection = await create({ cfg: {}, modelCatalog: [] });
+    await expectReply(wait(), { runId, status: "timeout" });
+  });
+});

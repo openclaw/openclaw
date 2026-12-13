@@ -10,6 +10,7 @@ import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { statIfExists } from "../../infra/path-existence.js";
 import { isPathInside } from "../../security/scan-paths.js";
 import { escapeRegExp } from "../../shared/regexp.js";
+import { type CodeRegion, findCodeRegions, isInsideCode } from "../../shared/text/code-ranges.js";
 
 const LITERAL_SECRET_PATTERN =
   /\b(?:sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35})(?![A-Za-z0-9_-])|-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----\r?\n(?=(?:[A-Za-z0-9+/=]\r?\n?){48,}-----END \1-----)(?:[A-Za-z0-9+/=]+\r?\n)+-----END \1-----/;
@@ -41,15 +42,6 @@ export type SkillScanFinding = {
   evidence: string;
 };
 
-type SkillScanSummary = {
-  scannedFiles: number;
-  critical: number;
-  warn: number;
-  info: number;
-  truncated: boolean;
-  findings: SkillScanFinding[];
-};
-
 export type SkillScanOptions = {
   includeFiles?: string[];
   maxFiles?: number;
@@ -66,6 +58,8 @@ const SCANNABLE_EXTENSIONS = new Set([
   ".jsx",
   ".tsx",
 ]);
+
+const MARKDOWN_EXTENSIONS = new Set([".md", ".markdown"]);
 
 const DEFAULT_MAX_SCAN_FILES = 500;
 const DEFAULT_MAX_FILE_BYTES = 1024 * 1024;
@@ -90,6 +84,18 @@ type CollectedScannableFiles = {
 
 export function isScannable(filePath: string): boolean {
   return SCANNABLE_EXTENSIONS.has(path.extname(filePath).toLowerCase());
+}
+
+/** Code payloads exclude fence info strings; a parse failure keeps every finding. */
+function findMarkdownCodePayloads(source: string): CodeRegion[] | undefined {
+  try {
+    return findCodeRegions(source, { includeFenceBounds: true }).map((region) => ({
+      start: region.fence?.openEnd ?? region.start,
+      end: region.fence?.closeStart ?? region.end,
+    }));
+  } catch {
+    return undefined;
+  }
 }
 
 function fileScanIdentity({ dev, ino, size, mtimeMs, ctimeMs }: Stats): FileScanIdentity {
@@ -412,6 +418,9 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
   const findings: SkillScanFinding[] = [];
   const lines = source.split("\n");
   const heuristicSource = stripCommentsForHeuristics(source);
+  const markdownCode = MARKDOWN_EXTENSIONS.has(path.extname(filePath).toLowerCase())
+    ? findMarkdownCodePayloads(source)
+    : undefined;
 
   const { methodAliases, namespaceAliases } = collectChildProcessBindings(heuristicSource);
 
@@ -419,6 +428,9 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
     if (rule.requiresContext && !rule.requiresContext.test(source)) {
       continue;
     }
+
+    const proseExempt = markdownCode && rule.ruleId === "dynamic-code-execution";
+    let lineOffset = 0;
 
     let acceptedMatches = 0;
     let omittedMatches = 0;
@@ -462,6 +474,14 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
           }
         }
 
+        if (
+          proseExempt &&
+          match[0].startsWith("eval") &&
+          !isInsideCode(lineOffset + match.index, markdownCode)
+        ) {
+          continue;
+        }
+
         addFinding(line, i + 1);
         if (rule.ruleId === "dangerous-exec") {
           literalDangerousExecIndexes.add(match.index);
@@ -477,6 +497,7 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
           addFinding(line, i + 1);
         }
       }
+      lineOffset += line.length + 1;
     }
     if (lastOmittedLine !== undefined) {
       findings.push({
@@ -650,10 +671,7 @@ async function scanFileWithCache(
   }
 }
 
-export async function scanDirectoryWithSummary(
-  dirPath: string,
-  opts?: SkillScanOptions,
-): Promise<SkillScanSummary> {
+export async function scanDirectoryWithSummary(dirPath: string, opts?: SkillScanOptions) {
   const scanOptions = {
     includeFiles: opts?.includeFiles ?? [],
     maxFiles: Math.max(1, opts?.maxFiles ?? DEFAULT_MAX_SCAN_FILES),

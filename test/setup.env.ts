@@ -19,7 +19,7 @@ const globalState = globalThis as typeof globalThis & {
 if (!globalState[ENV_ISOLATION_SETUP]) {
   // unit-fast is never a live lane, even when its parent shell exports live flags.
   // Hermetic mode prevents real or staged credentials/config from entering the worker.
-  const testEnv = installTestEnv({ mode: "hermetic" });
+  const testEnv = await installTestEnv({ mode: "hermetic" });
   const handle: EnvIsolationHandle = {
     cleanup: () => {
       testEnv.cleanup();
@@ -29,3 +29,8 @@ if (!globalState[ENV_ISOLATION_SETUP]) {
   process.once("exit", handle.cleanup);
   globalState[ENV_ISOLATION_SETUP] = handle;
 }
+
+const { declarePostgresTestRoot, installPostgresTestRootGuard } =
+  await import("./helpers/postgres-pool-roots.js");
+declarePostgresTestRoot();
+installPostgresTestRootGuard();

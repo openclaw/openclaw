@@ -2,6 +2,11 @@
 import { describe, expect, it } from "vitest";
 import { copyWithPathPatch } from "../lib/config-form-utils.ts";
 import {
+  objectPropertyKeys,
+  objectPropertySchema,
+  requiredPropertyKeys,
+} from "./config-form.array-items.ts";
+import {
   arrayInputConstraints,
   canApplyArrayCandidate,
   canApplyObjectCandidate,
@@ -11,9 +16,6 @@ import {
   NO_SAFE_DEFAULT,
   normalizeNumericValue,
   numericInputConstraints,
-  objectPropertyKeys,
-  objectPropertySchema,
-  requiredPropertyKeys,
 } from "./config-form.constraints.ts";
 import { coerceConfigFormNumberString, formatConfigFormNumber } from "./config-form.numeric.ts";
 import type { JsonSchema } from "./config-form.shared.ts";
@@ -80,22 +82,51 @@ describe("config form schema constraints", () => {
     expect(coerceConfigFormNumberString("42.5", true)).toBe("42.5");
   });
 
-  it("compares integer spellings against the exact binary double", () => {
-    const exactLargeInteger = Number("1000000000000000128");
-    expect(coerceConfigFormNumberString("1000000000000000100", true)).toBe("1000000000000000100");
-    expect(coerceConfigFormNumberString("1000000000000000100", false)).toBe("1000000000000000100");
-    expect(coerceConfigFormNumberString("-1000000000000000100", false)).toBe(
-      "-1000000000000000100",
-    );
-    expect(coerceConfigFormNumberString("1000000000000000127", true)).toBe("1000000000000000127");
-    expect(coerceConfigFormNumberString("1000000000000000128", true)).toBe(exactLargeInteger);
-    expect(formatConfigFormNumber(exactLargeInteger)).toBe("1000000000000000128");
+  it.each(Array.from({ length: 11 }, (_, index) => index + 53))(
+    "preserves integer values around 2^%i without rounding",
+    (exponent) => {
+      const base = 1n << BigInt(exponent);
+      const step = 1n << BigInt(exponent - 52);
+      const offsets = new Set([
+        -step - 1n,
+        -step,
+        -step / 2n - 1n,
+        -step / 2n,
+        -1n,
+        0n,
+        1n,
+        step / 2n,
+        step - 1n,
+        step,
+        step + 1n,
+        (3n * step) / 32n,
+      ]);
+      for (const offset of offsets) {
+        // Binary doubles have this spacing above the power of two and half below it.
+        // This oracle does not parse the decimal text whose rounding we are checking.
+        const exact = offset % (offset < 0n ? step / 2n : step) === 0n;
+        for (const sign of [-1n, 1n]) {
+          const value = (sign * (base + offset)).toString();
+          for (const suffix of ["", ".0", "e0"]) {
+            const text = `${value}${suffix}`;
+            for (const integer of [false, true]) {
+              expect(
+                coerceConfigFormNumberString(text, integer),
+                `${text}, integer=${integer}`,
+              ).toBe(exact ? Number(value) : text);
+            }
+          }
+          if (exact) {
+            expect(formatConfigFormNumber(Number(value))).toBe(value);
+          }
+        }
+      }
+    },
+  );
+
+  it("formats signed zero and fractional numbers", () => {
     expect(formatConfigFormNumber(-0)).toBe("0");
     expect(formatConfigFormNumber(0.1)).toBe("0.1");
-    expect(coerceConfigFormNumberString(formatConfigFormNumber(exactLargeInteger), true)).toBe(
-      exactLargeInteger,
-    );
-    expect(coerceConfigFormNumberString("9007199254740994", true)).toBe(9_007_199_254_740_994);
   });
 
   it("aligns native numeric bounds to JSON Schema multiples", () => {

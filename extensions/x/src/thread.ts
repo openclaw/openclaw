@@ -1,4 +1,5 @@
 import type { XApiClient, XPage, XPost, XUser } from "./api.js";
+import { hasPublicXPostMetadata } from "./public-thread.js";
 import { XBudgetExceededError } from "./spend.js";
 
 function comparePosts(a: XPost, b: XPost): number {
@@ -9,6 +10,7 @@ export async function assembleXThread(options: {
   api: XApiClient;
   mention: XPost;
   maxPosts?: number;
+  publicOnly?: boolean;
   users?: XUser[];
   signal?: AbortSignal;
 }): Promise<{ bodyForAgent: string; label: string; posts: XPost[]; users: XUser[] }> {
@@ -16,11 +18,13 @@ export async function assembleXThread(options: {
   const posts = new Map<string, XPost>([[options.mention.id, options.mention]]);
   const users = new Map((options.users ?? []).map((user) => [user.id, user]));
   const fetched = new Set<string>();
+  const mayInclude = (post: XPost) =>
+    !options.publicOnly || post.id === options.mention.id || hasPublicXPostMetadata(post, users);
   const quotedIds = () =>
     [...posts.values()].flatMap(
       (post) =>
         post.referenced_tweets
-          ?.filter((reference) => reference.type === "quoted")
+          ?.filter((reference) => reference.type === "quoted" && mayInclude(post))
           .map((reference) => reference.id) ?? [],
     );
   const merge = (page: XPage) => {
@@ -85,19 +89,28 @@ export async function assembleXThread(options: {
     budgetTruncated = true;
   }
 
+  // The bot's user token may read protected accounts it follows. Filter before
+  // selecting the root, label, and bounded context for a guest's public reply.
+  for (const post of posts.values()) {
+    if (!mayInclude(post)) {
+      posts.delete(post.id);
+    }
+  }
   const root = posts.get(options.mention.conversation_id);
   const retained = new Map<string, XPost>();
   if (root) {
     retained.set(root.id, root);
   }
   retained.set(options.mention.id, options.mention);
-  for (const post of [...posts.values()].toSorted(comparePosts).toReversed()) {
+  // oxlint-disable-next-line unicorn/no-array-sort, unicorn/no-array-reverse -- The Map spread creates a private array.
+  for (const post of [...posts.values()].sort(comparePosts).reverse()) {
     if (retained.size >= maxPosts) {
       break;
     }
     retained.set(post.id, post);
   }
-  const selected = [...retained.values()].toSorted(comparePosts);
+  // oxlint-disable-next-line unicorn/no-array-sort -- The Map spread creates a private array.
+  const selected = [...retained.values()].sort(comparePosts);
   const handle = (post: XPost) => `@${users.get(post.author_id)?.username ?? post.author_id}`;
   const quotes = new Set(quotedIds());
   const lines = selected.map((post) => {

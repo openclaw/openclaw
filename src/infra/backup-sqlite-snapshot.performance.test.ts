@@ -1,3 +1,4 @@
+import childProcess from "node:child_process";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -8,9 +9,14 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { withBackupFixture, withDatabase } from "./backup-create-family.test-support.js";
+import {
+  isolateBackupScratch,
+  withBackupFixture,
+  withDatabase,
+} from "./backup-create-family.test-support.js";
 import { createBackupArchive } from "./backup-create.js";
 import { listArchiveEntries } from "./backup-create.test-support.js";
+import type { BackupProgressEvent } from "./backup-progress.js";
 import { createBackupSqliteSnapshotPlan } from "./backup-sqlite-snapshot.js";
 
 const PRIVACY_MARKER = ".openclaw-private-update-capture";
@@ -42,8 +48,37 @@ afterEach(() => {
 });
 
 describe.skipIf(process.platform === "win32")("backup SQLite discovery performance", () => {
+  it.skipIf(process.getuid?.() === 0)(
+    "skips unreadable excluded siblings of a protected config",
+    async () => {
+      await withBackupFixture({ prefix: "openclaw-backup-excluded-sibling-" }, async (state) => {
+        await isolateBackupScratch(state);
+        const configPath = state.statePath("tmp", "openclaw.json");
+        const excludedPath = state.statePath("tmp", "cache.bin");
+        await fs.mkdir(path.dirname(configPath), { recursive: true });
+        await fs.copyFile(state.configPath, configPath);
+        await fs.writeFile(excludedPath, "excluded cache");
+        await fs.chmod(excludedPath, 0);
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+        try {
+          await expect(fs.readFile(excludedPath)).rejects.toMatchObject({ code: "EACCES" });
+          const archive = await createBackupArchive({
+            output: state.path("backup.tar.gz"),
+            includeWorkspace: false,
+          });
+          const entries = await listArchiveEntries(archive.archivePath);
+          expect(entries.some((entry) => entry.endsWith("/tmp/openclaw.json"))).toBe(true);
+          expect(entries.some((entry) => entry.endsWith("/tmp/cache.bin"))).toBe(false);
+        } finally {
+          await fs.chmod(excludedPath, 0o600);
+        }
+      });
+    },
+  );
+
   it("keeps privacy admission proportional to worktree directories while archiving dirty files", async () => {
     await withBackupFixture({ prefix: "openclaw-backup-worktree-discovery-" }, async (state) => {
+      await isolateBackupScratch(state);
       openOpenClawStateDatabase({ env: state.env });
       closeOpenClawStateDatabase();
 
@@ -113,12 +148,72 @@ describe.skipIf(process.platform === "win32")("backup SQLite discovery performan
           ),
         ).toBe(true);
       }
+      const packageDirectory = state.statePath("node_modules", "root-dep");
+      await fs.mkdir(packageDirectory, { recursive: true });
+      await Promise.all(
+        Array.from({ length: 8 }, (_, index) =>
+          fs.writeFile(path.join(packageDirectory, `module-${index}.js`), "export {};\n"),
+        ),
+      );
+      using spawn = vi.spyOn(childProcess, "spawnSync");
+      using readdir = vi.spyOn(fs, "readdir");
+      const progress: BackupProgressEvent[] = [];
+      const editedFiles = sourceDirectories.map((directory) =>
+        path.join(directory, "generated-0.ts"),
+      );
+      let edited = false;
       const { probes: fileProbes, result: archive } = await countProbes(
         (target) => target === durableFile,
-        () => createBackupArchive({ output: state.path("backup.tar.gz"), includeWorkspace: false }),
+        () =>
+          createBackupArchive({
+            output: state.path("backup.tar.gz"),
+            includeWorkspace: false,
+            onProgress: (event) => {
+              progress.push(event);
+              if (!edited && event.stage === "sqlite-online-copy" && event.phase === "start") {
+                for (const file of editedFiles) {
+                  fsSync.appendFileSync(file, "export const changed = true;\n");
+                }
+                edited = true;
+              }
+            },
+          }),
       );
       expect(fileProbes).toBe(1);
+      const headerProbes = spawn.mock.calls.filter(
+        ([, args]) =>
+          Array.isArray(args) && /[/\\]sqlite-header-probe\.worker\.[jt]s$/.test(args.at(-1) ?? ""),
+      );
+      expect(headerProbes).toHaveLength(2);
+      const input = headerProbes[1]?.[2]?.input;
+      const rechecked: unknown = typeof input === "string" ? JSON.parse(input) : undefined;
+      expect(rechecked).toHaveLength(editedFiles.length);
+      expect(rechecked).toEqual(expect.arrayContaining(editedFiles));
+      for (const directory of sourceDirectories) {
+        expect(
+          readdir.mock.calls.filter(
+            ([target, options]) =>
+              target === directory && typeof options === "object" && options?.withFileTypes,
+          ),
+        ).toHaveLength(1);
+      }
+      const discoveryDone = progress.findIndex(
+        ({ stage, phase }) => stage === "sqlite-discovery" && phase === "done",
+      );
+      expect(progress[discoveryDone]?.discovery).toEqual({
+        directories: expect.any(Number),
+        files: expect.any(Number),
+        probes: expect.any(Number),
+      });
+      expect(progress[discoveryDone]?.discovery?.files).toBeGreaterThan(480);
+      expect(progress[discoveryDone]?.discovery?.probes).toBeGreaterThan(480);
+      expect(discoveryDone).toBeLessThan(
+        progress.findIndex(({ stage }) => stage === "sqlite-source-acquisition"),
+      );
       const entries = await listArchiveEntries(archive.archivePath);
+      expect(entries.some((entry) => entry.endsWith("/node_modules/root-dep/module-7.js"))).toBe(
+        true,
+      );
       const archivedDirtyFile = `/${worktreeRelative}/packages/package-0/src/uncommitted.ts`;
       expect(entries.some((entry) => entry.endsWith(archivedDirtyFile))).toBe(true);
     });

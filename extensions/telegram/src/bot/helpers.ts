@@ -17,6 +17,7 @@ import {
   resolveTelegramEffectiveDmPolicy,
   type NormalizedAllowFrom,
 } from "../bot-access.js";
+import { getTelegramAdoptedDmThreadId } from "../dm-topic-adopt.js";
 import type { TelegramGroupConfigResolver } from "../group-config-helpers.js";
 import type { TelegramThreadSpec } from "../thread-spec.js";
 import { buildTelegramConversationId } from "../topic-conversation.js";
@@ -31,7 +32,8 @@ import {
   normalizeForwardedContext,
   resolveTelegramNonTextBody,
   resolveTelegramPrimaryMedia,
-  resolveTelegramRichMessageBody,
+  resolveTelegramQuoteText,
+  resolveTelegramRichMessagePlaceholder,
   resolveTelegramTextContent,
   type TelegramForwardedContext,
   type TelegramMediaKind,
@@ -327,6 +329,11 @@ export function resolveTelegramMessageThreadSpec(
     const id = parseStrictPositiveInteger(message.direct_messages_topic?.topic_id);
     return id === undefined ? { scope: "none" } : { id, scope: "direct-messages" };
   }
+  // Topic fact decided once by the receiving account's ingress monitor.
+  const adoptedDmThreadId = getTelegramAdoptedDmThreadId(message);
+  if (adoptedDmThreadId !== undefined) {
+    return { id: adoptedDmThreadId, scope: "dm" };
+  }
   const isGroup = message.chat.type === "group" || message.chat.type === "supergroup";
   return resolveTelegramThreadSpec({
     isGroup,
@@ -464,7 +471,7 @@ export type TelegramReplyTarget = {
   quoteText?: string;
   quotePosition?: number;
   quoteEntities?: TelegramTextEntity[];
-  /** Forward context if the reply target was itself a forwarded message (issue #9619). */
+  /** Forward context if the reply target was itself a forwarded message. */
   forwardedFrom?: TelegramForwardedContext;
   quoteSourceText?: string;
   quoteSourceEntities?: TelegramTextEntity[];
@@ -475,7 +482,7 @@ export function describeReplyTarget(msg: Message): TelegramReplyTarget | null {
   const externalReply = (msg as Message & { external_reply?: Message }).external_reply;
   const quote =
     msg.quote ?? (externalReply as (Message & { quote?: Message["quote"] }) | undefined)?.quote;
-  const rawQuoteText = quote?.text;
+  const rawQuoteText = resolveTelegramQuoteText(quote);
   const quoteText = resolveTelegramTextContent(rawQuoteText);
   let body = quoteText.trim();
   const kind: TelegramReplyTarget["kind"] = body ? "quote" : "reply";
@@ -498,7 +505,8 @@ export function describeReplyTarget(msg: Message): TelegramReplyTarget | null {
   const safeReplyText = replyTextParts?.text ?? "";
   let filteredReplyText = false;
   if (!body && replyLike) {
-    const replyBody = safeReplyText.trim() || resolveTelegramRichMessageBody(replyLike) || "";
+    const replyBody =
+      safeReplyText.trim() || resolveTelegramRichMessagePlaceholder(replyLike) || "";
     filteredReplyText = hadUnsafeTelegramText(rawReplyText, replyBody);
     body = replyBody;
     if (!body) {

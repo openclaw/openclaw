@@ -143,7 +143,9 @@ Each person’s history page and each member section in daily, weekly, and month
 reports also shows **Current work / owned sessions**, including when filtering a
 report by person. These direct conversation links reflect current ownership, not
 the historical report window. **All owned sessions** opens a paginated directory
-filtered to that member before pagination.
+filtered to that member before pagination. **Back to @member** returns to their
+profile. When you return to People from a member you opened there, Reports
+keeps your **Hide quiet** setting and returns you to that member’s card.
 
 Members are matched case-insensitively using their configured and report GitHub
 aliases against linked GitHub identities on Gateway profiles. Merged profiles
@@ -214,6 +216,12 @@ restarting the Gateway with the updated environment.
 | `schedule`        | defaults below            | UTC collection times and aggregate refreshes.                                                                                                                                                                                                                          |
 | `retention.days`  | `400`                     | Remove stored reports older than this many days after closed-day runs; `0` keeps all history.                                                                                                                                                                          |
 
+`peopleFile` supports symlinks to regular JSON files. FIFOs and other special
+files fail the regular-file check without waiting for a writer. Replace the
+input with a regular roster file before reloading the plugin.
+The file must contain valid UTF-8. If its encoding is invalid, correct the source
+file and reload the plugin; the rejected file is left unchanged.
+
 ### GitHub
 
 | Key                                 | Default                    | Behavior                                                                                                                                  |
@@ -225,6 +233,12 @@ restarting the Gateway with the updated environment.
 | `github.excludeRepos`               | `[]`                       | Repository names in `owner/name` form to skip. Archived repositories are also skipped.                                                    |
 | `github.apiBaseUrl`                 | `"https://api.github.com"` | HTTPS API base URL; set this for GitHub Enterprise Server.                                                                                |
 | `github.ignoreCommentPatterns`      | `[]`                       | Regular expression source strings. Matching issue comments and PR review comments are excluded. Invalid patterns are rejected.            |
+
+The configured HTTPS API origin is trusted for private-network access, including
+GitHub Enterprise Server. Trust is limited to that scheme, host, and port.
+Redirects and pagination outside the configured API base remain blocked, as do
+cloud metadata targets. Other Team Reports sources keep their existing network
+policy.
 
 ### Discord
 

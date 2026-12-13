@@ -13,7 +13,7 @@ import {
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
-import { withSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
+import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import * as sessionMetadataWrites from "../config/sessions/session-metadata-write.async.js";
 import { prepareSessionSourceAuthority } from "../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -26,6 +26,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { chatRpc } from "./server-methods/chat-rpc-fixture.test-support.js";
 import * as chatSend from "./server-methods/chat-send-handler.js";
 import { flushPendingSessionsChangedEvents } from "./server-methods/session-change-event.js";
 import { withSessionMutationCommitGuard } from "./server-methods/session-mutation-guards.js";
@@ -168,7 +169,7 @@ function requests(
 const read = (sessionKey: string) =>
   memorySessionActorOwners.read(location)?.readSession(sessionKey, authority)?.entry;
 
-it("returns the unbound memory Goal receipt on retry and serves suggestion mutations without host SQL", async () => {
+it("returns the unchanged memory Goal on retry and serves suggestion mutations without host SQL", async () => {
   const sessionKey = "agent:main:dashboard:incognito-controls";
   const sessionId = "controls";
   const suggest = requests(sessionSuggestionHandlers, "session.suggestions", { sessionKey });
@@ -209,7 +210,7 @@ it("returns the unbound memory Goal receipt on retry and serves suggestion mutat
       ok({ goal: expect.objectContaining({ objective: "After" }) }),
     );
     const replay = await invoke(sessionGoalHandlers, "sessions.goal.update", request);
-    result(replay, true, { ...(first.mock.calls[0]![1] as object), replayed: true }, undefined);
+    result(replay, true, first.mock.calls[0]![1], undefined);
     expect(read(sessionKey)).toMatchObject({
       label: "Keep this label",
       goal: { objective: "After", status: "paused" },
@@ -454,6 +455,31 @@ it("restores a refused unbound memory task suggestion and retains accepted chat 
     }
     memorySessionActorOwners.closeSession(location, sessionKey);
     expect(() => acceptedAuthority!.assertCurrent()).toThrow();
+    expect(host.queries).toEqual([]);
+  } finally {
+    host.restore();
+  }
+});
+
+it("refuses retained-input dismissal for an unbound memory session at the registered RPC", async () => {
+  const sessionKey = "agent:main:dashboard:incognito-dismiss";
+  await seed(sessionKey, { sessionId: "dismiss" });
+  await initializeSessionReadContext(context);
+  const host = observeHostDataSql();
+  try {
+    expect(
+      await chatRpc(context, client, "chat.pendingInputs.dismiss", {
+        sessionKey,
+        agentId: "main",
+        sessionId: "dismiss",
+        inputIds: ["retained-input"],
+      }),
+    ).toEqual(
+      refused({
+        code: "FORBIDDEN",
+        message: expect.stringContaining("non-incognito sessionKey"),
+      }),
+    );
     expect(host.queries).toEqual([]);
   } finally {
     host.restore();

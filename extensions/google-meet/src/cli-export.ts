@@ -1,7 +1,10 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
+import { canonicalPathFromExistingAncestor } from "openclaw/plugin-sdk/file-access-runtime";
 import { writeExternalFileWithinRoot } from "openclaw/plugin-sdk/security-runtime";
+import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { createTranscriptSpeakerLabels } from "openclaw/plugin-sdk/transcripts";
 import { listGoogleMeetCalendarEvents, type GoogleMeetCalendarLookupResult } from "./calendar.js";
 import {
   formatDuration,
@@ -97,21 +100,47 @@ export function writeCalendarEventsSummary(
   }
 }
 
-function participantDisplayName(
+function appendTranscriptEntries(
+  lines: string[],
   entry: GoogleMeetArtifactsResult["artifacts"][number],
-  name: string,
-): string {
-  const participant = entry.participants.find((candidate) => candidate.name === name);
-  if (!participant) {
-    return name;
-  }
-  return (
-    participant.signedinUser?.displayName ??
-    participant.anonymousUser?.displayName ??
-    participant.phoneUser?.displayName ??
-    participant.signedinUser?.user ??
-    name
+  format: "summary" | "transcript",
+): void {
+  const names = new Map(
+    entry.participants.map((participant) => [
+      participant.name,
+      participant.signedinUser?.displayName ??
+        participant.anonymousUser?.displayName ??
+        participant.phoneUser?.displayName ??
+        participant.signedinUser?.user,
+    ]),
   );
+  // A participant resource spans transcription sessions within one conference.
+  // Reserve names in speech order, independently of the roster's join order.
+  const speakerLabel = createTranscriptSpeakerLabels();
+  for (const group of entry.transcriptEntries) {
+    lines.push("", `### ${format === "summary" ? "Transcript Entries: " : ""}${group.transcript}`);
+    if (group.entriesError) {
+      lines.push(`Warning: ${group.entriesError}`);
+      continue;
+    }
+    if (format === "summary" && !group.entries.length) {
+      lines.push("_No transcript entries._");
+    }
+    for (const { participant, text, startTime, endTime } of group.entries) {
+      const speaker = participant
+        ? speakerLabel(participant, names.get(participant) || participant)
+        : "";
+      if (format === "transcript") {
+        lines.push(`- ${speaker || "unknown"}${startTime ? ` [${startTime}]` : ""}: ${text ?? ""}`);
+      } else {
+        const times =
+          startTime || endTime
+            ? ` (${formatOptional(startTime)} -> ${formatOptional(endTime)})`
+            : "";
+        lines.push(`- ${speaker ? `${speaker}: ` : ""}${text ?? ""}${times}`);
+      }
+    }
+  }
 }
 
 function appendArtifactDocuments(
@@ -201,30 +230,7 @@ export function renderArtifacts(
       }
     }
     appendArtifactDocuments(lines, "Transcripts", entry.transcripts);
-    for (const transcriptEntries of entry.transcriptEntries) {
-      lines.push("");
-      lines.push(`### Transcript Entries: ${transcriptEntries.transcript}`);
-      if (transcriptEntries.entriesError) {
-        lines.push(`Warning: ${transcriptEntries.entriesError}`);
-        continue;
-      }
-      if (transcriptEntries.entries.length === 0) {
-        lines.push("_No transcript entries._");
-        continue;
-      }
-      for (const transcriptEntry of transcriptEntries.entries) {
-        const times =
-          transcriptEntry.startTime || transcriptEntry.endTime
-            ? ` (${formatOptional(transcriptEntry.startTime)} -> ${formatOptional(
-                transcriptEntry.endTime,
-              )})`
-            : "";
-        const speaker = transcriptEntry.participant
-          ? `${participantDisplayName(entry, transcriptEntry.participant)}: `
-          : "";
-        lines.push(`- ${speaker}${transcriptEntry.text ?? ""}${times}`);
-      }
-    }
+    appendTranscriptEntries(lines, entry, "summary");
     appendArtifactDocuments(lines, "Smart Notes", entry.smartNotes);
   }
   return `${lines.join("\n")}\n`;
@@ -293,23 +299,8 @@ function renderTranscriptMarkdown(result: GoogleMeetArtifactsResult): string {
     lines.push(`## ${entry.conferenceRecord.name}`);
     if (entry.transcriptEntries.length === 0) {
       lines.push("_No transcript entries._");
-      continue;
     }
-    for (const transcriptEntries of entry.transcriptEntries) {
-      lines.push("");
-      lines.push(`### ${transcriptEntries.transcript}`);
-      if (transcriptEntries.entriesError) {
-        lines.push(`Warning: ${transcriptEntries.entriesError}`);
-        continue;
-      }
-      for (const transcriptEntry of transcriptEntries.entries) {
-        const speaker = transcriptEntry.participant
-          ? participantDisplayName(entry, transcriptEntry.participant)
-          : "unknown";
-        const time = transcriptEntry.startTime ? ` [${transcriptEntry.startTime}]` : "";
-        lines.push(`- ${speaker}${time}: ${transcriptEntry.text ?? ""}`);
-      }
-    }
+    appendTranscriptEntries(lines, entry, "transcript");
     for (const [title, documents] of [
       ["Transcript Document Bodies", entry.transcripts],
       ["Smart Note Document Bodies", entry.smartNotes],
@@ -425,11 +416,15 @@ export function googleMeetExportFileNames(): string[] {
   ];
 }
 
-async function publishMeetExportFile(outputPath: string, content: string | Buffer): Promise<void> {
+async function publishMeetExportFile(
+  outputPath: string,
+  content: string | Buffer,
+  rootDir?: string,
+): Promise<void> {
   const absolutePath = path.resolve(outputPath);
   await writeExternalFileWithinRoot({
-    rootDir: path.dirname(absolutePath),
-    path: path.basename(absolutePath),
+    rootDir: rootDir ?? path.dirname(absolutePath),
+    path: absolutePath,
     write: async (tempPath) => {
       await fsp.writeFile(tempPath, content);
     },
@@ -438,6 +433,8 @@ async function publishMeetExportFile(outputPath: string, content: string | Buffe
 
 export async function writeMeetExportBundle(params: {
   outputDir?: string;
+  /** Agent runs write under their filesystem root; the operator's CLI and Gateway method omit it. */
+  rootDir?: string;
   artifacts: GoogleMeetArtifactsResult;
   attendance: GoogleMeetAttendanceResult;
   zip?: boolean;
@@ -445,10 +442,17 @@ export async function writeMeetExportBundle(params: {
   tokenSource?: "cached-access-token" | "refresh-token";
   calendarEvent?: GoogleMeetCalendarLookupResult;
 }): Promise<{ outputDir: string; files: string[]; zipFile?: string }> {
-  const outputDir =
-    params.outputDir?.trim() ||
+  const requestedDir =
+    readNonBlankString(params.outputDir) ??
     `google-meet-export-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-  await fsp.mkdir(outputDir, { recursive: true });
+  // Spell both sides canonically (for example /tmp vs /private/tmp); the root-bound writer decides containment.
+  const rootDir = params.rootDir && (await canonicalPathFromExistingAncestor(params.rootDir));
+  const outputDir = rootDir
+    ? await canonicalPathFromExistingAncestor(path.resolve(rootDir, requestedDir))
+    : requestedDir;
+  if (!rootDir) {
+    await fsp.mkdir(outputDir, { recursive: true });
+  }
   let zipOutputDir = outputDir;
   if (params.zip) {
     const resolvedOutputDir = path.resolve(outputDir);
@@ -486,7 +490,7 @@ export async function writeMeetExportBundle(params: {
     },
   ];
   for (const file of files) {
-    await publishMeetExportFile(path.join(outputDir, file.name), file.content);
+    await publishMeetExportFile(path.join(outputDir, file.name), file.content, rootDir);
   }
   const result: { outputDir: string; files: string[]; zipFile?: string } = {
     outputDir,
@@ -497,7 +501,7 @@ export async function writeMeetExportBundle(params: {
     for (const file of files) {
       zip.file(file.name, file.content);
     }
-    await publishMeetExportFile(zipFile, await zip.generateAsync({ type: "nodebuffer" }));
+    await publishMeetExportFile(zipFile, await zip.generateAsync({ type: "nodebuffer" }), rootDir);
     result.zipFile = zipFile;
   }
   return result;

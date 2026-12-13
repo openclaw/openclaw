@@ -24,6 +24,7 @@ import {
   createDispatcher,
   hookMocks,
   mocks,
+  mockSessionStorePath,
   resetPluginTtsAndThreadMocks,
   sessionStoreMocks,
   setDiscordTestRegistry,
@@ -47,7 +48,7 @@ beforeEach(() => {
   mocks.routeReply.mockReset().mockResolvedValue({ ok: true, delivered: true });
   sessionStoreMocks.currentEntry = undefined;
   sessionStoreMocks.loadSessionStoreEntry.mockImplementation(() => undefined);
-  sessionStoreMocks.resolveSessionStorePathCore.mockReturnValue("/tmp/mock-sessions.json");
+  sessionStoreMocks.resolveSessionStorePathCore.mockReturnValue(mockSessionStorePath);
 });
 
 afterEach(() => {
@@ -63,6 +64,7 @@ function fixture(alias = "!poll") {
   processes.push({ id, sessionKey });
   const process = createProcessSessionFixture({ id, backgrounded: true });
   process.scopeKey = "chat:bash";
+  process.agentId = "main";
   process.sessionKey = sessionKey;
   appendOutput(process, "stdout", "Completed synthetic work");
   addSession(process);

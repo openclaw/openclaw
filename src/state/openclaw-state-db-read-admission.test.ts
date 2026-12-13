@@ -5,7 +5,10 @@ import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import * as admissionTurns from "../infra/sqlite-database-admission-turn.js";
 import { SQLITE_WORKER_PREPARE_COMMAND } from "../infra/sqlite-worker-contract.js";
+import { holdCreatedFileCallback } from "../infra/sqlite-worker-fixture.test-support.js";
 import * as databaseIdentity from "../infra/sqlite-worker-identity.js";
 import { runWithSqliteWorkerStateContext as runInContext } from "../infra/sqlite-worker-state-context.js";
 import * as workerStore from "../infra/sqlite-worker-store.js";
@@ -25,7 +28,10 @@ import {
   publishOpenClawStateDatabaseWorkerAdmission as publishAdmission,
 } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
-import { withOpenClawStateDatabaseReadOnly as readOnly } from "./openclaw-state-db-readonly.js";
+import {
+  executeExistingOpenClawStateRead,
+  withOpenClawStateDatabaseReadOnly as readOnly,
+} from "./openclaw-state-db-readonly.js";
 import { withExistingOpenClawStateSchema as withSchema } from "./openclaw-state-db-schema-policy.js";
 import { openOpenClawStateDatabase as openDatabase } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -38,10 +44,6 @@ import { getOpenClawStateWorkerOwner as workerOwner } from "./openclaw-state-wor
 import { runOpenClawStateWorkerOperation as runOperation } from "./openclaw-state-worker-store.js";
 import { openExistingSqliteWorkerBackend as openBackend } from "./openclaw-state.worker.js";
 
-const hostBirth: {
-  paths: Set<string>;
-  ctimeAdvanceNs: bigint;
-} = { paths: new Set(), ctimeAdvanceNs: 0n };
 const ignoresHostBirthtime = process.platform === "linux" || process.platform === "android";
 
 function fixture(run: (fixture: ReturnType<typeof bindFixture>) => Promise<void>) {
@@ -60,11 +62,10 @@ function bindFixture({ env, statePath }: OpenClawTestState) {
       createPluginStateKeyedStore<string>("discord", { namespace, maxEntries: 1, env }),
     empty: (version?: number) => {
       const pathname = statePath("inspected.sqlite");
-      const database = new DatabaseSync(pathname);
+      using database = new DatabaseSync(pathname);
       if (version !== undefined) {
         database.exec(`PRAGMA user_version = ${version}`);
       }
-      database.close();
       return pathname;
     },
   };
@@ -81,57 +82,31 @@ afterEach(async () => {
   } finally {
     vi.restoreAllMocks();
     syncBuiltinESMExports();
-    hostBirth.paths.clear();
-    hostBirth.ctimeAdvanceNs = 0n;
   }
 });
 
-function observeHostBirthtime(paths: string[]): void {
-  for (const pathname of paths) {
-    hostBirth.paths.add(pathname);
-    hostBirth.paths.add(
-      path.join(fs.realpathSync.native(path.dirname(pathname)), path.basename(pathname)),
-    );
-  }
+function observeHostBirthtime(pathname: string) {
   const readStat = fs.statSync;
   const readFstat = fs.fstatSync;
-  const selectedFiles = new Set<string>();
-  for (const pathname of hostBirth.paths) {
-    const file = readStat(pathname, { bigint: true, throwIfNoEntry: false });
-    if (file) {
-      selectedFiles.add(`${file.dev}:${file.ino}`);
+  const file = readStat(pathname, { bigint: true });
+  let advanceNs = 0n;
+  const applyBirthtime = <T extends fs.Stats | fs.BigIntStats | undefined>(result: T): T => {
+    if (result && "ctimeNs" in result && result.dev === file.dev && result.ino === file.ino) {
+      const ctimeNs = result.ctimeNs + advanceNs;
+      Object.defineProperties(result, {
+        ctimeNs: { value: ctimeNs },
+        birthtimeNs: { value: ctimeNs },
+      });
     }
-  }
-  const applyBirthtime = (result: fs.Stats | fs.BigIntStats) => {
-    if ("ctimeNs" in result) {
-      const ctimeNs = result.ctimeNs + hostBirth.ctimeAdvanceNs;
-      Object.defineProperty(result, "ctimeNs", { value: ctimeNs });
-      Object.defineProperty(result, "birthtimeNs", { value: ctimeNs });
-    }
+    return result;
   };
-  vi.spyOn(fs, "statSync").mockImplementation((...args) => {
-    const result = readStat(...args);
-    if (result && args[1]?.bigint && hostBirth.paths.has(String(args[0]))) {
-      selectedFiles.add(`${result.dev}:${result.ino}`);
-      applyBirthtime(result);
-    }
-    return result;
-  });
-  vi.spyOn(fs, "fstatSync").mockImplementation((...args) => {
-    const result = readFstat(...args);
-    if (args[1]?.bigint && selectedFiles.has(`${result.dev}:${result.ino}`)) {
-      applyBirthtime(result);
-    }
-    return result;
-  });
+  vi.spyOn(fs, "statSync").mockImplementation((...args) => applyBirthtime(readStat(...args)));
+  vi.spyOn(fs, "fstatSync").mockImplementation((...args) => applyBirthtime(readFstat(...args)));
   // Native-passthrough identity modules must observe the same builtin as this test.
   syncBuiltinESMExports();
-}
-
-// Coarse-timestamp filesystems (ext4 before Linux 6.13, CI overlays) keep ctime across a
-// write or link within one clock tick; advance it explicitly so fallback birthtime moves.
-function advanceHostCtime(): void {
-  hostBirth.ctimeAdvanceNs += 1n;
+  return () => {
+    advanceNs += 1n;
+  };
 }
 
 it("permits a lazy native write after healthy peer changes when birthtime falls back to ctime", async () => {
@@ -139,7 +114,7 @@ it("permits a lazy native write after healthy peer changes when birthtime falls 
     const pathname = open().path;
     await closeDatabases();
     const alias = statePath("same-file-alias.sqlite");
-    observeHostBirthtime([pathname, alias]);
+    const advanceCtime = observeHostBirthtime(pathname);
     const before = fs.statSync(pathname, { bigint: true });
     const captured = context();
     const preparedRead = ignoresHostBirthtime ? prepare(pathname) : undefined;
@@ -151,12 +126,15 @@ it("permits a lazy native write after healthy peer changes when birthtime falls 
     );
     try {
       await backend[SQLITE_WORKER_PREPARE_COMMAND]?.("config.health.patch");
-      const peer = new DatabaseSync(pathname);
-      peer.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
-      peer.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-      peer.close();
+      {
+        using peer = new DatabaseSync(pathname);
+        peer.exec(
+          `PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}; PRAGMA wal_checkpoint(TRUNCATE)`,
+        );
+      }
       fs.linkSync(pathname, alias);
-      advanceHostCtime();
+      // Advance coarse filesystem timestamps so the ctime birthtime fallback moves.
+      advanceCtime();
       const after = fs.statSync(pathname, { bigint: true });
       expect(after.ino).toBe(before.ino);
       expect(after.birthtimeNs).not.toBe(before.birthtimeNs);
@@ -286,38 +264,31 @@ it.each(["read", "refused-read", "closed-writer"] as const)(
           path.basename(databasePath),
         );
         let moved = false;
-        const interceptOpen = () => {
-          const dispatch = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
-            this: Worker,
-            message,
-            ...args
+        // oxlint-disable-next-line typescript/unbound-method -- Called below with its original receiver.
+        const postMessage = Worker.prototype.postMessage;
+        const dispatch = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+          this: Worker,
+          message,
+          ...args
+        ) {
+          if (
+            isRecord(message) &&
+            message.type === "open" &&
+            message.databasePath === canonicalTarget
           ) {
             dispatch.mockRestore();
-            if (
-              isRecord(message) &&
-              message.type === "open" &&
-              message.databasePath === canonicalTarget
-            ) {
-              // The target is absent at admission, then gets the real retained inode before native open.
-              fs.renameSync(retainedPath, databasePath);
-              if (kind !== "closed-writer") {
-                fs.writeFileSync(databasePath, "");
-              }
-              expect(databaseIdentity.readDatabasePathIdentitySync(databasePath).key).toBe(
-                retiredIdentity.key,
-              );
-              moved = true;
+            // The target is absent at admission, then gets the retained inode before native open.
+            fs.renameSync(retainedPath, databasePath);
+            if (kind !== "closed-writer") {
+              fs.writeFileSync(databasePath, "");
             }
-            try {
-              return this.postMessage(message, ...args);
-            } finally {
-              if (!moved) {
-                interceptOpen();
-              }
-            }
-          });
-        };
-        interceptOpen();
+            expect(databaseIdentity.readDatabasePathIdentitySync(databasePath).key).toBe(
+              retiredIdentity.key,
+            );
+            moved = true;
+          }
+          return postMessage.call(this, message, ...args);
+        });
         const store = keyedStore("read-admission");
         await store.register("retained", "original");
         expect(moved).toBe(true);
@@ -330,6 +301,42 @@ it.each(["read", "refused-read", "closed-writer"] as const)(
     );
   },
 );
+
+it("reads the deletion journal when its writer publishes the first file during dispatch", async ({
+  signal,
+}) => {
+  await fixture(async ({ databasePath, context }) => {
+    const captured = context();
+    using creation = holdCreatedFileCallback(databasePath);
+    const opening = workerOwner().open(captured);
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(creation.entered, opening, "expected exclusive creation"),
+        signal,
+      );
+      const acquire = admissionTurns.acquireSqliteDatabaseAdmissionTurn;
+      vi.spyOn(admissionTurns, "acquireSqliteDatabaseAdmissionTurn").mockImplementationOnce(
+        async (...args) => {
+          creation.release();
+          await opening;
+          return (await acquire(...args)) ?? (() => {});
+        },
+      );
+      const read = executeExistingOpenClawStateRead(
+        { path: databasePath },
+        { type: "agentDeletionJournal.status", agentId: "main" },
+        { context: captured, current: true, signal },
+      );
+      await expect(withinTest(read, signal)).resolves.toMatchObject({
+        sourceAdmitted: true,
+        status: "absent",
+      });
+    } finally {
+      creation.release();
+      await opening;
+    }
+  });
+});
 
 it("binds an in-flight first creation when a native alias publishes first", async () => {
   await fixture(async ({ databasePath, open }) => {

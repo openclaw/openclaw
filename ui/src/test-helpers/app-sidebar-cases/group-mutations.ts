@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
-import "../../lib/toast-host.tsx";
 import * as groupDefaultsDialog from "../../components/session-group-defaults-dialog.tsx";
+import "../../lib/toast-host.tsx";
+import { editSessionGroupDefaults } from "../../components/session-organizer-menu.runtime.ts";
 import {
   createContext,
   createGatewayHarness,
@@ -120,7 +121,7 @@ describe("AppSidebar group mutation collapsed state", () => {
 
   function confirmButton() {
     return waitForFast(() =>
-      requiredElement(document.body, "openclaw-modal-dialog .exec-approval-actions .btn.danger"),
+      requiredElement(document.body, "openclaw-modal-dialog openclaw-modal-actions .btn.danger"),
     );
   }
 
@@ -277,9 +278,10 @@ describe("AppSidebar group mutation collapsed state", () => {
   it.each([false, true])(
     "leaves group deletion retryable after cancellation or reconnect (%s)",
     async (reconnected) => {
-      const { sidebar, harness, gatewayHarness } = await mountCollapsedGroup({});
+      const { sidebar, provider, harness, gatewayHarness } = await mountCollapsedGroup({});
+      // Like the app shell, the provider gives the toast a home after the modal closes.
       const toast = reconnected
-        ? document.body.appendChild(document.createElement("openclaw-toast-host"))
+        ? provider.appendChild(document.createElement("openclaw-toast-host"))
         : null;
       await toast?.updateComplete;
       await selectGroupMenuAction(sidebar, "delete-group");
@@ -290,7 +292,7 @@ describe("AppSidebar group mutation collapsed state", () => {
       } else {
         const cancel = await waitForFast(() => {
           const buttons = document.body.querySelectorAll<HTMLButtonElement>(
-            "openclaw-modal-dialog .exec-approval-actions .btn",
+            "openclaw-modal-dialog openclaw-modal-actions .btn",
           );
           expect(buttons).toHaveLength(2);
           return buttons[1]!;
@@ -310,9 +312,12 @@ describe("AppSidebar group mutation collapsed state", () => {
         });
         await waitForFast(() =>
           expect(toast.querySelector(".app-toast__message")?.textContent).toBe(
-            'Gateway connection replaced before "Alpha" was deleted. Try again.',
+            "The connection changed before “Alpha” was deleted.",
           ),
         );
+        expect(toast.parentElement).toBe(provider);
+        expect(toast.querySelector(".app-toast__description")?.textContent).toBe("Try again.");
+        expect(toast.querySelector('.app-toast[role="alert"]')).not.toBeNull();
         toast.remove();
       }
     },
@@ -347,7 +352,7 @@ describe("AppSidebar group mutation collapsed state", () => {
           opened.resolve(options);
         },
       );
-      await sidebar.sessionOrganizer.editSessionGroupDefaults("Alpha");
+      await editSessionGroupDefaults(sidebar.sessionOrganizer, "Alpha");
       const options = await opened.promise;
       const pending =
         kind === "folders"
@@ -366,7 +371,7 @@ describe("AppSidebar group mutation collapsed state", () => {
     gatewayHarness.publish({
       hello: {
         auth: { role: "operator", scopes: ["operator.write"] },
-        features: { methods: ["sessions.groups.put"] },
+        features: { methods: ["sessions.groups.create"] },
       } as ApplicationGatewaySnapshot["hello"],
     });
     await sidebar.updateComplete;

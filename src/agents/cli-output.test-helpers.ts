@@ -34,6 +34,12 @@ export function finishCliFrames(
 export function claudeMessageStart(id?: string) {
   return claudeStreamEvent({ type: "message_start", ...(id ? { message: { id } } : {}) });
 }
+export const claudeStopHookFeedback = {
+  type: "user",
+  isSynthetic: true,
+  parent_tool_use_id: null,
+  message: { role: "user", content: [{ type: "text", text: "Stop hook feedback:\nRewrite." }] },
+};
 export const claudeMessageStop = () => claudeStreamEvent({ type: "message_stop" });
 
 export function createClaudeParser(overrides: Partial<CliJsonlStreamingParserOptions> = {}) {
@@ -119,4 +125,8 @@ export function claudeInputJsonDelta(partialJson: string, index?: number) {
 
 export function claudeTextDelta(text: string, index?: number | string) {
   return indexedEvent("content_block_delta", index, { delta: { type: "text_delta", text } });
+}
+
+export function createGeminiBackend(): CliJsonlStreamingParserOptions["backend"] {
+  return { command: "gemini", output: "jsonl", jsonlDialect: "gemini-stream-json" };
 }

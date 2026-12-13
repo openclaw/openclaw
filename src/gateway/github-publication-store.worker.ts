@@ -21,7 +21,6 @@ import {
   readGitHubPublicationSessionLifecycle,
 } from "../state/github-publication-session-lifecycles.worker.js";
 import type {
-  SharedGitHubPublicationAcceptedSnapshot,
   SharedGitHubPublicationInsert,
   SharedGitHubPublicationPublishingFacts,
   SharedGitHubPublicationWorkspaceSnapshot,
@@ -207,7 +206,7 @@ export function assertSharedGitHubPublicationClaimInDatabase(
     row.turn_claim_generation !== request.claim.placementGeneration ||
     !ownerMatches
   ) {
-    throw new Error("GitHub publication turn authority changed before recording.");
+    throw new Error("GitHub publication turn ended. Retry the publication.");
   }
 }
 
@@ -281,7 +280,6 @@ export function insertGitHubPublicationRequest(
         draft: request.draft ? 1 : 0,
         branch: worktree.branch,
         source_head_commit: snapshot?.sourceHeadCommit ?? null,
-        source_index_tree: snapshot?.sourceIndexTree ?? null,
         workspace_tree: snapshot?.workspaceTree ?? null,
         created_at_ms: input.now,
         status: "requested",
@@ -356,10 +354,7 @@ function writeGitHubPublicationExecutionInDatabase(
     .where("status", "=", "publishing")
     .where("gateway_instance_id", "=", instanceId);
   if (transition === "bind-workspace") {
-    update = update
-      .where("source_head_commit", "is", null)
-      .where("source_index_tree", "is", null)
-      .where("workspace_tree", "is", null);
+    update = update.where("source_head_commit", "is", null).where("workspace_tree", "is", null);
   }
   const updated = executeSqliteQueryTakeFirstSync(db, update.returningAll());
   if (!updated) {
@@ -394,7 +389,6 @@ function createSharedExecutionTransitions(
         input.row,
         {
           source_head_commit: input.sourceHeadCommit,
-          source_index_tree: input.sourceIndexTree,
           workspace_tree: input.workspaceTree,
         },
         "bind-workspace",
@@ -516,59 +510,4 @@ export function deferGitHubPublicationRequestsInDatabase(
       deferSharedGitHubPublicationChanged(db, row);
     }
   }
-}
-
-export function bindAcceptedGitHubPublicationClaimSnapshotInDatabase(
-  database: OpenClawStateDatabase,
-  input: SharedGitHubPublicationAcceptedSnapshot,
-): GitHubPublicationRow {
-  const { db } = database;
-
-  assertSharedGitHubPublicationClaimInDatabase(db, {
-    claim: input.claim,
-    sessionKey: input.row.session_key,
-    agentId: input.row.agent_id,
-  });
-  const query = githubPublicationDatabase(db);
-  const current = readGitHubPublicationRequest(db, { requestId: input.row.request_id });
-  if (
-    !current ||
-    current.claim_id !== input.claim.claimId ||
-    current.run_id !== input.claim.runId ||
-    (current.status !== "requested" && current.status !== "publishing")
-  ) {
-    throw new Error("GitHub publication workspace snapshot owner changed.");
-  }
-  if (current.source_head_commit || current.source_index_tree || current.workspace_tree) {
-    if (
-      current.source_head_commit !== input.sourceHeadCommit ||
-      current.source_index_tree !== input.sourceIndexTree ||
-      current.workspace_tree !== input.workspaceTree
-    ) {
-      throw new Error("GitHub publication accepted workspace snapshot changed.");
-    }
-    return current;
-  }
-  const updated = executeSqliteQueryTakeFirstSync(
-    db,
-    query
-      .updateTable("github_publication_requests")
-      .set({
-        source_head_commit: input.sourceHeadCommit,
-        source_index_tree: input.sourceIndexTree,
-        workspace_tree: input.workspaceTree,
-        updated_at_ms: Date.now(),
-      })
-      .where("request_id", "=", input.row.request_id)
-      .where("source_head_commit", "is", null)
-      .where("source_index_tree", "is", null)
-      .where("workspace_tree", "is", null)
-      .returningAll(),
-  );
-  if (!updated) {
-    throw new Error("GitHub publication accepted workspace snapshot changed.");
-  }
-  githubPublicationReceipts.stageRow(db, "shared", updated);
-  deferSharedGitHubPublicationChanged(db, updated);
-  return updated;
 }

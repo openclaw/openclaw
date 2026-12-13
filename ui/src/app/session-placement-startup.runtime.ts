@@ -71,6 +71,7 @@ type PlacementStartupEntry = {
   readonly attachments: ChatAttachment[];
   readonly persistRecovery: boolean;
   readonly createdAt: number;
+  readonly attemptStartedAt: number;
   readonly scope: GatewayConnectionScope;
   readonly retainsConnection: () => boolean;
   readonly abort: AbortController;
@@ -128,27 +129,6 @@ export default function createApplicationPlacementStartupRuntime(
     if (notify) {
       publish();
     }
-  };
-
-  const prepareAcceptedMessage = (
-    entry: PlacementStartupEntry,
-    recovery: SessionPlacementRecovery,
-    messageId: string,
-  ) => {
-    const submission = buildInitialChatSubmission(
-      entry.owner.sessionKey,
-      {
-        text: recovery.message,
-        mentions: recovery.mentions,
-        attachments: entry.attachments,
-        createdAt: entry.createdAt,
-      },
-      params.gateway.snapshot.client ?? entry.scope.client,
-      messageId,
-    );
-    params.chatSubmissions.retain(
-      submission ? { ...submission, sessionId: recovery.sessionId } : null,
-    );
   };
 
   const pauseEntry = (
@@ -234,7 +214,20 @@ export default function createApplicationPlacementStartupRuntime(
         }
         if (result.status === "started") {
           // An ACK owns delivery even if a new hello arrives before this continuation.
-          prepareAcceptedMessage(entry, currentRecovery, result.messageId);
+          const submission = buildInitialChatSubmission(
+            entry.owner.sessionKey,
+            {
+              text: currentRecovery.message,
+              mentions: currentRecovery.mentions,
+              attachments: entry.attachments,
+              createdAt: entry.createdAt,
+            },
+            params.gateway.snapshot.client ?? entry.scope.client,
+            result.messageId,
+          );
+          params.chatSubmissions.retain(
+            submission ? { ...submission, sessionId: currentRecovery.sessionId } : null,
+          );
         } else if (!lifecycleCurrent(entry) && result.status === "interrupted") {
           return;
         }
@@ -252,7 +245,7 @@ export default function createApplicationPlacementStartupRuntime(
       });
   };
 
-  const start = (input: PlacementStartupInput) => {
+  const start = (input: PlacementStartupInput, attemptStartedAt = input.createdAt) => {
     if (input.recovery.phase === "creating") {
       return;
     }
@@ -296,6 +289,13 @@ export default function createApplicationPlacementStartupRuntime(
       persistRecovery: input.persistRecovery,
       createdAt:
         existing?.owner.messageId === owner.messageId ? existing.createdAt : input.createdAt,
+      // Retry replaces the attempt clock, while the prompt keeps its original timestamp.
+      attemptStartedAt:
+        input.mode === "retry"
+          ? Date.now()
+          : existing?.owner.messageId === owner.messageId
+            ? existing.attemptStartedAt
+            : attemptStartedAt,
       scope,
       retainsConnection: capturePlacementStartupConnection(params.gateway, owner),
       abort: new AbortController(),
@@ -312,7 +312,10 @@ export default function createApplicationPlacementStartupRuntime(
     recovery: SessionPlacementRecovery,
     mode: SessionPlacementStartMode,
   ) =>
-    start({ recovery, persistRecovery: entry.persistRecovery, mode, createdAt: entry.createdAt });
+    start(
+      { recovery, persistRecovery: entry.persistRecovery, mode, createdAt: entry.createdAt },
+      entry.attemptStartedAt,
+    );
 
   const handleGatewaySnapshot = (
     snapshot: ApplicationPlacementStartupDependencies["gateway"]["snapshot"],
@@ -404,7 +407,7 @@ export default function createApplicationPlacementStartupRuntime(
         targetKind: entry.work.recovery.target.kind,
         phase,
         ...(startStatus ? { startStatus } : {}),
-        startedAt: entry.createdAt,
+        startedAt: entry.attemptStartedAt,
         initialTurn: buildPlacementStartupInitialTurn({
           recovery: entry.work.recovery,
           attachments: entry.attachments,

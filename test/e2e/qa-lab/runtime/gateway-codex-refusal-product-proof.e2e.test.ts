@@ -54,7 +54,7 @@ it.each(["bio", "cyber", "misalignment", "retryable"])(
     const terminalFailureSummary = retryable
       ? undefined
       : paused
-        ? "Your request couldn't be completed: Chat stopped as a precaution. Review the findings in chat before continuing."
+        ? "Your request couldn't be completed: Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel)."
         : `Your request couldn't be completed: The provider refused this request (category: ${failureKind}). Revise the request and try again.`;
     const { CODEX_APP_SERVER_VERSION } = await loadBundledPluginFacade<{
       CODEX_APP_SERVER_VERSION: string;
@@ -170,7 +170,9 @@ it.each(["bio", "cyber", "misalignment", "retryable"])(
       const allTurnStarts = allEntries.filter((entry) => entry.method === "turn/start");
       const proof = {
         visibleReplies: assistantTexts,
-        failureNotices: (history.messages ?? []).map(readRunFailureNotice).filter(Boolean),
+        failureNotices: (history.messages ?? [])
+          .map((message) => readRunFailureNotice(message))
+          .filter(Boolean),
         laterStatus,
         totalTurnStartCount: allTurnStarts.length,
         threadStartCount: allEntries.filter((entry) => entry.method === "thread/start").length,

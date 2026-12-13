@@ -16,6 +16,7 @@ import {
   resolveExecApprovalInitiatingSurfaceStateAsync,
 } from "../infra/exec-approval-surface.js";
 import {
+  DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   minSecurity,
   maxAsk,
   resolveExecApprovalAllowedDecisions,
@@ -32,11 +33,9 @@ import {
   isExecApprovalRunAbortedError,
   resolveRegisteredExecApprovalDecision,
 } from "./bash-tools.exec-approval-request.js";
-import {
-  buildApprovalPendingMessage,
-  DEFAULT_APPROVAL_TIMEOUT_MS,
-} from "./bash-tools.exec-runtime.js";
-import type { ExecElevatedDefaults, ExecToolDetails } from "./bash-tools.exec-types.js";
+import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
+import { buildApprovalPendingMessage } from "./bash-tools.exec-runtime.js";
+import type { ExecElevatedDefaults } from "./bash-tools.exec-types.js";
 import { isExecDeniedResultText } from "./exec-approval-result.js";
 import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
 import type { AgentToolResult } from "./runtime/index.js";
@@ -144,7 +143,7 @@ export async function resolveExecHostApprovalContext(params: {
     ? "deny"
     : minSecurity(hostSecurity, approvals.agent.askFallback);
   if (hostSecurity === "deny") {
-    throw new Error(`exec denied: host=${params.host} security=deny`);
+    throw execDeniedError(`exec denied: host=${params.host} security=deny`);
   }
   return { approvals, hostSecurity, hostAsk, askFallback };
 }
@@ -194,7 +193,8 @@ async function createAndRegisterDefaultExecApprovalRequest(
   params: DefaultExecApprovalRequestParams,
 ): Promise<RegisteredExecApprovalRequestContext> {
   const approvalId = crypto.randomUUID();
-  const defaultExpiresAtMs = resolveExpiresAtMsFromDurationMs(DEFAULT_APPROVAL_TIMEOUT_MS) ?? 0;
+  const defaultExpiresAtMs =
+    resolveExpiresAtMsFromDurationMs(DEFAULT_EXEC_APPROVAL_TIMEOUT_MS) ?? 0;
   const warningText = params.warnings.length ? `${params.warnings.join("\n")}\n\n` : "";
   const approvalSlug = params.createApprovalSlug(approvalId);
   const registration = await params.register(approvalId);
@@ -306,9 +306,6 @@ export async function createExecApprovalRequestRoute<TTimeoutContext = undefined
 
 function classifyExecApprovalWaitFailure(error: unknown) {
   // Only fixed owner errors become categories; command-bearing transport payloads stay private.
-  if (error instanceof Error && error.message === "Approval requester authority changed") {
-    return "authority-changed";
-  }
   if (error instanceof GatewayProtocolRequestTimeoutError) {
     return "gateway-timeout";
   }
@@ -358,6 +355,11 @@ export async function resolveExecApprovalWaitOutcome<TTimeoutContext = undefined
   }
   const state = await resolveExecApprovalDecisionState({ ...params, decision });
   return params.signal?.aborted ? { kind: "run-aborted" } : { kind: "resolved", decision, state };
+}
+
+/** Immediate policy denials carry a structured code so downstream failure classification can see them. */
+export function execDeniedError(message: string): Error {
+  return Object.assign(new Error(message), { code: "SYSTEM_RUN_DENIED" });
 }
 
 /** Builds the denial copy for headless runs that cannot wait for approval. */

@@ -5,16 +5,24 @@ const SAME_ORIGIN_MEDIA_ROUTE_MARKERS = [
   "/media/inbound/",
 ];
 
+/** Same-origin Gateway media routes, including those under a configured base path. */
+export function isSameOriginMediaRoute(value: string): boolean {
+  return (
+    value.startsWith("/") &&
+    SAME_ORIGIN_MEDIA_ROUTE_MARKERS.some((marker) => value.includes(marker))
+  );
+}
+
 /** Returns the final filename after decoding one URL path-segment layer. */
-function getMediaFileName(value: string): string | undefined {
+function getMediaFileName(value: string, decodeInbound = false): string | undefined {
   const trimmed = value.trim();
   if (!trimmed) {
     return undefined;
   }
   const url =
     /^https?:\/\//i.test(trimmed) ||
-    (trimmed.startsWith("/") &&
-      SAME_ORIGIN_MEDIA_ROUTE_MARKERS.some((marker) => trimmed.includes(marker)))
+    (decodeInbound && trimmed.startsWith(MANAGED_INBOUND_MEDIA_PREFIX)) ||
+    isSameOriginMediaRoute(trimmed)
       ? URL.parse(trimmed, "https://openclaw.invalid")
       : null;
   if (!url) {
@@ -124,7 +132,7 @@ const MANAGED_INBOUND_UUID_SUFFIX_PATTERN =
 export function labelForMediaPath(mediaPath: string): string {
   const trimmed = mediaPath.trim();
   if (trimmed.startsWith(MANAGED_INBOUND_MEDIA_PREFIX)) {
-    const basename = trimmed.split("/").pop()?.trim() || trimmed;
+    const basename = getMediaFileName(trimmed, true)?.trim() || trimmed;
     return basename.replace(MANAGED_INBOUND_UUID_SUFFIX_PATTERN, "") || basename;
   }
   const parsed = /^https?:\/\//i.test(trimmed) ? URL.parse(trimmed) : null;

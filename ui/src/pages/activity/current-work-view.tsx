@@ -1,9 +1,10 @@
 import { dynamic } from "@solidjs/web";
 import { Errored, For, createDeferred, createMemo, isPending, latest, Loading } from "solid-js";
-import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
+import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
@@ -17,6 +18,7 @@ import { currentWorkIdentity } from "./current-work.ts";
 registerEnglishCatalog(registerActivityEnglish);
 
 type CurrentWorkProps = {
+  agents?: AgentsListResult["agents"];
   basePath: string;
   fallbackAgentId: string;
   mainKey: string;
@@ -31,7 +33,11 @@ type CurrentWorkProps = {
   onRetry: () => void;
 };
 
-function CurrentSession(props: { owner: CurrentWorkProps; row: GatewaySessionRow }) {
+function CurrentSession(props: {
+  owner: CurrentWorkProps;
+  row: GatewaySessionRow;
+  agentLabel?: string;
+}) {
   const face = () => resolveSessionPreferredFace(props.row);
   const target = createMemo(() =>
     isSessionKeyAddressable(props.row.key, props.owner.globalScope)
@@ -63,14 +69,14 @@ function CurrentSession(props: { owner: CurrentWorkProps; row: GatewaySessionRow
         <span class="activity-current-work__title">
           {resolveSessionDisplayName(props.row.key, props.row)}
         </span>
-        <span class="activity-current-work__agent">
+        <span class="activity-current-work__agent" title={props.row.agentId ?? undefined}>
           {props.row.agentId
-            ? t("activityFeed.agentLabel", { value: props.row.agentId })
+            ? t("activityFeed.agentLabel", { value: props.agentLabel ?? props.row.agentId })
             : props.row.key}
         </span>
       </span>
       <SettingsStatus
-        kind="warn"
+        kind={props.row.status === "queued" ? "warn" : "running"}
         label={
           props.row.status === "queued"
             ? t("activity.currentWork.queued")
@@ -85,6 +91,17 @@ export function renderCurrentWork(props: CurrentWorkProps) {
   const request = createMemo(() => props.read);
   // Readiness may lag while live rows and scope retirement continue immediately.
   const read = createDeferred(() => request()?.promise);
+  const agentLabels = createMemo(() => {
+    const labels = new Map<string, string>();
+    for (const [name, agents] of Map.groupBy(props.agents ?? [], (agent) =>
+      normalizeAgentLabel(agent),
+    )) {
+      for (const { id } of agents) {
+        labels.set(id, agents.length > 1 && name !== id ? `${name} (${id})` : name);
+      }
+    }
+    return labels;
+  });
   const rows = () => props.result?.sessions ?? [];
   const message = (error: boolean) =>
     error
@@ -130,7 +147,13 @@ export function renderCurrentWork(props: CurrentWorkProps) {
             </Errored>
           </Loading>
           <For each={rows()} keyed={currentWorkIdentity}>
-            {(row) => <CurrentSession owner={props} row={row()} />}
+            {(row) => (
+              <CurrentSession
+                owner={props}
+                row={row()}
+                agentLabel={agentLabels().get(row().agentId ?? "")}
+              />
+            )}
           </For>
           {props.result?.hasMore && rows().length > 0 ? (
             <div class="activity-current-work__feedback">

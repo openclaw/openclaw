@@ -19,6 +19,7 @@ import type {
   ExecApprovalStandingGrant,
   ExecApprovalsNodeSetParams,
 } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   getTerminalTableWidth,
   renderTerminalSafeTable,
@@ -34,19 +35,23 @@ import {
   SESSION_EXEC_OVERRIDES_NOTE,
 } from "../infra/exec-approvals-effective.js";
 import {
+  getLegacyExecApprovalsAgentError,
   redactExecApprovals,
   type ExecApprovalsAgent,
   type ExecApprovalsDefaults,
   type ExecApprovalsFile,
 } from "../infra/exec-approvals.js";
-import { classifyExecAllowlistScope } from "../infra/exec-command-resolution.js";
+import { classifyExecAllowlistScope, hasPathSelector } from "../infra/exec-command-resolution.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { defaultRuntime } from "../runtime.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import { shellEscape } from "../shared/shell-quote.js";
 import {
   EXEC_APPROVALS_STDIN_MAX_BYTES,
   formatCliError,
   readStdin,
+  renderEffectivePolicyTable,
   runApprovalsAction,
 } from "./exec-approvals-cli.shared.js";
 import { loadSnapshotLocal, saveSnapshotLocal } from "./exec-approvals-local.js";
@@ -80,7 +85,6 @@ type ExecApprovalsSnapshot = FileExecApprovalsSnapshot | NativeExecApprovalsSnap
 type ConfigSnapshotLike = {
   config?: OpenClawConfig;
 };
-type ConfigLoadResult = Awaited<ReturnType<typeof loadConfigForApprovalsTarget>>;
 type ApprovalsTargetSource = "gateway" | "node" | "local";
 const APPROVALS_GET_DEFAULT_TIMEOUT_MS = 60_000;
 
@@ -214,22 +218,26 @@ async function saveSnapshotTargeted(params: SaveSnapshotTargetedParams): Promise
       native: params.native,
       baseHash: params.baseHash,
     });
-    next = await loadSnapshot(params.opts, params.nodeId);
-  } else if (params.source === "local") {
-    // Announced at the write, not at target resolution: no-op allowlist edits and
-    // rejected `set` input never reach here and must not claim a write happened.
-    // JSON mode owns stdout: the written snapshot below is the record of the write.
-    if (!params.opts.json) {
-      defaultRuntime.log(theme.muted("Writing approvals for this state root."));
-    }
-    next = await saveSnapshotLocal(params.file, params.baseHash);
+    // The accepted mutation owns this readback until its saved policy can be reported.
+    next = await runOutsideAsyncWorkScope(() => loadSnapshot(params.opts, params.nodeId));
   } else {
-    const { opts, nodeId, file, baseHash } = params;
-    next = (await callGatewayFromCli(
-      nodeId ? "exec.approvals.node.set" : "exec.approvals.set",
-      opts,
-      nodeId ? { nodeId, file, baseHash } : { file, baseHash },
-    )) as ExecApprovalsSnapshot;
+    const legacyAgentError = getLegacyExecApprovalsAgentError(params.file);
+    if (legacyAgentError) {
+      throw new Error(legacyAgentError);
+    }
+    if (params.source === "local") {
+      if (!params.opts.json) {
+        defaultRuntime.log(theme.muted("Writing approvals for this state root."));
+      }
+      next = await saveSnapshotLocal(params.file, params.baseHash);
+    } else {
+      const { opts, nodeId, file, baseHash } = params;
+      next = (await callGatewayFromCli(
+        nodeId ? "exec.approvals.node.set" : "exec.approvals.set",
+        opts,
+        nodeId ? { nodeId, file, baseHash } : { file, baseHash },
+      )) as ExecApprovalsSnapshot;
+    }
   }
   if (params.opts.json) {
     defaultRuntime.writeJson(isFileApprovalsSnapshot(next) ? redactExecApprovals(next) : next, 0);
@@ -427,62 +435,6 @@ async function loadConfigForApprovalsTarget(params: {
   }
 }
 
-function buildEffectivePolicyReport(params: {
-  configLoad: ConfigLoadResult;
-  source: ApprovalsTargetSource;
-  approvals?: ExecApprovalsFile;
-  resolvedDefaults?: Required<ExecApprovalsDefaults>;
-  hostPath: string;
-  nativePolicy: boolean;
-}) {
-  const cfg = params.configLoad.config;
-  const timeoutNote = params.configLoad.timedOut
-    ? "Config fetch timed out. Re-run with a higher --timeout to inspect Effective Policy."
-    : null;
-  if (!params.approvals) {
-    return {
-      scopes: [],
-      note: params.nativePolicy
-        ? "This node enforces a host-native exec policy; OpenClaw approvals-file policy math does not apply."
-        : "Host approvals policy unavailable.",
-    };
-  }
-  if (!cfg) {
-    return {
-      scopes: [],
-      note:
-        timeoutNote ??
-        (params.source === "node"
-          ? "Gateway config unavailable. Node output above shows host approvals state only, and final runtime policy still intersects with gateway tools.exec."
-          : "Config unavailable."),
-    };
-  }
-  if (params.source === "node" && !params.resolvedDefaults) {
-    return {
-      scopes: [],
-      note: "This node does not expose a complete resolved host policy, so Effective Policy is unavailable.",
-    };
-  }
-  return {
-    scopes: collectExecPolicyScopeSnapshots({
-      cfg,
-      approvals: params.approvals,
-      hostPath: params.hostPath,
-      ...(params.source === "node"
-        ? {
-            hostDefaults: params.resolvedDefaults,
-            hostDefaultSource: "node-reported resolved defaults",
-          }
-        : {}),
-    }),
-    note:
-      (params.source === "node"
-        ? "Effective exec policy is the node host approvals policy intersected with gateway tools.exec policy. "
-        : "Effective exec policy is the host approvals policy intersected with requested tools.exec policy. ") +
-      SESSION_EXEC_OVERRIDES_NOTE,
-  };
-}
-
 function renderApprovalsSummary(rows: Array<{ Field: string; Value: string }>, width: number) {
   defaultRuntime.log(isRich() ? theme.heading("Approvals") : "Approvals");
   defaultRuntime.log(
@@ -578,7 +530,7 @@ function renderApprovalsSnapshot(snapshot: ExecApprovalsSnapshot, targetLabel: s
         Agent: agentId,
         Pattern: pattern,
         Scope: classifyExecAllowlistScope(entry),
-        LastUsed: lastUsedAt ? formatTimeAgo(Math.max(0, now - lastUsedAt)) : muted("unknown"),
+        LastUsed: lastUsedAt ? formatTimeAgo(Math.max(0, now - lastUsedAt)) : muted("never"),
       });
     }
   }
@@ -668,7 +620,7 @@ async function loadWritableAllowlistAgent(opts: ExecApprovalsCliOpts) {
       "Host-native node approvals do not support allowlist mutations; use approvals set --node with host-native JSON.",
     );
   }
-  const file = snapshot.file;
+  const file = structuredClone(snapshot.file);
   file.version = 1;
 
   const agent: ExecApprovalsAgent = file.agents?.[agentKey] ?? {};
@@ -697,6 +649,15 @@ function registerAllowlistMutationCommand(params: {
     .action(async (pattern: string, opts: ExecApprovalsCliOpts) => {
       await runApprovalsAction(opts, async () => {
         const trimmedPattern = requireTrimmedNonEmpty(pattern, "Pattern required.");
+        if (
+          params.name === "add" &&
+          /\s/.test(trimmedPattern) &&
+          !hasPathSelector(trimmedPattern)
+        ) {
+          defaultRuntime.error(
+            'Warning: Allowlist patterns match the executable only, not its arguments. If you intended to restrict arguments, use argPattern with "openclaw approvals set". See https://docs.openclaw.ai/tools/exec-approvals#restricting-arguments-with-argpattern',
+          );
+        }
         const context = await loadWritableAllowlistAgent(opts);
         const shouldSave = params.mutate({ ...context, trimmedPattern });
         if (!shouldSave) {
@@ -1018,14 +979,57 @@ export function registerExecApprovalsCli(program: Command) {
           ? { config: null, timedOut: false }
           : await loadConfigForApprovalsTarget({ opts, source });
         const fileSnapshot = isFileApprovalsSnapshot(snapshot) ? snapshot : null;
-        const effectivePolicy = buildEffectivePolicyReport({
-          configLoad,
-          source,
-          approvals: fileSnapshot?.file,
-          resolvedDefaults: fileSnapshot?.resolvedDefaults,
-          hostPath: fileSnapshot?.path ?? "",
-          nativePolicy,
-        });
+        const policyApprovals = fileSnapshot?.file;
+        const resolvedDefaults = fileSnapshot?.resolvedDefaults;
+        const hostPath = fileSnapshot?.path ?? "";
+        const effectivePolicy = (() => {
+          const cfg = configLoad.config;
+          const timeoutNote = configLoad.timedOut
+            ? "Config fetch timed out. Re-run with a higher --timeout to inspect Effective Policy."
+            : null;
+          if (!policyApprovals) {
+            return {
+              scopes: [],
+              note: nativePolicy
+                ? "This node enforces a host-native exec policy; OpenClaw approvals-file policy math does not apply."
+                : "Host approvals policy unavailable.",
+            };
+          }
+          if (!cfg) {
+            return {
+              scopes: [],
+              note:
+                timeoutNote ??
+                (source === "node"
+                  ? "Gateway config unavailable. Node output above shows host approvals state only, and final runtime policy still intersects with gateway tools.exec."
+                  : "Config unavailable."),
+            };
+          }
+          if (source === "node" && !resolvedDefaults) {
+            return {
+              scopes: [],
+              note: "This node does not expose a complete resolved host policy, so Effective Policy is unavailable.",
+            };
+          }
+          return {
+            scopes: collectExecPolicyScopeSnapshots({
+              cfg,
+              approvals: policyApprovals,
+              hostPath,
+              ...(source === "node"
+                ? {
+                    hostDefaults: resolvedDefaults,
+                    hostDefaultSource: "node-reported resolved defaults",
+                  }
+                : {}),
+            }),
+            note:
+              (source === "node"
+                ? "Effective exec policy is the node host approvals policy intersected with gateway tools.exec policy. "
+                : "Effective exec policy is the host approvals policy intersected with requested tools.exec policy. ") +
+              SESSION_EXEC_OVERRIDES_NOTE,
+          };
+        })();
         if (opts.json) {
           const outputSnapshot = fileSnapshot ? redactExecApprovals(fileSnapshot) : snapshot;
           defaultRuntime.writeJson({ ...outputSnapshot, effectivePolicy }, 0);
@@ -1048,26 +1052,7 @@ export function registerExecApprovalsCli(program: Command) {
           defaultRuntime.log(policyMuted(effectivePolicy.note));
           return;
         }
-        const rows = effectivePolicy.scopes.map((summary) => ({
-          Scope: summary.scopeLabel,
-          Requested: `security=${summary.security.requested} (${summary.security.requestedSource})\nask=${summary.ask.requested} (${summary.ask.requestedSource})`,
-          Host: `security=${summary.security.host} (${summary.security.hostSource})\nask=${summary.ask.host} (${summary.ask.hostSource})\naskFallback=${summary.askFallback.effective} (${summary.askFallback.source})`,
-          Effective: `security=${summary.security.effective}\nask=${summary.ask.effective}`,
-          Notes: `${summary.security.note}; ${summary.ask.note}`,
-        }));
-        defaultRuntime.log(
-          renderTerminalSafeTable({
-            width: getTerminalTableWidth(),
-            columns: [
-              { key: "Scope", header: "Scope", minWidth: 12 },
-              { key: "Requested", header: "Requested", minWidth: 24, flex: true },
-              { key: "Host", header: "Host", minWidth: 24, flex: true },
-              { key: "Effective", header: "Effective", minWidth: 16 },
-              { key: "Notes", header: "Notes", minWidth: 20, flex: true },
-            ],
-            rows,
-          }).trimEnd(),
-        );
+        defaultRuntime.log(renderEffectivePolicyTable(effectivePolicy.scopes));
         defaultRuntime.log("");
         defaultRuntime.log(policyMuted(`Precedence: ${effectivePolicy.note}`));
       });
@@ -1208,7 +1193,7 @@ export function registerExecApprovalsCli(program: Command) {
         `\n${theme.heading("Examples:")}\n${formatHelpExamples([
           [
             'openclaw approvals allowlist add "~/Projects/**/bin/rg"',
-            "Allowlist a local binary pattern for the main agent.",
+            "Allowlist a local binary pattern for all agents.",
           ],
           [
             'openclaw approvals allowlist add --agent main --node <id|name|ip> "/usr/bin/uptime"',
@@ -1236,7 +1221,7 @@ export function registerExecApprovalsCli(program: Command) {
         defaultRuntime.log("Already allowlisted.");
         return false;
       }
-      allowlistEntries.push({ pattern: trimmedPattern, lastUsedAt: Date.now() });
+      allowlistEntries.push({ pattern: trimmedPattern });
       agent.allowlist = allowlistEntries;
       file.agents = { ...file.agents, [agentKey]: agent };
       return true;
@@ -1252,7 +1237,27 @@ export function registerExecApprovalsCli(program: Command) {
         (entry) => normalizeOptionalString(entry?.pattern) !== trimmedPattern,
       );
       if (nextEntries.length === allowlistEntries.length) {
-        defaultRuntime.log("Pattern not found.");
+        const matchingAgents = Object.entries(file.agents ?? {})
+          .filter(
+            ([id, otherAgent]) =>
+              id !== agentKey &&
+              otherAgent.allowlist?.some(
+                (entry) => normalizeOptionalString(entry?.pattern) === trimmedPattern,
+              ),
+          )
+          .map(([id]) => id);
+        if (matchingAgents.length === 0) {
+          defaultRuntime.log("Pattern not found.");
+        } else {
+          defaultRuntime.log(
+            terminalText`Pattern not found for agent ${JSON.stringify(agentKey)}.`,
+          );
+          for (const id of matchingAgents) {
+            defaultRuntime.log(
+              terminalText`Found under agent ${JSON.stringify(id)}; rerun with --agent ${shellEscape(id)}.`,
+            );
+          }
+        }
         return false;
       }
       if (nextEntries.length === 0) {
@@ -1280,5 +1285,3 @@ export function registerExecApprovalsCli(program: Command) {
 
   applyParentDefaultHelpAction(approvals);
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

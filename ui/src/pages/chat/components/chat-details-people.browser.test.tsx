@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n/index.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { PaneHeaderPresence } from "../chat-pane-header-view.tsx";
-import { ChatDetailsPeople, ChatDetailsPeopleSummary } from "./chat-details-people.tsx";
+import { ChatDetailsPeople } from "./chat-details-people-list.tsx";
+import { ChatDetailsPeopleSummary } from "./chat-details-people.tsx";
 import "../../../styles.css";
 
 beforeEach(async () => {
@@ -58,9 +59,11 @@ it("keeps desktop viewers at three plus overflow with native activity targets", 
   await view.container.querySelector("openclaw-viewer-facepile")!.updateComplete;
   await expect.poll(() => view.container.querySelectorAll("[data-viewer-id]").length).toBe(3);
   expect(view.getByText("+2")).toBeDefined();
-  view.getByRole("link", { name: "Alex" }).click();
+  const link = view.getByRole("link", { name: "Alex" });
+  link.click();
   expect(navigate).toHaveBeenCalledExactlyOnceWith("alex", "Alex");
   const avatar = view.container.querySelector(".viewer-avatar")!;
-  expect(avatar.getBoundingClientRect().width).toBe(24);
+  expect(avatar.getBoundingClientRect().width).toBe(22);
+  expect(link.getBoundingClientRect().width).toBe(24);
   expect(view.getByText("+2").getBoundingClientRect().width).toBe(28);
 });

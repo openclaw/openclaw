@@ -1,9 +1,9 @@
 // Video Generation Providers.Live.Test.Ts tests cover video generation providers plugin behavior.
+import { readFile } from "node:fs/promises";
 import {
   resolveApiKeyForProvider,
   resolveDefaultAgentDir,
 } from "openclaw/plugin-sdk/agent-runtime";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   registerProviderPlugin,
   requireRegisteredProvider,
@@ -30,8 +30,8 @@ import {
   parseProviderModelMap,
   parseVideoGenerationModelRef,
   redactLiveApiKey,
-  resolveConfiguredLiveVideoModels,
-  resolveLiveVideoAuthStore,
+  resolveConfiguredLiveProviderModels,
+  resolveLiveAuthStore,
   resolveLiveVideoResolution,
 } from "openclaw/plugin-sdk/test-media-generation";
 import type {
@@ -57,6 +57,7 @@ import runwayPlugin from "./runway/index.js";
 import {
   createReferencePng,
   maybeLoadShellEnvForGenerationProviders,
+  withPluginsEnabled,
 } from "./test-support/generation-live-test-helpers.js";
 import togetherPlugin from "./together/index.js";
 import vydraPlugin from "./vydra/index.js";
@@ -161,16 +162,6 @@ const CASES: LiveProviderCase[] = [
 function readPositiveIntegerEnv(raw: string | undefined, fallback: number): number {
   const value = Number.parseInt(raw?.trim() ?? "", 10);
   return Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-function withPluginsEnabled(cfg: OpenClawConfig): OpenClawConfig {
-  return {
-    ...cfg,
-    plugins: {
-      ...cfg.plugins,
-      enabled: true,
-    },
-  };
 }
 
 function createEditReferencePng(): Buffer {
@@ -390,7 +381,9 @@ async function runLiveVideoProviderCase(
   skip: (note: string) => void,
 ): Promise<void> {
   const cfg = withPluginsEnabled(await readLiveTestConfig());
-  const configuredModels = resolveConfiguredLiveVideoModels(cfg);
+  const configuredModels = resolveConfiguredLiveProviderModels(
+    cfg.agents?.defaults?.mediaModels?.video,
+  );
   const agentDir = resolveDefaultAgentDir(cfg as never);
   const attempted: string[] = [];
   const skipped: string[] = [];
@@ -410,7 +403,7 @@ async function runLiveVideoProviderCase(
   }
 
   const hasLiveKeys = collectProviderApiKeys(testCase.providerId).length > 0;
-  const authStore = resolveLiveVideoAuthStore({
+  const authStore = resolveLiveAuthStore({
     requireProfileKeys: REQUIRE_PROFILE_KEYS,
     hasLiveKeys,
   });
@@ -448,6 +441,61 @@ async function runLiveVideoProviderCase(
     modelRef,
   });
   const logPrefix = `[live:video-generation] provider=${testCase.providerId} model=${providerModel}`;
+
+  const runVideoEdit = (reference: GeneratedVideoAsset) =>
+    runLiveVideoAttempt({
+      authLabel,
+      attempted,
+      failures,
+      logPrefix,
+      mode: "videoToVideo",
+      provider,
+      providerId: testCase.providerId,
+      providerModel,
+      request: {
+        provider: testCase.providerId,
+        model: providerModel,
+        prompt: "Rework the reference clip into a brighter, steadier cinematic continuation.",
+        cfg,
+        agentDir,
+        authStore,
+        timeoutMs: LIVE_VIDEO_OPERATION_TIMEOUT_MS,
+        durationSeconds: resolveLiveSmokeDurationSeconds({
+          provider,
+          model: providerModel,
+          inputVideoCount: 1,
+        }),
+        inputVideos: [reference],
+        ...buildLiveCapabilityOverrides({
+          caps: videoToVideoCaps,
+          liveResolution,
+        }),
+      },
+      skipped,
+    });
+
+  const acceptsVideoBuffer = canRunBufferBackedVideoToVideoLiveLane({
+    providerId: testCase.providerId,
+    modelRef,
+  });
+  const modes = provider.catalogByModel?.[providerModel]?.modes;
+  if (modes?.length === 1 && modes[0] === "videoToVideo") {
+    if (testCase.providerId !== "runway" || !acceptsVideoBuffer) {
+      skip(`${modelRef}: not covered by the single local video fixture`);
+      return;
+    }
+    if (RUN_FULL_VIDEO_MODES) {
+      await runVideoEdit({
+        buffer: await readFile(new URL("../ui/public/social-preview-v1.mp4", import.meta.url)),
+        mimeType: "video/mp4",
+        fileName: "reference.mp4",
+      });
+    } else {
+      skipped.push(`${testCase.providerId}: enable full modes for the selected video edit model`);
+    }
+    expectLiveVideoCasePassed(summaryParams);
+    return;
+  }
 
   const generateAttempt = await runLiveVideoAttempt({
     authLabel,
@@ -543,12 +591,7 @@ async function runLiveVideoProviderCase(
     expectLiveVideoCasePassed(summaryParams);
     return;
   }
-  if (
-    !canRunBufferBackedVideoToVideoLiveLane({
-      providerId: testCase.providerId,
-      modelRef,
-    })
-  ) {
+  if (!acceptsVideoBuffer) {
     skipped.push(`${testCase.providerId}:videoToVideo requires remote URL or model-specific input`);
     expectLiveVideoCasePassed(summaryParams);
     return;
@@ -559,41 +602,7 @@ async function runLiveVideoProviderCase(
     return;
   }
 
-  const videoAttempt = await runLiveVideoAttempt({
-    authLabel,
-    attempted,
-    failures,
-    logPrefix,
-    mode: "videoToVideo",
-    provider,
-    providerId: testCase.providerId,
-    providerModel,
-    request: {
-      provider: testCase.providerId,
-      model: providerModel,
-      prompt: "Rework the reference clip into a brighter, steadier cinematic continuation.",
-      cfg,
-      agentDir,
-      authStore,
-      timeoutMs: LIVE_VIDEO_OPERATION_TIMEOUT_MS,
-      durationSeconds: resolveLiveSmokeDurationSeconds({
-        provider,
-        model: providerModel,
-        inputVideoCount: 1,
-      }),
-      inputVideos: [generatedVideo],
-      ...buildLiveCapabilityOverrides({
-        caps: videoToVideoCaps,
-        liveResolution,
-      }),
-    },
-    skipped,
-  });
-  if (videoAttempt.status === "skip" || videoAttempt.status === "failure") {
-    expectLiveVideoCasePassed(summaryParams);
-    return;
-  }
-
+  await runVideoEdit(generatedVideo);
   expectLiveVideoCasePassed(summaryParams);
 }
 

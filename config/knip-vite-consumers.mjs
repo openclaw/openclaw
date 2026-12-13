@@ -10,14 +10,34 @@ export function compileViteConfigConsumers(source, filePath) {
   // Vite config is excluded from Knip's production graph. Model its real
   // runnerImport property reads here without disabling Vite's alias discovery.
   const imports = [];
+  const controlUiVitePath = path.resolve("ui/vite.config.ts");
+  const controlUiViteSource = fs.readFileSync(controlUiVitePath, "utf8");
+  const controlUiChunkingPath = path.resolve("ui/config/control-ui-chunking.ts");
+  // The script-export pass deliberately excludes the UI workspace. Preserve
+  // imports from the build configs without pulling the UI source tree into it.
+  for (const [configPath, configSource] of [
+    [controlUiVitePath, controlUiViteSource],
+    [controlUiChunkingPath, fs.readFileSync(controlUiChunkingPath, "utf8")],
+  ]) {
+    for (const [, names, specifier] of configSource.matchAll(
+      /^\s*import\s*\{([^}]+)\}\s*from\s*["']((?:\.\.\/)+scripts\/[^"'\r\n]+)["'];?/gmu,
+    )) {
+      const target = path.resolve(path.dirname(configPath), specifier);
+      const relative = path
+        .relative(path.dirname(path.resolve(filePath)), target)
+        .replaceAll("\\", "/");
+      imports.push(`import {${names}} from ${JSON.stringify(relative)};`);
+    }
+  }
   for (const [sourcePath, moduleSpecifier] of [
     ["ui/vite.config.ts", "./src/app-route-paths.ts"],
     ["ui/config/control-ui-locales.ts", "../../scripts/lib/control-ui-i18n-catalog.ts"],
   ]) {
     const vitePath = path.resolve(sourcePath);
-    const viteSource = fs.readFileSync(vitePath, "utf8");
+    const viteSource =
+      vitePath === controlUiVitePath ? controlUiViteSource : fs.readFileSync(vitePath, "utf8");
     for (const [, alias, specifier] of viteSource.matchAll(
-      /\bconst\s+\{\s*module(?:\s*:\s*(\w+))?(?:\s*,\s*dependencies)?\s*\}\s*=\s*await\s+runnerImport<\s*typeof import\("([^"\r\n]+)"\)\s*>/gu,
+      /\bconst\s+\{\s*module(?:\s*:\s*(\w+))?(?:\s*,\s*dependencies(?:\s*:\s*\w+)?)?\s*\}\s*=\s*await\s+runnerImport<\s*typeof import\("([^"\r\n]+)"\)\s*>/gu,
     )) {
       if (specifier !== moduleSpecifier) {
         continue;
@@ -42,21 +62,30 @@ export function compileViteConfigConsumers(source, filePath) {
     }
   }
   // Solid's named lazy export is selected by a string rather than a property
-  // read. Derive the edge from the live loader so deleting it stays detectable.
-  const lazyPath = path.resolve("ui/src/components/settings-sidebar-lazy.tsx");
-  const lazySource = fs.readFileSync(lazyPath, "utf8");
-  for (const [, specifier, name] of lazySource.matchAll(
-    /\blazy\(\(\) => import\("([^"\r\n]+)"\),\s*\{\s*export:\s*"(\w+)"/gu,
-  )) {
-    const relative = path
-      .relative(
-        path.dirname(path.resolve(filePath)),
-        path.resolve(path.dirname(lazyPath), specifier),
-      )
-      .replaceAll("\\", "/");
-    imports.push(
-      `import { ${name} as __solidLazy${imports.length} } from ${JSON.stringify(relative)};`,
-    );
+  // read. Derive the edges from every live production loader in the UI so
+  // deleting a loader stays detectable and a new loader needs no registration.
+  const lazyLoaderPattern =
+    /\blazy\(\s*\(\) => import\("([^"\r\n]+)"\),\s*\{\s*export:\s*"(\w+)"/gu;
+  for (const entry of fs.readdirSync("ui/src", { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !/\.tsx?$/u.test(entry.name) || /\.test\.tsx?$/u.test(entry.name)) {
+      continue;
+    }
+    const lazyPath = path.resolve(entry.parentPath, entry.name);
+    const lazySource = fs.readFileSync(lazyPath, "utf8");
+    if (!lazySource.includes("export:")) {
+      continue;
+    }
+    for (const [, specifier, name] of lazySource.matchAll(lazyLoaderPattern)) {
+      const relative = path
+        .relative(
+          path.dirname(path.resolve(filePath)),
+          path.resolve(path.dirname(lazyPath), specifier),
+        )
+        .replaceAll("\\", "/");
+      imports.push(
+        `import { ${name} as __solidLazy${imports.length} } from ${JSON.stringify(relative)};`,
+      );
+    }
   }
   return `${source}\n${imports.join("\n")}`;
 }

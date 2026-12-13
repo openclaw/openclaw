@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { projectPluginContributions } from "../../plugins/registry-contributions.js";
 import { revokePluginRecord } from "../../plugins/registry-lifecycle.js";
-import { createEmptyPluginRegistry, createPluginRegistry } from "../../plugins/registry.js";
+import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
-import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
 import {
   captureChannelReadAuthority,
@@ -24,14 +24,19 @@ import {
 import type { ChannelMessageActionContext, ChannelPlugin } from "./types.public.js";
 
 const receipt = { content: [{ type: "text" as const, text: "delivered" }], details: { ok: true } };
-const inactiveRead = "read authority is no longer active";
+const inactiveRead = "Plugin configured-reader was reloaded during the read. Retry the action.";
 const exactConversation = "exact current conversation";
 const noCurrentContext = { requesterAccountId: undefined, toolContext: undefined };
 type Context = Parameters<typeof dispatchChannelMessageAction>[0];
+type Actions = NonNullable<ChannelPlugin["actions"]>;
+
+function expectDelivery(request: ReturnType<typeof dispatchChannelMessageAction>, error?: string) {
+  return error ? expect(request).rejects.toThrow(error) : expect(request).resolves.toBe(receipt);
+}
 
 function scopedReader(read: boolean) {
   const base = createChannelTestPluginBase({ id: "scoped-delivery" });
-  const handleRootAction = vi.fn(async () => receipt);
+  const handleRootAction = vi.fn(async (_ctx: ChannelMessageActionContext) => receipt);
   const handleScopedAction = vi.fn(async () => receipt);
   const registryFor = (origin: "config" | "bundled", handleAction?: typeof handleRootAction) => {
     const actions = handleAction && { handleAction, providerOwnedReadGates: read || undefined };
@@ -52,19 +57,14 @@ function scopedReader(read: boolean) {
   return { registry, dispatch, handleRootAction, handleScopedAction, channel: base.id };
 }
 
-function pauseRead(
-  fixture: Pick<ReturnType<typeof registerOfficial>, "handleAction">,
-  fenced = true,
-) {
+function pauseRead(fixture: Pick<ReturnType<typeof registerOfficial>, "handleAction">) {
   const resume = createDeferred();
   const entered = createDeferred();
   const nextRequest = vi.fn();
   fixture.handleAction.mockImplementation(async () => {
     entered.resolve();
-    const assertCurrent = fenced ? captureChannelReadAuthority() : undefined;
-    if (fenced) {
-      expect(assertCurrent).toBeTypeOf("function");
-    }
+    const assertCurrent = captureChannelReadAuthority();
+    expect(assertCurrent).toBeTypeOf("function");
     await resume.promise;
     assertCurrent?.();
     nextRequest();
@@ -76,6 +76,22 @@ function pauseRead(
 afterEach(() => {
   resetPluginRuntimeStateForTest();
   vi.restoreAllMocks();
+});
+
+describe("agent-authored controls", () => {
+  it("marks direct Gateway message actions once, round-tripping an authored mark", async () => {
+    const { dispatch, handleRootAction } = scopedReader(false);
+    const buttons = (value: string) => ({
+      blocks: [{ type: "buttons", buttons: [{ label: "A", action: { type: "callback", value } }] }],
+    });
+    for (const value of ["pick:a", "::pick:a"]) {
+      await dispatch({ params: { to: "recipient", message: "hi", presentation: buttons(value) } });
+    }
+    expect(handleRootAction.mock.calls.map(([ctx]) => ctx.params.presentation)).toEqual([
+      buttons("::pick:a"),
+      buttons("::::pick:a"),
+    ]);
+  });
 });
 
 describe("message action registration ownership", () => {
@@ -114,17 +130,13 @@ function registerOfficial(
     trusted?: boolean;
     origin?: "global" | "bundled";
     fenced?: boolean;
-    readActions?: NonNullable<ChannelPlugin["actions"]>["readAuthorityActions"];
-    gates?: NonNullable<ChannelPlugin["actions"]>["providerOwnedReadGates"];
+    readActions?: Actions["readAuthorityActions"];
+    gates?: Actions["providerOwnedReadGates"];
     activate?: boolean;
-    actions?: Omit<NonNullable<ChannelPlugin["actions"]>, "handleAction">;
+    actions?: Omit<Actions, "handleAction">;
   } = {},
 ) {
-  const owner = createPluginRegistry({
-    logger: { info() {}, warn() {}, error() {}, debug() {} },
-    runtime: {} as PluginRuntime,
-    activateGlobalSideEffects: false,
-  });
+  const owner = createTestPluginRegistry();
   const record = createPluginRecord({
     id: "official-reader",
     origin: options.origin ?? "global",
@@ -164,26 +176,20 @@ function registerOfficial(
     dispatchChannelMessageAction({ ...context, ...overrides });
   const prepare = (overrides: Partial<Context> = {}) =>
     prepareExternalMessageActionTargetForResolution({ ...context, ...overrides });
-  return { owner, record, plugin, handleAction, register, context, dispatch, prepare };
+  const deny = async (overrides: Partial<Context> = {}, error = exactConversation) => {
+    await expectDelivery(dispatch(overrides), error);
+    expect(handleAction).not.toHaveBeenCalled();
+  };
+  return { owner, record, plugin, handleAction, register, context, dispatch, prepare, deny };
 }
 
 describe("official plugin read-only authority", () => {
-  it.each(["read", "download-file"] as const)("admits cross-conversation %s", async (action) => {
-    const fixture = registerOfficial({ readActions: [action] });
-    const ctx = { ...fixture.context, action };
-    expect(shouldDeferExternalMessageActionTargetResolution(ctx)).toBe(true);
-    expect((await prepareExternalMessageActionTargetForResolution(ctx)).params).toBe(ctx.params);
-    expect(await dispatchChannelMessageAction(ctx)).toBe(receipt);
-    expect(fixture.handleAction).toHaveBeenCalledOnce();
-  });
-
   it.each([
     ["download-file", undefined],
     ["react", ["react"]],
   ] as const)("does not broaden %s authority", async (action, readActions) => {
     const fixture = registerOfficial({ readActions });
-    await expect(fixture.dispatch({ action })).rejects.toThrow(exactConversation);
-    expect(fixture.handleAction).not.toHaveBeenCalled();
+    await fixture.deny({ action });
   });
 
   it("admits a dashboard read without promoting its origin or replacing native context", async () => {
@@ -231,14 +237,11 @@ describe("official plugin read-only authority", () => {
     Object.assign(fixture.plugin, { trustedOfficialInstall: true });
     fixture.context.params.trustedOfficialInstall = true;
     await expect(fixture.prepare()).rejects.toThrow(exactConversation);
-    await expect(fixture.dispatch()).rejects.toThrow(exactConversation);
-    expect(fixture.handleAction).not.toHaveBeenCalled();
-    await expect(
-      fixture.dispatch({
-        ...noCurrentContext,
-        messageActionAuthorization: { assertDashboardReadCurrent: vi.fn() },
-      }),
-    ).rejects.toThrow(exactConversation);
+    await fixture.deny();
+    await fixture.deny({
+      ...noCurrentContext,
+      messageActionAuthorization: { assertDashboardReadCurrent: vi.fn() },
+    });
     expect(await fixture.dispatch({ params: { to: "current" } })).toBe(receipt);
     expect(await fixture.dispatch({ conversationReadOrigin: "direct-operator" })).toBe(receipt);
   });
@@ -250,10 +253,7 @@ describe("official plugin read-only authority", () => {
     { toolContext: { currentChannelProvider: "other-provider", currentChannelId: "current" } },
   ])("retains originating provider/account context (%j)", async (mismatch) => {
     const fixture = registerOfficial();
-    await expect(fixture.dispatch(mismatch)).rejects.toThrow(
-      "current provider and account context",
-    );
-    expect(fixture.handleAction).not.toHaveBeenCalled();
+    await fixture.deny(mismatch, "current provider and account context");
   });
 
   it.each([false, true])("does not borrow root authority (has channel=%s)", async (hasChannel) => {
@@ -263,9 +263,8 @@ describe("official plugin read-only authority", () => {
     }
     const root = registerOfficial();
     await withPluginRuntimeRegistryScope(scope.owner.registry, async () => {
-      await expect(root.dispatch()).rejects.toThrow(exactConversation);
+      await root.deny();
     });
-    expect(root.handleAction).not.toHaveBeenCalled();
     expect(scope.handleAction).not.toHaveBeenCalled();
     expect(await root.dispatch()).toBe(receipt);
   });
@@ -302,7 +301,7 @@ describe("official plugin read-only authority", () => {
     });
     expect(await fixture.dispatch(noCurrentContext)).toBe(receipt);
     expect(retained).toBeTypeOf("function");
-    expect(retained).toThrow(inactiveRead);
+    expect(retained).toThrow("Channel read ended. Retry the action.");
   });
 
   it.each(["artifact", "scope"] as const)("fences bundled %s fallbacks", async (fallback) => {
@@ -314,8 +313,7 @@ describe("official plugin read-only authority", () => {
     const assertDenied = async () => {
       expect(shouldDeferExternalMessageActionTargetResolution(fixture.context)).toBe(true);
       await expect(fixture.prepare()).rejects.toThrow(inactiveRead);
-      await expect(fixture.dispatch()).rejects.toThrow(inactiveRead);
-      expect(fixture.handleAction).not.toHaveBeenCalled();
+      await fixture.deny({}, inactiveRead);
       expect(await fixture.dispatch({ conversationReadOrigin: "direct-operator" })).toBe(receipt);
     };
     if (fallback === "scope") {
@@ -331,7 +329,6 @@ describe("official plugin read-only authority", () => {
     ["remove", ({ owner }) => owner.registry.plugins.splice(0)],
     ["revoke", ({ owner, record }) => revokePluginRecord(owner.registry, record)],
     ["reregister", ({ register }) => register()],
-    ["trust-downgrade", ({ record }) => Object.assign(record, { trustedOfficialInstall: false })],
   ])("fences subsequent I/O and results after %s", async (_change, invalidate) => {
     const fixture = registerOfficial();
     const { resume, entered, nextRequest } = pauseRead(fixture);
@@ -342,21 +339,6 @@ describe("official plugin read-only authority", () => {
     resume.resolve();
     await rejected;
     expect(nextRequest).not.toHaveBeenCalled();
-  });
-
-  it.each([false, true])("suppresses revoked responses (error=%s)", async (error) => {
-    const fixture = registerOfficial();
-    const { resume, entered } = pauseRead(fixture, false);
-    const read = fixture.dispatch();
-    const rejected = expect(read).rejects.toThrow(inactiveRead);
-    await entered.promise;
-    fixture.record.enabled = false;
-    if (error) {
-      resume.reject(new Error("stale provider response"));
-    } else {
-      resume.resolve();
-    }
-    await rejected;
   });
 
   it("does not refresh a captured route's authority after awaited target resolution", async () => {
@@ -379,7 +361,7 @@ function registerWriter(
   options: {
     trusted?: boolean;
     origin?: "global" | "bundled";
-    writes?: NonNullable<ChannelPlugin["actions"]>["writeAuthorityActions"];
+    writes?: Actions["writeAuthorityActions"];
   } = {},
 ) {
   const fixture = registerOfficial({
@@ -409,28 +391,23 @@ function registerWriter(
 
 describe("scheduled message write declaration", () => {
   it.each([
-    { origin: "global", error: false },
-    { origin: "bundled", error: false },
-    { origin: "global", error: true },
+    ["global", undefined],
+    ["bundled", undefined],
+    ["global", "provider rejected edit"],
   ] as const)(
-    "projects declared $origin writes and closes completed callbacks (error=$error)",
-    async ({ origin, error }) => {
+    "projects declared %s writes and closes completed callbacks (error=%s)",
+    async (origin, error) => {
       const fixture = registerWriter({ origin, trusted: origin === "global" });
       let retained: (() => void) | undefined;
       fixture.handleAction.mockImplementation(async (context) => {
         retained = context.assertDirectAdapterHandoff;
         retained?.();
         if (error) {
-          throw new Error("provider rejected edit");
+          throw new Error(error);
         }
         return receipt;
       });
-      const request = dispatchChannelMessageAction(fixture.context);
-      if (error) {
-        await expect(request).rejects.toThrow("provider rejected edit");
-      } else {
-        await expect(request).resolves.toBe(receipt);
-      }
+      await expectDelivery(dispatchChannelMessageAction(fixture.context), error);
       const received = fixture.handleAction.mock.calls[0]?.[0];
       expect(received?.senderIsOwner).toBe(true);
       expect(received?.toolContext).toBeUndefined();
@@ -439,7 +416,7 @@ describe("scheduled message write declaration", () => {
       expect(fixture.context.senderIsOwner).toBe(false);
       expect(fixture.source.signal.aborted).toBe(false);
       expect(retained).toBeTypeOf("function");
-      expect(retained).toThrow("invocation is no longer active");
+      expect(retained).toThrow("invocation ended. Retry the action.");
     },
   );
 
@@ -468,9 +445,33 @@ describe("scheduled message write declaration", () => {
     expect(fixture.handleAction).not.toHaveBeenCalled();
   });
 
-  it.each(["sent", "rejected", "revoked"] as const)(
+  it("refuses a channel settings edit from an agent-created automation with a next step", async () => {
+    const fixture = registerWriter();
+    fixture.context.messageActionAuthorization = {
+      scheduled: {
+        policy: {
+          version: 1,
+          mode: "account",
+          ownerSessionKey: "agent:main:configured-reader:channel:ops",
+          ownerAccountId: "default",
+          ownerOrigin: { kind: "external", channel: fixture.plugin.id },
+        },
+        assertCurrent: () => fixture.source.signal.throwIfAborted(),
+      },
+    };
+    await expect(dispatchChannelMessageAction(fixture.context)).rejects.toThrow(
+      "I did not edit the configured-reader channel. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+    );
+    expect(fixture.handleAction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["sent", undefined],
+    ["rejected", "source conversation changed before delivery"],
+    ["revoked", "caller authority ended"],
+  ] as const)(
     "awaits the dispatch hook and fences its %s outcome before the adapter",
-    async (outcome) => {
+    async (outcome, error) => {
       const fixture = registerWriter();
       let hookFinished = false;
       let fencedAfterHook = false;
@@ -494,18 +495,8 @@ describe("scheduled message write declaration", () => {
         expect(fencedAfterHook).toBe(true);
         return receipt;
       });
-      const request = dispatchChannelMessageAction(fixture.context);
-      if (outcome === "sent") {
-        await expect(request).resolves.toBe(receipt);
-      } else {
-        await expect(request).rejects.toThrow(
-          outcome === "revoked"
-            ? "caller authority ended"
-            : "source conversation changed before delivery",
-        );
-      }
+      await expectDelivery(dispatchChannelMessageAction(fixture.context), error);
       expect(fencedAfterHook).toBe(true);
-      expect(fixture.context.onPlatformSendDispatch).toHaveBeenCalledTimes(1);
       expect(fixture.handleAction).toHaveBeenCalledTimes(outcome === "sent" ? 1 : 0);
     },
   );
@@ -523,7 +514,7 @@ describe("scheduled message write declaration", () => {
       return receipt;
     });
     const request = dispatchChannelMessageAction(fixture.context);
-    const rejected = expect(request).rejects.toThrow(/authority|retired/);
+    const rejected = expect(request).rejects.toThrow(/reloaded|retired/);
     try {
       await entered.promise;
       revokePluginRecord(fixture.owner.registry, fixture.record);

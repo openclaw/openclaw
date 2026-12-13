@@ -17,6 +17,8 @@ The trusted ClawHub and Vercel release toolchains are separate exceptions: `.git
 
 These projects do not inherit root pnpm overrides. The Vercel project uses approved, version-scoped npm overrides for vulnerable upstream pins; remove each override when its owning dependency accepts a fixed version. Lock audits cover resolved package identities, not code already bundled into upstream CLI artifacts.
 
+Both release-tool locks still pin tar 7.5.22, and `pnpm deps:vuln:gate` keeps recording the December 2026 tar advisories (CVE-2026-140252 and the related symlink, PAX, and NUL advisories) against them. Forcing tar 8.0.5 breaks the pinned Vercel CLI: `@mapbox/node-pre-gyp`, `@vercel/fun`, and `@vercel/container` use the version 7 streaming parser and the removed `sync: true` extract option. Neither lock ships in an OpenClaw package, but downstream scans of the release-tool locks still fail with those advisories until the pinned Vercel CLI and ClawHub CLI move to versions built on tar 8.
+
 ## Check dependency advisories
 
 Ordinary pull-request, push, and scheduled CI do not run the production dependency audit. The `security-fast` job runs it only for `workflow_dispatch` IDs beginning with `full-release-validation-` or `release-native-android-`. These release checks and the optional production audit pre-commit hook print audit findings and turn every audit failure into a warning with exit code 0, including unavailable or invalid advisory data. Dependency advisories never block CI, local commits, or release verification.
@@ -57,13 +59,17 @@ Neither path publishes a lockfile:
 
 ### Archive compression
 
-OpenClaw's runtime builds bundle `tar` so installed packages carry the same archive implementation as source builds. The pinned `minizlib` dependency is patched to let Node's zlib concatenate its output without temporarily replacing the global `Buffer.concat` function. This preserves gzip backup and artifact support in runtimes with read-only built-ins, and avoids a process-wide patch on Node and Bun.
+OpenClaw imports the public `tar/raw` entry and bundles it so installed packages carry the same archive implementation as source builds. tar 8 drives `node:zlib` directly and has no runtime dependencies, so the `tar` → `minizlib` dependency edge is gone. Keep tar runtime bundling.
 
-The `tar` patch selects its published unbundled entry points so its embedded copy of `minizlib` cannot bypass that repair. Remove both patches when an upstream release provides the same behavior; keep the runtime bundling until the published dependency also contains the fix.
+`minizlib` remains in development tooling through Sigstore's signing dependencies: `@sigstore/sign` → `make-fetch-happen` → `minipass-fetch` → `minizlib`. OpenClaw uses Sigstore for provenance verification, whose TUF client uses native `fetch` instead of that compression path. OpenClaw does not use the signing path and no longer patches `minizlib`.
+
+tar 8's create-side gzip keeps the portable output the templates rely on: the pack's `portable` option sets the gzip OS byte to `255` (unknown) and omits host-specific header fields, so template archives stay byte-identical across builds.
 
 ## Validate npm dependency graphs
 
 The npm-lock checker generates `package-lock.json` in a temporary directory, applies workspace overrides, and rejects any generated registry version absent from `pnpm-lock.yaml`. It preserves `optional` metadata and verifies that every declared `os`, `cpu`, and `libc` constraint matches the pnpm lock. It does not write a lockfile into the checkout.
+
+When a registry mirror supplies only SHA1 metadata, the generator carries the unique SHA512 pin for the exact resolved package name and version from `pnpm-lock.yaml` into the temporary npm lock. Missing or ambiguous pins fail; conflicting strong hashes are not replaced. This preserves the expected archive hash for subsequent download validation, rather than treating the mirror's SHA1 metadata as proof of the archive bytes.
 
 ```bash
 # Root and every publishable package

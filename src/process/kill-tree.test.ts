@@ -70,6 +70,8 @@ function mockProcessGroup(pid: number, pgid = pid) {
 
 type ProcFixture = {
   children?: number[];
+  /** Process group id; defaults to the pid itself. */
+  pgid?: number;
   ppid?: number;
   starttime?: string | (() => string);
   status?: () => string;
@@ -82,12 +84,26 @@ const grandchildPid = rootPid + 2;
 const foreignPid = rootPid + 3;
 
 function mockProcTree(nodes: Record<number, ProcFixture>) {
+  const listTasks = opendirSyncMock.getMockImplementation();
+  opendirSyncMock.mockImplementation((dir: string) => {
+    if (dir !== "/proc") {
+      return listTasks?.(dir);
+    }
+    const entries = ["self", ...Object.keys(nodes)];
+    return {
+      readSync: () => (entries.length ? { name: entries.shift() } : null),
+      closeSync: vi.fn(),
+    };
+  });
   readFileSyncMock.mockImplementation((filePath: string) => {
     const match = filePath.match(/^\/proc\/(\d+)\/(stat|status|task\/\d+\/children)$/);
     const pid = Number(match?.[1]);
     const node = nodes[pid];
-    if (!match || !node) {
+    if (!match) {
       throw new Error("unexpected proc path");
+    }
+    if (!node) {
+      throw Object.assign(new Error("process exited"), { code: "ENOENT" });
     }
     if (match[2] === "status") {
       if (!node.status) {
@@ -103,7 +119,7 @@ function mockProcTree(nodes: Record<number, ProcFixture>) {
       throw new Error("process identity unavailable");
     }
     // proc(5) places ppid at field 4 and starttime at field 22, after comm.
-    return `${pid} (fixture) S ${node.ppid ?? 1} ${pid} ${pid} 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 ${starttime} 0`;
+    return `${pid} (fixture) S ${node.ppid ?? 1} ${node.pgid ?? pid} ${pid} 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 ${starttime} 0`;
   });
 }
 
@@ -277,6 +293,101 @@ describe("killProcessTree", () => {
     expectSignals([-4545], ["SIGTERM", "SIGKILL"]);
     expect(spawnSyncMock).not.toHaveBeenCalled();
     expect(readFileSyncMock).not.toHaveBeenCalledWith("/proc/-4545/status", "utf8");
+  });
+
+  function denyGroupSignals(code = "EPERM") {
+    killSpy.mockImplementation((target) => {
+      if (target < 0) {
+        throw Object.assign(new Error("group signal refused"), { code });
+      }
+      return true;
+    });
+  }
+
+  function detachedGroup() {
+    mockProcTree({
+      [rootPid]: { starttime: "100", children: [childPid, foreignPid] },
+      [childPid]: { starttime: "101", ppid: rootPid, pgid: rootPid },
+      // A child that moved to its own group is not a member of the selected group.
+      [foreignPid]: { starttime: "103", ppid: rootPid, pgid: foreignPid },
+    });
+  }
+
+  it("on Linux signals each group member when a sandbox denies the group signal", async () => {
+    denyGroupSignals();
+    detachedGroup();
+    signalProcessTree(rootPid, "SIGTERM", { detached: true });
+    expect(signalCalls(killSpy)).toEqual([
+      [-rootPid, "SIGTERM"],
+      [childPid, "SIGTERM"],
+      [rootPid, "SIGTERM"],
+    ]);
+    expect(killSpy).not.toHaveBeenCalledWith(foreignPid, expect.anything());
+  });
+
+  it("on Linux escalates member by member while group signals stay denied", async () => {
+    denyGroupSignals();
+    detachedGroup();
+    killProcessTree(rootPid, { graceMs: 10, detached: true });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(signalCalls(killSpy)).toEqual([
+      [-rootPid, "SIGTERM"],
+      [childPid, "SIGTERM"],
+      [rootPid, "SIGTERM"],
+      [-rootPid, "SIGKILL"],
+      [childPid, "SIGKILL"],
+      [rootPid, "SIGKILL"],
+    ]);
+  });
+
+  it("on Linux settles a denied group after its SIGTERM-resistant member exits", async () => {
+    denyGroupSignals();
+    const nodes: Record<number, ProcFixture> = {
+      [rootPid]: { starttime: "100", children: [childPid, foreignPid] },
+      [childPid]: { starttime: "101", ppid: rootPid, pgid: rootPid },
+      [foreignPid]: { starttime: "103", ppid: rootPid, pgid: foreignPid },
+    };
+    mockProcTree(nodes);
+    const termination = killProcessTree(rootPid, { graceMs: 10, detached: true });
+    // The leader exits on SIGTERM; its child ignores it, is reparented, and keeps the group.
+    delete nodes[rootPid];
+    nodes[childPid] = { ...nodes[childPid], ppid: 1 };
+    expect(termination?.exited()).toBe(false);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(signalCalls(killSpy)).toEqual([
+      [-rootPid, "SIGTERM"],
+      [childPid, "SIGTERM"],
+      [rootPid, "SIGTERM"],
+      [-rootPid, "SIGKILL"],
+      [childPid, "SIGKILL"],
+    ]);
+    expect(killSpy).not.toHaveBeenCalledWith(foreignPid, expect.anything());
+    delete nodes[childPid];
+    expect(termination?.exited()).toBe(true);
+  });
+
+  it("does not confirm a denied group exited while procfs inspection is inconclusive", () => {
+    denyGroupSignals();
+    const nodes: Record<number, ProcFixture> = {
+      [foreignPid]: { pgid: foreignPid },
+    };
+    mockProcTree(nodes);
+    const termination = killProcessTree(rootPid, { graceMs: 10, detached: true });
+
+    expect(termination?.exited()).toBe(false);
+    nodes[foreignPid] = { pgid: foreignPid, starttime: "103" };
+    expect(termination?.exited()).toBe(true);
+  });
+
+  it.each([
+    ["linux", "ESRCH"],
+    ["darwin", "EPERM"],
+  ] as const)("on %s keeps a refused group signal group-only (%s)", async (os, code) => {
+    platform.mockReturnValue(os);
+    denyGroupSignals(code);
+    detachedGroup();
+    signalProcessTree(rootPid, "SIGTERM", { detached: true });
+    expect(signalCalls(killSpy)).toEqual([[-rootPid, "SIGTERM"]]);
   });
 
   it("on Linux does not escalate a single-thread zombie", async () => {
@@ -589,24 +700,37 @@ describe("killProcessTree", () => {
     expectSignals([9999], ["SIGTERM", "SIGKILL"]);
   });
 
-  it("rescans a PTY session for job-control groups created after the first snapshot", async () => {
-    killSpy.mockReturnValue(true);
-    spawnSyncMock
-      .mockReturnValueOnce({ status: 0, stdout: "ttys001\n" })
-      .mockReturnValueOnce({ status: 0, stdout: "9000 9000\n9001 9001\n" })
-      .mockReturnValueOnce({ status: 0, stdout: "9002 9002\n" });
-    platform.mockReturnValue("darwin");
-    signalPtySessionTree(9000, "SIGKILL");
-    expect(spawnSyncMock).toHaveBeenCalledTimes(3);
-    expect(spawnSyncMock.mock.calls[1]?.[1]).toEqual(["-t", "ttys001", "-o", "pid=,pgid="]);
-    expect(spawnSyncMock.mock.calls[2]?.[1]).toEqual(spawnSyncMock.mock.calls[1]?.[1]);
-    expect(killSpy).toHaveBeenCalledWith(-9002, "SIGKILL");
-    expect(killSpy).toHaveBeenCalledWith(9002, "SIGKILL");
-    const leaderGroupCall = killSpy.mock.calls.findIndex((call: unknown[]) => call[0] === -9000);
-    expect(spawnSyncMock.mock.invocationCallOrder[2]).toBeLessThan(
-      killSpy.mock.invocationCallOrder[leaderGroupCall]!,
-    );
-  });
+  it.each(["darwin", "linux"] as const)(
+    "on %s rescans only the PTY session for new job-control groups",
+    async (os) => {
+      killSpy.mockReturnValue(true);
+      platform.mockReturnValue(os);
+      if (os === "darwin") {
+        spawnSyncMock.mockReturnValueOnce({ status: 0, stdout: "ttys001\n" });
+      }
+      const sid = os === "linux" ? " 9000" : "";
+      spawnSyncMock
+        .mockReturnValueOnce({ status: 0, stdout: `9000 9000${sid}\n9001 9001${sid}\n` })
+        .mockReturnValueOnce({ status: 0, stdout: `9002 9002${sid}\n` });
+      signalPtySessionTree(9000, "SIGKILL");
+      const firstScan = os === "darwin" ? 1 : 0;
+      expect(spawnSyncMock).toHaveBeenCalledTimes(firstScan + 2);
+      expect(spawnSyncMock.mock.calls[firstScan]?.[1]).toEqual(
+        os === "darwin"
+          ? ["-t", "ttys001", "-o", "pid=,pgid="]
+          : ["-s", "9000", "-o", "pid=,pgid=,sid="],
+      );
+      expect(spawnSyncMock.mock.calls[firstScan + 1]?.[1]).toEqual(
+        spawnSyncMock.mock.calls[firstScan]?.[1],
+      );
+      expect(killSpy).toHaveBeenCalledWith(-9002, "SIGKILL");
+      expect(killSpy).toHaveBeenCalledWith(9002, "SIGKILL");
+      const leaderGroupCall = killSpy.mock.calls.findIndex((call: unknown[]) => call[0] === -9000);
+      expect(spawnSyncMock.mock.invocationCallOrder[firstScan + 1]).toBeLessThan(
+        killSpy.mock.invocationCallOrder[leaderGroupCall]!,
+      );
+    },
+  );
 
   it("on Windows exposes taskkill completion", async () => {
     const child = taskkillChild();

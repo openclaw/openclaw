@@ -1,4 +1,5 @@
 import type { PhotoSize } from "grammy/types";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import * as ssrf from "openclaw/plugin-sdk/ssrf-runtime";
 import { afterEach, beforeAll, beforeEach, expect, vi, type Mock } from "vitest";
@@ -36,14 +37,6 @@ function createFetchMockHandle(): FetchMockHandle {
   }) as FetchMockHandle;
 }
 
-export async function createBotHandler(): Promise<{
-  handler: (ctx: Record<string, unknown>) => Promise<void>;
-  replySpy: ReturnType<typeof vi.fn>;
-  runtimeError: ReturnType<typeof vi.fn>;
-}> {
-  return createBotHandlerWithOptions({});
-}
-
 export async function createBotHandlerWithOptions(options: {
   proxyFetch?: typeof fetch;
   runtimeLog?: ReturnType<typeof vi.fn>;
@@ -63,6 +56,7 @@ export async function createBotHandlerWithOptions(options: {
   const config = harness.telegramBotDepsForTest.getRuntimeConfig();
   setRuntimeConfigSnapshot(config);
   await createTelegramBotRef({
+    buildContext: buildChannelInboundEventContext,
     token: "tok",
     // Production always constructs the bot from getMe(), so inbound handlers may
     // resolve the bot user id from botInfo when a test ctx carries only a username.

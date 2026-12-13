@@ -1,8 +1,9 @@
 import { once } from "node:events";
-import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
-import { connect, type Socket } from "node:net";
+import { createServer, IncomingMessage, request, ServerResponse } from "node:http";
+import { connect, Socket } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
+import { nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { runWithGatewayHttpWorkAdmission } from "../gateway/server/http-work-admission.js";
 import {
   beginWebhookRequestPipelineOrReject,
@@ -14,10 +15,26 @@ import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission
 import { createDeferredCore } from "../shared/deferred.js";
 import { installRequestBodyLimitGuard } from "./http-body.js";
 import {
+  createHttpRequestAbortSignal,
   runHttpConnectionRequest,
   sendHttpRequestRejection,
   waitForHttpRequestRejection,
 } from "./http-request-lifecycle.js";
+
+it("cancels a finishing response after Node detaches the request socket", () => {
+  const socket = new Socket();
+  const req = new IncomingMessage(socket);
+  const res = new ServerResponse(req);
+  const abort = createHttpRequestAbortSignal(req, res);
+  try {
+    Object.defineProperty(req, "socket", { value: null });
+    res.emit("finish");
+    expect(abort.signal.aborted).toBe(true);
+  } finally {
+    abort.cleanup();
+    socket.destroy();
+  }
+});
 
 const maxBytes = 256 * 1024;
 const chunks = ['{"text":"', "x".repeat(1024 * 1024 + 1), '"}'];
@@ -421,9 +438,7 @@ describe("bounded HTTP rejection transport", () => {
               postHeaders(`Content-Length: ${maxBytes + 1}`),
           );
           await started.promise;
-          await new Promise<void>((resolve) => {
-            setImmediate(resolve);
-          });
+          await nextEventLoopTurn();
           expect(dispatched).toEqual(["/first"]);
           if (mode === "async handler") {
             release.resolve();

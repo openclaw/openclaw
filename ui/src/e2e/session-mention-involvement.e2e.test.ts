@@ -31,7 +31,10 @@ function session(key: string, label: string, actor: typeof ada, age: number) {
   };
 }
 const home = session(homeKey, "My work", bob, 120_000);
-const mentioned = session(sessionKey, "Design review", ada, 60_000);
+const mentioned = {
+  ...session(sessionKey, "Design review", ada, 60_000),
+  sharingRole: "viewer",
+};
 const list = (rows: unknown[]) => ({ ...sessionsListResponse(rows), owners: [ada, bob] });
 
 function withSession(
@@ -55,6 +58,7 @@ function withSession(
         ],
         ...(collaboration
           ? {
+              operatorScopes: ["operator.sessions.read"],
               presenceUsers: [{ self: true, id: bob.id, identity: bob.identity, name: bob.label }],
             }
           : {}),
@@ -86,7 +90,7 @@ suite.define(() => {
       ).toHaveCount(0);
     }));
 
-  it("refreshes an involving-me list on mention and offers reversible personal hiding", () =>
+  it("lets a session reader reversibly hide a foreign mentioned session from Involving me", () =>
     withSession(
       true,
       async (page, gateway, target) => {
@@ -115,7 +119,8 @@ suite.define(() => {
         await expectBrowser(target).toBeVisible();
 
         const hiddenMentioned = { ...mentioned, hiddenFromInvolvingMe: true };
-        const setHidden = async (hidden: boolean) => {
+        const setHidden = async (hidden: boolean, reject = false) => {
+          const sent = (await gateway.getRequests("sessions.setInvolvement")).length;
           await target.hover();
           await target.click({ button: "right" });
           if (!hidden) {
@@ -129,21 +134,39 @@ suite.define(() => {
 
           await gateway.deferNext("sessions.setInvolvement");
           await action.click();
-          const request = await gateway.waitForRequest(
-            "sessions.setInvolvement",
-            hidden ? undefined : { after: 1 },
-          );
+          const request = await gateway.waitForRequest("sessions.setInvolvement", { after: sent });
           expect(request.params).toMatchObject({
             key: sessionKey,
             expectedSessionId: mentioned.sessionId,
             hidden,
           });
+          if (hidden) {
+            await expectBrowser(target).toHaveCount(0);
+            if (reject) {
+              const neighbor = page.locator(`[data-session-key="${homeKey}"] a`).first();
+              await neighbor.focus();
+              await gateway.rejectDeferred("sessions.setInvolvement", {
+                code: "UNAVAILABLE",
+                message: "Personal visibility could not be saved.",
+              });
+              await expectBrowser(
+                page.locator(".app-toast-lane--top-right .app-toast"),
+              ).toContainText("Personal visibility could not be saved.");
+              await expectBrowser(target).toBeVisible();
+              await expectBrowser(neighbor).toBeFocused();
+              return;
+            }
+          } else {
+            // All owners never loses the row when a personal choice changes.
+            await expectBrowser(target).toBeVisible();
+          }
           await gateway.setSessionsListResponse(list([home, hidden ? hiddenMentioned : mentioned]));
           if (hidden) {
             await gateway.setMethodResponse("sessions.list", list([home]));
           }
           await gateway.resolveDeferred("sessions.setInvolvement", { ok: true });
         };
+        await setHidden(true, true);
         await setHidden(true);
         await expectBrowser(target).toHaveCount(0);
         await gateway.setMethodResponse("sessions.list", list([home, hiddenMentioned]));
@@ -152,7 +175,7 @@ suite.define(() => {
         await setHidden(false);
         await chooseFilter("involving-me");
         await expectBrowser(target).toBeVisible();
-        expect(await gateway.getRequests("sessions.setInvolvement")).toHaveLength(2);
+        expect(await gateway.getRequests("sessions.setInvolvement")).toHaveLength(3);
         await page.reload();
         await waitForSessionRosterHydration(page);
         await expectBrowser(target).toBeVisible();

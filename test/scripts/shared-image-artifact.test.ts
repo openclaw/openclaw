@@ -1,10 +1,16 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import {
+  evaluateWorkflow,
+  readWorkflow,
+  requiredWorkflowStep,
+  type WorkflowStep,
+} from "./ci-workflow.test-support.js";
 
 const temps = useAutoCleanupTempDirTracker(afterEach);
 const HELPER = resolve("scripts/docker/shared-image-artifact.sh");
@@ -16,6 +22,7 @@ const ARTIFACT_ID = "789";
 const ARTIFACT_NAME = "docker-e2e-shared-images-release-aabbccddeeff-123456-2";
 const ARTIFACT_RUN_ATTEMPT = "2";
 const ARTIFACT_RUN_ID = "123456";
+const CRON_REQUESTER_IMAGE = `openclaw-cron-requester-browser:${"e".repeat(64)}`;
 const IMAGE_REFS = ["openclaw-docker-e2e-bare:pkg-test", "openclaw-docker-e2e-functional:pkg-test"];
 
 function imageId(ref: string): string {
@@ -24,7 +31,9 @@ function imageId(ref: string): string {
 
 // Docker config IDs are fixture data; the production archive digest stays independently checked.
 const imageIds = Object.fromEntries(
-  IMAGE_REFS.flatMap((ref) => [ref, `mismatch:${ref}`]).map((ref) => [ref, imageId(ref)]),
+  [...IMAGE_REFS, CRON_REQUESTER_IMAGE]
+    .flatMap((ref) => [ref, `mismatch:${ref}`])
+    .map((ref) => [ref, imageId(ref)]),
 );
 
 function runHelper(
@@ -49,6 +58,7 @@ function verifyUploadedArtifact(
   params: {
     artifactDigest?: string;
     env?: NodeJS.ProcessEnv;
+    json?: boolean;
   } = {},
 ) {
   return spawnSync(
@@ -62,6 +72,7 @@ function verifyUploadedArtifact(
       params.artifactDigest ?? ARTIFACT_DIGEST,
       ARTIFACT_RUN_ID,
       ARTIFACT_RUN_ATTEMPT,
+      ...(params.json ? ["--json"] : []),
     ],
     {
       encoding: "utf8",
@@ -111,6 +122,7 @@ function expectRejectedUpload(
   writeFileSync(fixture.ghLog, "");
   const result = verifyUploadedArtifact(fixture, options);
   expect(result.status).not.toBe(0);
+  expect(result.stdout).toBe("");
   expect(result.stderr).toContain(message);
   expect(readFileSync(fixture.ghLog, "utf8").trim().split("\n")).toHaveLength(calls);
   expect(result.stderr).not.toContain("retrying");
@@ -166,7 +178,8 @@ if (tool === "docker") {
   }
 } else if (tool === "gh") {
   if (args.shift() !== "api") fail("unexpected gh invocation");
-  let method, endpoint;
+  let method = "GET";
+  let endpoint;
   while (args.length) {
     const arg = args.shift();
     if (arg === "--method") method = args.shift();
@@ -184,12 +197,12 @@ if (tool === "docker") {
   if (count <= Number(env["FAKE_GH_" + kind.toUpperCase() + "_FAILURES"] || 0)) {
     emit("partial " + kind + " response\\n");
     console.error(env["FAKE_GH_" + kind.toUpperCase() + "_ERROR"] || "gh: request failed");
-    process.exit(1);
+    process.exit(Number(env.FAKE_GH_EXIT_STATUS || 1));
   }
   const value = kind === "artifact" ? {
     id: Number(env.FAKE_ARTIFACT_ID), name: env.FAKE_ARTIFACT_NAME,
     expired: env.FAKE_ARTIFACT_EXPIRED === "true", digest: "sha256:" + env.FAKE_ARTIFACT_DIGEST,
-    workflow_run: { id: Number(env.FAKE_ARTIFACT_RUN_ID) },
+    workflow_run: { id: Number(env.FAKE_ARTIFACT_RUN_ID) }, expires_at: "2030-01-01T00:00:00Z",
   } : { id: Number(env.FAKE_ATTEMPT_RUN_ID), run_attempt: Number(env.FAKE_ARTIFACT_RUN_ATTEMPT) };
   emit((kind === "artifact" && env.FAKE_ARTIFACT_JSON || JSON.stringify(value)) + "\\n");
 }
@@ -260,16 +273,178 @@ function expectRejectedLoad(
 }
 
 describe("shared Docker image artifacts", () => {
-  it("binds uploaded artifacts to the exact service tuple and producer attempt", () => {
+  it("prevents shared image preparation from writing Actions caches", () => {
+    const job = readWorkflow(".github/workflows/openclaw-live-and-e2e-checks-reusable.yml").jobs
+      .prepare_docker_e2e_image;
+    expect(job["cache-mode"]).toBe("read");
+  });
+
+  it("requires the browser image only for executing cron requester lanes", () => {
+    const steps: WorkflowStep[] = readWorkflow(
+      ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
+    ).jobs.prepare_docker_e2e_image.steps;
+    const command = expectDefined(
+      requiredWorkflowStep(steps, "Plan Docker E2E images").run,
+      "image planning command",
+    );
+    for (const [lanes, prepareOnly, expected] of [
+      ["onboard", "false", "0"],
+      ["published-upgrade-survivor", "false", "1"],
+      ["", "false", "1"],
+      ["", "true", "1"],
+    ] as const) {
+      const root = temps.make("openclaw-cron-requester-image-plan-");
+      symlinkSync(resolve("."), join(root, ".release-harness"), "dir");
+      const output = join(root, "output");
+      const result = spawnSync("bash", ["-ec", command], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          LANES: lanes,
+          PREPARE_ONLY: prepareOnly,
+          INCLUDE_RELEASE_PATH_SUITES: "true",
+          INCLUDE_OPENWEBUI: "false",
+          RELEASE_TEST_PROFILE: "full",
+          OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "openclaw@2026.12.7",
+          OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: "openclaw@2026.12.7",
+          OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS: "cron-requester-admission",
+          GITHUB_OUTPUT: output,
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain(`needs_cron_requester_image=${expected}\n`);
+    }
+  });
+
+  it("rejects unsupported cron requester image sources before preparation", () => {
+    const steps: WorkflowStep[] = readWorkflow(
+      ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
+    ).jobs.prepare_docker_e2e_image.steps;
+    const refusal = requiredWorkflowStep(steps, "Validate cron requester image source");
+    expect(steps.indexOf(refusal)).toBeLessThan(
+      steps.indexOf(requiredWorkflowStep(steps, "Build full release candidate request")),
+    );
+    for (const [selected, policy, artifact, prepareOnly, rejected] of [
+      ["1", "no-push-artifact", "", false, false],
+      ["1", "existing-only", "", false, true],
+      ["1", "no-push-artifact", "123", false, true],
+      ["1", "no-push-artifact", "", true, true],
+      ["0", "existing-only", "123", true, false],
+    ] as const) {
+      expect(
+        evaluateWorkflow(`\${{ ${refusal.if} }}`, {
+          inputs: {
+            shared_image_policy: policy,
+            shared_image_artifact_id: artifact,
+            prepare_only: prepareOnly,
+          },
+          steps: { plan: { outputs: { needs_cron_requester_image: selected } } },
+        }),
+      ).toBe(rejected);
+    }
+    const result = spawnSync("bash", ["-ec", expectDefined(refusal.run, "refusal command")], {
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("requires a freshly prepared no-push image artifact");
+  });
+
+  it("transports the selected cron requester image through the strict archive owner", () => {
+    const workflow = readFileSync(
+      resolve(".github/workflows/openclaw-live-and-e2e-checks-reusable.yml"),
+      "utf8",
+    );
+    const expectedRefs = [...IMAGE_REFS, CRON_REQUESTER_IMAGE];
+    for (const marker of [
+      "run: &docker_e2e_image_load_run |",
+      "- name: Pack Docker E2E image artifact",
+    ]) {
+      const section = workflow.slice(workflow.indexOf(marker));
+      const arrays = expectDefined(
+        section.match(/ {10}images=\(\)[\s\S]*?(?= {10}OPENCLAW_SHARED_IMAGE_)/)?.[0],
+        "image archive reference array",
+      );
+      const result = spawnSync("bash", ["-ec", `${arrays}\nprintf '%s\\n' "\${images[@]}"`], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          BARE_IMAGE: IMAGE_REFS[0],
+          FUNCTIONAL_IMAGE: IMAGE_REFS[1],
+          CRON_REQUESTER_IMAGE,
+          NEEDS_BARE_IMAGE: "1",
+          NEEDS_FUNCTIONAL_IMAGE: "1",
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim().split("\n")).toEqual(expectedRefs);
+    }
     const fixture = createFixture();
-    const verified = verifyUploadedArtifact(fixture);
+    const packed = runHelper(fixture, "pack", fixture.env, expectedRefs);
+    expect(packed.status, packed.stderr).toBe(0);
+    const loaded = runHelper(fixture, "load", expectedArchiveEnv(fixture), expectedRefs);
+    expect(loaded.status, loaded.stderr).toBe(0);
+    expectRejectedLoad(fixture, expectedArchiveEnv(fixture), "image count", IMAGE_REFS);
+    expectRejectedLoad(
+      fixture,
+      expectedArchiveEnv(fixture),
+      "image ref 0",
+      expectedRefs.toReversed(),
+    );
+  });
+
+  it.each(["2", "3"])("propagates expiry verification for producer attempt %s", (attempt) => {
+    const fixture = createFixture();
+    const harnessScripts = join(fixture.root, ".release-harness/scripts/docker");
+    mkdirSync(harnessScripts, { recursive: true });
+    copyFileSync(HELPER, join(harnessScripts, "shared-image-artifact.sh"));
+    const workflow = readFileSync(
+      resolve(".github/workflows/openclaw-live-and-e2e-checks-reusable.yml"),
+      "utf8",
+    );
+    const expiry = expectDefined(
+      workflow.match(/ {10}artifact_expiry\(\) \{[\s\S]*?\n {10}\}/)?.[0],
+      "release artifact expiry function",
+    );
+    // The workflow captures this function's stdout; that disables Bash's implicit errexit.
+    const result = spawnSync(
+      "bash",
+      [
+        "-ec",
+        `${expiry}\nvalue="$(artifact_expiry "$@")"\nprintf '%s' "$value"`,
+        "expiry",
+        "Docker E2E image",
+        ARTIFACT_ID,
+        ARTIFACT_NAME,
+        ARTIFACT_DIGEST,
+        ARTIFACT_RUN_ID,
+        ARTIFACT_RUN_ATTEMPT,
+      ],
+      {
+        cwd: fixture.root,
+        encoding: "utf8",
+        env: { ...fixture.env, FAKE_ARTIFACT_RUN_ATTEMPT: attempt },
+      },
+    );
+    expect(result.status === 0, result.stderr).toBe(attempt === ARTIFACT_RUN_ATTEMPT);
+    expect(result.stdout).toBe(attempt === ARTIFACT_RUN_ATTEMPT ? "2030-01-01T00:00:00Z" : "");
+    expect(readFileSync(fixture.ghLog, "utf8").trim().split("\n")).toHaveLength(2);
+  });
+
+  it.each([false, true])("binds uploaded artifacts before returning metadata (json=%s)", (json) => {
+    const fixture = createFixture();
+    const verified = verifyUploadedArtifact(fixture, { json });
     expect(verified.status, `${verified.stdout}\n${verified.stderr}`).toBe(0);
+    expect(json ? JSON.parse(verified.stdout).expires_at : verified.stdout).toBe(
+      json ? "2030-01-01T00:00:00Z" : "",
+    );
+    expect(readFileSync(fixture.ghLog, "utf8").trim().split("\n")).toHaveLength(2);
     const mismatch = "artifact identity does not match the immutable producer tuple";
-    expectRejectedUpload(fixture, { artifactDigest: "e".repeat(64) }, mismatch, 1);
-    expectRejectedUpload(fixture, { env: { FAKE_ARTIFACT_JSON: "not-json" } }, mismatch, 1);
+    expectRejectedUpload(fixture, { json, artifactDigest: "e".repeat(64) }, mismatch, 1);
+    expectRejectedUpload(fixture, { json, env: { FAKE_ARTIFACT_JSON: "not-json" } }, mismatch, 1);
     expectRejectedUpload(
       fixture,
-      { env: { FAKE_ARTIFACT_RUN_ATTEMPT: "3" } },
+      { json, env: { FAKE_ARTIFACT_RUN_ATTEMPT: "3" } },
       "producer run attempt does not match the immutable tuple",
       2,
     );
@@ -299,6 +474,35 @@ describe("shared Docker image artifacts", () => {
       if (!attempts) {
         expect(result.stdout).not.toContain("partial artifact response");
         expect(result.stderr).toContain("i/o timeout");
+      }
+    },
+  );
+
+  it.each([
+    [124, "ARTIFACT", "1", true, 2, 1],
+    [137, "ATTEMPT", "1", true, 1, 2],
+    [124, "ARTIFACT", "3", false, 3, 0],
+    [137, "ATTEMPT", "3", false, 1, 3],
+  ] as const)(
+    "handles deadline exit %s for %s after %s failures",
+    (status, target, failures, success, artifacts, attempts) => {
+      const fixture = createFixture();
+      const result = verifyUploadedArtifact(fixture, {
+        env: {
+          FAKE_GH_EXIT_STATUS: String(status),
+          [`FAKE_GH_${target}_FAILURES`]: failures,
+        },
+      });
+      expectApiResult(result, fixture, {
+        success,
+        sleeps: success ? "2\n" : "2\n4\n",
+        artifacts,
+        attempts,
+        messages: ["GitHub API GET exceeded the 30s request deadline."],
+      });
+      expect(result.stdout).not.toContain("partial");
+      if (!success) {
+        expect(result.stderr).toContain("GitHub API GET failed after 3 attempt(s)");
       }
     },
   );

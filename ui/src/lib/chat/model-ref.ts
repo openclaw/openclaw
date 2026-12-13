@@ -7,6 +7,7 @@ export function normalizeChatModelProviderId(provider: string): string {
   return isLegacyCodexProviderId(normalized) ? "openai" : normalized;
 }
 
+/** Serialize a raw model ID and its provider, not an already-qualified ref. */
 export function buildQualifiedChatModelValue(model: string, provider?: string | null): string {
   const trimmedModel = model.trim();
   if (!trimmedModel) {
@@ -16,10 +17,15 @@ export function buildQualifiedChatModelValue(model: string, provider?: string | 
   if (!trimmedProvider) {
     return trimmedModel;
   }
-  const providerPrefix = `${trimmedProvider.toLowerCase()}/`;
-  return trimmedModel.toLowerCase().startsWith(providerPrefix)
-    ? trimmedModel
-    : `${trimmedProvider}/${trimmedModel}`;
+  // OpenRouter expands bare native IDs (e.g. auto) through its manifest's prefixWhenBare.
+  if (
+    trimmedProvider.toLowerCase() === "openrouter" &&
+    trimmedModel.toLowerCase().startsWith("openrouter/") &&
+    !trimmedModel.includes("/", "openrouter/".length)
+  ) {
+    return trimmedModel;
+  }
+  return `${trimmedProvider}/${trimmedModel}`;
 }
 
 export function normalizeChatModelOverrideValue(
@@ -40,7 +46,9 @@ function hasCatalogQualifiedValue(catalog: ModelCatalogEntry[], value: string): 
   if (!normalized) {
     return false;
   }
-  return catalog.some((entry) => createQualifiedCatalogKey(entry) === normalized);
+  return catalog.some(
+    (entry) => buildQualifiedChatModelValue(entry.id, entry.provider).toLowerCase() === normalized,
+  );
 }
 
 function resolveUniqueCatalogValueById(model: string, catalog: ModelCatalogEntry[]): string {
@@ -82,7 +90,6 @@ export function resolvePreferredServerChatModelValue(
       : buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   }
 
-  const qualifiedServerValue = buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   const normalizedModel = trimmedModel.toLowerCase();
   const normalizedProvider = normalizeChatModelProviderId(trimmedProvider);
   const serverProviderOwnsRawModelId = catalog.some(
@@ -93,16 +100,12 @@ export function resolvePreferredServerChatModelValue(
 
   // Session model/provider fields form one server-owned pair. Prefer the provider-qualified
   // route only when the catalog confirms that provider owns this raw nested model id.
-  if (serverProviderOwnsRawModelId && hasCatalogQualifiedValue(catalog, qualifiedServerValue)) {
-    return qualifiedServerValue;
+  if (serverProviderOwnsRawModelId) {
+    return buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   }
 
   if (hasCatalogQualifiedValue(catalog, trimmedModel)) {
     return trimmedModel;
-  }
-
-  if (hasCatalogQualifiedValue(catalog, qualifiedServerValue)) {
-    return qualifiedServerValue;
   }
 
   const matchedCatalogValue = resolveUniqueCatalogValueById(trimmedModel, catalog);
@@ -134,30 +137,36 @@ function formatRawCatalogLabel(entry: ModelCatalogEntry): string {
 }
 
 function resolveCatalogDisplayName(entry: ModelCatalogEntry): string {
-  const name = entry.name.trim();
-  const alias = entry.alias?.trim();
+  let name = entry.name.trim();
+  let alias = entry.alias?.trim();
+  if (normalizeChatModelProviderId(entry.provider) === "clawrouter") {
+    // The provider group already identifies the route; keep model labels model-only.
+    name = name.replace(/\s+via\s+clawrouter$/iu, "");
+    alias = alias?.replace(/\s+via\s+clawrouter$/iu, "");
+  }
   if (!name || !alias) {
     return name || alias || "";
   }
-  if (alias.toLowerCase() === name.toLowerCase()) {
+  const normalizedName = name.toLowerCase();
+  const normalizedAlias = alias.toLowerCase();
+  // Only omit a whole family name immediately before a trailing numeric version.
+  // Substrings and custom route/configuration labels still add information.
+  const family = normalizedName.replace(/[\s-]+\d+(?:\.\d+)*$/u, "");
+  if (
+    normalizedAlias === normalizedName ||
+    (family !== normalizedName &&
+      (family === normalizedAlias || family.endsWith(` ${normalizedAlias}`)))
+  ) {
     return name;
   }
   // Aliases are selectable metadata, not a replacement for model identity.
   // Preserve richer custom labels only when they already contain the full name.
-  return alias.toLowerCase().includes(name.toLowerCase()) ? alias : `${name} · ${alias}`;
+  return normalizedAlias.includes(normalizedName) ? alias : `${name} · ${alias}`;
 }
 
-function createQualifiedCatalogKey(entry: ModelCatalogEntry): string {
-  return buildQualifiedChatModelValue(entry.id, entry.provider).toLowerCase();
-}
+type ChatModelDisplayLookup = ReadonlyMap<string, { label: string; brandedLabel?: string }>;
 
-function createNameProviderKey(name: string, provider?: string | null): string {
-  return `${name.toLowerCase()}\u0000${provider?.trim().toLowerCase() ?? ""}`;
-}
-
-type ChatModelDisplayLookup = ReadonlyMap<string, string>;
-
-export function buildCatalogDisplayLookup(catalog: ModelCatalogEntry[]): Map<string, string> {
+export function buildCatalogDisplayLookup(catalog: ModelCatalogEntry[]): ChatModelDisplayLookup {
   const nameToValues = new Map<string, Set<string>>();
   const nameProviderToValues = new Map<string, Set<string>>();
   const entries = catalog.map((entry) => {
@@ -169,7 +178,7 @@ export function buildCatalogDisplayLookup(catalog: ModelCatalogEntry[]): Map<str
         buildQualifiedChatModelValue(entry.id, entry.provider),
       ),
       nameKey: name.toLowerCase(),
-      providerKey: createNameProviderKey(name, entry.provider),
+      providerKey: `${name.toLowerCase()}\u0000${entry.provider?.trim().toLowerCase() ?? ""}`,
     };
   });
 
@@ -188,15 +197,16 @@ export function buildCatalogDisplayLookup(catalog: ModelCatalogEntry[]): Map<str
 
   return new Map(
     entries.map(({ entry, name, qualifiedKey, nameKey, providerKey }) => {
-      let label = name || formatRawCatalogLabel(entry);
-      if (name && (nameToValues.get(nameKey)?.size ?? 0) > 1) {
-        const detail =
-          (nameProviderToValues.get(providerKey)?.size ?? 0) <= 1
-            ? entry.provider?.trim() || entry.id
-            : formatRawCatalogLabel(entry);
-        label = `${name} · ${detail}`;
+      if (!name || (nameToValues.get(nameKey)?.size ?? 0) <= 1) {
+        return [qualifiedKey, { label: name || formatRawCatalogLabel(entry) }];
       }
-      return [qualifiedKey, label];
+      const provider = entry.provider?.trim();
+      if (!provider) {
+        return [qualifiedKey, { label: `${name} · ${entry.id}` }];
+      }
+      const brandedLabel =
+        (nameProviderToValues.get(providerKey)?.size ?? 0) > 1 ? `${name} · ${entry.id}` : name;
+      return [qualifiedKey, { label: `${brandedLabel} · ${provider}`, brandedLabel }];
     }),
   );
 }
@@ -211,7 +221,8 @@ export function formatCatalogChatModelDisplayFromLookup(
   }
 
   return (
-    displayLookup.get(normalizeAgentModelRefForConfig(trimmed)) ?? formatChatModelDisplay(trimmed)
+    displayLookup.get(normalizeAgentModelRefForConfig(trimmed))?.label ??
+    formatChatModelDisplay(trimmed)
   );
 }
 
@@ -223,6 +234,7 @@ export function buildChatModelOptionFromLookup(
   return {
     value,
     label:
-      displayLookup.get(normalizeAgentModelRefForConfig(value)) ?? formatRawCatalogLabel(entry),
+      displayLookup.get(normalizeAgentModelRefForConfig(value))?.label ??
+      formatRawCatalogLabel(entry),
   };
 }

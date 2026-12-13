@@ -3,6 +3,7 @@ import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createOpenClawTools, createOpenClawToolsAsync } from "./openclaw-tools.js";
 import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
+import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import type { MediaGenerateToolOptions } from "./tools/media-generate-background.js";
 
@@ -28,7 +29,6 @@ const mocks = vi.hoisted(() => {
       success: true,
       audioPath: "/tmp/openclaw/tts-config-test.opus",
       provider: "microsoft",
-      voiceCompatible: true,
     })),
   };
 });
@@ -129,6 +129,8 @@ it.each([
       agentSessionKey,
       sandboxAgentId: "main",
       sandboxed: true,
+      sandboxRoot: "/sandbox",
+      sandboxFsBridge: createHostSandboxFsBridge("/sandbox"),
       runSessionKey,
       onYield: vi.fn(),
     });

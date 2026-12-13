@@ -1,6 +1,7 @@
 import { isAscii } from "node:buffer";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -55,6 +56,24 @@ const manifestSchema = Type.Array(
 
 /** Published executable flags are portable metadata; host mode bits are not their authority. */
 export async function readSkillLibraryManifestTree(
+  directory: string,
+  manifestJson: string,
+  revision: string,
+): Promise<SkillLibraryFile[]> {
+  const nativeMode = getFsSafeNativeConfig().mode;
+  // The worker imports the bounded implementation without creating another host owner.
+  const { runSkillLibraryFilesystemTask } = await import("../runtime/refresh.js");
+  const result = await runSkillLibraryFilesystemTask(
+    { kind: "manifest", directory, manifestJson, revision },
+    nativeMode,
+  );
+  if (result.kind !== "manifest") {
+    throw new Error("Unexpected skill library manifest response");
+  }
+  return result.files;
+}
+
+export async function readSkillLibraryManifestTreeOnWorker(
   directory: string,
   manifestJson: string,
   revision: string,
@@ -377,6 +396,8 @@ export async function readSkillBundleTree(
   includePath?: (filePath: string) => boolean,
   options?: {
     symlinks?: "reject" | "follow-within-root";
+    /** Decide from the canonical root opened for this read. */
+    allowHardlinks?: (rootRealPath: string) => boolean;
     assertFileAccess?: (requestedPath: string, canonicalPath: string) => void;
   },
 ): Promise<SkillLibraryFile[]> {
@@ -403,6 +424,7 @@ export async function readSkillBundleTree(
   const safeRoot = await root(directory).catch((error: unknown) => {
     throw new SkillTreeDirectoryError(directory, directory, error);
   });
+  const hardlinks = options?.allowHardlinks?.(safeRoot.rootReal) ? "allow" : "reject";
   const includedFiles = new Set(
     walked.entries.filter((entry) => entry.kind === "file").map((entry) => entry.relativePath),
   );
@@ -423,7 +445,7 @@ export async function readSkillBundleTree(
     validateSkillBundlePath(portablePath);
     const read = await safeRoot
       .read(entry.relativePath, {
-        hardlinks: "reject",
+        hardlinks,
         symlinks,
         maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
       })

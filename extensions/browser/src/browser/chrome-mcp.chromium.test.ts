@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { callTargetTool, resolveChromeMcpSnapshotRef } from "./chrome-mcp-routing.js";
 import * as fixture from "./chrome-mcp.chromium.test-support.js";
 import {
@@ -10,8 +12,15 @@ import {
   openChromeMcpTab,
   selectChromeMcpOption,
   takeChromeMcpSnapshot,
+  uploadChromeMcpFile,
 } from "./chrome-mcp.js";
-import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
+import {
+  buildAiSnapshotFromChromeMcpSnapshot,
+  flattenChromeMcpSnapshotToAriaResult,
+  type ChromeMcpSnapshotNode,
+} from "./chrome-mcp.snapshot.js";
+import { DEFAULT_UPLOAD_DIR } from "./paths.js";
+import { REDACTED_FIELD_VALUE } from "./sensitive-field-values.js";
 import { getFreePort } from "./test-port.js";
 
 async function act(routes: ReturnType<typeof fixture.mcpRoutes>, body: Record<string, unknown>) {
@@ -20,20 +29,186 @@ async function act(routes: ReturnType<typeof fixture.mcpRoutes>, body: Record<st
 }
 
 function snapshotRef(root: ChromeMcpSnapshotNode, role: string, name: string): string {
-  const nodes = [root];
-  while (nodes.length) {
-    const node = nodes.pop()!;
-    if (node.role?.toLowerCase() === role && node.name === name && node.id) {
-      return node.id;
-    }
-    nodes.push(...(node.children ?? []));
+  const node = flattenChromeMcpSnapshotToAriaResult(root).nodes.find(
+    (candidate) => candidate.role === role && candidate.name === name,
+  );
+  if (!node?.ref) {
+    throw new Error(`Snapshot has no ${role} named "${name}"`);
   }
-  throw new Error(`Snapshot has no ${role} named "${name}"`);
+  return node.ref;
 }
 
 describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
   "pinned Chrome MCP in Chromium",
   () => {
+    it("uploads supplied bytes through direct inputs and frame-owned choosers without changing path uploads", async () => {
+      await fs.mkdir(DEFAULT_UPLOAD_DIR, { recursive: true });
+      const directory = await fs.mkdtemp(path.join(DEFAULT_UPLOAD_DIR, "stream-proof-"));
+      onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
+      const logPath = path.join(directory, "mcp.log");
+      const files = [
+        {
+          name: "notes-π.txt",
+          mimeType: "text/plain",
+          lastModified: 1700000000000,
+          bytes: Buffer.from("Controller-only UTF-8: π, 🦞\n"),
+        },
+        {
+          name: "data.bin",
+          mimeType: "application/octet-stream",
+          lastModified: 1700000001000,
+          bytes: Buffer.from(Array.from({ length: 4097 }, (_, i) => i % 256)),
+        },
+      ];
+      await fixture.withMcpBrowser(async ({ page, context, profile: baseProfile, profileName }) => {
+        const profile = {
+          mcpCommand: baseProfile.mcpCommand,
+          mcpArgs: ["--browserUrl", baseProfile.cdpUrl, "--logFile", logPath],
+        };
+        const sourcePaths = await Promise.all(
+          files.map(async (file) => {
+            const filePath = path.join(directory, file.name);
+            await fs.writeFile(filePath, file.bytes);
+            await fs.utimes(filePath, file.lastModified / 1000, file.lastModified / 1000);
+            return filePath;
+          }),
+        );
+        const expected = files.map(({ bytes, mimeType, ...metadata }) => ({
+          ...metadata,
+          type: mimeType,
+          size: bytes.length,
+          bytes: [...bytes],
+        }));
+        const port = await getFreePort();
+        const mainUrl = `http://127.0.0.1:${port}/upload`;
+        const frameUrl = `http://127.0.0.1:${port}/frame`;
+        await fixture.serveHtml(
+          context,
+          frameUrl,
+          `<!doctype html>
+          <input id="chosen" type="file" multiple hidden>
+          <button onclick="document.querySelector('#chosen').click()">Choose files</button>
+          <button onclick="document.querySelector('#chosen').value = ''; setTimeout(() => document.querySelector('#chosen').click(), 3200)">Choose delayed files</button>`,
+        );
+        await fixture.serveHtml(
+          context,
+          mainUrl,
+          `<!doctype html>
+          <input id="direct" type="file" multiple aria-label="Direct files">
+          <input id="single" type="file" aria-label="Single file">
+          <input id="decoy" type="file" multiple hidden>
+          <iframe src="${frameUrl}"></iframe>
+          <script>
+            for (const type of ['input', 'change']) {
+              document.querySelector('#direct').addEventListener(type, () => {
+                document.body.dataset.events = (document.body.dataset.events || '') + type + ',';
+              });
+            }
+          </script>`,
+        );
+        await page.goto(mainUrl);
+        await page.frameLocator("iframe").getByRole("button", { name: "Choose files" }).waitFor();
+        const [tab] = await listChromeMcpTabs(profileName, profile, { timeoutMs: 30_000 });
+        const target = { profileName, profile, targetId: tab!.targetId, timeoutMs: 10_000 };
+        const root = await takeChromeMcpSnapshot(target);
+        const direct = snapshotRef(root, "button", "Direct files");
+        const single = snapshotRef(root, "button", "Single file");
+        const chooser = snapshotRef(root, "button", "Choose files");
+        const delayedChooser = snapshotRef(root, "button", "Choose delayed files");
+        const upload = (ref: string, args: Record<string, unknown>) =>
+          callTargetTool(target, "upload_file", (session) => ({
+            uid: resolveChromeMcpSnapshotRef(session, target.targetId, ref).uid,
+            ...args,
+          }));
+        const uploadFiles = (ref: string, filePaths: string[]) =>
+          uploadChromeMcpFile({ ...target, uid: ref, filePaths });
+        const readFiles = async (input: import("playwright-core").Locator) =>
+          input.evaluate(async (element) => {
+            if (!(element instanceof HTMLInputElement)) {
+              throw new Error("Not a file input");
+            }
+            return Promise.all(
+              [...element.files!].map(async (file) => ({
+                name: file.name,
+                type: file.type,
+                lastModified: file.lastModified,
+                size: file.size,
+                bytes: [...new Uint8Array(await file.arrayBuffer())],
+              })),
+            );
+          });
+
+        await uploadFiles(direct, sourcePaths);
+        expect(await readFiles(page.locator("#direct"))).toEqual(expected);
+        expect(await page.locator("body").getAttribute("data-events")).toBe("input,change,");
+        await uploadFiles(chooser, sourcePaths);
+        expect(await readFiles(page.frameLocator("iframe").locator("#chosen"))).toEqual(expected);
+        expect(await readFiles(page.locator("#decoy"))).toEqual([]);
+        await uploadFiles(delayedChooser, sourcePaths);
+        expect(await readFiles(page.frameLocator("iframe").locator("#chosen"))).toEqual(expected);
+        await uploadFiles(single, sourcePaths.slice(0, 1));
+        await expect(uploadFiles(single, sourcePaths)).rejects.toThrow(/Multiple file uploads/);
+        expect(await readFiles(page.locator("#single"))).toEqual([expected[0]]);
+        await expect(
+          uploadFiles(direct, [sourcePaths[0]!, path.join(directory, "missing.bin")]),
+        ).rejects.toThrow();
+        expect(await readFiles(page.locator("#direct"))).toEqual(expected);
+        expect(await page.locator("body").getAttribute("data-events")).toBe("input,change,");
+
+        await upload(direct, { filePaths: sourcePaths });
+        expect(await readFiles(page.locator("#direct"))).toEqual(expected);
+        await upload(chooser, { filePaths: sourcePaths.slice(0, 1) });
+        expect(await readFiles(page.frameLocator("iframe").locator("#chosen"))).toEqual(
+          expected.slice(0, 1),
+        );
+
+        await page.goto(mainUrl);
+        await expect(uploadFiles(direct, sourcePaths)).rejects.toThrow(
+          /no longer exists|not found/,
+        );
+        expect(await readFiles(page.locator("#direct"))).toEqual([]);
+      });
+      const logs = await fs.readFile(logPath, "utf8");
+      expect(logs).toContain("upload_file request:");
+      for (const file of files) {
+        expect(logs).not.toContain(file.bytes.toString("base64"));
+      }
+      const staged = [...logs.matchAll(/"localFilePaths": (\[[\s\S]*?\])/g)].flatMap(
+        (match) => JSON.parse(match[1]!) as string[],
+      );
+      expect(staged.length).toBeGreaterThan(0);
+      for (const stagedPath of staged) {
+        await expect(fs.stat(stagedPath)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    }, 120_000);
+
+    it("redacts sensitive field values while preserving a benign input", async () => {
+      await fixture.withMcpBrowser(async ({ page, profile, profileName }) => {
+        await page.setContent(`<!doctype html>
+        <input aria-label="Email" autocomplete="username" value="visible@example.test">
+        <input aria-label="Code" autocomplete="one-time-code" value="123456">
+        <input aria-label="Card" autocomplete="cc-number" value="4242424242424242">
+        <input aria-label="Security code" autocomplete="cc-csc" value="123">`);
+        const [tab] = await listChromeMcpTabs(profileName, profile, { timeoutMs: 30_000 });
+        const root = await takeChromeMcpSnapshot({
+          profileName,
+          profile,
+          targetId: tab!.targetId,
+          timeoutMs: 10_000,
+        });
+        const nodes = flattenChromeMcpSnapshotToAriaResult(root).nodes;
+        const value = (name: string) => nodes.find((node) => node.name === name)?.value;
+
+        expect(value("Email")).toBe("visible@example.test");
+        expect(value("Code")).toBe(REDACTED_FIELD_VALUE);
+        expect(value("Card")).toBe(REDACTED_FIELD_VALUE);
+        expect(value("Security code")).toBe(REDACTED_FIELD_VALUE);
+        const ai = buildAiSnapshotFromChromeMcpSnapshot({ root }).snapshot;
+        expect(ai).toContain("visible@example.test");
+        expect(ai).not.toMatch(/123456|4242424242424242|value="123"/);
+      });
+    }, 120_000);
+
     it("preserves native input, option values, and operation outcomes", async () => {
       await fixture.withMcpBrowser(async ({ page, profile, profileName }) => {
         await page.setContent(`<!doctype html>
@@ -220,24 +395,18 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         const snapshot = await takeChromeMcpSnapshot(target);
         const topRef = snapshotRef(snapshot, "button", "Top 0");
         const frameRef = snapshotRef(snapshot, "button", "Frame 0");
-        const cssArgs =
-          (ref: string) => (session: Parameters<typeof resolveChromeMcpSnapshotRef>[0]) => ({
+        const styles = (ref: string) =>
+          callTargetTool(target, "get_css_styles", (session) => ({
             uid: resolveChromeMcpSnapshotRef(session, target.targetId, ref).uid,
             pageSize: 10,
             pageIdx: 0,
-          });
+          }));
 
-        await expect(
-          callTargetTool(target, "get_css_styles", cssArgs(topRef)),
-        ).resolves.toBeDefined();
-        await expect(callTargetTool(target, "get_css_styles", cssArgs(frameRef))).rejects.toThrow(
-          /detached or no longer exists/,
-        );
+        await expect(styles(topRef)).resolves.toBeDefined();
+        await expect(styles(frameRef)).rejects.toThrow(/detached or no longer exists/);
 
         await page.goto(replacementUrl);
-        await expect(callTargetTool(target, "get_css_styles", cssArgs(topRef))).rejects.toThrow(
-          /no longer exists/,
-        );
+        await expect(styles(topRef)).rejects.toThrow(/no longer exists/);
       });
     }, 120_000);
 

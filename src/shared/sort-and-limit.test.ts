@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { sortAndLimitBy, sortAndLimitByWork } from "./sort-and-limit.js";
-import { runSynchronousWork } from "./synchronous-work.js";
+import { sortAndLimitBy } from "./sort-and-limit.js";
 
 describe("sortAndLimitBy", () => {
+  it("orders numeric indices including zero without losing the first or worst entry", () => {
+    const entries = [0, -5, 4, -3, 1, 2];
+    expect(sortAndLimitBy(entries, 3, (a, b) => a - b)).toEqual([-5, -3, 0]);
+    expect(sortAndLimitBy(entries, 3, (a, b) => b - a)).toEqual([4, 2, 1]);
+  });
   it.each([1, 200, 201, 1025, 4096, undefined])(
     "matches stable full ordering without mutating input for limit %s",
     (limit) => {
@@ -13,9 +17,6 @@ describe("sortAndLimitBy", () => {
         const sorted = input.toSorted(compare);
         const expected = limit === undefined ? sorted : sorted.slice(0, limit);
         expect(sortAndLimitBy(input, limit, compare)).toEqual(expected);
-        expect(runSynchronousWork(sortAndLimitByWork(input, limit, compare, () => true))).toEqual(
-          expected,
-        );
         expect(input).toEqual(original);
       }
     },
@@ -24,17 +25,10 @@ describe("sortAndLimitBy", () => {
   it.each([1, -1])("bounds first-page work for rows ordered in direction %s", (direction) => {
     const entries = Array.from({ length: 2_300 }, (_, id) => ({ id, rank: id * direction }));
     let comparisons = 0;
-    const selected = runSynchronousWork(
-      sortAndLimitByWork(
-        entries,
-        100,
-        (a, b) => {
-          comparisons++;
-          return a.rank - b.rank;
-        },
-        () => true,
-      ),
-    );
+    const selected = sortAndLimitBy(entries, 100, (a, b) => {
+      comparisons++;
+      return a.rank - b.rank;
+    });
     expect(selected).toEqual(entries.toSorted((a, b) => a.rank - b.rank).slice(0, 100));
     // Allow binary insertion while filling the page, then linear work along either run.
     expect(comparisons).toBeLessThan(entries.length + 100 * 8);
@@ -52,21 +46,15 @@ describe("sortAndLimitBy", () => {
     expect(comparisons).toBeLessThanOrEqual(entries.length * 10);
   });
 
-  it("bounds comparison work for a wide cooperative result window", () => {
-    const entries = Array.from({ length: 100_003 }, (_, id) => ({ id, rank: -id }));
+  it("bounds comparison work for deep pages", () => {
+    const entries = Array.from({ length: 10_000 }, (_, id) => ({ id, rank: (id * 6173) % 10_009 }));
+    const compare = (a: (typeof entries)[number], b: (typeof entries)[number]) => a.rank - b.rank;
     let comparisons = 0;
-    const selected = runSynchronousWork(
-      sortAndLimitByWork(
-        entries,
-        1000,
-        (a, b) => {
-          comparisons++;
-          return a.rank - b.rank;
-        },
-        () => true,
-      ),
-    );
-    expect(selected).toEqual(entries.toReversed().slice(0, 1000));
-    expect(comparisons).toBeLessThan(entries.length * 3);
+    const selected = sortAndLimitBy(entries, 500, (a, b) => {
+      comparisons++;
+      return compare(a, b);
+    });
+    expect(selected).toEqual(entries.toSorted(compare).slice(0, 500));
+    expect(comparisons).toBeLessThan(entries.length * 6);
   });
 });

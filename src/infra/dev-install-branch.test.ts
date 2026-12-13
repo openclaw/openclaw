@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { runCommandWithTimeout } from "../process/exec.js";
+import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 
 type RunCommand = typeof runCommandWithTimeout;
 type GitResult = { code: number; stdout: string };
@@ -10,8 +11,9 @@ type GitResult = { code: number; stdout: string };
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 let root: string;
 
-beforeAll(() => {
+beforeAll(async () => {
   root = tempDirs.make("openclaw-dev-branch-");
+  await fs.mkdir(path.join(root, ".git"));
 });
 
 function makeRunCommand(byArg: { toplevel?: GitResult; branch?: GitResult }): RunCommand {
@@ -21,14 +23,7 @@ function makeRunCommand(byArg: { toplevel?: GitResult; branch?: GitResult }): Ru
     if (!res) {
       throw new Error(`unexpected git invocation: ${argv.join(" ")}`);
     }
-    return {
-      stdout: res.stdout,
-      stderr: "",
-      code: res.code,
-      signal: null,
-      killed: false,
-      termination: "exit" as const,
-    };
+    return createCommandResult({ stdout: res.stdout, code: res.code });
   };
 }
 
@@ -36,13 +31,10 @@ async function resolveBranch(
   packageRoot: string | null = root,
   branch: GitResult = { code: 0, stdout: "feat/dev-branch-badge\n" },
   toplevel: GitResult = { code: 0, stdout: `${root}\n` },
+  runCommandWithTimeout = makeRunCommand({ toplevel, branch }),
 ): Promise<string | null> {
   // mock-isolation: Resolve branches from synthetic Git responses without launching Git.
-  vi.doMock("../process/exec.js", () => ({
-    runCommandWithTimeout: makeRunCommand(
-      packageRoot === null ? {} : { toplevel, ...(toplevel.code === 0 ? { branch } : {}) },
-    ),
-  }));
+  vi.doMock("../process/exec.js", () => ({ runCommandWithTimeout }));
   // mock-isolation: The package-root cases must not inspect the real checkout layout.
   vi.doMock("./openclaw-root.js", () => ({
     resolveOpenClawPackageRoot: vi.fn(async () => packageRoot),
@@ -66,7 +58,14 @@ describe("resolveDevInstallGitBranch", () => {
     expect(await resolveBranch(null)).toBeNull();
   });
 
-  it("returns null when the root is not inside a git repo", async () => {
+  it("does not spawn Git for a packaged runtime without checkout metadata", async () => {
+    const packageRoot = tempDirs.make("openclaw-packaged-runtime-");
+    const runCommand = vi.fn(makeRunCommand({ toplevel: { code: 128, stdout: "" } }));
+    expect(await resolveBranch(packageRoot, undefined, undefined, runCommand)).toBeNull();
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it("returns null when Git cannot resolve the checkout with an existing marker", async () => {
     expect(await resolveBranch(root, undefined, { code: 128, stdout: "" })).toBeNull();
   });
 

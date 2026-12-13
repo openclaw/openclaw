@@ -1,32 +1,162 @@
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import type { Model } from "openclaw/plugin-sdk/llm";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as httpFixtures from "../../test/helpers/gateway-integration-fixtures.js";
+import { withModelTransportContext } from "../llm/model-transport-context.js";
+import { admitProviderRateLimitStream } from "../llm/provider-rate-limit-stream.js";
+import {
+  createProviderRateLimitRequest,
+  withTargetedRateLimitProbe,
+} from "../llm/provider-rate-limit.js";
+import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { buildGuardedModelFetch } from "./provider-transport-fetch.js";
+import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
+import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+
+it("holds an ordinary resend behind a peer's newly observed deadline", async () => {
+  const apiKey = "fixture-resend";
+  const hits: string[] = [];
+  let resetAt = Infinity;
+  const server = createServer((request, response) => {
+    const path = request.url ?? "";
+    hits.push(path);
+    const limited = path === "/peer" || (path === "/resend" && performance.now() < resetAt);
+    response.writeHead(limited ? 429 : path === "/first" ? 400 : 200, { "retry-after": "1" });
+    response.end(
+      limited ? "Rate limit reached in organization org-fixture on tokens per min (TPM)." : "{}",
+    );
+  });
+  const baseUrl = await httpFixtures.listenLoopback(server);
+  const model = makeProviderModelFixture({
+    provider: "loopback",
+    api: "openai-responses",
+    id: "resend",
+    baseUrl,
+  });
+  const send = buildGuardedModelFetch(model);
+  async function post(path: string, key = apiKey) {
+    const response = await send(baseUrl + path, {
+      method: "POST",
+      headers: { authorization: "Bearer " + key },
+    });
+    return {
+      status: response.status,
+      message: await response.text(),
+      delay: Number(response.headers.get("retry-after")) * 1000,
+    };
+  }
+  try {
+    await createProviderRateLimitRequest(model, { apiKey }).wait();
+    const peerEvents = createAssistantMessageEventStream();
+    const peer = await admitProviderRateLimitStream(model, { apiKey }, () => peerEvents);
+    expect((await post("/first")).status).toBe(400);
+    const limited = await post("/peer");
+    expect(limited.status).toBe(429);
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    resetAt = performance.now() + limited.delay;
+    peerEvents.end(
+      makeAgentAssistantMessage({
+        content: [],
+        stopReason: "error",
+        errorMessage: limited.message,
+        retryAfterMs: limited.delay,
+      }),
+    );
+    await peer.result();
+    const waiting = Promise.withResolvers<void>();
+    const stopped = vi.fn();
+    const resend = withModelTransportContext(
+      {
+        requestId: "resend",
+        onRateLimitWait: () => {
+          waiting.resolve();
+          return stopped;
+        },
+      },
+      () => post("/resend"),
+    );
+    expect(
+      await Promise.race([waiting.promise.then(() => "waiting"), resend.then((r) => r.status)]),
+    ).toBe("waiting");
+    expect((await post("/other", "unrelated-key")).status).toBe(200);
+    await vi.advanceTimersByTimeAsync(limited.delay - 1);
+    expect(hits).toEqual(["/first", "/peer", "/other"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await resend).status).toBe(200);
+    expect(hits).toEqual(["/first", "/peer", "/other", "/resend"]);
+    expect(stopped).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(60_000);
+  } finally {
+    vi.useRealTimers();
+    await httpFixtures.closeHttpServer(server);
+  }
+});
+
+it("spends a targeted probe admission once without waiting again at HTTP dispatch", async () => {
+  const apiKey = "fixture-probe";
+  const hits: string[] = [];
+  const server = createServer((request, response) => {
+    hits.push(request.url ?? "");
+    response.end("verified");
+  });
+  const baseUrl = await httpFixtures.listenLoopback(server);
+  const model = makeProviderModelFixture({
+    provider: "loopback",
+    id: "probe",
+    api: "openai-responses",
+    baseUrl,
+  });
+  const send = buildGuardedModelFetch(model);
+  try {
+    const options = { apiKey, maxRetryDelayMs: 120_000 };
+    createProviderRateLimitRequest(model, options).observe?.(
+      makeAgentAssistantMessage({
+        content: [],
+        stopReason: "error",
+        errorMessage: "429 Too many requests",
+        retryAfterMs: 90_000,
+      }),
+    );
+    const fetchOnce = () =>
+      send(baseUrl + "/probe", { headers: { authorization: "Bearer " + apiKey } });
+    const onWait = vi.fn(() => () => {});
+    await withModelTransportContext(
+      { requestId: "probe", maxRetryDelayMs: options.maxRetryDelayMs, onRateLimitWait: onWait },
+      () =>
+        withTargetedRateLimitProbe({ matchesBearer: (bearer) => bearer === apiKey }, async () => {
+          await createProviderRateLimitRequest(model, options).wait();
+          expect(await (await fetchOnce()).text()).toBe("verified");
+          await expect(fetchOnce()).rejects.toThrow("unadmitted provider request");
+        }),
+    );
+    expect(hits).toEqual(["/probe"]);
+    expect(onWait).not.toHaveBeenCalled();
+  } finally {
+    await httpFixtures.closeHttpServer(server);
+  }
+});
 
 describe("guarded model fetch secret sentinel integration", () => {
   afterEach(() => {
     resetSecretRedactionRegistryForTest();
   });
 
-  it("injects the real header only at local HTTP egress and redacts the resolved value", async () => {
+  it("injects URL and header credentials only at local HTTP egress and redacts the resolved value", async () => {
     let receivedAuthorization: string | undefined;
+    let receivedUrl: string | undefined;
     const server = createServer((request, response) => {
       receivedAuthorization = request.headers.authorization;
+      receivedUrl = request.url;
       response.writeHead(200, { "content-type": "application/json" });
       response.end('{"ok":true}');
     });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
-    });
+    const origin = await httpFixtures.listenLoopback(server);
 
     try {
-      const port = (server.address() as AddressInfo).port;
-      const baseUrl = `http://127.0.0.1:${port}/v1`;
+      const baseUrl = `${origin}/v1`;
       const model = {
         id: "integration-model",
         provider: "sentinel-integration",
@@ -35,15 +165,22 @@ describe("guarded model fetch secret sentinel integration", () => {
       } as unknown as Model<"openai-responses">;
       const secret = "integration-provider-secret";
       const sentinel = mintSecretSentinel(secret, { label: "model-auth:integration" });
-
-      const response = await buildGuardedModelFetch(model)(`${baseUrl}/responses`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${sentinel}` },
-        body: "{}",
+      const querySentinel = mintSecretSentinel("query&scope=two+#%", {
+        label: "model-auth:integration-query",
       });
+
+      const response = await buildGuardedModelFetch(model)(
+        `${baseUrl}/responses?key=${querySentinel}`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${sentinel}` },
+          body: "{}",
+        },
+      );
       await response.text();
 
       expect(receivedAuthorization).toBe(`Bearer ${secret}`);
+      expect(receivedUrl).toBe("/v1/responses?key=query%26scope%3Dtwo%2B%23%25");
       expect(redactSensitiveText(`upstream used ${secret}`, { mode: "off" })).toBe(
         "upstream used integr…cret",
       );

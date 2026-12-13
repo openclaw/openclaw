@@ -36,6 +36,10 @@ const sandboxArgv = ["openshell", "--gateway", "container", "--workspace", "work
 function configure(cfg: OpenClawConfig, ...args: string[]) {
   return invoke(cfg, "configure", "native-worker", "--worker-profile", "native", ...args);
 }
+const readConfig = async (file: string) => JSON.parse(await fs.readFile(file, "utf8"));
+function setFileTransfer(cfg: OpenClawConfig, settings: Record<string, unknown>) {
+  cfg.plugins!.entries!["file-transfer"] = { enabled: true, config: settings };
+}
 function withConfigHome(fn: (home: string, configPath: string) => Promise<void>) {
   return withTempHome((home) => fn(home, path.join(home, ".openclaw", "openclaw.json")), {
     env: {
@@ -74,7 +78,7 @@ describe("OpenShell standalone worker CLI", () => {
       }));
       vi.spyOn(process.stdout, "write").mockReturnValue(true);
       await configure(source, "--required", "--apply");
-      const saved = JSON.parse(await fs.readFile(configPath, "utf8"));
+      const saved = await readConfig(configPath);
       expect(saved.plugins.entries["file-transfer"].config.workspaces.main).toEqual({
         nodeId: deviceId,
         remoteRoot: "/agent/canonical",
@@ -85,16 +89,12 @@ describe("OpenShell standalone worker CLI", () => {
       const existingPolicy = { ask: "off", denyPaths: ["/**"], followSymlinks: false };
       for (const selector of ["*", "Operator-managed node"]) {
         const guarded = structuredClone(source);
-        guarded.plugins!.entries!["file-transfer"] = {
-          enabled: true,
-          config: { policyVersion: 2, nodes: { [selector]: existingPolicy } },
-        };
+        setFileTransfer(guarded, { policyVersion: 2, nodes: { [selector]: existingPolicy } });
         clearRuntimeConfigSnapshot();
         await fs.writeFile(configPath, JSON.stringify(guarded));
         await configure(guarded, "--apply");
         expect(
-          JSON.parse(await fs.readFile(configPath, "utf8")).plugins.entries["file-transfer"].config
-            .nodes,
+          (await readConfig(configPath)).plugins.entries["file-transfer"].config.nodes,
         ).toEqual({ [selector]: existingPolicy });
       }
       const restrictions: Array<[(cfg: OpenClawConfig) => void, RegExp]> = [
@@ -115,14 +115,11 @@ describe("OpenShell standalone worker CLI", () => {
           /existing Gateway node-command grants/,
         ],
         [
-          (cfg) => {
-            cfg.plugins!.entries!["file-transfer"] = {
-              config: {
-                policyVersion: 2,
-                workspaces: { main: { nodeId: "different-node", remoteRoot: "/agent/other" } },
-              },
-            };
-          },
+          (cfg) =>
+            setFileTransfer(cfg, {
+              policyVersion: 2,
+              workspaces: { main: { nodeId: "different-node", remoteRoot: "/agent/other" } },
+            }),
           /different canonical workspace binding/,
         ],
         [
@@ -160,12 +157,41 @@ describe("OpenShell standalone worker CLI", () => {
     await invoke(config(), "create", "native-worker");
     expect(run.mock.calls[0]?.[0]).toEqual([
       ...sandboxArgv,
-      ..."create --name native-worker --from worker-image --detach --no-auto-providers --provider broker -- sleep infinity".split(
+      ..."create --name native-worker --from worker-image --detach --no-auto-providers --annotation".split(
         " ",
       ),
+      expect.stringMatching(/^openclaw\.ai\/creation-source=v1:[a-f0-9]{64}$/),
+      ..."--provider broker -- sleep infinity".split(" "),
     ]);
     await expect(invoke({}, "create", "native-worker")).rejects.toThrow("at least one existing");
     expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("admits worker creation policy from operator config and rejects an agent workspace source", async () => {
+    await withConfigHome(async (home, configPath) => {
+      const operatorDir = path.dirname(configPath);
+      const workspace = path.join(home, "workspace");
+      await fs.mkdir(operatorDir, { recursive: true });
+      await fs.mkdir(workspace);
+      await fs.writeFile(path.join(operatorDir, "policy.yaml"), "operator policy", { mode: 0o600 });
+      await fs.writeFile(path.join(workspace, "policy.yaml"), "agent policy", { mode: 0o600 });
+      const cfg = config();
+      cfg.agents = { entries: { main: { workspace } } };
+      const plugin = cfg.plugins!.entries!.openshell!.config!;
+      Object.assign(plugin, { policy: "policy.yaml" });
+      run.mockImplementation(async (argv: string[], options: { cwd?: string }) => {
+        expect(options.cwd).toBe(operatorDir);
+        expect(await fs.readFile(argv[argv.indexOf("--policy") + 1]!, "utf8")).toBe(
+          "operator policy",
+        );
+        return { code: 0 };
+      });
+      vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      await invoke(cfg, "create", "native-worker");
+      Object.assign(plugin, { policy: path.join(workspace, "policy.yaml") });
+      await expect(invoke(cfg, "create", "unsafe-worker")).rejects.toThrow(/operator-owned/);
+      expect(run).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("withholds node launch on failed broker readiness, then sends pairing only through stdin", async () => {
@@ -227,9 +253,9 @@ describe("OpenShell standalone worker CLI", () => {
       run.mockResolvedValue({ code: 0, stdout: JSON.stringify({ deviceId }) });
       vi.spyOn(process.stdout, "write").mockReturnValue(true);
       await configure(source, "--device", deviceId, "--required");
-      expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toEqual(source);
+      expect(await readConfig(configPath)).toEqual(source);
       await configure(source, "--device", deviceId, "--required", "--apply");
-      const persisted = JSON.parse(await fs.readFile(configPath, "utf8"));
+      const persisted = await readConfig(configPath);
       expect(persisted.cloudWorkers).toMatchObject({
         desktop: true,
         requiredProfile: "native",
@@ -247,10 +273,9 @@ describe("OpenShell standalone worker CLI", () => {
       await expect(configure(source, "--device", "different-device", "--apply")).rejects.toThrow(
         "does not match",
       );
-      expect(
-        JSON.parse(await fs.readFile(configPath, "utf8")).cloudWorkers.profiles.native.settings
-          .device,
-      ).toBe(deviceId);
+      expect((await readConfig(configPath)).cloudWorkers.profiles.native.settings.device).toBe(
+        deviceId,
+      );
     });
   });
 });

@@ -15,6 +15,10 @@ export type RealtimeTalkCameraDevice = RealtimeTalkInputDevice;
 
 // Discovery owns failure reasons; each surface owns their presentation.
 const deviceIssueMessageKeys = {
+  "insecure-context": [
+    "chat.composer.microphoneInsecureContext",
+    "chat.composer.cameraInsecureContext",
+  ],
   "list-unsupported": [
     "chat.composer.microphoneListUnsupported",
     "chat.composer.cameraListUnsupported",
@@ -100,6 +104,13 @@ export function realtimeTalkDeviceIssueMessage(
   return t(kind === "audioinput" ? microphoneKey : cameraKey);
 }
 
+/** Browser microphone access problems are recoverable in place, so they warn rather than fail. */
+export function isRealtimeTalkMicrophoneIssueMessage(detail: string): boolean {
+  return Object.values(deviceIssueMessageKeys).some(
+    ([microphoneKey]) => t(microphoneKey) === detail,
+  );
+}
+
 // The picker owns the subscription and releases it when its surface closes.
 export function observeRealtimeTalkDevices(onChange: () => void): () => void {
   const devices = globalThis.navigator?.mediaDevices;
@@ -119,7 +130,9 @@ async function discoverRealtimeTalkDevices(
 ): Promise<RealtimeTalkDeviceDiscovery> {
   const devices = globalThis.navigator?.mediaDevices;
   if (!devices?.enumerateDevices) {
-    return { devices: [], permissionRequired: false, issue: "list-unsupported" };
+    // Browsers remove mediaDevices entirely outside HTTPS and localhost.
+    const issue = !globalThis.isSecureContext ? "insecure-context" : "list-unsupported";
+    return { devices: [], permissionRequired: false, issue };
   }
   const permissionRequestedAtStart = requestPermission();
   let entries: MediaDeviceInfo[];
@@ -193,11 +206,13 @@ async function openRealtimeTalkMedia(
   const devices = globalThis.navigator?.mediaDevices;
   if (!devices?.getUserMedia) {
     throw new Error(
-      t(
-        kind === "audioinput"
-          ? "chat.composer.realtimeTalkRequiresMicrophone"
-          : "chat.composer.cameraAccessFailed",
-      ),
+      !globalThis.isSecureContext
+        ? realtimeTalkDeviceIssueMessage("insecure-context", kind)
+        : t(
+            kind === "audioinput"
+              ? "chat.composer.realtimeTalkRequiresMicrophone"
+              : "chat.composer.cameraAccessFailed",
+          ),
     );
   }
   const deviceId = selectedDeviceId?.trim();
@@ -270,6 +285,14 @@ export class RealtimeTalkInputOwner {
 
   get stream(): MediaStream | null {
     return this.media;
+  }
+
+  hasEchoCancellation(): boolean {
+    return (
+      this.stream
+        ?.getAudioTracks()
+        .some((track) => track.getSettings?.().echoCancellation === true) === true
+    );
   }
 
   requireStream(): MediaStream {

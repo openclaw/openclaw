@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { OpenClawConfig } from "../config/types.js";
 import {
   canRunBufferBackedImageToVideoLiveLane,
   canRunBufferBackedVideoToVideoLiveLane,
-  resolveConfiguredLiveVideoModels,
   resolveLiveVideoResolution,
 } from "./live-test-helpers.js";
 
@@ -20,32 +18,10 @@ describe("video-generation live-test helpers", () => {
     expect(resolveLiveVideoResolution({ providerId, modelRef })).toBe(expected);
   });
 
-  it("collects configured models from primary and fallbacks", () => {
-    const cfg: OpenClawConfig = {
-      agents: {
-        defaults: {
-          mediaModels: {
-            video: {
-              primary: "google/veo-3.1-fast-generate-preview",
-              fallbacks: ["xai/grok-imagine-video", "invalid"],
-            },
-          },
-        },
-      },
-    };
-
-    expect(resolveConfiguredLiveVideoModels(cfg)).toEqual(
-      new Map([
-        ["google", "google/veo-3.1-fast-generate-preview"],
-        ["xai", "xai/grok-imagine-video"],
-      ]),
-    );
-  });
-
   it("runs buffer-backed video-to-video only for supported providers/models", () => {
     for (const [providerId, modelRef, expected] of [
       ["google", "google/veo-3.1-fast-generate-preview", false],
-      ["runway", "runway/gen4_aleph", true],
+      ["runway", "runway/aleph2", true],
       ["runway", "runway/gen4.5", false],
       ["alibaba", "alibaba/wan2.6-r2v", false],
       ["qwen", "qwen/wan2.6-r2v", false],

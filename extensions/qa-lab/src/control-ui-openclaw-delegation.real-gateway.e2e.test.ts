@@ -3,6 +3,7 @@ import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-ru
 import type { Page, WebSocket } from "playwright";
 import { expect, it } from "vitest";
 import { createControlUiE2eSuite } from "../../../ui/src/e2e/control-ui-e2e-suite.test-support.ts";
+import { waitForControlUiGatewayReady } from "../../../ui/src/test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../../../ui/src/test-helpers/control-ui-e2e.ts";
 import {
   authenticateControlUi,
@@ -106,10 +107,14 @@ function observeEvents(page: Page, gatewayUrl: string, sessionKey: string, activ
 }
 
 async function expandResult(page: Page, onlyCollapsed: boolean) {
-  const work = page.locator(".chat-work-group > .chat-activity-group__summary").first();
-  await work.waitFor();
-  if ((await work.getAttribute("aria-expanded")) !== "true") {
-    await work.click();
+  const activities = page.locator(".chat-activity-group:not(.chat-work-group)");
+  await activities.first().waitFor();
+  for (const disclosure of await activities
+    .locator(":scope > .chat-activity-group__summary")
+    .all()) {
+    if ((await disclosure.getAttribute("aria-expanded")) !== "true") {
+      await disclosure.click();
+    }
   }
   const summaries = page.locator(".chat-tool-msg-summary");
   await summaries.first().waitFor();
@@ -228,6 +233,7 @@ suite.define(() => {
           },
         );
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        await waitForControlUiGatewayReady(page);
         const composer = page.locator(".agent-chat__composer-combobox textarea");
         await composer.fill(prompt);
         await page.getByRole("button", { name: "Send message" }).click();
@@ -274,7 +280,31 @@ suite.define(() => {
           observer.observe(document.body, { childList: true, subtree: true });
         });
 
-        await approvalCard.getByRole("button", { name: "Allow once" }).click();
+        expect(
+          await approvalCard.getByRole("button", { name: /^(Allow once|Always allow)$/u }).count(),
+        ).toBe(0);
+        const approvalId = await approvalCard.getAttribute("data-approval-id");
+        const reviewLink = approvalCard.getByRole("link", { name: "Review change", exact: true });
+        const reviewUrl = await reviewLink.evaluate((link: HTMLAnchorElement) => link.href);
+        const reviewPage = await page.context().newPage();
+        try {
+          await authenticateControlUi(reviewPage, gateway);
+          await reviewPage.goto(reviewUrl);
+          const evidence = reviewPage.locator("[data-system-agent-evidence]");
+          await evidence.waitFor();
+          const description = await evidence.textContent();
+          expect(description).toMatch(/^set config logging\.level to "info"(?:\n|$)/u);
+          expect(await gateway.call("openclaw.approval.list", {})).toEqual([
+            expect.objectContaining({
+              id: approvalId,
+              request: expect.objectContaining({ description }),
+            }),
+          ]);
+          await reviewPage.getByRole("button", { name: "Allow once", exact: true }).click();
+          await reviewPage.getByRole("heading", { name: "Approved here", exact: true }).waitFor();
+        } finally {
+          await reviewPage.close();
+        }
         await expect.poll(() => approvalCard.count()).toBe(0);
         await expect.poll(finals, { timeout: 60_000 }).toBe(1);
         expect(eventSequence).toEqual([
@@ -389,6 +419,7 @@ fullAccessSuite.define(() => {
             );
             await authenticateControlUi(page, gateway);
             await page.goto(controlUiSessionUrl(fullAccessSuite.server.baseUrl, sessionKey));
+            await waitForControlUiGatewayReady(page);
             const composer = page.locator(".agent-chat__composer-combobox textarea");
             await composer.fill(prompt);
             await captureControlUi(page, proofDir, "01-request.png");

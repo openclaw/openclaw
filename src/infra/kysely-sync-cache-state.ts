@@ -3,6 +3,7 @@
 // Doctor/setup closures cold-load transaction consumers; keep this file
 // independent of the Kysely value graph.
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
+import { isMainThread } from "node:worker_threads";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import {
@@ -25,10 +26,17 @@ const statementInvalidationSymbol = Symbol.for("openclaw.kyselySyncStatementInva
 const statementCacheEnabledSymbol = Symbol.for("openclaw.kyselySyncStatementCacheEnabled");
 const authorizerActiveSymbol = Symbol.for("openclaw.kyselySyncAuthorizerActive");
 const disposeCallbacksSymbol = Symbol.for("openclaw.sqliteDisposeCallbacks");
+const disposeGuardsSymbol = Symbol.for("openclaw.sqliteDisposeGuards");
 // Admit up to 4 MiB of SQL plus variable-size bindings per enabled database.
 // Candidate SQL and native/JS overhead are additional; retention scales with open handles.
 const statementCacheCapacity = 64;
 const statementCacheEntryBytes = 64 * 1024;
+const liveStatementCaches = isMainThread
+  ? resolveGlobalSingleton(
+      Symbol.for("openclaw.mainThreadSqliteStatementCaches"),
+      () => new Set<WeakRef<StatementCache>>(),
+    )
+  : undefined;
 
 type SqliteAuthorizer = Parameters<DatabaseSync["setAuthorizer"]>[0];
 type SqliteDisposeReason = "close" | "replace";
@@ -37,6 +45,7 @@ type StatementCache = {
   statements: Map<string, StatementSync>;
   candidates: Set<string>;
   active: WeakSet<StatementSync>;
+  diagnosticRef?: WeakRef<StatementCache>;
 };
 
 type StatementCacheOwner = DatabaseSync & {
@@ -45,6 +54,7 @@ type StatementCacheOwner = DatabaseSync & {
   [statementCacheEnabledSymbol]?: true;
   [authorizerActiveSymbol]?: boolean;
   [disposeCallbacksSymbol]?: Set<(reason: SqliteDisposeReason) => void>;
+  [disposeGuardsSymbol]?: Set<() => void>;
 };
 
 /** Node 26.8+ can release bindings without waiting for an unrelated V8 collection. */
@@ -59,11 +69,30 @@ function clearStatementCache(owner: StatementCacheOwner): void {
   if (!cache) {
     return;
   }
+  if (cache.diagnosticRef) {
+    liveStatementCaches?.delete(cache.diagnosticRef);
+  }
   for (const statement of cache.statements.values()) {
     if (!cache.active.has(statement)) {
       disposeSqliteStatement(statement);
     }
   }
+}
+
+export function sampleMainThreadSqliteCachedStatements(): number | undefined {
+  if (!liveStatementCaches) {
+    return undefined;
+  }
+  let count = 0;
+  for (const reference of liveStatementCaches) {
+    const cache = reference.deref();
+    if (cache) {
+      count += cache.statements.size;
+    } else {
+      liveStatementCaches.delete(reference);
+    }
+  }
+  return count;
 }
 
 /** Retire dependent native resources before this connection closes or is replaced. */
@@ -76,10 +105,25 @@ export function registerNodeSqliteDisposeCallback(
   return registerListener((owner[disposeCallbacksSymbol] ??= new Set()), callback);
 }
 
+/** Pending native work must settle before any dependent identity or lease is released. */
+export function registerNodeSqliteDisposeGuard(db: DatabaseSync, guard: () => void): () => void {
+  const owner: StatementCacheOwner = db;
+  installStatementInvalidation(owner);
+  return registerListener((owner[disposeGuardsSymbol] ??= new Set()), guard);
+}
+
+/** Lifecycle owners check before preparing cleanup that would revoke retained admission. */
+export function assertNodeSqliteDisposalAllowed(owner: StatementCacheOwner): void {
+  for (const guard of owner[disposeGuardsSymbol] ?? []) {
+    guard();
+  }
+}
+
 export function disposeNodeSqliteDependents(
   owner: StatementCacheOwner,
   reason: SqliteDisposeReason = "close",
 ): void {
+  assertNodeSqliteDisposalAllowed(owner);
   for (const callback of owner[disposeCallbacksSymbol] ?? []) {
     callback(reason);
   }
@@ -189,29 +233,43 @@ function queryFitsStatementCache(sql: string, parameters: readonly SQLInputValue
   return true;
 }
 
-// The callback must consume the statement synchronously; active-use protection
-// ends when it returns. Only the existing database owner enables retention.
+// The callback consumes the statement synchronously. A terminal writer can stage
+// the same active lease's release with its settlement owner before execution.
+// Only the existing database owner enables retention.
 export function executeWithCachedStatement<Result>(
   db: EngineConnection,
   sql: string,
   parameters: readonly SQLInputValue[],
   execute: (statement: SqlStatement) => Result,
+  scheduleRelease?: (release: () => void) => void,
 ): Result {
   if (isPostgresSqlConnection(db)) {
     return execute(db.prepare(sql));
   }
   const owner: StatementCacheOwner = db;
+  const executeLeased = (statement: StatementSync, release: () => void): Result => {
+    if (scheduleRelease) {
+      try {
+        scheduleRelease(release);
+      } catch (error) {
+        release();
+        throw error;
+      }
+      return execute(statement);
+    }
+    try {
+      return execute(statement);
+    } finally {
+      release();
+    }
+  };
   if (
     !owner[statementCacheEnabledSymbol] ||
     owner[authorizerActiveSymbol] ||
     !queryFitsStatementCache(sql, parameters)
   ) {
     const statement = db.prepare(sql);
-    try {
-      return execute(statement);
-    } finally {
-      disposeSqliteStatement(statement);
-    }
+    return executeLeased(statement, () => disposeSqliteStatement(statement));
   }
   let cache = owner[statementCacheSymbol];
   if (!cache) {
@@ -224,6 +282,10 @@ export function executeWithCachedStatement<Result>(
       configurable: true,
       value: cache,
     });
+    if (liveStatementCaches) {
+      cache.diagnosticRef = new WeakRef(cache);
+      liveStatementCaches.add(cache.diagnosticRef);
+    }
   }
 
   const cached = cache.statements.get(sql);
@@ -259,13 +321,11 @@ export function executeWithCachedStatement<Result>(
   }
 
   cache.active.add(statement);
-  try {
-    return execute(statement);
-  } finally {
+  return executeLeased(statement, () => {
     cache.active.delete(statement);
     // Reentrant queries may evict or invalidate an active outer statement.
     if (owner[statementCacheSymbol] !== cache || cache.statements.get(sql) !== statement) {
       disposeSqliteStatement(statement);
     }
-  }
+  });
 }

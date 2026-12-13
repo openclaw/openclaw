@@ -3,10 +3,8 @@ import { t } from "../i18n/index.ts";
 import type { ChatAttachment, ChatQueueItem } from "../lib/chat/chat-types.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
-import {
-  listSessionPlacementRecoveryStorageKeys,
-  sessionPlacementRecoveryExactStorageKeys,
-} from "../lib/sessions/session-placement-recovery-storage-key.ts";
+import { sessionPlacementRecoveryExactStorageKeys } from "../lib/sessions/session-placement-recovery-storage-key.ts";
+import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import type {
   SessionPlacementRecovery,
   SessionPlacementStartMode,
@@ -128,7 +126,7 @@ export function createApplicationPlacementStartup(
   let pendingStoredRecovery:
     | {
         current: () => boolean;
-        refresh: () => void;
+        refresh: () => boolean;
         read: (sessionKey: string) => { startedAt: number } | undefined;
       }
     | undefined;
@@ -175,6 +173,7 @@ export function createApplicationPlacementStartup(
   };
   const stopReloadGuard = registerControlUiReloadGuard(canReload, () =>
     showToast({
+      severity: "error",
       message: t("newSession.placementReloadBlocked"),
       actionLabel: t("newSession.discardUnsavedAndReload"),
       onAction: captureDiscardAndReload(),
@@ -236,6 +235,7 @@ export function createApplicationPlacementStartup(
       }
       return;
     }
+    let hasStoredRecovery = false;
     if (client && !pending) {
       // Keys hold admission until runtime validation, even if import finishes offline.
       // They carry neither payload content nor execution permission.
@@ -251,6 +251,7 @@ export function createApplicationPlacementStartup(
           current,
           refresh: () => {
             keys = listSessionPlacementRecoveryStorageKeys(owner.gatewayUrl, owner.recoveryScope);
+            return keys.length > 0;
           },
           read: (key) =>
             current() &&
@@ -264,7 +265,10 @@ export function createApplicationPlacementStartup(
         };
       }
       // Reset can remove a creating draft while the lazy runtime is unavailable.
-      pendingStoredRecovery.refresh();
+      hasStoredRecovery = pendingStoredRecovery.refresh();
+    }
+    if (!hasStoredRecovery && pendingInputs().length === 0) {
+      return;
     }
     // Snapshot changes retain the attempt and its observed start time. Only an
     // explicit Start or Retry can replace a failed lazy-module load.
@@ -373,7 +377,7 @@ export function createApplicationPlacementStartup(
           publish();
         } catch (error) {
           if (!disposed && current()) {
-            showToast({ message: formatUiError(error) });
+            showToast({ severity: "error", message: formatUiError(error) });
           }
         }
       };

@@ -8,7 +8,6 @@ import {
   history,
   runWithLiveSubagentGateway,
   successfulYields,
-  until,
 } from "./subagent-challenges.live.test-support.js";
 
 const enabled = isLiveTestEnabled() && isTruthyEnvValue(process.env.OPENCLAW_LIVE_SUBAGENT_STRESS);
@@ -17,8 +16,9 @@ const describeLive = enabled ? describe : describe.skip;
 describeLive("subagent message pause live", () => {
   it(
     "wakes the yielded requester with the child acknowledgment and later delivers completion",
-    async () => {
-      await runWithLiveSubagentGateway({}, async ({ gateway, gates, start, record }) => {
+    async (context) => {
+      await runWithLiveSubagentGateway(context, {}, async (fixture) => {
+        const { until, gateway, gates, start, record } = fixture;
         const id = randomUUID();
         const parentKey = `agent:main:live-pause-requester:${id}`;
         const pauseMarker = `PAUSE-MARKER-${randomUUID()}`;

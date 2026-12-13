@@ -64,7 +64,8 @@ suite.define(() => {
             ),
           },
         });
-        await page.goto(`${suite.server.baseUrl}settings/channels`);
+        const profileLink = `${suite.server.baseUrl}settings/channels?channel=nostr#plugin.nostr.profile.`;
+        await page.goto(`${profileLink}name`);
         await waitForControlUiRoute(page, { routeId: "channels" });
         const open = async (name = "Nostr") => {
           await page
@@ -73,24 +74,53 @@ suite.define(() => {
             .click();
           await expect(page.locator(".channels-detail")).toBeVisible();
         };
-        await open();
         const detail = page.locator(".channels-detail");
         await expect(detail.getByRole("heading", { name: "Nostr", exact: true })).toBeVisible();
-        await expect(detail).toContainText("Decentralized DMs via Nostr relays (NIP-04).");
+        const linkedRow = (field: string) => detail.locator(`[id="plugin.nostr.profile.${field}"]`);
+        await expect(linkedRow("name")).toHaveAttribute("data-settings-arrival", "");
+        await expect(detail.locator("#nostr-profile-name")).toHaveValue("Alice");
+        await expect(detail.locator("#nostr-profile-website")).toHaveCount(0);
+        await page.goto(`${profileLink}website`);
+        await expect(linkedRow("website")).toHaveAttribute("data-settings-arrival", "");
+        await expect(detail.getByRole("button", { name: "Save and publish" })).toBeDisabled();
+        await detail.getByRole("button", { name: "Cancel", exact: true }).click();
+        const checkConnection = detail.getByRole("button", {
+          name: "Check connection",
+          exact: true,
+        });
+        await checkConnection.click();
+        await gateway.waitForRequest("channels.status", { match: { probe: true } });
+        await expect(checkConnection).toBeEnabled();
+        await expect(
+          detail.getByRole("button", { name: "Edit profile", exact: true }),
+        ).toBeVisible();
+        await expect(linkedRow("website")).toHaveCount(0);
+        expect(writes).toEqual([]);
+        for (const method of ["config.patch", "config.set", "config.apply"]) {
+          expect(await gateway.getRequests(method)).toHaveLength(0);
+        }
         expect(assets.some((asset) => asset.url.endsWith(".js"))).toBe(true);
         expect(assets.every((asset) => asset.status === 200)).toBe(true);
-        await expect(detail.locator(".settings-group").first()).toHaveCSS(
-          "border-top-style",
-          "solid",
-        );
-        await detail.getByRole("button", { name: "Edit Profile", exact: true }).click();
+        await expect(detail.locator(".settings-row").first()).toHaveCSS("display", "flex");
+        await detail.getByRole("button", { name: "Edit profile", exact: true }).click();
         await detail.locator("#nostr-profile-name").fill("Alice Updated");
-        await detail.locator(".channels-detail__close").click();
+        const notice = detail.getByText("You have unsaved changes", { exact: true });
+        const saveProfile = detail.getByRole("button", { name: "Save and publish", exact: true });
+        await expect(notice).toBeVisible();
+        const noticeBottom = await notice.evaluate((element) => {
+          const text = document.createRange();
+          text.selectNodeContents(element);
+          return text.getBoundingClientRect().bottom;
+        });
+        expect(noticeBottom).toBeLessThanOrEqual(
+          await saveProfile.evaluate((button) => button.getBoundingClientRect().top),
+        );
+        await detail.locator(".oc-dialog__close").click();
         await open("Other");
-        await detail.locator(".channels-detail__close").click();
+        await detail.locator(".oc-dialog__close").click();
         await open();
         await expect(detail.locator("#nostr-profile-name")).toHaveValue("Alice Updated");
-        await detail.getByRole("button", { name: "Save & Publish", exact: true }).click();
+        await saveProfile.click();
         await expect(detail).toContainText("Profile published to relays.");
         const emptyProfile = Object.fromEntries(
           ["displayName", "about", "picture", "banner", "website", "nip05", "lud16"].map((key) => [
@@ -107,40 +137,33 @@ suite.define(() => {
         ]);
         const enabled = detail.getByRole("switch", { name: "Enabled" });
         await expect(enabled).toBeChecked();
-        const autoWrite = await gateway.deferNext("config.set");
         await enabled.click();
-        const automatic = await gateway.waitForRequest("config.set", { after: autoWrite });
-        expect(automatic.params).toMatchObject({ baseHash: "nostr-config-1" });
-        await gateway.rejectDeferred("config.set", {
-          code: "INVALID_REQUEST",
-          message: "Retain this draft for explicit save",
-        });
-        await expect(detail.getByRole("alert")).toContainText("Retain this draft");
+        expect(await gateway.getRequests("config.set")).toHaveLength(0);
         const refreshAfter = async (action: () => Promise<unknown>, probe: boolean) => {
           const after = (await gateway.getRequests("channels.status", { probe })).length;
           await action();
           await gateway.waitForRequest("channels.status", { after, match: { probe } });
         };
-        const beforeSave = (await gateway.getRequests("config.set")).length;
+        await gateway.setMethodResponse("config.patch", {
+          ok: true,
+          config: { channels: { nostr: { enabled: false } } },
+          hash: "nostr-config-1b",
+        });
         await refreshAfter(async () => {
           await detail.getByRole("button", { name: "Save", exact: true }).click();
-          const saved = await gateway.waitForRequest("config.set", { after: beforeSave });
+          const saved = await gateway.waitForRequest("config.patch");
           expect(saved.params).toMatchObject({ baseHash: "nostr-config-1" });
           expect(JSON.parse((saved.params as { raw: string }).raw)).toEqual({
             channels: { nostr: { enabled: false } },
           });
         }, true);
+        // A change made elsewhere reaches the open form without a manual reload.
         await gateway.setMethodResponse("config.get", snapshot(2));
-        const beforeReload = (await gateway.getRequests("config.get")).length;
-        await refreshAfter(async () => {
-          await detail.getByRole("button", { name: "Reload", exact: true }).click();
-          await gateway.waitForRequest("config.get", { after: beforeReload });
-          await expect(enabled).toBeChecked();
-        }, true);
-        await refreshAfter(
-          () => detail.getByRole("button", { name: "Refresh", exact: true }).click(),
-          false,
-        );
+        const beforeChange = (await gateway.getRequests("config.get")).length;
+        await gateway.emitGatewayEvent("config.changed", {});
+        await gateway.waitForRequest("config.get", { after: beforeChange });
+        await expect(enabled).toBeChecked();
+        await refreshAfter(() => checkConnection.click(), true);
         expect(await gateway.getRequests("plugins.controlUi.report")).toHaveLength(0);
         expect(errors).toEqual([]);
       },

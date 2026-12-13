@@ -6,6 +6,7 @@ import {
 } from "../../gateway/cron-creator-authority-grant.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
+import type { AnyAgentTool } from "./common.js";
 import { createCronTool } from "./cron-tool.js";
 import { withCronManagementCaller } from "./cron-tool.management.test-support.js";
 import type { CronToolOptions } from "./cron-tool.types.js";
@@ -14,6 +15,16 @@ import * as gatewayModule from "./gateway.js";
 
 const jobId = "existing-job";
 const configRevision = "sha256:stored-job";
+const getCall = ["cron.get", { id: jobId }];
+function updateCalls(patch: Record<string, unknown>, readsCurrent = false) {
+  return [
+    ...(readsCurrent ? [getCall] : []),
+    [
+      "cron.update",
+      { id: jobId, patch, ...(readsCurrent ? { expectedConfigRevision: configRevision } : {}) },
+    ],
+  ];
+}
 
 beforeEach(() => setRuntimeConfigSnapshot({}));
 afterEach(clearRuntimeConfigSnapshot);
@@ -23,7 +34,6 @@ async function withAdminTool(
   payload: Record<string, unknown> | undefined,
   run: (tool: ReturnType<typeof createCronTool>, calls: Array<[string, unknown]>) => Promise<void>,
   storedJob?: Record<string, unknown>,
-  readOnly = false,
   creatorOptions: Pick<
     CronToolOptions,
     "config" | "creatorToolAllowlist" | "creatorToolAllowlistCaptureRef"
@@ -54,7 +64,6 @@ async function withAdminTool(
       const options = {
         ...creatorOptions,
         runId,
-        readOnly,
         agentSessionKey: identity.sessionKey,
         resolveCreatorToolAuthority,
       };
@@ -76,15 +85,119 @@ it.each([
       tool.execute("update", { action: "update", jobId, job: { payload: input } }),
     ).resolves.toMatchObject({ details: { id: jobId } });
     const patch = { payload: stored ? { kind: "command", timeoutSeconds: null } : input };
-    const params = {
-      id: jobId,
-      patch,
-      ...(stored ? { expectedConfigRevision: configRevision } : {}),
-    };
-    expect(calls).toEqual([
-      ...(stored ? [["cron.get", { id: jobId }]] : []),
-      ["cron.update", params],
-    ]);
+    expect(calls).toEqual(updateCalls(patch, Boolean(stored)));
+  });
+});
+
+const MANAGEMENT_ONLY_REFUSAL =
+  "This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.";
+const COMMAND_EDIT_REFUSAL =
+  "I did not change this automation. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.";
+
+async function withUngrantedTool(
+  storedPayload: Record<string, unknown> | undefined,
+  run: (tool: AnyAgentTool, calls: Array<[string, unknown]>) => Promise<void>,
+) {
+  const calls: Array<[method: string, params: unknown]> = [];
+  using _ = vi
+    .spyOn(gatewayModule, "callGatewayTool")
+    .mockImplementation(async <T>(method: string, _options: unknown, params: unknown) => {
+      expect(getGatewayToolCallerIdentity()?.cronManagementGrant).toBeUndefined();
+      calls.push([method, params]);
+      return (
+        method === "cron.get"
+          ? { id: jobId, configRevision, payload: storedPayload }
+          : { id: jobId }
+      ) as T;
+    });
+  await run(createCronTool({ agentSessionKey: "agent:main:main" }), calls);
+}
+
+describe("refuses full-definition calls the turn's authority does not cover", () => {
+  const onExit = { kind: "on-exit", command: "make", cwd: "/repo" };
+  it.each([
+    [
+      "add a command payload",
+      {
+        action: "add",
+        job: { name: "cmd", schedule: { kind: "every", everyMs: 60_000 }, payload: command },
+      },
+      "automation command payloads cannot be created or edited through the agent automations tool; use the CLI or Gateway API.",
+    ],
+    [
+      "add an on-exit schedule",
+      {
+        action: "add",
+        job: {
+          name: "exit",
+          schedule: onExit,
+          payload: { kind: "agentTurn", message: "report" },
+        },
+      },
+      "automation on-exit schedules cannot be created or edited through the agent automations tool; use the CLI or Gateway API.",
+    ],
+    [
+      "update to a command payload",
+      { action: "update", jobId, job: { payload: command } },
+      COMMAND_EDIT_REFUSAL,
+    ],
+    [
+      "update to an on-exit schedule",
+      { action: "update", jobId, job: { schedule: onExit } },
+      COMMAND_EDIT_REFUSAL,
+    ],
+  ])("without a grant: %s", async (_label, args, message) => {
+    await withUngrantedTool(undefined, async (tool, calls) => {
+      await expect(tool.execute("ungranted", args)).rejects.toMatchObject({ message });
+      expect(calls).toEqual([]);
+    });
+  });
+
+  it("without a grant: edit a stored command job without naming its kind", async () => {
+    await withUngrantedTool(command, async (tool, calls) => {
+      await expect(
+        tool.execute("ungranted", {
+          action: "update",
+          jobId,
+          job: { payload: { timeoutSeconds: 30 } },
+        }),
+      ).rejects.toMatchObject({ message: COMMAND_EDIT_REFUSAL });
+      expect(calls).toEqual([getCall]);
+    });
+  });
+
+  it.each([
+    ["plan", { names: ["Brief"], slots: [{ slotId: "brief", name: "Brief" }] }],
+    [
+      "add",
+      {
+        job: {
+          name: "Brief",
+          declarationKey: "brief",
+          owner: { agentId: "main", sessionKey: "agent:main:main" },
+          schedule: { kind: "every", everyMs: 60_000 },
+          payload: { kind: "systemEvent", text: "brief" },
+        },
+        contextMessages: 2,
+        position: 1,
+        planId: "plan",
+        slotId: "brief",
+      },
+    ],
+    ["wake", { text: "wake up", mode: "now", sessionKey: "agent:main:main" }],
+    ["status", {}],
+    ["runs", { jobId, runId: "run-1" }],
+    ["scratch_get", { jobId, maxChars: 100 }],
+    ["scratch_set", { jobId, content: "notes", expectedRevision: 0 }],
+    ["record_result", { jobId, outcome: "success" }],
+    ["next_check", { in: "15m" }],
+  ])("on a management-only turn: %s", async (action, fields) => {
+    await withAdminTool("unknown", undefined, async (tool, calls) => {
+      await expect(tool.execute(action, { action, ...fields })).rejects.toMatchObject({
+        message: MANAGEMENT_ONLY_REFUSAL,
+      });
+      expect(calls).toEqual([]);
+    });
   });
 });
 
@@ -92,153 +205,86 @@ it("permits explicit on-exit edits through admitted management", async () => {
   await withAdminTool("unknown", undefined, async (tool, calls) => {
     const patch = { schedule: { kind: "on-exit", command: "make", cwd: "/repo" } };
     await tool.execute("on-exit-update", { action: "update", jobId, job: patch });
-    expect(calls).toEqual([["cron.update", { id: jobId, patch }]]);
+    expect(calls).toEqual(updateCalls(patch));
   });
 });
 
-it("does not expose stream creation through a management grant", async () => {
-  await withAdminTool("unknown", undefined, async (tool, calls) => {
-    await expect(
-      tool.execute("stream-add", {
-        action: "add",
-        job: {
-          name: "watch events",
-          schedule: { kind: "stream", command: ["node", "events.mjs"] },
-          payload: { kind: "agentTurn", message: "handle events" },
-        },
-      }),
-    ).rejects.toThrow("can only list, get, update, run, or remove automations");
-    expect(calls).toEqual([]);
-  });
+const completeCapture = { value: { version: 1, source: "final-executable-surface" } } as const;
+const execTools: NonNullable<CronToolOptions["creatorToolAllowlist"]> = [
+  { name: "exec", execOrigin: "openclaw" },
+];
+it.each<
+  [
+    string,
+    CronToolOptions["creatorToolAllowlist"],
+    CronToolOptions["creatorToolAllowlistCaptureRef"],
+    string | undefined,
+  ]
+>([
+  ["complete exec authority", execTools, completeCapture, undefined],
+  ["no exec authority", ["read"], completeCapture, "Gateway exec authority"],
+  [
+    "incomplete executable surface",
+    execTools,
+    {},
+    "did not capture the complete model-callable tool surface",
+  ],
+])("checks the manager's own stream exec authority: %s", async (_label, tools, capture, error) => {
+  const config = { tools: { exec: { host: "gateway", mode: "full" } } } as const;
+  setRuntimeConfigSnapshot(config);
+  await withAdminTool(
+    "unknown",
+    undefined,
+    async (tool, calls) => {
+      const activation = tool.execute("stream-enable", {
+        action: "update",
+        jobId,
+        job: { enabled: true },
+      });
+      if (error) {
+        await expect(activation).rejects.toThrow(error);
+        expect(calls).toEqual([getCall]);
+      } else {
+        await expect(activation).resolves.toMatchObject({ details: { id: jobId } });
+        expect(calls).toEqual(updateCalls({ enabled: true }, true));
+      }
+    },
+    {
+      enabled: false,
+      schedule: { kind: "stream", command: ["node", "events.mjs"] },
+      state: {},
+    },
+    { config, creatorToolAllowlist: tools, creatorToolAllowlistCaptureRef: capture },
+  );
 });
 
-it.each([
-  {
-    label: "complete exec authority",
-    tools: [{ name: "exec", execOrigin: "openclaw" }],
-    capture: { value: { version: 1, source: "final-executable-surface" } },
-    error: undefined,
-  },
-  {
-    label: "no exec authority",
-    tools: ["read"],
-    capture: { value: { version: 1, source: "final-executable-surface" } },
-    error: "Gateway exec authority",
-  },
-  {
-    label: "incomplete executable surface",
-    tools: [{ name: "exec", execOrigin: "openclaw" }],
-    capture: {},
-    error: "did not capture the complete model-callable tool surface",
-  },
-] satisfies {
-  label: string;
-  tools: CronToolOptions["creatorToolAllowlist"];
-  capture: CronToolOptions["creatorToolAllowlistCaptureRef"];
-  error: string | undefined;
-}[])(
-  "checks the manager's own stream exec authority: $label",
-  async ({ tools, capture, error }) => {
-    const config = { tools: { exec: { host: "gateway", mode: "full" } } } as const;
-    setRuntimeConfigSnapshot(config);
-    await withAdminTool(
-      "unknown",
-      undefined,
-      async (tool, calls) => {
-        const activation = tool.execute("stream-enable", {
-          action: "update",
-          jobId,
-          job: { enabled: true },
+it("limits management authority to its admitted actions", async () => {
+  await withAdminTool(
+    "unknown",
+    undefined,
+    async (tool, calls) => {
+      for (const includeDisabled of [false, true]) {
+        const result = await tool.execute("manager-inventory", {
+          action: "list",
+          includeDisabled,
         });
-        if (error) {
-          await expect(activation).rejects.toThrow(error);
-          expect(calls).toEqual([["cron.get", { id: jobId }]]);
-        } else {
-          await expect(activation).resolves.toMatchObject({ details: { id: jobId } });
-          expect(calls).toEqual([
-            ["cron.get", { id: jobId }],
-            [
-              "cron.update",
-              { id: jobId, patch: { enabled: true }, expectedConfigRevision: configRevision },
-            ],
-          ]);
-        }
-      },
-      {
-        enabled: false,
-        schedule: { kind: "stream", command: ["node", "events.mjs"] },
-        state: {},
-      },
-      false,
-      { config, creatorToolAllowlist: tools, creatorToolAllowlistCaptureRef: capture },
-    );
-  },
-);
-
-it.each([false, true])(
-  "keeps management authority intersected with readOnly=%s",
-  async (readOnly) => {
-    await withAdminTool(
-      "unknown",
-      undefined,
-      async (tool, calls) => {
-        const actions = readOnly ? ["list", "get"] : ["list", "get", "update", "run", "remove"];
-        expect(tool.parameters).toHaveProperty("properties.action.enum", actions);
-        for (const key of ["in", "text", "mode", "contextMessages", "sessionKey"]) {
-          expect(tool.parameters).not.toHaveProperty(`properties.${key}`);
-        }
-        if (readOnly) {
-          expect(tool.parameters).not.toHaveProperty("properties.job");
-        } else {
-          expect(tool.parameters).not.toHaveProperty("properties.job.properties.declarationKey");
-          expect(tool.parameters).toHaveProperty("properties.job.properties.agentId");
-        }
-        for (const includeDisabled of [false, true]) {
-          const result = await tool.execute("manager-inventory", {
-            action: "list",
-            includeDisabled,
-          });
-          expect(result.details).toMatchObject({
-            scope: "gateway",
-            includeDisabled,
-            inventoryHint: expect.stringContaining("Absence does not prove deletion"),
-          });
-        }
-        expect((await tool.execute("manager-get", { action: "get", jobId })).details).toMatchObject(
-          { id: jobId },
-        );
-        if (readOnly) {
-          // Read-only availability must not grant reads absent from the management entitlement.
-          for (const action of ["status", "runs"]) {
-            await expect(tool.execute(`manager-${action}`, { action, jobId })).rejects.toThrow(
-              action === "status"
-                ? "read-only during recovery"
-                : "can only list, get, update, run, or remove automations",
-            );
-          }
-          await expect(tool.execute("manager-remove", { action: "remove", jobId })).rejects.toThrow(
-            /read-only/i,
-          );
-        }
-        expect(calls).toEqual([
-          ["cron.list", { includeDisabled: false, compact: true }],
-          ["cron.list", { includeDisabled: true, compact: true }],
-          ["cron.get", { id: jobId }],
-        ]);
-      },
-      undefined,
-      readOnly,
-    );
-  },
-);
-
-it("visibly refuses unsupported next_check", async () => {
-  await withAdminTool("unknown", undefined, async (tool, calls) => {
-    await expect(tool.execute("unsupported", { action: "next_check", in: "1m" })).rejects.toThrow(
-      "Use the Automations page for other actions",
-    );
-    expect(calls).toEqual([]);
-  });
+        expect(result.details).toMatchObject({
+          scope: "gateway",
+          includeDisabled,
+          inventoryHint: expect.stringContaining("Absence does not prove deletion"),
+        });
+      }
+      expect((await tool.execute("manager-get", { action: "get", jobId })).details).toMatchObject({
+        id: jobId,
+      });
+      expect(calls).toEqual([
+        ["cron.list", { includeDisabled: false, compact: true }],
+        ["cron.list", { includeDisabled: true, compact: true }],
+        ["cron.get", { id: jobId }],
+      ]);
+    },
+    undefined,
+  );
 });
 
 describe("cron next_check action", () => {

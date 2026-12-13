@@ -1,5 +1,5 @@
 /**
- * Prepares the Watched Sessions system-prompt section (openclaw#114797).
+ * Prepares the Watched Sessions awareness snapshot.
  *
  * Ambient group watches make same-agent group sessions readable from the main
  * session, but the model only acts on that when the prompt names them. Prepare
@@ -121,7 +121,11 @@ export function prepareWatchedSessionsPrompt(
 
 /** Resolve durable watched-session facts without executing SQL on the caller thread. */
 export async function prepareWatchedSessionsPromptAsync(
-  params: WatchedSessionsPromptParams & { assertCurrent: () => void },
+  params: WatchedSessionsPromptParams & {
+    assertCurrent: () => void;
+    /** Supersede earlier turn snapshots when the last readable watch is removed. */
+    includeEmptySnapshot?: boolean;
+  },
 ): Promise<PreparedWatchedSessionsPrompt | undefined> {
   const input = {
     ...params,
@@ -154,7 +158,14 @@ export async function prepareWatchedSessionsPromptAsync(
     const targets = [...new Set(await watches.read())].toSorted();
     assertCurrent();
     if (targets.length === 0) {
-      return undefined;
+      return params.includeEmptySnapshot
+        ? {
+            sessions: [],
+            hiddenCount: 0,
+            readToolNames: access.readToolNames,
+            listToolAvailable: access.listToolAvailable,
+          }
+        : undefined;
     }
     const prepared = await withSessionStoreReaderInWorker(
       {
@@ -204,6 +215,8 @@ export async function prepareWatchedSessionsPromptAsync(
   }
 }
 
+export const WATCHED_SESSIONS_HEADING = "## Watched Sessions";
+
 /** Renders the shared Watched Sessions block used by every prompt-assembly surface. */
 export function buildWatchedSessionsPromptLines(
   prepared?: PreparedWatchedSessionsPrompt,
@@ -213,7 +226,7 @@ export function buildWatchedSessionsPromptLines(
   }
   const listHint = prepared.listToolAvailable ? "; rows appear in sessions_list" : "";
   return [
-    "## Watched Sessions",
+    WATCHED_SESSIONS_HEADING,
     `Group/topic sessions this session ambiently watches. Readable now (read-only) via ${prepared.readToolNames.join("/")}${listHint}.`,
     ...prepared.sessions.map((session) => {
       const title = session.title ? ` — ${sanitizeForPromptLiteral(session.title)}` : "";

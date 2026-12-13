@@ -6,12 +6,12 @@ import { getRuntimeConfig } from "../../config/io.js";
 import { CONFIG_PATH, STATE_DIR } from "../../config/paths.js";
 import { getRuntimeConfigAppliedHash } from "../../config/runtime-snapshot.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions.js";
+import { prepareChildRuntimeViability } from "../../infra/child-runtime-viability.js";
 import { listSystemPresence } from "../../infra/system-presence.js";
 import { getUpdateAvailable, getUpdateSchedule } from "../../infra/update-status-state.js";
 import { getGatewaySuspendAdmissionPhase } from "../../process/gateway-work-admission.js";
 import { normalizeMainKey } from "../../routing/session-key.js";
 import { resolveGatewayAgentSelectionState } from "../agent-list.js";
-import { resolveGatewayAuth } from "../auth.js";
 import type { GatewayHotReloadStatus } from "../config-reload-status.types.js";
 import type { GatewayConfigRevisionProjector } from "../config-revision-token.js";
 import { projectUpdateAvailable } from "../events.js";
@@ -19,6 +19,7 @@ import type { ChannelHealthSummary, HealthSummary } from "../health/types.js";
 import { createPresenceRecipientProjection } from "../presence-projection.js";
 import type { ChannelRuntimeSnapshot } from "../server-channel-runtime.types.js";
 import { HEALTH_REFRESH_INTERVAL_MS } from "../server-constants.js";
+import type { GatewayCronState } from "../server-cron-contract.js";
 import type { GatewayClient } from "../server-methods/types.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import type { GatewayEventLoopHealth } from "./event-loop-health.js";
@@ -91,11 +92,9 @@ export function buildGatewaySnapshot(opts: {
     updateSchedule,
   };
   if (opts.includeSensitive === true) {
-    const auth = resolveGatewayAuth({ authConfig: cfg.gateway?.auth, env: process.env });
     // Surface resolved paths only to admin callers that already have broader gateway access.
     snapshot.configPath = CONFIG_PATH;
     snapshot.stateDir = STATE_DIR;
-    snapshot.authMode = auth.mode;
   }
   return snapshot;
 }
@@ -131,6 +130,7 @@ function healthEventDigest(snap: HealthSummary): string {
     lastMessageAt: _lastMessageAt,
     lastEventAt: _lastEventAt,
     lastRunActivityAt: _lastRunActivityAt,
+    lastDirectDispatchAt: _lastDirectDispatchAt,
     busy: _busy,
     activeRuns: _activeRuns,
     activeRunStartedAt: _activeRunStartedAt,
@@ -178,7 +178,7 @@ export async function refreshGatewayHealthSnapshot(opts?: {
   getEventLoopHealth?: () => GatewayEventLoopHealth | undefined;
   getConfigReloaderHotReloadStatus?: () => GatewayHotReloadStatus | undefined;
   getSessionRowProjection?: () => SessionRowProjection | undefined;
-  getCronStorePath?: () => string;
+  getCronState?: () => GatewayCronState;
 }) {
   const includeSensitive = opts?.includeSensitive === true;
   const audience: HealthAudience = includeSensitive ? "admin" : "public";
@@ -200,16 +200,20 @@ export async function refreshGatewayHealthSnapshot(opts?: {
       runtimeSnapshot = undefined;
     }
     const configReloadHotReloadStatus = opts?.getConfigReloaderHotReloadStatus?.();
-    const snap = await collectGatewayHealthSnapshot({
-      audience,
-      probe: strength === "probe",
-      runtimeSnapshot,
-      cronStorePath: opts?.getCronStorePath?.(),
-      ...(configReloadHotReloadStatus ? { configReloadHotReloadStatus } : {}),
-      ...(opts?.getSessionRowProjection
-        ? { sessionRowProjection: opts.getSessionRowProjection() }
-        : {}),
-    });
+    const runtimeObservation = strength === "passive" ? prepareChildRuntimeViability() : undefined;
+    const [snap] = await Promise.all([
+      collectGatewayHealthSnapshot({
+        audience,
+        probe: strength === "probe",
+        runtimeSnapshot,
+        cronState: opts?.getCronState?.(),
+        ...(configReloadHotReloadStatus ? { configReloadHotReloadStatus } : {}),
+        ...(opts?.getSessionRowProjection
+          ? { sessionRowProjection: opts.getSessionRowProjection() }
+          : {}),
+      }),
+      runtimeObservation,
+    ]);
     // Channel collection can outlive several sampling windows. Read diagnostics
     // only when this new snapshot is ready to return, cache, or broadcast.
     const eventLoop = opts?.getEventLoopHealth?.();

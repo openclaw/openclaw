@@ -2,8 +2,8 @@ import type { SessionGitHubStatusResult } from "../../packages/gateway-protocol/
 import { readGitHubPublicationSessionLifecycleInWorker } from "../state/github-publication-session-lifecycles.js";
 import type { PersonalGitHubPublicationRow } from "./github-personal-publication-store.js";
 import { personalGitHubStatusAsync, type PersonalGitHubAction } from "./github-personal-status.js";
-import type { PublicationSessionIdentity as SessionIdentity } from "./github-publication-availability.js";
 import { projectGitHubPublicationResult } from "./github-publication-receipt.js";
+import type { PublicationSessionIdentity as SessionIdentity } from "./github-publication-session.types.js";
 import { readRepositoryGitHubPublicationAsync } from "./github-publication-store-async.js";
 import { terminalRepositoryGitHubPublication } from "./github-repository-publication-store.js";
 import {
@@ -134,7 +134,6 @@ export async function presentPersonalGitHubPublicationStatusAsync(
         !row.repository ||
         !row.base_branch ||
         !row.source_head_commit ||
-        !row.source_index_tree ||
         !row.workspace_tree))
   ) {
     return { result, confirmation: null };
@@ -151,7 +150,6 @@ export async function presentPersonalGitHubPublicationStatusAsync(
       branch: row.branch,
       baseBranch: row.base_branch!,
       sourceHeadCommit: row.source_head_commit!,
-      sourceIndexTree: row.source_index_tree!,
       workspaceTree: row.workspace_tree!,
     },
   };

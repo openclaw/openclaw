@@ -2,6 +2,10 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getConfigResolutionFacts, resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  findStartupMaintenanceRequiredError,
+  type StartupMaintenanceRequiredError,
+} from "../infra/startup-maintenance-required.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { secretRefKey } from "../secrets/ref-contract.js";
 import {
@@ -9,8 +13,8 @@ import {
   describeSecretResolutionOperatorRecovery,
   isSecretResolutionError,
 } from "../secrets/resolve-errors.js";
-import { resolveSecretRefValues } from "../secrets/resolve.js";
 import { formatConcreteConfigPath, tokenizeConcreteConfigPath } from "../shared/dot-path.js";
+import { isSupportedGatewaySecretInputPath } from "./secret-input-paths.js";
 
 export type SecretInputUnresolvedReasonStyle = "generic" | "detailed"; // pragma: allowlist secret
 type ConfiguredSecretInputSource =
@@ -47,6 +51,7 @@ async function resolveConfiguredSecretInput(params: ConfiguredSecretInputParams)
   value?: string;
   unresolvedRefReason?: string;
   unresolvedRefCode?: "SECRET_REF_REDACTED_VALUE";
+  unresolvedRefError?: StartupMaintenanceRequiredError;
 }> {
   const style = params.unresolvedReasonStyle ?? "generic";
   let configPath = params.path;
@@ -72,6 +77,7 @@ async function resolveConfiguredSecretInput(params: ConfiguredSecretInputParams)
 
   const refLabel = `${ref.source}:${ref.provider}:${ref.id}`;
   try {
+    const { resolveSecretRefValues } = await import("../secrets/resolve.js");
     const resolved = await resolveSecretRefValues([ref], {
       config: params.config,
       env: params.env,
@@ -92,6 +98,19 @@ async function resolveConfiguredSecretInput(params: ConfiguredSecretInputParams)
     }
     return { refConfigured: true, value: trimmed };
   } catch (error) {
+    // Gateway credential paths report the state database refusal itself only in detailed mode.
+    // Plugin paths and generic callers keep the existing generic sentence and SDK behavior.
+    const maintenanceError =
+      style === "detailed" && isSupportedGatewaySecretInputPath(params.path)
+        ? findStartupMaintenanceRequiredError(error)
+        : undefined;
+    if (maintenanceError) {
+      return {
+        refConfigured: true,
+        unresolvedRefReason: maintenanceError.message,
+        unresolvedRefError: maintenanceError,
+      };
+    }
     const redactedValue =
       isSecretResolutionError(error) && error.code === "SECRET_REF_REDACTED_VALUE";
     const operatorDiagnostic =
@@ -126,7 +145,11 @@ export async function resolveCanonicalConfiguredSecretInputString(
   unresolvedRefReason?: string;
   unresolvedRefCode?: "SECRET_REF_REDACTED_VALUE";
 }> {
-  const { refConfigured: _refConfigured, ...resolved } = await resolveConfiguredSecretInput(params);
+  const {
+    refConfigured: _refConfigured,
+    unresolvedRefError: _unresolvedRefError,
+    ...resolved
+  } = await resolveConfiguredSecretInput(params);
   return resolved;
 }
 
@@ -173,6 +196,9 @@ export async function resolveCanonicalRequiredConfiguredSecretRefInputString(
   }
   if (resolved.value) {
     return resolved.value;
+  }
+  if (resolved.unresolvedRefError) {
+    throw resolved.unresolvedRefError;
   }
   throw new Error(resolved.unresolvedRefReason ?? `${params.path} resolved to an empty value.`);
 }

@@ -43,6 +43,80 @@ describe("memory-wiki tools", () => {
     expect(page.body).toContain("Keep this human note.");
   });
 
+  it("preserves and discloses generated metadata-list replacements", async () => {
+    const { tool, pagePath } = await createApplyFixture();
+    const original = parseWikiMarkdown(await fs.readFile(pagePath, "utf8"));
+    const keys = ["claims", "questions", "contradictions", "sourceIds"] as const;
+    const expected: Record<(typeof keys)[number], unknown[]> = {
+      claims: Array.from({ length: 17 }, (_, index) => ({ text: `Fact ${index}`, evidence: [] })),
+      questions: ["Question A", "Question B", "Question C"],
+      contradictions: ["Conflict A", "Conflict B", "Conflict C", "Conflict D"],
+      sourceIds: ["source.a", "source.b", "source.c", "source.d", "source.e"],
+    };
+    await fs.writeFile(
+      pagePath,
+      `---\n${Object.entries({ ...original.frontmatter, ...expected })
+        .map(([key, value]) => `${key}: ${JSON.stringify(value)}`)
+        .join("\n")}\n---\n${original.body}`,
+    );
+    const allFields = (1 << keys.length) - 1;
+    const subsets = [
+      allFields,
+      ...Array.from({ length: allFields }, (_, index) => index),
+      allFields,
+    ];
+    for (const [step, subset] of subsets.entries()) {
+      const replacement: Partial<typeof expected> = {};
+      const changes: Partial<Record<(typeof keys)[number], { before: number; after: number }>> = {};
+      for (const [bit, key] of keys.entries()) {
+        if ((subset & (1 << bit)) === 0) {
+          continue;
+        }
+        const length = step === subsets.length - 1 ? 0 : (subset + bit + 1) % 3;
+        const values = Array.from({ length }, (_, index) =>
+          key === "claims"
+            ? { text: `Fact ${step}.${index}`, evidence: [] }
+            : `${key}.${step}.${index}`,
+        );
+        replacement[key] = values;
+        changes[key] = { before: expected[key].length, after: values.length };
+        expected[key] = values;
+      }
+      const result = await tool.execute(`metadata-${step}`, {
+        op: subset === 0 ? "metadata" : "update_metadata",
+        lookup: "entity.alpha",
+        status: step % 2 ? "review" : "active",
+        ...replacement,
+      });
+      const context = `step=${step}, supplied=${subset}`;
+      const summary = result.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("\n");
+      if (subset === 0) {
+        expect(result.details, context).not.toHaveProperty("metadataListChanges");
+        expect(summary, context).not.toContain("Replaced metadata lists:");
+      } else {
+        expect(result.details, context).toHaveProperty("metadataListChanges", changes);
+        expect(summary, context).toContain("Replaced metadata lists:");
+      }
+      const updated = parseWikiMarkdown(await fs.readFile(pagePath, "utf8"));
+      for (const key of keys) {
+        const counts = changes[key];
+        if (counts) {
+          expect(summary, context).toContain(`${key} ${counts.before} -> ${counts.after}`);
+        } else {
+          expect(summary, context).not.toContain(`${key} `);
+        }
+        if (key !== "sourceIds" && expected[key].length === 0) {
+          expect(updated.frontmatter, context).not.toHaveProperty(key);
+        } else {
+          expect(updated.frontmatter[key], context).toEqual(expected[key]);
+        }
+      }
+      expect(updated.body, context).toContain("Keep this human note.");
+    }
+  });
+
   it("keeps wiki pages unchanged for out-of-range claim confidence", async () => {
     const { tool, pagePath, original } = await createApplyFixture();
 

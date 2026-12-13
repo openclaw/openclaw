@@ -1,4 +1,4 @@
-import { withSuppressedNotes } from "../../../packages/terminal-core/src/note.js";
+import { withSuppressedNotes } from "../../../packages/terminal-core/src/note-output.js";
 import type {
   StartupConfigPreflightOptions,
   StartupConfigPreflightResult,
@@ -13,6 +13,7 @@ import {
 import type { ConfigSnapshotReadMeasure } from "../../config/io.js";
 import { resolveIsConfigReadOnly } from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
+import { withoutFileLogging } from "../../logging/state.js";
 import {
   adoptProcessPluginCache,
   getPluginMetadataSnapshotCache,
@@ -37,6 +38,25 @@ const ALLOWED_INVALID_GATEWAY_SUBCOMMANDS = new Set([
   "stop",
   "restart",
 ]);
+// Legacy-key notices end with doctor repair advice. Doctor cannot write a read-only config,
+// so keep the step it would take ("move it to ...") and drop the command.
+const TRAILING_DOCTOR_HINT =
+  /(;\s*|(?<=[.!?])\s+)(?:re)?run\s+["`]openclaw doctor(?:\s+--fix)?["`](?:\s+to\s+((?:(?![.!?]\s).)+?))?[.!?]?$/iu;
+
+function withoutTrailingDoctorCommand(message: string): string {
+  const match = TRAILING_DOCTOR_HINT.exec(message);
+  if (!match) {
+    return message;
+  }
+  const [, separator = "", step] = match;
+  const head = message.slice(0, match.index);
+  if (!step) {
+    return /[.!?]$/u.test(head) ? head : `${head}.`;
+  }
+  const action = separator.startsWith(";") ? step : step.charAt(0).toUpperCase() + step.slice(1);
+  return `${head}${separator}${action}.`;
+}
+
 let didRunStartupConfigPreflight = false;
 let configSnapshotPromise: Promise<Awaited<ReturnType<typeof readConfigFileSnapshot>>> | null =
   null;
@@ -76,6 +96,7 @@ export async function ensureConfigReady(params: {
   beforeStatePreparation?: StartupConfigPreflightOptions["beforeStatePreparation"];
   measure?: ConfigSnapshotReadMeasure;
   validateConfigOnly?: boolean;
+  serviceRefresh?: boolean;
 }): Promise<void> {
   await using preflightResources = new AsyncDisposableStack();
   let preflightCache: StartupConfigPreflightResult["pluginCache"];
@@ -100,6 +121,8 @@ export async function ensureConfigReady(params: {
       throw new Error("The managed node runtime state directory changed after launcher admission.");
     }
   }
+  const isServiceStart =
+    (commandName === "gateway" || commandName === "daemon") && subcommandName === "start";
   const isRestartController =
     (commandName === "gateway" || commandName === "daemon") && subcommandName === "restart";
   let preflightResult: StartupConfigPreflightResult | null = null;
@@ -121,7 +144,7 @@ export async function ensureConfigReady(params: {
       (await import("../../commands/startup-config-preflight.js")).runStartupConfigPreflight({
         gateway: prepareGatewayState,
         ...(params.measure ? { measure: params.measure } : {}),
-        ...(commandName === "status" ? { observe: false } : {}),
+        ...(commandName === "status" || isServiceStart ? { observe: false } : {}),
         ...(prepareGatewayState
           ? {
               validateStartupConfig: async (snapshot: ConfigFileSnapshot) => {
@@ -133,7 +156,7 @@ export async function ensureConfigReady(params: {
                   mode: snapshot.config.gateway?.mode,
                 });
                 if (errors.length > 0) {
-                  params.runtime.error(errors.join("\n"));
+                  withoutFileLogging(() => params.runtime.error(errors.join("\n")));
                   throw new ExitError(78);
                 }
               },
@@ -143,11 +166,22 @@ export async function ensureConfigReady(params: {
           ? { beforeStatePreparation: params.beforeStatePreparation }
           : {}),
       });
+    const prepare = () =>
+      params.suppressDoctorStdout
+        ? withSuppressedNotes(runStartupConfigPreflight)
+        : runStartupConfigPreflight();
     try {
-      preflightResult = !params.suppressDoctorStdout
-        ? await runStartupConfigPreflight()
-        : await withSuppressedNotes(runStartupConfigPreflight);
-      preflightCache = preflightResult.pluginCache;
+      if (isServiceStart || params.serviceRefresh) {
+        const { readServiceStartupState } =
+          await import("../daemon-cli/service-start-maintenance.js");
+        preflightResult = await readServiceStartupState(
+          prepare,
+          isServiceStart ? "start" : "repair",
+          (result) => result.snapshot,
+        );
+      } else {
+        preflightResult = await prepare();
+      }
     } catch (error) {
       if (prepareGatewayState) {
         await (
@@ -160,6 +194,7 @@ export async function ensureConfigReady(params: {
       }
       throw error;
     }
+    preflightCache = preflightResult.pluginCache;
   }
 
   // Read-only diagnostics must not record config health. Core-only validation
@@ -182,15 +217,6 @@ export async function ensureConfigReady(params: {
         subcommandName &&
         ALLOWED_INVALID_GATEWAY_SUBCOMMANDS.has(subcommandName))
     : false;
-  const [{ formatConfigIssueLines }, { renderConfigValidationIssueLines }] = await Promise.all([
-    import("../../config/issue-format.js"),
-    import("../../config/issue-location.js"),
-  ]);
-  const issues =
-    snapshot.exists && !snapshot.valid ? renderConfigValidationIssueLines(snapshot) : [];
-  const legacyIssues =
-    snapshot.legacyIssues.length > 0 ? formatConfigIssueLines(snapshot.legacyIssues, "-") : [];
-
   const invalid = snapshot.exists && !snapshot.valid;
   if (!invalid) {
     setRuntimeConfigSnapshot(snapshot.runtimeConfig ?? snapshot.config, snapshot.sourceConfig);
@@ -205,18 +231,34 @@ export async function ensureConfigReady(params: {
   }
 
   const [
+    { formatConfigIssueLines },
+    { renderConfigValidationIssueLines },
     { colorize, isRich, theme },
     { shortenHomePath },
     { formatCliCommand },
     { isPluginPackagingRuntimeOutputInvalidConfigSnapshot },
     { formatPluginPackagingRuntimeOutputRecoveryHint },
   ] = await Promise.all([
+    import("../../config/issue-format.js"),
+    import("../../config/issue-location.js"),
     import("../../../packages/terminal-core/src/theme.js"),
     import("../../utils.js"),
     import("../command-format.js"),
     import("../../config/recovery-policy.js"),
     import("../config-recovery-hints.js"),
   ]);
+  const issues = renderConfigValidationIssueLines(snapshot);
+  // Externally managed config: only its source can fix it, so omit local command hints.
+  const isReadOnlyConfig = resolveIsConfigReadOnly();
+  const legacyIssues = formatConfigIssueLines(
+    isReadOnlyConfig
+      ? snapshot.legacyIssues.map((issue) => ({
+          ...issue,
+          message: withoutTrailingDoctorCommand(issue.message),
+        }))
+      : snapshot.legacyIssues,
+    "-",
+  );
   const rich = isRich();
   const muted = (value: string) => colorize(rich, theme.muted, value);
   const error = (value: string) => colorize(rich, theme.error, value);
@@ -224,19 +266,19 @@ export async function ensureConfigReady(params: {
   const commandText = (value: string) => colorize(rich, theme.command, value);
 
   const readFailure = isConfigReadFailure(snapshot);
-  params.runtime.error(heading(configFailureHeading(snapshot)));
-  params.runtime.error(`${muted("File:")} ${muted(shortenHomePath(snapshot.path))}`);
+  const report = (message: string) => withoutFileLogging(() => params.runtime.error(message));
+  report(heading(configFailureHeading(snapshot)));
+  report(`${muted("File:")} ${muted(shortenHomePath(snapshot.path))}`);
   if (issues.length > 0) {
-    params.runtime.error(muted("Problem:"));
-    params.runtime.error(issues.map((issue) => `  ${error(issue)}`).join("\n"));
+    report(muted("Problem:"));
+    report(issues.map((issue) => `  ${error(issue)}`).join("\n"));
   }
   if (legacyIssues.length > 0) {
-    params.runtime.error(muted("Legacy config keys detected:"));
-    params.runtime.error(legacyIssues.map((issue) => `  ${error(issue)}`).join("\n"));
+    report(muted("Legacy config keys detected:"));
+    report(legacyIssues.map((issue) => `  ${error(issue)}`).join("\n"));
   }
-  params.runtime.error("");
+  report("");
   const isPluginPackagingFailure = isPluginPackagingRuntimeOutputInvalidConfigSnapshot(snapshot);
-  const isReadOnlyConfig = resolveIsConfigReadOnly();
   const isGatewayStartup =
     commandName === "gateway" &&
     (subcommandName === undefined ||
@@ -251,7 +293,7 @@ export async function ensureConfigReady(params: {
     !isReadOnlyConfig &&
     !isManagedNodeRuntime;
   if (readFailure) {
-    params.runtime.error(muted("Resolve the read error shown above, then retry."));
+    report(muted("Resolve the read error shown above, then retry."));
   } else if (isPluginPackagingFailure || isReadOnlyConfig || !shouldOfferRecovery) {
     const fixHint = isPluginPackagingFailure
       ? formatPluginPackagingRuntimeOutputRecoveryHint()
@@ -260,18 +302,11 @@ export async function ensureConfigReady(params: {
             configPath: snapshot.path,
           }).message
         : commandText(formatCliCommand("openclaw doctor --fix"));
-    params.runtime.error(`${muted("Fix:")} ${fixHint}`);
+    report(`${muted("Fix:")} ${fixHint}`);
   }
-  params.runtime.error(
-    `${muted("Inspect:")} ${commandText(formatCliCommand("openclaw config validate"))}`,
-  );
-  params.runtime.error(
-    muted(
-      readFailure
-        ? "Audit, status, health, logs, and doctor commands still run when config cannot be read."
-        : "Audit, status, health, logs, and doctor commands still run with invalid config.",
-    ),
-  );
+  if (!isReadOnlyConfig) {
+    report(`${muted("Inspect:")} ${commandText(formatCliCommand("openclaw config validate"))}`);
+  }
   if (
     mustBlockInvalid &&
     (await import("../json-output-mode.js")).isJsonOutputModeActive(process.argv)

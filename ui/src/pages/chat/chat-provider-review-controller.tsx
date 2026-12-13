@@ -9,14 +9,17 @@ import {
   lazy,
   Loading,
   onCleanup,
+  onSettled,
   Show,
 } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { SessionRefreshOutcome } from "../../lib/sessions/session-capability.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import {
   chatProviderReviewRow,
   holdProviderReviewQueuedInputs,
@@ -107,10 +110,11 @@ export function createChatProviderReview(deps: {
       checking: false,
     };
   });
+  // The run's own reason names the next step; a generic retry hint would contradict it.
   const failureMessage = (error?: string) =>
-    [t("chat.providerReview.continuationFailed"), error ? formatUiError(error) : null]
-      .filter(Boolean)
-      .join(" ");
+    error
+      ? `${t("chat.providerReview.continuationFailedWithReason")} ${formatUiError(error)}`
+      : t("chat.providerReview.continuationFailed");
   // Each review owns its transaction state so a retired request cannot hold its replacement.
   const activity = createMemo(() => {
     const current = binding();
@@ -297,6 +301,15 @@ export function createChatProviderReview(deps: {
       return preparation.catch(() => {});
     },
     close: () => update(activity(), { open: false }),
+    /** The paused composer cannot take /clear, so the dialog runs that existing reset path. */
+    async reset() {
+      const active = activity();
+      if (!active || !isCurrent(active.current) || active.current.continuing) {
+        return;
+      }
+      update(active, { open: false });
+      await dispatchChatSlashCommand(active.current.state, "clear", "");
+    },
     refresh() {
       const active = activity();
       if (active?.presentation.open) {
@@ -342,6 +355,22 @@ export function createChatProviderReview(deps: {
 }
 
 export type ChatProviderReviewOwner = ReturnType<typeof createChatProviderReview>;
+/** Mounted once per pane only after its authoritative row contains a review. */
+export function ChatProviderReviewHost(
+  props: Parameters<typeof createChatProviderReview>[0] & {
+    onReady: (owner: ChatProviderReviewOwner) => void;
+  },
+) {
+  const owner = createChatProviderReview({
+    source: () => props.source(),
+    readState: () => props.readState(),
+  });
+  onSettled(() => {
+    props.onReady(owner);
+  });
+  return <ChatProviderReviewDialog owner={owner} />;
+}
+
 type ProviderReviewViewProps = { owner: ChatProviderReviewOwner };
 
 export function ChatProviderReviewNotice(props: ProviderReviewViewProps) {
@@ -467,9 +496,9 @@ export function ChatProviderReviewDialog(props: ProviderReviewViewProps) {
                       fallback={
                         <Errored
                           fallback={(error) => (
-                            <p class="callout danger" role="alert">
+                            <InlineAlert tone="danger" role="alert">
                               {formatUiError(error())}
-                            </p>
+                            </InlineAlert>
                           )}
                         >
                           {latest(props.owner.completed)}
@@ -478,9 +507,9 @@ export function ChatProviderReviewDialog(props: ProviderReviewViewProps) {
                       }
                     >
                       {(error) => (
-                        <p class="callout danger" role="alert">
+                        <InlineAlert tone="danger" role="alert">
                           {error()}
-                        </p>
+                        </InlineAlert>
                       )}
                     </Show>
                   </Show>
@@ -511,6 +540,14 @@ export function ChatProviderReviewDialog(props: ProviderReviewViewProps) {
                       )}
                     </button>
                   ) : null}
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={!view().canWrite || view().pending}
+                    onClick={() => void props.owner.reset()}
+                  >
+                    {t("chat.providerReview.resetChat")}
+                  </button>
                   {canContinue ? (
                     <button
                       type="button"

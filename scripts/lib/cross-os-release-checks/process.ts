@@ -16,7 +16,8 @@ import { dirname } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { buildCmdExeCommandLine, resolveWindowsCmdExePath } from "../../windows-cmd-helpers.mjs";
 import { toStringifiedError } from "../error-format.mts";
-import { terminateManagedChild } from "../managed-child-process.mts";
+import { hasManagedChildExited, terminateManagedChild } from "../managed-child-process.mts";
+import { outputTail } from "../output-tail.mts";
 import { resolveWindowsTaskkillPath } from "../windows-taskkill.mjs";
 import type {
   Cleanup,
@@ -31,7 +32,7 @@ import {
   CROSS_OS_COMMAND_HEARTBEAT_SECONDS,
   CROSS_OS_PROCESS_TREE_KILL_AFTER_MS,
 } from "./config.ts";
-import { formatError, sleep, trimForSummary } from "./shared.ts";
+import { formatError, sleep } from "./shared.ts";
 
 const CROSS_OS_SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
   SIGHUP: 129,
@@ -325,7 +326,8 @@ export async function runCommandInvocation(
     const stderrDecoder = new StringDecoder("utf8");
     let stdout = "";
     let stderr = "";
-    let timedOut = false;
+    let watchdogAt: string | undefined;
+    let exitObservedAt: string | undefined;
     let terminationError: Error | undefined;
     let settled = false;
     const startedAt = Date.now();
@@ -333,6 +335,25 @@ export async function runCommandInvocation(
     let timer: NodeJS.Timeout | null = null;
     let heartbeatTimer: NodeJS.Timeout | null = null;
     const maxCapturedOutputBytes = resolveCommandCaptureLimit(options);
+    const commandError = (message: string, cause?: unknown) => {
+      const details = [message];
+      if (watchdogAt !== undefined) {
+        details.push(
+          `watchdog fired: ${watchdogAt}; child exit observed: ${exitObservedAt ?? "not observed"}`,
+        );
+      }
+      // Keep both streams visible; a noisy stdout must not crowd out the failure on stderr.
+      for (const [label, output] of [
+        ["stderr", stderr],
+        ["stdout", stdout],
+      ]) {
+        const tail = outputTail(output, 300);
+        if (tail) {
+          details.push(`${label} tail:\n${tail}`);
+        }
+      }
+      return new Error(details.join("\n"), { cause });
+    };
 
     const clearTimers = () => {
       if (timer) {
@@ -403,16 +424,28 @@ export async function runCommandInvocation(
     timer =
       options.timeoutMs && Number.isFinite(options.timeoutMs)
         ? setTimeout(() => {
-            timedOut = true;
-            logStream.write(`${new Date().toISOString()} timeout command=${commandLabel}\n`);
-            requestKill();
+            // A stalled Windows worker can receive this timer before the queued child exit.
+            // A missing leader is not proof of tree cleanup: still require close and bounded drain.
+            const exited = process.platform === "win32" && hasManagedChildExited(child);
+            if (!exited) {
+              watchdogAt = new Date().toISOString();
+              logStream.write(`${watchdogAt} timeout command=${commandLabel}\n`);
+              requestKill();
+            }
             killWaitTimer = setTimeout(() => {
+              if (exited) {
+                child.stdout?.destroy();
+                child.stderr?.destroy();
+              }
               finalize(() => {
                 rejectPromise(
-                  terminationError ??
-                    new Error(
-                      `Command timed out and could not be terminated cleanly: ${commandLabel}`,
-                    ),
+                  commandError(
+                    terminationError?.message ??
+                      (exited
+                        ? `Command exited but output did not close: ${commandLabel}`
+                        : `Command timed out and could not be terminated cleanly: ${commandLabel}`),
+                    terminationError?.cause,
+                  ),
                 );
               });
             }, 15_000);
@@ -456,6 +489,12 @@ export async function runCommandInvocation(
       finalize(() => rejectPromise(error));
     });
 
+    child.once("exit", () => {
+      exitObservedAt = new Date().toISOString();
+      if (watchdogAt !== undefined && !settled) {
+        logStream.write(`${exitObservedAt} child exit observed pid=${child.pid}\n`);
+      }
+    });
     child.on("close", (exitCode) => {
       if (forwardedSignalExitCode !== undefined) {
         // The leader can exit on SIGTERM while descendants remain in its group.
@@ -477,18 +516,17 @@ export async function runCommandInvocation(
           stdout,
           stderr,
         };
-        if (timedOut) {
-          rejectPromise(terminationError ?? new Error(`Command timed out: ${commandLabel}`));
+        if (watchdogAt !== undefined) {
+          rejectPromise(
+            commandError(
+              terminationError?.message ?? `Command timed out: ${commandLabel}`,
+              terminationError?.cause,
+            ),
+          );
           return;
         }
         if ((options.check ?? true) && result.exitCode !== 0) {
-          rejectPromise(
-            new Error(
-              `Command failed (${result.exitCode}): ${commandLabel}\n${trimForSummary(
-                `${stdout}\n${stderr}`,
-              )}`,
-            ),
-          );
+          rejectPromise(commandError(`Command failed (${result.exitCode}): ${commandLabel}`));
           return;
         }
         resolvePromise(result);

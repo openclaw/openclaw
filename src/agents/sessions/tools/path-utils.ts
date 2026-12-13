@@ -32,7 +32,7 @@ export function expandOsHomePrefix(filePath: string): string {
   return home ? expandHomePrefix(filePath, { home }) : filePath;
 }
 
-function expandPath(filePath: string): string {
+export function expandFileToolPath(filePath: string): string {
   const normalized = normalizeFileReferencePrefix(filePath);
   if (normalized.startsWith("file://")) {
     try {
@@ -49,7 +49,7 @@ function expandPath(filePath: string): string {
  * Handles ~ expansion and absolute paths.
  */
 export function resolveToCwd(filePath: string, cwd: string): string {
-  const expanded = expandPath(filePath);
+  const expanded = expandFileToolPath(filePath);
   return isAbsolute(expanded) ? expanded : resolvePath(cwd, expanded);
 }
 

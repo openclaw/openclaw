@@ -4,8 +4,20 @@ import path from "node:path";
 import { normalizeBuildCommit } from "../write-build-info.ts";
 
 export const STANDALONE_USAGE =
-  "Usage: bun scripts/build-bun-standalone.mjs <fresh-output-directory> [--bytecode|--compile-aot] [--plugins <id,id,...>] [--support-output <fresh-directory>]\n" +
-  "Default: JIT. --compile-aot is EXPERIMENTAL and requires an AOT-capable Bun.";
+  "Usage: bun scripts/build-bun-standalone.mjs <fresh-output-directory> [--bytecode|--compile-aot|--aot-source] [--plugins <id,id,...>] [--support-output <fresh-directory>]\n" +
+  "AOT options: --trim-allow jit, --trim-locales <locale,...>, --explain[=<report>], " +
+  "--no-compile-function-source, --disallow-code-generation-from-strings[=strict]\n" +
+  "Default: JIT. AOT is EXPERIMENTAL and requires an AOT-capable Bun.";
+
+/**
+ * @typedef {{
+ *   allowCodeFromDisk?: true,
+ *   aotExplain?: string[],
+ *   trim?: { allow: ("run" | "jit" | "interpreter" | "password" | "toml" | "yaml" | "json5" | "jsonc")[], locales?: string[] },
+ *   functionSource?: false,
+ *   disallowCodeGenerationFromStrings?: true | "strict"
+ * }} StandaloneAotCompileOptions
+ */
 
 /**
  * @param {string[]} args
@@ -14,6 +26,8 @@ export const STANDALONE_USAGE =
  *   outputDirectory: string,
  *   mode: "jit" | "bytecode" | "aot",
  *   compileFlags: string[],
+ *   aotCompileOptions?: StandaloneAotCompileOptions,
+ *   source?: true,
  *   pluginIds?: string[]
  *   supportOutputDirectory?: string
  * }}
@@ -27,8 +41,14 @@ export function parseStandaloneArguments(args) {
     throw new Error(STANDALONE_USAGE);
   }
   const compileFlags = [];
+  /** @type {StandaloneAotCompileOptions} */
+  const aotCompileOptions = {};
+  const aotFlags = [];
+  const locales = [];
+  let retainJit = false;
   let pluginIds;
   let supportOutputDirectory;
+  let source = false;
   for (let index = 0; index < flags.length; index += 1) {
     const flag = flags[index];
     if (flag === "--target" || flag.startsWith("--target=")) {
@@ -54,8 +74,53 @@ export function parseStandaloneArguments(args) {
         );
       }
       pluginIds = [...new Set(value.split(",").map((id) => id.trim()))];
-    } else if (["--bytecode", "--compile-aot"].includes(flag) && compileFlags.length === 0) {
-      compileFlags.push(flag === "--compile-aot" ? "--aot" : flag);
+    } else if (
+      ["--bytecode", "--compile-aot", "--aot-source"].includes(flag) &&
+      compileFlags.length === 0
+    ) {
+      source = flag === "--aot-source";
+      compileFlags.push(flag === "--bytecode" ? flag : "--aot");
+    } else if (flag === "--explain" || flag.startsWith("--explain=")) {
+      const report = flag === "--explain" ? "text" : flag.slice("--explain=".length);
+      if (!report) {
+        throw new Error(`--explain requires a report name after '='.\n${STANDALONE_USAGE}`);
+      }
+      (aotCompileOptions.aotExplain ??= []).push(report);
+      aotFlags.push(flag);
+    } else if (flag === "--trim-allow" || flag.startsWith("--trim-allow=")) {
+      const value = flag === "--trim-allow" ? flags[++index] : flag.slice("--trim-allow=".length);
+      if (value !== "jit") {
+        throw new Error(`--trim-allow requires jit.\n${STANDALONE_USAGE}`);
+      }
+      retainJit = true;
+    } else if (flag === "--trim-locales" || flag.startsWith("--trim-locales=")) {
+      const value =
+        flag === "--trim-locales" ? flags[++index] : flag.slice("--trim-locales=".length);
+      if (!value || value.startsWith("-") || value.split(",").some((locale) => !locale.trim())) {
+        throw new Error(
+          `--trim-locales requires a comma-separated locale list.\n${STANDALONE_USAGE}`,
+        );
+      }
+      const selected = value.split(",").map((locale) => locale.trim());
+      locales.push(...selected);
+      aotFlags.push(`--trim-locales=${selected.join(",")}`);
+    } else if (
+      flag === "--no-compile-function-source" &&
+      aotCompileOptions.functionSource !== false
+    ) {
+      aotCompileOptions.functionSource = false;
+      aotFlags.push(flag);
+    } else if (
+      [
+        "--disallow-code-generation-from-strings",
+        "--disallow-code-generation-from-strings=strict",
+      ].includes(flag) &&
+      !aotCompileOptions.disallowCodeGenerationFromStrings
+    ) {
+      aotCompileOptions.disallowCodeGenerationFromStrings = flag.endsWith("=strict")
+        ? "strict"
+        : true;
+      aotFlags.push(flag);
     } else {
       throw new Error(
         `Unknown option or repeated build mode: ${flag}. Choose at most one build mode.\n${STANDALONE_USAGE}`,
@@ -64,15 +129,40 @@ export function parseStandaloneArguments(args) {
   }
   const mode =
     compileFlags[0] === "--aot" ? "aot" : compileFlags[0] === "--bytecode" ? "bytecode" : "jit";
-  if (supportOutputDirectory && mode !== "aot") {
-    throw new Error("--support-output requires --compile-aot; it builds a matched JIT companion.");
+  if (mode === "aot") {
+    // Installed plugins, their workers, and dynamic imports run interpreted.
+    aotCompileOptions.allowCodeFromDisk = true;
+    // Same-executable children need Bun's runner, which AOT omits unless it is retained by name.
+    // Fetched code cannot retain the parsers it needs either.
+    /** @type {NonNullable<StandaloneAotCompileOptions["trim"]>["allow"]} */
+    const allow = ["run", "interpreter", "password", "toml", "yaml", "json5", "jsonc"];
+    if (retainJit) {
+      allow.push("jit");
+    }
+    aotCompileOptions.trim = {
+      allow,
+      ...(locales.length ? { locales: [...new Set(locales)] } : {}),
+    };
+    compileFlags.push(...aotFlags, "--aot-allow-code-from-disk", `--trim-allow=${allow.join(",")}`);
+  } else if (aotFlags.length || retainJit) {
+    throw new Error(
+      `${aotFlags[0] ?? "--trim-allow"} requires --compile-aot or --aot-source.\n${STANDALONE_USAGE}`,
+    );
+  }
+  if (supportOutputDirectory && (mode !== "aot" || source)) {
+    throw new Error(
+      "--support-output requires --compile-aot (emitted-JavaScript AOT). " +
+        "Build a separate JIT artifact from the same commit when using --aot-source.",
+    );
   }
   return {
     outputDirectory,
     mode,
     compileFlags,
-    ...(pluginIds ? { pluginIds } : {}),
+    ...(mode === "aot" ? { aotCompileOptions } : {}),
+    ...(source ? { source: true } : {}),
     ...(supportOutputDirectory ? { supportOutputDirectory } : {}),
+    ...(pluginIds ? { pluginIds } : {}),
   };
 }
 
@@ -225,9 +315,11 @@ export async function describeStandaloneRuntime(root) {
  * openclaw: import("../../cli-invocation.mjs").StandaloneBuildInfo["openclaw"],
  * embedded: {modules: number, plugins: number, workers: number, inlineWorkers: number},
  * plugins: {embedded: string[], omitted: string[]},
+ * pluginContract: ReturnType<typeof import("./bun-standalone-plugins.mjs").createStandalonePluginContract>,
  * pruning: {categories: Record<string, {files: number, bytes: number}>, sidecarPlugins: string[], policy?: string, removedFiles?: number, removedBytes?: number, removedSymlinks?: number},
  * sqlite: {version: string, [key: string]: unknown},
  * packageManager?: {name: string, version: string, entrypoint: string, fileCount: number, sizeBytes: number},
+ * sourceBuild?: object,
  * build?: import("../../cli-invocation.mjs").StandaloneBuildInfo["build"],
  * nativeModules?: import("../../cli-invocation.mjs").StandaloneBuildInfo["nativeModules"],
  * debug?: {entry: {path: string, sizeBytes: number, sha256: string}, bootstrap: {path: string, sizeBytes: number, sha256: string}, executable: {path: string, sizeBytes: number, sha256: string}, runtime: Awaited<ReturnType<typeof describeStandaloneRuntime>>}
@@ -240,9 +332,11 @@ export async function createStandaloneManifest({
   openclaw,
   embedded,
   plugins,
+  pluginContract,
   pruning,
   sqlite,
   packageManager,
+  sourceBuild,
   build,
   nativeModules,
   debug,
@@ -252,6 +346,7 @@ export async function createStandaloneManifest({
   const { categories, sidecarPlugins, ...pruningSummary } = pruning;
   return {
     schemaVersion: 1,
+    ...(sourceBuild ? { sourceBuild } : {}),
     mode,
     ...(build ? { build } : {}),
     ...(nativeModules ? { nativeModules } : {}),
@@ -275,6 +370,7 @@ export async function createStandaloneManifest({
     plugins: {
       embedded: plugins.embedded.toSorted(),
       omitted: plugins.omitted.toSorted(),
+      contract: pluginContract,
     },
     pruning: pruningSummary,
     ...(process.platform === "darwin"

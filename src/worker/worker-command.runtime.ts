@@ -3,6 +3,7 @@ import { realpath } from "node:fs/promises";
 import type { Readable, Writable } from "node:stream";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
+import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import {
   readBackgroundProcesses,
   stopBackgroundProcess,
@@ -13,6 +14,10 @@ import {
   waitForExecScope,
 } from "../agents/bash-process-registry.js";
 import { toErrorObject } from "../infra/errors.js";
+import {
+  matchesExecRequestTurn,
+  matchesOperatorStartedWork,
+} from "../infra/exec-request-context.js";
 import { createBoundedLineFramer } from "../process/bounded-line-framer.js";
 import type { WorkerBrowserRuntime } from "./browser-runtime.js";
 import { parseWorkerLaunchDescriptor, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
@@ -20,6 +25,13 @@ import {
   takeNativeInferenceStartup,
   type NativeInferenceStartup,
 } from "./native-inference-startup.js";
+import {
+  NODE_WORKER_EXECUTION_ENV,
+  parseNodeExecutionContext,
+  type NodeExecutionContext,
+} from "./node-execution-context.js";
+import { createWorkerLocalMcpClient } from "./worker-local-mcp.js";
+import { WorkerProcessRequesterSchema } from "./worker-process-observation.js";
 import {
   parseWorkerProcessRequest,
   type WorkerProcessMessage,
@@ -34,6 +46,7 @@ type RunWorkerCommandOptions = {
   browserRuntime?: WorkerBrowserRuntime;
   managed?: boolean;
   nativeInference?: NativeInferenceStartup;
+  nodeExecution?: NodeExecutionContext;
 };
 
 export type WorkerCommandLifetime = {
@@ -61,7 +74,13 @@ async function runManagedWorkerCommand(
     | { environmentId: string; sessionId: string; ownerEpoch: number; agentId: string }
     | undefined;
   let lastTurnId: string | undefined;
-  let active: { turnId: string; controller: AbortController } | undefined;
+  let active:
+    | {
+        turnId: string;
+        controller: AbortController;
+        mcp: ReturnType<typeof createWorkerLocalMcpClient>;
+      }
+    | undefined;
   let running: Promise<void> | undefined;
   let idleCleanup: Promise<void> | undefined;
   let draining: Promise<void> | undefined;
@@ -131,6 +150,12 @@ async function runManagedWorkerCommand(
           throw new Error("managed worker request is not valid JSON");
         }
         const request = parseWorkerProcessRequest(value);
+        if (request.type === "mcp-result") {
+          if (request.turnId === active?.turnId) {
+            active.mcp.receive(request);
+          }
+          return;
+        }
         if (request.type === "process") {
           const owner = processBinding;
           const matches =
@@ -144,18 +169,63 @@ async function runManagedWorkerCommand(
             scopeKeys: ["worker:" + owner.sessionId],
             agentId: owner.agentId,
           };
-          const response =
-            matches && scope
-              ? {
-                  result:
-                    request.operation.action === "list"
-                      ? { sessionId: owner.sessionId, ...readBackgroundProcesses(scope) }
-                      : stopBackgroundProcess(scope, request.operation),
-                }
-              : { error: "Worker process owner changed; refresh the process list." };
-          void write({ type: "process-result", requestId: request.requestId, ...response }).catch(
-            finish,
-          );
+          const respond = async () => {
+            if (!matches || !scope) {
+              return { error: "Worker process owner changed; refresh the process list." };
+            }
+            const operation = request.operation;
+            if (operation.action === "stop-requester" || operation.action === "list-requesters") {
+              const stopped = captureExecRequestCancellation(
+                { sessionId: owner.sessionId, agentId: owner.agentId },
+                (identity) =>
+                  (operation.action !== "stop-requester" ||
+                    operation.runId === undefined ||
+                    matchesExecRequestTurn(identity, {
+                      runId: operation.runId,
+                      sessionId: owner.sessionId,
+                    })) &&
+                  matchesOperatorStartedWork(
+                    operation.requester,
+                    identity.initiatingPersonalOperator ?? identity.workerRequester,
+                  ),
+                { includeIndependentServices: true },
+              );
+              if (operation.action === "list-requesters") {
+                const requesters = new Map(
+                  stopped.owners.flatMap(({ identity }) =>
+                    identity.runId && identity.workerRequester
+                      ? [
+                          [
+                            identity.runId,
+                            {
+                              runId: identity.runId,
+                              requester: WorkerProcessRequesterSchema.parse(
+                                identity.workerRequester,
+                              ),
+                            },
+                          ] as const,
+                        ]
+                      : [],
+                  ),
+                );
+                return { result: { requesters: [...requesters.values()] } };
+              }
+              const requested = stopped.cancel();
+              await stopped.settle();
+              return { result: { requested } };
+            }
+            return {
+              result:
+                operation.action === "list"
+                  ? { sessionId: owner.sessionId, ...readBackgroundProcesses(scope) }
+                  : stopBackgroundProcess(scope, operation),
+            };
+          };
+          void respond()
+            .then((response) =>
+              write({ type: "process-result", requestId: request.requestId, ...response }),
+            )
+            .catch(finish);
           return;
         }
         if (request.type === "cancel") {
@@ -170,7 +240,11 @@ async function runManagedWorkerCommand(
         // The node turn journal owns replay history; retain only the immediate
         // transport duplicate here, then require fresh Gateway admission.
         lastTurnId = request.turnId;
-        const current = { turnId: request.turnId, controller: new AbortController() };
+        const current = {
+          turnId: request.turnId,
+          controller: new AbortController(),
+          mcp: createWorkerLocalMcpClient(request.turnId, write),
+        };
         active = current;
         running = (async (descriptor: WorkerLaunchDescriptor, idleRetention?: true) => {
           // Device-folder admission binds a canonical path. Do not independently
@@ -235,8 +309,10 @@ async function runManagedWorkerCommand(
             },
             {
               environmentStateDir: environment.stateDir,
+              localMcp: current.mcp.call,
               ...(assertWorkspaceCurrent ? { assertWorkspaceCurrent } : {}),
               nativeInference: options.nativeInference,
+              nodeExecution: options.nodeExecution,
               signal: current.controller.signal,
               ...(options.lifetime
                 ? { onConnectionFailure: options.lifetime.reportConnectionFailure }
@@ -254,8 +330,9 @@ async function runManagedWorkerCommand(
             await disposeWorkerGitHubEnvironment(stateDir, descriptor.assignment.turnId);
           };
           const canRetain =
-            result.status === "completed" ||
-            (result.status === "failed" && result.reason === "turn-failed");
+            !current.controller.signal.aborted &&
+            (result.status === "completed" ||
+              (result.status === "failed" && result.reason === "turn-failed"));
           let retention: WorkerProcessResult["retention"] =
             canRetain && getActiveBackgroundExecSessionCount() > 0
               ? "background"
@@ -300,7 +377,9 @@ async function runManagedWorkerCommand(
             active = undefined;
             finish();
           }
-        })(request.descriptor, request.idleRetention).catch(finish);
+        })(request.descriptor, request.idleRetention)
+          .catch(finish)
+          .finally(current.mcp.close);
       };
       const onData = (raw: unknown) => {
         if (closed) {
@@ -376,7 +455,9 @@ async function readLaunchDescriptor(input: Readable): Promise<WorkerLaunchDescri
 /** Process shell for `openclaw worker`: stdin descriptor in, JSON result out, signals abort the run. */
 export async function runWorkerCommand(input: RunWorkerCommandOptions): Promise<void> {
   const startup = takeNativeInferenceStartup();
-  const options = { ...input, nativeInference: input.nativeInference ?? startup };
+  const nodeExecution = parseNodeExecutionContext(process.env[NODE_WORKER_EXECUTION_ENV]);
+  delete process.env[NODE_WORKER_EXECUTION_ENV];
+  const options = { ...input, nodeExecution, nativeInference: input.nativeInference ?? startup };
   const abortController = new AbortController();
   const stop = () => abortController.abort(new Error("worker interrupted"));
   let lifetimeEnded = false;
@@ -410,6 +491,7 @@ export async function runWorkerCommand(input: RunWorkerCommandOptions): Promise<
     }
     const result = await runWorkerDescriptor(descriptor, {
       nativeInference: options.nativeInference,
+      nodeExecution: options.nodeExecution,
       signal: abortController.signal,
       ...(options.lifetime
         ? { onConnectionFailure: options.lifetime.reportConnectionFailure }

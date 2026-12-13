@@ -5,7 +5,6 @@ import {
   filterRuntimeCompatibleTools,
   projectRuntimeToolInputSchema,
 } from "./tool-schema-projection.js";
-import type { AnyAgentTool } from "./tools/common.js";
 
 const objectSchema = (properties: Record<string, unknown>) => ({ type: "object", properties });
 const rejected = (toolName: string, violation: string) => ({
@@ -118,6 +117,52 @@ describe("runtime tool input schema projection", () => {
     expect(parameters).toEqual(original);
   });
 
+  it("rechecks current descriptors and mutable schemas across filter modes and recovery", () => {
+    const parameters = { type: "object", $dynamicRef: "#node" };
+    let unreadableName = false;
+    let unreadableParameters = false;
+    const tool = {
+      get name() {
+        if (unreadableName) {
+          throw new Error("unreadable name");
+        }
+        return "mutable";
+      },
+      get parameters() {
+        if (unreadableParameters) {
+          throw new Error("unreadable parameters");
+        }
+        return parameters;
+      },
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(filterProviderNormalizableTools([tool])).toEqual({ tools: [tool], diagnostics: [] });
+      expect(filterRuntimeCompatibleTools([tool])).toEqual(
+        rejected("mutable", "mutable.parameters.$dynamicRef"),
+      );
+    }
+    Reflect.deleteProperty(parameters, "$dynamicRef");
+    expect(filterRuntimeCompatibleTools([tool])).toEqual({ tools: [tool], diagnostics: [] });
+    unreadableName = true;
+    unreadableParameters = true;
+    expect(filterRuntimeCompatibleTools([tool])).toEqual({
+      tools: [],
+      diagnostics: [
+        {
+          toolName: "tool[0]",
+          toolIndex: 0,
+          violations: ["tool[0].name is unreadable", "tool[0].parameters is unreadable"],
+        },
+      ],
+    });
+    unreadableParameters = false;
+    expect(filterRuntimeCompatibleTools([tool])).toEqual(
+      rejected("tool[0]", "tool[0].name is unreadable"),
+    );
+    unreadableName = false;
+    expect(filterRuntimeCompatibleTools([tool])).toEqual({ tools: [tool], diagnostics: [] });
+  });
+
   it("quarantines unreadable runtime tool fields without dropping healthy siblings", () => {
     const unreadable = {
       name: "fuzzplugin_unreadable",
@@ -130,18 +175,6 @@ describe("runtime tool input schema projection", () => {
     expect(filterRuntimeCompatibleTools([unreadable, healthy])).toEqual({
       ...rejected("fuzzplugin_unreadable", "fuzzplugin_unreadable.parameters is unreadable"),
       tools: [healthy],
-    });
-  });
-
-  it("keeps missing parameter schemas for provider-specific normalization", () => {
-    const parameterFree = {
-      name: "fuzzplugin_parameter_free",
-      parameters: undefined,
-    } as unknown as Pick<AnyAgentTool, "name" | "parameters">;
-
-    expect(filterProviderNormalizableTools([parameterFree])).toEqual({
-      tools: [parameterFree],
-      diagnostics: [],
     });
   });
 

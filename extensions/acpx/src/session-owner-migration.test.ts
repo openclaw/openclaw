@@ -24,6 +24,11 @@ const directories = useAutoCleanupTempDirTracker(afterEach);
 const target = { ...fixtureSession("global"), agentId: "work" };
 const ownerResource = resolveAcpxSessionResource(target);
 afterEach(() => resetPluginStateStoreForTests());
+const ownedRecord = (raw: Record<string, unknown>, resource: string) => ({
+  ...raw,
+  name: resource,
+  acpx_record_id: resource,
+});
 
 async function expectNoMigrationStaging(sourcePath: string) {
   const files = await fs.readdir(path.dirname(sourcePath));
@@ -63,9 +68,13 @@ async function expectOwnerRejection(
   }
 }
 
-async function fixture(mode: "persistent" | "oneshot" = "persistent", sessionKey = "global") {
+async function fixture(
+  mode: "persistent" | "oneshot" = "persistent",
+  sessionKey = "global",
+  mixed = false,
+) {
   const directory = directories.make("acpx-owner-migration-");
-  const stateDir = path.join(directory, "acpx");
+  const stateDir = path.join(directory, mixed ? "state" : "acpx");
   await fs.mkdir(path.join(directory, "peer"));
   const store = createFileSessionStore({ stateDir });
   const runtimeOptions = ownerRuntimeOptions(directory, { sessionStore: store });
@@ -153,11 +162,7 @@ async function fixture(mode: "persistent" | "oneshot" = "persistent", sessionKey
     async expectPublished() {
       const resource = resolveAcpxSessionResource(claim);
       await expectNoMigrationStaging(sourcePath);
-      expect(JSON.parse(await read(file(resource)))).toEqual({
-        ...raw,
-        name: resource,
-        acpx_record_id: resource,
-      });
+      expect(JSON.parse(await read(file(resource)))).toEqual(ownedRecord(raw, resource));
       return resource;
     },
     async expectRetained(before?: string) {
@@ -173,7 +178,16 @@ it.each([
   ["canonical", "stored metadata verification failed"],
   ["qualified", undefined],
 ] as const)("repairs ownership and preserves history: %s", async (scenario, warning) => {
-  const f = await fixture("persistent", scenario === "qualified" ? "shared-project" : "global");
+  const mixed = scenario === "publication";
+  const f = await fixture(
+    "persistent",
+    scenario === "qualified" ? "shared-project" : "global",
+    mixed,
+  );
+  const cursor = path.join(f.input.serviceWorkspaceDir, "state", "cursor.json");
+  if (mixed) {
+    await fs.writeFile(cursor, '{"lastProcessed":41}');
+  }
   if (scenario === "qualified") {
     f.claim.sessionKey = "agent:work:shared-project";
     await expectOwnerRejection(f.runtime(), {
@@ -212,6 +226,10 @@ it.each([
   });
   const response = await runAndClose(runtime, handle, "after-migration", "after");
   expect(JSON.parse(response).history).toEqual(["retained history", "after-migration"]);
+  if (mixed) {
+    expect(await fs.readFile(cursor, "utf8")).toBe('{"lastProcessed":41}');
+    expect(await acpxSessionOwnerMigration.detectLegacyState(f.input)).toBeNull();
+  }
 });
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -226,15 +244,7 @@ it.each(["source", "destination"] as const)(
     const source = await fs.readFile(f.sourcePath);
     const targetPath = location === "source" ? f.sourcePath : f.file(resource);
     const targetBytes = Buffer.from(
-      JSON.stringify(
-        location === "source"
-          ? f.raw
-          : {
-              ...f.raw,
-              acpx_record_id: resource,
-              name: resource,
-            },
-      ),
+      JSON.stringify(location === "source" ? f.raw : ownedRecord(f.raw, resource)),
     );
     const replacement = targetBytes.indexOf(Buffer.from("\ufffd"));
     const malformed = Buffer.concat([

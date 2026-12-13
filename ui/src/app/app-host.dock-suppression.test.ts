@@ -6,10 +6,12 @@ import { resolveThemeBranding } from "../../../packages/gateway-protocol/src/the
 import type { GatewaySessionRow } from "../api/types.ts";
 import { createApplicationRouter, type RouteId } from "../app-routes.ts";
 import {
+  BROWSER_PANEL_TOGGLE_EVENT,
   DESKTOP_PANEL_TOGGLE_EVENT,
   TERMINAL_PANEL_TOGGLE_EVENT,
 } from "../components/panel-toggle-contract.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { createMediaQueryList } from "../test-helpers/media-query.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import {
@@ -22,6 +24,7 @@ import {
 import "../components/app-sidebar.tsx";
 import { resetAppHostTestGlobals } from "./app-host.test-support.ts";
 import { readShellView } from "./app-shell-view-state.ts";
+import { makeBootRoster } from "./bootstrap.test-support.ts";
 import type { ApplicationRuntime } from "./bootstrap.ts";
 import type { ApplicationContext } from "./context.ts";
 import { loadSettings } from "./settings.ts";
@@ -33,10 +36,7 @@ afterEach(async () => {
 
 it("applies route ownership to shell panels without session-gating desktop", async () => {
   vi.stubGlobal("localStorage", createStorageMock());
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn(() => ({ matches: false })),
-  );
+  vi.stubGlobal("matchMedia", (media: string) => createMediaQueryList(media, false));
   const client = createTestGatewayClient(vi.fn());
   const router = createApplicationRouter();
   onTestFinished(() => router.stop());
@@ -72,12 +72,7 @@ it("applies route ownership to shell panels without session-gating desktop", asy
     },
     agents: {
       state: {
-        agentsList: {
-          defaultId: "main",
-          mainKey: "main",
-          scope: "per-sender",
-          agents: [{ id: "main" }, { id: "research" }],
-        },
+        agentsList: makeBootRoster({ agents: [{ id: "main" }, { id: "research" }] }),
       },
     },
     agentSelection: { state: { selectedId: "research" } },
@@ -95,7 +90,11 @@ it("applies route ownership to shell panels without session-gating desktop", asy
       setScope: vi.fn(),
       subscribe: () => () => undefined,
     },
-    plugins: { selectedReplacement: () => null },
+    plugins: {
+      selectedReplacement: () => null,
+      registrations: () => [],
+      subscribe: () => () => undefined,
+    },
     config: {
       current: { terminalEnabled: true, serverVersion: null, devGitBranch: null },
     },
@@ -168,6 +167,7 @@ it("applies route ownership to shell panels without session-gating desktop", asy
   mountShellView(shell);
   window.dispatchEvent(new CustomEvent(TERMINAL_PANEL_TOGGLE_EVENT));
   window.dispatchEvent(new CustomEvent(DESKTOP_PANEL_TOGGLE_EVENT));
+  window.dispatchEvent(new CustomEvent(BROWSER_PANEL_TOGGLE_EVENT));
   refreshShellView(shell);
   await vi.dynamicImportSettled();
   await Promise.resolve();
@@ -176,6 +176,7 @@ it("applies route ownership to shell panels without session-gating desktop", asy
     custodianSuppressed: false,
   });
   expect(panel("terminal")).toMatchObject({ agentId: "research", suppressed: true });
+  expect(container.querySelector("openclaw-browser-panel")?.agentId).toBe("research");
 
   shell.routeState = { routeId: "custodian" };
   refreshShellView(shell);
@@ -257,7 +258,7 @@ it("applies route ownership to shell panels without session-gating desktop", asy
   context.gateway.snapshot.hello = { ...acceptedHello };
   await expectHomeAvailable(true);
   context.gateway.snapshot.hello!.auth = { role: "operator", scopes: ["operator.read"] };
-  await expectHomeAvailable(false, false);
+  await expectHomeAvailable(true);
   context.gateway.snapshot.phase = "offline";
-  await expectHomeAvailable(false, false);
+  await expectHomeAvailable(true);
 });

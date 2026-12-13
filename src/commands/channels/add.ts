@@ -1,6 +1,7 @@
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 // Implements guided and non-interactive `openclaw channels add` account setup.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import {
   applyPreparedChannelAccountConfiguration,
   type ChannelAccountMutationPlugin,
@@ -19,7 +20,9 @@ import {
   formatUnknownChannelMessage,
   formatUnsupportedChannelActionMessage,
 } from "../../cli/error-format.js";
+import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { isTerminalInteractive } from "../../cli/terminal-interactivity.js";
+import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
@@ -86,7 +89,12 @@ export async function channelsAddCommand(
   params?: { hasFlags?: boolean; beforePersistentEffect?: () => Promise<void> },
 ) {
   try {
-    parseAccountSelector(opts.account);
+    const account = parseAccountSelector(opts.account);
+    if (account !== undefined && !normalizeOptionalAccountId(account)) {
+      throwExpectedCliError(
+        "--account must be a valid account ID. Use --name for the display name.",
+      );
+    }
     const writeSnapshot = await requireValidConfigForWrite(runtime);
     if (!writeSnapshot) {
       return;
@@ -202,12 +210,25 @@ export async function channelsAddCommand(
           prompter,
           workspaceDir,
           promptInstall: false,
+          promptLocalFallback: isTerminalInteractive(),
+          failureOutput: "caller",
           ...effectContext(),
         });
-        nextConfig = result.cfg;
         if (!result.installed) {
+          const detail =
+            result.error ||
+            (result.status === "skipped"
+              ? "No usable install source."
+              : result.status === "timed_out"
+                ? "The install timed out."
+                : "");
+          runtime.error(
+            `Could not install the plugin for channel "${sanitizeTerminalText(catalogEntry.id)}". Install the plugin manually or verify the install source, then retry.${detail ? `\n${detail}` : ""}`,
+          );
+          runtime.exit(1);
           return;
         }
+        nextConfig = result.cfg;
         pluginRegistrySourceChanged = true;
         catalogEntry = {
           ...catalogEntry,
@@ -244,7 +265,7 @@ export async function channelsAddCommand(
         const prepared = await prepareChannelAccountConfiguration({
           cfg: nextConfig,
           plugin,
-          requestedAccountId: opts.account,
+          requestedAccountId: account,
           resolveInput: () =>
             buildChannelSetupInput(opts, plugin.setupContract ? "contract" : "legacy"),
           ...effectContext(),

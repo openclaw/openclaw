@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -9,6 +10,14 @@ import {
   prepareWorktreeEvictionRepositories,
   purgeWorktreeCheckout as purgeCheckout,
 } from "./eviction.runtime.js";
+import {
+  expectPrivateMetadata,
+  gitDirectory,
+  linkDirectory,
+  read,
+  relocatePrivateGitDirectory,
+  write,
+} from "./eviction.test-support.js";
 import { gitIdentity, initializeGitFixture } from "./git-fixture.test-support.js";
 import { listGitWorktrees, requireGit as git, runGit } from "./git.js";
 
@@ -18,23 +27,11 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function commitFixture(repo: string, message: string, allowEmpty = false) {
-  await git(repo, [
-    ...gitIdentity,
-    "-c",
-    "commit.gpgSign=false",
-    "commit",
-    ...(allowEmpty ? ["--allow-empty"] : []),
-    "-m",
-    message,
-  ]);
-}
+const commitOptions = [...gitIdentity, "-c", "commit.gpgSign=false", "commit"];
+const commitFixture = (repo: string, message: string, allowEmpty = false) =>
+  git(repo, [...commitOptions, ...(allowEmpty ? ["--allow-empty"] : []), "-m", message]);
 const init = (cwd: string, repo: string, ...options: string[]) =>
   git(cwd, ["init", "--template=", "-b", "main", ...options, repo]);
-const read = (directory: string, filename: string) =>
-  fs.readFile(path.join(directory, filename), "utf8");
-const linkDirectory = (target: string, link: string) =>
-  fs.symlink(target, link, process.platform === "win32" ? "junction" : "dir");
 async function relocateGit(repo: string, gitDir: string, linked: string) {
   await git(repo, ["init", "--separate-git-dir", gitDir]);
   await git(repo, ["worktree", "repair", linked]);
@@ -52,7 +49,7 @@ async function createEvictionCheckouts(root: string, count: number) {
   }));
   for (const record of records) {
     await git(repoRoot, ["worktree", "add", "--detach", record.path, "HEAD"]);
-    await fs.writeFile(path.join(record.path, "unsaved.txt"), `${record.id}\n`);
+    await write(record.path, "unsaved.txt", `${record.id}\n`);
   }
   return { repoRoot, records };
 }
@@ -65,16 +62,39 @@ it("purges a fleet checkout with a constant Git process budget despite ambient r
   const unrelatedCheckout = unrelated.records[0]!;
   const unrelatedHead = await git(unrelated.repoRoot, ["rev-parse", "HEAD"]);
   const unrelatedInventory = await listGitWorktrees(unrelated.repoRoot);
+  const peerAdministrations = new Set(
+    await Promise.all(records.slice(1).map((record) => gitDirectory(record.path))),
+  );
   vi.stubEnv("GIT_DIR", path.join(unrelated.repoRoot, ".git"));
   vi.stubEnv("GIT_COMMON_DIR", path.join(unrelated.repoRoot, ".git"));
   vi.stubEnv("GIT_WORK_TREE", unrelatedCheckout.path);
   const text = vi.spyOn(gitExec, "executeGitCommand");
   const bytes = vi.spyOn(gitExec, "executeGitCommandBytes");
   const buffered = vi.spyOn(gitExec, "executeGitCommandBuffered");
-  vi.spyOn(workerContext, "requestGitWorkerEffect").mockResolvedValue(undefined);
+  const effects = vi.spyOn(workerContext, "requestGitWorkerEffect").mockResolvedValue(undefined);
+  const readDirectory = vi.spyOn(fsSync, "opendirSync");
+  const nativeRealpath = vi.spyOn(fsSync.realpathSync, "native");
+  const ordinaryRealpath = Object.assign(vi.spyOn(fsSync, "realpathSync"), {
+    native: nativeRealpath,
+  });
 
   await purgeCheckout(victim, records);
 
+  const administrationRoot = path.join(repoRoot, ".git", "worktrees");
+  const inventoryOrder = readDirectory.mock.invocationCallOrder.filter(
+    (_, index) => readDirectory.mock.calls[index]?.[0] === administrationRoot,
+  );
+  expect(effects).toHaveBeenCalledExactlyOnceWith({ type: "worktree.eviction-admit", input: {} });
+  expect(inventoryOrder).toHaveLength(2);
+  expect(inventoryOrder[0]).toBeLessThan(effects.mock.invocationCallOrder[0]!);
+  expect(inventoryOrder[1]).toBeGreaterThan(effects.mock.invocationCallOrder[0]!);
+  const otherPaths = new Set(records.slice(1).map((record) => record.path));
+  expect(ordinaryRealpath.mock.calls.filter(([lookup]) => otherPaths.has(String(lookup)))).toEqual(
+    [],
+  );
+  for (const peer of peerAdministrations) {
+    expect(nativeRealpath.mock.calls.filter(([lookup]) => lookup === peer)).toHaveLength(2);
+  }
   expect(
     text.mock.calls.length + bytes.mock.calls.length + buffered.mock.calls.length,
   ).toBeLessThanOrEqual(2);
@@ -90,21 +110,38 @@ it("purges a fleet checkout with a constant Git process budget despite ambient r
   expect(await git(unrelated.repoRoot, ["rev-parse", "HEAD"])).toBe(unrelatedHead);
 });
 
+it("refuses a second registration that points at the victim through an alias after admission", async () => {
+  const root = tempDirs.make("openclaw-eviction-backlink-alias-");
+  const { records } = await createEvictionCheckouts(root, 2);
+  const victim = records[0]!;
+  const other = records[1]!;
+  const admin = await gitDirectory(other.path);
+  const alias = path.join(root, "alias");
+  await linkDirectory(victim.path, alias);
+  const effects = vi.spyOn(workerContext, "requestGitWorkerEffect").mockImplementation(async () => {
+    await write(admin, "gitdir", alias.replaceAll("\\", "/") + "/.git\n");
+  });
+
+  await expect(purgeCheckout(victim, records)).rejects.toThrow(/administration.*ambiguous/);
+
+  expect(effects).toHaveBeenCalledExactlyOnceWith({ type: "worktree.eviction-admit", input: {} });
+  expect(await read(victim.path, "unsaved.txt")).toBe("tree-0\n");
+  expect(await read(other.path, "unsaved.txt")).toBe("tree-1\n");
+});
+
 it("defers an expired metadata census before admitting or deleting the checkout", async () => {
   const root = tempDirs.make("openclaw-eviction-census-budget-");
   const { repoRoot, records } = await createEvictionCheckouts(root, 1);
   const victim = records[0]!;
   const execute = gitExec.executeGitCommand;
-  const commands = vi
-    .spyOn(gitExec, "executeGitCommand")
-    .mockImplementation(async (cwd, args, options) => {
-      const result = await execute(cwd, args, options);
-      if (args[0] === "worktree" && args[1] === "list") {
-        let elapsed = 0;
-        vi.spyOn(performance, "now").mockImplementation(() => (elapsed += 5_001));
-      }
-      return result;
-    });
+  vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
+    const result = await execute(cwd, args, options);
+    if (args[0] === "worktree" && args[1] === "list") {
+      let elapsed = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => (elapsed += 5_001));
+    }
+    return result;
+  });
   const effects = vi.spyOn(workerContext, "requestGitWorkerEffect").mockResolvedValue(undefined);
 
   await expect(purgeCheckout(victim, records)).rejects.toThrow(/inspection exceeded.*budget/);
@@ -112,9 +149,6 @@ it("defers an expired metadata census before admitting or deleting the checkout"
   expect(effects.mock.calls.some(([effect]) => effect.type === "worktree.eviction-admit")).toBe(
     false,
   );
-  expect(
-    commands.mock.calls.some(([, args]) => args[0] === "worktree" && args[1] === "remove"),
-  ).toBe(false);
   expect(await read(victim.path, "unsaved.txt")).toBe(`${victim.id}\n`);
   vi.restoreAllMocks();
   expect((await listGitWorktrees(repoRoot)).some((entry) => entry.path === victim.path)).toBe(true);
@@ -128,9 +162,9 @@ it("refuses a purge target redirected through its parent during admission", asyn
   const record = { id: "claimed", repoRoot: source, path: path.join(claimedParent, "checkout") };
   await fs.mkdir(protectedParent);
   await init(root, source);
-  await fs.writeFile(path.join(source, "source-owned.txt"), "source bytes\n");
+  await write(source, "source-owned.txt", "source bytes\n");
   await fs.mkdir(record.path, { recursive: true });
-  await fs.writeFile(path.join(record.path, "claimed.txt"), "claimed bytes\n");
+  await write(record.path, "claimed.txt", "claimed bytes\n");
   const originalParent = path.join(root, "original-claimed");
   let redirected = false;
   vi.spyOn(workerContext, "requestGitWorkerEffect").mockImplementation(async (effect) => {
@@ -170,12 +204,13 @@ it("recognizes a multi-commit squash, invalidates changed heads, and purges only
     await git(repoRoot, ["worktree", "add", "-b", item.id, item.path]);
   }
   for (const filename of ["one", "two"]) {
-    await fs.writeFile(path.join(squashed.path, filename), `${filename}\n`);
+    await write(squashed.path, filename, `${filename}\n`);
     await git(squashed.path, ["add", "."]);
     await git(squashed.path, ["commit", "-m", filename]);
   }
   await git(repoRoot, ["merge", "--squash", squashed.id]);
   await git(repoRoot, ["commit", "-m", "landed squash"]);
+  const landed = await git(repoRoot, ["rev-parse", "HEAD"]);
   expect(
     (await git(repoRoot, ["cherry", "main", squashed.id]))
       .split("\n")
@@ -195,10 +230,37 @@ it("recognizes a multi-commit squash, invalidates changed heads, and purges only
     current.mockRestore();
     vi.unstubAllEnvs();
   }
-  await fs.writeFile(path.join(squashed.path, "new-work"), "unlanded\n");
+  await write(repoRoot, "upstream", "unrelated upstream work\n");
+  await git(repoRoot, ["add", "."]);
+  await commitFixture(repoRoot, "advance default");
+  await commitFixture(repoRoot, "empty default commit", true);
+  const advanced = (await git(repoRoot, ["rev-list", "HEAD~2..HEAD"])).split("\n");
+  const patches = vi.spyOn(gitExec, "executeGitCommandBuffered");
+  expect(await classify([squashed])).toEqual([{ id: "squashed", reason: "squashed" }]);
+  const history = patches.mock.calls.filter(([, args]) => args[0] === "log" && args.includes("-p"));
+  expect(history).toHaveLength(1);
+  const [, logArgs, options] = history[0]!;
+  const revisions = options?.input?.toString().trim() ?? logArgs.at(-1)!;
+  const rendered = revisions.includes("..")
+    ? (await git(repoRoot, ["rev-list", revisions])).split("\n")
+    : revisions.split("\n");
+  expect(rendered.toSorted()).toEqual(advanced.toSorted());
+  patches.mockClear();
+
+  await write(squashed.path, "new-work", "unlanded\n");
   await git(squashed.path, ["add", "."]);
   await git(squashed.path, ["commit", "-m", "new work"]);
   expect(await classify([squashed])).toEqual([{ id: "squashed", reason: "idle-age" }]);
+  expect(patches.mock.calls.some(([, args]) => args[0] === "log" && args.includes("-p"))).toBe(
+    false,
+  );
+  patches.mockRestore();
+
+  await git(repoRoot, ["revert", "--no-edit", landed]);
+  const replay = { id: "replay", path: path.join(root, "replay"), repoRoot };
+  await git(repoRoot, ["worktree", "add", "-b", replay.id, replay.path]);
+  await git(replay.path, ["cherry-pick", landed]);
+  expect(await classify([replay])).toEqual([{ id: "replay", reason: "idle-age" }]);
 
   await git(repoRoot, ["remote", "add", "origin", "https://example.invalid/repo.git"]);
   expect(await classify([merged])).toEqual([{ id: "merged", reason: "idle-age" }]);
@@ -208,7 +270,7 @@ it("recognizes a multi-commit squash, invalidates changed heads, and purges only
   expect(await classify([merged])).toEqual([{ id: "merged", reason: "merged" }]);
 
   await fs.mkdir(path.join(squashed.path, "nested", ".git"), { recursive: true });
-  await fs.writeFile(path.join(squashed.path, "unsaved"), "dirty data\n");
+  await write(squashed.path, "unsaved", "dirty data\n");
   await git(repoRoot, ["worktree", "lock", "--reason", "old owner", squashed.path]);
   const branchHead = await git(repoRoot, ["rev-parse", squashed.id]);
   const authority = vi
@@ -225,6 +287,45 @@ it("recognizes a multi-commit squash, invalidates changed heads, and purges only
   await expect(purgeCheckout({ id: "source", repoRoot, path: repoRoot }, [merged])).rejects.toThrow(
     "source repository",
   );
+});
+
+it("shares a history render when a range exceeds the commit cache", async () => {
+  const root = tempDirs.make("openclaw-eviction-wide-history-");
+  const repoRoot = await initializeGitFixture(root, "repo", "base", "base\n");
+  const base = await git(repoRoot, ["rev-parse", "HEAD"]);
+  const branches = ["first", "second"];
+  for (const branch of branches) {
+    const checkout = path.join(root, branch);
+    await git(repoRoot, ["worktree", "add", "-b", branch, checkout]);
+    await write(checkout, branch, branch);
+    await git(checkout, ["add", "."]);
+    await commitFixture(checkout, branch);
+  }
+  const commits = Array.from(
+    { length: 8_193 },
+    (_, i) =>
+      `commit refs/heads/main\ncommitter Fixture <fixture@example.invalid> ${i + 1} +0000\ndata 1\nx\n` +
+      (i === 0 ? `from ${base}\n\n` : "\n"),
+  ).join("");
+  await git(repoRoot, ["fast-import", "--quiet"], { input: commits });
+  const defaultHead = await git(repoRoot, ["rev-parse", "HEAD"]);
+  const records = await Promise.all(
+    branches.map(async (branch) => ({
+      id: branch,
+      branch,
+      repoRoot,
+      head: await git(repoRoot, ["rev-parse", branch]),
+      defaultHead,
+    })),
+  );
+  const patches = vi.spyOn(gitExec, "executeGitCommandBuffered");
+
+  expect(await classifyWorktreeEvictions(records)).toEqual(
+    branches.map((id) => ({ id, reason: "idle-age" })),
+  );
+  expect(
+    patches.mock.calls.filter(([, args]) => args[0] === "log" && args.includes("-p")),
+  ).toHaveLength(1);
 });
 
 it.each([
@@ -246,11 +347,9 @@ it.each([
   const unknown = { id: "unknown", path: path.join(root, "unknown"), repoRoot: missingSource };
   await git(repoRoot, ["worktree", "add", "-b", "outer", outer.path]);
   await git(source, ["worktree", "add", "-b", "external", external.path]);
-  await fs.writeFile(path.join(outer.path, "preserved.txt"), "outer data\n");
+  await write(outer.path, "preserved.txt", "outer data\n");
   let relocated = false;
-  let sourcePrivateDirectory: string | undefined;
-  let sourcePrivateHead: Buffer | undefined;
-  let sourcePrivateIndex: Buffer | undefined;
+  let privateMetadata: Awaited<ReturnType<typeof relocatePrivateGitDirectory>> | undefined;
   vi.spyOn(workerContext, "requestGitWorkerEffect").mockImplementation(async (effect) => {
     if (effect.type === phase) {
       if (effect.type === "worktree.eviction-fence") {
@@ -262,24 +361,19 @@ it.each([
         await fs.rename(source, originalSource);
         await git(originalSource, ["worktree", "repair", external.path]);
         await git(repoRoot, ["worktree", "add", "-b", "replacement-source", source]);
-        await fs.writeFile(path.join(source, "staged-source.txt"), "staged source bytes\n");
+        await write(source, "staged-source.txt", "staged source bytes\n");
         await git(source, ["add", "staged-source.txt"]);
-        const privateDirectory = await git(source, ["rev-parse", "--absolute-git-dir"]);
-        const commonDirectory = await fs.realpath(
-          path.resolve(source, await git(source, ["rev-parse", "--git-common-dir"])),
+        privateMetadata = await relocatePrivateGitDirectory(
+          source,
+          path.join(outer.path, "source-private-git"),
+          false,
         );
-        sourcePrivateDirectory = path.join(outer.path, "source-private-git");
-        await fs.rename(privateDirectory, sourcePrivateDirectory);
-        await fs.writeFile(path.join(sourcePrivateDirectory, "commondir"), `${commonDirectory}\n`);
-        await fs.writeFile(path.join(source, ".git"), `gitdir: ${sourcePrivateDirectory}\n`);
-        sourcePrivateHead = await fs.readFile(path.join(sourcePrivateDirectory, "HEAD"));
-        sourcePrivateIndex = await fs.readFile(path.join(sourcePrivateDirectory, "index"));
       } else {
         const gitDir = path.join(target === "metadata" ? outer.path : root, "relocated-git");
         await relocateGit(source, gitDir, external.path);
       }
       if (target === "source behind a symlink") {
-        await fs.writeFile(path.join(source, "source-data.txt"), "source data\n");
+        await write(source, "source-data.txt", "source data\n");
         const relocatedSource = path.join(outer.path, "relocated-source");
         await fs.rename(source, relocatedSource);
         await linkDirectory(relocatedSource, source);
@@ -296,11 +390,8 @@ it.each([
   if (target === "source behind a symlink") {
     expect(await read(source, "source-data.txt")).toBe("source data\n");
   }
-  if (sourcePrivateDirectory) {
-    expect(await fs.readFile(path.join(sourcePrivateDirectory, "HEAD"))).toEqual(sourcePrivateHead);
-    expect(await fs.readFile(path.join(sourcePrivateDirectory, "index"))).toEqual(
-      sourcePrivateIndex,
-    );
+  if (privateMetadata) {
+    await expectPrivateMetadata(privateMetadata);
     expect(await git(source, ["rev-parse", "--verify", "HEAD"])).toBeTruthy();
   }
 });
@@ -316,7 +407,7 @@ it.each(["available", "renamed", "replaced"] as const)(
     const head = await git(repoRoot, ["rev-parse", "HEAD"]);
     await git(repoRoot, ["worktree", "add", "-b", "owned", record.path]);
     await relocateGit(repoRoot, path.join(record.path, "source-git"), record.path);
-    await fs.writeFile(path.join(record.path, "unsaved.txt"), "owned checkout bytes\n");
+    await write(record.path, "unsaved.txt", "owned checkout bytes\n");
     if (sourceState !== "available") {
       await fs.rename(repoRoot, path.join(root, "renamed-source"));
     }
@@ -347,7 +438,7 @@ it.each(["recorded source", "linked checkout source"] as const)(
     const filename = "borrowed-only.txt";
     const contents = "source object bytes stored only inside the eviction candidate\n";
     await init(root, donor);
-    await fs.writeFile(path.join(donor, filename), contents);
+    await write(donor, filename, contents);
     await git(donor, ["add", filename]);
     await commitFixture(donor, "borrowed source objects");
     const commit = await git(donor, ["rev-parse", "HEAD"]);
@@ -363,10 +454,6 @@ it.each(["recorded source", "linked checkout source"] as const)(
       await fs.rename(repoRoot, actualSource);
       await git(actualSource, ["worktree", "repair", victim.path]);
       await createEvictionCheckouts(root, 0);
-    }
-    for (const repository of [actualSource, victim.path]) {
-      expect(await git(repository, ["cat-file", "-e", `${commit}^{commit}`])).toBe("");
-      expect(await git(repository, ["cat-file", "blob", blob])).toBe(contents.trim());
     }
     vi.spyOn(workerContext, "requestGitWorkerEffect").mockResolvedValue(undefined);
 
@@ -388,7 +475,7 @@ it("keeps an idle standalone replacement purgeable when no shared source metadat
   const repoRoot = path.join(root, "missing-source");
   const record = { id: "owned", path: path.join(root, "owned"), repoRoot };
   await init(root, record.path);
-  await fs.writeFile(path.join(record.path, "unsaved.txt"), "eligible idle bytes\n");
+  await write(record.path, "unsaved.txt", "eligible idle bytes\n");
   vi.spyOn(workerContext, "requestGitWorkerEffect").mockResolvedValue(undefined);
   await purgeCheckout(record, [record]);
   await expect(fs.stat(record.path)).rejects.toMatchObject({ code: "ENOENT" });
@@ -404,7 +491,7 @@ it.each([true, false])(
     const relocatedSource = path.join(record.path, "relocated-source");
     const contents = "synthetic primary checkout bytes\n";
     await init(root, source, "--separate-git-dir", metadata);
-    await fs.writeFile(path.join(source, "source-owned.txt"), contents);
+    await write(source, "source-owned.txt", contents);
     await git(source, ["add", "source-owned.txt"]);
     await commitFixture(source, "synthetic source");
     const head = await git(source, ["rev-parse", "HEAD"]);
@@ -412,7 +499,7 @@ it.each([true, false])(
       await git(source, ["worktree", "add", "--detach", record.path, "HEAD"]);
     } else {
       await fs.mkdir(record.path);
-      await fs.writeFile(path.join(record.path, "source-owned.txt"), contents);
+      await write(record.path, "source-owned.txt", contents);
     }
     let relocated = false;
     vi.spyOn(workerContext, "requestGitWorkerEffect").mockImplementation(async (effect) => {

@@ -1,4 +1,5 @@
 import { findMarkdownLinkSourceSpans } from "../../packages/markdown-core/src/link-spans.js";
+import { decodeResponseBytes } from "../agents/tools/web-shared.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { applyTemplate } from "../auto-reply/templating.js";
@@ -25,6 +26,7 @@ async function fetchLinkContent(params: {
   signal?: AbortSignal;
 }): Promise<{ content: string; finalUrl: string } | null> {
   const { response, finalUrl, release } = await fetchWithSsrFGuard({
+    outboundHttpFamily: "web-fetch",
     url: params.url,
     timeoutMs: params.timeoutMs,
     mode: GUARDED_FETCH_MODE.STRICT,
@@ -44,7 +46,7 @@ async function fetchLinkContent(params: {
       throw new Error(`Link fetch failed with HTTP ${response.status}`);
     }
     const buffer = await readResponseWithLimit(response, CLI_OUTPUT_MAX_BUFFER);
-    const content = new TextDecoder().decode(buffer).trim();
+    const content = decodeResponseBytes(response, buffer).trim();
     if (!content) {
       return null;
     }
@@ -231,5 +233,10 @@ export async function applyLinkUnderstanding(params: {
   // Preserve channel/media preparation independently from the transport body.
   params.ctx.agentText = enrich(params.ctx.agentText ?? params.ctx.BodyForAgent ?? params.ctx.Body);
   params.ctx.Body = enrich(params.ctx.Body);
+  if (params.ctx.MediaUnderstandingTranscriptText !== undefined) {
+    params.ctx.MediaUnderstandingTranscriptText = enrich(
+      params.ctx.MediaUnderstandingTranscriptText,
+    );
+  }
   finalizeInboundContext(params.ctx, { forceBodyForCommands: true });
 }

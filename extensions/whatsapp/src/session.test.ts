@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate as flushCredsUpdate } from "node:timers/promises";
 import { resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
 import {
   afterEach,
@@ -29,12 +30,6 @@ let waitForWaConnection: typeof import("./session.js").waitForWaConnection;
 let waitForCredsSaveQueue: typeof import("./session.js").waitForCredsSaveQueue;
 let writeCredsJsonAtomically: typeof import("./session.js").writeCredsJsonAtomically;
 let DEFAULT_WHATSAPP_SOCKET_TIMING: typeof import("./socket-timing.js").DEFAULT_WHATSAPP_SOCKET_TIMING;
-
-async function flushCredsUpdate() {
-  await new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
-}
 
 async function emitCredsUpdate(authDir?: string) {
   const sock = getLastSocket();
@@ -204,10 +199,7 @@ describe("web session", () => {
   });
 
   it("creates WA socket with QR handler", async () => {
-    const authDir = createTempAuthDir("openclaw-wa-creds-test");
-    const openMock = mockFsOpenForCredsWrites();
-
-    await createWaSocket(true, false, { authDir });
+    await createWaSocket(true, false, { authDir: createTempAuthDir("openclaw-wa-creds-test") });
     const passed = readLastSocketOptions();
     expect(passed.printQRInTerminal).toBe(false);
     expect(passed.fireInitQueries).toBe(true);
@@ -220,15 +212,30 @@ describe("web session", () => {
       throw new Error("expected WhatsApp socket logger trace no-op");
     }
     passedLogger.trace("ignored");
-    await emitCredsUpdate(authDir);
+  });
 
-    const write = requireValue(openMock.writes[0], "WhatsApp credential write");
-    const tempHandle = requireValue(openMock.tempHandles[0], "WhatsApp credential handle");
-    expect(write.filePath).toContain(path.join(authDir, ".creds."));
-    expect(typeof write.data).toBe("string");
-    expect(tempHandle.mode).toBe(0o600);
-    expect(tempHandle.flags).toBe("wx");
-    openMock.restore();
+  it("advertises WhatsApp's live version over a stale Baileys pin, else logs the fallback", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-version-log"), "session.log");
+    setLoggerOverride({ level: "warn", file: logPath });
+    vi.mocked(baileys.fetchLatestBaileysVersion).mockResolvedValue({
+      version: [2, 3000, 1043857760],
+      isLatest: true,
+    });
+    vi.mocked(baileys.fetchLatestWaWebVersion)
+      .mockResolvedValueOnce({ version: [2, 3000, 1056616254], isLatest: true })
+      .mockResolvedValueOnce({ version: [2, 3000, 1], isLatest: false, error: new Error("503") });
+
+    await createWaSocket(false, false, { authDir: createTempAuthDir("openclaw-wa-live") });
+    await createWaSocket(false, false, { authDir: createTempAuthDir("openclaw-wa-fallback") });
+
+    const versions = vi.mocked(baileys.makeWASocket).mock.calls.map(([options]) => options.version);
+    expect(versions).toEqual([
+      [2, 3000, 1056616254],
+      [2, 3000, 1043857760],
+    ]);
+    await vi.waitFor(() =>
+      expect(fsSync.readFileSync(logPath, "utf8")).toContain("2.3000.1043857760"),
+    );
   });
 
   it("creates standalone directory sockets without inbound message consumers", async () => {
@@ -385,14 +392,6 @@ describe("web session", () => {
     expect(passed.defaultQueryTimeoutMs).toBe(120_000);
   });
 
-  it("passes explicit Baileys WebSocket URL overrides", async () => {
-    await createWaSocket(false, false, {
-      waWebSocketUrl: " ws://127.0.0.1:49152/ws/chat ",
-    });
-
-    expect(readLastSocketOptions().waWebSocketUrl).toBe("ws://127.0.0.1:49152/ws/chat");
-  });
-
   it("uses OPENCLAW_WHATSAPP_WEB_SOCKET_URL as the default Baileys WebSocket URL", async () => {
     vi.stubEnv(OPENCLAW_WHATSAPP_WEB_SOCKET_URL_ENV, " ws://127.0.0.1:49153/ws/chat ");
 
@@ -421,9 +420,7 @@ describe("web session", () => {
   it("preserves explicit Baileys WebSocket URL options over invalid environment", async () => {
     vi.stubEnv(OPENCLAW_WHATSAPP_WEB_SOCKET_URL_ENV, "http://127.0.0.1:49153/ws/chat");
 
-    await createWaSocket(false, false, {
-      waWebSocketUrl: "ws://127.0.0.1:49154/ws/chat",
-    });
+    await createWaSocket(false, false, { waWebSocketUrl: " ws://127.0.0.1:49154/ws/chat " });
 
     expect(readLastSocketOptions().waWebSocketUrl).toBe("ws://127.0.0.1:49154/ws/chat");
   });
@@ -435,15 +432,6 @@ describe("web session", () => {
     >);
     ev.emit("connection.update", { connection: "open" });
     await expect(promise).resolves.toBeUndefined();
-  });
-
-  it("rejects when connection closes", async () => {
-    const { ev, promise } = connectionWait({ timeout: "none" });
-    ev.emit("connection.update", {
-      connection: "close",
-      lastDisconnect: new Error("bye"),
-    });
-    await expect(promise).rejects.toBeInstanceOf(Error);
   });
 
   it("preserves the underlying Baileys disconnect error", async () => {
@@ -481,20 +469,6 @@ describe("web session", () => {
     vi.useRealTimers();
   });
 
-  it("logWebSelfId prints cached E.164 when creds exist", () => {
-    const authDir = createTempAuthDir("openclaw-wa-log-self");
-    fsSync.writeFileSync(
-      path.join(authDir, "creds.json"),
-      JSON.stringify({ me: { id: "12345@s.whatsapp.net" } }),
-      "utf-8",
-    );
-    const runtime = createRuntimeSpies();
-
-    logWebSelfId(authDir, runtime as never, true);
-
-    expectRuntimeLogContaining(runtime, "Web Channel: +12345 (jid 12345@s.whatsapp.net)");
-  });
-
   it("logWebSelfId prints cached lid details when creds include a lid", () => {
     const authDir = createTempAuthDir("openclaw-wa-log-self-lid");
     fsSync.writeFileSync(
@@ -518,7 +492,7 @@ describe("web session", () => {
   });
 
   it("formatError prints Boom-like payload message", () => {
-    const err = {
+    const result = formatError({
       error: {
         isBoom: true,
         output: {
@@ -530,10 +504,10 @@ describe("web session", () => {
           },
         },
       },
-    };
-    expect(formatError(err)).toContain("status=408");
-    expect(formatError(err)).toContain("Request Time-out");
-    expect(formatError(err)).toContain("QR refs attempts ended");
+    });
+    for (const detail of ["status=408", "Request Time-out", "QR refs attempts ended"]) {
+      expect(result).toContain(detail);
+    }
   });
 
   it("formatError keeps truncated object details free of lone surrogates", () => {

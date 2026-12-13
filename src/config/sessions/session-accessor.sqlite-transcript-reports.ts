@@ -1,5 +1,4 @@
 import path from "node:path";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -11,16 +10,14 @@ import {
 } from "../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerStore } from "../../infra/sqlite-worker-store.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { attachSessionTranscriptRunId } from "../../sessions/transcript-events.js";
+import {
+  attachSessionTranscriptRunId,
+  readSessionTranscriptRunId,
+} from "../../sessions/transcript-events.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { toAgentExecutionConstraints } from "../../state/openclaw-agent-execution-scope.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { openOpenClawAgentSqliteWorkerStore } from "../../state/openclaw-agent-worker-store.js";
-import {
-  answerCliHistoryOwnerProbe,
-  cliHistoryWriterFacts,
-  getCliHistoryWriter,
-} from "./cli-history-boundary.js";
 import type {
   SessionTranscriptWriteScope,
   TranscriptAppendRefusal,
@@ -49,10 +46,8 @@ import type {
 } from "./session-accessor.sqlite-transcript-reports.types.js";
 import type { TranscriptReportWorkerTarget } from "./session-accessor.sqlite-transcript-reports.worker.js";
 import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
-import {
-  captureSessionActorStorageOwner,
-  withSessionActorStorage,
-} from "./session-actor-storage-binding.js";
+import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
+import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { withMemoryReportWorker } from "./session-actor-transcript-reports.js";
 import { assertSessionEntryCurrentAdmission } from "./session-entry-current-admission.js";
 import type { SessionEntryCurrentCheck } from "./session-entry-current.types.js";
@@ -61,7 +56,9 @@ import {
   captureSessionStoreCandidateIdentities,
 } from "./session-store-read-candidates.js";
 import { captureSessionStoreReadCandidates } from "./session-store-target-inventory.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { parseTranscriptAppendRefusal } from "./session-transcript-writer-claim-error.js";
 import { applyAssistantDeliveryDirectives } from "./transcript-assistant-delivery.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import {
@@ -106,23 +103,25 @@ async function settleReportOperation<T>(
 
 async function withReportWorker<T>(
   scope: SessionTranscriptWriteScope,
-  kind: "read" | "append",
   run: (
     operation: Pick<SqliteWorkerStore<TranscriptReportWorkerOperations>, "execute">,
     assertCurrent: () => void,
     publish: (
       result: Pick<
         TranscriptReportCommit,
-        | "projectionNeedsReconcile"
-        | "cliHistoryChanged"
-        | "sessionEntryChanged"
-        | "entry"
-        | "fullEntry"
+        "projectionNeedsReconcile" | "sessionEntryChanged" | "entry" | "fullEntry"
       >,
     ) => void,
+    requireColdRestore: () => never,
   ) => Promise<Result<T, TranscriptAppendRefusal>>,
   sessionEntryCurrent?: SessionEntryCurrentCheck,
 ): Promise<Result<T, TranscriptAppendRefusal>> {
+  let coldSelection: SessionTranscriptColdError | undefined;
+  const sessionId = scope.sessionId;
+  const requireColdRestore = (): never => {
+    coldSelection = new SessionTranscriptColdError(sessionId);
+    throw coldSelection;
+  };
   const assertCaller = captureOwnedTranscriptWriteAssertion(scope);
   const authority = { assertCurrent: assertCaller, authorize: assertCaller };
   const namespace = captureSessionActorStorageOwner(scope, authority);
@@ -136,7 +135,8 @@ async function withReportWorker<T>(
         authority,
         lifetime: { assertCurrent: assertCaller, assertReadable: assertCaller },
       },
-      (memory) => withMemoryReportWorker(scope, memory, run),
+      (memory) =>
+        withMemoryReportWorker(scope, memory, (...args) => run(...args, requireColdRestore)),
     );
     if (result) {
       return result;
@@ -165,6 +165,11 @@ async function withReportWorker<T>(
   const assertOwned = captureOwnedTranscriptWriteAssertion(fenced);
   assertSqliteTranscriptWriteIdentity(fenced);
   assertOwned();
+  const fence = {
+    expectedLifecycleRevision: fenced.expectedLifecycleRevision,
+    expectedWriterRunId: fenced.expectedWriterRunId,
+    expectedOwner: fenced.expectedOwner && { ...fenced.expectedOwner },
+  };
   const source = sessionEntryCurrent?.source;
   const storePath =
     fenced.storePath ??
@@ -223,25 +228,15 @@ async function withReportWorker<T>(
         options,
         toAgentExecutionConstraints(identity),
       );
-      const cliWriter =
-        kind === "append"
-          ? getCliHistoryWriter({ ...resolved, storePath: resolveOpenClawAgentSqlitePath(options) })
-          : undefined;
       const assertCurrent = () => {
         execution.assertCurrent();
         assertTargetCurrent();
-        cliWriter?.assertCurrent();
       };
       const { env: _env, ...workerResolved } = resolved;
       const target: TranscriptReportWorkerTarget = {
         resolved: workerResolved,
         sessionEntryCurrentSource: sessionEntryCurrent?.source,
-        // Account facts only: the worker asks the host to confirm the owner on each commit.
-        ...(cliWriter ? { cliWriter: cliHistoryWriterFacts(cliWriter) } : {}),
-        fence: {
-          expectedLifecycleRevision: fenced.expectedLifecycleRevision,
-          expectedWriterRunId: fenced.expectedWriterRunId,
-        },
+        fence,
       };
       try {
         const result = await settleReportOperation(
@@ -266,11 +261,6 @@ async function withReportWorker<T>(
                       request.stage === "transaction" || request.stage === "commit"
                         ? assertSessionEntryCurrentAdmission(request, sessionEntryCurrent)
                         : request;
-                    // The worker's coverage check, answered by the host right before the grant.
-                    answerCliHistoryOwnerProbe(
-                      isRecord(admitted.facts) ? admitted.facts.publication : undefined,
-                      cliWriter,
-                    );
                     return admitted;
                   },
                 },
@@ -279,24 +269,29 @@ async function withReportWorker<T>(
               () =>
                 worker.run(
                   (operation) =>
-                    run(operation, assertCurrent, (publication) => {
-                      if (publication.cliHistoryChanged || publication.sessionEntryChanged) {
-                        publishSessionEntryWorkerMetadataInvalidation({
-                          agentId: resolved.agentId,
-                          storePath: execution.path,
-                          databaseIdentity,
-                          sessionKey: resolved.sessionKey,
-                          entry: publication.entry,
-                          fullEntry: publication.fullEntry,
-                        });
-                      }
-                      if (publication.projectionNeedsReconcile) {
-                        startSessionTranscriptIndexReconcile({
-                          ...options,
-                          preferredSessionId: resolved.sessionId,
-                        });
-                      }
-                    }),
+                    run(
+                      operation,
+                      assertCurrent,
+                      (publication) => {
+                        if (publication.sessionEntryChanged) {
+                          publishSessionEntryWorkerMetadataInvalidation({
+                            agentId: resolved.agentId,
+                            storePath: execution.path,
+                            databaseIdentity,
+                            sessionKey: resolved.sessionKey,
+                            entry: publication.entry,
+                            fullEntry: publication.fullEntry,
+                          });
+                        }
+                        if (publication.projectionNeedsReconcile) {
+                          startSessionTranscriptIndexReconcile({
+                            ...options,
+                            preferredSessionId: resolved.sessionId,
+                          });
+                        }
+                      },
+                      requireColdRestore,
+                    ),
                   assertCurrent,
                 ),
               () => worker.close(),
@@ -316,13 +311,52 @@ async function withReportWorker<T>(
         throw error;
       }
     };
-    return admission
-      ? operate()
-      : runExclusiveSqliteSessionWrite(resolved, operate, "session.transcript.report");
+    const enqueue = () =>
+      runExclusiveSqliteSessionWrite(admission ?? resolved, operate, "session.transcript.report");
+    try {
+      return admission ? await operate() : await enqueue();
+    } catch (error) {
+      // The cold writer cannot admit an arbitrary current-entry predicate.
+      if (!coldSelection || error !== coldSelection || source) {
+        throw error;
+      }
+      // Restoration takes its own writer reservation. Release this one first, then
+      // prepare against the original physical target before calling the selector.
+      return async (): Promise<Result<T, TranscriptAppendRefusal>> => {
+        const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");
+        try {
+          await restoreSessionColdTranscript(
+            { ...fenced, storePath: options.path, agentId: resolved.agentId },
+            assertTargetCurrent,
+            { target: resolved },
+            {
+              kind: "locked",
+              agentId: resolved.agentId,
+              sessionKey: resolved.sessionKey,
+              sources: [],
+              fence,
+            },
+          );
+        } catch (restoreError) {
+          if (
+            restoreError instanceof SessionTranscriptWriterClaimReboundError &&
+            fenced.expectedWriterRunId === undefined
+          ) {
+            const refusal = parseTranscriptAppendRefusal(restoreError.cause);
+            if (refusal) {
+              return err(refusal);
+            }
+          }
+          throw restoreError;
+        }
+        return enqueue();
+      };
+    }
   };
-  return admission
-    ? runExclusiveSqliteSessionWrite(admission, prepare, "session.transcript.report")
-    : prepare();
+  const result = admission
+    ? await runExclusiveSqliteSessionWrite(admission, prepare, "session.transcript.report")
+    : await prepare();
+  return typeof result === "function" ? result() : result;
 }
 
 /** Fills a hot transcript only when its settled registered producer left no authoritative answer. */
@@ -346,7 +380,6 @@ export async function appendAbortedSessionTranscriptPartial(
   }
   const settlement = await withReportWorker(
     publicationScope,
-    "append",
     async (operation, _assertCurrent, publish) => {
       const result = await operation.execute({
         type: "abortedPartial",
@@ -382,13 +415,19 @@ export async function readLatestSessionTranscriptReport(
   customTypes: readonly string[],
 ): Promise<Result<CustomMessageReport | undefined, TranscriptAppendRefusal>> {
   const selectedTypes = [...customTypes];
-  return withReportWorker(scope, "read", async (operation, assertCurrent) => {
+  return withReportWorker(scope, async (operation, assertCurrent, _publish, requireColdRestore) => {
     const prepared = await operation.execute({
       type: "prepare",
       input: { kind: "custom", customTypes: selectedTypes },
     });
     assertCurrent();
-    return prepared.ok ? ok(prepared.value.latest) : prepared;
+    if (!prepared.ok) {
+      return prepared;
+    }
+    if (prepared.value === "cold") {
+      return requireColdRestore();
+    }
+    return ok(prepared.value.latest);
   });
 }
 
@@ -408,15 +447,25 @@ export async function appendSessionTranscriptReport(
       throw new Error("Assistant report requires prepared transcript storage bytes");
     }
     const input = { ...report, message: preparedMessage.persistedMessage, preparedMessage };
+    const publicationScope = {
+      ...scope,
+      env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
+    };
     return withReportWorker(
-      scope,
-      "append",
+      publicationScope,
       async (operation, _assertCurrent, publish) => {
         const result = await operation.execute({ type: "assistant", input });
         if (!result.ok) {
           return result;
         }
         publish(result.value);
+        if (result.value.assistantUpdate) {
+          await publishTranscriptUpdate(publicationScope, {
+            ...result.value.assistantUpdate,
+            message: input.message,
+            runId: readSessionTranscriptRunId(input.message),
+          });
+        }
         return ok(undefined);
       },
       options?.sessionEntryCurrent,
@@ -429,13 +478,18 @@ export async function appendSessionTranscriptReport(
   const selectReport = report.selectReport;
   return withReportWorker(
     scope,
-    "append",
-    async (operation, assertCurrent, publish) => {
+    async (operation, assertCurrent, publish, requireColdRestore) => {
       for (let attempt = 0; attempt < 3; attempt++) {
         const prepared = await operation.execute({ type: "prepare", input: selection });
         assertCurrent();
         if (!prepared.ok) {
           return prepared;
+        }
+        if (prepared.value === "cold") {
+          if (attempt > 0) {
+            throw new SessionTranscriptColdError(scope.sessionId);
+          }
+          return requireColdRestore();
         }
         if (prepared.value.suppressed) {
           return ok(undefined);

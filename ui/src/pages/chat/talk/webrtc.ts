@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
+import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { RealtimeTalkMediaStreamMeter } from "./audio.ts";
@@ -52,6 +53,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private readonly offerExchange = new RealtimeTalkWebRtcOfferExchange();
   private readonly camera: RealtimeTalkCameraOwner;
   private readonly consultAbortControllers = new Set<AbortController>();
+  private readonly consultDetachController = new AbortController();
   private readonly controlAbortController = new AbortController();
   private starting = false;
   private startupError: Error | null = null;
@@ -205,40 +207,41 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     return "cancelled";
   }
 
-  stop(options?: { emitClosed?: boolean }): void {
+  stop(options?: RealtimeVoiceCloseOptions & { emitClosed?: boolean }): void {
     const emitClosed = !this.closed && options?.emitClosed !== false;
+    const disposition = options?.disposition ?? "detach";
     this.closed = true;
     try {
       if (emitClosed) {
         this.ctx.callbacks.onTalkEvent?.({ type: "session.closed" });
       }
     } finally {
-      this.releaseResources();
+      this.starting = false;
+      this.controlAbortController.abort();
+      this.input.stop();
+      this.offerExchange.abort();
+      this.channel?.close();
+      this.channel = null;
+      this.peer?.close();
+      this.peer = null;
+      this.camera.release();
+      this.inputMeter?.stop();
+      this.inputMeter = null;
+      this.audio?.remove();
+      this.audio = null;
+      if (disposition === "abort") {
+        for (const controller of this.consultAbortControllers) {
+          controller.abort();
+        }
+      } else {
+        this.consultDetachController.abort();
+      }
+      this.consultAbortControllers.clear();
+      this.completedToolCallIds.clear();
+      this.responseOutcomes.reset();
+      this.responseState = "idle";
+      this.responseCreatePending = false;
     }
-  }
-
-  private releaseResources(): void {
-    this.starting = false;
-    this.controlAbortController.abort();
-    this.input.stop();
-    this.offerExchange.abort();
-    this.channel?.close();
-    this.channel = null;
-    this.peer?.close();
-    this.peer = null;
-    this.camera.release();
-    this.inputMeter?.stop();
-    this.inputMeter = null;
-    this.audio?.remove();
-    this.audio = null;
-    for (const controller of this.consultAbortControllers) {
-      controller.abort();
-    }
-    this.consultAbortControllers.clear();
-    this.completedToolCallIds.clear();
-    this.responseOutcomes.reset();
-    this.responseState = "idle";
-    this.responseCreatePending = false;
   }
 
   private failConnection(detail: string): void {
@@ -334,8 +337,28 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             void steerRealtimeTalkActiveConsult({
               ctx: this.ctx,
               text: event.transcript,
-              onControlResult: (result) => this.interruptSuppressedControlResponse(result),
-              speakControlResult: (message) => this.sendControlSpeechMessage(message),
+              onControlResult: (result) => {
+                if (
+                  this.responseState === "active" &&
+                  shouldInterruptRealtimeTalkControlResponse(result)
+                ) {
+                  this.send({ type: "response.cancel" });
+                }
+              },
+              speakControlResult: (message) => {
+                if (this.responseState === "active") {
+                  this.send({ type: "response.cancel" });
+                }
+                this.send({
+                  type: "conversation.item.create",
+                  item: {
+                    type: "message",
+                    role: "user",
+                    content: [{ type: "input_text", text: message }],
+                  },
+                });
+                this.requestResponseCreate();
+              },
             });
           }
         }
@@ -503,6 +526,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         callId,
         args,
         signal: abortController.signal,
+        detachSignal: this.consultDetachController.signal,
         submit: (toolCallId, result) => this.submitToolResult(toolCallId, result),
       });
     } finally {
@@ -555,27 +579,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       },
     });
     this.requestResponseCreate();
-  }
-
-  private sendControlSpeechMessage(message: string): void {
-    if (this.responseState === "active") {
-      this.send({ type: "response.cancel" });
-    }
-    this.send({
-      type: "conversation.item.create",
-      item: {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: message }],
-      },
-    });
-    this.requestResponseCreate();
-  }
-
-  private interruptSuppressedControlResponse(result: unknown): void {
-    if (this.responseState === "active" && shouldInterruptRealtimeTalkControlResponse(result)) {
-      this.send({ type: "response.cancel" });
-    }
   }
 
   private requestResponseCreate(): void {

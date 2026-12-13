@@ -1,3 +1,4 @@
+import type { BundledPluginReloadSource } from "./plugin-bundled-reload.js";
 import type { InspectionNativeEsmRetention, PluginModuleLoader } from "./plugin-cache-artifacts.js";
 import type {
   capturePluginGenerationArtifact,
@@ -10,6 +11,7 @@ import type {
 } from "./plugin-instance.types.js";
 import type { PluginNativeRecovery } from "./plugin-native-admission.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+import type { BundledPluginRuntimeIdentity } from "./plugin-runtime-artifact-fingerprint.js";
 import type { PluginSdkResolutionPreference } from "./sdk-alias.js";
 
 export type PluginInstanceModuleLoaderParams = {
@@ -19,6 +21,9 @@ export type PluginInstanceModuleLoaderParams = {
   rootDir: string;
   devSourceRoot?: string | null;
   standalone?: boolean;
+  /** Opted-in development reload recaptures this bundled plugin instead of sharing host code. */
+  reloadBundledCode?: boolean;
+  bundledReloadSource?: BundledPluginReloadSource;
   pluginSdkResolution?: PluginSdkResolutionPreference;
   expectedSourceDigest?: string;
   createHostModuleLoader?: () => PluginModuleLoader;
@@ -30,6 +35,12 @@ export type PluginInstanceModuleLoaderParams = {
    */
   inspectionSourceIdentity?: string;
   inspectionRetention?: InspectionNativeEsmRetention;
+  /**
+   * False when no caller can run plugin state operations through this instance, so bundled
+   * operation modules are never captured for it.
+   */
+  stateOperations?: false;
+  preparedBundledIdentity?: BundledPluginRuntimeIdentity;
   preparedArtifact?: {
     artifact: PluginGenerationArtifact;
     attachModuleSource: (resolve: (filename: string) => string) => void;
@@ -39,7 +50,7 @@ export type PluginInstanceModuleLoaderParams = {
 type RecoveryLoadFacts = Pick<
   PluginInstanceModuleLoaderParams,
   "origin" | "source" | "devSourceRoot" | "standalone" | "pluginSdkResolution" | "recoverySourceMap"
-> & { sourceDigest?: string };
+> & { sourceDigest?: string; bundledReloadSource?: BundledPluginReloadSource };
 
 function createRecoverySourceMap(
   resolve: PluginRecoverySource["resolve"],
@@ -74,6 +85,8 @@ function createSourceModuleRecovery(
         pluginSdkResolution: facts.pluginSdkResolution,
         recoverySourceMap: createRecoverySourceMap(recovery.resolve, facts.recoverySourceMap),
         nativeRecovery: recovery.native,
+        reloadBundledCode: Boolean(facts.bundledReloadSource),
+        bundledReloadSource: facts.bundledReloadSource,
       });
       instance.sourceDigest = facts.sourceDigest;
     },
@@ -90,7 +103,10 @@ function createSourceModuleRecovery(
 /** Transfers a recovery snapshot to a fresh instance and maps its original entry paths. */
 export function preparePluginModuleLoaderRecovery(
   params: PluginInstanceModuleLoaderParams,
-  artifact: Pick<ReturnType<typeof capturePluginGenerationArtifact>, "captureRecoverySource">,
+  artifact: Pick<
+    ReturnType<typeof capturePluginGenerationArtifact>,
+    "captureRecoverySource" | "captureRecoverySourceAsync"
+  >,
   bindInstance: (params: PluginInstanceModuleLoaderParams) => void,
 ): PluginModuleLoaderOwner["bindModuleLoader"] {
   const facts: RecoveryLoadFacts = {
@@ -100,15 +116,16 @@ export function preparePluginModuleLoaderRecovery(
     standalone: params.standalone,
     pluginSdkResolution: params.pluginSdkResolution,
     recoverySourceMap: params.recoverySourceMap,
+    bundledReloadSource: params.bundledReloadSource,
   };
-  params.instance.bindModuleLoaderRecovery(() =>
+  params.instance.bindModuleLoaderRecovery(async () =>
     createSourceModuleRecovery(
       { ...facts, sourceDigest: params.instance.sourceDigest },
-      artifact.captureRecoverySource(),
+      await (artifact.captureRecoverySourceAsync?.() ?? artifact.captureRecoverySource()),
       bindInstance,
     ),
   );
-  return (load, hasSource) => {
+  return (load, hasSource, resolveSource) => {
     const mapSource = params.recoverySourceMap;
     params.instance.bindModuleLoader(
       mapSource ? (source) => load(mapSource(source)) : load,
@@ -123,6 +140,17 @@ export function preparePluginModuleLoaderRecovery(
             return hasSource(mapped);
           }
         : hasSource,
+      mapSource && resolveSource
+        ? (source) => {
+            let mapped: string;
+            try {
+              mapped = mapSource(source);
+            } catch {
+              return undefined;
+            }
+            return resolveSource(mapped);
+          }
+        : resolveSource,
     );
   };
 }

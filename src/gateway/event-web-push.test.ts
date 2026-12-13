@@ -1,30 +1,43 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { retainPreparedSessionSharingFacts } from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { retainSessionEntryWorkerPublication } from "../config/sessions/session-accessor.sqlite-entry-worker-publication.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import type { BoundWebPushSubscription } from "../infra/push-web.js";
-import { readImageMetadataFromHeader } from "../media/image-ops.js";
+import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
 import { encodePngRgba } from "../media/png-encode.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import type { HumanMentionWebPush } from "./event-web-push.js";
+import type { HumanMentionNotification } from "./notification-intent.js";
+import { captureNotificationRunFacts } from "./notification-run-facts.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
+import { GatewayClientRegistry } from "./server/client-registry.js";
+import type { GatewayWsClient } from "./server/ws-types.js";
+import {
+  createTestProjection,
+  holdForeground,
+  seedRow,
+} from "./session-row-projection.read-fixture.test-support.js";
+import {
+  createSessionViewerPresenceDeclarations,
+  type SessionViewerPresenceDeclarations,
+} from "./session-viewer-presence.js";
 
 const mocks = vi.hoisted(() => ({
   pairing: vi.fn(),
   preparePairing: vi.fn(),
   profiles: vi.fn(),
   sessions: vi.fn(),
+  readCapabilityEntry: vi.fn(),
   subscriptions: vi.fn(),
-  hasSubscriptions: vi.fn(),
   sender: vi.fn(),
   send: vi.fn(),
   identity: vi.fn(),
@@ -48,26 +61,55 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
 
 vi.mock("../infra/device-pairing-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/device-pairing-worker.js")>()),
-  withCurrentDevicePairingSnapshot: (async (_stateDir, prepare, preparePublication) => {
+  withCurrentDevicePairingSnapshot: (async (
+    _stateDir,
+    prepare,
+    preparePublication,
+    withPublication,
+  ) => {
     await mocks.preparePairing();
     const paired = mocks.pairing().paired;
     if (preparePublication) {
       await preparePublication();
     }
-    return prepare(paired)?.start();
+    const start = () => ({ value: prepare(paired)?.start() });
+    return (withPublication ? await withPublication(start) : start()).value;
   }) satisfies typeof import("../infra/device-pairing-worker.js").withCurrentDevicePairingSnapshot,
 }));
 
 // mock-isolation: Control subscription snapshots and send settlement without network delivery.
 vi.mock("../infra/push-web.js", () => ({
-  withBoundWebPushSubscriptions: (async (stateDir, prepare) => {
-    try {
-      return await (await prepare(await mocks.subscriptions(stateDir), () => {}))?.start();
-    } finally {
+  getWebPushEventBindings: (async (mayNotify) => {
+    const read = mocks.subscriptions();
+    const subscriptions: readonly BoundWebPushSubscription[] =
+      read instanceof Promise ? await read : read;
+    if (!subscriptions.some(mayNotify)) {
       authorityCompleted.resolve();
+      return undefined;
     }
-  }) satisfies typeof import("../infra/push-web.js").withBoundWebPushSubscriptions,
-  hasBoundWebPushSubscriptions: mocks.hasSubscriptions,
+    return {
+      subscriptions,
+      withCurrent: async (prepare, start) => {
+        if (prepare) {
+          await prepare();
+        }
+        try {
+          return start(
+            currentSubscriptions.filter((current: BoundWebPushSubscription) =>
+              subscriptions.some(
+                (original) =>
+                  original.subscriptionId === current.subscriptionId &&
+                  original.userProfileId === current.userProfileId &&
+                  original.deviceId === current.deviceId,
+              ),
+            ),
+          );
+        } finally {
+          authorityCompleted.resolve();
+        }
+      },
+    };
+  }) satisfies typeof import("../infra/push-web.js").getWebPushEventBindings,
   prepareWebPushNotificationSender: mocks.sender,
 }));
 
@@ -96,12 +138,16 @@ vi.mock("./session-sharing.js", async (importOriginal) => ({
   canReceiveSessionEvent: mocks.canReceive,
 }));
 
-const { createEventWebPushDelivery } = await import("./event-web-push.js");
+const { createWebPushNotificationDestination } = await import("./event-web-push.js");
+const { createNotificationDelivery } = await import("./notification-delivery.js");
+const createEventWebPushDelivery = (
+  ...args: Parameters<typeof createWebPushNotificationDestination>
+) => createNotificationDelivery([createWebPushNotificationDestination(...args)]);
 let authorityCompleted = createDeferred();
 
 function makeSubscription(
   id: string,
-  profileId: string | null = null,
+  profileId: string | null = PROFILE,
   preferences: Partial<BoundWebPushSubscription["devicePreferences"]> = {},
 ): BoundWebPushSubscription {
   return {
@@ -116,6 +162,8 @@ function makeSubscription(
       enabled: true,
       label: "",
       detailLevel: "identified",
+      // Every visible session; the involving-me scope has its own tests.
+      sessionScope: "all",
       categories: {
         agentFinished: true,
         agentQuestion: true,
@@ -127,7 +175,10 @@ function makeSubscription(
   };
 }
 
-function humanMention(overrides: Partial<HumanMentionWebPush> = {}): HumanMentionWebPush {
+const PROFILE = "member-1";
+const REPLY = { role: "assistant", content: [{ type: "text", text: "Done." }] };
+
+function humanMention(overrides: Partial<HumanMentionNotification> = {}): HumanMentionNotification {
   return {
     id: "mention-1",
     recipientProfileId: "bob",
@@ -144,12 +195,45 @@ function pairedOperator(deviceId: string, scopes = ["operator.read"], revokedAtM
   return { deviceId, roles: ["operator"], approvedScopes: scopes, tokens: { operator } };
 }
 
-function createDelivery(getRuntimeConfig: () => OpenClawConfig = () => ({})) {
-  return createEventWebPushDelivery(getRuntimeConfig);
+function createDelivery(
+  getRuntimeConfig: () => OpenClawConfig = () => ({}),
+  getSessionRowProjection: Parameters<typeof createEventWebPushDelivery>[2] = () => ({
+    readCapabilityEntry: mocks.readCapabilityEntry,
+  }),
+) {
+  return createEventWebPushDelivery(getRuntimeConfig, undefined, getSessionRowProjection);
 }
 
-function finishAgent(delivery = createDelivery(), data: object = {}, opts?: GatewayBroadcastOpts) {
-  delivery.handleEvent("chat", { state: "final", runId: "run-1", ...data }, opts);
+function setCompletionSession() {
+  mocks.sessions.mockResolvedValue({
+    prepareRead: () => undefined,
+    readCurrent: () => ({
+      target: {
+        agentId: "research",
+        storePath: "/sessions/research.sqlite",
+        canonicalKey: "agent:research:thread.1",
+        entry: { sessionId: "session-1" },
+      },
+      membership: new Set<string>(),
+    }),
+    release: () => {},
+  });
+}
+
+/** Finishes a registered run that produced an agent reply. */
+function finishAgent(
+  delivery = createDelivery(),
+  data: { runId?: string } & Record<string, unknown> = {},
+  opts?: GatewayBroadcastOpts,
+) {
+  const runId = data.runId ?? "run-1";
+  registerAgentRunContext(runId, {});
+  onTestFinished(() => clearAgentRunContext(runId));
+  delivery.handleEvent(
+    "chat",
+    { state: "final", runId, message: REPLY, ...data },
+    { ...opts, notificationRun: captureNotificationRunFacts(runId) },
+  );
 }
 
 const gatewayConfig = (): OpenClawConfig => ({
@@ -160,8 +244,11 @@ function profileIdentity(profileId: string, aliases = [profileId]) {
   return { profileId, role: null, aliases: new Set(aliases) };
 }
 
-const setSubscriptions = (...subscriptions: BoundWebPushSubscription[]) =>
-  mocks.subscriptions.mockResolvedValue(subscriptions);
+let currentSubscriptions: BoundWebPushSubscription[] = [];
+const setSubscriptions = (...subscriptions: BoundWebPushSubscription[]) => {
+  currentSubscriptions = subscriptions;
+  mocks.subscriptions.mockReturnValue(subscriptions);
+};
 const setPaired = (...paired: ReturnType<typeof pairedOperator>[]) =>
   mocks.pairing.mockReturnValue({ paired });
 
@@ -171,6 +258,41 @@ function setRecipients(...subscriptions: BoundWebPushSubscription[]) {
 }
 
 const researchContext = { agentId: "research", sessionKeys: ["agent:research:thread.1"] };
+
+type Viewers = {
+  declarations: SessionViewerPresenceDeclarations;
+  view: (deviceId: string | undefined, sessionKeys?: readonly string[]) => GatewayWsClient;
+};
+
+function createViewers(): Viewers {
+  const clients = new GatewayClientRegistry();
+  const declarations = createSessionViewerPresenceDeclarations({
+    clients,
+    publishPresence: () => {},
+  });
+  const view: Viewers["view"] = (deviceId, sessionKeys = researchContext.sessionKeys) => {
+    const client: GatewayWsClient = {
+      connId: `conn-${deviceId ?? "anonymous"}`,
+      usesSharedGatewayAuth: false,
+      socket: { readyState: 1 } as GatewayWsClient["socket"],
+      connect: {
+        minProtocol: 1,
+        maxProtocol: 1,
+        role: "operator",
+        client: { id: "openclaw-control-ui", version: "test", platform: "test", mode: "webchat" },
+        ...(deviceId
+          ? {
+              device: { id: deviceId, publicKey: "key", signature: "sig", signedAt: 1, nonce: "n" },
+            }
+          : {}),
+      },
+    };
+    clients.add(client);
+    declarations.replace(client.connId, sessionKeys);
+    return client;
+  };
+  return { declarations, view };
+}
 
 function prepareSender() {
   const preparation = createDeferred<typeof mocks.send>();
@@ -187,9 +309,13 @@ async function expectPayload(payload: object) {
 
 describe("event Web Push classification", () => {
   beforeEach(() => {
+    for (const runId of ["routed-run", "viewed-run"]) {
+      registerAgentRunContext(runId, {});
+      onTestFinished(() => clearAgentRunContext(runId));
+    }
     vi.clearAllMocks();
+    mocks.readCapabilityEntry.mockReset();
     setSubscriptions(makeSubscription("browser-device"));
-    mocks.hasSubscriptions.mockResolvedValue(true);
     setPaired(pairedOperator("browser-device"));
     mocks.sender.mockResolvedValue(mocks.send);
     mocks.send.mockResolvedValue([]);
@@ -215,34 +341,206 @@ describe("event Web Push classification", () => {
 
   it("includes the selected avatar only for identified agent notifications", async () => {
     const identified = makeSubscription("identified");
-    const privateTarget = makeSubscription("private", null, { detailLevel: "private" });
+    const privateTarget = makeSubscription("private", PROFILE, { detailLevel: "private" });
     setRecipients(identified, privateTarget);
     const pixels = Buffer.alloc(64 * 64 * 4, Buffer.from([255, 150, 0, 255]));
     const avatar = `data:image/png;base64,${encodePngRgba(pixels, 64, 64).toString("base64")}`;
     const cfg: OpenClawConfig = { agents: { entries: { research: { identity: { avatar } } } } };
 
-    finishAgent(
-      createDelivery(() => cfg),
-      { runId: "avatar-run" },
-      researchContext,
-    );
-
-    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2), {
-      timeout: 3_000,
-    });
-    const identifiedPayload = mocks.send.mock.calls.find(
-      ([call]) => call.subscriptions[0] === identified,
-    )?.[0].payload;
-    const privatePayload = mocks.send.mock.calls.find(
-      ([call]) => call.subscriptions[0] === privateTarget,
-    )?.[0].payload;
+    const delivery = createDelivery(() => cfg);
+    finishAgent(delivery, {}, researchContext);
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+    const payloadFor = (subscription: BoundWebPushSubscription) =>
+      mocks.send.mock.calls.find(([call]) => call.subscriptions[0] === subscription)?.[0].payload;
+    const identifiedPayload = payloadFor(identified);
     expect(identifiedPayload.icon).toMatch(/^data:image\/png;base64,/);
     expect(identifiedPayload.icon.length).toBeLessThanOrEqual(2_400);
     expect(
       readImageMetadataFromHeader(Buffer.from(identifiedPayload.icon.split(",")[1], "base64")),
     ).toEqual({ width: 32, height: 32 });
-    expect(privatePayload).not.toHaveProperty("icon");
+    expect(payloadFor(privateTarget)).not.toHaveProperty("icon");
   });
+
+  it.each([
+    { detail: "identified", label: "Deployment review", expected: "Deployment review" },
+    { detail: "detailed", label: "Deployment review", expected: "Deployment review" },
+    { detail: "private", label: "Deployment review", expected: null },
+    { detail: "identified", label: undefined, expected: "research" },
+    { detail: "identified", label: "x".repeat(81), expected: "x".repeat(80) },
+  ] as const)(
+    "uses only authorized explicit completion labels ($detail, $label)",
+    async ({ detail, label, expected }) => {
+      const subscription = makeSubscription("browser-device");
+      subscription.devicePreferences.detailLevel = detail;
+      setSubscriptions(subscription);
+      setCompletionSession();
+      mocks.readCapabilityEntry.mockReturnValue({
+        entry: {
+          sessionId: "session-1",
+          label,
+          displayName: "Generated title",
+          subject: "Content",
+        },
+      });
+      finishAgent(
+        undefined,
+        { label: "Untrusted label", message: { role: "assistant", content: "Synthetic message" } },
+        { agentId: "research", sessionKeys: ["agent:research:thread.1"] },
+      );
+      await expectPayload(
+        expected === null
+          ? { title: "Agent finished", body: "An agent completed its response." }
+          : { title: expected, body: "Finished its response." },
+      );
+      if (detail === "private") {
+        expect(mocks.readCapabilityEntry).not.toHaveBeenCalled();
+      } else {
+        expect(mocks.readCapabilityEntry).toHaveBeenCalledWith({
+          agentId: "research",
+          storePath: "/sessions/research.sqlite",
+          key: "agent:research:thread.1",
+        });
+      }
+    },
+  );
+
+  it.each([{ sessionKeys: ["agent:research:thread.1", "agent:research:thread.2"] }])(
+    "does not choose a label without exactly one authoritative session: %j",
+    async ({ sessionKeys }) => {
+      setCompletionSession();
+      mocks.readCapabilityEntry.mockReturnValue({
+        entry: { sessionId: "session-1", label: "Deployment review" },
+      });
+      finishAgent(
+        undefined,
+        { sessionKey: "agent:research:thread.1" },
+        { agentId: "research", sessionKeys },
+      );
+      await expectPayload({ title: "research", body: "Finished its response." });
+      expect(mocks.readCapabilityEntry).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reads completion labels from resident metadata across renames and replacements", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const profiles = await vi.importActual<typeof import("../state/user-profile-list.js")>(
+        "../state/user-profile-list.js",
+      );
+      mocks.profiles.mockImplementation(profiles.prepareUserProfileCatalog);
+      const query = { agentId: "main", key: "agent:main:completion-label" };
+      const entry = { sessionId: "completion-label", updatedAt: 1, label: "Deployment review" };
+      seedRow(query, entry);
+      using _ = holdForeground();
+      using projection = await createTestProjection({
+        cfg: { agents: { entries: { main: {} } } },
+        modelCatalog: [],
+      });
+      await projection.ensureMaterialized();
+      const captured = projection.capture(query);
+      expect(captured).toBeDefined();
+      const storePath = captured!.storeTarget.storePath;
+      const residentQuery = { ...query, storePath };
+      expect(projection.readCapabilityEntry(residentQuery)?.entry?.label).toBe(entry.label);
+      mocks.sessions.mockResolvedValue({
+        prepareRead: () => undefined,
+        readCurrent: () => ({
+          target: {
+            ...query,
+            storePath,
+            canonicalKey: query.key,
+            entry: { sessionId: entry.sessionId },
+          },
+          membership: new Set<string>(),
+        }),
+        release: () => {},
+      });
+      const requester = ensureProfileForEmail("completion-requester@example.test");
+      const identified = makeSubscription("browser-device", requester.id);
+      const detailed = makeSubscription("phone-device", requester.id);
+      detailed.devicePreferences.detailLevel = "detailed";
+      const privateTarget = makeSubscription("tablet-device", requester.id);
+      privateTarget.devicePreferences.detailLevel = "private";
+      setSubscriptions(identified, detailed, privateTarget);
+      setPaired(
+        pairedOperator("browser-device"),
+        pairedOperator("phone-device"),
+        pairedOperator("tablet-device"),
+      );
+      const delivery = createDelivery(undefined, () => projection);
+      const scope = { agentId: query.agentId, sessionKeys: [query.key] };
+      finishAgent(delivery, {}, scope);
+      await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
+      expectSend({
+        payload: expect.objectContaining({
+          title: "Deployment review",
+          body: "Finished its response.",
+        }),
+      });
+      expectSend({
+        payload: expect.objectContaining({ body: "An agent completed its response." }),
+      });
+      seedRow(query, { ...entry, updatedAt: 2, label: "Renamed session" });
+      expect(projection.readCapabilityEntry(residentQuery)?.entry?.label).toBe("Renamed session");
+      finishAgent(delivery, { runId: "run-2" }, scope);
+      await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(4));
+      expectSend({
+        payload: expect.objectContaining({
+          title: "Renamed session",
+          body: "Finished its response.",
+        }),
+      });
+      seedRow(query, {
+        sessionId: "replacement-session",
+        updatedAt: 3,
+        label: "Replacement label",
+      });
+      expect(projection.readCapabilityEntry(residentQuery)?.entry?.sessionId).toBe(
+        "replacement-session",
+      );
+      finishAgent(delivery, { runId: "run-3" }, scope);
+      await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(6));
+      expect(mocks.send.mock.calls[4]?.[0].payload.title).toBe("main");
+    });
+  });
+
+  it("never obtains resident metadata for a private-only completion", async () => {
+    setCompletionSession();
+    const subscription = makeSubscription("browser-device");
+    subscription.devicePreferences.detailLevel = "private";
+    setSubscriptions(subscription);
+    const getSessionRowProjection = vi.fn(() => {
+      throw new Error("private metadata read");
+    });
+    finishAgent(
+      createDelivery(undefined, getSessionRowProjection),
+      {},
+      {
+        agentId: "research",
+        sessionKeys: ["agent:research:thread.1"],
+      },
+    );
+    await expectPayload({ body: "An agent completed its response." });
+    expect(getSessionRowProjection).not.toHaveBeenCalled();
+  });
+
+  it("does not deliver label metadata when the existing access check denies a reader", async () => {
+    setCompletionSession();
+    mocks.canReceive.mockReturnValue(false);
+    finishAgent(undefined, {}, { agentId: "research", sessionKeys: ["agent:research:thread.1"] });
+    await authorityCompleted.promise;
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.readCapabilityEntry).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, { entry: { sessionId: "replacement-session", label: "Replacement label" } }])(
+    "falls back when resident metadata is unavailable or replaced: %j",
+    async (metadata) => {
+      setCompletionSession();
+      mocks.readCapabilityEntry.mockReturnValue(metadata);
+      finishAgent(undefined, {}, { agentId: "research", sessionKeys: ["agent:research:thread.1"] });
+      await expectPayload({ title: "research", body: "Finished its response." });
+    },
+  );
 
   it("drops a prepared avatar when identity changes during recipient preparation", async () => {
     const avatar = `data:image/png;base64,${encodePngRgba(Buffer.from([255, 150, 0, 255]), 1, 1).toString("base64")}`;
@@ -254,22 +552,11 @@ describe("event Web Push classification", () => {
 
     finishAgent(
       createDelivery(() => cfg),
-      { runId: "changed-avatar-run" },
+      {},
       researchContext,
     );
-
     await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
     expect(mocks.send.mock.calls[0]?.[0].payload).not.toHaveProperty("icon");
-  });
-
-  it("waits for final completion after a parent yields to its children", async () => {
-    const delivery = createDelivery();
-    delivery.handleEvent("chat", { state: "delta", runId: "run-1" });
-    delivery.handleEvent("chat", { state: "final", runId: "run-1", yielded: true });
-    await Promise.resolve();
-    expect(mocks.send).not.toHaveBeenCalled();
-    finishAgent(delivery, { sessionKey: "agent:research:thread.1" });
-    await expectPayload({ tag: "openclaw-agent-finished-run-1", url: "sessions" });
   });
 
   it.each([false, true])("joins session publication (unknown: %s)", async (unknown) => {
@@ -332,7 +619,12 @@ describe("event Web Push classification", () => {
     ["question.requested", { id: "question:1" }, "ask/question%3A1"],
     [
       "chat",
-      { state: "final", runId: "run-1", sessionKey: "agent:research:thread.1" },
+      {
+        state: "final",
+        runId: "routed-run",
+        sessionKey: "agent:research:thread.1",
+        message: REPLY,
+      },
       "chat/research/thread%2E1",
     ],
     [
@@ -342,12 +634,72 @@ describe("event Web Push classification", () => {
     ],
   ] as const)("routes %s to its originating Gateway", async (event, payload, path) => {
     setPaired(pairedOperator("browser-device", ["operator.read", "operator.questions"]));
-    const delivery = createDelivery(gatewayConfig);
-    delivery.handleEvent(event, payload, researchContext);
+    createDelivery(gatewayConfig).handleEvent(event, payload, {
+      ...researchContext,
+      notificationRun: captureNotificationRunFacts("routed-run"),
+    });
     await expectPayload({
       url: `${path}#gatewayUrl=wss%3A%2F%2Fgateway.example.test%2Foperator`,
     });
   });
+
+  it.each<[string, string, (viewers: Viewers) => unknown, string[]]>([
+    ["the viewing device", "chat", ({ view }) => view("phone"), ["desktop"]],
+    ["no declaration", "chat", () => {}, ["phone", "desktop"]],
+    [
+      "a hidden document",
+      "chat",
+      ({ view, declarations }) => declarations.replace(view("phone").connId, []),
+      ["phone", "desktop"],
+    ],
+    [
+      "another session",
+      "chat",
+      ({ view }) => view("phone", ["agent:research:other"]),
+      ["phone", "desktop"],
+    ],
+    [
+      "a closed connection",
+      "chat",
+      ({ view }) => (view("phone").socket = { readyState: 3 } as GatewayWsClient["socket"]),
+      ["phone", "desktop"],
+    ],
+    [
+      "an invalidated connection",
+      "chat",
+      ({ view }) => (view("phone").invalidated = true),
+      ["phone", "desktop"],
+    ],
+    [
+      "a disconnect",
+      "chat",
+      ({ view, declarations }) => declarations.unsubscribe(view("phone").connId),
+      ["phone", "desktop"],
+    ],
+    ["no device identity", "chat", ({ view }) => view(undefined), ["phone", "desktop"]],
+    ["a question", "question.requested", ({ view }) => view("phone"), ["phone", "desktop"]],
+  ])(
+    "suppresses only the device viewing a finished session (%s)",
+    async (_case, event, arrange, expected) => {
+      const scopes = ["operator.read", "operator.questions"];
+      setSubscriptions(makeSubscription("phone"), makeSubscription("desktop"));
+      setPaired(pairedOperator("phone", scopes), pairedOperator("desktop", scopes));
+      const viewers = createViewers();
+      arrange(viewers);
+
+      createEventWebPushDelivery(() => ({}), viewers.declarations).handleEvent(
+        event,
+        { state: "final", runId: "viewed-run", id: "question-1", message: REPLY },
+        { ...researchContext, notificationRun: captureNotificationRunFacts("viewed-run") },
+      );
+
+      await authorityCompleted.promise;
+      const sent = mocks.send.mock.calls.flatMap(([call]) =>
+        call.subscriptions.map(({ deviceId }: BoundWebPushSubscription) => deviceId),
+      );
+      expect(sent).toEqual(expected);
+    },
+  );
 
   it("does not treat injected transcript updates as agent completion", async () => {
     finishAgent(undefined, {
@@ -356,11 +708,9 @@ describe("event Web Push classification", () => {
         role: "assistant",
         provider: "openclaw",
         model: "gateway-injected",
-        content: [{ type: "text", text: "Injected transcript update" }],
       },
     });
     await Promise.resolve();
-    expect(mocks.sender).not.toHaveBeenCalled();
     expect(mocks.send).not.toHaveBeenCalled();
   });
 
@@ -378,37 +728,14 @@ describe("event Web Push classification", () => {
     expectSend({ subscriptions: [admin, reviewer] });
   });
 
-  it("escapes display labels but preserves the raw agent filter", async () => {
-    const agentId = "agent\n\u202E";
-    const subscription = makeSubscription("browser-device", null, { agentIds: [agentId] });
-    setSubscriptions(subscription);
-    finishAgent(undefined, { agentId });
-    await expectPayload({ body: "agent\\u{A}\\u{202E}: An agent completed its response." });
-  });
-
-  it("sends only failed cron terminal events", async () => {
-    const delivery = createDelivery();
-    delivery.handleEvent("cron", { action: "finished", jobId: "cron-1", status: "ok" });
-    expect(mocks.send).not.toHaveBeenCalled();
-    delivery.handleEvent("cron", {
-      action: "finished",
-      jobId: "cron-1",
-      status: "error",
-      job: { name: "Nightly\u2028run" },
-    });
-    await expectPayload({ body: "Nightly\\u{2028}run needs attention." });
-  });
-
-  it("rereads subscriptions after transport preparation before sending", async () => {
-    const stale = makeSubscription("stale-device");
+  it("checks for removed bindings after transport preparation before sending", async () => {
     const preparation = prepareSender();
-    setRecipients(stale);
+    setRecipients(makeSubscription("stale-device"));
     const getRuntimeConfig = vi.fn(() => ({}));
-    const delivery = createDelivery(getRuntimeConfig);
-    finishAgent(delivery);
+    finishAgent(createDelivery(getRuntimeConfig), {}, researchContext);
     await vi.waitFor(() => expect(mocks.sender).toHaveBeenCalledOnce());
     expect(getRuntimeConfig).not.toHaveBeenCalled();
-    expect(mocks.subscriptions).not.toHaveBeenCalled();
+    expect(mocks.subscriptions).toHaveBeenCalledOnce();
     setSubscriptions();
     preparation.resolve(mocks.send);
     await authorityCompleted.promise;
@@ -418,9 +745,8 @@ describe("event Web Push classification", () => {
 
   it("skips transport preparation when no subscriptions exist", async () => {
     setSubscriptions();
-    mocks.hasSubscriptions.mockResolvedValue(false);
-    finishAgent();
-    await vi.waitFor(() => expect(mocks.hasSubscriptions).toHaveBeenCalledOnce());
+    finishAgent(undefined, {}, researchContext);
+    await vi.waitFor(() => expect(mocks.subscriptions).toHaveBeenCalledOnce());
     expect(mocks.sender).not.toHaveBeenCalled();
     expect(mocks.send).not.toHaveBeenCalled();
   });
@@ -439,7 +765,7 @@ describe("event Web Push classification", () => {
       order.push("send");
       return [];
     });
-    finishAgent();
+    createDelivery().handleEvent("cron", { action: "finished", status: "error", jobId: "j" });
     await vi.waitFor(() => expect(mocks.subscriptions).toHaveBeenCalledOnce());
     expect(mocks.pairing).not.toHaveBeenCalled();
     expect(mocks.send).not.toHaveBeenCalled();
@@ -448,12 +774,55 @@ describe("event Web Push classification", () => {
     }
     subscriptions.resolve([makeSubscription("browser-device")]);
     await vi.waitFor(() => expect(mocks.pairing).toHaveBeenCalledOnce());
-    if (revoked) {
-      expect(mocks.send).not.toHaveBeenCalled();
-      expect(order).toEqual(["authority", "next-microtask"]);
-    } else {
-      expect(mocks.send).toHaveBeenCalledOnce();
-      expect(order).toEqual(["authority", "send", "next-microtask"]);
+    expect(mocks.send).toHaveBeenCalledTimes(revoked ? 0 : 1);
+    expect(order).toEqual(
+      revoked ? ["authority", "next-microtask"] : ["authority", "send", "next-microtask"],
+    );
+  });
+
+  it("invalidates resident notification preferences after the owner profile changes", async () => {
+    const { publishUserProfileAliasChange } = await import("../state/user-profile-events.js");
+    let profileId = "bob";
+    setSubscriptions(makeSubscription("browser-device", "bob", { categories: {} }));
+    mocks.identity.mockImplementation(() => profileIdentity(profileId, ["bob", profileId]));
+    mocks.preferences.mockResolvedValue({
+      values: new Map([["alice", { categories: { scheduledTaskFailed: true } }]]),
+      isCurrent: () => true,
+    });
+    const delivery = createDelivery();
+    const cron = { action: "finished", status: "error", jobId: "alias-change" };
+    delivery.handleEvent("cron", cron);
+    await authorityCompleted.promise;
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    profileId = "alice";
+    publishUserProfileAliasChange();
+    delivery.handleEvent("cron", cron);
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  });
+
+  it("delivers an unrelated alert while other events wait on session facts", async () => {
+    const sessionGate = createDeferred();
+    const blockedEvents = 16;
+    mocks.sessions.mockImplementation(async () => {
+      await sessionGate.promise;
+      return {
+        prepareRead: () => undefined,
+        readCurrent: () => ({ target: null, membership: new Set() }),
+        release: () => {},
+      };
+    });
+    const delivery = createDelivery();
+    try {
+      for (let index = 0; index < blockedEvents; index++) {
+        finishAgent(delivery, { runId: `waiting-${index}` }, researchContext);
+      }
+      await vi.waitFor(() => expect(mocks.sessions).toHaveBeenCalled());
+      delivery.handleEvent("cron", { action: "finished", status: "error", jobId: "unrelated" });
+      await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+    } finally {
+      sessionGate.resolve();
+      await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(blockedEvents + 1));
     }
   });
 
@@ -487,12 +856,6 @@ describe("event Web Push classification", () => {
       pairingReady.resolve();
       await authorityCompleted.promise;
       expect(mocks.send).not.toHaveBeenCalled();
-      expect(mocks.preferences).toHaveBeenCalledTimes(2);
-      expect(mocks.preferences).toHaveBeenLastCalledWith(
-        [profileId],
-        "notifications.web.v1",
-        expect.anything(),
-      );
     },
   );
 
@@ -504,14 +867,12 @@ describe("event Web Push classification", () => {
     it("targets the recipient's canonical subscriptions, not other readers of the session", async () => {
       const bob = makeSubscription("bob-browser", "bob");
       const mergedBob = makeSubscription("bob-phone", "bob-old");
-      const subscriptions = [
+      setRecipients(
         makeSubscription("alice-browser", "alice"),
         bob,
         mergedBob,
-        makeSubscription("carol-browser", "carol"),
         makeSubscription("anonymous-browser"),
-      ];
-      setRecipients(...subscriptions);
+      );
       mocks.identity.mockImplementation((id: string) =>
         profileIdentity(id === "bob-old" ? "bob" : id, [id]),
       );
@@ -633,11 +994,8 @@ describe("event Web Push classification", () => {
           if (scenario === "generic event") {
             finishAgent(
               delivery,
-              { runId: "draft-run", agentId: "main" },
-              {
-                sessionKeys: [sessionKey],
-                agentId: "main",
-              },
+              { agentId: "main" },
+              { sessionKeys: [sessionKey], agentId: "main" },
             );
           } else {
             delivery.deliverMention(
@@ -661,7 +1019,6 @@ describe("event Web Push classification", () => {
             preparation.resolve(mocks.send);
             await authorityCompleted.promise;
             expect(statements.map((spy) => spy.mock.calls.length)).toEqual([0, 0, 0, 0]);
-            expect(mocks.canReceive).toHaveBeenCalledOnce();
             if (scenario === "eligible admin") {
               expectSend({ subscriptions: [subscription] });
             } else {
@@ -687,11 +1044,11 @@ describe("event Web Push classification", () => {
         await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
         expectSend({
           payload: {
-            title: "OpenClaw mention",
+            title: detailLevel === "private" ? "Mention" : "Review\\u{202E}",
             body:
               detailLevel === "private"
                 ? "Someone mentioned you in a conversation."
-                : "Al\\u{A}ice mentioned you in Review\\u{202E}.",
+                : "Al\\u{A}ice mentioned you.",
             tag: expect.stringMatching(/^openclaw-mention-[\w-]{43}$/u),
             renotify: false,
             url: "chat/research/thread%2E1#gatewayUrl=wss%3A%2F%2Fgateway.example.test%2Foperator",
@@ -739,7 +1096,6 @@ describe("event Web Push classification", () => {
       preparation.resolve(mocks.send);
       await authorityCompleted.promise;
       expect(mocks.send).not.toHaveBeenCalled();
-      expect(mocks.mentionCurrent).toHaveReturnedWith(true);
     });
 
     it("refreshes the mention after awaited pairing preparation before its final send fence", async () => {

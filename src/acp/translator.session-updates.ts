@@ -1,8 +1,8 @@
-import type { AgentSideConnection, PromptRequest, SessionUpdate } from "@agentclientprotocol/sdk";
+import type { AgentContext, PromptRequest, SessionUpdate } from "@agentclientprotocol/sdk";
 import { THINKING_LEVELS_HELP } from "../auto-reply/thinking.shared.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
-import type { AcpEventLedger, AcpEventLedgerReplay } from "./event-ledger.js";
+import type { AcpEventLedger } from "./event-ledger.js";
 
 const AVAILABLE_COMMANDS = [
   { name: "help", description: "Show help and common commands." },
@@ -54,7 +54,7 @@ type AcpTranslatorLedgerSessionRef = AcpTranslatorSessionRef & {
 };
 
 type AcpTranslatorSessionUpdatesOptions = {
-  connection: Pick<AgentSideConnection, "sessionUpdate">;
+  connection: Pick<AgentContext, "notify">;
   eventLedger: AcpEventLedger;
   log: (message: string) => void;
 };
@@ -104,42 +104,15 @@ export class AcpTranslatorSessionUpdates {
     }
   }
 
-  readLedgerReplay(params: {
-    sessionId: string;
-    sessionKey: string;
-  }): Promise<AcpEventLedgerReplay> {
-    return this.readReplay(
-      () => this.options.eventLedger.readReplay(params),
-      `replay fallback for ${params.sessionId}`,
-    );
-  }
-
-  readLedgerReplayBySessionId(sessionId: string): Promise<AcpEventLedgerReplay> {
-    return this.readReplay(
-      () => this.options.eventLedger.readReplayBySessionId({ sessionId }),
-      `exact replay fallback for ${sessionId}`,
-    );
-  }
-
-  readLedgerReplayBySessionKey(sessionKey: string): Promise<AcpEventLedgerReplay> {
-    return this.readReplay(
-      () => this.options.eventLedger.readReplayBySessionKey({ sessionKey }),
-      `session-key replay fallback for ${sessionKey}`,
-    );
-  }
-
-  private async readReplay(
-    read: () => Promise<AcpEventLedgerReplay>,
-    failure: string,
-  ): Promise<AcpEventLedgerReplay> {
+  async readLedgerSessionBinding(lookup: Parameters<AcpEventLedger["readSessionBinding"]>[0]) {
     if (this.stopped) {
-      return { complete: false, events: [] };
+      return undefined;
     }
     try {
-      return await this.track(read());
+      return await this.track(this.options.eventLedger.readSessionBinding(lookup));
     } catch (err) {
-      this.options.log(`event ledger ${failure}: ${String(err)}`);
-      return { complete: false, events: [] };
+      this.options.log(`event ledger binding lookup failed: ${String(err)}`);
+      return undefined;
     }
   }
 
@@ -171,21 +144,29 @@ export class AcpTranslatorSessionUpdates {
       return;
     }
     const delivery = this.track(
-      this.options.connection.sessionUpdate({
+      this.options.connection.notify("session/update", {
         sessionId: params.sessionId,
         update: params.update,
       }),
     );
-    const recording =
-      params.record && params.sessionKey
-        ? this.recordLedgerUpdate({
-            sessionId: params.sessionId,
-            sessionKey: params.sessionKey,
-            ...(params.ledgerSessionId ? { ledgerSessionId: params.ledgerSessionId } : {}),
-            ...(params.runId ? { runId: params.runId } : {}),
-            update: params.update,
-          })
-        : undefined;
+    let recording: Promise<void> | undefined;
+    if (params.record && params.sessionKey) {
+      const ledgerUpdate = {
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey,
+        ...(params.ledgerSessionId ? { ledgerSessionId: params.ledgerSessionId } : {}),
+        ...(params.runId ? { runId: params.runId } : {}),
+        update: params.update,
+      };
+      recording = this.recordLedgerMutation(ledgerUpdate, "update", () =>
+        this.options.eventLedger.recordUpdate({
+          sessionId: resolveLedgerSessionId(ledgerUpdate),
+          sessionKey: ledgerUpdate.sessionKey,
+          ...(ledgerUpdate.runId ? { runId: ledgerUpdate.runId } : {}),
+          update: ledgerUpdate.update,
+        }),
+      );
+    }
     if (params.waitForDelivery === false) {
       void delivery.catch((err: unknown) => {
         this.options.log(`session update delivery failed for ${params.sessionId}: ${String(err)}`);
@@ -210,23 +191,6 @@ export class AcpTranslatorSessionUpdates {
         availableCommands: AVAILABLE_COMMANDS,
       },
     });
-  }
-
-  private recordLedgerUpdate(params: {
-    sessionId: string;
-    sessionKey: string;
-    ledgerSessionId?: string;
-    runId?: string;
-    update: SessionUpdate;
-  }): Promise<void> {
-    return this.recordLedgerMutation(params, "update", () =>
-      this.options.eventLedger.recordUpdate({
-        sessionId: resolveLedgerSessionId(params),
-        sessionKey: params.sessionKey,
-        ...(params.runId ? { runId: params.runId } : {}),
-        update: params.update,
-      }),
-    );
   }
 
   private recordLedgerMutation(

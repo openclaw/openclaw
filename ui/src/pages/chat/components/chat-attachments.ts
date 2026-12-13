@@ -1,6 +1,8 @@
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
+import { readComposerEditor } from "../../../lib/composer-input.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../../lib/uploads.ts";
 import {
@@ -17,6 +19,15 @@ import { encodeTextAsDataUrl } from "./chat-attachment-text.ts";
 registerChatComposerEnglish();
 
 const LARGE_PASTE_TEXT_THRESHOLD = 1000;
+
+function showAttachmentRefusal(props: ChatAttachmentControlsProps) {
+  showToast({
+    severity: "error",
+    message: props.suggestionComposer
+      ? t("chat.composer.textOnlySuggestions")
+      : uploadsDisabledMessage(),
+  });
+}
 
 function isFileDrag(dataTransfer: DataTransfer | null): boolean {
   return Array.from(dataTransfer?.types ?? []).includes("Files");
@@ -98,15 +109,15 @@ export function appendChatAttachmentFiles(
   if (!props.onAttachmentsChange || candidates.length === 0 || props.readSignal?.aborted) {
     return 0;
   }
-  if (!uploadsEnabled(props.uploadConfig)) {
-    showToast({ message: uploadsDisabledMessage() });
+  if (props.suggestionComposer || !uploadsEnabled(props.uploadConfig)) {
+    showAttachmentRefusal(props);
     return 0;
   }
   const unsupported = props.imagesOnly
     ? candidates.filter((file) => !file.type.startsWith("image/"))
     : [];
   if (unsupported.length) {
-    showToast({ message: t("chat.attachments.imagesOnly") });
+    showToast({ severity: "error", message: t("chat.attachments.imagesOnly") });
   }
   const reads = props.attachmentReads ?? new ChatAttachmentReadLifecycle(() => {});
   const stagedBytes = stagedAttachmentBytes(props);
@@ -142,6 +153,52 @@ export function appendChatAttachmentFiles(
   return files.length;
 }
 
+// Chromium drops a native paste, after beforeinput and without input, when the
+// system clipboard changes while the paste event runs. Dictation tools such as
+// Wispr Flow restore the previous clipboard right after their Cmd+V, so the
+// event's own snapshot is the only reliable copy of the text. Native input
+// retires recovery even if a later edit restores the original value.
+// Like native paste, the recovered insert keeps to maxlength.
+// Accepted edge case: the recovered insert is outside the native undo stack.
+function recoverDroppedTextPaste(e: ClipboardEvent, text: string) {
+  const target = e.target;
+  if (!text || !(target instanceof HTMLTextAreaElement)) {
+    return;
+  }
+  const { value, selectionStart: start, selectionEnd: end } = target;
+  const stopInput = listen(target, "input", () => clearTimeout(timer), { once: true });
+  const timer = setTimeout(() => {
+    stopInput();
+    if (
+      e.defaultPrevented ||
+      target.value !== value ||
+      target.disabled ||
+      target.readOnly ||
+      target.ownerDocument.activeElement !== target
+    ) {
+      return;
+    }
+    const room = target.maxLength < 0 ? text.length : target.maxLength - value.length + end - start;
+    target.setRangeText(text.slice(0, Math.max(0, room)), start, end, "end");
+    target.dispatchEvent(
+      new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: null }),
+    );
+  }, 0);
+}
+
+function deleteSelection(field: HTMLTextAreaElement) {
+  const { selectionStart: start, selectionEnd: end } = field;
+  const editor = readComposerEditor(field);
+  if (editor) {
+    editor.replace("", start, end);
+  } else if (!field.ownerDocument.execCommand?.("delete")) {
+    field.setRangeText("", start, end, "end");
+    field.dispatchEvent(
+      new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }),
+    );
+  }
+}
+
 export function handleChatAttachmentPaste(
   e: ClipboardEvent,
   props: ChatAttachmentControlsProps,
@@ -150,16 +207,18 @@ export function handleChatAttachmentPaste(
   if (!e.clipboardData || !props.onAttachmentsChange) {
     return;
   }
-  if (!uploadsEnabled(props.uploadConfig)) {
+  if (props.suggestionComposer || !uploadsEnabled(props.uploadConfig)) {
     const hasFiles = Array.from(e.clipboardData.items ?? []).some(
       (item) => item.kind === "file" || item.type.startsWith("image/"),
     );
-    const hasInlineImage = /^data:image\//i.test(e.clipboardData.getData("text/plain").trim());
-    if (hasFiles || hasInlineImage) {
+    const text = e.clipboardData.getData("text/plain");
+    if (hasFiles || /^data:image\//i.test(text.trim())) {
       e.preventDefault();
-      showToast({ message: uploadsDisabledMessage() });
+      showAttachmentRefusal(props);
+      return;
     }
     // Large text remains ordinary native paste instead of becoming a file.
+    recoverDroppedTextPaste(e, text);
     return;
   }
   const imageFiles = Array.from(e.clipboardData.items ?? [])
@@ -172,21 +231,23 @@ export function handleChatAttachmentPaste(
     imageFiles.push(pasted.file);
   }
   if (imageFiles.length === 0) {
+    const field = e.target instanceof HTMLTextAreaElement && !e.target.readOnly ? e.target : null;
+    const selected = field ? field.selectionEnd - field.selectionStart : 0;
     if (
       options.imagesOnly ||
       !text ||
       text.length <= LARGE_PASTE_TEXT_THRESHOLD ||
-      !(props.getDraft?.() ?? props.draft ?? "")
+      (props.getDraft?.() ?? props.draft ?? "").length <= selected
     ) {
+      recoverDroppedTextPaste(e, text ?? "");
       return;
     }
+    // The card is composer presentation sent as message text, so upload limits do not apply.
     e.preventDefault();
-    const file = new File([text], `pasted-text-${Date.now()}.txt`, { type: "text/plain" });
-    const stagedBytes = stagedAttachmentBytes(props);
-    if (admitAttachmentFiles([file], props.attachmentLimits, stagedBytes).length === 0) {
-      // The rejection toast named the file; the clipboard still holds the text.
-      return;
+    if (field && selected > 0) {
+      deleteSelection(field);
     }
+    const file = new File([text], `pasted-text-${Date.now()}.txt`, { type: "text/plain" });
     const attachment = chatAttachmentFromFile(file, encodeTextAsDataUrl(text), "paste");
     props.onAttachmentsChange([...currentAttachments(props), attachment]);
     return;
@@ -228,6 +289,7 @@ export function createChatAttachmentDropHandlers(props: ChatAttachmentDropProps)
     if (active) {
       if (
         !props.canCompose ||
+        props.suggestionComposer ||
         !uploadsEnabled(props.uploadConfig) ||
         !isFileDrag(event.dataTransfer)
       ) {
@@ -263,7 +325,9 @@ export function createChatAttachmentDropHandlers(props: ChatAttachmentDropProps)
       event.stopPropagation();
       if (event.dataTransfer) {
         event.dataTransfer.dropEffect =
-          props.canCompose && uploadsEnabled(props.uploadConfig) ? "copy" : "none";
+          props.canCompose && !props.suggestionComposer && uploadsEnabled(props.uploadConfig)
+            ? "copy"
+            : "none";
       }
     },
     onDrop: (event: DragEvent) => {

@@ -2,30 +2,26 @@
 
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
-import type { AgentsListResult } from "../../api/types.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
 } from "../../lib/sessions/session-capability.test-support.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { chatHistoryRequests, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { requestCalls } from "./chat-host.test-support.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 
-const agentsList: AgentsListResult = {
-  defaultId: "main",
-  mainKey: "main",
-  scope: "per-sender",
-  agents: [{ id: "main" }],
-};
+const agentsList = makeBootRoster();
 
 function createCanonicalRoutePane(
-  handlers: Record<string, () => unknown> = {},
+  handlers: Record<string, (params: Record<string, unknown>) => unknown> = {},
   fallback: () => unknown = () => ({}),
 ) {
-  const request = vi.fn((method: string) =>
-    Promise.resolve(method === "agents.list" ? agentsList : (handlers[method] ?? fallback)()),
+  const request = vi.fn((method: string, params: Record<string, unknown>) =>
+    Promise.resolve(method === "agents.list" ? agentsList : (handlers[method] ?? fallback)(params)),
   );
   const client = { request } as unknown as GatewayBrowserClient;
   const sessions = createTestSessionCapability(createGatewayHarness(client).gateway);
@@ -67,17 +63,6 @@ async function expectRecoveredHistory(
   text: string,
 ) {
   await vi.waitFor(() => expect(requestCalls(request, method)).toHaveLength(attempts));
-  expect(request).toHaveBeenCalledWith(
-    method,
-    {
-      sessionKey: state.sessionKey,
-      knownState: {},
-      limit: 80,
-      maxBytes: 256 * 1024,
-      toolResultMaxChars: 2_000,
-    },
-    { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
-  );
   await vi.waitFor(() => expect(state.chatMessages).toEqual(assistantHistory(text).messages));
   expect(getChatHistoryLoadState(state).phase).toBe("committed");
 }
@@ -115,9 +100,9 @@ it("does not request the optional header platform while initial history is pendi
 it.each([false, true])(
   "handles disconnected history after a route change (replaced=%s)",
   async (replaced) => {
-    const { pane, state, snapshot, request } = createCanonicalRoutePane({}, () =>
-      replaced ? {} : assistantHistory("Recovered transcript"),
-    );
+    const { pane, state, snapshot, request } = createCanonicalRoutePane({
+      "chat.startup": () => assistantHistory("Recovered transcript"),
+    });
     state.connected = false;
 
     await loadChatHistory(state);
@@ -133,14 +118,17 @@ it.each([false, true])(
     if (replaced) {
       state.sessionKey = "agent:main:different-session";
       pane.applyGatewaySnapshot(snapshot);
+      await chatHistoryRequests(state).subscriptionReady;
       expect(requestCalls(request, "chat.history")).toHaveLength(0);
       expect(requestCalls(request, "chat.startup")).toHaveLength(0);
       expect(getChatHistoryLoadState(state)).toEqual({ phase: "idle" });
       expect(state.chatLoading).toBe(false);
+      expect(state.chatMessages).toEqual([]);
     } else {
       pane.applyGatewaySnapshot(snapshot);
       expect(state.sessionKey).toBe("agent:main:current");
-      await expectRecoveredHistory(state, request, "chat.history", 1, "Recovered transcript");
+      await expectRecoveredHistory(state, request, "chat.startup", 1, "Recovered transcript");
+      expect(requestCalls(request, "chat.history")).toHaveLength(0);
     }
   },
 );

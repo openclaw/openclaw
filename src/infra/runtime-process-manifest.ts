@@ -1,28 +1,49 @@
+import { posix } from "node:path";
+
 // Keep subprocess metadata independent of executable launcher declarations.
 export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
-  function runtimeProcessEntrypoint(
-    modulePath: string,
-    distModulePath = modulePath,
+  const runtimeProcessEntrypoint = (
+    path: string,
+    distModulePath = path,
     extension = ".js",
     sourceExtension?: ".ts" | ".mts" | ".mjs",
-  ) {
-    return {
+  ) =>
+    ({
       currentModuleUrl,
-      sourceModulePath: `src/${modulePath}${sourceExtension ?? ".ts"}`,
+      sourceModulePath: `src/${path}${sourceExtension ?? ".ts"}`,
       sourceExtension,
-      sourceWorkerName: modulePath.startsWith("infra/")
-        ? modulePath.slice("infra/".length)
-        : `../${modulePath}`,
+      sourceWorkerName: posix.relative("/infra", `/${path}`),
       distWorkerPath: `${distModulePath}${extension}`,
-    } as const;
-  }
+    }) as const;
+  const loaderFreeEntrypoint = (modulePath: string) =>
+    runtimeProcessEntrypoint(modulePath, undefined, undefined, ".mjs");
 
   return {
+    workerThreadLoader: loaderFreeEntrypoint("infra/runtime-worker-loader"),
+    launchAgentOperatorDisable: runtimeProcessEntrypoint("daemon/launchd-operator-disable.worker"),
+    daemonRuntimeProbe: runtimeProcessEntrypoint("infra/daemon-runtime-probe.entry"),
+    pluginToolsServe: runtimeProcessEntrypoint("mcp/plugin-tools-serve"),
+    openclawToolsServe: runtimeProcessEntrypoint("mcp/openclaw-tools-serve"),
+    repositoryPublicationRestore: loaderFreeEntrypoint(
+      "gateway/repository-publication-restore.generated.worker",
+    ),
+    nodeWorkspacePublicationSnapshot: loaderFreeEntrypoint(
+      "node-host/node-worker-publication-snapshot.generated.worker",
+    ),
+    nodeWorkspaceManifest: loaderFreeEntrypoint(
+      "node-host/node-worker-workspace-manifest.generated.worker",
+    ),
+    nodeWorkspaceGitHistory: loaderFreeEntrypoint(
+      "node-host/node-worker-workspace-git-history.generated.worker",
+    ),
     doctorDatabaseEngineInspection: runtimeProcessEntrypoint(
       "commands/doctor-database-engine-inspection.worker",
     ),
+    doctorDatabaseBloat: runtimeProcessEntrypoint("commands/doctor-db-bloat.worker"),
     backupDatabaseDiscovery: runtimeProcessEntrypoint("infra/backup-database-discovery.worker"),
+    sqliteHeaderProbe: runtimeProcessEntrypoint("infra/sqlite-header-probe.worker"),
     databaseBackup: runtimeProcessEntrypoint("snapshot/database-backup.worker"),
+    backupGzip: runtimeProcessEntrypoint("infra/backup-gzip.worker"),
     managedHandoffEngine: runtimeProcessEntrypoint(
       "infra/update-managed-service-handoff-engine.worker",
     ),
@@ -30,35 +51,34 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     databasePortCommand: runtimeProcessEntrypoint(
       "infra/database-engine/port-command.entry.worker",
     ),
+    stallObserver: runtimeProcessEntrypoint("logging/diagnostic-stall-observer.worker"),
+    fileLog: runtimeProcessEntrypoint("logging/logger-file.worker"),
     systemCaWarmup: runtimeProcessEntrypoint("gateway/system-ca-warmup.worker"),
-    shutdownHardExit: runtimeProcessEntrypoint("cli/gateway-cli/shutdown-hard-exit.worker"),
+    openclawIdTunnel: runtimeProcessEntrypoint("gateway/openclaw-id/tunnel-child/entry"),
+    shutdownHardExit: loaderFreeEntrypoint("cli/gateway-cli/shutdown-hard-exit.worker"),
     packageIntegrityHasher: runtimeProcessEntrypoint(
       "infra/package-update-integrity-hasher.worker",
     ),
     packageLocalOverrides: runtimeProcessEntrypoint("infra/package-local-overrides.worker"),
     directoryWatchHost: runtimeProcessEntrypoint("infra/directory-watch-host.worker"),
     directoryWatchParent: runtimeProcessEntrypoint("infra/directory-watch-parent.worker"),
-    workspaceQuiescenceAcquire: runtimeProcessEntrypoint(
+    workspaceQuiescenceAcquire: loaderFreeEntrypoint(
       "gateway/worker-environments/workspace-quiescence-acquire.generated.worker",
-      undefined,
-      undefined,
-      ".mjs",
     ),
-    workspaceQuiescenceRenew: runtimeProcessEntrypoint(
+    workspaceQuiescenceRenew: loaderFreeEntrypoint(
       "gateway/worker-environments/workspace-quiescence-renew.generated.worker",
-      undefined,
-      undefined,
-      ".mjs",
     ),
-    workspaceQuiescenceRelease: runtimeProcessEntrypoint(
+    workspaceQuiescenceRelease: loaderFreeEntrypoint(
       "gateway/worker-environments/workspace-quiescence-release.generated.worker",
-      undefined,
-      undefined,
-      ".mjs",
     ),
     packageActivationRecovery: runtimeProcessEntrypoint(
       "infra/package-update-activation-sealed",
       "package-update-activation-recovery",
+      ".mjs",
+    ),
+    managedHandoffPostgresBridge: runtimeProcessEntrypoint(
+      "infra/update-managed-service-handoff-postgres.worker",
+      "managed-handoff-postgres-bridge.worker",
       ".mjs",
     ),
     managedHandoffRuntime: runtimeProcessEntrypoint(
@@ -73,6 +93,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     cronReadOnly: runtimeProcessEntrypoint("cron/store/read-only.worker"),
     stateRead: runtimeProcessEntrypoint("state/openclaw-state-read.worker"),
     workerNativeLifecycle: runtimeProcessEntrypoint("infra/worker-native-lifecycle.worker"),
+    sharedWorkerHost: runtimeProcessEntrypoint("infra/shared-worker-host.worker"),
     spawnBroker: runtimeProcessEntrypoint("process/spawn-broker/worker"),
     cronStreamMatcher: runtimeProcessEntrypoint("gateway/cron-stream-matcher.worker"),
     controlUiFile: runtimeProcessEntrypoint("gateway/control-ui-file.worker"),
@@ -88,15 +109,24 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     fileToolPlanning: runtimeProcessEntrypoint("agents/sessions/tools/file-tool-planning.worker"),
     fileToolRead: runtimeProcessEntrypoint("agents/sessions/tools/read-file.worker"),
     attachmentProcessor: runtimeProcessEntrypoint("media/attachment-processor.worker"),
+    widgetScriptSyntax: runtimeProcessEntrypoint("canvas/widget-script-syntax.worker"),
     gitOperations: runtimeProcessEntrypoint("infra/git-operation.worker"),
     gitPackCleanup: runtimeProcessEntrypoint("agents/worktrees/git-pack-cleanup.worker"),
     fsSafeCopy: runtimeProcessEntrypoint("infra/fs-safe-copy.worker"),
+    execRealpath: runtimeProcessEntrypoint("infra/exec-realpath.worker"),
     sharedStateStore: runtimeProcessEntrypoint("state/openclaw-state.worker"),
     clientCredentials: runtimeProcessEntrypoint("infra/client-credential.worker"),
+    secretFileRead: runtimeProcessEntrypoint("infra/secret-file-read.worker"),
     ttsPreferences: runtimeProcessEntrypoint("tts/tts-settings-write.worker"),
     authProfileInlineUsage: runtimeProcessEntrypoint("agents/auth-profiles/inline-usage.worker"),
     pluginModelCatalogRead: runtimeProcessEntrypoint("agents/plugin-model-catalog-read.worker"),
     pluginModelCatalogCredentials: runtimeProcessEntrypoint("agents/plugin-model-catalog.worker"),
+    pluginCaptureNativeResource: runtimeProcessEntrypoint("plugins/plugin-capture-native-resource"),
+    pluginMetadataReaders: runtimeProcessEntrypoint(
+      "plugins/plugin-metadata-readers.runtime",
+      "plugin-metadata-readers.runtime",
+    ),
+    containerEnvFileResource: runtimeProcessEntrypoint("infra/container-env-file.resource"),
     pluginGenerationPreparation: runtimeProcessEntrypoint(
       "plugins/plugin-generation-preparation.worker",
     ),
@@ -136,6 +166,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     ),
     stateMigrationSnapshot: runtimeProcessEntrypoint("infra/state-migrations.snapshot.worker"),
     githubExec: runtimeProcessEntrypoint("agents/github-exec-launcher"),
+    shellSnapshotEnvironment: runtimeProcessEntrypoint("agents/shell-snapshot-env.worker"),
     sqliteReadOnly: runtimeProcessEntrypoint("infra/sqlite-readonly-location.worker"),
     sqliteSnapshotStaging: runtimeProcessEntrypoint("infra/sqlite-snapshot-staging.worker"),
     sqliteReadOnlyNativeResource: runtimeProcessEntrypoint("infra/sqlite-readonly-native-resource"),
@@ -146,9 +177,15 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     providerPromptState: runtimeProcessEntrypoint(
       "agents/embedded-agent-runner/provider-prompt-state.worker",
     ),
+    retiredWorktreeCleanup: runtimeProcessEntrypoint(
+      "agents/worktrees/retired-worktree-cleanup.worker",
+    ),
+    updateNativeGate: runtimeProcessEntrypoint("cli/update-cli/update-command-native-gate.worker"),
+    updateStateSizes: runtimeProcessEntrypoint("infra/update-state-sizes.entry"),
     updateRepair: runtimeProcessEntrypoint("infra/update-repair.worker"),
     immutableBuild: runtimeProcessEntrypoint("infra/update-immutable-build.worker"),
     updateMigratedFinalize: runtimeProcessEntrypoint("infra/update-migrated-finalize.worker"),
+    updateConfigProjection: runtimeProcessEntrypoint("infra/update-config-projection.worker"),
     updateAutomaticCleanup: runtimeProcessEntrypoint("infra/update-automatic-cleanup.worker"),
     updateCandidateState: runtimeProcessEntrypoint("infra/update-candidate-state.worker"),
     doctorLint: runtimeProcessEntrypoint("commands/doctor-lint.worker"),
@@ -163,6 +200,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
       "config/sessions/session-accessor.sqlite-archive.worker",
     ),
     sessionTranscript: runtimeProcessEntrypoint("config/sessions/session-transcript.worker"),
+    usageOverview: runtimeProcessEntrypoint("infra/session-cost-usage-overview-report.worker"),
     workerTranscriptCommit: runtimeProcessEntrypoint(
       "gateway/worker-environments/transcript-commit.worker",
     ),
@@ -171,6 +209,9 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     ),
     sessionTranscriptProjectionPublication: runtimeProcessEntrypoint(
       "config/sessions/session-transcript-projection-publication.worker",
+    ),
+    sessionTranscriptActiveFactsBackfill: runtimeProcessEntrypoint(
+      "config/sessions/session-transcript-active-facts-backfill.worker",
     ),
     sessionTranscriptReports: runtimeProcessEntrypoint(
       "config/sessions/session-accessor.sqlite-transcript-reports.worker",
@@ -194,254 +235,257 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
 }
 
 // Plugin workers retain package-local paths while build tools share their target inventory.
+function pluginRuntimeProcess<
+  const Plugin extends string,
+  const Owner extends string,
+  const Worker extends string,
+>(plugin: Plugin, owner: Owner, worker: Worker) {
+  return {
+    plugin,
+    ownerSource: `extensions/${plugin}/${owner}.ts`,
+    sourceWorkerName: worker,
+    distWorkerPath: `extensions/${plugin}/${worker}.js`,
+    package: { name: `@openclaw/${plugin}`, distWorkerPath: `${worker}.js` },
+  } as const;
+}
+
 export const pluginRuntimeProcessManifest = {
   browserNativeHost: {
-    plugin: "browser",
-    ownerSource: "extensions/browser/native-host-entry.ts",
-    sourceWorkerName: "native-host-entry",
-    distWorkerPath: "extensions/browser/native-host-entry.js",
+    ...pluginRuntimeProcess("browser", "native-host-entry", "native-host-entry"),
     package: { name: "@openclaw/browser-plugin", distWorkerPath: "native-host-entry.js" },
   },
   browserRelayDaemon: {
-    plugin: "browser",
-    ownerSource: "extensions/browser/native-host-entry.ts",
-    sourceWorkerName: "relay-daemon-entry",
-    distWorkerPath: "extensions/browser/relay-daemon-entry.js",
+    ...pluginRuntimeProcess("browser", "native-host-entry", "relay-daemon-entry"),
     package: { name: "@openclaw/browser-plugin", distWorkerPath: "relay-daemon-entry.js" },
   },
+  browserProfileFilesystem: {
+    ...pluginRuntimeProcess("browser", "profile-filesystem", "profile-filesystem.worker"),
+    package: { name: "@openclaw/browser-plugin", distWorkerPath: "profile-filesystem.worker.js" },
+  },
   browserSetup: {
-    plugin: "browser",
-    ownerSource: "extensions/browser/setup-entry.ts",
-    sourceWorkerName: "setup-entry",
-    distWorkerPath: "extensions/browser/setup-entry.js",
+    ...pluginRuntimeProcess("browser", "setup-entry", "setup-entry"),
     package: { name: "@openclaw/browser-plugin", distWorkerPath: "setup-entry.js" },
   },
   quickJsCodeMode: {
-    plugin: "code-mode-quickjs",
-    ownerSource: "extensions/code-mode-quickjs/src/executor.ts",
+    ...pluginRuntimeProcess("code-mode-quickjs", "src/executor", "src/code-mode.worker"),
     sourceWorkerName: "code-mode.worker",
-    distWorkerPath: "extensions/code-mode-quickjs/src/code-mode.worker.js",
-    package: {
-      name: "@openclaw/code-mode-quickjs",
-      distWorkerPath: "src/code-mode.worker.js",
-    },
   },
-  codexCatalogPage: {
-    plugin: "codex",
-    ownerSource: "extensions/codex/catalog-page-worker-entrypoint.ts",
-    sourceWorkerName: "catalog-page.worker",
-    distWorkerPath: "extensions/codex/catalog-page.worker.js",
-    package: {
-      name: "@openclaw/codex",
-      distWorkerPath: "catalog-page.worker.js",
-    },
-  },
-  codexSessionHistory: {
-    plugin: "codex",
-    ownerSource: "extensions/codex/session-history-worker-entrypoint.ts",
-    sourceWorkerName: "session-history.worker",
-    distWorkerPath: "extensions/codex/session-history.worker.js",
-    package: {
-      name: "@openclaw/codex",
-      distWorkerPath: "session-history.worker.js",
-    },
-  },
+  codexStdio: pluginRuntimeProcess("codex", "stdio-worker-entrypoint", "stdio.worker"),
+  codexCatalogPage: pluginRuntimeProcess(
+    "codex",
+    "catalog-page-worker-entrypoint",
+    "catalog-page.worker",
+  ),
+  codexSessionHistory: pluginRuntimeProcess(
+    "codex",
+    "session-history-worker-entrypoint",
+    "session-history.worker",
+  ),
   discordAudio: {
-    plugin: "discord",
-    ownerSource: "extensions/discord/src/voice/audio-worker-thread.ts",
+    ...pluginRuntimeProcess(
+      "discord",
+      "src/voice/audio-worker-thread",
+      "src/voice/audio-worker.runtime",
+    ),
     sourceWorkerName: "audio-worker.runtime",
-    distWorkerPath: "extensions/discord/src/voice/audio-worker.runtime.js",
-    package: {
-      name: "@openclaw/discord",
-      distWorkerPath: "src/voice/audio-worker.runtime.js",
-    },
   },
   documentExtractor: {
-    plugin: "document-extract",
-    ownerSource: "extensions/document-extract/document-extractor-worker-entrypoint.ts",
-    sourceWorkerName: "document-extractor.worker",
-    distWorkerPath: "extensions/document-extract/document-extractor.worker.js",
+    ...pluginRuntimeProcess(
+      "document-extract",
+      "document-extractor-worker-entrypoint",
+      "document-extractor.worker",
+    ),
     package: {
       name: "@openclaw/document-extract-plugin",
       distWorkerPath: "document-extractor.worker.js",
     },
   },
-  iMessageChatDb: {
-    plugin: "imessage",
-    ownerSource: "extensions/imessage/src/chat-db.ts",
-    sourceWorkerName: "chat-db.worker",
-    distWorkerPath: "extensions/imessage/src/chat-db.worker.js",
+  webReadability: {
+    ...pluginRuntimeProcess(
+      "web-readability",
+      "web-content-extractor-worker.runtime",
+      "web-content-extractor.worker",
+    ),
     package: {
-      name: "@openclaw/imessage",
-      distWorkerPath: "src/chat-db.worker.js",
+      name: "@openclaw/web-readability-plugin",
+      distWorkerPath: "web-content-extractor.worker.js",
+    },
+  },
+  fileTransferDirFetch: {
+    ...pluginRuntimeProcess(
+      "file-transfer",
+      "src/node-host/dir-fetch-archive",
+      "src/node-host/dir-fetch-archive.worker",
+    ),
+    sourceWorkerName: "dir-fetch-archive.worker",
+  },
+  fileTransferDirList: {
+    ...pluginRuntimeProcess(
+      "file-transfer",
+      "src/node-host/dir-list-worker-command",
+      "src/node-host/dir-list.worker",
+    ),
+    sourceWorkerName: "dir-list.worker",
+  },
+  iMessageChatDb: {
+    ...pluginRuntimeProcess("imessage", "src/chat-db", "src/chat-db.worker"),
+    sourceWorkerName: "chat-db.worker",
+  },
+  knowledgeRegistry: {
+    ...pluginRuntimeProcess("knowledge", "src/registry-client", "src/registry-worker"),
+    sourceWorkerName: "registry-worker",
+  },
+  knowledgeStorage: {
+    ...pluginRuntimeProcess("knowledge", "src/storage-client", "src/storage-worker"),
+    sourceWorkerName: "storage-worker",
+  },
+  mxcLauncher: {
+    plugin: "mxc",
+    ownerSource: "extensions/mxc/src/plugin-root.ts",
+    sourceWorkerName: "mxc-spawn-launcher",
+    sourceExtension: ".mjs",
+    build: "static-asset",
+    distWorkerPath: "extensions/mxc/mxc-spawn-launcher.mjs",
+    package: {
+      name: "@openclaw/mxc-sandbox",
+      distWorkerPath: "mxc-spawn-launcher.mjs",
+    },
+  },
+  onePasswordSecretResolver: {
+    plugin: "onepassword",
+    ownerSource: "extensions/onepassword/onepassword-secret-ref-resolver.js",
+    sourceWorkerName: "onepassword-secret-ref-resolver",
+    sourceExtension: ".js",
+    build: "static-asset",
+    distWorkerPath: "extensions/onepassword/onepassword-secret-ref-resolver.js",
+    package: {
+      name: "@openclaw/onepassword",
+      distWorkerPath: "onepassword-secret-ref-resolver.js",
+    },
+  },
+  vaultSecretResolver: {
+    plugin: "vault",
+    ownerSource: "extensions/vault/vault-secret-ref-resolver.js",
+    sourceWorkerName: "vault-secret-ref-resolver",
+    sourceExtension: ".js",
+    build: "static-asset",
+    distWorkerPath: "extensions/vault/vault-secret-ref-resolver.js",
+    package: {
+      name: "@openclaw/vault",
+      distWorkerPath: "vault-secret-ref-resolver.js",
     },
   },
   memorySearch: {
-    plugin: "memory-core",
-    ownerSource: "extensions/memory-core/src/memory/manager-cpu-entrypoints.ts",
+    ...pluginRuntimeProcess(
+      "memory-core",
+      "src/memory/manager-cpu-entrypoints",
+      "src/memory/manager-search.worker",
+    ),
     sourceWorkerName: "manager-search.worker",
     distWorkerPath: "extensions/memory-core/memory-search.worker.js",
-    package: {
-      name: "@openclaw/memory-core",
-      distWorkerPath: "src/memory/manager-search.worker.js",
-    },
   },
   memoryIndex: {
-    plugin: "memory-core",
-    ownerSource: "extensions/memory-core/src/memory/manager-cpu-entrypoints.ts",
+    ...pluginRuntimeProcess(
+      "memory-core",
+      "src/memory/manager-cpu-entrypoints",
+      "src/memory/manager-index.worker",
+    ),
     sourceWorkerName: "manager-index.worker",
     distWorkerPath: "extensions/memory-core/memory-index.worker.js",
-    package: {
-      name: "@openclaw/memory-core",
-      distWorkerPath: "src/memory/manager-index.worker.js",
-    },
   },
   memoryPublication: {
-    plugin: "memory-core",
-    ownerSource: "extensions/memory-core/src/memory/manager-cpu-entrypoints.ts",
+    ...pluginRuntimeProcess(
+      "memory-core",
+      "src/memory/manager-cpu-entrypoints",
+      "src/memory/manager-publication.worker",
+    ),
     sourceWorkerName: "manager-publication.worker",
     distWorkerPath: "extensions/memory-core/memory-publication.worker.js",
-    package: {
-      name: "@openclaw/memory-core",
-      distWorkerPath: "src/memory/manager-publication.worker.js",
-    },
   },
   memoryStandingIntents: {
-    plugin: "memory-core",
-    ownerSource: "extensions/memory-core/src/memory/manager-cpu-entrypoints.ts",
+    ...pluginRuntimeProcess(
+      "memory-core",
+      "src/memory/manager-cpu-entrypoints",
+      "src/standing-intents.worker",
+    ),
     sourceWorkerName: "../standing-intents.worker",
     distWorkerPath: "extensions/memory-core/standing-intents.worker.js",
-    package: {
-      name: "@openclaw/memory-core",
-      distWorkerPath: "src/standing-intents.worker.js",
-    },
   },
   memoryEntryOrigins: {
-    plugin: "memory-core",
-    ownerSource: "extensions/memory-core/src/memory/manager-cpu-entrypoints.ts",
+    ...pluginRuntimeProcess(
+      "memory-core",
+      "src/memory/manager-cpu-entrypoints",
+      "src/memory-entry-origins.worker",
+    ),
     sourceWorkerName: "../memory-entry-origins.worker",
     distWorkerPath: "extensions/memory-core/memory-entry-origins.worker.js",
-    package: {
-      name: "@openclaw/memory-core",
-      distWorkerPath: "src/memory-entry-origins.worker.js",
-    },
   },
-  memoryStatsRuntime: {
-    plugin: "memory-lancedb",
-    ownerSource: "extensions/memory-lancedb/memory-stats-entrypoint.ts",
-    sourceWorkerName: "memory-stats.worker",
-    distWorkerPath: "extensions/memory-lancedb/memory-stats.worker.js",
-    package: {
-      name: "@openclaw/memory-lancedb",
-      distWorkerPath: "memory-stats.worker.js",
-    },
-  },
+  memoryStatsRuntime: pluginRuntimeProcess(
+    "memory-lancedb",
+    "memory-stats-entrypoint",
+    "memory-stats.worker",
+  ),
   memoryWikiQuery: {
-    plugin: "memory-wiki",
-    ownerSource: "extensions/memory-wiki/src/query-reader.ts",
+    ...pluginRuntimeProcess("memory-wiki", "src/query-reader", "src/query-reader.worker"),
     sourceWorkerName: "query-reader.worker",
-    distWorkerPath: "extensions/memory-wiki/src/query-reader.worker.js",
-    package: {
-      name: "@openclaw/memory-wiki",
-      distWorkerPath: "src/query-reader.worker.js",
-    },
   },
   openAiRealtimeAudio: {
-    plugin: "openai",
-    ownerSource: "extensions/openai/realtime-quicksilver-peer.runtime.ts",
-    sourceWorkerName: "realtime-quicksilver-audio.worker",
-    distWorkerPath: "extensions/openai/realtime-quicksilver-audio.worker.js",
+    ...pluginRuntimeProcess(
+      "openai",
+      "realtime-quicksilver-peer.runtime",
+      "realtime-quicksilver-audio.worker",
+    ),
     package: {
       name: "@openclaw/openai-provider",
       distWorkerPath: "realtime-quicksilver-audio.worker.js",
     },
   },
   openAiRealtimeSocket: {
-    plugin: "openai",
-    ownerSource: "extensions/openai/realtime-quicksilver-socket.ts",
-    sourceWorkerName: "realtime-quicksilver-socket.worker",
-    distWorkerPath: "extensions/openai/realtime-quicksilver-socket.worker.js",
+    ...pluginRuntimeProcess(
+      "openai",
+      "realtime-quicksilver-socket",
+      "realtime-quicksilver-socket.worker",
+    ),
     package: {
       name: "@openclaw/openai-provider",
       distWorkerPath: "realtime-quicksilver-socket.worker.js",
     },
   },
   qaExecutionIdentityInspection: {
-    plugin: "qa-lab",
-    ownerSource: "extensions/qa-lab/src/execution-identity-storage-inspection.ts",
+    ...pluginRuntimeProcess(
+      "qa-lab",
+      "src/execution-identity-storage-inspection",
+      "src/execution-identity-storage-inspection.worker",
+    ),
     sourceWorkerName: "execution-identity-storage-inspection.worker",
-    distWorkerPath: "extensions/qa-lab/src/execution-identity-storage-inspection.worker.js",
-    package: {
-      name: "@openclaw/qa-lab",
-      distWorkerPath: "src/execution-identity-storage-inspection.worker.js",
-    },
   },
   telegramIngress: {
-    plugin: "telegram",
-    ownerSource: "extensions/telegram/src/telegram-ingress-worker.ts",
+    ...pluginRuntimeProcess(
+      "telegram",
+      "src/telegram-ingress-worker",
+      "src/telegram-ingress-worker.runtime",
+    ),
     sourceWorkerName: "telegram-ingress-worker.runtime",
     distWorkerPath: "telegram-ingress-worker.runtime.js",
-    package: {
-      name: "@openclaw/telegram",
-      distWorkerPath: "src/telegram-ingress-worker.runtime.js",
-    },
   },
-  onnxInference: {
-    plugin: "onnx",
-    ownerSource: "extensions/onnx/index.ts",
-    sourceWorkerName: "src/inference.worker",
-    distWorkerPath: "extensions/onnx/src/inference.worker.js",
-    package: {
-      name: "@openclaw/onnx",
-      distWorkerPath: "src/inference.worker.js",
-    },
+  telegramWidgetCheck: {
+    ...pluginRuntimeProcess(
+      "telegram",
+      "src/widgets/widget-check",
+      "src/widgets/widget-check.worker",
+    ),
+    sourceWorkerName: "widget-check.worker",
   },
-  teamReportsStore: {
-    plugin: "team-reports",
-    ownerSource: "extensions/team-reports/index.ts",
-    sourceWorkerName: "src/store.worker",
-    distWorkerPath: "extensions/team-reports/src/store.worker.js",
-    package: {
-      name: "@openclaw/team-reports",
-      distWorkerPath: "src/store.worker.js",
-    },
-  },
-  teamReportsRun: {
-    plugin: "team-reports",
-    ownerSource: "extensions/team-reports/index.ts",
-    sourceWorkerName: "src/run.worker",
-    distWorkerPath: "extensions/team-reports/src/run.worker.js",
-    package: {
-      name: "@openclaw/team-reports",
-      distWorkerPath: "src/run.worker.js",
-    },
-  },
-  logbookStore: {
-    plugin: "logbook",
-    ownerSource: "extensions/logbook/index.ts",
-    sourceWorkerName: "src/store.worker",
-    distWorkerPath: "extensions/logbook/src/store.worker.js",
-    package: {
-      name: "@openclaw/logbook",
-      distWorkerPath: "src/store.worker.js",
-    },
-  },
-  workboardSqlite: {
-    plugin: "workboard",
-    ownerSource: "extensions/workboard/index.ts",
-    sourceWorkerName: "src/sqlite-store.worker",
-    distWorkerPath: "extensions/workboard/src/sqlite-store.worker.js",
-    package: {
-      name: "@openclaw/workboard",
-      distWorkerPath: "src/sqlite-store.worker.js",
-    },
-  },
+  onnxInference: pluginRuntimeProcess("onnx", "index", "src/inference.worker"),
+  teamReportsStore: pluginRuntimeProcess("team-reports", "index", "src/store.worker"),
+  teamReportsRun: pluginRuntimeProcess("team-reports", "index", "src/run.worker"),
+  logbookStore: pluginRuntimeProcess("logbook", "index", "src/store.worker"),
+  workboardSqlite: pluginRuntimeProcess("workboard", "index", "src/sqlite-store.worker"),
 } as const;
 
-export function createPluginRuntimeProcessEntrypoint(
-  name: keyof typeof pluginRuntimeProcessManifest,
-  currentModuleUrl: string,
-) {
+export function createPluginRuntimeProcessEntrypoint<
+  Name extends keyof typeof pluginRuntimeProcessManifest,
+>(name: Name, currentModuleUrl: string) {
   return { ...pluginRuntimeProcessManifest[name], currentModuleUrl };
 }
 
@@ -449,21 +493,28 @@ export function createPluginRuntimeProcessEntrypoint(
 export const runtimeProcessDeployManifest = {
   worker: { source: "src/worker/worker-deploy-entry.ts", split: true },
   "code-mode-node.worker": { source: "src/agents/code-mode-node.worker.ts", split: false },
+  "code-mode-quickjs.worker": {
+    source: "extensions/code-mode-quickjs/src/code-mode.worker.ts",
+    split: false,
+  },
   "client-credential.worker": {
     source: "src/worker/worker-deploy-client-credentials.ts",
     split: false,
   },
+  "file-log.worker": { source: "src/worker/worker-deploy-file-log.ts", split: false },
   "file-tool-planning.worker": {
     source: "src/worker/worker-deploy-file-tool-planning.ts",
     split: false,
   },
   "file-tool-read.worker": { source: "src/worker/worker-deploy-file-tool-read.ts", split: false },
+  "fs-safe-copy.worker": { source: "src/infra/fs-safe-copy.worker.ts", split: false },
   "gateway-state-owner-heartbeat.worker": {
     source: "src/infra/gateway-state-owner-heartbeat.worker.ts",
     split: false,
   },
   "image-processor.worker": { source: "src/worker/worker-deploy-image-processor.ts", split: false },
-  "sqlite-store.worker": { source: "src/worker/worker-deploy-sqlite-store.ts", split: false },
+  "session-transcript.worker": { source: "src/worker/worker-deploy-transcript.ts", split: true },
+  "sqlite-store.worker": { source: "src/worker/worker-deploy-sqlite-store.ts", split: true },
   "sqlite-source-revision.worker": {
     source: "src/worker/worker-deploy-sqlite-source-revision.ts",
     split: false,
@@ -475,6 +526,12 @@ export const runtimeProcessDeployManifest = {
   },
 } as const;
 
+export function runtimeProcessDeployEntryFileName<
+  Name extends keyof typeof runtimeProcessDeployManifest,
+>(name: Name): `${Name}.mjs` {
+  return `${name}.mjs`;
+}
+
 export const runtimeProcessHelperManifest = {
   "workspace-rsync-receiver": { source: "src/worker/workspace-rsync-receiver.ts", sealed: false },
   "github-exec-launcher": { source: "src/agents/github-exec-launcher.ts", sealed: false },
@@ -485,9 +542,96 @@ export const runtimeProcessHelperManifest = {
   },
 } as const;
 
-export const runtimeProcessStandaloneModules = [
+// Each sealed bootstrap selects only the sibling entries it owns.
+export const runtimeProcessSealedManifest = {
+  managedHandoff: {
+    ownerSource: "src/infra/update-managed-service-handoff-sealed.ts",
+    entries: [["postgresBridge", "managedHandoffPostgresBridge"]],
+  },
+  worker: {
+    ownerSource: "src/worker/worker-deploy-runtime.ts",
+    entries: [
+      ["clientCredentials", "client-credential.worker"],
+      ["codeModeNode", "code-mode-node.worker"],
+      ["stateRead", "openclaw-state-read.worker"],
+      ["workerNativeLifecycle", "worker-native-lifecycle.worker"],
+      ["fileLog", "file-log.worker"],
+      ["fileToolPlanning", "file-tool-planning.worker"],
+      ["fileToolRead", "file-tool-read.worker"],
+      ["gatewayStateOwnerHeartbeat", "gateway-state-owner-heartbeat.worker"],
+      ["githubExec", "github-exec-launcher"],
+      ["imageProcessor", "image-processor.worker"],
+      ["serviceChildRelay", "service-child-relay"],
+      ["sessionTranscript", "session-transcript.worker"],
+      ["sqliteSourceRevision", "sqlite-source-revision.worker"],
+      ["sqliteStore", "sqlite-store.worker"],
+      ["sharedStateStore", "sqlite-store.worker"],
+    ],
+  },
+  serviceChildRelay: {
+    ownerSource: "src/process/supervisor/service-child-relay.ts",
+    entries: [
+      ["serviceChildRelay", "service-child-relay"],
+      ["serviceChildGroupAnchor", "service-child-group-anchor"],
+    ],
+  },
+} as const satisfies Record<
+  string,
+  {
+    ownerSource: string;
+    entries: readonly (readonly [
+      keyof ReturnType<typeof createRuntimeProcessEntrypoints>,
+      (
+        | keyof typeof runtimeProcessDeployManifest
+        | keyof typeof runtimeProcessHelperManifest
+        | keyof ReturnType<typeof createRuntimeProcessEntrypoints>
+      ),
+    ])[];
+  }
+>;
+
+/** Source-only build workers are declared without entering the packaged runtime graph. */
+export const runtimeProcessToolingEntrypoints = {
+  kyselyTypes: "scripts/generate-kysely-types.mts",
+  npmPackageLock: "scripts/generate-npm-package-lock.worker.mts",
+  testSelectorSourceScan: "scripts/lib/test-selector-source-facts.worker.mts",
+} as const;
+
+export function resolveRuntimeToolingEntrypointUrl(
+  name: keyof typeof runtimeProcessToolingEntrypoints,
+): URL {
+  return new URL(`../../${runtimeProcessToolingEntrypoints[name]}`, import.meta.url);
+}
+
+// These programs belong to the selected external installation, not the running image.
+export const runtimeProcessExternalPackageEntrypoints = {
+  sourceCli: "src/entry.ts",
+  sourceUiBuild: "scripts/ui.js",
+  sourcePluginMetadata: "scripts/copy-bundled-plugin-metadata.mjs",
+  sourceRunner: "scripts/run-node.mjs",
+  cliLauncher: "openclaw.mjs",
+  gatewayIndex: "dist/index.js",
+  gatewayIndexModule: "dist/index.mjs",
+  gatewayEntry: "dist/entry.js",
+  gatewayEntryModule: "dist/entry.mjs",
+  preinstall: "scripts/preinstall-package-manager-warning.mjs",
+  postinstall: "scripts/postinstall-bundled-plugins.mjs",
+  fsSafePrebuild: "scripts/lib/fs-safe-prebuild.mjs",
+} as const;
+
+// Keep installed CLI recovery compatible with the supported historical entry order.
+export const runtimeProcessGatewayEntrypointNames = [
+  "gatewayIndex",
+  "gatewayIndexModule",
+  "gatewayEntry",
+  "gatewayEntryModule",
+] as const satisfies readonly (keyof typeof runtimeProcessExternalPackageEntrypoints)[];
+
+const standaloneModulePaths = [
+  "../runtime-process-scripts.generated.mjs",
   "../openclaw.mjs",
   "../node-compile-cache.mjs",
+  "../runtime-process-bootstrap.generated.mjs",
   "tooling/managed-memory-launcher.js",
   "tooling/managed-windows-job-launcher.js",
 ] as const;
@@ -514,18 +658,81 @@ export function createStandaloneRuntimeProcessEntrypoints(
   ];
   return {
     ...createRuntimeProcessEntrypoints(currentModuleUrl),
-    ...Object.fromEntries(plugins.map(([name, entry]) => [`plugin:${name}`, entry])),
-    ...Object.fromEntries(
-      deploy.map((name) => [`deploy:${name}`, { distWorkerPath: `worker/${name}.mjs` }]),
-    ),
-    ...Object.fromEntries(
-      runtimeProcessStandaloneModules.map((name) => [`module:${name}`, { distWorkerPath: name }]),
-    ),
+    // Namespace projections share a packaged path; root descriptors retain their full types.
+    ...Object.fromEntries<{ distWorkerPath: string }>([
+      ...plugins.map(([name, entry]) => [`plugin:${name}`, entry] as const),
+      ...deploy.map((key) => [`deploy:${key}`, { distWorkerPath: `worker/${key}.mjs` }] as const),
+      ...standaloneModulePaths.map((id) => [`module:${id}`, { distWorkerPath: id }] as const),
+    ]),
   };
 }
 
 // Script assets execute in their destination runtime rather than a worker thread.
 export const runtimeProcessScriptEntrypoints = {
+  bunSqliteLibraryProbe: {
+    buildSource: "src/infra/bun-sqlite-library-probe.entry.ts",
+    sourceModule: "src/infra/bun-sqlite-library-probe.generated.ts",
+    sourceBinding: "BUN_SQLITE_LIBRARY_PROBE_SOURCE",
+    kind: "file",
+    fileName: "bun-sqlite-library-probe.mjs",
+    materialize: true,
+  },
+  packageCliNodeProbe: {
+    buildSource: "scripts/lib/package-cli-node-probe.entry.mjs",
+    sourceModule: "scripts/lib/package-cli-node-probe.generated.mjs",
+    sourceBinding: "PACKAGE_CLI_NODE_PROBE_SOURCE",
+    kind: "file",
+    fileName: "package-cli-node-probe.mjs",
+    materialize: true,
+  },
+  fsSafeNpmCliPreload: {
+    buildSource: "scripts/lib/fs-safe-npm-cli-preload.entry.mjs",
+    sourceModule: "scripts/lib/fs-safe-npm-cli-preload.generated.mjs",
+    sourceBinding: "FS_SAFE_NPM_CLI_PRELOAD_DATA_URL",
+    kind: "data-url",
+  },
+  repositoryPublicationRestoreRemote: {
+    sourceModule: "src/gateway/github-repository-publication-restore.ts",
+    sourceBinding: "RESTORE_PUBLICATION_INDEX_JS",
+    kind: "source",
+  },
+  nodeRuntimeProbe: {
+    buildSource: "src/infra/node-runtime-probe.entry.ts",
+    sourceModule: "src/infra/node-runtime-probe.generated.mjs",
+    sourceBinding: "NODE_RUNTIME_PROBE_SOURCE",
+    kind: "file",
+    fileName: "node-runtime-probe.mjs",
+    materialize: true,
+  },
+  daemonRuntimeProbe: {
+    buildSource: "src/infra/daemon-runtime-probe.entry.ts",
+    sourceModule: "src/infra/daemon-runtime-probe.generated.mjs",
+    sourceBinding: "DAEMON_RUNTIME_PROBE_SOURCE",
+    kind: "file",
+    fileName: "daemon-runtime-probe.mjs",
+    materialize: true,
+    runtimeEntrypoint: "daemonRuntimeProbe",
+  },
+  updateStateSizes: {
+    sourceModule: "src/infra/update-state-sizes.generated.mjs",
+    sourceBinding: "UPDATE_STATE_SIZES_SOURCE",
+    kind: "file",
+    fileName: "update-state-sizes.mjs",
+    materialize: true,
+    runtimeEntrypoint: "updateStateSizes",
+  },
+  updateNativeGate: {
+    sourceModule: "src/cli/update-cli/update-command-native-gate.generated.ts",
+    sourceBinding: "UPDATE_NATIVE_GATE_SOURCE",
+    kind: "file",
+    fileName: "update-native-gate.mjs",
+  },
+  managedUpdateHandoff: {
+    sourceModule: "src/infra/update-managed-service-handoff.ts",
+    sourceBinding: "HANDOFF_SCRIPT",
+    kind: "file",
+    fileName: "handoff.cjs",
+  },
   workspaceQuiescence: {
     sourceModule: "src/gateway/worker-environments/workspace-quiescence-scripts.ts",
     export: "workspaceQuiescenceArgv",

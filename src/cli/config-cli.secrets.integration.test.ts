@@ -14,21 +14,18 @@ import {
 const configRuntime = await import("../config/config.js");
 const { runConfigSet, runConfigUnset } = await import("./config-cli.js");
 const {
-  registeredRuntimeErrors: errors,
-  registeredRuntimeLogs: logs,
-  runRegisteredConfigCommand: invoke,
+  logs,
+  errors,
   withConfigFileHarness: withFile,
+  run,
+  set,
+  reject,
+  withConfig,
 } = useConfigCliIntegrationHarness();
 
 const read = (file: string) => fs.readFileSync(file, "utf8");
 const load = (file: string) => JSON5.parse(read(file));
 const readJson = (file: string) => JSON.parse(read(file));
-const run = (...args: string[]) => invoke(["config", ...args]);
-const set = (...args: string[]) => invoke(["config", "set", ...args]);
-const reject = (result: Promise<unknown>) =>
-  expect(result).rejects.toMatchObject({ name: "ExitError", code: 1 });
-const withConfig = (raw: string, visit: Parameters<typeof withFile>[2]) =>
-  withFile("config-cli-", raw, visit);
 
 function sourceMismatchConfig(
   options: {
@@ -126,6 +123,32 @@ async function withExecDryRunConfigHarness(
 }
 
 describe("config cli secrets integration", () => {
+  it("redacts inline env reads and preserves the values when saving the displayed map", async () => {
+    const vars = { REDACTION_TEST_INLINE: "synthetic-inline-value" };
+    const envSnapshot = captureEnv([...Object.keys(vars), "REDACTION_TEST_NEW"]);
+    try {
+      await withConfig(JSON.stringify({ env: { vars } }), async ({ configPath }) => {
+        for (const readPath of ["env", "env.vars", "env.vars.REDACTION_TEST_INLINE"]) {
+          await run("get", readPath, "--json");
+          expect(logs.at(-1)).toContain("__OPENCLAW_REDACTED__");
+          expect(logs.at(-1)).not.toContain(vars.REDACTION_TEST_INLINE);
+        }
+        await run("get", "env.vars.REDACTION_TEST_INLINE");
+        expect(logs.at(-1)?.trim()).toBe("__OPENCLAW_REDACTED__");
+        await run("get", "env.vars", "--json");
+        const displayed = JSON.parse(logs.at(-1)!);
+        await set(
+          "env.vars",
+          JSON.stringify({ ...displayed, REDACTION_TEST_NEW: "new" }),
+          "--strict-json",
+        );
+        expect(load(configPath).env.vars).toEqual({ ...vars, REDACTION_TEST_NEW: "new" });
+      });
+    } finally {
+      envSnapshot.restore();
+    }
+  });
+
   it.each([
     { name: "literal", token: "existing-gateway-token", redactedToken: "__OPENCLAW_REDACTED__" },
     {

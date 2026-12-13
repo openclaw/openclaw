@@ -1,5 +1,6 @@
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
+import tls from "node:tls";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createPluginRuntimeMock,
@@ -9,36 +10,24 @@ import {
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
+import { PROXY_FIXTURE_CERTIFICATE, PROXY_FIXTURE_KEY } from "openclaw/plugin-sdk/test-env";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { ircPlugin } from "./channel.js";
 import { connectIrcClient, type IrcClientOptions } from "./client.js";
 import { onIrcTestLine, startIrcTestServer as startServer } from "./irc-server.test-support.js";
+import { probeIrc } from "./probe.js";
 import { setIrcRuntime } from "./runtime.js";
 import type { CoreConfig } from "./types.js";
 
-const effectGate = vi.hoisted(() => ({
-  beforeInitiate: undefined as (() => Promise<void>) | undefined,
-}));
-vi.mock("openclaw/plugin-sdk/fetch-runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/fetch-runtime")>();
-  return {
-    ...actual,
-    captureEffectAuthority: () => {
-      const authority = actual.captureEffectAuthority();
-      const beforeInitiate = effectGate.beforeInitiate;
-      return beforeInitiate
-        ? {
-            ...authority,
-            initiate: async <T>(effect: () => T | Promise<T>) => {
-              await beforeInitiate();
-              return authority.initiate(effect);
-            },
-          }
-        : authority;
-    },
-  };
-});
+const effectGate = await vi.hoisted(async () =>
+  (
+    await import("../../test-support/effect-preparation.test-support.js")
+  ).createEffectPreparationGate(),
+);
+// mock-isolation: Share the export-preserving factory, but keep the preparation gate suite-local.
+vi.mock("openclaw/plugin-sdk/fetch-runtime", effectGate.mockRuntime);
 
 async function startIrcTestServer(onConnection: (socket: net.Socket) => void) {
   const server = await startServer(onConnection);
@@ -67,6 +56,7 @@ type LoopbackIrcServer = Awaited<ReturnType<typeof startLoopbackIrcServer>>;
 
 async function startLoopbackIrcServer(options?: {
   rejectInitialNick?: boolean;
+  register?: boolean;
   onLine?: (socket: net.Socket, line: string) => void;
 }) {
   const lines: string[] = [];
@@ -82,7 +72,7 @@ async function startLoopbackIrcServer(options?: {
       if (line.startsWith("QUIT :")) {
         quitReceived.resolve();
       }
-      if (line.startsWith("USER ")) {
+      if (line.startsWith("USER ") && options?.register !== false) {
         if (options?.rejectInitialNick) {
           awaitingFallbackNick = true;
           socket.write(":server 433 * bot :Nickname in use\r\n");
@@ -129,30 +119,6 @@ async function connectAfterNickCollision(nick: string): Promise<string> {
   return nickLines[1]!.slice("NICK ".length);
 }
 
-async function startHangingIrcServer() {
-  let acceptedCount = 0;
-  let closedCount = 0;
-  const socketClosed = createDeferred<void>();
-  const server = await startIrcTestServer((socket) => {
-    acceptedCount += 1;
-    socket.on("data", () => {});
-    socket.on("close", () => {
-      closedCount += 1;
-      socketClosed.resolve();
-    });
-  });
-  return {
-    ...server,
-    socketClosed: socketClosed.promise,
-    get acceptedCount() {
-      return acceptedCount;
-    },
-    get closedCount() {
-      return closedCount;
-    },
-  };
-}
-
 describe("irc client nickserv", () => {
   it("sends REGISTER after IDENTIFY when enabled with email", async () => {
     const result = await connectAndCollectRegistration({
@@ -177,7 +143,7 @@ describe("irc client nickserv", () => {
     const result = await connectAndCollectRegistration({
       nickserv: {
         service: "NickServ\n",
-        password: String.raw`pa\tss\new\x41` + "\r\nJOIN #bad",
+        password: String.raw`pa\tss\new\x41` + "\t\r\u0002\u007f\r\nJOIN #bad",
       },
     });
 
@@ -199,38 +165,77 @@ describe("irc client server password", () => {
 
 describe("irc client readiness timeout", () => {
   it("closes the socket when registration never becomes ready", async () => {
-    const server = await startHangingIrcServer();
+    const server = await startLoopbackIrcServer({ register: false });
     await expect(connectTestClient(server, { connectTimeoutMs: 50 })).rejects.toThrow(
       /IRC connect/,
     );
     await withTimeout(server.socketClosed, 1000, "timed-out IRC socket close");
-    expect(server.acceptedCount).toBeGreaterThanOrEqual(1);
-    expect(server.closedCount).toBeGreaterThanOrEqual(1);
     expect(server.openSocketCount()).toBe(0);
   });
 });
 
 describe("irc client fallback nick", () => {
-  it("produces unique fallback nicks across sequential collisions", async () => {
-    const first = await connectAfterNickCollision("bot");
-    const second = await connectAfterNickCollision("bot");
-    const third = await connectAfterNickCollision("bot");
-    expect(first).toMatch(/^bot_\d*$/);
-    expect(second).toMatch(/^bot_\d+$/);
-    expect(third).toMatch(/^bot_\d+$/);
-    expect(new Set([first, second, third]).size).toBe(3);
+  it("probes a connected account when NICKLEN=9 arrives after registration", async () => {
+    const nicks = new Set<string>();
+    const rejectedNicks: string[] = [];
+    const probeClosed = createDeferred<void>();
+    const server = await startIrcTestServer((socket) => {
+      let nick = "";
+      let userReceived = false;
+      socket.on("close", () => {
+        nicks.delete(nick);
+        if (nick !== "openclaw9") {
+          probeClosed.resolve();
+        }
+      });
+      onIrcTestLine(socket, (line) => {
+        if (line.startsWith("NICK ")) {
+          const candidate = line.slice("NICK ".length);
+          if (candidate.length > 9) {
+            rejectedNicks.push(candidate);
+            socket.write(`:server 432 * ${candidate} :Nickname too long\r\n`);
+            return;
+          }
+          if (nicks.has(candidate)) {
+            socket.write(`:server 433 * ${candidate} :Nickname in use\r\n`);
+            return;
+          }
+          nick = candidate;
+          nicks.add(nick);
+        } else if (line.startsWith("USER ")) {
+          userReceived = true;
+        } else if (line === "QUIT :probe") {
+          socket.end();
+          return;
+        }
+        if (nick && userReceived) {
+          socket.write(`:server 001 ${nick} :welcome\r\n`);
+          socket.write(`:server 005 ${nick} NICKLEN=9 :are supported\r\n`);
+        }
+      });
+    });
+    const existing = await connectTestClient(server, { nick: "openclaw9" });
+    const result = await probeIrc({
+      channels: {
+        irc: { host: "127.0.0.1", port: server.port, tls: false, nick: existing.nick },
+      },
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.ok).toBe(true);
+    expect(rejectedNicks.length).toBeGreaterThan(0);
+    await withTimeout(probeClosed.promise, 1000, "IRC probe close");
+    expect(existing.isReady()).toBe(true);
+    expect(nicks).toEqual(new Set(["openclaw9"]));
+    expect(server.openSocketCount()).toBe(1);
   });
 
-  it("falls back to openclaw when a colliding nick is entirely special characters", async () => {
-    const nick = await connectAfterNickCollision("!!!");
-    expect(nick).toMatch(/^openclaw_\d*$/);
-  });
-
-  it("truncates a long fallback nick to 30 characters", async () => {
-    const longNick = "a".repeat(50);
-    const nick = await connectAfterNickCollision(longNick);
+  it.each([
+    ["!!!", /^openclaw_\d*$/],
+    ["a".repeat(29), /^a+_\d*$/],
+  ] as const)("normalizes and bounds fallback for %s", async (initial, expected) => {
+    const nick = await connectAfterNickCollision(initial);
     expect(nick.length).toBeLessThanOrEqual(30);
-    expect(nick).toMatch(/^a+_\d*$/);
+    expect(nick).toMatch(expected);
   });
 });
 
@@ -238,17 +243,18 @@ async function collectPrivmsgBodies(
   server: LoopbackIrcServer,
   text: string,
   messageChunkMaxChars?: number,
+  target = "#general",
 ): Promise<string[]> {
   const client = await connectTestClient(server, {
     connectTimeoutMs: 5000,
     messageChunkMaxChars,
   });
-  await client.sendPrivmsg("#general", text);
+  await client.sendPrivmsg(target, text);
   client.quit("test complete");
   await withTimeout(server.quitReceived, 5000, "IRC PRIVMSG output");
   return server.lines
-    .filter((line) => line.startsWith("PRIVMSG #general :"))
-    .map((line) => line.slice("PRIVMSG #general :".length));
+    .filter((line) => line.startsWith(`PRIVMSG ${target} :`))
+    .map((line) => line.slice(`PRIVMSG ${target} :`.length));
 }
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -257,17 +263,17 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 // that relayed line, so measure it with the longest user@host a server can give us.
 const RELAY_PREFIX = `:bot!${"u".repeat(11)}@${"h".repeat(63)} `;
 
-function maxRelayedLineBytes(bodies: string[]): number {
+function maxRelayedLineBytes(bodies: string[], target = "#general"): number {
   return Math.max(
     ...bodies.map((body) =>
-      Buffer.byteLength(`${RELAY_PREFIX}PRIVMSG #general :${body}\r\n`, "utf8"),
+      Buffer.byteLength(`${RELAY_PREFIX}PRIVMSG ${target} :${body}\r\n`, "utf8"),
     ),
   );
 }
 
 describe("irc client PRIVMSG chunking on the wire", () => {
   afterEach(() => {
-    effectGate.beforeInitiate = undefined;
+    effectGate.prepare = undefined;
   });
   const refusal = new PlatformMessageNotDispatchedError("authority ended", {
     cause: new Error("scheduled sender retired"),
@@ -275,7 +281,7 @@ describe("irc client PRIVMSG chunking on the wire", () => {
   it("admits all raw chunks before sending the message", async () => {
     const server = await startLoopbackIrcServer();
     let attempts = 0;
-    effectGate.beforeInitiate = async () => {
+    effectGate.prepare = async () => {
       if (++attempts > 1) {
         throw refusal;
       }
@@ -289,7 +295,7 @@ describe("irc client PRIVMSG chunking on the wire", () => {
 
   it("preserves an admission refusal without sending any raw chunks", async () => {
     const server = await startLoopbackIrcServer();
-    effectGate.beforeInitiate = async () => {
+    effectGate.prepare = async () => {
       throw refusal;
     };
     const client = await connectTestClient(server, { messageChunkMaxChars: 3 });
@@ -341,8 +347,45 @@ describe("irc client PRIVMSG chunking on the wire", () => {
     ]);
   });
 
+  it.each(
+    ["x", "漢", "😀", "👨‍👩‍👧‍👦"].flatMap((unit) =>
+      ["#short", `#${"t".repeat(49)}`].flatMap((target) =>
+        [65, 500].flatMap((limit) => {
+          const payloadBytes = 512 - maxRelayedLineBytes([""], target);
+          const capacity = Math.min(
+            Math.floor(limit / unit.length),
+            Math.floor(payloadBytes / Buffer.byteLength(unit, "utf8")),
+          );
+          return [capacity - 1, capacity, capacity * 2 + 1].map((count) => ({
+            unit,
+            target,
+            limit,
+            count,
+            multipleChunks: count > capacity,
+          }));
+        }),
+      ),
+    ),
+  )(
+    "preserves $count $unit units for $target at cap $limit",
+    async ({ unit, target, limit, count, multipleChunks }) => {
+      const server = await startLoopbackIrcServer();
+      const text = unit.repeat(count);
+      const bodies = await collectPrivmsgBodies(server, text, limit, target);
+      expect(bodies.join("")).toBe(text);
+      expect(maxRelayedLineBytes(bodies, target)).toBeLessThanOrEqual(512);
+      for (const body of bodies) {
+        expect(body.length).toBeGreaterThan(0);
+        expect(body.length).toBeLessThanOrEqual(limit);
+        expect(body).toBe(unit.repeat(body.length / unit.length));
+      }
+      if (multipleChunks) {
+        expect(bodies.length).toBeGreaterThanOrEqual(3);
+      }
+    },
+  );
+
   it.each<[string, string, number?, string[]?, string?]>([
-    ["emoji byte limit", "😀".repeat(300)],
     [
       "joined emoji at the character cap",
       `${"x".repeat(348)}👨‍👩‍👧‍👦tail`,
@@ -395,23 +438,17 @@ describe("irc client inbound line bound", () => {
     return { client, errors, lines, disconnected: disconnected.promise };
   }
 
-  it("drops a peer that never terminates a line and reports a disconnect", async () => {
-    const server = await startFloodServer("A".repeat(256 * 1024));
-    const { client, errors, disconnected } = await connectToFlood(server);
-    await withTimeout(disconnected, 2000, "IRC disconnect after unterminated flood");
+  it.each([
+    ["unterminated", "A".repeat(256 * 1024)],
+    ["terminated", `:peer!test@example.com PRIVMSG bot :${"B".repeat(64 * 1024)}\r\n`],
+  ])("drops an oversized %s line without dispatch", async (_kind, payload) => {
+    const server = await startFloodServer(payload);
+    const { client, errors, lines, disconnected } = await connectToFlood(server);
+    await withTimeout(disconnected, 2000, "IRC oversized-line disconnect");
     await withTimeout(server.socketClosed, 2000, "IRC peer socket close");
     expect(errors.some((error) => error.message.includes("longer than"))).toBe(true);
     expect(client.isReady()).toBe(false);
     expect(server.openSocketCount()).toBe(0);
-  });
-
-  it("drops a peer that sends an oversized terminated line", async () => {
-    const server = await startFloodServer(
-      `:peer!test@example.com PRIVMSG bot :${"B".repeat(64 * 1024)}\r\n`,
-    );
-    const { errors, lines, disconnected } = await connectToFlood(server);
-    await withTimeout(disconnected, 2000, "IRC disconnect after oversized line");
-    expect(errors.some((error) => error.message.includes("longer than"))).toBe(true);
     expect(lines).toEqual([]);
   });
 
@@ -439,7 +476,7 @@ describe("irc client inbound line bound", () => {
 
 describe("irc client liveness", () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date", "performance"] });
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -482,33 +519,32 @@ describe("irc client liveness", () => {
     };
   }
 
-  it("drops a connection whose server goes silent and reports one disconnect", async ({
-    signal,
-  }) => {
-    const peer = await connectToQuietServer(false);
-    await vi.advanceTimersByTimeAsync(120_000);
-    await withinTest(peer.pingReceived, signal);
-    expect(peer.client.isReady()).toBe(true);
-
-    await vi.advanceTimersByTimeAsync(120_000);
-    await withinTest(peer.disconnected, signal);
-    expect(peer.onError).toHaveBeenCalledExactlyOnceWith(
-      new Error("IRC server sent nothing for 240s; reconnecting"),
+  describe.each([0, 600_000, -3_600_000])("wall-clock step %dms", (step) => {
+    it.for([false, true])(
+      "checks silence and PONG recovery (answers PING: %s)",
+      async (answerPing, { signal }) => {
+        const peer = await connectToQuietServer(answerPing);
+        vi.setSystemTime(Date.now() + step);
+        await vi.advanceTimersByTimeAsync(120_000);
+        await withTimeout(answerPing ? peer.pongReceived : peer.pingReceived, 1000, "PING");
+        expect(peer.client.isReady()).toBe(true);
+        await vi.advanceTimersByTimeAsync(120_000);
+        if (answerPing) {
+          expect(peer.onDisconnect).not.toHaveBeenCalled();
+          expect(peer.onError).not.toHaveBeenCalled();
+          expect(peer.client.isReady()).toBe(true);
+        } else {
+          await withinTest(peer.disconnected, signal);
+          expect(peer.onError).toHaveBeenCalledExactlyOnceWith(
+            new Error("IRC server sent nothing for 240s; reconnecting"),
+          );
+          expect(peer.client.isReady()).toBe(false);
+          expect(vi.getTimerCount()).toBe(0);
+          await vi.advanceTimersByTimeAsync(240_000);
+          expect(peer.onDisconnect).toHaveBeenCalledTimes(1);
+        }
+      },
     );
-    expect(peer.client.isReady()).toBe(false);
-    expect(vi.getTimerCount()).toBe(0);
-    await vi.advanceTimersByTimeAsync(240_000);
-    expect(peer.onDisconnect).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps a quiet connection whose server answers PING", async ({ signal }) => {
-    const peer = await connectToQuietServer(true);
-    await vi.advanceTimersByTimeAsync(120_000);
-    await withinTest(peer.pongReceived, signal);
-    await vi.advanceTimersByTimeAsync(150_000);
-    expect(peer.onDisconnect).not.toHaveBeenCalled();
-    expect(peer.onError).not.toHaveBeenCalled();
-    expect(peer.client.isReady()).toBe(true);
   });
 
   it.for(["quit", "close", "abort"] as const)(
@@ -531,6 +567,76 @@ describe("irc client liveness", () => {
       expect(peer.client.isReady()).toBe(false);
     },
   );
+});
+
+describe("irc client TLS record error", () => {
+  let originalCertificates: string[];
+  beforeEach(() => {
+    originalCertificates = tls.getCACertificates("default");
+    tls.setDefaultCACertificates([...originalCertificates, PROXY_FIXTURE_CERTIFICATE]);
+  });
+  afterEach(() => {
+    tls.setDefaultCACertificates(originalCertificates);
+  });
+
+  // A TCP relay in front of a TLS IRC server; it forwards ciphertext and holds no TLS key.
+  async function startTlsIrcServerBehindRelay() {
+    const sockets = new Set<net.Socket>();
+    const track = (socket: net.Socket) => {
+      sockets.add(socket);
+      socket.on("error", () => {});
+    };
+    const ircServer = tls.createServer(
+      { key: PROXY_FIXTURE_KEY, cert: PROXY_FIXTURE_CERTIFICATE },
+      (socket) => {
+        track(socket);
+        socket.setEncoding("utf8");
+        onIrcTestLine(socket, (line) => {
+          if (line.startsWith("USER ")) {
+            socket.write(":server 001 bot :welcome\r\n");
+          }
+        });
+      },
+    );
+    const ircPort = await listenOnLoopback(ircServer);
+    const clientSide = createDeferred<net.Socket>();
+    const relay = net.createServer((socket) => {
+      const serverSide = net.connect({ host: "127.0.0.1", port: ircPort });
+      track(socket);
+      track(serverSide);
+      socket.pipe(serverSide).pipe(socket);
+      clientSide.resolve(socket);
+    });
+    const port = await listenOnLoopback(relay);
+    onTestFinished(() => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      relay.close();
+      ircServer.close();
+    });
+    return { port, clientSide: clientSide.promise };
+  }
+
+  it("drops a registered connection when a record fails authentication", async ({ signal }) => {
+    const relay = await startTlsIrcServerBehindRelay();
+    const onError = vi.fn();
+    const disconnected = createDeferred<void>();
+    const onDisconnect = vi.fn(() => disconnected.resolve());
+    const client = await connectTestClient(relay, { tls: true, onError, onDisconnect });
+    expect(client.isReady()).toBe(true);
+
+    // Well-formed application-data header whose body is not ciphertext under the session key.
+    const clientSide = await relay.clientSide;
+    clientSide.write(
+      Buffer.concat([Buffer.from([0x17, 0x03, 0x03, 0x00, 0x20]), Buffer.alloc(32, "A")]),
+    );
+
+    await withinTest(disconnected.promise, signal);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+    expect(client.isReady()).toBe(false);
+  });
 });
 
 describe("irc client inbound CTCP", () => {
@@ -586,9 +692,24 @@ describe("IRC formatted text on the wire", () => {
   let cfg: CoreConfig;
   const messages = () => server.lines.filter((line) => line.startsWith(prefix));
   const send = async (text: string, options: SendOptions = {}) => {
-    const results = await sendFormattedIrcText({ cfg, to: "#room", text, ...options });
+    const onDeliveryResult = vi.fn(),
+      onPlatformSendDispatch = vi.fn();
+    const results = await sendFormattedIrcText({
+      cfg,
+      to: "#room",
+      text,
+      onDeliveryResult,
+      onPlatformSendDispatch,
+      ...options,
+    });
     await server.socketClosed;
     expect(results).toHaveLength(messages().length);
+    for (const callback of [onDeliveryResult, onPlatformSendDispatch]) {
+      expect(callback).toHaveBeenCalledTimes(results.length);
+    }
+    for (const command of ["USER ", "JOIN #room", "QUIT :"]) {
+      expect(server.lines.filter((line) => line.startsWith(command))).toHaveLength(1);
+    }
     expect(server.openSocketCount()).toBe(0);
     return results;
   };
@@ -620,17 +741,16 @@ describe("IRC formatted text on the wire", () => {
     expect(core.channel.activity.record).not.toHaveBeenCalled();
     expect(server.openSocketCount()).toBe(0);
   });
-
   it("sends literal backslash sequences unchanged with a reply reference", async () => {
-    const results = await send(String.raw`Run C:\tools\new.exe or printf("%d\n") with \x41`, {
-      replyToId: "parent-1",
-    });
+    const results = await send(
+      String.raw`Run C:\tools\new.exe or printf("%d\n") with \x41` + "\tName\rState\ndocs\tready",
+      { replyToId: "parent-1" },
+    );
     expect(server.lines.filter((line) => line.startsWith("PRIVMSG "))).toEqual([
-      String.raw`PRIVMSG #room :Run C:\tools\new.exe or printf("%d\n") with \x41  [reply:parent-1]`,
+      String.raw`PRIVMSG #room :Run C:\tools\new.exe or printf("%d\n") with \x41 Name State docs ready  [reply:parent-1]`,
     ]);
     expect(results[0]?.receipt?.replyToId).toBe("parent-1");
   });
-
   it.each([
     ["code", "PRIVMSG #room :| Name | State | | ---- | ----- | | docs | ready |"],
     ["bullets", "PRIVMSG #room :docs \u2022 State: ready"],
@@ -652,7 +772,6 @@ describe("IRC formatted text on the wire", () => {
         .map((line) => line.slice(prefix.length))
         .join(" "),
     ).toBe(expected);
-    expect(server.lines.filter((line) => line.startsWith("USER "))).toHaveLength(1);
   });
 
   it.each([

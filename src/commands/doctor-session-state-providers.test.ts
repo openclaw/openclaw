@@ -10,6 +10,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { DoctorSessionRouteStateOwner } from "../plugins/doctor-session-route-state-owner-types.js";
 import type * as PluginLoader from "../plugins/loader.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
@@ -35,7 +36,7 @@ const routeOwners = owners.map(([id, label, providerIds, runtimeIds, cliSessionK
 }));
 const codexOwner = routeOwners[0]!;
 const anthropicOwner = routeOwners[2]!;
-const ownerState = vi.hoisted(() => ({ owners: [] as Array<Record<string, unknown>> }));
+const ownerState = vi.hoisted(() => ({ owners: [] as DoctorSessionRouteStateOwner[] }));
 const runtimeState = vi.hoisted(() => ({
   registered: true,
   supported: true,
@@ -78,13 +79,6 @@ vi.mock("../plugins/loader.js", async () => ({
   },
 }));
 
-vi.mock("../plugins/doctor-contract-registry.js", async () => ({
-  ...(await vi.importActual<typeof import("../plugins/doctor-contract-registry.js")>(
-    "../plugins/doctor-contract-registry.js",
-  )),
-  listPluginDoctorSessionRouteStateOwners: vi.fn(() => ownerState.owners),
-}));
-
 async function runDoctor(params: {
   agentId?: string;
   cfg?: OpenClawConfig;
@@ -115,6 +109,7 @@ async function runDoctor(params: {
     agentId: params.agentId,
     cfg: params.cfg ?? {},
     env: {},
+    owners: ownerState.owners,
   });
   Object.entries(params.store).forEach(([key, row]) => scanner.scanEntry(key, row));
   await runPluginSessionStateDoctorRepairs({
@@ -148,7 +143,7 @@ function modelConfig(primary: string, fallbacks?: string[]): OpenClawConfig {
   return { agents: { defaults: { model: { primary, ...(fallbacks ? { fallbacks } : {}) } } } };
 }
 
-function codexEntry(patch: Record<string, unknown> = {}) {
+function codexEntry(patch: Record<string, unknown>) {
   return entry({
     providerOverride: "openai-codex",
     modelOverride: "gpt-5.4",
@@ -196,16 +191,14 @@ it("skips unrelated recovery metadata and valid locked harness rows", async () =
   expect(result.confirmRuntimeRepair).not.toHaveBeenCalled();
 });
 
-it.each([
-  {},
-  {
-    cliSessionBindings: { "claude-cli": { sessionId: "Canonical-ID" } },
-    cliSessionIds: { "claude-cli": "Map-ID" },
-  },
-])("clears conversation state without leaving a migration source (%j)", async (binding) => {
+it("clears conversation state without leaving a migration source", async () => {
   ownerState.owners = [anthropicOwner];
   const result = await runEntry(
-    entry({ ...binding, claudeCliSessionId: "Obsolete-ID" }),
+    entry({
+      cliSessionBindings: { "claude-cli": { sessionId: "Canonical-ID" } },
+      cliSessionIds: { "claude-cli": "Map-ID" },
+      claudeCliSessionId: "Obsolete-ID",
+    }),
     modelConfig("openai/gpt-5.5"),
   );
 
@@ -329,7 +322,6 @@ it.each([
   ["unsupported harness", "openai", "codex", "gpt-5.4", false],
   ["CLI", "anthropic", "claude-cli", "claude-sonnet-4-6", true],
   ["CLI", "anthropic", "claude-cli", "claude-sonnet-4-6", false],
-  ["CLI", "google", "google-gemini-cli", "gemini-2.5-pro", true],
 ] as const)(
   "%s preserves model %s/%s (%s), runtime available=%s",
   async (kind, provider, runtime, model, available) => {
@@ -377,6 +369,86 @@ it("clears ignored legacy claude-cli residue after switching to openai-codex", a
   );
   expect(result.row).not.toHaveProperty("agentRuntimeOverride");
 });
+
+it.each([
+  "legacy map",
+  "exact policy",
+  "provider wildcard",
+  "unrestricted policy",
+  "without origin",
+])("preserves an automatic child selection allowed by %s", async (policy) => {
+  const cfg = modelConfig("openai/example-primary");
+  cfg.agents!.defaults!.models = {
+    "openai/example-primary": {},
+    "openai/example-secondary": {},
+  };
+  if (policy === "exact policy") {
+    cfg.agents!.defaults!.modelPolicy = { allow: ["openai/example-secondary"] };
+  } else if (policy === "provider wildcard") {
+    cfg.agents!.defaults!.modelPolicy = { allow: ["openai/*"] };
+  } else if (policy === "unrestricted policy") {
+    cfg.agents!.defaults!.modelPolicy = { allow: [] };
+  }
+  const selected = entry({
+    providerOverride: "openai",
+    modelOverride: "example-secondary",
+    modelOverrideSource: "auto",
+    ...(policy === "without origin"
+      ? {}
+      : {
+          modelOverrideFallbackOriginProvider: "openai",
+          modelOverrideFallbackOriginModel: "example-secondary",
+        }),
+  });
+
+  const result = await runEntry(selected, cfg);
+
+  expect(result.row).toEqual(selected);
+  expect(result.warnings).toEqual([]);
+  expect(result.confirmRuntimeRepair).not.toHaveBeenCalled();
+});
+
+it.each(["no policy", "default restriction", "agent restriction", "active fallback"])(
+  "still repairs automatic routing with %s",
+  async (policy) => {
+    const cfg = modelConfig("openai/example-primary");
+    if (policy !== "no policy") {
+      cfg.agents!.defaults!.models = {
+        "openai/example-primary": {},
+        "openai/example-secondary": {},
+      };
+    }
+    if (policy === "default restriction") {
+      cfg.agents!.defaults!.modelPolicy = { allow: ["openai/example-primary"] };
+    } else if (policy === "agent restriction") {
+      cfg.agents!.entries = { main: { modelPolicy: { allow: ["openai/example-primary"] } } };
+    }
+
+    const result = await runEntry(
+      entry({
+        providerOverride: "openai",
+        modelOverride: "example-secondary",
+        modelOverrideSource: "auto",
+        modelOverrideFallbackOriginProvider: "openai",
+        modelOverrideFallbackOriginModel:
+          policy === "active fallback" ? "example-primary" : "example-secondary",
+      }),
+      cfg,
+    );
+
+    expect(result.confirmRuntimeRepair).toHaveBeenCalledOnce();
+    expect(result.warnings.join("\n")).toContain("stale OpenAI session routing state");
+    for (const key of [
+      "providerOverride",
+      "modelOverride",
+      "modelOverrideSource",
+      "modelOverrideFallbackOriginProvider",
+      "modelOverrideFallbackOriginModel",
+    ]) {
+      expect(result.row).not.toHaveProperty(key);
+    }
+  },
+);
 
 it.each(["user", "configured"] as const)("preserves %s owner model choices", async (choice) => {
   const selected = codexEntry({ modelOverrideSource: choice === "user" ? "user" : "auto" });

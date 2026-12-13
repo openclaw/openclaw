@@ -20,9 +20,9 @@ export type OpenClawPluginApiWithoutFacades = Omit<OpenClawPluginApi, keyof Plug
   PluginApiFacadeSource;
 
 const identitySensitiveRegistrations = new Set([
-  "registerCompactionProvider",
   "registerDecisionProvider",
   "registerGatewayAccessPolicy",
+  "registerRepositoryIntegration",
   "registerHttpRoute",
   "registerImageGenerationProvider",
   "registerMediaUnderstandingProvider",

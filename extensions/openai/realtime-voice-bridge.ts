@@ -14,7 +14,7 @@ import {
   isRecord,
   readStringField,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import WebSocket from "ws";
+import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import {
   readRealtimeErrorDetail,
@@ -26,7 +26,6 @@ import {
   OPENAI_REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX,
   OPENAI_REALTIME_NO_ACTIVE_RESPONSE_CANCEL_ERROR,
   OPENAI_REALTIME_DEFAULT_MODEL,
-  OPENAI_REALTIME_API_KEY_REQUIRED,
   OPENAI_REALTIME_CONFIGURED_API_KEY_REJECTED,
   OPENAI_REALTIME_PLATFORM_AUTH_REQUIRED,
   OPENAI_REALTIME_SIDEBAND_STARTUP_MAX_BYTES,
@@ -220,15 +219,17 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
     | Promise<{ url: string; headers: Record<string, string> }> {
     const cfg = this.config;
     const model = cfg.model ?? OPENAI_REALTIME_DEFAULT_MODEL;
-    if (cfg.azureEndpoint && cfg.azureDeployment) {
+    if (cfg.azureEndpoint) {
       const apiKey = requireOpenAIRealtimeApiKey(cfg.apiKey);
+      this.azureRealtimeApi = cfg.azureApiVersion ? "preview" : "ga";
       const base = cfg.azureEndpoint
         .replace(/\/$/, "")
         .replace(/^http(s?):/, (_, secure: string) => `ws${secure}:`);
-      const apiVersion = cfg.azureApiVersion ?? "2024-10-01-preview";
-      const url = `${base}/openai/realtime?api-version=${apiVersion}&deployment=${encodeURIComponent(
-        cfg.azureDeployment,
-      )}`;
+      // Explicit preview configurations retain their original URL and wire contract.
+      const url =
+        this.azureRealtimeApi === "preview"
+          ? `${base}/openai/realtime?api-version=${cfg.azureApiVersion}&deployment=${encodeURIComponent(cfg.azureDeployment ?? model)}`
+          : `${base.replace(/\/openai(?:\/v1)?$/i, "")}/openai/v1/realtime?model=${encodeURIComponent(cfg.azureDeployment ?? model)}`;
       return {
         url,
         headers: resolveOpenAIRealtimeRequestHeaders(
@@ -244,14 +245,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       const directApiKey = resolveOpenAIRealtimeSecretInput(cfg.apiKey);
       if (!directApiKey) {
         throw new Error(OPENAI_REALTIME_PLATFORM_AUTH_REQUIRED);
-      }
-      return this.resolveApiKeyConnectionParams(directApiKey, model);
-    }
-
-    if (cfg.azureEndpoint) {
-      const directApiKey = resolveOpenAIRealtimeSecretInput(process.env.OPENAI_API_KEY);
-      if (!directApiKey) {
-        throw new Error(OPENAI_REALTIME_API_KEY_REQUIRED);
       }
       return this.resolveApiKeyConnectionParams(directApiKey, model);
     }
@@ -291,11 +284,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
         : [];
       endpoint.search = [...query, `model=${encodeURIComponent(model)}`].join("&");
       url = endpoint.toString();
-    } else if (cfg.azureEndpoint) {
-      const base = cfg.azureEndpoint
-        .replace(/\/$/, "")
-        .replace(/^http(s?):/, (_, secure: string) => `ws${secure}:`);
-      url = `${base}/v1/realtime?model=${encodeURIComponent(model)}`;
     } else {
       url = cfg.callId
         ? buildOpenAIRealtimeSidebandUrl(cfg.callId)
@@ -392,6 +380,20 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       isOpenAIRealtimeMaxSessionDurationError(readRealtimeErrorDetail(event.error))
     ) {
       this.rotateExpiredSession();
+      return;
+    }
+    const providerError = event.type === "error" ? asOptionalObjectRecord(event.error) : undefined;
+    if (
+      providerError?.code === "conversation_already_has_active_response" &&
+      providerError.event_id == null &&
+      this.responseActive &&
+      this.manualResponseCreateEventId === null &&
+      this.standaloneSpeechEventId === null
+    ) {
+      // A relay can request another response after server turn detection already started one.
+      this.config.logger.debug?.(
+        "OpenAI realtime ignored a duplicate create for an active response",
+      );
       return;
     }
     if (event.type === "response.done") {
@@ -526,15 +528,15 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
 
       case "error": {
         const detail = readRealtimeErrorDetail(event.error);
-        const error = isRecord(event.error) ? event.error : undefined;
         // Validation errors can omit event_id. The response parameter still belongs
         // to our single pending create; an explicit id always overrides that evidence.
+        const initiatingEventId = readStringField(providerError, "event_id");
         const rejectedEventId =
-          readStringField(asOptionalObjectRecord(event.error), "event_id") ??
+          initiatingEventId ??
           (this.responseCreateState === "in-flight" &&
-          error?.type === "invalid_request_error" &&
-          typeof error.param === "string" &&
-          (error.param === "response" || error.param.startsWith("response."))
+          providerError?.type === "invalid_request_error" &&
+          typeof providerError.param === "string" &&
+          (providerError.param === "response" || providerError.param.startsWith("response."))
             ? (this.manualResponseCreateEventId ?? this.standaloneSpeechEventId)
             : undefined);
         const rejectsStandaloneSpeech =
@@ -554,8 +556,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
         }
         const rejectsManualResponseCancel =
           this.manualResponseCancelEventId !== null &&
-          readStringField(asOptionalObjectRecord(event.error), "event_id") ===
-            this.manualResponseCancelEventId;
+          initiatingEventId === this.manualResponseCancelEventId;
         if (detail === OPENAI_REALTIME_NO_ACTIVE_RESPONSE_CANCEL_ERROR) {
           if (!rejectsManualResponseCancel) {
             return;

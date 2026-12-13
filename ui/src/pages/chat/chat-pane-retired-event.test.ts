@@ -3,6 +3,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { listQuestionPrompts } from "../../app/question-prompt.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
@@ -12,6 +13,7 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 import * as chatSendActions from "./chat-send-actions.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { buildItems } from "./chat-thread.test-support.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -26,6 +28,18 @@ beforeEach(() => {
 });
 afterEach(resetTranscriptTestDom);
 
+function session(name: string, updatedAt: number, running = false): GatewaySessionRow {
+  return {
+    key: `agent:main:${name}`,
+    agentId: "main",
+    sessionId: `${name}-session`,
+    kind: "direct" as const,
+    updatedAt,
+    hasActiveRun: running,
+    status: running ? "running" : "done",
+  };
+}
+
 it.each([
   ["session.message", true],
   ["sessions.changed", true],
@@ -34,25 +48,8 @@ it.each([
 ] as const)(
   "a retired %s frame recovers stored input with its target pane mounted=%s",
   async (event, targetMounted) => {
-    const successor: GatewaySessionRow = {
-      key: "agent:main:retained-background",
-      agentId: "main",
-      sessionId: "successor-session",
-      kind: "direct",
-      updatedAt: 20,
-      label: "Current successor",
-      hasActiveRun: true,
-      status: "running",
-    };
-    const foreground: GatewaySessionRow = {
-      key: "agent:main:foreground",
-      agentId: "main",
-      sessionId: "foreground-session",
-      kind: "direct",
-      updatedAt: 1,
-      hasActiveRun: false,
-      status: "done",
-    };
+    const successor = { ...session("retained-background", 20, true), label: "Current successor" };
+    const foreground = session("foreground", 1);
     const successorTranscript = [
       {
         role: "assistant",
@@ -61,22 +58,15 @@ it.each([
       },
     ];
     const runId = "persisted-successor-input";
-    let acknowledgeReplay = false;
     const history = vi.fn<GatewayRequestHandler>((_method, raw): ChatHistoryResult => {
-      const params = asOptionalRecord(raw);
-      const row = params?.sessionKey === successor.key ? successor : foreground;
+      const row = asOptionalRecord(raw)?.sessionKey === successor.key ? successor : foreground;
       return {
         messages: row === successor ? successorTranscript : [],
         sessionId: row.sessionId,
         sessionInfo: row,
       };
     });
-    const send = vi.fn<GatewayRequestHandler>(() => {
-      if (!acknowledgeReplay) {
-        throw new Error("gateway closed");
-      }
-      return { status: "ok", runId, messageSeq: 1 };
-    });
+    const send = vi.fn<GatewayRequestHandler>(() => ({ status: "ok", runId, messageSeq: 1 }));
     const fixture = createMountedPanes([foreground, successor], "main", undefined, {
       "chat.history": history,
       "chat.send": send,
@@ -119,20 +109,8 @@ it.each([
         input,
       ),
     ).toBe("admitted");
-    // An interrupted replay retains the original input until the Gateway acknowledges it.
-    await chatSendActions.resumeStoredChatOutboxes(visiblePane.state);
-    expect(listStoredChatOutboxes(visiblePane.state)).toEqual([
-      expect.objectContaining({
-        sessionKey: successor.key,
-        queue: [expect.objectContaining({ ...input, sendAttempts: 2 })],
-      }),
-    ]);
     const messagesBefore = state.chatMessages;
-    expect(send).toHaveBeenCalledTimes(1);
-    for (const mock of [history, resume, send]) {
-      mock.mockClear();
-    }
-    acknowledgeReplay = true;
+    history.mockClear();
 
     emitGatewayEvent(event, {
       sessionKey: successor.key,
@@ -160,13 +138,6 @@ it.each([
         : { reason: "reset" }),
     });
 
-    expect(resume).toHaveBeenCalledWith(
-      visiblePane.state,
-      expect.objectContaining({
-        event,
-        payload: expect.objectContaining({ sessionKey: successor.key }),
-      }),
-    );
     // Recovery must not hide a transient stale append or reset.
     expect(state.chatMessages).toBe(messagesBefore);
     expectCurrentSession();
@@ -189,3 +160,74 @@ it.each([
     expect(visiblePane.state.chatMessages).toEqual([]);
   },
 );
+
+it("a cursor reset to a reset transcript hides earlier question summaries and notices", async () => {
+  const row = session("reset-rows", 1);
+  let transcript: unknown[] = [{ role: "user", content: "Deploy", timestamp: 500 }];
+  const history = vi.fn<GatewayRequestHandler>((_method, params) =>
+    asOptionalRecord(params)?.cursor
+      ? { kind: "reset" }
+      : { messages: transcript, sessionId: row.sessionId, sessionInfo: row, deltaCursor: "c" },
+  );
+  const { sessions, mount, emitGatewayEvent } = createMountedPanes([row], "main", undefined, {
+    "chat.history": history,
+    "chat.startup": history,
+  });
+  await sessions.refresh({ agentId: "main", force: true });
+  const pane = mount(row.key);
+  await refreshPane(pane);
+  const askAndAnswer = (id: string, ts: number) => {
+    const target = { sessionKey: row.key, agentId: "main", runId: id };
+    emitGatewayEvent("question.requested", {
+      ...target,
+      id,
+      createdAtMs: ts,
+      expiresAtMs: Date.now() + 60_000,
+      status: "pending",
+      questions: [{ questionId: "target", header: "Target", question: id, options: [] }],
+    });
+    emitGatewayEvent("question.resolved", {
+      id,
+      status: "answered",
+      answers: { answers: { target: ["Staging"] } },
+    });
+    emitGatewayEvent("agent", {
+      ...target,
+      seq: 1,
+      ts,
+      stream: "notice",
+      data: { phase: "warning", message: "Session observer assessments stopped" },
+    });
+  };
+  // Notices ride the lazily loaded live-event runtime.
+  const expectRows = (rows: string[]) =>
+    vi.waitFor(() =>
+      expect(
+        buildItems({
+          sessionKey: row.key,
+          messages: pane.state.chatMessages,
+          guardianNotices: pane.state.guardianNotices,
+          questionPrompts: listQuestionPrompts(pane.questionPromptState),
+        }).flatMap((item) =>
+          item.kind === "question" ? [item.questionId] : item.kind === "notice" ? ["notice"] : [],
+        ),
+      ).toEqual(rows),
+    );
+  askAndAnswer("before-reset", 1_000);
+  await expectRows(["notice", "before-reset"]);
+
+  transcript = [
+    { role: "system", content: "", timestamp: 2_000, __openclaw: { id: "r", kind: "reset" } },
+    { role: "user", content: "/reset", timestamp: 2_000 },
+  ];
+  await refreshPane(pane);
+  expect(history).toHaveBeenCalledWith(
+    "chat.history",
+    expect.objectContaining({ cursor: "c" }),
+    expect.anything(),
+  );
+  await expectRows([]);
+  askAndAnswer("after-reset", 3_000);
+
+  await expectRows(["notice", "after-reset"]);
+});

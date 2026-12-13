@@ -96,14 +96,9 @@ export async function createPage(
           ]),
         );
       }
-      if (property in owner.actions) {
-        return Reflect.get(owner.actions, property);
-      }
-      if (property in view) {
-        return Reflect.get(view, property);
-      }
-      const value = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
+      const source = property in owner.actions ? owner.actions : property in view ? view : target;
+      const value = Reflect.get(source, property, source);
+      return source === target && typeof value === "function" ? value.bind(target) : value;
     },
     set(target, property, value) {
       if (property === "routeData") {
@@ -146,7 +141,6 @@ export function createGateway(
     client,
     phase: "connected",
     hello: sessionMutationGatewayHello(),
-    assistantAgentId: null,
     sessionKey: "main",
   });
   const setSessionKey = vi.fn();
@@ -264,6 +258,7 @@ export function createContext(
   const subscribe = () => () => undefined;
   return {
     basePath: "",
+    router: { getState: () => ({ matches: [] }) },
     gateway,
     navigation: createNavigationPreferencesFixture(),
     sessions,
@@ -276,13 +271,7 @@ export function createContext(
       setScope: () => undefined,
       subscribe,
     },
-    channels: { subscribe },
-    runtimeConfig: { state: { configSnapshot: null }, subscribe },
-    plugins: {
-      registrations: vi.fn(() => []),
-      reportError: vi.fn(),
-      subscribe,
-    },
+    plugins: { registrations: vi.fn(() => []), reportError: vi.fn(), subscribe },
     navigate: vi.fn(),
     preload: vi.fn(),
   } as unknown as ApplicationContext;
@@ -292,7 +281,7 @@ export async function createRenderedPage(
   context: ApplicationContext,
   result: SessionsListResult,
   statusFilter: "active" | "archived" | "all" = "active",
-  expandedSessionKey: string | null = null,
+  linkedSessionKey: string | null = null,
 ): Promise<TestSessionsPage> {
   const query = buildSessionsListQuery(
     context.agentSelection.state.scopeId,
@@ -302,7 +291,7 @@ export async function createRenderedPage(
       includeUnknown: false,
       statusFilter,
     },
-    expandedSessionKey,
+    linkedSessionKey,
   );
   const publish = managedListPublishers.get(context.sessions);
   if (publish) {
@@ -310,7 +299,7 @@ export async function createRenderedPage(
   } else {
     await context.sessions.refreshList(query);
   }
-  return createPage(context, { expandedSessionKey, statusFilter });
+  return createPage(context, { linkedSessionKey, statusFilter });
 }
 
 export const sessionRow = (
@@ -380,10 +369,7 @@ export function withNotifyingAgentSelection(
     listeners.forEach((listener) => listener());
   };
   Object.assign(context.agentSelection, {
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    subscribe: (listener: () => void) => registerListener(listeners, listener),
     setScope: changeScope,
   });
   return { context, changeScope };

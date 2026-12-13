@@ -5,7 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { estimateStringChars } from "@openclaw/normalization-core/cjk-chars";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
+import * as concurrency from "./concurrency.js";
+import * as fsUtils from "./fs-utils.js";
 import {
   buildFileEntry,
   buildMultimodalChunkForIndexing,
@@ -17,15 +21,11 @@ import {
   normalizeExtraMemoryPaths,
   remapChunkLines,
   runWithConcurrency,
+  shouldSkipMemorySearchPath,
   stripMemoryAnnotationCarriers,
 } from "./internal.js";
 import { normalizeMemoryMultimodalSettings, type MemoryMultimodalSettings } from "./multimodal.js";
 import { readMemoryFile } from "./read-file.js";
-
-type FileEntry = NonNullable<Awaited<ReturnType<typeof buildFileEntry>>>;
-type MultimodalIndexingChunk = NonNullable<
-  Awaited<ReturnType<typeof buildMultimodalChunkForIndexing>>
->;
 
 let sharedTempRoot = "";
 let sharedTempId = 0;
@@ -53,13 +53,6 @@ function setupTempDirLifecycle(prefix: string): () => string {
   return () => tmpDir;
 }
 
-function expectFileEntry(entry: Awaited<ReturnType<typeof buildFileEntry>>): FileEntry {
-  if (!entry) {
-    throw new Error("Expected file entry to be built");
-  }
-  return entry;
-}
-
 function tryCreateSymlink(target: string, linkPath: string, type?: "dir"): boolean {
   try {
     fsSync.symlinkSync(target, linkPath, type);
@@ -71,24 +64,6 @@ function tryCreateSymlink(target: string, linkPath: string, type?: "dir"): boole
     }
     throw err;
   }
-}
-
-function expectMultimodalIndexingChunk(
-  built: Awaited<ReturnType<typeof buildMultimodalChunkForIndexing>>,
-): MultimodalIndexingChunk {
-  if (!built) {
-    throw new Error("Expected multimodal indexing chunk to be built");
-  }
-  return built;
-}
-
-function expectEmbeddingInput(
-  chunk: MultimodalIndexingChunk["chunk"],
-): NonNullable<MultimodalIndexingChunk["chunk"]["embeddingInput"]> {
-  if (!chunk.embeddingInput) {
-    throw new Error("Expected multimodal chunk embedding input");
-  }
-  return chunk.embeddingInput;
 }
 
 const multimodal: MemoryMultimodalSettings = normalizeMemoryMultimodalSettings({ enabled: true });
@@ -112,19 +87,84 @@ describe("memory host SDK package internals", () => {
     },
   );
 
+  it("lists a directory larger than the function argument limit in path order", async () => {
+    const workspaceDir = getTmpDir();
+    const memoryDir = path.join(workspaceDir, "memory");
+    await fs.mkdir(memoryDir);
+    await fs.writeFile(path.join(memoryDir, "sample.md"), "");
+    const scan = await fsUtils.walkDirectory(memoryDir);
+    const sample = expectDefined(scan.entries[0], "sample file");
+    // Vitest workers can have a larger stack than the CLI. Share fixture entries
+    // to exercise the transfer limit without allocating a million files or doing I/O.
+    const count = 1_100_000;
+    const first = { ...sample, path: path.join(memoryDir, "first.md") };
+    const entries = Array<(typeof scan.entries)[number]>(count).fill(sample);
+    entries[entries.length - 1] = first;
+    vi.spyOn(fsUtils, "walkDirectory").mockResolvedValue({
+      ...scan,
+      entries,
+      scannedEntryCount: count,
+    });
+    const canonical = Array<string>(count).fill(sample.path);
+    canonical[0] = first.path;
+    vi.spyOn(concurrency, "runWithConcurrency").mockResolvedValue(canonical);
+
+    await expect(listMemoryFiles(workspaceDir)).resolves.toEqual([first.path, sample.path]);
+  });
+
+  it("bounds canonical reads and preserves discovery order when aliases settle out of order", async () => {
+    const workspaceDir = getTmpDir();
+    const memoryDir = path.join(workspaceDir, "memory");
+    await fs.mkdir(memoryDir);
+    const files = Array.from({ length: 6 }, (_, index) => path.join(memoryDir, `${index}.md`));
+    await Promise.all(files.map((file) => fs.writeFile(file, "memory")));
+    const gates = files.map(() => Promise.withResolvers<string>());
+    const originalRealpath = fs.realpath.bind(fs);
+    const started: number[] = [];
+    let active = 0;
+    let maximum = 0;
+    vi.spyOn(fs, "realpath").mockImplementation(async (file, options) => {
+      const index = files.indexOf(String(file));
+      if (index < 0) {
+        return originalRealpath(file, options);
+      }
+      started.push(index);
+      maximum = Math.max(maximum, ++active);
+      try {
+        return await gates[index]!.promise;
+      } finally {
+        active--;
+      }
+    });
+    const listing = listMemoryFiles(workspaceDir);
+    try {
+      await vi.waitFor(() => expect(started).toHaveLength(4));
+      expect(maximum).toBe(4);
+      gates[1]!.resolve(files[0]!);
+      gates[3]!.reject(new Error("file disappeared"));
+      await vi.waitFor(() => expect(started).toHaveLength(6));
+      gates[5]!.resolve(files[5]!);
+      gates[4]!.resolve(files[4]!);
+      gates[2]!.resolve(files[2]!);
+      gates[0]!.resolve(files[0]!);
+      await expect(listing).resolves.toEqual(files.filter((_, index) => index !== 1));
+      expect(maximum).toBe(4);
+    } finally {
+      gates.forEach((gate, index) => gate.resolve(files[index]!));
+      await listing;
+    }
+  });
+
   it("drains in-flight work before propagating a concurrency failure", async () => {
     const failure = new Error("embedding failed");
-    let releaseTask!: () => void;
-    const release = new Promise<void>((resolve) => {
-      releaseTask = resolve;
-    });
+    const release = createDeferred();
     const started: number[] = [];
     const completed: number[] = [];
     const run = runWithConcurrency(
       [
         async () => {
           started.push(0);
-          await release;
+          await release.promise;
           completed.push(0);
           return 0;
         },
@@ -146,7 +186,7 @@ describe("memory host SDK package internals", () => {
     await Promise.resolve();
     expect(onSettled).not.toHaveBeenCalled();
 
-    releaseTask();
+    release.resolve();
     await expect(run).rejects.toBe(failure);
     expect(completed).toEqual([0]);
     expect(started).toEqual([0, 1]);
@@ -225,6 +265,61 @@ describe("memory host SDK package internals", () => {
     ]);
   });
 
+  it("keeps generated dreaming reports out of default and overlapping extra paths", async () => {
+    const workspaceDir = getTmpDir();
+    const memoryDir = path.join(workspaceDir, "memory");
+    const dreamingDir = path.join(memoryDir, "dreaming", "light");
+    await fs.mkdir(dreamingDir, { recursive: true });
+    await fs.writeFile(path.join(memoryDir, "current.md"), "Current truth");
+    await fs.writeFile(path.join(dreamingDir, "report.md"), "Generated report");
+    for (const extraPaths of [undefined, [memoryDir], [dreamingDir]]) {
+      const files = await listMemoryFiles(workspaceDir, extraPaths);
+      expect(files.map((file) => path.relative(workspaceDir, file))).toEqual([
+        path.join("memory", "current.md"),
+      ]);
+    }
+  });
+
+  it("applies configured exclusion globs with the same semantics on Node and Bun", async () => {
+    const workspaceDir = getTmpDir();
+    const archiveDir = path.join(workspaceDir, "memory", "archive", "2025");
+    await fs.mkdir(archiveDir, { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, "memory", "current.md"), "Current truth");
+    await fs.writeFile(path.join(archiveDir, "old.md"), "Old note");
+    await fs.writeFile(path.join(archiveDir, "pinned.keep.md"), "Kept note");
+    // Bun's path.matchesGlob has no extglobs.
+    const kept = await listMemoryFiles(workspaceDir, undefined, undefined, undefined, [
+      "memory/archive/**/!(*.keep).md",
+    ]);
+    expect(kept.map((file) => path.relative(workspaceDir, file)).toSorted()).toEqual([
+      path.join("memory", "archive", "2025", "pinned.keep.md"),
+      path.join("memory", "current.md"),
+    ]);
+  });
+
+  it("matches exclusion globs against workspace-relative paths only", () => {
+    const workspaceDir = path.resolve("/test/workspace");
+    const skipped = (relative: string, excludePaths = ["memory/archive/**", "memory/.notes/**"]) =>
+      shouldSkipMemorySearchPath({
+        workspaceDir,
+        absPath: path.resolve(workspaceDir, relative),
+        excludePaths,
+      });
+    expect(skipped("memory/archive")).toBe(true);
+    expect(skipped("memory/archive/2025/old.md")).toBe(true);
+    expect(skipped("memory/.notes/report.md")).toBe(true);
+    expect(skipped("memory/archive-notes.md")).toBe(false);
+    expect(skipped("memory/current.md")).toBe(false);
+    expect(skipped("../other/memory/archive/old.md")).toBe(false);
+    expect(skipped("..notes/report.md", ["..notes/**"])).toBe(true);
+    expect(skipped("memory/archive/2025/old.md", [])).toBe(false);
+    // Dreaming's generated reports are skipped without configuration.
+    expect(skipped("memory/dreaming", [])).toBe(true);
+    expect(skipped("memory/dreaming/light/report.md", [])).toBe(true);
+    expect(skipped("memory/dreaming-notes.md", [])).toBe(false);
+    expect(skipped("../other/memory/dreaming/report.md", [])).toBe(false);
+  });
+
   it.each([
     {
       label: "primary memory file",
@@ -264,12 +359,19 @@ describe("memory host SDK package internals", () => {
     });
   });
 
-  it("propagates operational failures while discovering the canonical memory file", async () => {
+  it.each([
+    ["workspace", "", "EIO", "I/O failure"],
+    ["memory", "memory", "EIO", "I/O failure"],
+    ["nested", "memory/nested", "EACCES", "permission denied"],
+  ])("names the %s directory that blocks a memory scan", async (_, relativePath, code, message) => {
     const workspaceDir = getTmpDir();
-    const scanError = Object.assign(new Error(`I/O failure: ${workspaceDir}`), { code: "EIO" });
+    const failedPath = path.join(workspaceDir, relativePath);
+    await fs.mkdir(path.join(workspaceDir, "memory", "nested"), { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, "memory", "ok.md"), "# ok\n");
+    const scanError = Object.assign(new Error(message), { code });
     const realReaddir = fs.readdir;
     vi.spyOn(fs, "readdir").mockImplementation(async (...args: Parameters<typeof fs.readdir>) => {
-      if (path.resolve(String(args[0])) === workspaceDir) {
+      if (path.resolve(String(args[0])) === failedPath) {
         throw scanError;
       }
       return await realReaddir(...args);
@@ -277,54 +379,10 @@ describe("memory host SDK package internals", () => {
 
     await expect(listMemoryFiles(workspaceDir)).rejects.toMatchObject({
       name: "MemorySourceScanError",
-      path: workspaceDir,
-      code: "EIO",
+      path: failedPath,
+      code,
       cause: scanError,
-    });
-  });
-
-  it("propagates operational failures while traversing a memory directory", async () => {
-    const workspaceDir = getTmpDir();
-    const memoryDir = path.join(workspaceDir, "memory");
-    await fs.mkdir(memoryDir);
-    const scanError = Object.assign(new Error(`I/O failure: ${memoryDir}`), { code: "EIO" });
-    const realReaddir = fs.readdir;
-    vi.spyOn(fs, "readdir").mockImplementation(async (...args: Parameters<typeof fs.readdir>) => {
-      if (path.resolve(String(args[0])) === memoryDir) {
-        throw scanError;
-      }
-      return await realReaddir(...args);
-    });
-
-    await expect(listMemoryFiles(workspaceDir)).rejects.toMatchObject({
-      name: "MemorySourceScanError",
-      path: memoryDir,
-      code: "EIO",
-      cause: scanError,
-    });
-  });
-
-  it("names the nested directory that blocks a memory scan", async () => {
-    const workspaceDir = getTmpDir();
-    const memoryDir = path.join(workspaceDir, "memory");
-    const nestedDir = path.join(memoryDir, "nested");
-    await fs.mkdir(nestedDir, { recursive: true });
-    await fs.writeFile(path.join(memoryDir, "ok.md"), "# ok\n");
-    const scanError = Object.assign(new Error("permission denied"), { code: "EACCES" });
-    const realReaddir = fs.readdir;
-    vi.spyOn(fs, "readdir").mockImplementation(async (...args: Parameters<typeof fs.readdir>) => {
-      if (path.resolve(String(args[0])) === nestedDir) {
-        throw scanError;
-      }
-      return await realReaddir(...args);
-    });
-
-    await expect(listMemoryFiles(workspaceDir)).rejects.toMatchObject({
-      name: "MemorySourceScanError",
-      path: nestedDir,
-      code: "EACCES",
-      cause: scanError,
-      message: `memory source scan failed at ${nestedDir} (EACCES): permission denied`,
+      message: `memory source scan failed at ${failedPath} (${code}): ${message}`,
     });
   });
 
@@ -378,20 +436,56 @@ describe("memory host SDK package internals", () => {
     {
       label: "a bare globstar",
       patterns: ["**"],
-      expectedFiles: undefined,
+      expectedFiles: [
+        "root.md",
+        "notes/team/keep.md",
+        "notes/team/deeper/keep.md",
+        "logs.cache/deep/keep.md",
+        "archive/deep/keep.md",
+        "scratch/deep/keep.md",
+      ],
       expectedDirectories: undefined,
     },
     {
       label: "brace alternatives containing separators and extglobs",
       patterns: ["{notes,archive/deep}/**/*.md", "@(logs.cache|scratch)/**/*.md"],
-      expectedFiles: undefined,
+      expectedFiles: [
+        "notes/team/keep.md",
+        "notes/team/deeper/keep.md",
+        "logs.cache/deep/keep.md",
+        "archive/deep/keep.md",
+        "scratch/deep/keep.md",
+      ],
       expectedDirectories: undefined,
+    },
+    {
+      label: "a globstar prefix without entering hidden directories",
+      patterns: ["**/team/*.md"],
+      expectedFiles: ["notes/team/keep.md"],
+      expectedDirectories: [
+        "",
+        "notes",
+        "notes/team",
+        "notes/team/deeper",
+        "logs.cache",
+        "logs.cache/deep",
+        "archive",
+        "archive/deep",
+        "scratch",
+        "scratch/deep",
+      ],
     },
     {
       label: "an explicit hidden directory",
       patterns: [".hidden/**/*.md"],
       expectedFiles: [".hidden/deep/keep.md"],
       expectedDirectories: ["", ".hidden", ".hidden/deep"],
+    },
+    {
+      label: "an explicit hidden file",
+      patterns: [".*.md"],
+      expectedFiles: [".secret.md"],
+      expectedDirectories: [""],
     },
     {
       label: "an invalid pattern alongside a valid pattern",
@@ -404,6 +498,7 @@ describe("memory host SDK package internals", () => {
       patterns: ["notes/team/*.md", undefined],
       expectedFiles: [
         "root.md",
+        ".secret.md",
         "notes/team/keep.md",
         "notes/team/deeper/keep.md",
         "logs.cache/deep/keep.md",
@@ -420,6 +515,7 @@ describe("memory host SDK package internals", () => {
       const extraDir = path.join(workspaceDir, "extra");
       const fixtureFiles = [
         "root.md",
+        ".secret.md",
         "notes/team/keep.md",
         "notes/team/deeper/keep.md",
         "logs.cache/deep/keep.md",
@@ -441,16 +537,7 @@ describe("memory host SDK package internals", () => {
 
       expect(
         files.map((file) => path.relative(extraDir, file).replaceAll(path.sep, "/")).toSorted(),
-      ).toEqual(
-        (
-          expectedFiles ??
-          // Node and Bun differ on dotfiles and extglobs. Pruning must preserve
-          // each runtime's existing exhaustive leaf-match results.
-          fixtureFiles.filter((file) =>
-            patterns.some((pattern) => !pattern || path.posix.matchesGlob(file, pattern)),
-          )
-        ).toSorted(),
-      );
+      ).toEqual(expectedFiles.toSorted());
       const scannedDirectories = readdir.mock.calls
         .map(([dir]) => path.resolve(String(dir)))
         .filter((dir) => dir === extraDir || dir.startsWith(`${extraDir}${path.sep}`));
@@ -463,6 +550,29 @@ describe("memory host SDK package internals", () => {
       }
     },
   );
+
+  it("requires an explicit dot pattern to authorize hidden extra memory files", async () => {
+    const workspaceDir = getTmpDir();
+    const extraDir = path.join(workspaceDir, "extra");
+    const hiddenFile = path.join(extraDir, ".secret.md");
+    await fs.mkdir(extraDir);
+    await fs.writeFile(hiddenFile, "private note");
+
+    await expect(
+      readMemoryFile({
+        workspaceDir,
+        extraPaths: [{ path: extraDir, pattern: "*.md" }],
+        relPath: hiddenFile,
+      }),
+    ).rejects.toMatchObject({ code: "MEMORY_PATH_NOT_ALLOWED" });
+    await expect(
+      readMemoryFile({
+        workspaceDir,
+        extraPaths: [{ path: extraDir, pattern: ".*.md" }],
+        relPath: hiddenFile,
+      }),
+    ).resolves.toMatchObject({ text: "private note" });
+  });
 
   it.skipIf(process.platform === "win32")(
     "skips a symlinked workspace root file instead of aborting enumeration",
@@ -500,7 +610,7 @@ describe("memory host SDK package internals", () => {
       expect(tryCreateSymlink(realPath, linkedPath)).toBe(true);
 
       await expect(buildFileEntry(linkedPath, tmpDir)).resolves.toBeNull();
-      const entry = expectFileEntry(await buildFileEntry(realPath, tmpDir));
+      const entry = expectDefined(await buildFileEntry(realPath, tmpDir), "file entry");
       expect(entry.path).toBe(path.relative(tmpDir, realPath));
     },
   );
@@ -521,15 +631,26 @@ describe("memory host SDK package internals", () => {
     const note = await buildFileEntry(notePath, tmpDir);
     const image = await buildFileEntry(imagePath, tmpDir, multimodal);
 
-    const noteEntry = expectFileEntry(note);
+    const noteEntry = expectDefined(note, "note entry");
     expect(noteEntry.path).toBe("note.md");
     expect(noteEntry.kind).toBe("markdown");
-    const imageEntry = expectFileEntry(image);
+    const imageEntry = expectDefined(image, "image entry");
     expect(imageEntry.path).toBe("diagram.png");
     expect(imageEntry.kind).toBe("multimodal");
     expect(imageEntry.modality).toBe("image");
     expect(imageEntry.mimeType).toBe("image/png");
     expect(imageEntry.contentText).toBe("Image file: diagram.png");
+  });
+
+  it.each([
+    { name: "valid UTF-8 with BOM", bytes: Buffer.from("\uFEFFcafé 🦊"), text: "\uFEFFcafé 🦊" },
+    { name: "invalid UTF-8", bytes: Buffer.from([0xe2, 0x82, 0x61, 0xff]), text: "\uFFFDa\uFFFD" },
+  ])("preserves the decoded Markdown digest for $name", async ({ bytes, text }) => {
+    const workspace = getTmpDir();
+    const file = path.join(workspace, "note.md");
+    await fs.writeFile(file, bytes);
+    const entry = await buildFileEntry(file, workspace);
+    expect(entry?.hash).toBe(sha256Hex(text));
   });
 
   it("retries transient markdown reads while building file entries", async () => {
@@ -555,7 +676,7 @@ describe("memory host SDK package internals", () => {
       });
 
     try {
-      const entry = expectFileEntry(await buildFileEntry(notePath, tmpDir));
+      const entry = expectDefined(await buildFileEntry(notePath, tmpDir), "note entry");
       expect(entry.path).toBe("note.md");
       expect(entry.kind).toBe("markdown");
       expect(attempts).toBe(2);
@@ -564,14 +685,50 @@ describe("memory host SDK package internals", () => {
     }
   });
 
+  it.each([
+    { kind: "markdown", mutation: "deletion" },
+    { kind: "multimodal", mutation: "deletion" },
+    { kind: "markdown", mutation: "replacement" },
+  ] as const)("handles $mutation during the guarded $kind read", async ({ kind, mutation }) => {
+    const workspace = getTmpDir();
+    const filePath = path.join(workspace, kind === "markdown" ? "note.md" : "diagram.png");
+    await fs.writeFile(filePath, kind === "markdown" ? "hello" : "png");
+    const entry = expectDefined(
+      await buildFileEntry(filePath, workspace, multimodal),
+      "file entry",
+    );
+    const read =
+      kind === "markdown"
+        ? () => buildFileEntry(filePath, workspace)
+        : () => buildMultimodalChunkForIndexing(entry);
+    const realOpen = fs.open;
+    vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof realOpen>) => {
+      const handle = await realOpen(...args);
+      if (args[0] === filePath) {
+        // Change the real pathname after open, before the guarded read inspects it.
+        await fs.unlink(filePath);
+        if (mutation === "replacement") {
+          await fs.writeFile(filePath, "replacement");
+        }
+      }
+      return handle;
+    });
+
+    if (mutation === "deletion") {
+      await expect(read()).resolves.toBeNull();
+    } else {
+      await expect(read()).rejects.toMatchObject({ code: "path-mismatch" });
+    }
+  });
+
   it("builds multimodal chunks lazily and rejects changed files", async () => {
     const tmpDir = getTmpDir();
     const imagePath = path.join(tmpDir, "diagram.png");
     fsSync.writeFileSync(imagePath, Buffer.from("png"));
 
-    const entry = expectFileEntry(await buildFileEntry(imagePath, tmpDir, multimodal));
-    const built = expectMultimodalIndexingChunk(await buildMultimodalChunkForIndexing(entry));
-    const parts = expectEmbeddingInput(built.chunk).parts ?? [];
+    const entry = expectDefined(await buildFileEntry(imagePath, tmpDir, multimodal), "image entry");
+    const built = expectDefined(await buildMultimodalChunkForIndexing(entry), "multimodal chunk");
+    const parts = expectDefined(built.chunk.embeddingInput, "embedding input").parts ?? [];
     expect(parts[0]).toEqual({ type: "text", text: "Image file: diagram.png" });
     const inlinePart = parts[1];
     if (inlinePart?.type !== "inline-data") {
@@ -583,23 +740,14 @@ describe("memory host SDK package internals", () => {
     await expect(buildMultimodalChunkForIndexing(entry)).resolves.toBeNull();
   });
 
-  it("chunks mixed text and preserves surrogate pairs", () => {
+  it("chunks mixed text", () => {
     const mixed = Array.from(
       { length: 30 },
       (_, index) => `Line ${index}: 这是中英文混合的测试内容 with English`,
     ).join("\n");
     const mixedChunks = chunkMarkdown(mixed, { tokens: 50, overlap: 0 });
     expect(mixedChunks.length).toBeGreaterThan(1);
-    expect(mixedChunks.map((chunk) => chunk.text).join("\n")).toContain("Line 29");
-
-    const surrogateChar = "\u{20000}";
-    const surrogateChunks = chunkMarkdown(surrogateChar.repeat(120), {
-      tokens: 31,
-      overlap: 0,
-    });
-    for (const chunk of surrogateChunks) {
-      expect(() => encodeURIComponent(chunk.text)).not.toThrow();
-    }
+    expect(mixedChunks.map((chunk) => chunk.text).join("\n")).toBe(mixed);
   });
 
   it("preserves a surrogate pair at the coarse split boundary", () => {
@@ -642,6 +790,10 @@ describe("memory host SDK package internals", () => {
 
     const chunks = chunkMarkdown(content, { tokens: 400, overlap: 80 });
 
+    expect(chunks.map((chunk) => chunk.text)).toEqual([
+      `${"a".repeat(900)}\n${"b".repeat(100)}`,
+      `${"b".repeat(100)}\n${"c".repeat(1450)}`,
+    ]);
     for (const chunk of chunks) {
       expect(chunk.text.length).toBeLessThanOrEqual(1600);
     }

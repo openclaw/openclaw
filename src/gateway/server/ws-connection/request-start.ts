@@ -146,7 +146,8 @@ export function scheduleGatewayRequestStart(
       (request.method === "sessions.subscribe" &&
         Object.keys(params ?? {}).some((key) => key !== "includeMessageBodies")) ||
       request.method === "models.list" ||
-      (request.method === "sessions.messages.subscribe" && params?.includeApprovals === true);
+      (request.method === "sessions.messages.subscribe" &&
+        (params?.includeApprovals === true || params?.initialHistory !== undefined));
     const lifecycle =
       frameBytes <= MAX_CONTROL_FRAME_BYTES &&
       (request.method === "gateway.suspend.prepare" ||
@@ -157,12 +158,14 @@ export function scheduleGatewayRequestStart(
         request.method === "update.status" ||
         request.method === "update.run");
     const independentRead =
+      (request.method === "health" && params?.probe !== true) ||
       request.method === "models.list" ||
       request.method === "chat.history" ||
       request.method === "board.get" ||
       request.method === "sessions.resolve" ||
       request.method === "sessions.describe" ||
       request.method === "sessions.list" ||
+      request.method === "sessions.catalog.list" ||
       request.method === "users.list" ||
       request.method === "agents.list" ||
       request.method === "agent.identity.get" ||
@@ -170,6 +173,8 @@ export function scheduleGatewayRequestStart(
       request.method === "cron.list" ||
       request.method === "push.web.vapidPublicKey" ||
       request.method === "sessions.github.options" ||
+      request.method === "progressCard.get" ||
+      request.method === "controlUi.sessionPullRequests.subscribe" ||
       request.method === "workboard.cards.list" ||
       request.method === "workboard.boards.list" ||
       request.method === "github.preview" ||
@@ -179,7 +184,9 @@ export function scheduleGatewayRequestStart(
       lifecycle ||
       (frameBytes <= MAX_CONTROL_FRAME_BYTES &&
         (request.method === "sessions.messages.unsubscribe" ||
-          (request.method === "sessions.messages.subscribe" && params?.includeApprovals !== true)));
+          (request.method === "sessions.messages.subscribe" &&
+            params?.includeApprovals !== true &&
+            params?.initialHistory === undefined)));
     const budget = control ? controlBudget : workBudget;
     const connection = budget.connections.get(connId);
     // Parked preparations still consume waiting capacity, never a runnable start.

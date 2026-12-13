@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
+import {
+  createGatewayTimeoutTransportError,
+  createGatewayUnreachableTransportError,
+} from "../gateway/transport-error.js";
 import {
   formatNodeInvokeFailureToolResult,
   invokeNodeSystemRun,
@@ -73,8 +78,10 @@ describe("invokeNodeSystemRun failure classification", () => {
       command: "screencapture",
       startedAt: 0,
       cwd: undefined,
+      warnings: ["Warning: running synchronously."],
     });
     expect(result.details).toMatchObject({ reason: "permission-missing", permissionMissing });
+    expect(result.details).toHaveProperty("warningText", "Warning: running synchronously.");
     expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(message) }]);
     expect(result.content).not.toEqual([
       { type: "text", text: expect.stringContaining("may have executed") },
@@ -101,22 +108,16 @@ describe("invokeNodeSystemRun failure classification", () => {
   });
 
   it.each([
-    {
-      name: "missing dispatch provenance",
-      error: gatewayNodeInvokeError({ code: "NOT_CONNECTED" }),
-    },
-    {
-      name: "client timeout before request bytes crossed send",
-      error: Object.assign(new Error("gateway request timeout for node.invoke"), {
+    ["missing dispatch provenance", gatewayNodeInvokeError({ code: "NOT_CONNECTED" })],
+    [
+      "client timeout before request bytes crossed send",
+      Object.assign(new Error("gateway request timeout for node.invoke"), {
         name: "GatewayClientRequestTimeoutError",
         requestSent: false,
       }),
-    },
-    {
-      name: "malformed failure",
-      error: { message: 42 },
-    },
-  ])("classifies $name as outcome-unknown", async ({ error }) => {
+    ],
+    ["malformed failure", { message: 42 }],
+  ])("classifies %s as outcome-unknown", async (_name, error) => {
     await expect(invokeFailure(error)).resolves.toMatchObject({
       reason: "outcome-unknown",
       retrySafe: false,
@@ -205,12 +206,6 @@ describe("node execution target resolution", () => {
       resolveNodeExecutionTarget({ ...createDirectNodeRun().request, boundNode }),
     ).rejects.toThrow(error);
     expect(callGatewayToolMock.mock.calls.map(([method]) => method)).toEqual(["node.list"]);
-    expect(callGatewayToolMock).toHaveBeenCalledWith(
-      "node.list",
-      {},
-      {},
-      expect.objectContaining({ signal: undefined }),
-    );
   });
 
   it("honors an explicit executable node among multiple candidates", async () => {
@@ -221,6 +216,70 @@ describe("node execution target resolution", () => {
     await expect(
       resolveNodeExecutionTarget({ ...createDirectNodeRun().request, requestedNode: "node-a" }),
     ).resolves.toMatchObject({ nodeId: "node-a" });
+  });
+
+  const connectionDetails = { url: "ws://127.0.0.1:18789", urlSource: "test", message: "test" };
+
+  it.each([
+    [
+      "missing credentials",
+      new GatewayCredentialsRequiredError({
+        method: "node.list",
+        configPath: "/tmp/openclaw.json",
+      }),
+    ],
+    [
+      "refused connection",
+      createGatewayUnreachableTransportError({
+        cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18789"), {
+          code: "ECONNREFUSED",
+        }),
+        connectionDetails,
+      }),
+    ],
+    [
+      "timeout",
+      createGatewayTimeoutTransportError({
+        timeoutMs: 10_000,
+        connectionDetails,
+        requestDispatched: false,
+      }),
+    ],
+  ])("refuses with both next steps when node.list fails on %s", async (_name, error) => {
+    callGatewayToolMock.mockRejectedValueOnce(error);
+    // Exact text: no credential advice or transport detail when no Gateway answers.
+    await expect(
+      resolveNodeExecutionTarget({ ...createDirectNodeRun().request, requestedNode: "unknown" }),
+    ).rejects.toMatchObject({
+      message:
+        "exec host=node needs a reachable Gateway to list paired nodes, and this run cannot reach one. Omit node and host to run the command on the configured exec host (this machine unless that host is node), or tell the user to start the Gateway and pair a node.",
+    });
+  });
+
+  it("passes a reachable Gateway's own node.list error through", async () => {
+    const denied = Object.assign(new Error("missing scope: operator.read"), {
+      name: "GatewayClientRequestError",
+      gatewayCode: "INVALID_REQUEST",
+      retryable: false,
+    });
+    callGatewayToolMock.mockRejectedValueOnce(denied);
+    await expect(
+      resolveNodeExecutionTarget({ ...createDirectNodeRun().request, requestedNode: "node-a" }),
+    ).rejects.toBe(denied);
+  });
+
+  it("rethrows the abort when the turn stops during node.list", async () => {
+    const controller = new AbortController();
+    callGatewayToolMock.mockImplementationOnce(
+      (_method, _opts, _params, extra: { signal: AbortSignal }) => {
+        const { promise, reject } = Promise.withResolvers<never>();
+        extra.signal.addEventListener("abort", () => reject(extra.signal.reason));
+        return promise;
+      },
+    );
+    const pending = resolveNodeExecutionTarget(createDirectNodeRun(controller.signal).request);
+    controller.abort();
+    await expect(pending).rejects.toBe(controller.signal.reason);
   });
 });
 

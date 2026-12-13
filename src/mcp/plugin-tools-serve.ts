@@ -95,6 +95,9 @@ export async function servePluginToolsMcp(): Promise<void> {
   // MCP stdio requires stdout to stay protocol-only, including during plugin
   // tool discovery before the transport is connected.
   routeLogsToStderr();
+  const { selectStandaloneProcessDatabaseEngine } =
+    await import("../commands/config-preflight-snapshot.js");
+  await selectStandaloneProcessDatabaseEngine();
 
   await serveRegisteredToolsMcpServer({
     acquireRegistry: async () =>

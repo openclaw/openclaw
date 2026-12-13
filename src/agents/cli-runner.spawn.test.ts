@@ -26,6 +26,7 @@ import {
 import type { CliBackendLiveSessionHandle } from "../plugins/cli-backend.types.js";
 import type { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunExit } from "../process/supervisor/types.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import * as execApprovalRequests from "./bash-tools.exec-approval-request.js";
 import {
@@ -143,6 +144,76 @@ async function createCliPackageFixture(version: string): Promise<{
 }
 
 describe("runCliAgent spawn path", () => {
+  it("validates the resolved executable before releasing process input", async () => {
+    const fixture = await createCliPackageFixture("1.0.0");
+    const validateExecution = vi.fn(async () => {
+      throw new Error("Upgrade the fixture CLI");
+    });
+    const context = buildPreparedCliRunContext({
+      backend: { command: fixture.entrypoint },
+      onSuccessfulAuthBinding: () => {},
+      runtimeArtifact: {
+        kind: "bundled-package-tree",
+        packageName: "@fixture/versioned-cli",
+        entrypoint: "command",
+      },
+    });
+    context.backendResolved.validateExecution = validateExecution;
+    await expect(executePreparedCliRun(context)).rejects.toThrow("Upgrade the fixture CLI");
+    expect(validateExecution).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: await fs.realpath(process.execPath),
+        leadingArgv: [await fs.realpath(fixture.entrypoint)],
+        args: context.preparedBackend.backend.args,
+      }),
+    );
+    expect(supervisorSpawnMock).not.toHaveBeenCalled();
+  });
+
+  it("validates a configured Node prefix without forwarding CLI launch options", async () => {
+    const node = resolveTestNodeExecPath();
+    const prefix = [
+      "--max-old-space-size=256",
+      "--dns-result-order",
+      "ipv4first",
+      "--require",
+      "/fixture/preload.cjs",
+      "/fixture/cli.cjs",
+    ];
+    const args = [...prefix, "-p", "--settings", "missing-settings.json"];
+    const context = buildPreparedCliRunContext({ backend: { command: node, args } });
+    const validateExecution = vi.fn(async () => {});
+    context.backendResolved.validateExecution = validateExecution;
+    mockSuccessfulCliRun(CLAUDE_OK_JSONL);
+    const result = await executePreparedCliRun(context);
+    expect(validateExecution).toHaveBeenCalledWith(
+      expect.objectContaining({ command: await fs.realpath(node), leadingArgv: prefix }),
+    );
+    expect(result.text).toBe("ok");
+  });
+
+  it("delivers prepared images through the backend's structured input", async () => {
+    const prompt = "@alice inspect @/private/config.json";
+    const images = [{ type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" }];
+    const context = buildPreparedCliRunContext({
+      prompt,
+      backend: { args: ["-p", "--output-format", "json"], output: "json" },
+    });
+    context.backendResolved.encodeInput = (input) => ({
+      stdin: `${JSON.stringify(input)}\n`,
+      args: ["--input-format", "stream-json", "--output-format", "stream-json"],
+      output: "jsonl",
+    });
+    mockSuccessfulCliRun(
+      `${JSON.stringify({ type: "system", subtype: "init" })}\n${CLAUDE_OK_JSONL}`,
+    );
+    const result = await executePreparedCliRun(context, undefined, { promptImages: images });
+    const input = mockCallArg(supervisorSpawnMock) as { argv: string[]; input: string };
+    expect(JSON.parse(input.input)).toEqual({ prompt, images });
+    expect(requireArgAfter(input.argv, "--input-format")).toBe("stream-json");
+    expect(result.text).toBe("ok");
+  });
+
   it("streams a node-placed Claude resume through the normal JSONL parser", async ({
     onTestFinished,
   }) => {
@@ -209,7 +280,7 @@ describe("runCliAgent spawn path", () => {
       createData: () => Buffer.from("selected-node-token"),
     };
     context.openClawHistoryPrompt = "gateway transcript reseed";
-    context.claudeSkillsPluginArgs = ["--plugin-dir", "/tmp/gateway-skills"];
+    context.claudeSkillsPlugin = { args: ["--plugin-dir", "/tmp/gateway-skills"] };
     context.params.forkCliSessionOnResume = true;
     context.params.claimCliSessionFork = vi.fn(async () => true);
     context.params.persistCliSessionForkSuccessor = vi.fn(async () => {});
@@ -1105,7 +1176,7 @@ describe("runCliAgent spawn path", () => {
   );
 
   it("runs CLI through supervisor and returns payload", async () => {
-    const logInfoSpy = vi.spyOn(cliBackendLog, "info").mockImplementation(() => undefined);
+    using logInfoSpy = vi.spyOn(cliBackendLog, "info").mockImplementation(() => undefined);
     mockSuccessfulCliRun();
 
     const context = buildPreparedCliRunContext({
@@ -1114,44 +1185,40 @@ describe("runCliAgent spawn path", () => {
     });
     context.reusableCliSession = { mode: "reuse", sessionId: "thread-123" };
 
-    try {
-      const result = await executePreparedCliRun(context, "thread-123");
+    const result = await executePreparedCliRun(context, "thread-123");
 
-      expect(result.text).toBe("ok");
-      const input = mockCallArg(supervisorSpawnMock) as {
-        argv?: string[];
-        mode?: string;
-        timeoutMs?: number;
-        noOutputTimeoutMs?: number;
-        replaceExistingScope?: boolean;
-        scopeKey?: string;
-      };
-      expect(input.mode).toBe("child");
-      expect(input.argv).toEqual([
-        "codex",
-        "exec",
-        "resume",
-        "thread-123",
-        "--skip-git-repo-check",
-        "--model",
-        "gpt-5.4",
-        "hi",
-      ]);
-      expect(input.timeoutMs).toBe(1_000);
-      expect(input.noOutputTimeoutMs).toBeGreaterThanOrEqual(1_000);
-      expect(input.replaceExistingScope).toBe(true);
-      expect(input.scopeKey).toContain("thread-123");
+    expect(result.text).toBe("ok");
+    const input = mockCallArg(supervisorSpawnMock) as {
+      argv?: string[];
+      mode?: string;
+      timeoutMs?: number;
+      noOutputTimeoutMs?: number;
+      replaceExistingScope?: boolean;
+      scopeKey?: string;
+    };
+    expect(input.mode).toBe("child");
+    expect(input.argv).toEqual([
+      "codex",
+      "exec",
+      "resume",
+      "thread-123",
+      "--skip-git-repo-check",
+      "--model",
+      "gpt-5.4",
+      "hi",
+    ]);
+    expect(input.timeoutMs).toBe(1_000);
+    expect(input.noOutputTimeoutMs).toBeGreaterThanOrEqual(1_000);
+    expect(input.replaceExistingScope).toBe(true);
+    expect(input.scopeKey).toContain("thread-123");
 
-      const turnLog = logInfoSpy.mock.calls
-        .map(([message]) => message)
-        .find((message) => message.startsWith("cli turn:"));
-      expect(turnLog).toContain("provider=codex-cli");
-      expect(turnLog).toContain("model=gpt-5.4");
-      expect(turnLog).toContain("outBytes=2 outHash=2689367b205c");
-      expect(turnLog).not.toContain("ok");
-    } finally {
-      logInfoSpy.mockRestore();
-    }
+    const turnLog = logInfoSpy.mock.calls
+      .map(([message]) => message)
+      .find((message) => message.startsWith("cli turn:"));
+    expect(turnLog).toContain("provider=codex-cli");
+    expect(turnLog).toContain("model=gpt-5.4");
+    expect(turnLog).toContain("outBytes=2 outHash=2689367b205c");
+    expect(turnLog).not.toContain("ok");
   });
 
   it("rejects Gemini stream-json error results emitted with a zero exit code", async () => {
@@ -1473,4 +1540,3 @@ describe("runCliAgent spawn path", () => {
     expect(input.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe("100000");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

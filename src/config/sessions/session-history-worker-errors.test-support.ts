@@ -5,7 +5,7 @@ import type {
 } from "../../infra/worker-task-pool.types.js";
 import type { WorkerTaskContext } from "../../infra/worker-task-transport.js";
 import type { SessionTranscriptDisplayDeltaResult } from "./session-accessor.sqlite-history-query.js";
-import { SessionTranscriptColdError } from "./session-cold-storage-state.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence.js";
 
@@ -123,11 +123,15 @@ vi.mock("../../state/openclaw-agent-db-resources.js", async (importOriginal) => 
     return observed.unregister;
   },
 }));
+// mock-isolation: These pure controls observe close calls without opening a real agent database.
 vi.mock("../../state/openclaw-agent-db-readonly-scope.js", () => ({
   OpenClawAgentDatabaseReadOnlyScope: class {
     hasRetainedConnection = true;
     run(_database: unknown, operation: () => unknown) {
       return operation();
+    }
+    closeIfIdle() {
+      observed.close();
     }
     close() {
       observed.close();

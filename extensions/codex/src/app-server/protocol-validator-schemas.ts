@@ -16,11 +16,46 @@ export function createCodexValidationSchemas() {
   const normalize = (schema: Record<string, unknown>, name: string) =>
     normalizeJsonSchemaForTypeBox({ ...schema, $id: new URL(name, schemaBaseUrl).href });
 
+  const codexErrorInfoSchema = sharedDefinitionsSchema.definitions.CodexErrorInfo;
+  const agentMessageDisplaySchema = sharedDefinitionsSchema.definitions.AgentMessageDisplay;
+  // Preserve known variant constraints when the upstream open enum accepts future errors.
+  const knownErrorVariantConstraints = codexErrorInfoSchema.anyOf.flatMap((variant) =>
+    "required" in variant
+      ? [{ anyOf: [{ not: { type: "object", required: variant.required } }, variant] }]
+      : [],
+  );
+
   return {
     context: {
       [sharedDefinitionsId]: normalizeJsonSchemaForTypeBox({
         ...sharedDefinitionsSchema,
         $id: sharedDefinitionsId,
+        definitions: {
+          ...sharedDefinitionsSchema.definitions,
+          AgentMessageDisplay: {
+            ...agentMessageDisplaySchema,
+            oneOf: [
+              ...agentMessageDisplaySchema.oneOf,
+              {
+                // Supported older app-servers (e.g. 0.169.0) send an action, not a mode.
+                type: "object",
+                required: ["action"],
+                properties: {
+                  action: { type: "string" },
+                  blockType: { type: ["string", "null"] },
+                  checkTrustedContacts: { type: ["boolean", "null"] },
+                  cyberTrustedAccess: { type: ["boolean", "null"] },
+                  mode: false,
+                  version: false,
+                },
+              },
+            ],
+          },
+          CodexErrorInfo: {
+            ...codexErrorInfoSchema,
+            allOf: knownErrorVariantConstraints,
+          },
+        },
       }),
     },
     schemas: {

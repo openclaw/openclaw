@@ -8,13 +8,19 @@ import { setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "./agent-run-registry.js";
 import { refreshCostUsageCacheForAgent as refreshAgent } from "./session-cost-usage-aggregation.js";
 import { requestCostUsageCacheRefresh as requestRefresh } from "./session-cost-usage-cache-runtime.js";
+import { acquireUsageLock } from "./session-cost-usage-cache.fixtures.test-support.js";
 import {
   loadCostUsageSummaryFromCache as loadSummary,
+  loadSessionCostSummary,
   loadSessionCostSummariesFromCache as loadSessions,
+  loadSessionUsageOverviewFromCache as loadOverview,
 } from "./session-cost-usage.js";
 
 const config = {};
@@ -68,7 +74,7 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 
 it("doubles consecutive busy delays, caps them, and resets after success", async () => {
   await withRefreshFixture(
-    async ({ agentId, files: [sessionFile], refresh, hold }) => {
+    async ({ agentId, files: [sessionFile], refresh, hold, request }) => {
       const params = { config, agentId, startMs: 0, endMs: Date.now() };
       const fullRefresh = hold("refreshed");
       let queuedSubset: ReturnType<typeof loadSessions> | undefined;
@@ -82,9 +88,8 @@ it("doubles consecutive busy delays, caps them, and resets after success", async
       });
       refresh.mockResolvedValueOnce("busy");
       try {
-        expect(await loadSummary(params)).toMatchObject({
-          cacheStatus: { status: "refreshing", pendingFiles: 1 },
-        });
+        // A full refresh request starts the busy retry ladder.
+        request();
         await tick(0, 1);
         for (const [index, delayMs] of [
           50, 100, 200, 400, 800, 1_600, 3_200, 5_000, 5_000,
@@ -177,6 +182,51 @@ function makeRefreshFixture(agentId: string, files: [string, string]) {
   };
 }
 
+it("backs off a refresh that exhausted its worker without delaying a different session", async () => {
+  await withRefreshFixture(async ({ files: [first, second], refresh, request }) => {
+    refresh.mockRejectedValueOnce(
+      Object.assign(new Error("Worker terminated due to reaching memory limit"), {
+        code: "ERR_WORKER_OUT_OF_MEMORY",
+      }),
+    );
+    refresh.mockResolvedValue("refreshed");
+    request({ sessionFiles: [first] });
+    await tick(0, 1);
+
+    request({ sessionFiles: [first] });
+    request();
+    await tick(60_000, 1);
+    request({ sessionFiles: [second] });
+    await tick(0, 2);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([second]);
+
+    await tick(4 * 60_000, 2);
+    request({ sessionFiles: [first] });
+    await tick(0, 3);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([first]);
+  });
+});
+
+it("keeps targeted refreshes paused after a full refresh exhausts its worker", async () => {
+  await withRefreshFixture(async ({ files: [first], refresh, request }) => {
+    refresh.mockRejectedValueOnce(
+      Object.assign(new Error("Worker terminated due to reaching memory limit"), {
+        code: "ERR_WORKER_OUT_OF_MEMORY",
+      }),
+    );
+    refresh.mockResolvedValue("refreshed");
+    request();
+    await tick(0, 1);
+    request({ sessionFiles: [first] });
+    await tick(60_000, 1);
+
+    await tick(4 * 60_000, 1);
+    request({ sessionFiles: [first] });
+    await tick(0, 2);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([first]);
+  });
+});
+
 async function withRefreshFixture(
   run: (fixture: ReturnType<typeof makeRefreshFixture>) => Promise<void>,
   { fileCount = 2, fakeTimers = true, firstRecord = userLine } = {},
@@ -195,11 +245,15 @@ async function withRefreshFixture(
       .map((file, index) => fs.writeFile(file, index === 0 ? firstRecord : userLine)),
   );
   await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
-    if (fakeTimers) {
-      vi.useFakeTimers();
-    }
     const fixture = makeRefreshFixture(agentId, sessionFiles);
     try {
+      // Prepare real admission before fake time controls the refresh deadlines.
+      // A missing shared-state file requires an asynchronous filesystem probe on every batch.
+      openOpenClawStateDatabase();
+      await readAgentDeletionJournalStatusInWorker(agentId);
+      if (fakeTimers) {
+        vi.useFakeTimers();
+      }
       await run(fixture);
     } finally {
       try {
@@ -207,6 +261,7 @@ async function withRefreshFixture(
       } finally {
         fixture.refresh.mockReset();
         vi.useRealTimers();
+        await closeStateDatabaseForTest();
       }
     }
   });
@@ -216,11 +271,57 @@ const test = it.extend<{ usage: ReturnType<typeof makeRefreshFixture> }>({
   usage: async ({ task: _task }, use) => withRefreshFixture(use),
 });
 
-test("refreshes each dirty session once after its own quiet gap and parks when clean", async ({
-  usage: { files, refresh, dirty },
+it("returns marked stale session costs when another direct refresh stays busy", async () => {
+  const actual = await vi.importActual<typeof import("./session-cost-usage-aggregation.js")>(
+    "./session-cost-usage-aggregation.js",
+  );
+  await withRefreshFixture(
+    async ({ agentId, files: [sessionFile], refresh, scope }) => {
+      refresh.mockImplementation(actual.refreshCostUsageCacheForAgent);
+      await actual.refreshCostUsageCacheForAgent({ config, agentId, sessionFiles: [sessionFile] });
+      await fs.appendFile(sessionFile, usageLine("later"));
+      await using lock = await acquireUsageLock(agentId);
+      vi.useFakeTimers();
+      const reading = scope.track(() => loadSessionCostSummary({ config, agentId, sessionFile }));
+      const settled = vi.fn();
+      void reading.then(settled, settled);
+      try {
+        await vi.waitFor(() => expect(refresh).toHaveBeenCalled(), {
+          timeout: 10_000,
+          interval: 1,
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(
+          () => expect(settled, "session-cost report wait budget").toHaveBeenCalled(),
+          {
+            timeout: 1_000,
+          },
+        );
+        expect(await reading).toMatchObject({
+          totalTokens: 10,
+          totalCost: 1,
+          staleSince: expect.any(Number),
+          refreshing: true,
+        });
+        expect(scope.hasPendingWork).toBe(true);
+      } finally {
+        await lock.release();
+        vi.useRealTimers();
+        await reading;
+      }
+    },
+    { fileCount: 1, fakeTimers: false, firstRecord: usageLine("first") },
+  );
+});
+
+test("keeps per-session quiet gaps across wall-clock rollback and unrelated reads", async ({
+  signal,
+  usage: { files, refresh, dirty, read },
 }) => {
   refresh.mockResolvedValue("refreshed");
   dirty(files[0]);
+  await withinTest(read(files[1]), signal);
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() - 120_000);
   await vi.advanceTimersByTimeAsync(20_000);
   dirty(files[0]);
   dirty(files[1]);
@@ -237,7 +338,7 @@ test("refreshes each dirty session once after its own quiet gap and parks when c
   expectNoTimers();
 });
 
-test("preserves oldest dirty age across turns and refreshes overdue work in the next idle gap", async ({
+test("preserves oldest dirty age across turns and refreshes at its deadline while busy", async ({
   usage: { agentId, refresh, dirty },
 }) => {
   refresh.mockResolvedValue("refreshed");
@@ -254,27 +355,20 @@ test("preserves oldest dirty age across turns and refreshes overdue work in the 
     expect(refresh).toHaveBeenCalledTimes(1);
     dirty();
     claim = claimAgentRunContext("usage-batch-turn", { agentId }, { trackOwner: true });
-    await tick(360_000, 1);
+    await tick(299_999, 1);
+    dirty();
+    await tick(1, 2);
+    dirty();
+    await tick(299_999, 2);
+    await tick(1, 3);
     releaseAgentRunContext("usage-batch-turn", claim);
-    await tick(0, 2);
+    await tick(0, 3);
   } finally {
     releaseAgentRunContext("usage-batch-turn", claim);
   }
 });
 
-test("does not flush unrelated dirty sessions for a keyed read", async ({
-  signal,
-  usage: { files, refresh, read, dirty },
-}) => {
-  refresh.mockResolvedValue("refreshed");
-  dirty();
-  await withinTest(read(files[1]), signal);
-  expect(refresh).not.toHaveBeenCalled();
-  await tick(30_000, 1);
-  expect(refresh.mock.calls[0]?.[0].sessionFiles).toEqual([files[0]]);
-});
-
-test("wakes a busy retry when an overlapping turn becomes idle", async ({
+test("keeps eligible retries bounded across overlapping turns and publications", async ({
   usage: { agentId, refresh, hold, dirty },
 }) => {
   const held = hold("busy");
@@ -284,8 +378,10 @@ test("wakes a busy retry when an overlapping turn becomes idle", async ({
     dirty();
     await tick(30_000, 1);
     claim = claimAgentRunContext("usage-busy-turn", { agentId }, { trackOwner: true });
+    dirty();
     held.resolve("busy");
-    await tick(1_000, 1);
+    await tick(49, 1);
+    await tick(1, 2);
     releaseAgentRunContext("usage-busy-turn", claim);
     await tick(0, 2);
   } finally {
@@ -387,25 +483,40 @@ it.for([false, true])(
   },
 );
 
-test.for(["completes", "slow", "cancelled"] as const)(
-  "bounds publication waiting when the request is %s without adopting background work",
-  async (phase, { usage: { files, refresh, hold, dirty, read, newScope } }) => {
+test.for(["completes", "slow", "cancelled", "rollback", "publisher closes"] as const)(
+  "keeps reader and publisher lifetimes separate during a bounded wait (%s)",
+  async (phase, { usage: { agentId, files, refresh, hold, dirty, read, newScope } }) => {
     const refreshOwner = newScope();
     const requestOwner = newScope();
     const release = hold("refreshed");
     refresh.mockReturnValue(release.promise);
     const reason = new Error("usage client disconnected");
+    await expectStale({ config, agentId, startMs: 0, endMs: Date.now() });
     dirty(files[0], refreshOwner);
-    const reading = requestOwner.track(() => read(files[0], { maxPublicationWaitMs: 100 }));
+    const reading = requestOwner.track(async () =>
+      phase === "rollback"
+        ? loadSummary({ config, agentId, startMs: 0, endMs: Date.now() })
+        : read(files[0], { maxPublicationWaitMs: 100 }),
+    );
     // Observe rejection immediately; scope cancellation must not become an
     // unhandled rejection while the fake clock advances other work.
     const result = Promise.allSettled([reading]);
     await tick(0, 1);
-    if (phase === "completes") {
+    if (phase === "rollback") {
+      const settled = vi.fn();
+      void reading.then(settled, settled);
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() - 90_000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.waitFor(() => expect(settled).toHaveBeenCalled(), { timeout: 1_000 });
+    }
+    if (phase === "publisher closes") {
+      refreshOwner.beginClose();
+      release.resolve("refreshed");
+    } else if (phase === "completes") {
       release.resolve("refreshed");
     } else if (phase === "cancelled") {
       requestOwner.beginClose(reason);
-    } else {
+    } else if (phase === "slow") {
       await vi.advanceTimersByTimeAsync(100);
     }
     const [outcome] = await result;
@@ -414,16 +525,45 @@ test.for(["completes", "slow", "cancelled"] as const)(
     } else {
       expect(outcome).toMatchObject({
         status: "fulfilled",
-        value: { summaries: [null], cacheStatus: { status: "stale" } },
+        value:
+          phase === "rollback"
+            ? { totals: { totalTokens: 0 }, cacheStatus: { status: "refreshing", staleFiles: 2 } }
+            : { summaries: [null], cacheStatus: { status: "stale" } },
       });
     }
-    if (phase !== "completes") {
+    if (phase !== "completes" && phase !== "publisher closes") {
       expect(refreshOwner.hasPendingWork).toBe(true);
       expect(refreshOwner.signal.aborted).toBe(false);
     }
     expectNoTimers();
   },
 );
+
+test("returns the committed overview while its refresh is still pending", async ({
+  signal,
+  usage: { agentId, files, refresh, hold, request, newScope },
+}) => {
+  const refreshOwner = newScope();
+  const release = hold("refreshed");
+  refresh.mockReturnValue(release.promise);
+  request({ sessionFiles: [files[0]] }, refreshOwner);
+  await tick(0, 1);
+  const reading = newScope().track(() =>
+    loadOverview({
+      config,
+      agentId,
+      families: [[{ sessionFile: files[0] }]],
+      startMs: Date.UTC(2026, 8, 18),
+      endMs: Date.UTC(2026, 8, 19) - 1,
+    }),
+  );
+  expect(await withinTest(reading, signal)).toMatchObject({
+    computing: [true],
+    summarizing: 1,
+    cacheStatus: { status: "refreshing", pendingFiles: 1 },
+  });
+  expect(refreshOwner.signal.aborted).toBe(false);
+});
 
 test("keeps an exact logical-selector read pending across a deferred rebuild", async ({
   usage: { agentId, storePath, refresh, hold, read, request },
@@ -444,7 +584,7 @@ test("keeps an exact logical-selector read pending across a deferred rebuild", a
   await vi.advanceTimersByTimeAsync(0);
   const reading = read(logical);
   const settled = vi.fn();
-  void reading.then(settled);
+  void reading.then(settled, settled);
   releaseFirst.resolve("refreshed");
   await vi.advanceTimersByTimeAsync(1);
   expect(refresh.mock.calls[1]?.[0]).toMatchObject({
@@ -524,11 +664,12 @@ test.for(["refreshed", "busy"] as const)(
 test.for([
   { failure: "abort", closing: true, level: "silent" },
   { failure: "abort", closing: false, level: "warn" },
+  { failure: "memory", closing: true, level: "warn" },
   { failure: "write", closing: true, level: "warn" },
   { failure: "cleanup", closing: true, level: "warn" },
 ] as const)(
   "settles $failure with $level logging when closing=$closing",
-  async ({ failure, closing, level }, { usage: { scope, refresh, hold, request } }) => {
+  async ({ failure, closing, level }, { usage: { scope, refresh, hold, request, read } }) => {
     const release = hold("refreshed");
     refresh.mockReturnValue(release.promise);
     const previousLogging = {
@@ -546,19 +687,25 @@ test.for([
     try {
       request();
       await tick(0, 1);
+      const reader = closing ? read().catch((cause: unknown) => cause) : undefined;
       if (closing) {
         scope.beginClose();
       }
       const aborted = new DOMException("This operation was aborted", "AbortError");
       const writeFailure = new Error("usage checkpoint write failed");
-      release.reject(
-        failure === "abort"
-          ? aborted
-          : failure === "write"
-            ? writeFailure
-            : new AggregateError([aborted, writeFailure], aborted.message),
-      );
+      const error = {
+        abort: aborted,
+        memory: Object.assign(new Error("worker exhausted"), { code: "ERR_WORKER_OUT_OF_MEMORY" }),
+        write: writeFailure,
+        cleanup: new AggregateError([aborted, writeFailure], aborted.message),
+      }[failure];
+      release.reject(error);
       await scope.runWhenIdle(() => {});
+      if (reader && (failure === "abort" || failure === "memory")) {
+        expect(await reader).toMatchObject({ summaries: [null] });
+      } else if (reader) {
+        expect(await reader).toBe(error);
+      }
       if (level === "silent") {
         expect(write).not.toHaveBeenCalled();
       } else {

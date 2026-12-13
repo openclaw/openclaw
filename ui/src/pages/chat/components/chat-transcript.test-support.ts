@@ -86,8 +86,6 @@ export function threadProps(
     sessions: null,
     assistantName: "Molty",
     assistantAvatar: null,
-    onDraftChange: () => {},
-    onSend: () => {},
     ...overrides,
   };
 }
@@ -116,6 +114,21 @@ export async function flushDeferredRowPrune(): Promise<void> {
   await new Promise((resolve) => {
     setTimeout(resolve, 0);
   });
+  if (!vi.isFakeTimers() && !vi.isMockFunction(requestAnimationFrame)) {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+  }
+}
+
+export function mockScrolledRects(height: number): void {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    let top = 0;
+    for (let parent = this.parentElement; parent; parent = parent.parentElement) {
+      top -= parent.scrollTop;
+    }
+    return new DOMRect(0, top, 800, height);
+  });
 }
 
 export function installTranscriptDomMocks(): void {
@@ -126,6 +139,10 @@ export function installTranscriptDomMocks(): void {
   vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
   // These geometry fixtures publish native offsets and observer receipts explicitly.
   vi.spyOn(Element.prototype, "scrollTo").mockImplementation(() => {});
+  const clientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!;
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+    return this.classList.contains("chat-thread") ? 600 : clientHeight.get!.call(this);
+  });
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
     this: HTMLElement,
   ) {
@@ -133,7 +150,7 @@ export function installTranscriptDomMocks(): void {
       ? transcriptDomState.measuredRowHeight
       : transcriptDomState.detachedRowHeight;
   });
-  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+  mockScrolledRects(600);
 }
 
 export function resetTranscriptTestDom(): void {

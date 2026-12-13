@@ -17,10 +17,12 @@ import { listGatewayAgentsBasic } from "./agent-list.js";
 export function startSessionCostUsageProjectionLifetime(params: {
   getConfig: () => OpenClawConfig;
   warn: (message: string) => void;
+  canStartBackfill?: Promise<boolean>;
 }) {
   // Publications can borrow startup admission; projection work keeps its own context.
   const inOwnerContext = AsyncLocalStorage.snapshot();
   const work = new AsyncWorkScope();
+  let backfillReady = !params.canStartBackfill;
   const refreshAgent = (
     agentId: string,
     storePath?: string,
@@ -28,7 +30,7 @@ export function startSessionCostUsageProjectionLifetime(params: {
     coalesce = false,
   ) =>
     inOwnerContext(() => {
-      if (work.isClosing || readAgentDatabaseAdmissionRefusal(agentId)) {
+      if (!backfillReady || work.isClosing || readAgentDatabaseAdmissionRefusal(agentId)) {
         return;
       }
       const config = params.getConfig();
@@ -44,12 +46,12 @@ export function startSessionCostUsageProjectionLifetime(params: {
     });
   const refreshAgents = (agentId?: string) =>
     inOwnerContext(() => {
-      if (work.isClosing) {
+      if (!backfillReady || work.isClosing) {
         return;
       }
       void work
         .track(async () => {
-          const { agents } = await listGatewayAgentsBasic(params.getConfig());
+          const { agents } = await listGatewayAgentsBasic(params.getConfig(), work.signal);
           for (const agent of agents) {
             if (agentId === undefined || agent.id === agentId) {
               refreshAgent(agent.id);
@@ -130,9 +132,18 @@ export function startSessionCostUsageProjectionLifetime(params: {
       refreshAgents();
     }
   });
-  // The same queue bounds startup and incremental batches and publishes partial progress.
-  refreshAgents();
+  // On lean hosts the first inventory covers durable changes committed before release.
+  // Foreground usage reports retain their own refresh path throughout startup.
+  if (params.canStartBackfill) {
+    void params.canStartBackfill.then((canStart) => {
+      backfillReady = canStart;
+      refreshAgents();
+    });
+  } else {
+    refreshAgents();
+  }
   return {
+    name: "session-cost-usage",
     async stop() {
       offTranscript();
       offRows();
