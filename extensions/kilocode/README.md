@@ -64,7 +64,8 @@ Choose **Kilo Gateway API key**, pass `--kilocode-api-key`, or set
   host: OpenClaw shows `https://uts.kiloapps.io/device` and a one-time code,
   and on a local machine it opens that page in your browser while displaying
   the code.
-- **Disconnecting:** When the Kilo provider is loaded in the Gateway, Gateway
-  Disconnect revokes the selected grant at Kilo (`https://uts.kiloapps.io/revoke`).
-  Otherwise, local sign-out removes the profile and consent can be withdrawn at
-  <https://uts.kiloapps.io/signin/apps>.
+- **Model selection:** Plain login keeps the current primary model. With
+  `--set-default`, OpenClaw tells the plugin to check the proposed model before
+  sign-in. Older hosts such as `2026.12.10` do not pass that option to plugins.
+  On those hosts, check the starter model's endpoint and organization headers
+  before switching. Incompatible routes still fail at inference.

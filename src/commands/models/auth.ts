@@ -167,11 +167,13 @@ async function runProviderAuthMethod(
         (!params.profileId || profileId === params.profileId),
     )
     .map(([profileId, credential]) => ({ profileId, credential }));
+  const setPrimaryDefault = params.setDefault && !utilityTarget;
   const result = await runProviderPluginAuthMethodUnpersisted({
     method: params.method,
     config: params.config,
     existingProfiles,
     credentialOnly,
+    opts: setPrimaryDefault && !credentialOnly ? { setDefault: true } : undefined,
     assertCurrent: params.assertCurrent,
     env: params.env ?? process.env,
     agentDir: params.agentDir,
@@ -219,7 +221,6 @@ async function runProviderAuthMethod(
     validateCurrentCredential: resolvedIdentity.validateCurrentCredential,
   };
   let authRefresh: ModelAuthRefreshOutcome;
-  const setPrimaryDefault = login.setDefault && !utilityTarget;
   let utilityModelPreserved = false;
   const defaultModel = login.result.defaultModel
     ? normalizeAgentModelRefForConfig(login.result.defaultModel)

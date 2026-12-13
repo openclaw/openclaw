@@ -11,7 +11,7 @@ Kilo Gateway routes requests to many models behind a single OpenAI-compatible en
 | Property | Value                              |
 | -------- | ---------------------------------- |
 | Provider | `kilocode` (alias: `kilo`)         |
-| Auth     | `KILOCODE_API_KEY`                 |
+| Auth     | OAuth or `KILOCODE_API_KEY`        |
 | API      | OpenAI-compatible                  |
 | Base URL | `https://api.kilo.ai/api/gateway/` |
 
@@ -60,6 +60,8 @@ openclaw models auth login --provider kilocode --method oauth
 ```
 
 OpenClaw shows `https://uts.kiloapps.io/device` and a one-time code; on a local machine it opens that page in your browser while displaying the code. Open the page on any device, enter the code, and pick your Personal account or an organization on the Kilo consent screen — OpenClaw binds the sign-in to that choice, so no `X-KiloCode-OrganizationId` header is sent. Never enter a code that a website or another person gave you. The short-lived access token refreshes automatically. OAuth inference uses `https://ai-gateway.kilo.ai/api/v1`; OAuth sign-in only works with approved Kilo Gateway base URLs.
+
+Plain login keeps your primary model. Add `--set-default` to select the Kilo starter instead. For OAuth in `models.mode: "replace"`, configure at least one Kilo model first. OpenClaw keeps your model rows and uses the first one if the balanced starter is absent.
 
 Signing out works differently for OAuth:
 

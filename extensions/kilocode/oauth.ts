@@ -982,6 +982,7 @@ export function resolveKilocodeOAuthDefaultModelId(
 export function assertCompatibleKilocodeOAuthConfig(
   config: OpenClawConfig,
   options: {
+    setDefault?: boolean;
     credentialOnly?: boolean;
     existingProfiles?: readonly { profileId: string; credential: { type: string } }[];
   } = {},
@@ -1016,9 +1017,8 @@ export function assertCompatibleKilocodeOAuthConfig(
   const configuredModel = config.agents?.defaults?.model;
   const primaryRef =
     typeof configuredModel === "string" ? configuredModel : configuredModel?.primary;
-  const starterModelId = resolveKilocodeOAuthDefaultModelId(config, provider);
   let primaryModelId: string | undefined;
-  if (primaryRef?.trim()) {
+  if (!options.setDefault && primaryRef?.trim()) {
     const primaryProfile = splitTrailingAuthProfile(primaryRef.trim()).profile;
     let pinnedToApiKey = false;
     if (primaryProfile !== undefined) {
@@ -1041,21 +1041,17 @@ export function assertCompatibleKilocodeOAuthConfig(
       }
     }
   }
-  const modelsToValidate = new Map<string, string>();
-  if (primaryModelId !== undefined) {
-    modelsToValidate.set(primaryModelId, "selected model");
-  } else if (!options.credentialOnly) {
-    modelsToValidate.set(starterModelId, "default Kilo model");
-  }
-  for (const [modelId, label] of modelsToValidate) {
-    const model = provider.models?.find((candidate) => {
-      const id = candidate.id.trim();
-      if (id === modelId) {
-        return true;
-      }
-      const lower = id.toLowerCase();
-      return lower.startsWith("kilocode/") && id.slice(id.indexOf("/") + 1) === modelId;
-    });
+  const modelId =
+    primaryModelId ??
+    (options.credentialOnly ? undefined : resolveKilocodeOAuthDefaultModelId(config, provider));
+  if (modelId !== undefined) {
+    const label = primaryModelId === undefined ? "default Kilo model" : "selected model";
+    const model =
+      provider.models?.find((row) => row.id.trim() === modelId) ??
+      provider.models?.find((row) => {
+        const id = row.id.trim();
+        return id.toLowerCase().startsWith("kilocode/") && id.slice("kilocode/".length) === modelId;
+      });
     const effectiveBaseUrl = model?.baseUrl ?? provider.baseUrl;
     if (effectiveBaseUrl) {
       try {
@@ -1075,8 +1071,7 @@ export function assertCompatibleKilocodeOAuthConfig(
         providerDetail: `Your existing Kilo Gateway connection is not compatible with OAuth sign-in: the ${label} sets an X-KiloCode-OrganizationId header. Remove the X-KiloCode-OrganizationId header (Kilo OAuth binds the organization during sign-in), or open Models and choose Kilo Gateway API key.`,
       });
     }
-  }
-  if (modelsToValidate.size === 0 && provider.baseUrl) {
+  } else if (provider.baseUrl) {
     const hasUsableModelOverride = (provider.models ?? []).some((model) => {
       if (!model.baseUrl) {
         return false;

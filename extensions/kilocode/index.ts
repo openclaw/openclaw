@@ -81,6 +81,7 @@ export default defineSingleProviderPluginEntry({
         run: async (ctx) => {
           const oauth = await loadOAuth();
           oauth.assertCompatibleKilocodeOAuthConfig(ctx.config, {
+            setDefault: ctx.opts?.setDefault === true,
             credentialOnly: ctx.credentialOnly,
             existingProfiles: ctx.existingProfiles,
           });

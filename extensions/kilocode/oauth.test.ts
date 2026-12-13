@@ -1600,6 +1600,63 @@ describe("plugin wiring", () => {
     expect(guardedFetch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { setDefault: true, blocked: "starter", rejected: true },
+    { setDefault: true, blocked: "team", rejected: false },
+    { setDefault: false, blocked: "kilocode/team", rejected: false },
+    { setDefault: false, blocked: "team", rejected: true },
+  ])("preflights the effective row: %o", async ({ setDefault, blocked, rejected }) => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const ids = setDefault ? ["starter", "team"] : ["starter", "kilocode/team", "team"];
+    const models = ids.map((id) => ({
+      ...CATALOG_MODEL_ROW,
+      id,
+      ...(id === blocked ? { headers: { "X-KiloCode-OrganizationId": "org-123" } } : {}),
+    }));
+    const { ctx } = authContext({
+      opts: setDefault ? { setDefault } : undefined,
+      config: {
+        agents: { defaults: { model: { primary: "kilocode/team" } } },
+        models: { mode: "replace", providers: { kilocode: { models } } },
+      },
+    });
+    if (rejected) {
+      await expect(method.run(ctx)).rejects.toMatchObject({
+        reason: "client_misconfigured",
+        providerDetail: expect.stringContaining("X-KiloCode-OrganizationId"),
+      });
+      expect(guardedFetch).not.toHaveBeenCalled();
+      return;
+    }
+    reply(DEVICE_PAYLOAD);
+    reply(issuedTokens());
+    reply(profilePayload());
+    const login = expect(method.run(ctx)).resolves.toMatchObject({
+      profiles: [{ credential: { type: "oauth" } }],
+      defaultModel: "kilocode/starter",
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await login;
+  });
+
+  it("checks a lone legacy provider-prefixed row before consent", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const row = { ...CATALOG_MODEL_ROW, id: "KiloCode/team", baseUrl: "https://custom.example/v1" };
+    const { ctx } = authContext({
+      config: {
+        agents: { defaults: { model: "kilocode/team" } },
+        models: { providers: { kilocode: { models: [row] } } },
+      },
+    });
+    await expect(method.run(ctx)).rejects.toMatchObject({
+      reason: "client_misconfigured",
+      providerDetail: expect.stringContaining("custom baseUrl"),
+    });
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
   it("allows an incompatible starter when plain login retains a compatible Kilo primary", async () => {
     reply(DEVICE_PAYLOAD);
     reply(issuedTokens());

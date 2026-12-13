@@ -847,6 +847,22 @@ it("keeps workspace plugins untrusted while applying the selected login model", 
   expect(lastUpdatedConfig?.agents?.defaults?.models).toEqual(migrated.models);
 });
 
+it("lets OAuth reject an incompatible default before saving a login", async () => {
+  runProviderAuth.mockImplementation(async ({ opts }) => {
+    if (opts?.setDefault) {
+      throw new Error("Incompatible default model");
+    }
+    return { profiles: [oauthProfile()], defaultModel: "openai/gpt-5.5" };
+  });
+
+  await expect(loginCommand({ provider: "openai", setDefault: true })).rejects.toThrow(
+    "Incompatible default model",
+  );
+  expectNoCalls(mocks.persistProviderAuthProfilesAfterLogin, mocks.updateConfig);
+  await loginCommand();
+  expect(mocks.persistProviderAuthProfilesAfterLogin).toHaveBeenCalledOnce();
+});
+
 it("preserves model selection and other providers' allowlist entries on OAuth login", async () => {
   const existingModels = {
     "anthropic/claude-sonnet-4-6": { alias: "sonnet" },
