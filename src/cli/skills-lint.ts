@@ -6,7 +6,6 @@ import { loadVisibleSkills } from "../skills/loading/workspace-skill-loader.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { resolveSkillsWorkspace } from "./skills-cli-gateway.js";
 
-/** Inspect the winning local file-backed catalog before prompt presentation limits. */
 export async function lintAgentSkills(agentId?: string, directory?: string) {
   return withArtifactPreservingStateReads(async () => {
     const config = await readBestEffortConfig({ observe: false, pluginValidation: "core-only" });

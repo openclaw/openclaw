@@ -1,4 +1,3 @@
-// Register dispatch mocks before modules that consume them.
 // oxfmt-ignore
 import { emptyConfig, ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
 import path from "node:path";
@@ -235,7 +234,6 @@ describe("source completion", () => {
         );
       }
       let buffered = false;
-      // Hold the parser's future output fixed so this regression tests source accounting alone.
       vi.spyOn(directives, "createTtsDirectiveTextStreamCleaner").mockReturnValue({
         push: (text) => {
           buffered = text === "See [";

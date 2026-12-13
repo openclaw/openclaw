@@ -16,7 +16,6 @@ import { redactStatusSecrets } from "../status-all/format.js";
 
 const log = createSubsystemLogger("models/probe");
 
-/** Keep private credential files until their database and registration have settled. */
 export async function disposeAuthProbeDirectory(
   ownedDir: string,
   env?: NodeJS.ProcessEnv,
@@ -33,13 +32,11 @@ export async function disposeAuthProbeDirectory(
   await fs.rm(ownedDir, { recursive: true, force: true });
 }
 
-/** Probe-owned files and locks follow actual work without extending run admission. */
 export async function createAuthProbeWork(signal?: AbortSignal) {
   const parent = captureAsyncWorkTracker();
   const parentSignal = getAsyncWorkSignal();
   const ready = createDeferredCore();
   const completion = createDeferredCore();
-  // Register before target setup: a sibling failure can end pMap while this probe still runs.
   void parent(() => {
     ready.resolve();
     return completion.promise;
@@ -60,7 +57,6 @@ export async function createAuthProbeWork(signal?: AbortSignal) {
     }
   }
   return {
-    /** Settles after detached cleanup finishes, including after its failure. */
     settled: completion.promise.catch(() => {}),
     run<T>(operation: () => T | Promise<T>): Promise<T> {
       return work.track(operation);
@@ -88,7 +84,6 @@ export async function createAuthProbeWork(signal?: AbortSignal) {
         await finish();
         return;
       }
-      // The reported probe can return while its caller still owns this physical cleanup.
       void finish().catch((error: unknown) => {
         log.warn(`Auth check cleanup failed: ${redactStatusSecrets(formatErrorMessage(error))}`);
       });

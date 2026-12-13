@@ -5,7 +5,6 @@ import { getProviderRegistryIndex } from "./provider-registry-index.js";
 import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
 import { getPluginRuntimeLoadContextState } from "./runtime/load-context-state.js";
 
-/** Selects the current provider registration without reading unrelated runtime fields. */
 export function findProviderRuntimeRegistrationInRegistry(params: {
   registry: { providers: readonly PluginProviderRegistration[] };
   provider: string;
@@ -23,8 +22,6 @@ export function findProviderRuntimeRegistrationInRegistry(params: {
   const providers = params.registry.providers;
   const index = getProviderRegistryIndex(providers);
   const eligible = (position: number) => isOwnerEligible(providers[position]!.pluginId);
-  // A registered provider owns its name; another provider's compatibility
-  // alias must not replace its executable hooks in a shared generation.
   let position = index.ids.get(literalId)?.find(eligible);
   if (position === undefined) {
     const candidates =

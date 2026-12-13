@@ -39,7 +39,6 @@ import {
 } from "./openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
-/** Doctor must yield while preserving the captured source's WAL artifacts. */
 export async function needsOpenClawStateDatabaseSchemaRepair(
   pathname: string,
   scope: "automatic" | "doctor" = "automatic",
@@ -97,7 +96,6 @@ function inspectStateSchemaRepair(
     }
     return needsRepair;
   } catch {
-    // Preserve the repair path's existing diagnostics for unreadable or noncanonical databases.
     return true;
   } finally {
     database?.close();
@@ -126,7 +124,6 @@ export function assertCurrentStateRuntimeSchema(
   );
 }
 
-/** Catalog presence is enough to refuse retired history without reading or rewriting its rows. */
 export function assertNoLegacyStateRuntimeRepair(database: DatabaseSync, pathname: string): void {
   if (hasLegacyCronRunLogs(database)) {
     throw new OpenClawStateDatabaseSchemaMigrationRequiredError("legacy-cron-run-logs", pathname);
@@ -155,7 +152,6 @@ export function isOpenClawStateSchemaFastPathEligible(
         if (typeof schemaVersion !== "number") {
           throw new Error(`Shared-state database ${pathname} schema version is unavailable.`);
         }
-        // Repair must collect fresh facts after this read transaction ends.
         const readTable = createSqliteTableContractReader(database);
         assertCurrentStateRuntimeSchema(database, pathname, readTable);
         assertNoLegacyStateRuntimeRepair(database, pathname);
@@ -165,7 +161,6 @@ export function isOpenClawStateSchemaFastPathEligible(
           owner.pid !== process.pid &&
           Boolean(owner.stateDatabaseProvenance) &&
           owner.stateDatabaseProvenance === readAgentDatabaseLeaseProvenance(pathname);
-        // Trust the live Gateway's exact-file ownership; borrowers record no verification or seal.
         if (!liveGatewayOwner) {
           publishIntegrity = assertOpenClawStateRuntimeIntegrity(
             database,

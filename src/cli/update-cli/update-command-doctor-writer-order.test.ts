@@ -36,9 +36,6 @@ const mocks = vi.hoisted(() => ({
   plan: vi.fn(),
 }));
 
-// Keep the finalizer, convergence, fresh-Doctor result consumer, config planner,
-// writer and service-deferral policy real. Only subprocess/native/package effects
-// are substituted; this is not delegated-executor or native installation proof.
 vi.mock("../../commands/doctor-gateway-services.js", async (original) => ({
   ...(await original<typeof import("../../commands/doctor-gateway-services.js")>()),
   maybeScanExtraGatewayServices: vi.fn(),
@@ -94,7 +91,6 @@ vi.mock("../../process/exec.js", async (original) => {
       if (command && argv[1] === "doctor" && argv.includes("--repair")) {
         return {
           ...(await mocks.child(command, argv, args[1]).catch((error: unknown) => {
-            // The in-process writer fixture never launches a native child.
             throw recordCommandProcessFailure(error, {
               code: 1,
               cleanup: "normal",
@@ -309,7 +305,6 @@ describe("update finalization waits for Doctor's config owner", () => {
                 { packageRoot: root, restartEnvironment: process.env },
                 { configSnapshot: await readConfigFileSnapshot() },
               );
-              // Attach rejection handling immediately; release the child even if the barrier assertion fails.
               const settled = finishing.then(
                 () => ({ ok: true as const }),
                 (error: unknown) => ({ ok: false as const, error }),

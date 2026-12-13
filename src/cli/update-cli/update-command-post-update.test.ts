@@ -369,7 +369,6 @@ describe("successful update finalization ordering", () => {
       { gitRelease: true },
     );
 
-    // A failed trial switches core back; plugins replaced before that would require the new core.
     expect(mocks.restartService).toHaveBeenCalled();
     expect(mocks.updatePlugins).toHaveBeenCalled();
     expectBefore(mocks.restartService, mocks.updatePlugins);
@@ -506,7 +505,6 @@ describe("successful update finalization ordering", () => {
         packageTransaction: { backupRoot: previousRoot, rollback: vi.fn(), complete },
       },
     );
-    // A wrapper that stays is never a reason to restore the previous package.
     expect(rollback).not.toHaveBeenCalled();
     expect(complete).toHaveBeenCalledExactlyOnceWith(
       { activationVerified: true },
@@ -530,9 +528,7 @@ describe("successful update finalization ordering", () => {
           ]
         : [],
     );
-    // The final notification carries the kept result, warning included.
     expect(mocks.writeSentinel.mock.lastCall?.[0].result).toEqual(reported);
-    // Only a retirement that succeeded removed the wrapper.
     await expect(
       fs.stat(wrapper).then(
         () => true,
@@ -868,7 +864,6 @@ describe("successful update finalization ordering", () => {
   });
 
   it.each([
-    // owner, candidate runtime, adopted finalization, parent marker, inspections run, ready
     ["original updater", false, undefined, false, true, true],
     ["migrated worker with the marker", true, undefined, true, true, true],
     ["unadopted worker from a shipped updater", true, undefined, false, false, true],

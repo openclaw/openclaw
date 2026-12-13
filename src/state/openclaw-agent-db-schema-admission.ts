@@ -32,12 +32,10 @@ import { resolveSchemaMigrationIntegrityCheck } from "./schema-migration-backup-
 
 const agentDbLog = createSubsystemLogger("state/agent-db");
 
-/** Publish completed canonical schema admission from the still-open maintenance handle. */
 export function admitOpenClawAgentDatabaseSchema(
   db: DatabaseSync,
   options: { agentId: string; path: string },
 ): DatabaseSync | undefined {
-  // Quick migration coverage cannot publish full-integrity verification.
   if (
     db.location() &&
     readSqliteDatabaseIntegrityVerification(db) &&
@@ -74,7 +72,6 @@ export function* agentDatabaseIntegrityBeforeMutationSteps(
     integrityTables?: readonly string[];
   } = {},
 ): SqliteIntegrityOperation<boolean> {
-  // Bounded runtime admission is not the verification required by startup or maintenance.
   const reuseAdmission = runtimeAdmission && reuseRuntimeIntegrity;
   if (reuseAdmission && admittedSchema) {
     if (diagnostics) {
@@ -130,7 +127,6 @@ export function* agentDatabaseIntegrityBeforeMutationSteps(
           validateUnchanged: validateSchema,
           diagnostics,
           reuseIntegrity,
-          // Current-schema callbacks do not repeat historical migration table coverage.
           integrity: integrityCheck
             ? { ...integrity, tables: integrityTables ?? integrity.tables }
             : undefined,
@@ -154,11 +150,8 @@ export function* agentDatabaseIntegrityBeforeMutationSteps(
       .prepare("PRAGMA page_count")
       .get()?.page_count === 0
   ) {
-    // Publish a fresh empty database's owner before another local caller resolves its store.
-    // Yielding first leaves an occupied, unowned file that custom selectors must avoid.
     assertSqliteIntegrity(database, pathname, integrityCheck ? integrity : undefined);
   } else {
-    // Pending migrations cannot inherit an earlier runtime verification.
     yield* sqliteIntegrityCheckSteps(database, pathname, diagnostics, integrity);
   }
   return hasPendingCurrentVersionMigration;

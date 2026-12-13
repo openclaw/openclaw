@@ -217,10 +217,9 @@ async function runCommandWithOutputEncoding(
   if (maxCombinedOutputBytes !== undefined && stdoutCaptureMode !== stderrCaptureMode) {
     throw new Error("maxCombinedOutputBytes requires matching stdout and stderr capture modes");
   }
+  const combinedLimit = maxCombinedOutputBytes ?? Infinity;
   const usesCombinedTailCapture =
-    maxCombinedOutputBytes !== undefined &&
-    stdoutCaptureMode === "tail" &&
-    stderrCaptureMode === "tail";
+    maxCombinedOutputBytes !== undefined && stdoutCaptureMode === "tail";
   const maxPreservedPendingLineBytes = Math.min(
     Math.max(maxStdoutBytes, maxStderrBytes),
     MAX_PRESERVED_PENDING_LINE_BYTES,
@@ -231,17 +230,14 @@ async function runCommandWithOutputEncoding(
   let termination: CommandTerminationReason | undefined;
   let childExitState: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   let commandSettled = false;
-  let combinedOutputBytes = 0;
-  let combinedCapturedBytes = 0;
-  const outputBytesByStream = { stdout: 0, stderr: 0 };
-  const combinedCapturedBytesByStream = { stdout: 0, stderr: 0 };
-  const combinedTailChunks: Array<{ stream: CommandOutputStream; buffer: Buffer }> = [];
+  const combinedTailChunks: Array<{ capture: CapturedOutputBuffers; buffer: Buffer }> = [];
   let noOutputTimer: ReturnType<typeof setProcessTimeout> | undefined;
   let eofGraceTimer: ReturnType<typeof setProcessTimeout> | undefined;
   let outputObserverFailure: { cause: unknown } | undefined;
   let outputErrorStream: CommandOutputStream | undefined;
   let terminatingOutputError: Error | undefined;
 
+  const ownsExitedProcessTree = Boolean(killProcessTree && process.platform !== "win32");
   const spawnOptions = {
     executionIntent: options.executionIntent,
     executionScopeKey: options.executionScopeKey,
@@ -249,7 +245,7 @@ async function runCommandWithOutputEncoding(
     cancelSignal: cancelController.signal,
     inheritScopeCancellation: false,
     cwd,
-    detached: Boolean(killProcessTree && process.platform !== "win32"),
+    detached: ownsExitedProcessTree,
     encoding: "buffer",
     executionTimeoutMs: resolvedTimeoutMs,
     baseEnv,
@@ -275,10 +271,10 @@ async function runCommandWithOutputEncoding(
   let supervisor: Awaited<NonNullable<typeof supervised>["startup"]> | undefined;
   const pid = () => supervisor?.adapter.pid ?? nodeChild?.pid;
   const killed = () => supervisor?.killed ?? nodeChild?.killed ?? false;
+  const readsProcessStartTimeAsync = process.platform === "linux" || process.platform === "android";
   const startupReady =
     supervised?.ready ??
-    (child &&
-    (child.pid === undefined || process.platform === "linux" || process.platform === "android")
+    (child && (child.pid === undefined || readsProcessStartTimeAsync)
       ? waitForCommandSpawn(child, Boolean(killProcessTree))
       : undefined);
   let waitingForSpawn = startupReady !== undefined;
@@ -301,7 +297,6 @@ async function runCommandWithOutputEncoding(
       return Object.assign(new Error(failure.message, { cause: failure }), { cleanup });
     }
   };
-  const ownsExitedProcessTree = Boolean(killProcessTree && process.platform !== "win32");
   const resolvedNoOutputTimeoutMs = clampPositiveTimerTimeoutMs(noOutputTimeoutMs);
   const ownsOutputDeadline =
     ownsExitedProcessTree &&
@@ -363,22 +358,19 @@ async function runCommandWithOutputEncoding(
   };
 
   const cancel = (reason: Exclude<CommandTerminationReason, "exit">, eofGraceElapsed = false) => {
-    if (
-      termination ||
-      commandSettled ||
-      (childExitState &&
-        reason !== "output-limit" &&
-        (!ownsExitedProcessTree || childExitState.code !== 0))
-    ) {
+    if (termination || commandSettled) {
       return;
     }
-    if (
-      (reason === "timeout" || reason === "no-output-timeout") &&
-      (childExitState || (nodeChild && hasChildProcessExited(nodeChild)))
-    ) {
-      if (!ownsOutputDeadline || (childExitState?.code ?? nodeChild?.exitCode) !== 0) {
+    const deadline = reason === "timeout" || reason === "no-output-timeout";
+    const exited =
+      childExitState !== undefined || (deadline && nodeChild && hasChildProcessExited(nodeChild));
+    if (exited && reason !== "output-limit") {
+      const code = childExitState ? childExitState.code : nodeChild?.exitCode;
+      if (!ownsExitedProcessTree || code !== 0) {
         return;
       }
+    }
+    if (deadline && exited) {
       const streams = supervisor ?? nodeChild;
       if (
         (!streams?.stdout || streams.stdout.readableEnded) &&
@@ -434,6 +426,7 @@ async function runCommandWithOutputEncoding(
     noOutputTimer = undefined;
     signal?.removeEventListener("abort", onAbort);
   };
+  const receivedBytes = (capture: CapturedOutputBuffers) => capture.bytes + capture.truncatedBytes;
   const captureOutput = (
     capture: CapturedOutputBuffers,
     buffer: Buffer,
@@ -441,23 +434,10 @@ async function runCommandWithOutputEncoding(
     stream: CommandOutputStream,
     captureMode: CommandOutputCaptureMode,
   ) => {
-    outputBytesByStream[stream] += buffer.byteLength;
-    const streamLimitExceeded = outputBytesByStream[stream] > maxBytes;
-    if (maxCombinedOutputBytes === undefined) {
-      appendCapturedOutput(capture, buffer, maxBytes, captureMode);
-      if (streamLimitExceeded && shouldTerminateOnOutput(options.terminateOnOutputLimit, stream)) {
-        cancel("output-limit");
-      }
-      return;
-    }
-
-    const combinedBytesBeforeChunk = combinedOutputBytes;
-    combinedOutputBytes += buffer.byteLength;
-    const combinedLimitExceeded = combinedOutputBytes > maxCombinedOutputBytes;
+    const combinedBytesBeforeChunk = receivedBytes(stdoutCapture) + receivedBytes(stderrCapture);
     if (usesCombinedTailCapture) {
-      combinedTailChunks.push({ stream, buffer });
-      combinedCapturedBytes += buffer.byteLength;
-      combinedCapturedBytesByStream[stream] += buffer.byteLength;
+      combinedTailChunks.push({ capture, buffer });
+      capture.bytes += buffer.byteLength;
 
       const removeCapturedBytes = (index: number, requestedBytes: number) => {
         const entry = expectDefined(combinedTailChunks[index], "combined tail chunk");
@@ -467,32 +447,29 @@ async function runCommandWithOutputEncoding(
         } else {
           entry.buffer = copyOwnedBuffer(entry.buffer.subarray(removedBytes));
         }
-        combinedCapturedBytes -= removedBytes;
-        combinedCapturedBytesByStream[entry.stream] -= removedBytes;
-        (entry.stream === "stdout" ? stdoutCapture : stderrCapture).truncatedBytes += removedBytes;
+        entry.capture.bytes -= removedBytes;
+        entry.capture.truncatedBytes += removedBytes;
+        return removedBytes;
       };
 
-      while (combinedCapturedBytesByStream[stream] > maxBytes) {
-        const index = combinedTailChunks.findIndex((entry) => entry.stream === stream);
-        if (index < 0) {
-          break;
-        }
-        removeCapturedBytes(index, combinedCapturedBytesByStream[stream] - maxBytes);
+      while (capture.bytes > maxBytes) {
+        const index = combinedTailChunks.findIndex((entry) => entry.capture === capture);
+        removeCapturedBytes(index, capture.bytes - maxBytes);
       }
-      let combinedOverflow = combinedCapturedBytes - maxCombinedOutputBytes;
+      let combinedOverflow = stdoutCapture.bytes + stderrCapture.bytes - combinedLimit;
       while (combinedOverflow > 0) {
-        removeCapturedBytes(0, combinedOverflow);
-        combinedOverflow = combinedCapturedBytes - maxCombinedOutputBytes;
+        combinedOverflow -= removeCapturedBytes(0, combinedOverflow);
       }
     } else {
-      const remaining = Math.max(0, maxCombinedOutputBytes - combinedBytesBeforeChunk);
+      const remaining = Math.max(0, combinedLimit - combinedBytesBeforeChunk);
       const maxCaptureBytes = Math.min(maxBytes, capture.bytes + remaining);
       appendCapturedOutput(capture, buffer, maxCaptureBytes, captureMode);
     }
     if (
-      (combinedLimitExceeded &&
+      (combinedBytesBeforeChunk + buffer.byteLength > combinedLimit &&
         shouldTerminateOnOutput(options.terminateOnOutputLimit, "combined")) ||
-      (streamLimitExceeded && shouldTerminateOnOutput(options.terminateOnOutputLimit, stream))
+      (receivedBytes(capture) > maxBytes &&
+        shouldTerminateOnOutput(options.terminateOnOutputLimit, stream))
     ) {
       cancel("output-limit");
     }
@@ -529,12 +506,8 @@ async function runCommandWithOutputEncoding(
       throw failedProcess(toErrorObject(cause, "Command output observer failed"), cleanup);
     }
 
-    if (usesCombinedTailCapture) {
-      for (const entry of combinedTailChunks) {
-        const capture = entry.stream === "stdout" ? stdoutCapture : stderrCapture;
-        capture.chunks.push(entry.buffer);
-        capture.bytes += entry.buffer.byteLength;
-      }
+    for (const { capture, buffer } of combinedTailChunks) {
+      capture.chunks.push(buffer);
     }
 
     const stdout = finalizeCapturedOutput(stdoutCapture, stdoutCaptureMode, forceUtf8);
@@ -644,9 +617,7 @@ async function runCommandWithOutputEncoding(
       return recordCommandProcessCleanup(
         { ...stopped, ...finalizeOutput(stopped.cleanup) },
         supervised ||
-          (killProcessTree &&
-            nodeChild?.pid !== undefined &&
-            (process.platform === "linux" || process.platform === "android"))
+          (killProcessTree && nodeChild?.pid !== undefined && readsProcessStartTimeAsync)
           ? processCleanup
           : undefined,
       );
@@ -721,12 +692,10 @@ async function runCommandWithOutputEncoding(
   throwOutputError(cleanup);
   const isCauseLessWindowsShimResult =
     result &&
-    !termination &&
     invocation.usesWindowsExitCodeShim &&
     typeof pid() === "number" &&
     result.code === undefined &&
     result.cause === undefined &&
-    !result.timedOut &&
     !result.isCanceled &&
     !result.isMaxBuffer &&
     !result.isTerminated;
@@ -752,22 +721,23 @@ async function runCommandWithOutputEncoding(
   }
 
   const killIssuedByAbort = termination === "signal" || termination === "output-limit";
+  const timedOut = termination === "timeout";
+  const noOutputTimedOut = termination === "no-output-timeout";
+  const killIssuedByTimeout = timedOut || noOutputTimedOut;
   const resolvedCode = resolveProcessExitCode({
     explicitCode: exitCode ?? childExitState?.code,
     childExitCode: nodeChild?.exitCode ?? null,
     resolvedSignal,
     usesWindowsExitCodeShim: invocation.usesWindowsExitCodeShim,
-    timedOut: termination === "timeout",
-    noOutputTimedOut: termination === "no-output-timeout",
-    killIssuedByTimeout: termination === "timeout" || termination === "no-output-timeout",
+    timedOut,
+    noOutputTimedOut,
+    killIssuedByTimeout,
     killIssuedByAbort,
   });
   termination ??= resolvedSignal != null || result?.isTerminated ? "signal" : "exit";
   const normalizedCode =
-    termination === "timeout" || termination === "no-output-timeout"
-      ? resolvedCode == null || resolvedCode === 0
-        ? TIMEOUT_EXIT_CODE
-        : resolvedCode
+    killIssuedByTimeout && (resolvedCode == null || resolvedCode === 0)
+      ? TIMEOUT_EXIT_CODE
       : resolvedCode;
 
   const settled = {
@@ -778,7 +748,7 @@ async function runCommandWithOutputEncoding(
     killIssuedByAbort: killIssuedByAbort || undefined,
     cleanup,
     termination: termination === "output-limit" ? ("signal" as const) : termination,
-    noOutputTimedOut: termination === "no-output-timeout",
+    noOutputTimedOut,
     outputLimitExceeded: termination === "output-limit" || undefined,
     ...(outputErrorStream ? { outputErrorStream } : {}),
   };
