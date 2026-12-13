@@ -296,7 +296,7 @@ describe("cron stream trigger composition", () => {
       async (cron, job, storePath) => {
         const runWorker = stateWorker.runOpenClawStateWorkerOperation;
         let attempts = 0;
-        using _worker = vi
+        using _ = vi
           .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
           .mockImplementation((context, run, options) =>
             runWorker(
