@@ -150,11 +150,12 @@ export async function restartSystemdService(
 type LegacySystemdUnit = {
   name: string;
   unitPath: string;
-  backupOnly: boolean;
 };
 
-async function findLegacySystemdUnits(env: GatewayServiceEnv): Promise<LegacySystemdUnit[]> {
-  const results: LegacySystemdUnit[] = [];
+async function findLegacySystemdUnits(
+  env: GatewayServiceEnv,
+): Promise<Array<LegacySystemdUnit & { backupOnly: boolean }>> {
+  const results: Array<LegacySystemdUnit & { backupOnly: boolean }> = [];
   for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
     const unitPath = resolveSystemdUnitPathForName(env, name);
     const contents = await fs.readFile(unitPath, "utf8").catch(ignoreMissingPath);
@@ -220,7 +221,7 @@ export async function uninstallLegacySystemdUnits({
     await reloadSystemdUserManager(env);
   }
 
-  return units.filter((unit) => !unit.backupOnly);
+  return units.filter((unit) => !unit.backupOnly).map(({ name, unitPath }) => ({ name, unitPath }));
 }
 
 type UninstallUserSystemdGatewayUnitResult = {

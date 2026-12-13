@@ -54,7 +54,7 @@ export async function cleanupLegacyLinuxUserServices(
     for (const svc of services) {
       const removedUnit = removedByLabel.get(svc.label);
       if (!removedUnit) {
-        failed.push(`${svc.label} (legacy unit name not recognized)`);
+        failed.push(`${svc.label} (legacy Gateway ownership could not be verified)`);
         continue;
       }
       removed.push(`${svc.label} -> ${removedUnit.unitPath}`);

@@ -225,7 +225,7 @@ it("skips host-service discovery in containers without an OpenClaw service", asy
   expect(mocks.isSystemdUnitActive).not.toHaveBeenCalled();
 });
 
-it.each(["recognized", "unsupported", "external"])(
+it.each(["recognized", "unsupported", "external", "unverified"])(
   "handles %s legacy Linux services without unrelated cleanup",
   async (kind) => {
     mockProcessPlatform("linux");
@@ -238,6 +238,9 @@ it.each(["recognized", "unsupported", "external"])(
         unitPath: "/home/test/.config/systemd/user/clawdbot-gateway.service",
       },
     ]);
+    if (kind === "unverified") {
+      mocks.uninstallLegacySystemdUnits.mockResolvedValue([]);
+    }
     const runtime = makeDoctorIo();
     await withEnvAsync(
       { OPENCLAW_SERVICE_REPAIR_POLICY: kind === "external" ? "external" : undefined },
@@ -251,11 +254,18 @@ it.each(["recognized", "unsupported", "external"])(
       });
       expectNoteContaining(label, "Legacy gateway removed");
     } else {
-      expect(mocks.uninstallLegacySystemdUnits).not.toHaveBeenCalled();
+      if (kind !== "unverified") {
+        expect(mocks.uninstallLegacySystemdUnits).not.toHaveBeenCalled();
+      }
       expect(mocks.note.mock.calls.some(([, title]) => title === "Legacy gateway removed")).toBe(
         false,
       );
-      if (kind === "external") {
+      if (kind === "unverified") {
+        expectNoteContaining(
+          `${label} (legacy Gateway ownership could not be verified)`,
+          "Legacy gateway cleanup skipped",
+        );
+      } else if (kind === "external") {
         expect(mocks.note).toHaveBeenCalledWith(
           formatServiceRepairDeferredNote("external"),
           "Legacy gateway cleanup skipped",
