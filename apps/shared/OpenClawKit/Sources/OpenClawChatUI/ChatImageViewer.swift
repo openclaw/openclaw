@@ -666,12 +666,19 @@ final class ChatImageViewerController: UIViewController,
         self.setNeedsStatusBarAppearanceUpdate()
     }
 
+    fileprivate func revealChromeAfterLoadFailure() {
+        guard self.currentPage?.showsLoadFailure == true, self.chrome.isHidden else { return }
+        self.chrome.isHidden = false
+        self.applyChromeVisibility(animatedWith: nil)
+    }
+
     private func updateChrome() {
         let item = self.currentItem
         self.chrome.title = item.title
         self.chrome.position = ChatImageViewerItem.positionText(index: self.currentIndex, count: self.items.count)
         self.chrome.shareImage = self.currentPage?.shareImage
         self.chrome.shareName = item.title ?? item.label
+        self.revealChromeAfterLoadFailure()
         self.updateStrip()
         if #available(iOS 26, *), let scroll = self.currentPage?.scrollView {
             // The chrome stays in place while the pager swaps its image scroll view underneath.
@@ -945,12 +952,7 @@ final class ChatImageViewerPageController: UIViewController {
             self.installScrollView(image: nil, pixelSize: ChatImageViewerItem.displayPixelSize(pixelSize))
         }
         if self.image == nil {
-            let activity = UIActivityIndicatorView(style: .medium)
-            activity.color = UIColor(OpenClawChatTheme.muted)
-            activity.isAccessibilityElement = true
-            activity.accessibilityLabel = String(localized: "Loading image…")
-            activity.startAnimating()
-            self.showPlaceholder(activity)
+            self.showLoading()
         }
         self.loadFullImageIfNeeded()
     }
@@ -1007,7 +1009,7 @@ final class ChatImageViewerPageController: UIViewController {
                     self.show(UIImage(cgImage: pixels))
                     if replacing { self.host?.onReplacement?(artifactId) }
                 case .removed: self.host?.removeDisplayedImage(artifactId)
-                case .unavailable: if self.image == nil { self.showUnavailable() }
+                case .unavailable: self.showLoadFailure()
                 }
             }) { return }
             let decoded: UIImage? = await {
@@ -1024,15 +1026,19 @@ final class ChatImageViewerPageController: UIViewController {
         }
     }
 
+    fileprivate var showsLoadFailure: Bool {
+        self.placeholder is any UIContentView
+    }
+
     fileprivate func showPreview(_ image: UIImage) {
-        guard self.image == nil else { return }
+        guard self.image == nil, !self.showsLoadFailure else { return }
         self.image = image
         if self.isViewLoaded { self.display(image, fadesIn: false) }
     }
 
     private func show(_ decoded: UIImage?) {
         guard let decoded else {
-            if self.image == nil { self.showUnavailable() }
+            self.showLoadFailure()
             return
         }
         self.unavailableLabel?.removeFromSuperview()
@@ -1046,6 +1052,7 @@ final class ChatImageViewerPageController: UIViewController {
     }
 
     private func display(_ image: UIImage, fadesIn: Bool) {
+        self.scrollView?.isHidden = false
         self.placeholder?.removeFromSuperview()
         self.placeholder = nil
         if let scrollView {
@@ -1060,6 +1067,31 @@ final class ChatImageViewerPageController: UIViewController {
         }
     }
 
+    private func showLoading() {
+        let activity = UIActivityIndicatorView(style: .medium)
+        activity.color = UIColor(OpenClawChatTheme.muted)
+        activity.isAccessibilityElement = true
+        activity.accessibilityLabel = String(localized: "Loading image…")
+        activity.startAnimating()
+        self.showPlaceholder(activity)
+    }
+
+    private func showLoadFailure() {
+        guard self.shareImage == nil else { return }
+        self.scrollView?.isHidden = true
+        let failure = UIHostingConfiguration {
+            ChatImageLoadFailure(fullScreen: true) { [weak self] in
+                guard let self else { return }
+                self.loadTask?.cancel()
+                self.showLoading()
+                self.loadFullImageIfNeeded()
+            }
+        }.margins(.all, 0).makeContentView()
+        failure.accessibilityIdentifier = "chat-image-viewer-load-failure"
+        self.showPlaceholder(failure)
+        self.host?.revealChromeAfterLoadFailure()
+    }
+
     private var unavailableLabel: UILabel?
 
     fileprivate func removeImage() {
@@ -1071,7 +1103,7 @@ final class ChatImageViewerPageController: UIViewController {
         if self.isViewLoaded { self.showUnavailable(String(localized: "Image removed.")) }
     }
 
-    private func showUnavailable(_ message: String = String(localized: "Couldn’t load image.")) {
+    private func showUnavailable(_ message: String) {
         if let label = self.unavailableLabel { label.text = message
             return
         }

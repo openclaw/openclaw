@@ -642,8 +642,7 @@ final class TranscriptImageShareTests: XCTestCase {
         await fulfillment(of: [handled], timeout: 2)
         let page = try XCTUnwrap(viewer.pager.viewControllers?.first)
         XCTAssertTrue(
-            page.view.subviews.compactMap { $0 as? UILabel }
-                .contains { $0.text == String(localized: "Couldn’t load image.") },
+            page.view.subviews.contains { $0.accessibilityIdentifier == "chat-image-viewer-load-failure" },
             "Undecodable original must show an error")
         XCTAssertNil(viewer.chrome.shareImage)
     }
