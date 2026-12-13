@@ -574,6 +574,23 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
   });
 
+  it("leaves the bridge capture incomplete for a linked profile editing from another chat", async () => {
+    const params = createMcpAuthorityParams(false);
+    params.senderId = "external-sender";
+    params.cronCreatorAuthorityCapability = {
+      ...createCronAuthorityCapabilityFixture(params.runId),
+      callerOrigin: { kind: "external", channel: "matrix" },
+      personalProfileId: "alice",
+      personalEditsOnly: true,
+    };
+
+    const { finish } = await startMcpAttempt(params);
+    await finish();
+
+    expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
+    expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+  });
+
   it("captures authority for a channel turn holding its fresh channel capability", async () => {
     const params = createMcpAuthorityParams(true);
     params.senderId = "external-sender";
@@ -585,6 +602,7 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
 
     const { finish } = await startMcpAttempt(params);
     try {
+      expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
       const authority = await mcpMocks.authorityResolvers[0]!();
       expect(authority.provenance).toEqual({ version: 1, source: "final-executable-surface" });
     } finally {
