@@ -58,7 +58,8 @@ export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals 
     ...computeUsageTokenTotals(entry.usage),
   };
   if (entry.usage.cacheTelemetry?.state === "unavailable") {
-    usageTotals.cacheUnmeasuredInput = usageTotals.input;
+    // Without a read count the call's prompt split is unknown; its tokens and cost stay billed.
+    usageTotals.cacheUnmeasuredInput = usageTotals.input + usageTotals.cacheWrite;
   }
   const cost = entry.costBreakdown;
   if (cost?.total !== undefined) {

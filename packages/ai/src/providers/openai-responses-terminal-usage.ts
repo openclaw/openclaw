@@ -93,13 +93,19 @@ export function mapResponsesTerminalUsage(
     (reportedOutput !== undefined ||
       (reportedTotal !== undefined && reportedTotal >= reportedInput)) &&
     cacheRead + cacheWrite <= reportedInput;
+  // A split larger than the reported prompt keeps its billed buckets but does not measure reuse.
+  const splitExceedsPrompt = reportedInput !== undefined && cacheRead + cacheWrite > reportedInput;
   return {
     input,
     output,
     cacheRead,
     cacheWrite,
     // A write does not show that nothing was read; only a reported read count measures reuse.
-    ...(reportedCacheRead === undefined ? { cacheTelemetry: { state: "unavailable" } } : {}),
+    ...(reportedCacheRead === undefined
+      ? { cacheTelemetry: { state: "unavailable" } }
+      : splitExceedsPrompt
+        ? {}
+        : { cacheTelemetry: { state: "available" } }),
     contextUsage: hasCoherentContext
       ? {
           state: "available",

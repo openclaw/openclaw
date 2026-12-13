@@ -385,17 +385,24 @@ export function parseOpenAICompletionsUsage(
     ].every((value) => typeof value === "number" && Number.isFinite(value) && value >= 0) &&
     rawUsage.prompt_tokens >= cacheRead + cacheWrite &&
     rawUsage.total_tokens >= rawUsage.prompt_tokens + rawUsage.completion_tokens;
+  // A write does not show that nothing was read; only a valid reported read count measures reuse.
+  const hasReportedRead =
+    typeof reportedCacheRead === "number" &&
+    Number.isFinite(reportedCacheRead) &&
+    reportedCacheRead >= 0;
+  // A split larger than the reported prompt keeps its billed buckets but does not measure reuse.
+  const splitExceedsPrompt =
+    typeof rawUsage.prompt_tokens === "number" && rawUsage.prompt_tokens < cacheRead + cacheWrite;
   const usage: MutableAssistantOutput["usage"] = {
     input,
     output,
     cacheRead,
     cacheWrite,
-    cacheTelemetry: {
-      state:
-        reportedCacheRead !== undefined || reportedCacheWrite !== undefined
-          ? "available"
-          : "unavailable",
-    },
+    ...(!hasReportedRead
+      ? { cacheTelemetry: { state: "unavailable" } }
+      : splitExceedsPrompt
+        ? {}
+        : { cacheTelemetry: { state: "available" } }),
     // Managed transport exposes reasoning telemetry; the shipped package Usage shape does not.
     ...(options?.includeReasoningTokens !== false && reasoningTokens !== undefined
       ? { reasoningTokens }

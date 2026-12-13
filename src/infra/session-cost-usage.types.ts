@@ -63,7 +63,7 @@ export type CostUsageTotals = {
   cacheWriteCost: number;
   missingCostEntries: number;
   /**
-   * Input tokens of calls whose provider reported no cache read/write split. Their
+   * Input and cache-write tokens of calls whose provider reported no cache read count. Their
    * cache use is unknown, so cache hit rates leave them out instead of counting misses.
    */
   cacheUnmeasuredInput: number;

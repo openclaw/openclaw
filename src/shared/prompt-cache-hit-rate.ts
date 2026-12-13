@@ -7,7 +7,7 @@ export type PromptCacheUsage = {
   input: number;
   cacheRead: number;
   cacheWrite: number;
-  /** Input from calls that reported no cache split; their cache use is unknown. */
+  /** Input and cache writes from calls that reported no cache read; their cache use is unknown. */
   cacheUnmeasuredInput?: number;
 };
 

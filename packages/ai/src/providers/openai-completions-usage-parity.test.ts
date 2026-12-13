@@ -109,6 +109,27 @@ const scenarios: UsageScenario[] = [
     { package: true, expectedCost: 0.00011625 },
   ),
   usageCase(
+    "cache write without a read count",
+    wireUsage(100, 20, { prompt_tokens_details: { cache_write_tokens: 60 } }),
+    {
+      ...tokenBuckets(40, 20, 0, 60),
+      // A write does not show that nothing was read.
+      cacheTelemetry: unavailable,
+      contextUsage: { state: "available", promptTokens: 100, totalTokens: 120 },
+    },
+    { package: true, expectedCost: 0.00011 },
+  ),
+  usageCase(
+    "explicit zero read beside a cache write",
+    wireUsage(100, 20, { prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 60 } }),
+    {
+      ...tokenBuckets(40, 20, 0, 60),
+      cacheTelemetry: available,
+      contextUsage: { state: "available", promptTokens: 100, totalTokens: 120 },
+    },
+    { package: true, expectedCost: 0.00011 },
+  ),
+  usageCase(
     "compatible nested cache-creation tokens",
     wireUsage(100, 20, {
       prompt_tokens_details: { cached_tokens: 25, cache_creation_input_tokens: 10 },
@@ -343,5 +364,33 @@ describe.each(["package", "managed"])("%s Chat Completions usage", (name) => {
     if (scenario.expectedCost !== undefined) {
       expect(result.usage.cost.total).toBeCloseTo(scenario.expectedCost, 10);
     }
+  });
+});
+
+describe.each(["package", "managed"])("%s Chat Completions cache split", (name) => {
+  it("keeps the billed buckets of a split larger than the prompt without measuring reuse", async () => {
+    installUsageChunk({
+      usage: wireUsage(100, 20, {
+        prompt_tokens_details: { cached_tokens: 90, cache_write_tokens: 60 },
+      }),
+    });
+    const result = await createFixtureStream(model, name === "managed").result();
+    expect(result.usage).toMatchObject({
+      ...tokenBuckets(0, 20, 90, 60),
+      contextUsage: { state: "unavailable" },
+    });
+    expect(result.usage).not.toHaveProperty("cacheTelemetry");
+    expect(result.usage.cost.cacheWrite).toBeCloseTo((60 * 0.5) / 1_000_000, 12);
+  });
+
+  it("marks an invalid read count unavailable", async () => {
+    installUsageChunk({
+      usage: wireUsage(100, 20, {
+        prompt_tokens_details: { cached_tokens: null, cache_write_tokens: 60 },
+      }),
+    });
+    const result = await createFixtureStream(model, name === "managed").result();
+    expect(result.usage.cacheTelemetry).toEqual({ state: "unavailable" });
+    expect(result.usage).toMatchObject({ cacheWrite: 60 });
   });
 });

@@ -381,8 +381,8 @@ describe("prompt cache request observer", () => {
   it.each([
     // Anthropic Messages: an unreadable final iteration keeps cumulative billing totals.
     ["anthropic-messages", {}, false],
-    // OpenAI Responses without total or output counts carries no explicit cache telemetry.
-    ["openai-responses", {}, false],
+    // OpenAI Responses without total or output counts still reports its read count.
+    ["openai-responses", { cacheTelemetry: { state: "available" as const } }, true],
     // OpenAI-compatible completions: explicit cache telemetry without total_tokens.
     ["openai-completions", { cacheTelemetry: { state: "available" as const } }, true],
   ] as const)(
@@ -415,6 +415,53 @@ describe("prompt cache request observer", () => {
       });
     },
   );
+
+  it("keeps an OpenAI-compatible write without a read count out of cold-miss comparisons", async () => {
+    // Usage as the Completions parser reports it: a write alone leaves the read unmeasured.
+    const observer = createObserver(scopedKey("completions-write-only"));
+    const observe = async (usage: Parameters<Observer["onModelUsage"]>[0]) => {
+      await observer.onModelRequest(
+        { ...model, api: "openai-completions" },
+        { systemPrompt: "original system", messages: [] },
+      );
+      observer.onModelUsage(usage);
+      return observer.getObservation();
+    };
+    const coherent = (input: number, cacheRead: number, cacheWrite: number) => ({
+      input,
+      cacheRead,
+      cacheWrite,
+      contextUsage: {
+        state: "available" as const,
+        promptTokens: input + cacheRead + cacheWrite,
+        totalTokens: input + cacheRead + cacheWrite + 20,
+      },
+    });
+    await observe({ ...coherent(50, 0, 6_000), cacheTelemetry: { state: "available" } });
+    expect(
+      (await observe({ ...coherent(50, 0, 6_200), cacheTelemetry: { state: "unavailable" } }))
+        ?.broke,
+    ).toBe(false);
+    expect(
+      await observe({ ...coherent(6_250, 0, 0), cacheTelemetry: { state: "available" } }),
+    ).toMatchObject({ broke: true, previousReusable: 6_000 });
+    await observe({ ...coherent(50, 0, 6_000), cacheTelemetry: { state: "available" } });
+    // A split larger than the prompt carries no telemetry and unavailable context.
+    expect(
+      (
+        await observe({
+          input: 0,
+          cacheRead: 6_000,
+          cacheWrite: 300,
+          contextUsage: { state: "unavailable" },
+        })
+      )?.broke,
+    ).toBe(false);
+    // Its 6,300 tokens do not seed the baseline, so a following zero read is not compared.
+    expect(
+      (await observe({ ...coherent(6_350, 0, 0), cacheTelemetry: { state: "available" } }))?.broke,
+    ).toBe(false);
+  });
 
   describe("OpenAI Responses usage through the terminal mapper", () => {
     type Payload = NonNullable<Parameters<typeof mapResponsesTerminalUsage>[0]>;
@@ -477,6 +524,45 @@ describe("prompt cache request observer", () => {
       expect((await observe(responses(6_450)))?.broke).toBe(false);
       expect((await observe(responses(6_450, { cached_tokens: 6_300 })))?.broke).toBe(false);
       expect(await observe(responses(6_450, { cached_tokens: 0 }))).toMatchObject({
+        broke: true,
+        previousReusable: 6_300,
+      });
+    });
+
+    it("keeps a reported read as the baseline when output and total counts are missing", async () => {
+      const observer = createObserver(scopedKey("responses-read-without-totals"));
+      const observe = async (next: Payload) => {
+        await requestContext(observer);
+        observer.onModelUsage(terminalUsage(next));
+        return observer.getObservation();
+      };
+      await observe(responses(6_050, { cached_tokens: 0, cache_write_tokens: 6_000 }));
+      expect(
+        (await observe({ input_tokens: 6_050, input_tokens_details: { cached_tokens: 6_000 } }))
+          ?.broke,
+      ).toBe(false);
+      expect(await observe(responses(6_050, { cached_tokens: 0 }))).toMatchObject({
+        broke: true,
+        previousReusable: 6_000,
+      });
+    });
+
+    it("does not seed a baseline from a split larger than the reported prompt", async () => {
+      const observer = createObserver(scopedKey("responses-oversized-split"));
+      const observe = async (next: Payload) => {
+        await requestContext(observer);
+        observer.onModelUsage(terminalUsage(next));
+        return observer.getObservation();
+      };
+      await observe(responses(6_050, { cached_tokens: 0, cache_write_tokens: 6_000 }));
+      // The oversized split is still compared against the measured baseline it follows...
+      expect(
+        (await observe(responses(100, { cached_tokens: 6_000, cache_write_tokens: 300 })))?.broke,
+      ).toBe(false);
+      // ...but its own 6,300 tokens are not the reusable prefix for the next request.
+      expect((await observe(responses(6_350, { cached_tokens: 0 })))?.broke).toBe(false);
+      await observe(responses(6_350, { cached_tokens: 0, cache_write_tokens: 6_300 }));
+      expect(await observe(responses(6_350, { cached_tokens: 0 }))).toMatchObject({
         broke: true,
         previousReusable: 6_300,
       });

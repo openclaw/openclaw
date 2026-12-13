@@ -39,7 +39,7 @@ describe("mapResponsesTerminalUsage", () => {
     ).toEqual({ state: "unavailable" });
   });
 
-  it("keeps reported read counts measured, including an explicit zero", () => {
+  it("marks reported read counts available, including an explicit zero", () => {
     for (const details of [
       { cached_tokens: 0 },
       { cached_tokens: 0, cache_write_tokens: 6_000 },
@@ -50,9 +50,37 @@ describe("mapResponsesTerminalUsage", () => {
           input_tokens: 6_350,
           output_tokens: 20,
           input_tokens_details: details,
-        }),
-      ).not.toHaveProperty("cacheTelemetry");
+        })?.cacheTelemetry,
+      ).toEqual({ state: "available" });
     }
+    // Context totals stay unavailable without output or total counts; the read stays measured.
+    expect(
+      mapResponsesTerminalUsage({
+        input_tokens: 6_050,
+        input_tokens_details: { cached_tokens: 6_000 },
+      }),
+    ).toMatchObject({
+      cacheRead: 6_000,
+      cacheTelemetry: { state: "available" },
+      contextUsage: { state: "unavailable" },
+    });
+  });
+
+  it("keeps the billed buckets of a split larger than the prompt without measuring reuse", () => {
+    const usage = mapResponsesTerminalUsage({
+      input_tokens: 100,
+      output_tokens: 20,
+      total_tokens: 120,
+      input_tokens_details: { cached_tokens: 6_000, cache_write_tokens: 300 },
+    });
+    expect(usage).toMatchObject({
+      input: 0,
+      cacheRead: 6_000,
+      cacheWrite: 300,
+      totalTokens: 6_320,
+      contextUsage: { state: "unavailable" },
+    });
+    expect(usage).not.toHaveProperty("cacheTelemetry");
   });
 
   it("keeps the priced buckets of a write without a read count", () => {
