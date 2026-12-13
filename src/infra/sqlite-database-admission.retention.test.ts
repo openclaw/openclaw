@@ -57,6 +57,10 @@ import {
   withSqliteDatabaseAdmissionExchange as withExchange,
   withSqliteDatabaseWriteScope,
 } from "./sqlite-database-admission.js";
+import {
+  admissionWorker,
+  workerOptions,
+} from "./sqlite-database-admission.retention-worker.test-support.js";
 import { withSqlitePreparedNativeMutation } from "./sqlite-native-observer.js";
 import {
   stageSqliteTransactionState,
@@ -97,83 +101,9 @@ function databaseFixture(prefix: string) {
   };
 }
 
-function admissionWorker(body: string) {
-  return `const { parentPort, workerData } = require("node:worker_threads");
-     (async () => {
-       const { register } = await import(workerData.loader);
-       register();
-       const { openNodeSqliteDatabase } = await import(workerData.native);
-       const { withSqliteDatabaseAdmissionExchange, readSqliteDatabaseScopedWriteToken,
-         retireSqliteDatabaseAdmissionForPath } = await import(workerData.admission);
-       const { exchangeSqliteDatabaseAdmissions } = await import(workerData.relay);
-       const exchange = (callback) => withSqliteDatabaseAdmissionExchange(
-         (records, location, create, observedLocation) =>
-           exchangeSqliteDatabaseAdmissions(workerData.port, records, location, create, observedLocation),
-         callback,
-       );
-${body}
-     })().catch((error) => { throw error; });`;
-}
-
-function workerOptions(location: string, port: MessagePort, extra: Record<string, unknown> = {}) {
-  return {
-    eval: true,
-    execArgv: [],
-    workerData: {
-      location,
-      port,
-      loader: import.meta.resolve("tsx/esm/api"),
-      native: new URL("./node-sqlite.ts", import.meta.url).href,
-      admission: new URL("./sqlite-database-admission.ts", import.meta.url).href,
-      schema: new URL("./sqlite-schema-facts.ts", import.meta.url).href,
-      relay: new URL("./sqlite-worker-database-admission-relay.ts", import.meta.url).href,
-      transaction: new URL("./sqlite-transaction.ts", import.meta.url).href,
-      ...extra,
-    },
-    transferList: [port],
-  };
-}
-
 function recordsFor(location: string) {
   return captureAdmissions().filter((record) => record.location === location);
 }
-
-it("keeps archived transcript scratch descriptors in the worker that opens them", async () => {
-  const relay = createSqliteDatabaseAdmissionRelay(() => {});
-  const script = admissionWorker(`
-    const { withTranscriptArchiveSelection } = await import(workerData.selection);
-    await exchange(async () => {
-      const selected = await withTranscriptArchiveSelection(async (selection) => {
-        selection.append({ type: "message", id: "entry", parentId: null }, 1, true);
-        return selection.select() && selection.has(1);
-      });
-      parentPort.postMessage(selected);
-    });
-    workerData.port.close();
-  `);
-  const worker = new Worker(script, {
-    ...workerOptions("", relay.port, {
-      selection: new URL(
-        "../config/sessions/session-accessor.sqlite-archive-selection.ts",
-        import.meta.url,
-      ).href,
-    }),
-    stderr: true,
-  });
-  let stderr = "";
-  worker.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-    stderr += chunk;
-  });
-  try {
-    const [message, exit] = await Promise.all([once(worker, "message"), once(worker, "exit")]);
-    expect(message).toEqual([true]);
-    expect(exit).toEqual([0]);
-    expect(stderr).not.toMatch(/File descriptor \d+ closed but not opened in unmanaged mode/u);
-  } finally {
-    await worker.terminate();
-    await relay.finish();
-  }
-});
 
 it("worker release leaves unrelated receipt scopes unvisited", () => {
   using affected = databaseFixture("sqlite-release-affected-");
