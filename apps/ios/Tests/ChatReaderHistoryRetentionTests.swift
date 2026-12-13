@@ -1,5 +1,7 @@
+import Observation
 import OpenClawKit
 import SwiftUI
+import Synchronization
 import UIKit
 import XCTest
 @testable import OpenClaw
@@ -7,6 +9,64 @@ import XCTest
 
 @MainActor
 final class ChatReaderHistoryRetentionTests: XCTestCase {
+    func testOnlyReadersUsingPinnedHistoryRefreshOnRelease() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        let first = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "First")], timestamp: 1)
+        let last = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Last")], timestamp: 2)
+        model.replaceMessages([first, last])
+        let scroll = ChatScrollFollowState()
+        let changes = Mutex(0)
+        func read() -> ChatReaderHistorySnapshot? {
+            withObservationTracking { scroll.pinnedHistory } onChange: { changes.withLock { $0 += 1 } }
+        }
+        XCTAssertNil(read())
+        scroll.pinHistory(from: model)
+        model.replaceMessages([last])
+        scroll.pinHistory(from: model)
+        XCTAssertEqual(read()?.messages.map(\.id), [first.id, last.id])
+        XCTAssertEqual(changes.withLock { $0 }, 0)
+        scroll.releaseHistory()
+        XCTAssertEqual(changes.withLock { $0 }, 1)
+        XCTAssertNil(scroll.pinnedHistory)
+    }
+
+    func testPinnedReaderRefreshesOnlyAfterCompleteHistoryReplacement() throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        let old = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Old")], timestamp: 1)
+        let kept = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Kept")], timestamp: 2)
+        let new = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "New")], timestamp: 3)
+        model.replaceMessages([old, kept])
+        let scroll = ChatScrollFollowState()
+        scroll.pinHistory(from: model)
+        let changes = Mutex(0)
+        _ = withObservationTracking { scroll.pinnedHistory } onChange: { changes.withLock { $0 += 1 } }
+
+        for hasMore in [true, false] {
+            let page = [kept, new]
+            var next = page
+            let payload = OpenClawChatHistoryPayload(
+                sessionKey: "main", sessionId: "main", messages: [], thinkingLevel: nil, hasMore: hasMore)
+            model.applyOlderHistoryBoundary(
+                payload, page: page, isDelta: false, replacingCanonicalHistory: true, to: &next)
+            model.replaceMessages(next)
+            scroll.pinHistory(from: model)
+            let snapshot = try XCTUnwrap(scroll.pinnedHistory)
+            XCTAssertEqual(snapshot.messages.map(\.id), hasMore ? [old.id, kept.id] : [kept.id, new.id])
+            XCTAssertEqual(changes.withLock { $0 }, hasMore ? 0 : 1)
+        }
+
+        model.replaceMessages([new])
+        let snapshot = try XCTUnwrap(scroll.pinnedHistory)
+        let visible = snapshot.presentation(
+            current: model.transcriptMessages,
+            deletionRevision: model.readerHistoryDeletionRevision)
+        XCTAssertEqual(visible.map(\.id), [kept.id, new.id])
+    }
+
     func testHarnessContextLeavesVisibleRowsAndReadAnchorUnchanged() throws {
         let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
         [

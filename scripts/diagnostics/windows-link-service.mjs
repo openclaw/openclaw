@@ -7,6 +7,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
 const filename = fileURLToPath(import.meta.url);
@@ -120,13 +121,8 @@ function startWorker(files, closed) {
   };
 }
 
-function send(record) {
-  return new Promise((resolve, reject) => {
-    process.send(record, (error) => (error ? reject(error) : resolve()));
-  });
-}
-
 async function childMain() {
+  const send = promisify(process.send.bind(process));
   const closed = new SharedArrayBuffer(4);
   const workers = [];
   let root;

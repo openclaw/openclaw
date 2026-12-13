@@ -33,10 +33,50 @@ const fixture = vi.hoisted(() => ({
   spawn: vi.fn(),
   remove: vi.fn<(directory: string) => void>(),
 }));
+function readFixtureFile(file: string): Buffer {
+  const value = fixture.files[file];
+  if (value === undefined) {
+    throw Object.assign(new Error(`Missing ${file}`), { code: "ENOENT" });
+  }
+  return Buffer.from(value);
+}
+
+vi.mock("node:fs/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs/promises")>()),
+  open: async (file: string) => {
+    const content = readFixtureFile(file);
+    let position = 0;
+    return {
+      async read(buffer: Buffer, offset: number, length: number) {
+        const bytesRead = content.copy(buffer, offset, position, position + length);
+        position += bytesRead;
+        return { bytesRead, buffer };
+      },
+      async close() {},
+    };
+  },
+}));
 vi.mock("node:fs", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs")>();
   return {
     ...original,
+    readFile: (
+      file: string,
+      { buffer }: { buffer: Buffer },
+      callback: (error: unknown, content?: Buffer) => void,
+    ) => {
+      try {
+        const content = readFixtureFile(file);
+        if (content.length > buffer.length) {
+          callback(Object.assign(new Error("Buffer too small"), { code: "ERR_INVALID_ARG_VALUE" }));
+        } else {
+          content.copy(buffer);
+          callback(null, buffer.subarray(0, content.length));
+        }
+      } catch (error) {
+        callback(error);
+      }
+    },
     default: {
       ...original,
       readFileSync: (file: string) => {
@@ -49,13 +89,6 @@ vi.mock("node:fs", async (importOriginal) => {
       writeFileSync: fixture.write,
       promises: {
         ...original.promises,
-        readFile: async (file: string) => {
-          const value = fixture.files[file];
-          if (value === undefined) {
-            throw Object.assign(new Error(`Missing ${file}`), { code: "ENOENT" });
-          }
-          return value;
-        },
         writeFile: async (file: string, value: string) => fixture.write(file, value),
         rmdir: async (directory: string) => fixture.remove(directory),
         readdir: async (directory: string) =>

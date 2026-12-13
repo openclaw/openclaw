@@ -811,7 +811,7 @@ describe("chat Details presentation", () => {
       "desktop",
     );
     const togglePanel = () => {
-      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      trigger.click();
       flush();
     };
     togglePanel();
