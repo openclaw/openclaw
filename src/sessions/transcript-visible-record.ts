@@ -70,6 +70,9 @@ export function isEligibleRawContinuationBracketEventForRun(
     return false;
   }
   const message = event.message;
+  if (!isRecord(message)) {
+    return false;
+  }
   const parts = resolveRawAssistantAnswerParts({
     content: typeof message.text === "string" ? message.text : message.content,
     stopReason: message.stopReason,
