@@ -212,10 +212,6 @@ openclaw-modal-dialog.openclaw-id-setup-dialog {
   overflow-wrap: anywhere;
 }
 
-.openclaw-id-linking__title.is-error {
-  color: var(--danger);
-}
-
 .openclaw-id-steps {
   display: grid;
   margin: 14px 0 0;

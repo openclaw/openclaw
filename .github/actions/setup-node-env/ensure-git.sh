@@ -28,8 +28,18 @@ case "${RUNNER_ARCH:-}" in
   *) echo "::error::No pinned Git package for ${RUNNER_ARCH:-unknown architecture}. Provision Git 2.45 or newer on this runner." >&2; exit 1 ;;
 esac
 
-install_dir=$(mktemp -d "$RUNNER_TEMP/openclaw-git.XXXXXX")
-trap 'rm -rf "$install_dir"' EXIT
+# Worker filesystem isolation already admits /usr/local runtimes. A temporary
+# runner path leaves this Git binary and its helpers outside that boundary.
+as_root() {
+  if [[ "$(id -u)" == 0 ]]; then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
+install_dir=$(as_root mktemp -d /usr/local/lib/openclaw-git.XXXXXX)
+trap 'as_root rm -rf -- "$install_dir"' EXIT
+as_root chown "$(id -u):$(id -g)" "$install_dir"
 package="pool/main/g/git/git_${version}_${arch}.deb"
 archive="$install_dir/git.deb"
 curl_options=(--fail --location --silent --show-error --connect-timeout 8 --max-time 120 --output "$archive")

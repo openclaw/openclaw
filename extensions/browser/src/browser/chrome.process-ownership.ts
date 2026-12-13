@@ -9,17 +9,26 @@ import type { ResolvedBrowserProfile } from "./config.js";
 const TCP_LISTEN_STATE_HEX = "0A";
 
 function readLinuxProcessArgv(pid: number): string[] | null {
-  let cmdline: Buffer;
   try {
-    cmdline = fs.readFileSync(`/proc/${pid}/cmdline`);
+    const argv = fs
+      .readFileSync(`/proc/${pid}/cmdline`)
+      .toString("utf8")
+      .split("\0")
+      .filter(Boolean);
+    const [title] = argv;
+    // Chromium rewrites argv as one title. Only split its managed launch prefix
+    // when the title names the kernel-reported executable; leave real argv intact.
+    if (argv.length === 1 && title?.includes(" --remote-debugging-port=")) {
+      const executable = fs.readlinkSync(`/proc/${pid}/exe`);
+      if (!title.startsWith(`${executable} --remote-debugging-port=`)) {
+        return null;
+      }
+      return [executable, ...title.slice(executable.length + 1).split(/ (?=--)/)];
+    }
+    return argv.length > 0 ? argv : null;
   } catch {
     return null;
   }
-  const argv = cmdline
-    .toString("utf8")
-    .split("\0")
-    .filter((arg) => arg.length > 0);
-  return argv.length > 0 ? argv : null;
 }
 
 function readPsCommandLine(pid: number): string | null {
@@ -280,7 +289,7 @@ export function readOwnedManagedChromeIdentity(params: {
     !command ||
     (params.headlessShellOnly && !headlessShellExecutable(command)) ||
     !(
-      isChromeExecutableFamilyMatch(command.text, params.exe) &&
+      isChromeExecutableFamilyMatch(command.argv?.[0] ?? command.text, params.exe) &&
       processCommandHasFlag(command, "remote-debugging-port", String(params.profile.cdpPort)) &&
       processCommandHasFlag(command, "user-data-dir", params.userDataDir)
     )

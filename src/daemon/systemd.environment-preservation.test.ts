@@ -22,7 +22,6 @@ import {
 import { buildSystemdUnit, parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
 vi.mock("./exec-file.js", () => ({ execFileUtf8: vi.fn() }));
-// Native responses are fixtures; no host service manager or runtime probe is contacted.
 vi.mock("./systemd-user-transport.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-user-transport.js")>()),
   resolveSystemdUserTransport: vi.fn(async () => undefined),

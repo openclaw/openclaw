@@ -6,8 +6,7 @@
 // Observability contract: the re-fire lane logs a decision for every scanned
 // PR, including ci-attached skips with the attached run ids. A PR absent from
 // the log was outside the scan (created before the lookback), never silently
-// classified — silent skips previously made a correctly-skipped PR look like a
-// missed dropped-CI PR (2026-07-24, #113355).
+// classified. Logging skips distinguishes attached CI from a missed PR.
 
 const CI_WORKFLOW_FILE = "ci.yml";
 const LOOKBACK_MS = 24 * 60 * 60 * 1000;

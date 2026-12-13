@@ -160,6 +160,7 @@ function createQaMultipassPlan(params: {
   scenarioIds?: string[];
   concurrency?: number;
   runtimePair?: [RuntimeId, RuntimeId];
+  tokenEfficiency?: boolean;
   channelDriver?: string;
   channelId?: string;
   enabledPluginIds?: string[];
@@ -207,6 +208,7 @@ function createQaMultipassPlan(params: {
     ...(params.failFast ? ["--fail-fast"] : []),
     ...(params.concurrency ? ["--concurrency", String(params.concurrency)] : []),
     ...(params.runtimePair ? ["--runtime-pair", params.runtimePair.join(",")] : []),
+    ...(params.tokenEfficiency ? ["--token-efficiency"] : []),
     ...(params.channelDriver && params.channelId
       ? ["--channel-driver", params.channelDriver, "--channel", params.channelId]
       : []),

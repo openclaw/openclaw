@@ -6,8 +6,8 @@ const params = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true 
 it.each(["root", "child", "sole-child"])(
   "joins %s cleanup to successful native retirement",
   async (scope) => {
-    const a: RelaySessionClient = { socket: { send() {} }, sessions: new Map() };
-    const b: RelaySessionClient = { socket: { send() {} }, sessions: new Map() };
+    const a: RelaySessionClient = { socket: { bufferedAmount: 0, send() {} }, sessions: new Map() };
+    const b: RelaySessionClient = { socket: { bufferedAmount: 0, send() {} }, sessions: new Map() };
     const clients = new Set([a, b]);
     const native = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();
@@ -85,8 +85,8 @@ it.each(["root", "child", "sole-child"])(
 );
 
 it("preserves failed native retirement for both closing clients", async () => {
-  const a: RelaySessionClient = { socket: { send() {} }, sessions: new Map() };
-  const b: RelaySessionClient = { socket: { send() {} }, sessions: new Map() };
+  const a: RelaySessionClient = { socket: { bufferedAmount: 0, send() {} }, sessions: new Map() };
+  const b: RelaySessionClient = { socket: { bufferedAmount: 0, send() {} }, sessions: new Map() };
   const clients = new Set([a, b]);
   const native = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
@@ -123,8 +123,8 @@ it("preserves failed native retirement for both closing clients", async () => {
 });
 
 it("does not suppress an unrelated cleanup error with the same message", async () => {
-  const a: RelaySessionClient = { socket: { send() {} }, sessions: new Map() };
-  const b: RelaySessionClient = { socket: { send() {} }, sessions: new Map() };
+  const a: RelaySessionClient = { socket: { bufferedAmount: 0, send() {} }, sessions: new Map() };
+  const b: RelaySessionClient = { socket: { bufferedAmount: 0, send() {} }, sessions: new Map() };
   const clients = new Set([a, b]);
   const failure = new Error("Physical session detached");
   let fail = false;

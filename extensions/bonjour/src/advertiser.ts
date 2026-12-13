@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import { format } from "node:util";
 import type { CiaoLogger, CiaoService } from "@homebridge/ciao/native.js";
@@ -162,6 +163,20 @@ function createCiaoLogger(logger: Pick<PluginLogger, "info" | "warn" | "error">)
   };
 }
 
+// Loopback is outside macOS Local Network privacy, so this check never prompts.
+function acceptsLoopbackConnections(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: "127.0.0.1", port });
+    const settle = (accepted: boolean) => {
+      socket.destroy();
+      resolve(accepted);
+    };
+    socket.setTimeout(1_000, () => settle(false));
+    socket.once("connect", () => settle(true));
+    socket.once("error", () => settle(false));
+  });
+}
+
 export async function startGatewayBonjourAdvertiser(
   opts: GatewayBonjourAdvertiseOpts,
   logger: Pick<PluginLogger, "info" | "warn" | "error">,
@@ -171,6 +186,19 @@ export async function startGatewayBonjourAdvertiser(
     process.env.VITEST ||
     (parseBooleanValue(process.env.OPENCLAW_DISABLE_BONJOUR) ?? isContainerEnvironment())
   ) {
+    return { stop: async () => {} };
+  }
+  // Multicast triggers the macOS Local Network prompt. Other devices can reach a loopback-only
+  // Gateway in minimal mode only over SSH, so skip advertising when SSH is not listening.
+  // If Remote Login is turned on later, the next Gateway start picks it up.
+  if (
+    opts.minimal &&
+    !opts.gatewayDirectReachable &&
+    !(await acceptsLoopbackConnections(opts.sshPort ?? 22))
+  ) {
+    logger.info(
+      "bonjour: not advertising on the local network because the Gateway only accepts local connections and SSH is off",
+    );
     return { stop: async () => {} };
   }
 

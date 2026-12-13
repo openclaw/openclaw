@@ -293,6 +293,11 @@
   margin-left: auto;
 }
 
+.usage-query-spinner--hidden {
+  visibility: hidden;
+  animation: none;
+}
+
 .usage-filter-select,
 .usage-export-menu {
   position: relative;
@@ -365,7 +370,7 @@
 }
 
 .usage-value-picker__search > svg,
-.usage-filter-menu__query > svg {
+.usage-filter-menu__query > :first-child {
   flex: none;
   width: 14px;
   height: 14px;
@@ -383,11 +388,10 @@
   color: var(--text-strong);
   font: inherit;
   font-size: var(--control-ui-text-sm);
-}
 
-.usage-value-picker__search input::placeholder,
-.usage-filter-menu__query input::placeholder {
-  color: var(--text-tertiary);
+  &::placeholder {
+    color: var(--text-tertiary);
+  }
 }
 
 .usage-value-picker__action {
@@ -830,6 +834,10 @@
   margin-top: 4px;
 }
 
+.usage-spin {
+  animation: btn-spinner-spin 0.9s linear infinite;
+}
+
 .usage-empty-block {
   padding: 18px 14px;
   border: 1px dashed color-mix(in srgb, var(--border) 70%, transparent);
@@ -837,11 +845,6 @@
   text-align: center;
   color: var(--muted);
   font-size: 12px;
-}
-
-.usage-empty-block--compact {
-  padding: 10px;
-  border-style: solid;
 }
 
 .usage-summary-grid,
@@ -921,8 +924,7 @@
 
 .usage-summary-sub,
 .session-summary-meta,
-.usage-list-sub,
-.usage-section-meta {
+.usage-list-sub {
   font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -1162,8 +1164,8 @@
 }
 
 .context-breakdown-item {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 12px;
   align-items: baseline;
   padding: 8px 0;
@@ -1221,7 +1223,6 @@
 }
 
 .context-breakdown-item .mono {
-  max-width: 80%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2075,8 +2076,7 @@
     width: 16px;
     height: 16px;
     background: var(--text-tertiary);
-    mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>")
-      center / contain no-repeat;
+    mask: var(--select-chevron-mask);
   }
 
   .usage-filter-sheet__facets .usage-filter-trigger[aria-expanded="true"] .settings-count {

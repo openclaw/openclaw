@@ -163,6 +163,7 @@ extension SettingsProTab {
     }
 
     func syncSettingsState() {
+        guard self.usesGatewaySettingsState else { return }
         self.refreshGatewayRegistry()
         self.manualGatewayPortText = self.manualGatewayPort > 0 ? String(self.manualGatewayPort) : ""
         let activeManual = self.gatewayRegistry.activeEntry
@@ -220,7 +221,7 @@ extension SettingsProTab {
     func applyGatewaySetupLink(_ link: GatewayConnectDeepLink) {
         // Only the root-selected Gateway destination may destructively claim a
         // setup link; other Settings views can remain mounted behind onboarding.
-        self.showQRScanner = false
+        self.showGatewayPairing = false
         self.scannerResultHandoff.cancel()
         let lease = self.gatewayController.cancelPendingConnectionAttempts()
         self.pendingTargetSuppression.replace(owner: .setupLink, lease: lease)
@@ -309,14 +310,12 @@ extension SettingsProTab {
         scannerScanID = scannerResultHandoff.beginScan()
         connectingGateway = nil
         setupStatusText = String(localized: "Opening QR scanner…")
-        pairUsingCode = false
-        showQRScanner = true
     }
 
     func queueScannedResult(_ result: QRScannerResult, scanID: UInt64) {
         guard self.scannerResultHandoff.queue(result, scanID: scanID) else { return }
         self.setupStatusText = String(localized: "QR loaded. Closing scanner…")
-        self.showQRScanner = false
+        self.showGatewayPairing = false
     }
 
     func processQueuedScannerResult() {
@@ -336,7 +335,7 @@ extension SettingsProTab {
     }
 
     func handleScannedGatewayLink(_ link: GatewayConnectDeepLink) {
-        self.showQRScanner = false
+        self.showGatewayPairing = false
         guard let attemptID = self.beginGatewaySetupAttempt() else { return }
         self.setupCode = ""
         Task { await self.connectAfterScannedGatewayLink(link, attemptID: attemptID) }
@@ -344,7 +343,7 @@ extension SettingsProTab {
 
     func handleScannedSetupCode(_ code: String) {
         guard AppleReviewDemoMode.isSetupCode(code) else { return }
-        self.showQRScanner = false
+        self.showGatewayPairing = false
         self.setupCode = ""
         self.stagedGatewaySetupLink = nil
         self.setupStatusText = String(localized: "Apple Review demo mode enabled.")
@@ -527,6 +526,32 @@ extension SettingsProTab {
         manualStableID ?? registry.activeEntry?.stableID
     }
 
+    var gatewayProxyLoginDestination: GatewayProxyLoginDestination? {
+        guard let stableID = self.gatewayCredentialTargetStableID else { return nil }
+        if GatewayStableIdentifier.matches(self.currentManualGatewayStableID, stableID),
+           let port = self.resolvedManualPort(host: self.manualGatewayHost),
+           let url = self.gatewayController.buildGatewayURL(
+               host: self.manualGatewayHost,
+               port: port,
+               useTLS: self.manualGatewayTLS,
+               contextPath: self.manualGatewayContextPath)
+        {
+            return GatewayProxyLoginDestination(url: url, stableID: stableID)
+        }
+        if let active = self.appModel.activeGatewayConnectConfig,
+           GatewayStableIdentifier.matches(active.effectiveStableID, stableID)
+        {
+            return GatewayProxyLoginDestination(url: active.url, stableID: stableID)
+        }
+        guard let entry = self.gatewayRegistry.entries.first(where: {
+            GatewayStableIdentifier.matches($0.stableID, stableID)
+        }), let host = entry.host, let port = entry.port,
+        let url = self.gatewayController.buildGatewayURL(
+            host: host, port: port, useTLS: entry.useTLS, contextPath: entry.contextPath)
+        else { return nil }
+        return GatewayProxyLoginDestination(url: url, stableID: stableID)
+    }
+
     var gatewayCustomHeadersTargetStableID: String? {
         guard let stableID = self.gatewayCredentialTargetStableID else { return nil }
         if GatewayStableIdentifier.matches(self.currentManualGatewayStableID, stableID) {
@@ -558,7 +583,7 @@ extension SettingsProTab {
         // Access belongs to the selected saved profile, not the editable manual
         // credential fields. Resolve its durable grant origin through the ingress owner.
         guard let selected = registry.activeEntry,
-              let origin = ingress.sessionOrigin(stableID: selected.stableID)
+              let origin = ingress.sessionOrigin(stableID: selected.stableID, displayedProfiles: registry.entries)
         else { return nil }
         return (selected.stableID, origin)
     }
@@ -613,6 +638,7 @@ extension SettingsProTab {
         case .permissions: String(localized: "Permissions")
         case .accessories: String(localized: "Accessories")
         case .chatPreferences: String(localized: "Chat")
+        case .coding: String(localized: "Coding")
         case .storage: String(localized: "Storage")
         case .sidebarPages: String(localized: "Pages")
         case .skills: String(localized: "Skills")
@@ -627,6 +653,7 @@ extension SettingsProTab {
             }.map(self.gatewayRegistry.compactName) ?? String(localized: "Connection")
         case .gatewayDetails: String(localized: "Connection details")
         case .appleWatch: String(localized: "Apple Watch")
+        case .liveActivities: String(localized: "Live Activities")
         case .espSetup: String(localized: "ESP device setup")
         case .approvals: String(localized: "Approvals")
         case .diagnostics: String(localized: "Diagnostics")

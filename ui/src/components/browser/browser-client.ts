@@ -5,6 +5,7 @@ import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { buildAssistantMediaUrl } from "../../app/assistant-media.ts";
+import { fetchControlUiResource } from "../../app/browser-http.ts";
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
@@ -387,13 +388,17 @@ export function isBrowserScreencastUnsupportedError(error: unknown): boolean {
   );
 }
 
-export async function captureBrowserScreenshot(client: BrowserRequestClient, targetId: string) {
+export async function captureBrowserScreenshot(
+  client: BrowserRequestClient,
+  targetId: string,
+  selectMenuId?: string,
+) {
   const result = asRecord(
     await browserRequest(client, {
       method: "POST",
       path: "/screenshot",
       query: { operatorInput: false },
-      body: { targetId, type: "png" },
+      body: { targetId, type: "png", ...(selectMenuId && { selectMenuId }) },
     }),
   );
   const path = stringOrEmpty(result?.path);
@@ -402,6 +407,9 @@ export async function captureBrowserScreenshot(client: BrowserRequestClient, tar
   }
   return {
     path,
+    ...(typeof result?.closedSelectMenuId === "string" && {
+      closedSelectMenuId: result.closedSelectMenuId,
+    }),
     url: stringOrEmpty(result?.url),
   };
 }
@@ -441,7 +449,31 @@ export async function insertBrowserText(
   }
 }
 
+function readSelectMenu(value: unknown) {
+  const menu = asRecord(value);
+  if (typeof menu?.id !== "string" || !Array.isArray(menu.options)) {
+    return undefined;
+  }
+  const options = menu.options.flatMap((raw: unknown) => {
+    const option = asRecord(raw);
+    return typeof option?.index === "number" && typeof option.label === "string"
+      ? [
+          {
+            index: option.index,
+            label: option.label,
+            group: typeof option.group === "string" ? option.group : "",
+            disabled: option.disabled === true,
+            selected: option.selected === true,
+          },
+        ]
+      : [];
+  });
+  return { id: menu.id, options };
+}
+export type BrowserSelectMenu = NonNullable<ReturnType<typeof readSelectMenu>>;
+
 export type BrowserOperatorInput =
+  | { kind: "selectOption"; menuId: string; index: number | null }
   | { kind: "press"; key: string }
   | { kind: "insertText"; text: string }
   | { kind: "clickCoords"; x: number; y: number };
@@ -469,7 +501,12 @@ function redactOperatorInputError(
 export async function sendBrowserOperatorInput(
   client: BrowserRequestClient,
   params: { targetId: string; inputs: (BrowserOperatorInput | { kind: "dismissPasskey" })[] },
-): Promise<{ sent: number; navigated: boolean; blockedByDialog: boolean }> {
+): Promise<{
+  sent: number;
+  navigated: boolean;
+  blockedByDialog: boolean;
+  selectMenu?: BrowserSelectMenu;
+}> {
   const result = asRecord(
     await browserRequest(client, {
       method: "POST",
@@ -491,6 +528,7 @@ export async function sendBrowserOperatorInput(
     sent: typeof result?.sent === "number" ? result.sent : 0,
     navigated: result?.navigated === true,
     blockedByDialog: result?.blockedByDialog === true,
+    ...(result?.selectMenu ? { selectMenu: readSelectMenu(result.selectMenu) } : {}),
   };
 }
 
@@ -689,12 +727,15 @@ export async function fetchBrowserScreenshotDataUrl(params: {
   );
   let blob: Blob;
   try {
-    const res = await fetch(buildAssistantMediaUrl(params.path, params.resourceBasePath), {
-      method: "GET",
-      headers,
-      credentials: "same-origin",
-      signal: controller.signal,
-    });
+    const res = await fetchControlUiResource(
+      buildAssistantMediaUrl(params.path, params.resourceBasePath),
+      {
+        method: "GET",
+        headers,
+        credentials: "same-origin",
+        signal: controller.signal,
+      },
+    );
     if (!res.ok) {
       // A response stream can take indefinitely to cancel; release it without
       // delaying the stable HTTP error or defeating the request deadline.

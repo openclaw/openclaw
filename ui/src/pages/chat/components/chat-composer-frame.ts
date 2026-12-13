@@ -86,6 +86,7 @@ export function createChatComposerContext(
   const isBusy = props.sending || streaming;
   const canAbort = Boolean(props.canAbort);
   const showAbortableUi = canAbort && !hasTerminalRunStatus(props.runStatus);
+  const onStop = props.onCancelScheduledRetry ?? (showAbortableUi ? props.onAbort : undefined);
   const { submittedProgress, sendingForCurrentSession, runWorking } = progress;
   const composerRunStatus = isSessionRunVisuallyActive(
     sendingForCurrentSession || runWorking,
@@ -186,6 +187,7 @@ export function createChatComposerContext(
     commitDraft: commitMenuDraft,
     getTextarea: () => state.composerTextarea,
     refreshCommands: props.onSlashIntent,
+    getSkillCommands: props.getSkillCommands,
   };
   const slashMenuHost: SlashMenuHost = {
     ...skillMenuHost,
@@ -266,6 +268,8 @@ export function createChatComposerContext(
     const clearedSubmittedDraft =
       hostDraft === "" && submittedDraft !== "" && target?.value === submittedDraft;
     if (clearedSubmittedDraft) {
+      // A no-op edit can fire beforeinput without input. Its intent ends with this draft.
+      consumeComposerInputIntent(state, draftKey);
       state.pendingClearedSubmittedDraft = {
         key: draftKey,
         value: submittedDraft,
@@ -345,6 +349,7 @@ export function createChatComposerContext(
     submitDraft,
     queueSubmit: queuedSubmit.queueSubmit,
     showAbortableUi,
+    onStop,
     alternateFollowUpMode,
     goalComposer,
   });
@@ -551,13 +556,17 @@ export function createChatComposerContext(
     (goalComposer.mode?.action === "start" ||
       chatGoalCreationObjective(visibleDraft) !== undefined);
   const runControlsProps = {
+    mobileComposer: props.mobileComposer,
     canAbort: showAbortableUi,
+    canStop: showAbortableUi || Boolean(onStop),
     canSend: canSubmitDraft(visibleDraft),
     submitDisabledReason: props.submitDisabledReason,
     submitPending: props.submitPending,
     connected: props.connected,
     draft: visibleDraft,
-    hasAttachments: !props.suggestionComposer && Boolean(props.attachments?.length),
+    hasAttachments:
+      !props.suggestionComposer &&
+      Boolean(props.attachments?.some((attachment) => !attachment.workContext)),
     videoPreparationStatus: props.attachmentReads?.videoPreparationStatus,
     preparingAttachments:
       (props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) > 0,
@@ -575,7 +584,7 @@ export function createChatComposerContext(
     voiceVideoCapable: props.realtimeTalkVideoCapable,
     voiceVideoEnabled: Boolean(props.realtimeTalkVideoStream),
     voiceVideoPending: props.realtimeTalkVideoPending,
-    onAbort: props.onAbort,
+    onAbort: onStop,
     onSend: (event?: Event) => submitDraft(state.composerTextarea?.value ?? props.draft, event),
     onToggleVoice: props.onToggleRealtimeTalk ? toggleRealtimeTalk : undefined,
     onToggleCamera: props.onToggleRealtimeCamera,
@@ -583,11 +592,6 @@ export function createChatComposerContext(
     readDictation: dictation ? () => dictation : undefined,
     talkReady: devicePicker.realtimeStatus === "ready",
     onDirectDictationStart: handleDictationStart,
-    onPrimaryActionPointerDown: (event: PointerEvent) => {
-      if (composerInput.composerInputHasFocus(state.composerTextarea)) {
-        event.preventDefault();
-      }
-    },
   };
   const clearSlashMenu =
     props.modelSwitching && state.slashMenu.state.slashMenuCommand?.key === "think";
@@ -632,7 +636,7 @@ export function createChatComposerContext(
     questionPanelProps,
     showComposerProgress,
     handleKeyDown,
-    stopRunFromEscape: () => stopRunFromEscape({ state, props, showAbortableUi }),
+    stopRunFromEscape: () => stopRunFromEscape({ state, props, onStop }),
     handleBeforeInput,
     handleInput,
     handleSelect,

@@ -45,8 +45,6 @@ import {
   makePreparedSecretsSnapshot,
 } from "./server-startup-config.test-support.js";
 
-// Model preparation has its own lifecycle coverage; this regression needs the
-// real reload transaction and async owners, not a cold model/plugin runtime.
 vi.mock("../agents/prepared-model-runtime.js", () => ({
   advancePreparedModelRuntimeConfig: vi.fn(),
   beginPreparedModelRuntimePluginDrain: () => ({ pendingPublication: false, release: () => {} }),
@@ -72,7 +70,6 @@ it.each([false, true])(
       restoreActivePluginRegistrySnapshot(pluginRegistrySnapshot);
       restoreChannelReloadEnv();
     });
-    // Scheduler jobs retain the writer context even when the fake clock wakes elsewhere.
     const time = createGatewaySchedulerClock();
     const scheduler = createTestGatewayScheduler(time.clock);
     const channelConfig = (name: string): OpenClawConfig => ({
@@ -110,8 +107,6 @@ it.each([false, true])(
       await scheduler.stop();
       await Promise.all([previousGateway.close(), currentGateway.close()]);
     });
-    // Production lazily imports this module inside the first Gateway's SDK host.
-    // Keep that module instance when the replacement Gateway takes ownership.
     const { startManagedGatewayConfigReloader: startReloader } = await previousGateway.run(
       () => import("./server-reload-managed.js"),
     );
@@ -146,7 +141,6 @@ it.each([false, true])(
     cleanup.defer(() => reloader.stop());
     await reloader.ready;
     await startupWork.drain();
-    // RPC writers hand the reload a continuation of their own root while awaiting its receipt.
     const application = request
       ? await request.run(async () =>
           createRuntimeConfigWriteApplication(
@@ -177,7 +171,6 @@ it.each([false, true])(
 
     const status = await applied;
     expect(startChannel).toHaveBeenCalled();
-    // Surface callback assertions even when reload converts rejection to restart-required.
     await startChannel.mock.results[0]?.value;
     expect(status, logReloadError.mock.calls.flat().join("\n")).toBe("applied");
   },

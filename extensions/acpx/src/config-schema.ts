@@ -13,6 +13,7 @@ export const ACPX_NATIVE_AGENT_IDS = [
   "copilot",
   "grok-build",
   "qoder",
+  "antigravity",
 ] as const;
 export type AcpxNativeAgentId = (typeof ACPX_NATIVE_AGENT_IDS)[number];
 export const AcpxNativeAgentsSchema = z
@@ -24,6 +25,7 @@ export const AcpxNativeAgentsSchema = z
     copilot: z.boolean().optional(),
     "grok-build": z.boolean().optional(),
     qoder: z.boolean().optional(),
+    antigravity: z.boolean().optional(),
   })
   .optional();
 

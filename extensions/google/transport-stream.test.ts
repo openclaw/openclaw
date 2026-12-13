@@ -2764,5 +2764,3 @@ describe("google transport stream", () => {
     },
   );
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

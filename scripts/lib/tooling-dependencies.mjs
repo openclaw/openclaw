@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs";
 import module, { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -97,11 +97,11 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
     ]) {
       delete gitEnv[key];
     }
-    const git = (cwd, args) =>
+    const git = (cwd, args, timeout = 10_000) =>
       spawnSync(process.env.OPENCLAW_PR_GIT || "git", ["-C", cwd, ...args], {
         env: gitEnv,
         encoding: "utf8",
-        timeout: 10_000,
+        timeout,
         stdio: ["ignore", "pipe", "pipe"],
       });
     const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
@@ -147,6 +147,62 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
         repository(checkoutOrigin.stdout.trim(), checkout)
       ) {
         throw new Error("Different repository.");
+      }
+    }
+    const lockPath = join(checkout, "pnpm-lock.yaml");
+    if (
+      requested &&
+      process.platform !== "win32" &&
+      statSync(lockPath, { throwIfNoEntry: false })
+    ) {
+      const { pnpmLockfileDocuments } = createRequire(import.meta.url)(
+        "./pnpm-lockfile-documents.mjs",
+      );
+      const lock = readFileSync(lockPath, "utf8");
+      const matches = (directory) => {
+        const installed = join(directory, "node_modules/.pnpm/lock.yaml");
+        return (
+          statSync(installed, { throwIfNoEntry: false })?.isFile() &&
+          pnpmLockfileDocuments(readFileSync(installed, "utf8")).dependencies ===
+            pnpmLockfileDocuments(lock).dependencies
+        );
+      };
+      if (!matches(root)) {
+        const base = git(checkout, ["merge-base", "HEAD", "refs/remotes/origin/main"]);
+        const revision = base.stdout.trim();
+        const sourceLock = git(canonical, ["show", `${revision}:pnpm-lock.yaml`]);
+        if (base.status !== 0 || sourceLock.status !== 0 || sourceLock.stdout !== lock) {
+          throw new Error("Changed lockfile requires an independently installed checkout.");
+        }
+        // Never reconcile a donor that another launch may still be using.
+        const replacement = mkdtempSync(join(dirname(canonical), "shared-pr-tooling-"));
+        const created = git(
+          canonical,
+          ["worktree", "add", "--detach", replacement, revision],
+          120_000,
+        );
+        if (created.status !== 0) {
+          throw new Error(`Cannot prepare shared tooling at ${replacement}: ${created.stderr}`);
+        }
+        console.error(`[${consumer}] installing matching shared tooling at ${replacement}`);
+        const installed = spawnSync("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], {
+          cwd: replacement,
+          env: gitEnv,
+          stdio: ["ignore", 2, 2],
+          timeout: 600_000,
+        });
+        if (installed.status !== 0 || !matches(replacement)) {
+          throw new Error(`Shared tooling installation failed; retained at ${replacement}.`);
+        }
+        root = replacement;
+        if (!process.env.OPENCLAW_PR_TOOLING_ROOT) {
+          const selected = git(canonical, ["config", "openclaw.pr.toolingRoot", root]);
+          if (selected.status !== 0) {
+            console.error(
+              `Warning: matching tooling is ready, but its selection was not saved: ${selected.stderr}`,
+            );
+          }
+        }
       }
     }
     if (!statSync(join(root, "node_modules"), { throwIfNoEntry: false })?.isDirectory()) {

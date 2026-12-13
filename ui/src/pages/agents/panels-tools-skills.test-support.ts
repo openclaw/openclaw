@@ -45,14 +45,11 @@ export function createBaseParams(overrides: Partial<Params> = {}): Params {
     catalogRequest: null,
     onRetryCatalog: vi.fn(),
     effective: null,
-    readEffective() {
-      return this.effective;
+    get effectiveTools() {
+      return { result: this.effective, pending: false, failed: false };
     },
-    get effectivePreview() {
-      return this.effective;
-    },
-    effectiveRequest: null,
     runtimeSessionKey: "main",
+    runtimeSessionTitle: undefined,
     runtimeSessionMatchesSelectedAgent: true,
     githubIdentity,
     onOpenGitHubConnections: vi.fn(),

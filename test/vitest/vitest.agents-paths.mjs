@@ -5,6 +5,7 @@ import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths
 const agentsRoot = "src/agents";
 const embeddedRoot = `${agentsRoot}/embedded-agent-runner`;
 const spawnProductionBoundaryFiles = [
+  "src/agents/subagents/registry/subagent-control.native-cancellation.test.ts",
   "src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts",
 ];
 

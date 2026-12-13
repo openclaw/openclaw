@@ -1,10 +1,13 @@
+import http from "node:http";
 import type { BrowserContext, CDPSession } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test-support.js";
 import type { CdpProtocolSend } from "./cdp-ax.js";
 import { snapshotRoleViaCdpSession } from "./cdp-role-snapshot.js";
 import { snapshotAria, snapshotRoleViaCdp } from "./cdp.js";
+import { assertBrowserFramesAllowed } from "./navigation-guard.js";
 import { withChromiumPage } from "./pw-chromium.test-support.js";
+import { isPolicyDenyNavigationError } from "./pw-session-navigation.js";
 import {
   getDocumentIdentitiesViaPlaywright,
   getPageForTargetId,
@@ -25,6 +28,14 @@ const controlsHtml =
 
 function withSnapshotPage(html: string, run: Parameters<typeof withChromiumPage>[2]) {
   return withChromiumPage(tempDirs.make("openclaw-role-snapshot-"), html, run);
+}
+
+async function expectPolicyDenied(capture: Promise<unknown>) {
+  const error = await capture.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  expect(isPolicyDenyNavigationError(error)).toBe(true);
 }
 
 function appendControls(controls: { id: string; name: string; native?: boolean }[]) {
@@ -102,7 +113,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
       "rejects raw ARIA refs when navigation replaces the document during %s",
       async (interruptedMethod) => {
         await withSnapshotPage("<button>Save</button>", async ({ page, target }) => {
-          const capturedPage = await getPageForTargetId(target);
+          const capturedPage = await getPageForTargetId({ ...target, cdpPolicy: {} });
           const replacement = "data:text/html,<button>Save replacement</button>";
           let interrupted = false;
           await withCdpSend(
@@ -117,7 +128,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
               return result;
             },
             async () => {
-              await expect(snapshotAriaViaPlaywright(target)).rejects.toThrow("Frame changed");
+              await expect(snapshotAriaViaPlaywright({ ...target, cdpPolicy: {} })).rejects.toThrow(
+                "Frame changed",
+              );
               expect(interrupted).toBe(true);
               expect(() => refLocator(capturedPage, "ax1")).toThrow("Unknown ref");
             },
@@ -131,7 +144,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
       await withSnapshotPage(
         '<main><button id="present">Present</button><a href="https://example.test/docs">Docs</a></main>',
         async ({ target }) => {
-          const request = { ...target, timeoutMs: 30_000 };
+          const request = { ...target, cdpPolicy: {}, timeoutMs: 30_000 };
           const startedAt = performance.now();
           const missing = await snapshotRoleViaPlaywright({
             ...request,
@@ -192,8 +205,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           expect(Object.values(snapshot.refs).some((info) => info.name === "Child frame")).toBe(
             false,
           );
-          const { mainFrame: expectedDocumentIdentity } =
-            await getDocumentIdentitiesViaPlaywright(target);
+          const { mainFrame: expectedDocumentIdentity } = await getDocumentIdentitiesViaPlaywright({
+            ...target,
+            cdpPolicy: {},
+          });
           const nativeRefSet = new Set(nativeRefs.map(([ref]) => ref));
           await withCdpSend(
             context,
@@ -211,6 +226,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             () =>
               storeSnapshotRefsViaPlaywright({
                 ...target,
+                cdpPolicy: {},
                 page,
                 refs: snapshot.refs,
                 expectedDocumentIdentity,
@@ -223,10 +239,12 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             );
           }
           for (const [ref] of nativeRefs) {
-            await expect(clickViaPlaywright({ ...target, ref, timeoutMs: 500 })).rejects.toThrow();
+            await expect(
+              clickViaPlaywright({ ...target, cdpPolicy: {}, ref, timeoutMs: 500 }),
+            ).rejects.toThrow();
             expect(await page.locator("output").textContent()).toBe("");
           }
-          await clickViaPlaywright({ ...target, ref: cursorRef!, timeoutMs: 1_000 });
+          await clickViaPlaywright({ ...target, cdpPolicy: {}, ref: cursorRef!, timeoutMs: 1_000 });
           expect(await page.locator("output").textContent()).toBe("cursor");
         },
       );
@@ -269,6 +287,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           for (const mode of ["role", "interactive", "ai", "interactive-aria"] as const) {
             const snapshot = await snapshotRoleViaPlaywright({
               ...target,
+              cdpPolicy: {},
               refsMode: mode === "ai" || mode === "interactive-aria" ? "aria" : "role",
               options: mode === "ai" ? undefined : { interactive: mode !== "role" },
             });
@@ -278,22 +297,32 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             const expectedButtons = ["first", "second", "/", ...nameControls.map(({ id }) => id)];
             expect(buttons, mode).toHaveLength(expectedButtons.length);
             for (const [index, [ref]] of buttons.entries()) {
-              await clickViaPlaywright({ ...target, ref, timeoutMs: 1_000 });
+              await clickViaPlaywright({ ...target, cdpPolicy: {}, ref, timeoutMs: 1_000 });
               expect(await page.locator("output").textContent(), mode).toBe(expectedButtons[index]);
             }
             const input = Object.entries(snapshot.refs).find(
               ([, value]) => value.role === "textbox" && value.name === inputName,
             );
             expect(input, mode).toBeDefined();
-            await typeViaPlaywright({ ...target, ref: input![0], text: mode, timeoutMs: 1_000 });
+            await typeViaPlaywright({
+              ...target,
+              cdpPolicy: {},
+              ref: input![0],
+              text: mode,
+              timeoutMs: 1_000,
+            });
             expect(await page.getByRole("textbox").inputValue()).toBe(mode);
           }
-          const snapshot = await snapshotRoleViaPlaywright({ ...target, refsMode: "aria" });
+          const snapshot = await snapshotRoleViaPlaywright({
+            ...target,
+            cdpPolicy: {},
+            refsMode: "aria",
+          });
           const nested = Object.entries(snapshot.refs).find(
             ([, value]) => value.name === "Frame: action",
           );
           expect(nested).toBeDefined();
-          await clickViaPlaywright({ ...target, ref: nested![0], timeoutMs: 1_000 });
+          await clickViaPlaywright({ ...target, cdpPolicy: {}, ref: nested![0], timeoutMs: 1_000 });
           expect(await page.frameLocator("iframe").getByRole("button").textContent()).toBe(
             "Frame clicked",
           );
@@ -306,7 +335,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             { id: "raw-short-again", name: "Raw named control" },
           ];
           await page.evaluate(appendControls, rawControls);
-          const aria = await snapshotAriaViaPlaywright(target);
+          const aria = await snapshotAriaViaPlaywright({ ...target, cdpPolicy: {} });
           const rawButtons = aria.nodes.filter((node) => node.role.toLowerCase() === "button");
           expect(rawButtons).toHaveLength(rawControls.length);
           expect(
@@ -314,12 +343,18 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
               .getByRole("button", { name: "", exact: true })
               .getAttribute(BROWSER_REF_MARKER_ATTRIBUTE),
           ).toBe(rawButtons[1]!.ref);
-          await clickViaPlaywright({ ...target, ref: rawButtons[1]!.ref, timeoutMs: 1_000 });
+          await clickViaPlaywright({
+            ...target,
+            cdpPolicy: {},
+            ref: rawButtons[1]!.ref,
+            timeoutMs: 1_000,
+          });
           expect(await page.locator("output").textContent()).toBe("raw-empty");
           // Real AX names with unavailable DOM ids exercise the existing role fallback.
           // Restore onto the launcher's distinct Page wrapper to cross the target cache.
           await storeSnapshotRefsViaPlaywright({
             ...target,
+            cdpPolicy: {},
             nodes: aria.nodes.map(({ backendDOMNodeId: _backendId, ...node }) => node),
           });
           expect(await page.locator(`[${BROWSER_REF_MARKER_ATTRIBUTE}]`).count()).toBe(0);
@@ -350,17 +385,23 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             (entry) => entry.id === target.targetId,
           )!.webSocketDebuggerUrl!;
           const snapshots = {
-            aiFull: (await snapshotRoleViaPlaywright({ ...target, refsMode: "aria" })).snapshot,
+            aiFull: (
+              await snapshotRoleViaPlaywright({ ...target, cdpPolicy: {}, refsMode: "aria" })
+            ).snapshot,
             aiInteractive: (
               await snapshotRoleViaPlaywright({
                 ...target,
+                cdpPolicy: {},
                 refsMode: "aria",
                 options: { interactive: true },
               })
             ).snapshot,
-            playwrightRole: (await snapshotRoleViaPlaywright(target)).snapshot,
+            playwrightRole: (await snapshotRoleViaPlaywright({ ...target, cdpPolicy: {} }))
+              .snapshot,
             cdpRole: (await snapshotRoleViaCdp({ wsUrl })).snapshot,
-            playwrightAria: JSON.stringify(await snapshotAriaViaPlaywright(target)),
+            playwrightAria: JSON.stringify(
+              await snapshotAriaViaPlaywright({ ...target, cdpPolicy: {} }),
+            ),
             cdpAria: JSON.stringify(await snapshotAria({ wsUrl })),
           };
           for (const [format, snapshot] of Object.entries(snapshots)) {
@@ -370,5 +411,72 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
         },
       );
     }, 30_000);
+
+    it("refuses page-wide snapshots when a frame under an allowed tab is policy-denied", async () => {
+      const served = (body: string) =>
+        http.createServer((_request, response) => {
+          response.setHeader("content-type", "text/html");
+          response.end(body);
+        });
+      const listen = async (server: http.Server) => {
+        await new Promise<void>((resolve) => {
+          server.listen(0, "127.0.0.1", () => resolve());
+        });
+        return (server.address() as { port: number }).port;
+      };
+      const internal = served("<h1>INTERNAL-SECRET</h1>");
+      const internalPort = await listen(internal);
+      // 127.0.0.1 is another site, so Chromium hosts it out of process: only Playwright's
+      // page-wide capture reads it. b.example.localhost shares a.example.localhost's site and process, which is
+      // where the raw CDP capture reads it.
+      const embedder = served(
+        `<p>host</p><iframe src="http://127.0.0.1:${internalPort}/"></iframe><iframe src="http://b.example.localhost:${internalPort}/"></iframe>`,
+      );
+      const embedderPort = await listen(embedder);
+      try {
+        await withSnapshotPage("<p>blank</p>", async ({ page, target }) => {
+          // The tab was loaded outside OpenClaw's navigation fence, as a popup or pre-opened tab is.
+          await page.goto(`http://a.example.localhost:${embedderPort}/`);
+          await expect.poll(() => page.frames().length).toBe(3);
+          const strict = { dangerouslyAllowPrivateNetwork: false };
+          const ssrfPolicy = { ...strict, allowedHostnames: ["a.example.localhost"] };
+          const wsUrl = (
+            (await (await fetch(`${target.cdpUrl}/json/list`)).json()) as {
+              id: string;
+              webSocketDebuggerUrl?: string;
+            }[]
+          ).find((entry) => entry.id === target.targetId)!.webSocketDebuggerUrl!;
+          const assertFramesAllowed = (urls: string[]) =>
+            assertBrowserFramesAllowed({ urls, ssrfPolicy });
+          await expectPolicyDenied(
+            snapshotRoleViaPlaywright({ ...target, cdpPolicy: {}, ssrfPolicy, refsMode: "aria" }),
+          );
+          await expectPolicyDenied(snapshotRoleViaCdp({ wsUrl, assertFramesAllowed }));
+          // Without a policy the capture is unchanged, which is what the guard above withholds.
+          const unguarded = await snapshotRoleViaPlaywright({
+            ...target,
+            cdpPolicy: {},
+            refsMode: "aria",
+          });
+          expect(unguarded.snapshot).toContain("INTERNAL-SECRET");
+          expect((await snapshotRoleViaCdp({ wsUrl })).snapshot).toContain("INTERNAL-SECRET");
+          // Allowing every frame host restores the capture.
+          const allowAll = {
+            ...strict,
+            allowedHostnames: ["a.example.localhost", "127.0.0.1", "b.example.localhost"],
+          };
+          const allowed = await snapshotRoleViaPlaywright({
+            ...target,
+            cdpPolicy: {},
+            ssrfPolicy: allowAll,
+            refsMode: "aria",
+          });
+          expect(allowed.snapshot).toContain("INTERNAL-SECRET");
+        });
+      } finally {
+        internal.close();
+        embedder.close();
+      }
+    }, 60_000);
   },
 );

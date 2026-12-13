@@ -172,6 +172,28 @@ export function createDoctorHealthContribution(
   };
 }
 
+/** A diagnostic whose collection and ordered report can run separately after a restart. */
+export function createDoctorReportContribution(
+  id: string,
+  label: string,
+  options: Pick<DoctorContributionOptions, "updateWork" | "healthChecks" | "healthCheckIds">,
+  during: NonNullable<DoctorHealthContribution["backgroundReport"]>["during"] | undefined,
+  prepare: NonNullable<DoctorHealthContribution["backgroundReport"]>["prepare"],
+): DoctorHealthContribution {
+  return {
+    ...createDoctorHealthContribution(id, label, {
+      ...options,
+      pending: "diagnostic-only",
+      placement: "after-restart",
+      run: async (ctx) => {
+        const report = await prepare(ctx);
+        await report();
+      },
+    }),
+    ...(during ? { backgroundReport: { during, prepare } } : {}),
+  };
+}
+
 function createDefaultRunContext(
   ctx: DoctorHealthFlowContext,
 ): HealthRepairContext & DoctorHealthCheckContext {

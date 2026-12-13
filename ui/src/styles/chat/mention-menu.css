@@ -48,3 +48,7 @@
   min-height: 0;
   overscroll-behavior: contain;
 }
+
+.agent-chat__composer-shell .mention-menu--wrap [role="status"] .oc-menu-heading__label {
+  white-space: normal;
+}

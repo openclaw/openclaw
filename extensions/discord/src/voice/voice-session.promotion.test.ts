@@ -134,7 +134,6 @@ defineDiscordVoiceTests((h) => {
       await manager.join(room, { autoJoinWhenOccupied: whenOccupied });
       const connection = h.joinVoiceChannelMock.mock.results[0]!.value;
       await h.startTranscripts(manager);
-      // Exercise realtime attachment on a transport with an established conversation owner.
       config.voice!.mode = "agent-proxy";
       h.realtimeSessionMock.connect.mockRejectedValueOnce(new Error("provider unavailable"));
 
@@ -201,7 +200,6 @@ defineDiscordVoiceTests((h) => {
           connection.state.status = "destroyed";
           connection.handlers.get("destroyed")?.();
         } else {
-          // Exceed the two-minute PCM cap while connect is still pending.
           h.lastRealtimeBridgeParams().audioSink.sendAudio(Buffer.alloc(24_000 * 2 * 121));
         }
       });

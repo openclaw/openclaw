@@ -71,6 +71,21 @@ beforeEach(() => {
     );
 });
 
+it.each([
+  [undefined, "linux"],
+  ["windows/wsl2", "linux"],
+  ["windows/normal", "win32"],
+  ["macos", "darwin"],
+] as const)("resolves bootstrap OS %s locally, independently of warm images", (os, platform) => {
+  const runCommand = vi.fn<CrabboxCommandRunner>();
+  const provider = createProvider({ runCommand });
+  expect(provider.resolveNodeRuntimeTarget?.(CLASSLESS_PROFILE, undefined, os)).toEqual({
+    platform,
+  });
+  expect(runCommand).not.toHaveBeenCalled();
+  expect(ensureManagedCrabboxBinary).not.toHaveBeenCalled();
+});
+
 function inspectJson(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     id: LEASE_ID,
@@ -139,11 +154,6 @@ function providerWithRunner(
     async (argv, options) => {
       if (argv[1] === "config" && argv[2] === "show") {
         return commandResult({ stdout: JSON.stringify({ aws: { instanceProfile: "" } }) });
-      }
-      if (argv[1] === "egress" && argv.includes("--help")) {
-        return commandResult({
-          stdout: "  --allow-public-destinations\n  --upstream-proxy-env string",
-        });
       }
       return runCommand(argv, options);
     },
@@ -354,17 +364,6 @@ it("stops the owned lease without launching setup when its protected secret is u
     message: expect.stringContaining("protected shared-store entry"),
   });
   expectActions(calls, "warmup inspect stop");
-});
-
-it("rejects a CLI without native public setup egress before allocation", async () => {
-  const runCommand = vi.fn<CrabboxCommandRunner>(async () =>
-    commandResult({ stdout: "--upstream-proxy-env" }),
-  );
-  await expect(
-    providerWithRawRunner(runCommand).provision(SETUP_PROFILE, OPERATION_ID),
-  ).rejects.toThrow("update Crabbox to 0.79.2 or newer");
-  expect(runCommand).toHaveBeenCalledOnce();
-  expect(secretEgressRuntime.withSetupSecretEgress).not.toHaveBeenCalled();
 });
 
 it("rejects setup secrets on non-Linux targets before invoking Crabbox", async () => {
@@ -1144,4 +1143,3 @@ it.each([
     expect(message).not.toMatch(/[\uD800-\uDFFF]/u);
   },
 );
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

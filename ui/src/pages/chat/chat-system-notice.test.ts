@@ -1,21 +1,22 @@
-// @vitest-environment node
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { t } from "../../i18n/index.ts";
 import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
 import { projectChatSystemNotice } from "./chat-system-notice.ts";
+// @vitest-environment node
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { createProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
 import { chatItemStartsDisplayTurn, chatItemStartsUserTurn } from "./chat-turn-boundary.ts";
 import { projectSystemNoticeSummary } from "./system-notice-kinds.ts";
 
 const clients = [{ id: "cli", mode: "cli", displayName: "Release helper" }];
-const baseMessage = {
-  role: "user",
-  content: "[System] Continue the interrupted turn.",
-  timestamp: 1000,
-  __openclaw: { id: "input-1", seq: 2, idempotencyKey: "run:user", transport: { clients } },
-};
+const baseMessage = nativeMessage("user", "[System] Continue the interrupted turn.", 1000, {
+  id: "input-1",
+  seq: 2,
+  idempotencyKey: "run:user",
+  transport: { clients },
+});
 
 function pending(
   message: object,
@@ -68,7 +69,7 @@ it.each([
   const items = projectChatSystemNotice(
     { kind: "message", key: "message", message: { role: "user", content: "Retained request" } },
     undefined,
-    { status: "cancelled", key: "notice", timestamp: 1000, endCause },
+    { status: "cancelled", key: "notice", timestamp: 1000, endCause, canResend: true },
   );
   expect(items.filter((item) => item.kind === "notice")).toEqual([
     { kind: "notice", key: "notice", timestamp: 1000, text },
@@ -122,12 +123,7 @@ describe("system notices through pending-to-history promotion", () => {
       };
       const inputs = pending(message);
       const before = { role: "user", content: "before", timestamp: 999 };
-      const after = {
-        role: "assistant",
-        content: "after",
-        timestamp: 1001,
-        __openclaw: { runId: "run" },
-      };
+      const after = nativeMessage("assistant", "after", 1001, { runId: "run" });
       const stages = [
         [before, after],
         [before, message, after],
@@ -168,12 +164,13 @@ describe("system notices through pending-to-history promotion", () => {
   it.each(["claude_cli_task_notification", "plugin:review-helper"])(
     "keeps %s between tool groups without starting a turn",
     (sourceTool) => {
-      const call = (id: string) => ({
-        role: "assistant",
-        content: [{ type: "toolCall", id, name: "read", arguments: { path: `${id}.ts` } }],
-        timestamp: 999,
-        __openclaw: { runId: "same-run" },
-      });
+      const call = (id: string) =>
+        nativeMessage(
+          "assistant",
+          [{ type: "toolCall", id, name: "read", arguments: { path: `${id}.ts` } }],
+          999,
+          { runId: "same-run" },
+        );
       const items = render(
         [
           call("before"),
@@ -288,6 +285,69 @@ describe("visible system status contract", () => {
   });
 });
 
+describe("server notices without a dedicated renderer", () => {
+  const custom = (customType: string, fields: Record<string, unknown> = {}) => ({
+    kind: "message" as const,
+    key: customType,
+    message: {
+      role: "custom",
+      customType,
+      content: `Notice from ${customType}.`,
+      display: true,
+      timestamp: 3000,
+      ...fields,
+    },
+  });
+
+  it.each(["subagent-completion-notice", "openclaw.system-note", "example.future-notice"])(
+    "shows %s in the SYSTEM row",
+    (customType) => {
+      expect(projectChatSystemNotice(custom(customType))).toEqual([
+        {
+          kind: "notice",
+          key: customType,
+          icon: "cpu",
+          label: "System",
+          text: `Notice from ${customType}.`,
+          timestamp: 3000,
+        },
+      ]);
+      expect(render([custom(customType).message], [])).toMatchObject([
+        { kind: "notice", label: "System", text: `Notice from ${customType}.` },
+      ]);
+    },
+  );
+
+  it.each([
+    ["a failed run", custom("run-failed-before-reply", { details: { error: "boom" } })],
+    ["a failed workspace recovery", custom("cloud-workspace-recovery-failed")],
+    [
+      "a workspace conflict",
+      custom("cloud-workspace-conflict", {
+        details: {
+          paths: ["notes.txt"],
+          stagedResultRef: "refs/openclaw/worker-results/synthetic-1",
+          totalCount: 1,
+        },
+      }),
+    ],
+    [
+      "nested tool activity",
+      custom("openclaw.nested-tool.v1", {
+        content: [{ type: "toolCall", id: "call-1", name: "exec", arguments: {} }],
+      }),
+    ],
+    [
+      "an image without text",
+      custom("example.image", {
+        content: [{ type: "image", data: "AAAA", mimeType: "image/png" }],
+      }),
+    ],
+  ])("leaves %s to its own renderer", (_name, item) => {
+    expect(projectChatSystemNotice(item)).toEqual([item]);
+  });
+});
+
 describe("plugin steering notices", () => {
   it.each([
     [{ pluginId: "release-helper", pluginName: "Release Helper" }, "Release Helper"],
@@ -307,12 +367,9 @@ describe("plugin steering notices", () => {
         },
         __openclaw: { ...baseMessage["__openclaw"], pluginSteering },
       };
-      const after = {
-        role: "assistant",
-        content: "The rollback path is safe.",
-        timestamp: 1001,
-        __openclaw: { runId: "run" },
-      };
+      const after = nativeMessage("assistant", "The rollback path is safe.", 1001, {
+        runId: "run",
+      });
 
       const items = render([before, steering, after], []);
       expect(items).toMatchObject([
@@ -387,12 +444,7 @@ describe("skill review notices", () => {
     __openclaw: { id: "notice-1", seq: 3 },
   });
   const question = { role: "user", content: "deploy it", timestamp: 1000 };
-  const answer = {
-    role: "assistant",
-    content: "Deployed.",
-    timestamp: 1500,
-    __openclaw: { runId: "run" },
-  };
+  const answer = nativeMessage("assistant", "Deployed.", 1500, { runId: "run" });
 
   it.each([
     [{ idempotencyKey: "skill-workshop-notice:review" }, true],
@@ -463,19 +515,15 @@ describe("skill review notices", () => {
 });
 
 it("records only submitted model transitions and coalesces repeated queued selections", () => {
-  const submitted = (id: string, model: string, previous = "a") => ({
-    role: "user",
-    content: id,
-    timestamp: Number(id),
-    __openclaw: {
+  const submitted = (id: string, model: string, previous = "a") =>
+    nativeMessage("user", id, Number(id), {
       id,
       modelSelection: {
         provider: "fixture",
         model,
         previous: { provider: "fixture", model: previous },
       },
-    },
-  });
+    });
   const labels = (messages: unknown[]) =>
     render(messages, []).flatMap((item) =>
       item.kind === "notice" && item.icon === "brain" ? [item.label] : [],
@@ -511,11 +559,9 @@ it("records only submitted model transitions and coalesces repeated queued selec
 });
 
 it("does not invent a model change without a previous selection", () => {
-  const first = {
-    role: "user",
-    content: "First input",
-    timestamp: 1,
-    __openclaw: { id: "first", modelSelection: { provider: "fixture", model: "a" } },
-  };
+  const first = nativeMessage("user", "First input", 1, {
+    id: "first",
+    modelSelection: { provider: "fixture", model: "a" },
+  });
   expect(render([first], []).some((item) => item.kind === "notice")).toBe(false);
 });

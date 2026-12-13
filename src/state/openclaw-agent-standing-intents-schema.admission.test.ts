@@ -51,7 +51,7 @@ function expectNoSql(db: DatabaseSync, run: () => void) {
 }
 
 function expectHotEnsure(db: DatabaseSync) {
-  ensure(db); // A genuine DDL commit starts a new admitted generation on its next use.
+  ensure(db);
   expectNoSql(db, () => {
     ensure(db, (run) => managed(db, run));
     ensure(db, (run) => managed(db, run));

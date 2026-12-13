@@ -156,8 +156,17 @@ export async function runCoreHealthFindingNote(
   checkId: string,
   options?: HealthFindingNoteOptions,
 ): Promise<void> {
+  const report = await prepareCoreHealthFindingNote(ctx, checkId, options);
+  await report();
+}
+
+export async function prepareCoreHealthFindingNote(
+  ctx: DoctorHealthFlowContext,
+  checkId: string,
+  options?: HealthFindingNoteOptions,
+) {
   const { CORE_HEALTH_CHECKS } = await import("./doctor-core-checks.js");
-  await renderHealthFindingNote(
+  return prepareHealthFindingNote(
     ctx,
     CORE_HEALTH_CHECKS.find((candidate) => candidate.id === checkId),
     options,
@@ -181,24 +190,31 @@ export async function runBundledHealthFindingNote(
     cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env),
     env: ctx.env,
   });
-  await renderHealthFindingNote(ctx, getHealthCheck(checkId));
+  const report = await prepareHealthFindingNote(ctx, getHealthCheck(checkId));
+  await report();
+}
+
+async function prepareHealthFindingNote(
+  ctx: DoctorHealthFlowContext,
+  check: Pick<DoctorHealthCheck, "detect"> | undefined,
+  options?: HealthFindingNoteOptions,
+) {
+  const findings =
+    (await check?.detect(
+      createDoctorHealthCheckContext(ctx, {
+        mode: "doctor" as const,
+        cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env),
+        allowExecSecretRefs: ctx.options.allowExec === true,
+      }),
+    )) ?? [];
+  return () => renderHealthFindingNote(ctx, findings, options);
 }
 
 async function renderHealthFindingNote(
   ctx: DoctorHealthFlowContext,
-  check: Pick<DoctorHealthCheck, "detect"> | undefined,
+  findings: readonly HealthFinding[],
   options?: HealthFindingNoteOptions,
-): Promise<void> {
-  if (!check) {
-    return;
-  }
-  const findings = await check.detect(
-    createDoctorHealthCheckContext(ctx, {
-      mode: "doctor" as const,
-      cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env),
-      allowExecSecretRefs: ctx.options.allowExec === true,
-    }),
-  );
+) {
   if (findings.length === 0) {
     return;
   }

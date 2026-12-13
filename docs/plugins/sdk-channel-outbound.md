@@ -309,6 +309,12 @@ against config, so do not call the network here:
   knows it cannot message directly, for example a Telegram username.
 - Return `undefined` when the id is not a user this channel can address.
 
+When a send to a direct target fails because the user must act first, such as
+starting the bot, implement `messaging.describeDirectSendFailure`. It receives
+`{ cfg, accountId, error }` and returns the reason to show that user, or
+`undefined` for any other failure. Notification delivery shows the reason in
+the user's chat app settings and clears it after the next successful send.
+
 Approval code that maps configured approvers to DMs should call the same
 function from `createChannelApproverDmTargetResolverAsync`'s `mapApprover`
 rather than building a second mapping.

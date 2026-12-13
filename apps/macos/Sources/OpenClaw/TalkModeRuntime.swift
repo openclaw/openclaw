@@ -660,7 +660,10 @@ extension TalkModeRuntime {
                 await self.resumeListeningIfNeeded()
                 return
             }
-            guard !self.isPaused else { return }
+            guard !self.isPaused else {
+                await self.resumeListeningIfNeeded()
+                return
+            }
 
             let spoke = await self.playAssistant(text: assistantText)
             guard self.isCurrent(gen), !Task.isCancelled else { return }
@@ -679,8 +682,10 @@ extension TalkModeRuntime {
             self.lastTranscript = ""
             self.lastHeard = nil
             self.lastSpeechEnergyAt = nil
+            self.phase = .idle
             await MainActor.run {
                 self.controller()?.updateLevel(0)
+                self.controller()?.updatePhase(.idle)
             }
             return
         }
@@ -845,7 +850,7 @@ extension TalkModeRuntime {
                 inputConsumptions: history.inputConsumptions) else { return nil }
             if assistant.isTruncated {
                 guard let messageID = assistant.transcriptMessageID, !messageID.isEmpty else { return nil }
-                let request = try MacGatewayChatTransport.fullMessageRequest(
+                let request = OpenClawChatGatewayRequests.fullMessage(
                     sessionKey: sessionKey, agentID: nil, messageID: messageID)
                 let data = try await self.gateway.request(request, ifCurrentRoute: route)
                 let result = try JSONDecoder().decode(ChatMessageGetResult.self, from: data)

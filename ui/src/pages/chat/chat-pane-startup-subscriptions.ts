@@ -7,7 +7,7 @@ import { cacheChatComposerAgentDefault } from "./chat-composer-snapshot.ts";
 import { resetChatHistoryProjection } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { inlineCommandPresentation } from "./chat-inline-command-presentation.ts";
-import type { ChatPageHost } from "./chat-state-host.ts";
+import type { ChatPageElement, ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatSnapshotKey } from "./session-message-cache.ts";
 import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-events.ts";
 
@@ -77,7 +77,8 @@ export function subscribeChatPaneSettings(
 
 export function initializeChatPaneSettings(
   state: ChatPageHost,
-  page: { inlineCommandPreparationError?: string; isCurrent?: () => boolean },
+  page: Pick<ChatPageElement, "inlineCommandPreparationError" | "isCurrent">,
+  context: ApplicationContext,
 ): void {
   let inlineCommandRequest = 0;
   // Local intent, peer preferences, and startup recovery share this error receipt.
@@ -109,6 +110,12 @@ export function initializeChatPaneSettings(
           error,
         );
       }
+    }
+  };
+  state.rememberAccessProgram = async (agentId, program, isCurrent) => {
+    const { rememberChatAccessProgram } = await import("../new-session/draft-preference-state.ts");
+    if (isCurrent()) {
+      await rememberChatAccessProgram(state, context, agentId, program);
     }
   };
   state.applySettings = (patch) => {

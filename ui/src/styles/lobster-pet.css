@@ -1431,6 +1431,12 @@ openclaw-lobster-pet[data-dex-complete]::after {
   animation: lobster-pet-cross var(--lob-cross, 11s) linear forwards;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .lobster-pet--passer {
+    left: 0;
+  }
+}
+
 .lobster-pet--passer .lobster-pet__body {
   animation: lobster-pet-waddle 0.32s ease-in-out infinite;
 }
@@ -1475,7 +1481,7 @@ openclaw-lobster-pet[data-dex-complete]::after {
 
 @keyframes lobster-pet-cross {
   0% {
-    left: var(--lob-cross-from);
+    transform: translate(calc(var(--lob-cross-from) - 50%), -100%);
     opacity: 0;
   }
   8%,
@@ -1483,7 +1489,7 @@ openclaw-lobster-pet[data-dex-complete]::after {
     opacity: 1;
   }
   100% {
-    left: var(--lob-cross-to);
+    transform: translate(calc(var(--lob-cross-to) - 50%), -100%);
     opacity: 0;
   }
 }
@@ -1493,15 +1499,15 @@ openclaw-lobster-pet[data-dex-complete]::after {
   10%,
   90%,
   100% {
-    top: 0;
+    translate: 0 calc(0px - var(--lob-y));
   }
   15%,
   82% {
-    top: -12px;
+    translate: 0 calc(-12px - var(--lob-y));
   }
   26%,
   70% {
-    top: var(--lob-y);
+    translate: 0 0;
   }
 }
 

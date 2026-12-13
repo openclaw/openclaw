@@ -45,11 +45,11 @@ function query<T extends Element>(
   }
   return element;
 }
-function all<T extends Element = HTMLElement>(selector: string, root: Element = container): T[] {
-  return Array.from(root.querySelectorAll<T>(selector));
+function all<T extends Element = HTMLElement>(selector: string): T[] {
+  return Array.from(container.querySelectorAll<T>(selector));
 }
-function texts(selector: string, root: Element = container) {
-  return all(selector, root).map((node) => node.textContent?.trim());
+function texts(selector: string) {
+  return all(selector).map((node) => node.textContent?.trim());
 }
 function inputWithValue(value: string, selector = "input.settings-input") {
   return expectElement(

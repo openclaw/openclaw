@@ -1,5 +1,6 @@
 import type { Model } from "@openclaw/ai";
 import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
+import { observeNativeModelFetch } from "./native-model-observation.js";
 
 /** Explicit loopback literals support same-host proxies and isolated wire proof without DNS. */
 export function isNativeRuntimeEndpoint(value: string): boolean {
@@ -35,6 +36,9 @@ export function buildNativeRuntimeFetch(model: Pick<Model, "baseUrl">): typeof f
     }
     // Even same-origin redirects are rejected: providers must be provisioned with their final
     // endpoint, and SDK retries cannot silently broaden the credential-bearing route.
-    return fetcher(input, { ...init, redirect: "error" });
+    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    return observeNativeModelFetch(target, method, () =>
+      fetcher(input, { ...init, redirect: "error" }),
+    );
   };
 }

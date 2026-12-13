@@ -518,6 +518,13 @@
   overflow-wrap: anywhere;
 }
 
+.dreams-diary__error-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-bottom: var(--space-4);
+}
+
 /* Review rows open in place. A press rotates the chevron to show the list hangs
    from this row; the list itself stays on the group's surface. */
 .dreams-review__row[aria-expanded] .settings-row__chevron svg {
@@ -629,6 +636,11 @@
 }
 
 @media (max-width: 640px) {
+  .dreams-review__search {
+    flex-wrap: wrap;
+    margin-inline: var(--space-4);
+  }
+
   /* A narrow sky stacks moon, bubble and sleeper instead of spreading them. */
   .dreams {
     --dreams-sleeper-y: 306px;

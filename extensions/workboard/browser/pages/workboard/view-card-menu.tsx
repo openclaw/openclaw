@@ -20,7 +20,7 @@ import {
   OpenSessionCardAction,
   StartExecutionButton,
 } from "./view-card-actions.tsx";
-import { openCardDetails, workboardCardDetailDrawerId } from "./view-card-details.tsx";
+import { selectCardDetails, workboardCardDetailDrawerId } from "./view-card-details.tsx";
 import { workboardViewState, type WorkboardProps } from "./view-helpers.tsx";
 import { closeWorkboardPopoverOnAction, workboardPopoverRef } from "./view-popover.ts";
 
@@ -153,10 +153,6 @@ function CardMenuContent(props: { workboard: WorkboardProps; card: WorkboardCard
     { equals: equalCardActions },
   );
   const detailOpen = () => state().detailCardId === props.card.id;
-  const showDetails = () => {
-    openCardDetails(state(), props.card);
-    props.workboard.onRequestUpdate?.();
-  };
   const MoveAction = () => (
     <CardMoveControl workboard={props.workboard} card={props.card} busy={action().busy} />
   );
@@ -171,7 +167,7 @@ function CardMenuContent(props: { workboard: WorkboardProps; card: WorkboardCard
           aria-haspopup="dialog"
           aria-expanded={detailOpen() ? "true" : "false"}
           aria-controls={workboardCardDetailDrawerId}
-          onClick={showDetails}
+          onClick={() => selectCardDetails(props.workboard, props.card.id)}
         >
           {icons.eye}
           <span>{t("workboard.viewDetails")}</span>

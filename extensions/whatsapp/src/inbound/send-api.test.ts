@@ -327,7 +327,7 @@ describe("createWebSendApi", () => {
       expect.objectContaining({ remoteJid: expectedJid, id: "quoted-1", fromMe }),
     );
   });
-  // #67378: Missing LID resolution sends messages into a sender-only ghost chat.
+  // Missing LID resolution sends messages into a sender-only ghost chat.
   describe("createWebSendApi LID resolution (issue #67378)", () => {
     const { sendPresenceUpdate } = sock;
     let authDir: string;

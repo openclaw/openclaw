@@ -405,6 +405,16 @@ function evaluateTokenEfficiencySummary(
         : `token summary has no ${expectedTokenUsageSource ?? "usage"} rows`,
     };
   }
+  if (
+    payload.runtimeSelection !== "configured" &&
+    rows.some((row) => isRecord(row) && row.usageSource === "live-usage")
+  ) {
+    return {
+      passed: false,
+      details:
+        "Live token summary lacks configured runtime selection. Collect a new summary with qa suite --token-efficiency and run qa parity-report --runtime-axis --token-efficiency --summary <path-to-new-qa-suite-summary.json>.",
+    };
+  }
   if (!expectedTokenUsageSource) {
     return base;
   }
@@ -423,6 +433,9 @@ function evaluateTokenEfficiencySummary(
 export function evaluateJsonlReplaySummary(payload: unknown): QaConfidenceLaneEvaluation {
   if (!isRecord(payload) || !Array.isArray(payload.transcripts)) {
     return unknownLaneEvaluation("jsonl replay summary missing transcripts array");
+  }
+  if (payload.status !== "executed") {
+    return unknownLaneEvaluation("No runtime replay was recorded in the JSONL summary");
   }
   if (payload.transcripts.length === 0) {
     return unknownLaneEvaluation("jsonl replay summary has no transcripts");

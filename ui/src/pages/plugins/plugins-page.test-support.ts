@@ -124,6 +124,7 @@ export function createPluginSettingsDetailProps(
     backLabel: "Plugins",
     tab: "readme",
     onBack: vi.fn(),
+    onOpenMcpServer: vi.fn(),
     onRetryInspection: vi.fn(),
     onTabChange: vi.fn(),
     onIconError: vi.fn(),

@@ -1,4 +1,4 @@
-import type { SkillSnapshot } from "../skills/types.js";
+import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { assembleOpenClawCodingTools } from "./agent-tools.assembly.js";
 import { captureLocalBrowserLoopbackConfig } from "./agent-tools.execution-policy.js";
 import type {
@@ -16,10 +16,9 @@ import {
 } from "./tool-construction-preparation.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 
-/** Internal preparation data stays outside the public harness factory options. */
 export async function createOpenClawCodingToolsInternalAsync(
   options?: InternalCodingToolsOptions,
-  skillReadResources?: SkillSnapshot["resolvedSkills"],
+  skillReadResources?: SkillReadResources,
   onPolicyFilter?: (event: ToolPolicyFilterEvent) => void,
   preparedSurface?: { tools: AnyAgentTool[]; policy: ReturnType<typeof prepareCoreToolPolicy> },
   preparation: ToolConstructionPreparationOptions = {},
@@ -60,7 +59,6 @@ export async function createOpenClawCodingToolsInternalAsync(
   );
 }
 
-/** Build the SDK tool list with a fresh, source-bound exec policy. */
 export function createOpenClawCodingToolsAsync(
   options?: PluginCodingToolsOptions,
 ): Promise<AnyAgentTool[]> {

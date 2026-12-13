@@ -39,7 +39,6 @@ import { decodeWindowsOutputBuffer } from "./windows-encoding.js";
 
 export const GIT_TIMEOUT_MS = 120_000;
 
-/** Inspection consumes local objects; only explicit transfers may hydrate a partial clone. */
 export function gitReadOnlyEnvironment(
   args: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
@@ -59,8 +58,6 @@ export class GitCommandTimeoutError extends Error {
   override name = "GitCommandTimeoutError";
 }
 
-// Keep live writers ordered across runtime chunks and shutdown. Settled tails
-// remove themselves; resetting this queue would release already-owned cleanup.
 const gitRefMutations = resolveGlobalSingleton(
   Symbol.for("openclaw.gitRefMutations"),
   () => new KeyedAsyncQueue(),
@@ -88,13 +85,9 @@ export async function enqueueGitRefMutation<T>(
     const commonDir = await fs.realpath(path.resolve(cwd, commonPath));
     signal?.throwIfAborted();
     const key = process.platform === "win32" ? commonDir.toLowerCase() : commonDir;
-    // Even deleting a loose ref locks shared packed-refs. Queue every ref owner
-    // across linked worktrees; external contention retains its native error.
     timing?.markPhase();
     signal?.addEventListener("abort", abort, { once: true });
     const queued = gitRefMutations.enqueue(key, async () => {
-      // Cancellation drops the entire caller, including its rejected promise and reason.
-      // Once started, the process owner must finish cleanup before we settle.
       const active = waiting;
       waiting = undefined;
       if (!active) {
@@ -127,8 +120,6 @@ export function normalizeGitPathForFilesystem(
   if (platform !== "win32") {
     return value;
   }
-  // Translate only path-typed Git output at its filesystem boundary. Native
-  // paths must stay untouched because C:\c\... can be a real Windows path.
   const match = /^\/([a-zA-Z])(?:\/(.*))?$/.exec(value);
   const drive = match?.[1];
   if (!drive) {
@@ -153,7 +144,6 @@ function gitExecutionArgv(
   args: string[],
   options: { killProcessTree?: boolean; lowerPriority?: boolean; idleIoPriority?: boolean },
 ): string[] {
-  // Maintenance and legacy auto-GC must stay in their cancellable process tree.
   const argv = gitCommandArgv(
     cwd,
     args,
@@ -179,20 +169,14 @@ export type GitCommandOptions = Pick<
   | "maxOutputBytes"
   | "terminateOnOutputLimit"
 > & {
-  /** Canonical ref owner when content commands use a temporary safe configuration view. */
   refMutationDirectory?: string;
-  /** Yield CPU to foreground Gateway work for content-heavy background reads. */
   lowerPriority?: boolean;
   idleIoPriority?: boolean;
-  /** Drain a bounded file inventory's patches, keeping this many bytes plus an overflow marker per file. */
   maxPatchBytes?: number;
   operation?: GitProcessOperation;
-  /** Settle without the generic absolute deadline; an idle deadline may still apply. */
   waitForExit?: boolean;
-  /** Recheck caller authority immediately before each attempt. */
   beforeRun?: SessionSourceAssertion;
   stateOwnerPath?: SandboxStateOwnerPath;
-  /** Admit each attempt inside the caller's asynchronous credential owner. */
   startRun?: GitOperationStarter;
 };
 export type GitCommandBytesResult = BufferSpawnResult & { timeoutMs: number };
@@ -214,7 +198,6 @@ export async function executeGitCommand(
   );
 }
 
-/** The same command/timeout contract, with output bytes owned by a worker consumer. */
 export async function executeGitCommandBytes(
   cwd: string,
   args: string[],
@@ -247,7 +230,6 @@ function createGitPatchCapture(maxPatchBytes: number) {
     }
   };
   const finishPatch = () => {
-    // Keep clipped frames separable while their extra byte makes truncation explicit.
     if (captured > maxPatchBytes && lastByte !== 10) {
       chunks.push(Buffer.from("\n"));
     }
@@ -265,7 +247,6 @@ function createGitPatchCapture(maxPatchBytes: number) {
         start = boundary + 1;
         boundary = input.indexOf(separator, start);
       }
-      // A header can straddle process chunks. Retain only its possible prefix.
       const end = Math.max(start, input.length - separator.length + 1);
       append(input.subarray(start, end));
       pending = Buffer.from(input.subarray(end));
@@ -309,8 +290,6 @@ async function executeGitCommandWithOutput<Result extends SpawnResult | BufferSp
             }
           : attemptOptions,
       );
-      // Startup cancellation can return before its retained process cleanup. Join
-      // before releasing Git custody or copying away the non-enumerable owner.
       const cleanup = readCommandProcessCleanup(result);
       if (cleanup) {
         result = {
@@ -403,7 +382,6 @@ async function withGitAttemptSource<T>(
     if (options.stateOwnerPath) {
       await prepareSandboxStateOwnerPath(options.stateOwnerPath);
     }
-    // The existing attempt boundary follows credential/retry waits and precedes broker dispatch.
     if (source || options.stateOwnerPath) {
       (source?.assertCurrent ?? options.beforeRun)?.();
     }
@@ -417,7 +395,6 @@ export function createGitCommandError(
   command: string,
   result: (SpawnResult | BufferedCommandResult) & { timeoutMs?: number },
 ): Error {
-  // Buffered Git uses the fixed default; text results carry their applied budget.
   const timeoutMs = result.timeoutMs ?? GIT_TIMEOUT_MS;
   const error = createCommandError(command, result, {
     timeoutMs,
@@ -450,12 +427,9 @@ export function requireGitCommandOutput(
   if (result.termination !== "exit" || result.code !== 0) {
     failed = result;
   } else if (result.stdoutTruncatedBytes) {
-    // Required stdout is data; a clean exit cannot make truncated output complete.
     failed = { ...result, code: null, outputLimitExceeded: true };
   }
   if (failed) {
-    // Required-output translation must preserve native settlement and cancellation,
-    // without retaining command output in the private lifecycle facts.
     throw recordCommandProcessFailure(createError(command, failed), {
       pid: result.pid,
       code: result.code,
@@ -468,13 +442,10 @@ export function requireGitCommandOutput(
   return result.stdout;
 }
 
-// Git config filenames need "NUL" on Windows; os.devNull's device path is invalid.
-// Config values such as core.hooksPath still accept os.devNull.
 export function gitNullConfigPath(): string {
   return process.platform === "win32" ? "NUL" : "/dev/null";
 }
 
-/** Quote a Git config value without treating its contents as config syntax. */
 export function quoteGitConfig(value: string): string {
   return `"${value.replace(/\\/gu, "\\\\").replace(/"/gu, '\\"').replace(/\n/gu, "\\n").replace(/\t/gu, "\\t").replaceAll("\b", "\\b")}"`;
 }

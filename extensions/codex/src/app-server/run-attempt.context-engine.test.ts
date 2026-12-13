@@ -631,7 +631,7 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
       "Codex attempt completed before delivering its buffered async item",
     );
     expect(params.onBlockReply).toHaveBeenCalledOnce();
-    // #199695 acknowledges submission after the accepted prompt is committed.
+    // Acknowledge submission after the accepted prompt is committed.
     expect(recorder.markSentToProvider).toHaveBeenCalledOnce();
     expect(recorder.markRuntimePersisted).toHaveBeenCalledOnce();
     expect(recorder.markRuntimePersisted).toHaveBeenCalledBefore(markSentToProvider);

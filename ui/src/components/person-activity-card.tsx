@@ -299,7 +299,12 @@ function PersonActivityCard(props: { input: PersonCardInput }) {
           />
         </span>
         <div class="person-activity-card__identity">
-          <h2 title={label().name}>{label().name}</h2>
+          <div class="person-activity-card__name">
+            <h2 title={label().name}>{label().name}</h2>
+            <Show when={user().isGuest}>
+              <span class="person-activity-card__guest">{t("presence.card.guest")}</span>
+            </Show>
+          </div>
           <Show when={user().entries !== undefined}>
             <span class="person-activity-card__status">
               {offline() ? (

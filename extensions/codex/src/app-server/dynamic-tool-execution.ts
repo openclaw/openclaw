@@ -290,7 +290,11 @@ export async function handleDynamicToolCallWithTimeout(
       operationReleased = true;
       params.signal.removeEventListener("abort", abortFromRun);
       if (!controller.signal.aborted) {
-        controller.abort(new Error("OpenClaw dynamic tool call finished."));
+        const stackTraceLimit = Error.stackTraceLimit;
+        Error.stackTraceLimit = 0;
+        const reason = new Error("OpenClaw dynamic tool call finished.");
+        Error.stackTraceLimit = stackTraceLimit;
+        controller.abort(reason);
       }
     };
     // The same signal stays live only through host-owned tracked admission work.

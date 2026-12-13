@@ -1,5 +1,6 @@
 import { createDeferred, createMemo, createSignal, isPending, Show } from "solid-js";
 import { Picker } from "../../components/solid/select-picker.tsx";
+import { createCronSessionTargetLabel } from "../../lib/cron/session-target-label.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
@@ -66,12 +67,18 @@ export function ConversationFields(props: CronProps & { mode: CronPanelMode }) {
   const target = createMemo(() => form().sessionTarget);
   const executionKey = createMemo(() => (target().startsWith("session:") ? target().slice(8) : ""));
   const linkedKey = createMemo(() => form().sessionKey);
+  const sessionTargetLabel = createCronSessionTargetLabel();
+  const executionName = createMemo(() => {
+    const selected = target();
+    const label = sessionTargetLabel(selected);
+    return label !== selected ? label : undefined;
+  });
   const knownNames = createDeferred(
     () => {
       const roster = sessions();
       const rows = conversations();
       const keys = new Set(
-        [executionKey(), linkedKey()].filter(
+        [executionName() ? "" : executionKey(), linkedKey()].filter(
           (key) => key && !rows.some((row) => row.value === key),
         ),
       );
@@ -93,14 +100,16 @@ export function ConversationFields(props: CronProps & { mode: CronPanelMode }) {
     },
     { lazy: true, loadingValue: null },
   );
-  const choices = (selected: string) => {
+  const choices = (selected: string, selectedName?: string) => {
     const rows = conversations();
     const options =
       selected && !rows.some((row) => row.value === selected)
         ? [
             {
               value: selected,
-              label: isPending(knownNames) ? selected : (knownNames()?.get(selected) ?? selected),
+              label:
+                selectedName ??
+                (isPending(knownNames) ? selected : (knownNames()?.get(selected) ?? selected)),
             },
             ...rows,
           ]
@@ -120,7 +129,9 @@ export function ConversationFields(props: CronProps & { mode: CronPanelMode }) {
     ...(target() === "current" || (canContinue() && (props.mode === "create" || linkedKey()))
       ? [{ value: "current", label: t("cron.form.currentSession") }]
       : []),
-    ...(canContinue() || target().startsWith("session:") ? choices(executionKey()) : []),
+    ...(canContinue() || target().startsWith("session:")
+      ? choices(executionKey(), executionName())
+      : []),
   ]);
   const choosesSource = () => props.mode === "create" && target() === "current";
   const chatControlId = () =>

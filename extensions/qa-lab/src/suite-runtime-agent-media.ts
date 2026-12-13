@@ -113,8 +113,7 @@ async function ensureImageGenerationConfigured(env: QaSuiteRuntimeEnv) {
       providerBaseUrl: env.mock ? `${env.mock.baseUrl}/v1` : undefined,
       requiredPluginIds: env.transport.requiredPluginIds,
       existingPluginIds,
-      forcedRuntime:
-        env.gateway.runtimeEnv.OPENCLAW_QA_FORCE_RUNTIME === "codex" ? "codex" : undefined,
+      forcedRuntime: env.runtimeId,
     }),
   });
   await waitForGatewayHealthy(env);

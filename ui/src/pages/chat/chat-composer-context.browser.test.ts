@@ -101,13 +101,14 @@ it("paints the complete readout outside a clipped short split pane and dismisses
   expect(readout().map((element) => element.textContent?.trim())).toEqual([
     "Context window",
     "20.3k / 200k · 10%",
+    "Usage",
     "In",
     "Out",
     "Latest run",
     "19.6k",
     "126",
   ]);
-  const readoutPainted = () => readout().length === 7 && readout().every(isPainted);
+  const readoutPainted = () => readout().length === 8 && readout().every(isPainted);
   await expect.poll(readoutPainted).toBe(true);
   const box = popover.getBoundingClientRect();
   expect(box.left).toBeGreaterThanOrEqual(0);
@@ -201,7 +202,7 @@ it.each([1280, 320] as const)(
     // (WebKit rounds text boxes to whole pixels).
     expect(Math.abs(linkText.bottom - actionText.bottom)).toBeLessThan(0.5);
     expect(Math.abs(center(action) - center(actionText))).toBeLessThanOrEqual(1);
-    expect(open.parentElement!.getBoundingClientRect().height).toBe(26);
+    expect(open.parentElement!.getBoundingClientRect().height).toBe(24);
     expect(link.right).toBeLessThan(action.left);
     expect(action.right).toBeLessThanOrEqual(popover.getBoundingClientRect().right);
     // 95% fresh usage still renders the outlined secondary treatment.

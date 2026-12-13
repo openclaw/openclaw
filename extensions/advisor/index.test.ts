@@ -7,25 +7,36 @@ import {
   createTestPluginServiceScheduler,
 } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import plugin, { DEFAULT_REVIEW_INSTRUCTIONS } from "./index.js";
 
 type AgentEventSubscription = Parameters<Api["registerAgentEventSubscription"]>[0];
 type EventContext = Parameters<AgentEventSubscription["handle"]>[1];
 type Hook = (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
 
-async function startAdvisor(everyToolCalls = 1, reply = "NO_CHANGE", runTrigger = "user") {
+afterEach(() => vi.restoreAllMocks());
+
+async function startAdvisor(
+  everyToolCalls = 1,
+  reply = "NO_CHANGE",
+  runTrigger = "user",
+  everyMinutes = 0,
+) {
+  const clock = createGatewaySchedulerClock(Date.now());
+  vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
   const runContexts = new Map<string, PluginJsonValue>();
   const subscribe = vi.fn<Api["registerAgentEventSubscription"]>();
   const on = vi.fn<Api["on"]>();
   const registerService = vi.fn<Api["registerService"]>();
+  const registerRuntimeLifecycle = vi.fn<Api["registerRuntimeLifecycle"]>();
   const runtime = createPluginRuntimeMock();
   const forkSession = vi.spyOn(runtime.subagent, "forkSession").mockResolvedValue({ text: reply });
   const api = createTestPluginApi({
     id: "advisor",
-    pluginConfig: { everyToolCalls, everyMinutes: 0 },
+    pluginConfig: { everyToolCalls, everyMinutes },
     runtime,
     registerService,
+    registerRuntimeLifecycle,
     on,
     registerAgentEventSubscription: subscribe,
   });
@@ -45,11 +56,16 @@ async function startAdvisor(everyToolCalls = 1, reply = "NO_CHANGE", runTrigger 
   if (service && service.apiVersion !== 2) {
     throw new Error("Expected service API version 2");
   }
-  const clock = createGatewaySchedulerClock();
   const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+  const serviceContext = { config: {}, stateDir: "/tmp/advisor-test", logger, scheduler };
+  const stop = () => service?.stop?.(serviceContext);
+  onTestFinished(async () => {
+    await stop();
+    await scheduler.stop();
+  });
   let calls = 0;
   const flush = async () => {
-    await clock.wake();
+    await clock.advanceBy(0);
     await setImmediate();
   };
   const send = async (
@@ -65,7 +81,8 @@ async function startAdvisor(everyToolCalls = 1, reply = "NO_CHANGE", runTrigger 
         // SAFETY: Mirrors the host owner; run-context reads are caller-typed by namespace.
         getRunContext: ((namespace: string) =>
           runContexts.get(`${runId}:${namespace}`)) as EventContext["getRunContext"],
-        setRunContext: () => {},
+        setRunContext: (namespace: string, value: PluginJsonValue) =>
+          runContexts.set(`${runId}:${namespace}`, value),
         clearRunContext: () => {},
       },
     );
@@ -74,21 +91,38 @@ async function startAdvisor(everyToolCalls = 1, reply = "NO_CHANGE", runTrigger 
       expect(forkSession).toHaveBeenCalledTimes(reviews);
     }
   };
-  const startRun = async (runId = "run-1", trigger = "user", sessionKey = "agent:main:main") => {
-    const beforeReply = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1] as
-      | Hook
-      | undefined;
-    await beforeReply?.({}, { sessionKey, runId, trigger });
+  const beforeReply = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1] as
+    | Hook
+    | undefined;
+  // CLI runtimes show plugins lifecycle start before this admission, or never.
+  const admit = (runId = "run-1", trigger = "user", sessionKey = "agent:main:main") =>
+    beforeReply?.({}, { sessionKey, runId, trigger });
+  const startRun = async (runId?: string, trigger?: string) => {
+    await admit(runId, trigger);
     await send("lifecycle", "start", {}, undefined, runId);
   };
-  const tool = async (reviews?: number) => {
+  const tool = async (reviews?: number, runId?: string) => {
     const toolCallId = `call-${(calls += 1)}`;
-    await send("tool", "start", { toolCallId });
-    await send("tool", "result", { toolCallId }, reviews);
+    await send("tool", "start", { toolCallId }, undefined, runId);
+    await send("tool", "result", { toolCallId }, reviews, runId);
   };
-  await service?.start({ config: {}, stateDir: "/tmp/advisor-test", logger, scheduler });
+  await service?.start(serviceContext);
   await startRun("run-1", runTrigger);
-  return { forkSession, steer, warn, info, service, send, flush, startRun, tool };
+  return {
+    forkSession,
+    steer,
+    warn,
+    info,
+    service,
+    stop,
+    send,
+    flush,
+    admit,
+    startRun,
+    tool,
+    clock,
+    cleanup: registerRuntimeLifecycle.mock.calls[0]?.[0].cleanup,
+  };
 }
 
 it("reviews complete tools at the threshold, rechecking queued and native calls", async () => {
@@ -113,14 +147,9 @@ it("reviews complete tools at the threshold, rechecking queued and native calls"
   await run.send("codex_app_server.item", "completed", native, 2);
   // The same run's next review is told the delivered advice so it does not repeat it.
   expect(run.forkSession.mock.calls[1]?.[0].message).toContain('"Stop polling." Do not repeat it.');
-  await run.startRun("run-2");
-  for (const [toolCallId, reviews] of [
-    ["next-1", 2],
-    ["next-2", 3],
-  ] as const) {
-    await run.send("tool", "start", { toolCallId }, undefined, "run-2");
-    await run.send("tool", "result", { toolCallId }, reviews, "run-2");
-  }
+  await run.admit("run-2");
+  await run.tool(2, "run-2");
+  await run.tool(3, "run-2");
   expect(run.forkSession.mock.calls[2]?.[0].message).not.toContain("Do not repeat it.");
 });
 
@@ -178,9 +207,8 @@ it("reviews subagent runs, ignores non-user runs and does not review at run end"
   const run = await startAdvisor(1, "NO_CHANGE", "cron");
   await run.tool();
   await run.send("lifecycle", "end", {}, 0);
-  await run.startRun("run-sub", "user", "agent:main:subagent:child");
-  await run.send("tool", "start", { toolCallId: "sub" }, undefined, "run-sub");
-  await run.send("tool", "result", { toolCallId: "sub" }, 1, "run-sub");
+  await run.admit("run-sub", "user", "agent:main:subagent:child");
+  await run.tool(1, "run-sub");
   expect(run.forkSession.mock.calls[0]?.[0].sessionKey).toBe("agent:main:subagent:child");
   await run.startRun("run-2");
   await run.send("lifecycle", "end", {}, 1, "run-2");
@@ -210,3 +238,65 @@ it("registers nothing when both triggers are off", async () => {
   expect(run.service).toBeUndefined();
   expect(run.warn).toHaveBeenCalledOnce();
 });
+
+it("reviews at the elapsed deadline without another tool event and waits a full interval after failure", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.tool(0);
+  run.forkSession.mockRejectedValueOnce(new Error("provider unavailable"));
+  await run.clock.advanceBy(20 * 60_000 - 1);
+  await run.flush();
+  expect(run.forkSession).not.toHaveBeenCalled();
+  await run.clock.advanceBy(1);
+  await run.flush();
+  expect(run.forkSession).toHaveBeenCalledTimes(1);
+  await run.clock.advanceBy(20 * 60_000 - 1);
+  await run.flush();
+  expect(run.forkSession).toHaveBeenCalledTimes(1);
+  await run.clock.advanceBy(1);
+  await run.flush();
+  expect(run.forkSession).toHaveBeenCalledTimes(2);
+});
+
+it("defers an elapsed review until the outer receipt and resets the next run's deadline", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("codex_app_server.item", "started", { itemId: "outer", type: "custom_tool_call" });
+  await run.clock.advanceBy(20 * 60_000);
+  await run.flush();
+  await run.tool(0);
+  await run.send(
+    "codex_app_server.item",
+    "completed",
+    { itemId: "outer", type: "custom_tool_call_output" },
+    1,
+  );
+  await run.clock.advanceBy(10 * 60_000);
+  await run.admit("run-2");
+  await run.tool(1, "run-2");
+  await run.clock.advanceBy(10 * 60_000);
+  await run.flush();
+  expect(run.forkSession).toHaveBeenCalledTimes(1);
+  await run.clock.advanceBy(10 * 60_000);
+  await run.flush();
+  expect(run.forkSession).toHaveBeenCalledTimes(2);
+});
+
+it.each(["end", "error", "reset", "stop"])(
+  "cancels queued and future elapsed reviews on %s",
+  async (action) => {
+    const run = await startAdvisor(0, "CORRECTION\nStop.", "user", 20);
+    run.clock.setTime(Date.now() + 20 * 60_000);
+    await run.tool();
+    if (action === "reset") {
+      await run.cleanup?.({ sessionKey: "agent:main:main", reason: "reset" });
+    } else if (action === "stop") {
+      await run.stop();
+    } else {
+      await run.send("lifecycle", action);
+    }
+    await run.flush();
+    await run.clock.advanceBy(40 * 60_000);
+    await run.flush();
+    expect(run.forkSession).not.toHaveBeenCalled();
+    expect(run.steer).not.toHaveBeenCalled();
+  },
+);

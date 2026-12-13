@@ -236,15 +236,13 @@ suite.define(() => {
             ];
             await expect.poll(() => aborts().length).toBe(1);
             const abort = aborts()[0]!;
-            expect(abort).toMatchObject({
-              method: "sessions.abort",
-              params: { key: sessionKey, runId: announceRunId },
-            });
+            expect(abort.method).toBe("sessions.abort");
+            expect(abort.params).toEqual({ key: sessionKey, userInitiated: true });
             await expect
               .poll(() => wire.response(abort.id))
               .toMatchObject({
                 ok: true,
-                payload: { abortedRunId: announceRunId, status: "aborted" },
+                payload: { status: "aborted", abortedRunId: announceRunId },
               });
 
             // The announce run ends; the preserved follow-up then starts the next turn.

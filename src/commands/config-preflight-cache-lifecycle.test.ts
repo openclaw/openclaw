@@ -55,7 +55,6 @@ exports.legacyConfigRules = [{
 
         const captures = async () => (await fs.readFile(marker, "utf8")).trim().split("\n");
         {
-          // Doctor also borrows the invocation cache for legacy config inspection.
           await using invoking = createPluginCache();
           await withPluginCache(invoking, async () => {
             if (operation === "rejected-startup") {

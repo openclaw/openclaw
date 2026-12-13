@@ -32,6 +32,7 @@ import {
   type EmbedSandboxMode,
 } from "../../../lib/chat/canvas-embed-policy.ts";
 import { createCanvasFramePresentation } from "../../../lib/chat/canvas-frame-presentation.ts";
+import { isLoaderUncarriedFrame } from "../../../lib/chat/loader-frame.ts";
 import { shouldHandleNavigationClick } from "../../../lib/navigation-click.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
@@ -54,6 +55,7 @@ import {
 } from "./chat-sidebar-file-mobile.tsx";
 import { SidebarFile } from "./chat-sidebar-file-view.tsx";
 import { SidebarImage, SidebarSvgFile, SidebarFileFallback } from "./chat-sidebar-image-view.tsx";
+import { LoaderCanvasFrame } from "./loader-canvas-frame.tsx";
 import { SessionDiffPanel } from "./session-diff-panel.tsx";
 
 registerEnglishCatalog(registerChatMediaEnglish);
@@ -173,26 +175,38 @@ function CanvasPreview(props: {
     () => initialized,
   );
   return (
-    <Show when={presentation.identity()} keyed>
-      {(_identity) => (
-        <iframe
-          ref={() => {
-            initialized = false;
-          }}
-          onLoad={() => {
-            initialized = true;
-          }}
-          class="chat-tool-card__preview-frame"
+    <Show
+      when={!isLoaderUncarriedFrame(src(), sandbox())}
+      fallback={
+        <LoaderCanvasFrame
+          src={src() ?? ""}
           title={props.title}
           sandbox={sandbox()}
-          src={presentation.src()}
-          style={{
-            height: props.content.preferredHeight
-              ? `${props.content.preferredHeight}px`
-              : undefined,
-          }}
+          height={props.content.preferredHeight}
         />
-      )}
+      }
+    >
+      <Show when={presentation.identity()} keyed>
+        {(_identity) => (
+          <iframe
+            ref={() => {
+              initialized = false;
+            }}
+            onLoad={() => {
+              initialized = true;
+            }}
+            class="chat-tool-card__preview-frame"
+            title={props.title}
+            sandbox={sandbox()}
+            src={presentation.src()}
+            style={{
+              height: props.content.preferredHeight
+                ? `${props.content.preferredHeight}px`
+                : undefined,
+            }}
+          />
+        )}
+      </Show>
     </Show>
   );
 }

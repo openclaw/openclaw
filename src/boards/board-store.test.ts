@@ -13,6 +13,7 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.ent
 import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { migrateLegacyMediaPersistence } from "../infra/state-migrations.media-persistence.js";
+import { persistAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { removeCanonicalValidationFromHistoricalAgentFixture } from "../state/openclaw-agent-db.test-support.js";
 import { restoreEmptyV21StorageForHistoricalFixture } from "../state/openclaw-agent-schema-v21.test-support.js";
@@ -464,8 +465,8 @@ it("migrates board tables into an existing v14 database", async () => {
       DROP TABLE board_tabs;
       DROP TABLE session_participants;
       PRAGMA user_version = 14;
-      UPDATE schema_meta SET schema_version = 14 WHERE meta_key = 'primary';
     `);
+  persistAgentSchemaMetadata(existingV14, "main", 14);
   existingV14.close();
 
   expect((await migrateLegacyMediaPersistence({ env })).warnings).toEqual([]);

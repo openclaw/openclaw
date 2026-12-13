@@ -28,15 +28,16 @@ export class AcpTranslatorDisconnects {
       runId: string,
     ) => AcpPendingPrompt | undefined,
     private readonly settleRecoveredPrompt: (
-      sessionId: string,
       pending: AcpPendingPrompt,
       result: AcpAgentWaitResult,
+      disconnectContext: AcpDisconnectContext,
     ) => Promise<void>,
     private readonly rejectPendingPrompt: (
       pending: AcpPendingPrompt,
       error: Error,
       options?: { recordDisconnectNotice?: boolean },
     ) => Promise<void>,
+    private readonly restoreSubscription: (pending: AcpPendingPrompt) => Promise<void> | undefined,
     private readonly log: (msg: string) => void,
   ) {}
 
@@ -168,10 +169,10 @@ export class AcpTranslatorDisconnects {
         continue;
       }
       let subscriptionError: Error | undefined;
-      if (!deadlineExpired && pending.restoreSubscription) {
+      if (!deadlineExpired) {
         try {
           // Subscribe first: the snapshot then covers any final missed during setup.
-          await pending.restoreSubscription();
+          await this.restoreSubscription(pending);
         } catch (err) {
           if (this.disconnectGeneration !== observedDisconnectGeneration) {
             continue;
@@ -197,6 +198,9 @@ export class AcpTranslatorDisconnects {
       if (!currentPending) {
         continue;
       }
+      if (result?.status === "pending") {
+        void currentPending.confirmAcceptance?.();
+      }
       // Chat can finish before the same run publishes its reply. Give that reply
       // the existing grace window, then recover from committed history.
       const disposition = result?.terminalReply?.disposition;
@@ -207,7 +211,7 @@ export class AcpTranslatorDisconnects {
           (disposition === "visible" ||
             (result.endedAt !== undefined && (disposition !== undefined || deadlineExpired))))
       ) {
-        await this.settleRecoveredPrompt(sessionId, currentPending, result);
+        await this.settleRecoveredPrompt(currentPending, result, disconnectContext);
         continue;
       }
       if (this.disconnectGeneration !== observedDisconnectGeneration) {

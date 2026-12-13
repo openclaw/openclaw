@@ -119,7 +119,7 @@ it.each(["agent:main:main", "agent:main:alpha"])(
     sidebar.onUpdateSidebarEntries = (entries) => {
       sidebar.sidebarEntries = entries;
     };
-    sidebar.setSessionsEmptyGroupsMode("never");
+    sidebar.setSessionsEmptyGroupsMode("filtering");
     await sidebar.updateComplete;
     const ordinary = key === "agent:main:alpha";
     const other = '[data-session-section="ungrouped"]';

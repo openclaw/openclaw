@@ -197,7 +197,7 @@ process.stdout.write('durable-command-output\\n');
   start = performance.now();
   process.once("SIGTERM", () => {
     controller.abort(
-      values.control ? createAgentRunDirectAbortError() : createAgentRunRestartAbortError(),
+      values.control ? createAgentRunDirectAbortError("rpc") : createAgentRunRestartAbortError(),
     );
     interrupted.resolve();
   });
@@ -253,7 +253,7 @@ process.stdout.write('durable-command-output\\n');
     }),
   );
 } finally {
-  controller.abort(createAgentRunDirectAbortError());
+  controller.abort(createAgentRunDirectAbortError("rpc"));
   interrupted.resolve();
   // Failed setup must still join physical cleanup and accepted finalizer writes.
   await Promise.allSettled([shutdownProcessSupervisor(), request]);

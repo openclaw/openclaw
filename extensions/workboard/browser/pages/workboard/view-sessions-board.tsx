@@ -13,6 +13,7 @@ import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
 import { agentDisplayName } from "./agent-filter.ts";
 import type { SessionsBoardController } from "./sessions-board-controller.ts";
 import { RelativeTime } from "./view-card-time.tsx";
+import { workboardLinkedSessionTitle } from "./view-helpers.tsx";
 import { closeWorkboardPopoverOnAction, workboardPopoverRef } from "./view-popover.ts";
 import { boardScrollEdgesRef } from "./view-scroll-fade.ts";
 import { SessionStatusBadge, type SessionStatusPresentation } from "./view-session-status.tsx";
@@ -106,7 +107,7 @@ export function SessionsBoard(props: SessionsBoardProps) {
           reason: session.reason,
           headline: session.observerDigest?.headline,
           lastActivityAt: session.lastActivityAt,
-          title: session.label || session.derivedTitle || session.key,
+          title: workboardLinkedSessionTitle(session),
           agentName: agentDisplayName(
             agents.find((agent) => agent.id === session.agentId),
             session.agentId,

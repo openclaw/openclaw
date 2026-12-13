@@ -2,11 +2,10 @@ import { dynamic, type JSX as SolidJSX } from "@solidjs/web";
 import { Match, Show, Switch, createMemo, createSignal, lazy } from "solid-js";
 import { resolveControlUiAuthToken } from "../../app/control-ui-auth.ts";
 import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { EMPTY_LINK_READERS } from "../../components/link-reader-target.ts";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
-import { t } from "../../lib/reactive/i18n.ts";
-import { ContentPresentation } from "../../lib/solid/presentation.ts";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
 import { Browser } from "./chat-browser-panel-load.ts";
 import { buildChatBoardPanel } from "./chat-pane-board-panel.ts";
@@ -18,20 +17,10 @@ import { ChatBoardPanel } from "./chat-pane-surfaces.tsx";
 import { ChatDetailSlot } from "./components/chat-detail-slot-view.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import type { ChatSessionRailElement } from "./components/chat-session-rail.tsx";
-import {
-  requestCloseSessionWorkspacePreview,
-  pinSessionWorkspacePreview,
-  setSessionWorkspacePreviewDraft,
-  browseSessionWorkspacePreviewPath,
-  selectSessionWorkspacePreview,
-} from "./components/chat-session-workspace-state.ts";
-import type { SessionWorkspaceState } from "./components/chat-session-workspace-types.ts";
-import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
 import type { SidebarPanelHostRegistration } from "./components/chat-sidebar-panel-host.ts";
 import type { SidebarPanelDefinition } from "./components/chat-sidebar-region-types.ts";
 import { resolveChatLinkFaviconFetcher } from "./link-favicon-loader.ts";
 import type { SidebarSlotId } from "./sidebar-layout-types.ts";
-import { sidebarMainPanel } from "./sidebar-layout.ts";
 
 type PanelHostProps = { registerPanelHost?: SidebarPanelHostRegistration };
 type Props = SidebarPanelDefinitionParams & PanelHostProps;
@@ -52,7 +41,10 @@ const Discussion = lazy(() => import("./components/session-discussion-panel.tsx"
   export: "SessionDiscussionPanel",
 });
 const Portals = lazy(() => import("../portals/portals-page.tsx"), { export: "PortalsPage" });
-const Files = lazy(() => import("./components/chat-files-panel.tsx"), { export: "ChatFilesPanel" });
+const WorkspacePanel = lazy(
+  () => retryControlUiImport(() => import("./chat-pane-files-panel.tsx")),
+  { export: "WorkspacePanel" },
+);
 const Subagents = lazy(() => import("./components/chat-subagents-panel.tsx"), {
   export: "ChatSubagentsPanel",
 });
@@ -102,6 +94,7 @@ function BrowserPanel(props: Props) {
       mobilePresentation={props.presentation === "mobile"}
       fetchFavicon={resolveChatLinkFaviconFetcher(props.state)}
       refreshOnPresentation={props.browserRefreshOnPresentation}
+      agentId={props.agentId}
       sessionKey={props.state.sessionKey}
       preferredTab={props.preferredBrowserTab}
       sessionTabs={props.sessionBrowserTabs ?? []}
@@ -173,101 +166,6 @@ function PortalPanel(props: Props) {
       presented={presented()}
       requestedPortalId={portal()?.portalId ?? null}
       requestedEnvironmentId={portal()?.environmentId ?? null}
-    />
-  );
-}
-
-function WorkspacePanel(props: Props & { workspaceState: SessionWorkspaceState }) {
-  const presented = usePanePresentation(() => props.panePresentation ?? true);
-  const workspaceVisible = usePanePresentation(
-    () => props.workspacePresented ?? props.panePresentation ?? true,
-  );
-  const browserPresented = () =>
-    workspaceVisible() &&
-    (props.workspace?.presentation === "desktop" ||
-      props.workspaceState.activePreviewId === null ||
-      props.workspaceState.previews.find(
-        (entry) => entry.id === props.workspaceState.activePreviewId,
-      )?.catalogVisible === true);
-  const Detail = (detail: {
-    content: SidebarContent;
-    previewId: string;
-    onBrowseFiles: () => void;
-  }) => {
-    const preview = () =>
-      props.workspaceState.previews.find((entry) => entry.id === detail.previewId);
-    const fileSource = () =>
-      detail.content.kind === "file"
-        ? detail.content
-        : detail.content.kind === "image" ||
-            detail.content.kind === "attachment" ||
-            detail.content.kind === "markdown"
-          ? detail.content.file
-          : undefined;
-    const active = () =>
-      workspaceVisible() &&
-      props.workspaceState.activePreviewId === detail.previewId &&
-      preview()?.catalogVisible !== true;
-    return (
-      <ContentPresentation value={active}>
-        <ChatDetailSlot
-          {...props.detail}
-          active={active()}
-          content={detail.content}
-          filePresentation={props.workspace?.presentation}
-          onBrowseFiles={detail.onBrowseFiles}
-          fileBack={
-            props.workspace?.presentation === "mobile"
-              ? {
-                  label: t("chat.sidePanel.files"),
-                  onBack: () => selectSessionWorkspacePreview(props.state, null),
-                }
-              : undefined
-          }
-          fileWorkspace={
-            fileSource() && (fileSource()!.root || fileSource()!.artifactId) && props.workspace
-              ? {
-                  path: fileSource()!.path,
-                  rootLabel: t("chat.workspaceFiles.root"),
-                  sourceLabel: fileSource()!.artifactId
-                    ? t("chat.workspaceFiles.desktop.sessionFiles")
-                    : undefined,
-                  catalog: props.workspace,
-                  showingFolder: preview()?.catalogVisible === true,
-                  onBrowsePath: (path) => {
-                    browseSessionWorkspacePreviewPath(props.state, detail.previewId, path);
-                  },
-                }
-              : undefined
-          }
-          onFileInteraction={(file) => {
-            if (file === detail.content) {
-              pinSessionWorkspacePreview(props.state, detail.previewId);
-            }
-          }}
-          onFileDraftChange={(draft) =>
-            setSessionWorkspacePreviewDraft(props.state, detail.previewId, draft)
-          }
-        />
-      </ContentPresentation>
-    );
-  };
-  return (
-    <Files
-      data-sidebar-panel-host
-      ref={[elementRef(props.registerPanelHost)]}
-      sessionKey={props.state.sessionKey}
-      tabsInHeader={sidebarMainPanel(props.state.sidebarLayout)?.slot !== "workspace"}
-      previews={presented() ? props.workspaceState.previews : []}
-      activeId={presented() ? props.workspaceState.activePreviewId : null}
-      presentation={props.workspace?.presentation}
-      treeVisible={props.workspace?.navigation?.treeVisible !== false}
-      folderView={props.workspace?.folderView === true}
-      workspace={props.workspace}
-      browserPresented={browserPresented}
-      renderDetail={Detail}
-      onSelect={(id: string | null) => selectSessionWorkspacePreview(props.state, id)}
-      onClose={(id: string) => requestCloseSessionWorkspacePreview(props.state, id)}
     />
   );
 }

@@ -34,6 +34,7 @@ const BROWSER_TARGET_ID = "openclaw-extension-relay";
 const BROWSER_CONTEXT_ID = "openclaw-extension-context";
 
 type BridgeSocket = {
+  readonly bufferedAmount: number;
   send: (data: string) => void;
   close: (code?: number, reason?: string) => void;
 };
@@ -1230,4 +1231,3 @@ export class ExtensionRelayBridge {
     this.tabs.clear();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

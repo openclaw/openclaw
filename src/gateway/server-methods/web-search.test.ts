@@ -23,7 +23,7 @@ vi.mock("../../flows/search-setup.js", () => ({
 vi.mock("../../web-search/runtime.js", () => ({
   runWebSearch: mocks.search,
   isWebSearchProviderConfigured: () => true,
-  listConfiguredWebSearchProviders: () => [exampleProvider],
+  listWebSearchProviders: () => [exampleProvider],
   resolveWebSearchProviderId: () => "example",
 }));
 vi.mock("../../secrets/runtime-degraded-state.js", () => ({

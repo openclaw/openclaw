@@ -18,7 +18,12 @@ import {
 } from "./capability-offers.js";
 
 export const CLAWROUTER_IMAGE_TIMEOUT_MS = 180_000;
+export const MINIMAX_H3_IMAGE_TIMEOUT_MS = 610_000;
 export const GOOGLE_IMAGE_MODELS = ["google/gemini-3.1-flash-image", "google/gemini-3-pro-image"];
+export const MINIMAX_H3_IMAGE_MODELS = [
+  "minimax/MiniMax-H3-Image",
+  "minimax/MiniMax-H3-Image-Highspeed",
+];
 export const GOOGLE_IMAGE_CAPABILITIES: ImageGenerationProvider["capabilities"] = {
   generate: {
     maxCount: 1,
@@ -40,9 +45,80 @@ export const GOOGLE_IMAGE_CAPABILITIES: ImageGenerationProvider["capabilities"] 
     resolutions: ["1K", "2K", "4K"],
   },
 };
+export const MINIMAX_H3_IMAGE_CAPABILITIES: ImageGenerationProvider["capabilities"] = {
+  generate: {
+    maxCount: 10,
+    supportsSize: true,
+    supportsAspectRatio: true,
+    supportsResolution: true,
+  },
+  edit: {
+    enabled: true,
+    maxCount: 10,
+    maxInputImages: 16,
+    supportsSize: true,
+    supportsAspectRatio: true,
+    supportsResolution: true,
+  },
+  geometry: {
+    aspectRatios: [],
+    resolutions: ["1K", "2K", "4K"],
+  },
+  output: {
+    formats: ["png", "jpeg", "webp"],
+  },
+};
 
 export function isClawRouterGoogleImageModel(model: string) {
   return GOOGLE_IMAGE_MODELS.includes(model);
+}
+
+export function isClawRouterMiniMaxH3ImageModel(model: string) {
+  return MINIMAX_H3_IMAGE_MODELS.includes(model);
+}
+
+function matchesMiniMaxH3OfferMode(
+  offer: ClawRouterCapabilityOffer,
+  mode?: "generate" | "edit",
+): boolean {
+  const isGenerate =
+    offer.endpoint === "images_generations" &&
+    offer.path === "/v1/images/generations" &&
+    offer.requestFormat === "minimax.h3_images_generations";
+  const isEdit =
+    offer.endpoint === "images_edits" &&
+    offer.path === "/v1/images/edits" &&
+    offer.requestFormat === "minimax.h3_images_edits";
+  if (mode === "generate") {
+    return isGenerate;
+  }
+  if (mode === "edit") {
+    return isEdit;
+  }
+  return isGenerate || isEdit;
+}
+
+export function qualifiedMiniMaxH3ImageOffers(
+  offers: ClawRouterCapabilityOffer[],
+  mode?: "generate" | "edit",
+) {
+  return offers
+    .filter((offer) => {
+      const upstream = offer.model?.upstream;
+      return (
+        offer.providerId === "minimax" &&
+        matchesMiniMaxH3OfferMode(offer, mode) &&
+        (offer.routeKind === "native" || offer.routeKind === "manifest") &&
+        offer.methods.includes("POST") &&
+        offer.responseFormat === "minimax.h3_images" &&
+        typeof upstream === "string" &&
+        offer.model?.id === "minimax/" + upstream &&
+        isClawRouterMiniMaxH3ImageModel("minimax/" + upstream) &&
+        Array.isArray(offer.model.capabilities) &&
+        offer.model.capabilities.includes("image.generate")
+      );
+    })
+    .toSorted((a, b) => Number(a.routeKind === "manifest") - Number(b.routeKind === "manifest"));
 }
 
 export function qualifiedGoogleImageOffers(offers: ClawRouterCapabilityOffer[]) {
@@ -67,13 +143,6 @@ export function qualifiedGoogleImageOffers(offers: ClawRouterCapabilityOffer[]) 
     .toSorted((a, b) => Number(a.routeKind === "manifest") - Number(b.routeKind === "manifest"));
 }
 
-// Qualified by ClawRouter's JSON Images API contract; not a list of key grants.
-const SUPPORTED_IMAGE_MODELS = new Set([
-  "openai/gpt-image-2.5-flare",
-  "openai/gpt-image-2.5-flare-2026-09-08",
-  "openai/gpt-image-2.5-sunburst",
-  "openai/gpt-image-2.5-sunburst-2026-09-08",
-]);
 export const CLAWROUTER_IMAGE_CAPABILITIES: ImageGenerationProvider["capabilities"] = {
   generate: {
     maxCount: 10,
@@ -84,8 +153,7 @@ export const CLAWROUTER_IMAGE_CAPABILITIES: ImageGenerationProvider["capabilitie
   edit: {
     enabled: true,
     maxCount: 10,
-    maxInputImages: 0,
-    maxInputImagesByModel: Object.fromEntries([...SUPPORTED_IMAGE_MODELS].map((id) => [id, 16])),
+    maxInputImages: 16,
     supportsSize: true,
     supportsAspectRatio: false,
     supportsResolution: false,
@@ -182,10 +250,6 @@ export function assertClawRouterImageLimits(
   }
 }
 
-export function isSupportedClawRouterImageModel(model: string): boolean {
-  return SUPPORTED_IMAGE_MODELS.has(model);
-}
-
 export function resolveClawRouterImageHttpContext(
   req: Pick<ImageGenerationRequest, "cfg">,
   apiKey: string,
@@ -231,6 +295,24 @@ export async function fetchClawRouterImageModels(params: {
       capabilities: GOOGLE_IMAGE_CAPABILITIES,
     });
   }
+  for (const offer of qualifiedMiniMaxH3ImageOffers(offers)) {
+    const model = String(offer.model!.id);
+    const mode = offer.endpoint === "images_edits" ? "edit" : "generate";
+    const existing = result.get(model);
+    const modes = [...new Set([...(existing?.modes ?? []), mode])];
+    result.set(model, {
+      kind: "image_generation",
+      provider: "clawrouter",
+      model,
+      label: normalizeOptionalString(offer.model?.displayName) ?? existing?.label ?? model,
+      source: "live",
+      modes,
+      capabilities: {
+        ...MINIMAX_H3_IMAGE_CAPABILITIES,
+        edit: modes.includes("edit") ? MINIMAX_H3_IMAGE_CAPABILITIES.edit : { enabled: false },
+      },
+    });
+  }
   for (const offer of offers) {
     const model = offer.model;
     const id = normalizeOptionalString(model?.id);
@@ -243,7 +325,6 @@ export async function fetchClawRouterImageModels(params: {
       offer.responseFormat !== "openai.images_generations" ||
       !offer.methods.includes("POST") ||
       !id ||
-      !isSupportedClawRouterImageModel(id) ||
       !Array.isArray(model?.capabilities) ||
       !model.capabilities.includes(mode === "edit" ? "image.edit" : "image.generation")
     ) {

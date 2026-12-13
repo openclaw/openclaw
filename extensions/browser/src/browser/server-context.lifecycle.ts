@@ -557,9 +557,13 @@ export function beginProfileTransition(
         if (managedChrome) {
           const { mode, profile, resolved } = managedChrome;
           const result = await stopOwnedOpenClawChrome(resolved, profile);
-          if (mode === "release-profile-data" && result.status === "unverified") {
+          if (result.status === "unverified") {
+            const operation =
+              mode === "stop"
+                ? `stop browser profile "${profile.name}"`
+                : `release browser profile "${profile.name}" data`;
             throw new BrowserProfileUnavailableError(
-              `Cannot release browser profile "${profile.name}" data: ${result.reason}. Close that browser and retry.`,
+              `Cannot ${operation}: ${result.reason}. Close that browser and retry.`,
             );
           }
           stopped = result.status === "stopped" || stopped;

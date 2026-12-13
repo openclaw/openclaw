@@ -3,6 +3,7 @@ import type { ExtensionToRelayMessage, RelayToExtensionMessage } from "./relay-p
 
 /** In-memory socket capturing every frame the bridge sends. */
 export class FakeSocket {
+  bufferedAmount = 0;
   readonly sent: unknown[] = [];
   closed = false;
   closeCode?: number;

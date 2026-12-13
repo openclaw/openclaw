@@ -1,3 +1,4 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type { SessionsStorageStatusResult } from "@openclaw/gateway-protocol";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
@@ -73,6 +74,80 @@ async function openStorage(page: Page, options: Parameters<typeof installMockGat
 }
 
 suite.define(() => {
+  it("shows warn-mode maintenance limits in Session Storage", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const warning =
+        "main: 8,000 unarchived sessions / cap 5000 (3000 over). Enforce archives or removes eligible sessions.";
+      await openStorage(page, {
+        methodResponses: {
+          "sessions.storage.status": { ...storage, sessionMaintenanceWarnings: [warning] },
+        },
+      });
+      await expectRow(page, "Session maintenance limits", warning);
+    });
+  });
+
+  it("keeps keyboard focus for retrying a refused location check", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const method = "storage.locations.probe";
+      const names = ["harness-archive-amber", "harness-archive-violet"] as const;
+      const amber = button(page, `Check ${names[0]}`);
+      const violet = button(page, `Check ${names[1]}`);
+      const gateway = await openStorage(page, {
+        methodResponses: {
+          "backup.status": {
+            targets: [],
+            schedules: [],
+            locations: names.map((name) => ({ name, provider: "filesystem", encrypted: true })),
+          },
+        },
+      });
+      await amber.waitFor();
+      await amber.focus();
+      await page.keyboard.press("Tab");
+      expect(await violet.evaluate((element) => element === document.activeElement)).toBe(true);
+
+      const first = await gateway.deferNext(method);
+      await page.keyboard.press("Enter");
+      expect((await gateway.waitForRequest(method, { after: first })).params).toEqual({
+        name: names[1],
+      });
+      await expect.poll(() => violet.textContent()).toBe("Checking…");
+      await page.evaluate(
+        () =>
+          new Promise<void>((done) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => done()));
+          }),
+      );
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      expect(await gateway.getRequests(method)).toHaveLength(1);
+      await gateway.rejectDeferred(method, { code: "UNAVAILABLE", message: "Violet unavailable" });
+      await expectRow(page, names[1], "Violet unavailable");
+      expect(await violet.evaluate((element) => element === document.activeElement)).toBe(true);
+
+      const retry = await gateway.deferNext(method);
+      await page.keyboard.press("Enter");
+      expect((await gateway.waitForRequest(method, { after: retry })).params).toEqual({
+        name: names[1],
+      });
+      await expect.poll(() => violet.textContent()).toBe("Checking…");
+      await page.keyboard.press("Shift+Tab");
+      await gateway.setMethodResponse(method, { state: "ok", message: "Amber ready" });
+      await page.keyboard.press("Enter");
+      await expectRow(page, names[0], "Amber ready");
+      expect(await violet.textContent()).toBe("Checking…");
+      await gateway.resolveDeferred(method, { state: "ok", message: "Violet ready" });
+      await expectRow(page, names[1], "Violet ready");
+      expect(await amber.evaluate((element) => element === document.activeElement)).toBe(true);
+      expect((await gateway.getRequests(method)).map(({ params }) => params)).toEqual([
+        { name: names[1] },
+        { name: names[1] },
+        { name: names[0] },
+      ]);
+    });
+  });
+
   it("uses default archival settings and preserves an explicit opt-out", async () => {
     await suite.withPage({}, async ({ page }) => {
       const config = {};
@@ -196,8 +271,9 @@ suite.define(() => {
     );
   });
 
-  it("reports storage and worker failures without presenting a successful empty inventory", async () => {
-    await suite.withPage({}, async ({ page }) => {
+  it("keeps a failed inventory read inline but expires a rejected Run now notification", async () => {
+    await suite.withPage({ reducedMotion: "reduce" }, async ({ page }) => {
+      await page.clock.install();
       const gateway = await openStorage(page, {
         methodResponses: {
           "config.get": snapshot(true),
@@ -213,26 +289,74 @@ suite.define(() => {
       await gateway.setMethodResponse("sessions.storage.status", storage);
       await button(page, "Refresh").click();
       await expectRow(page, "Chats", "1200");
+      const reads = (await gateway.getRequests("sessions.storage.status")).length;
       await gateway.setMethodResponse("sessions.storage.run", {
-        __mockError: { code: "UNAVAILABLE", message: "Not enough disk space" },
+        __mockError: { code: "INVALID_REQUEST", message: "Not enough disk space" },
       });
       await run.click();
-      await page.getByRole("alert").filter({ hasText: "Not enough disk space" }).waitFor();
+      const toast = page
+        .locator("openclaw-toast-host")
+        .getByRole("alert")
+        .filter({ hasText: "Not enough disk space" });
+      await toast.waitFor();
+      const settings = page.locator("openclaw-session-storage-settings");
+      expect(await settings.getByText("Not enough disk space").count()).toBe(0);
+      expect(await toast.getByRole("button", { name: /details|retry/i }).count()).toBe(0);
+      await page.clock.runFor(10_400);
+      await toast.waitFor({ state: "detached" });
+      expect(await settings.getByText("Not enough disk space").count()).toBe(0);
+      expect(await run.isEnabled()).toBe(true);
+      expect(await gateway.getRequests("sessions.storage.status")).toHaveLength(reads);
+      expect(await gateway.getRequests("sessions.storage.run")).toHaveLength(1);
       expect(await page.getByText("Maintenance batch completed", { exact: false }).count()).toBe(0);
     });
   });
 
-  it("keeps storage inspection and configuration disabled for a read-only operator", async () => {
+  it("shows storage settings as Gateway-managed for a read-only operator", async () => {
     await suite.withPage({}, async ({ page }) => {
       const gateway = await openStorage(page, {
         operatorScopes: ["operator.read"],
       });
-      await page.getByText("You need admin access to inspect session storage.").waitFor();
-      expect(await ageInput(page).isDisabled()).toBe(true);
-      expect(await archiveSwitch(page).isDisabled()).toBe(true);
+      // A read-scope config.get carries no session maintenance config: no form of defaults.
+      await page
+        .getByText("These settings require Gateway admin access. Ask an admin for help.")
+        .first()
+        .waitFor();
+      expect(await ageInput(page).count()).toBe(0);
+      expect(await archiveSwitch(page).count()).toBe(0);
       for (const method of ["sessions.storage.status", "config.set"]) {
         expect(await gateway.getRequests(method)).toHaveLength(0);
       }
+    });
+  });
+
+  it("checks maintenance status without resubmitting when the Gateway never sends a reply", async () => {
+    await suite.withPage({ reducedMotion: "reduce" }, async ({ page }) => {
+      await page.clock.install();
+      const gateway = await openStorage(page, {
+        methodResponses: { "config.get": snapshot(true) },
+      });
+      const run = button(page, "Run now");
+      await expect.poll(() => run.isEnabled()).toBe(true);
+      const reads = (await gateway.getRequests("sessions.storage.status")).length;
+      await gateway.deferNext("sessions.storage.run");
+      await run.click();
+      await gateway.waitForRequest("sessions.storage.run");
+      await gateway.setMethodResponse(
+        "sessions.storage.status",
+        maintenanceStatus({ running: true }),
+      );
+      await page.clock.runFor(DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
+      const toast = page.locator("openclaw-toast-host").getByRole("alert");
+      await toast.filter({ hasText: "Refresh to check the current maintenance state." }).waitFor();
+      await expectRow(page, "Background maintenance", "Running");
+      expect(await button(page, "Running").isDisabled()).toBe(true);
+      await page.clock.runFor(10_400);
+      await toast.filter({ hasText: "Refresh to check the current maintenance state." }).waitFor({
+        state: "detached",
+      });
+      expect((await gateway.getRequests("sessions.storage.status")).length).toBeGreaterThan(reads);
+      expect(await gateway.getRequests("sessions.storage.run")).toHaveLength(1);
     });
   });
 });

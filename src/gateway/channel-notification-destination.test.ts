@@ -3,12 +3,15 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CHANNEL_NOTIFICATION_PREFERENCES_KEY } from "../infra/notification-channel-preferences.js";
 import { WEB_PUSH_USER_PREFERENCES_KEY } from "../infra/push-web-preferences.js";
 import { createChannelNotificationDestination } from "./channel-notification-destination.js";
+import { readChannelNotificationUnreachableReason } from "./channel-notification-reachability.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.js";
 import { openclawIdAttentionIntent, type NotificationIntent } from "./notification-intent.js";
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(),
   resolveDirectTarget: vi.fn(),
+  normalizeTarget: vi.fn((_raw: string): string | undefined => undefined),
+  describeDirectSendFailure: vi.fn((_params: { error: unknown }): string | undefined => undefined),
   links: new Map<string, Array<{ channelId: string; accountId: string; senderId: string }>>(),
   linkOwners: new Map<string, string | undefined>(),
   preferences: new Map<string, Map<string, unknown>>(),
@@ -24,7 +27,11 @@ vi.mock("../channels/message/runtime.js", () => ({ sendDurableMessageBatchCore: 
 // mock-isolation: stands in for a loaded channel plugin's direct-target hook.
 vi.mock("../channels/plugins/index.js", () => ({
   getLoadedChannelPlugin: () => ({
-    messaging: { resolveDirectTarget: mocks.resolveDirectTarget },
+    messaging: {
+      resolveDirectTarget: mocks.resolveDirectTarget,
+      normalizeTarget: mocks.normalizeTarget,
+      describeDirectSendFailure: mocks.describeDirectSendFailure,
+    },
   }),
 }));
 // mock-isolation: native approval handlers register only in a running Gateway.
@@ -144,7 +151,6 @@ function finishedIntent(overrides: Partial<NotificationIntent> = {}): Notificati
 
 const agentFinishedOn = { agentFinished: true };
 
-/** Authorizes the intent's session and gives it an explicit label. */
 function labelSession(label: string) {
   mocks.sessionLabel = label;
   mocks.sessions.set("agent:research:thread.1", {
@@ -174,7 +180,6 @@ async function deliver(
       }) as never,
   });
   destination.deliver(intent);
-  // Delivery runs detached; every dependency is a resolved mock, so a few turns settle it.
   for (let turn = 0; turn < 20; turn += 1) {
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
@@ -192,6 +197,8 @@ describe("channel notification destination", () => {
     mocks.sessionLabel = undefined;
     mocks.residentEntry = undefined;
     mocks.nativeRoute.mockReturnValue(false);
+    mocks.normalizeTarget.mockReturnValue(undefined);
+    mocks.describeDirectSendFailure.mockReturnValue(undefined);
     mocks.approvalVisible.mockReturnValue(true);
     mocks.send.mockResolvedValue({ status: "sent", results: [], receipt: {} });
     mocks.resolveDirectTarget.mockImplementation(({ senderId }: { senderId: string }) => ({
@@ -252,7 +259,6 @@ describe("channel notification destination", () => {
       [SLACK, { enabled: true, categories: agentFinishedOn }],
       [TELEGRAM, { enabled: true, categories: agentFinishedOn }],
     ]);
-    // The session is bound to Alice's Slack DM.
     mocks.sessions.set("agent:research:thread.1", {
       target: {
         entry: {
@@ -265,13 +271,11 @@ describe("channel notification destination", () => {
       membership: new Set(),
     });
 
-    // A turn from that Slack DM: its reply is already there.
     await deliver(
       finishedIntent({ replyOrigin: { channel: "slack", accountId: "work", to: "user:U1" } }),
     );
     expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["telegram"]);
 
-    // The turn the restart resumed carries Slack in "team:T1:user:U1" form.
     mocks.send.mockClear();
     await deliver(
       finishedIntent({
@@ -280,7 +284,6 @@ describe("channel notification destination", () => {
     );
     expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["telegram"]);
 
-    // A reply in a Slack channel thread still sends the Slack DM.
     mocks.send.mockClear();
     await deliver(
       finishedIntent({ replyOrigin: { channel: "slack", accountId: "work", to: "channel:C1" } }),
@@ -289,7 +292,6 @@ describe("channel notification destination", () => {
       mocks.send.mock.calls.map(([call]) => call.channel).toSorted((a, b) => a.localeCompare(b)),
     ).toEqual(["slack", "telegram"]);
 
-    // A Control UI turn in the same session reaches Slack too.
     mocks.send.mockClear();
     await deliver(finishedIntent());
     expect(
@@ -372,6 +374,89 @@ describe("channel notification destination", () => {
     expect(mocks.send).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the channel's reason for a refused DM until a send succeeds", async () => {
+    const BLOCKED = { channelId: "telegram", accountId: "ops", senderId: "77" };
+    link("alice", BLOCKED);
+    enable("alice", [[BLOCKED, { enabled: true, categories: agentFinishedOn }]]);
+    const refusal = new Error("403: Forbidden: bot can't initiate conversation with a user");
+    mocks.send.mockResolvedValue({ status: "failed", error: refusal });
+    mocks.describeDirectSendFailure.mockImplementation(({ error }) =>
+      error === refusal ? "Open the bot and press Start." : undefined,
+    );
+
+    await deliver(finishedIntent());
+    await deliver(finishedIntent());
+
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    expect(mocks.describeDirectSendFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ accountId: "ops", error: refusal }),
+    );
+    expect(readChannelNotificationUnreachableReason(cfg, BLOCKED)).toBe(
+      "Open the bot and press Start.",
+    );
+
+    mocks.send.mockResolvedValue({ status: "sent", results: [], receipt: {} });
+    await deliver(finishedIntent());
+
+    expect(readChannelNotificationUnreachableReason(cfg, BLOCKED)).toBeUndefined();
+  });
+
+  it("reports a linked id that has no direct-message target", () => {
+    mocks.resolveDirectTarget.mockReturnValueOnce({
+      kind: "unreachable",
+      reason: "Use the numeric user id.",
+    });
+    expect(readChannelNotificationUnreachableReason(cfg, { ...TELEGRAM, senderId: "@alice" })).toBe(
+      "Use the numeric user id.",
+    );
+  });
+
+  it("skips the Telegram DM a reply went to when the channel spells it differently", async () => {
+    const PREFIXED = { ...TELEGRAM, senderId: "tg:42" };
+    link("alice", SLACK, PREFIXED);
+    enable("alice", [
+      [SLACK, { enabled: true, categories: agentFinishedOn }],
+      [PREFIXED, { enabled: true, categories: agentFinishedOn }],
+    ]);
+    mocks.resolveDirectTarget.mockImplementation(({ senderId }: { senderId: string }) =>
+      senderId === "tg:42"
+        ? { kind: "direct", to: "42" }
+        : { kind: "direct", to: `user:${senderId}` },
+    );
+    mocks.normalizeTarget.mockImplementation((raw: string) =>
+      raw.startsWith("user:") ? undefined : `telegram:${raw.replace(/^(?:telegram|tg):/, "")}`,
+    );
+
+    await deliver(
+      finishedIntent({
+        replyOrigin: { channel: "telegram", accountId: "default", to: "telegram:42" },
+      }),
+    );
+    expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["slack"]);
+
+    mocks.send.mockClear();
+    await deliver(
+      finishedIntent({
+        replyOrigin: { channel: "telegram", accountId: "default", to: "telegram:-1001:topic:7" },
+      }),
+    );
+    expect(
+      mocks.send.mock.calls
+        .map(([call]) => call.channel)
+        .toSorted((left, right) => left.localeCompare(right)),
+    ).toEqual(["slack", "telegram"]);
+
+    mocks.send.mockClear();
+    await deliver(
+      finishedIntent({ replyOrigin: { channel: "telegram", accountId: "ops", to: "telegram:42" } }),
+    );
+    expect(
+      mocks.send.mock.calls
+        .map(([call]) => call.channel)
+        .toSorted((left, right) => left.localeCompare(right)),
+    ).toEqual(["slack", "telegram"]);
+  });
+
   it("applies each account's session scope to session news, never to mentions", async () => {
     link("alice", SLACK);
     link("bob", TELEGRAM);
@@ -380,13 +465,11 @@ describe("channel notification destination", () => {
       [TELEGRAM, { enabled: true, categories: { agentFinished: true, humanMentioned: true } }],
     ]);
     labelSession("Login fix");
-    // Alice owns the session; Bob has nothing to do with it.
     mocks.residentEntry = { owner: { actor: { type: "human", id: "alice" } } };
 
     await deliver(finishedIntent({ sessionScoped: true }));
     expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["slack"]);
 
-    // Bob's Telegram account chose all sessions.
     mocks.send.mockClear();
     enable("bob", [
       [TELEGRAM, { enabled: true, sessionScope: "all", categories: { agentFinished: true } }],
@@ -396,7 +479,6 @@ describe("channel notification destination", () => {
       mocks.send.mock.calls.map(([call]) => call.channel).toSorted((a, b) => a.localeCompare(b)),
     ).toEqual(["slack", "telegram"]);
 
-    // A mention of Bob reaches him whatever his scope.
     mocks.send.mockClear();
     enable("bob", [[TELEGRAM, { enabled: true, categories: { humanMentioned: true } }]]);
     await deliver(
@@ -605,7 +687,6 @@ describe("channel notification destination", () => {
           getRuntimeConfig: () => forwarding(exec),
         }).handleApprovalRequested(record(), "exec");
 
-      // Bare and team-qualified Slack targets name the same DM.
       expect(await send({ mode: "targets", targets: [{ channel: "slack", to: "U1" }] })).toBe(
         false,
       );
@@ -613,7 +694,6 @@ describe("channel notification destination", () => {
         await send({ mode: "both", targets: [{ channel: "slack", to: "team:T1:user:U1" }] }),
       ).toBe(false);
       expect(mocks.send).not.toHaveBeenCalled();
-      // Session mode (the default) and filtered-out requests do not use the targets.
       expect(await send({ targets: [{ channel: "slack", to: "U1" }] })).toBe(true);
       expect(
         await send({
@@ -761,7 +841,7 @@ describe("channel notification destination", () => {
 
       await deliver(ownerIntent(recoveryUse));
       expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "OpenClaw ID\nJosh used a recovery kit to add Firefox on Linux.\nhttps://claw.example/plugin?plugin=openclaw-id-access&id=access&p.member=member&p.device=iroh%3Apeer",
+        "OpenClaw ID\nJosh used a recovery kit to add Firefox on Linux.\nhttps://claw.example/access?member=member&device=iroh%3Apeer",
       );
 
       mocks.send.mockClear();

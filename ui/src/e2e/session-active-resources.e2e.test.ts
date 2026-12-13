@@ -294,6 +294,36 @@ suite.define(() => {
           await expectDesktopObservationCountStable(page, gateway, 0);
           expect(await desktopTab(page).count()).toBe(0);
           expect(await gateway.getRequests("desktop.observe")).toHaveLength(0);
+
+          // A secondary attachment does not move the chat or automatically reopen its panel.
+          const attached = { ...environment, id: "chat-preview" };
+          await gateway.setMethodResponse("environments.session.status", {
+            cases: [
+              {
+                match: { sessionKey: key },
+                response: {
+                  attachment: { sessionId: row.sessionId },
+                  closed: false,
+                  environment: attached,
+                },
+              },
+            ],
+          });
+          await gateway.setMethodResponse("environments.status", {
+            id: "gateway",
+            type: "local",
+            status: "available",
+            desktop: true,
+          });
+          await openChatSidePanelType(page, "Desktop");
+          const manual = await gateway.waitForRequest("desktop.observe");
+          expect(manual.params).toEqual({
+            source: { kind: "environment", environmentId: attached.id },
+            control: false,
+          });
+          await installScriptedRfbServer(page);
+          await gateway.resolveDeferred("desktop.observe");
+          await pane(page).locator(".desktop-surface canvas").waitFor();
           return;
         } else {
           await selectChatLayoutAction(pane(page), /^(Side panel|Minimize side panel)$/);

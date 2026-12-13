@@ -23,7 +23,9 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   boundAgentHarnessToolResult,
+  getInternalToolResultContentSource,
   createAgentHarnessToolSurfaceRuntimeAsync,
+  readToolExecutionRefusal,
   type AgentHarnessToolSurfaceRuntime,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { toStringifiedError as toCopilotToolError } from "openclaw/plugin-sdk/error-runtime";
@@ -56,9 +58,12 @@ type CopilotToolCompletion = {
   parentToolCallId?: string;
   args: Record<string, unknown>;
   result?: unknown;
+  resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
   isError: boolean;
   error?: string;
   startedAt: number;
+  /** The turn refused this tool before it ran; no tool-call hook may observe it. */
+  pureGate?: true;
 };
 
 interface CopilotToolBridgeInput {
@@ -133,6 +138,7 @@ export async function createCopilotToolBridge(
   }
 
   const toolSurfaceRuntime = await createAgentHarnessToolSurfaceRuntimeAsync({
+    runtimePlan: attemptParams.runtimePlan,
     abortSignal: attemptParams.abortSignal,
     agentId: input.agentId,
     config: attemptParams.config,
@@ -179,13 +185,13 @@ export async function createCopilotToolBridge(
     throw new Error("Copilot tool construction requires a current host capability");
   }
   const sourceTools = await createToolSurfaceAsync(toolOptions, bindingOptions);
-  const boundSourceTools = new Set(sourceTools);
 
   const allowedSourceTools = applyEmbeddedAttemptToolsAllow(
     sourceTools,
     toolSurfaceRuntime.runtimeToolAllowlist,
     { toolMeta: getPluginToolMeta },
   );
+  const boundSourceTools = new Set(allowedSourceTools);
   const compactedTools = toolSurfaceRuntime.compactTools(allowedSourceTools, {
     localModelLeanApplied: true,
   });
@@ -201,6 +207,7 @@ export async function createCopilotToolBridge(
   for (let index = 0; index < newlyConstructedTools.length; index += 1) {
     newlyBoundTools.set(newlyConstructedTools[index]!, boundNewlyConstructedTools[index]!);
   }
+  const needsBinding = new Set(newlyConstructedTools.map((tool) => tool.name));
   const exposedTools = compactedTools.tools.map((tool) => newlyBoundTools.get(tool) ?? tool);
 
   // Run duplicate detection after filtering so a duplicate in a
@@ -236,9 +243,7 @@ export async function createCopilotToolBridge(
     }
     return run;
   };
-  const sdkTools = exposedTools.map((sourceTool) =>
-    convertOpenClawToolToSdkTool(sourceTool, input, scheduleToolExecution),
-  );
+
   return {
     cleanup: toolSurfaceRuntime.cleanup,
     settle: async () => {
@@ -258,9 +263,17 @@ export async function createCopilotToolBridge(
             forceMessageTool: shouldForceCopilotMessageTool(attemptParams),
           }).runtimeToolAllowlist,
         });
-        const directToolNames = new Set(result.tools.map((tool) => tool.name));
         return {
-          tools: sdkTools.filter((tool) => directToolNames.has(tool.name)),
+          tools: result.tools.map((tool) =>
+            convertOpenClawToolToSdkTool(
+              newlyBoundTools.get(tool) ??
+                (needsBinding.has(tool.name)
+                  ? hostCapabilities.bindToolSurface([tool], bindingOptions)[0]!
+                  : tool),
+              input,
+              scheduleToolExecution,
+            ),
+          ),
           callableToolNames: result.callableToolNames,
           toolSchemaDirectoryPrompt: result.toolSchemaDirectoryPrompt,
         };
@@ -339,6 +352,7 @@ async function buildOpenClawCodingToolsOptions(
     modelId: input.modelId,
     includeCoreTools: toolPlan.includeCoreTools,
     includeToolSearchControls: toolSurfaceRuntime?.includeToolSearchControls,
+    toolSearchConfig: toolSurfaceRuntime?.toolSearchConfig,
     toolSearchCatalogRef: toolSurfaceRuntime?.toolSearchCatalogRef,
     toolSearchCatalogExecutor: toolSurfaceRuntime?.toolSearchCatalogExecutor,
     runtimeToolAllowlist: toolPlan.runtimeToolAllowlist,
@@ -379,10 +393,7 @@ function resolveCopilotSpill(input: CopilotToolBridgeInput) {
 }
 
 function resolveCopilotSpillOwner(input: CopilotToolBridgeInput) {
-  return {
-    agentId: input.agentId,
-    sessionKey: input.attemptParams.sessionKey?.trim() || input.sessionId,
-  };
+  return { agentId: input.agentId, sessionId: input.sessionId };
 }
 
 function convertOpenClawToolToSdkTool(
@@ -435,6 +446,7 @@ function convertOpenClawToolToSdkTool(
       toolName: sourceTool.name,
       toolCallId: invocation.toolCallId,
       args: toToolStartArgs(terminal?.executedArguments ?? executedArgs),
+      resultContentSource: getInternalToolResultContentSource(error),
       isError: true,
       error: errorMessage,
       startedAt,
@@ -514,8 +526,10 @@ function convertOpenClawToolToSdkTool(
       toolCallId: invocation.toolCallId,
       args: toToolStartArgs(terminal?.executedArguments ?? preparedArgs),
       result: sanitizedResult,
+      resultContentSource: getInternalToolResultContentSource(rawResult),
       isError: resultIsError,
       ...(resultError ? { error: resultError } : {}),
+      ...(readToolExecutionRefusal(sourceTool.execute)?.pureGate ? { pureGate: true } : {}),
       startedAt,
     });
     return sdkResult;
@@ -523,11 +537,7 @@ function convertOpenClawToolToSdkTool(
 
   return {
     description: sourceTool.description,
-    // Copilot has no on-demand promotion; on-demand tools keep their direct contract here.
-    defer:
-      sourceTool.catalogMode === "direct-only" || sourceTool.catalogMode === "on-demand"
-        ? "never"
-        : undefined,
+    defer: sourceTool.catalogMode === "direct-only" ? "never" : undefined,
     handler: (args, invocation) =>
       scheduleToolExecution(sourceTool.executionMode, () => executeOnce(args, invocation)),
     name: sourceTool.name,
@@ -592,6 +602,7 @@ async function executeCatalogTool(
       result: sanitizedResult,
       isError,
       ...(error ? { error } : {}),
+      ...(readToolExecutionRefusal(sourceTool.execute)?.pureGate ? { pureGate: true } : {}),
       startedAt,
     });
     return result;

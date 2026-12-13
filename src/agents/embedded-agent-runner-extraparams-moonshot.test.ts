@@ -1,5 +1,3 @@
-// Covers Moonshot-specific extra-params thinking payload behavior.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -20,8 +18,6 @@ function moonshotConfig(modelId: string, params: Record<string, unknown>) {
 }
 
 beforeEach(() => {
-  // Moonshot thinking support lives in its provider wrapper, wired through the
-  // generic extra-params provider-runtime seam here.
   extraParamsTesting.setProviderRuntimeDepsForTest({
     prepareProviderExtraParams: ({ context }) => context.extraParams,
     resolveProviderExtraParamsForTransport: () => undefined,
@@ -52,8 +48,6 @@ describe("applyExtraParamsToAgent Moonshot", () => {
   });
 
   it("disables thinking instead of broadening pinned Moonshot tool_choice", () => {
-    // A pinned tool choice is stricter than thinking. Disable thinking instead
-    // of changing the user's requested tool routing.
     const payload = runExtraParamsPayloadCase({
       provider: "moonshot",
       modelId: "kimi-k2.5",
@@ -79,8 +73,6 @@ describe("applyExtraParamsToAgent Moonshot", () => {
   });
 
   it("forwards thinking.keep=all to kimi-k2.6 requests", () => {
-    // thinking.keep is only supported by kimi-k2.6, so this verifies the
-    // positive allowlist before the negative cases below.
     const payload = runExtraParamsPayloadCase({
       provider: "moonshot",
       modelId: "kimi-k2.6",
@@ -131,6 +123,7 @@ describe("applyExtraParamsToAgent Moonshot", () => {
         payload: {
           model: modelId,
           messages: createReadToolCallHistory(),
+          tools: [{ type: "function", function: { name: "read" } }],
         },
         cfg: moonshotConfig(modelId, {
           thinking: { type: "disabled", keep: "all" },
@@ -169,6 +162,7 @@ describe("applyExtraParamsToAgent Moonshot", () => {
       payload: {
         model: "kimi-k3",
         messages: createReadToolCallHistory(),
+        tools: [{ type: "function", function: { name: "read" } }],
       },
       cfg: moonshotConfig("kimi-k3", {
         thinking: { type: "disabled", keep: "all" },

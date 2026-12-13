@@ -37,7 +37,7 @@ export function shortenOpaqueIdRuns(text: string): string {
 
 const WORKTREE_BRANCH_PREFIX = "openclaw/";
 
-// `dm` is the pre-#11881 spelling of `direct`; those keys still persist and the
+// `dm` is the legacy spelling of `direct`; those keys still persist and the
 // canonical parser still accepts both (src/sessions/session-key-utils.ts).
 // Only direct chats take an account segment (src/routing/session-key.ts), so an
 // account-qualified group or channel key is not a shape any producer emits and

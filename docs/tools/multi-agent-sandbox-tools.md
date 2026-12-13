@@ -402,7 +402,7 @@ installing the latest version.
 ## Common pitfall: "non-main"
 
 <Warning>
-`agents.defaults.sandbox.mode: "non-main"` checks the session key against the main session key (always `"main"`; `session.mainKey` is not user-configurable, and OpenClaw warns and ignores any other value), not the agent id. Group/channel sessions always get their own keys, so they are treated as non-main and will be sandboxed. If you want an agent to never sandbox, set `agents.entries.*.sandbox.mode: "off"`.
+`agents.defaults.sandbox.mode: "non-main"` checks the runtime policy key against the main session key (always `"main"`; `session.mainKey` is not user-configurable, and OpenClaw warns and ignores any other value), not the agent ID. External DMs use a per-account runtime policy key even when they share the main conversation, so their tools and reply attachments stay sandboxed. Group/channel sessions get their own keys under the default `groupScope: "per-group"` and are sandboxed too. If you want an agent to never sandbox, set `agents.entries.*.sandbox.mode: "off"`.
 </Warning>
 
 ---

@@ -74,6 +74,7 @@ function interactionFixture({ hover = async () => {}, actionFirst = false, dialo
     run: () =>
       interactions.hoverViaPlaywright({
         cdpUrl: "http://127.0.0.1:18792",
+        cdpPolicy: {},
         targetId: "tab-1",
         ref: "1",
         ssrfPolicy: { allowPrivateNetwork: false },

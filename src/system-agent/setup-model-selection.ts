@@ -317,6 +317,18 @@ export function projectSetupInferenceConfig(params: {
       };
     }
   }
+  if (params.prepared.memory?.search) {
+    config.memory = {
+      ...config.memory,
+      search: structuredClone(params.prepared.memory.search),
+    };
+  }
+  for (const [id, agent] of Object.entries(config.agents?.entries ?? {})) {
+    const search = params.prepared.agents?.entries?.[id]?.memory?.search;
+    if (search) {
+      agent.memory = { ...agent.memory, search: structuredClone(search) };
+    }
+  }
   const modelKey = params.sourceModelRef ?? params.modelRef;
   const defaultModel = params.prepared.agents?.defaults?.models?.[modelKey];
   if (defaultModel) {

@@ -6,10 +6,10 @@ import { setConfigValueAtPath } from "../config/config-paths.js";
 import { createConfigIO, resolveGatewayPort } from "../config/config.js";
 import type { ConfigWriteOptions } from "../config/io.js";
 import { assertBaseSnapshotStillCurrent } from "../config/io.write-safety.js";
-import { applyMergePatch, createMergePatch } from "../config/merge-patch.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { isMergePatchObjectKeyAllowed } from "../config/patch-replace-paths.js";
 import type { ConfigWriteAfterWrite } from "../config/runtime-snapshot.js";
+import { projectSetupConfigChanges } from "../config/source-value-projection.js";
 import type { GatewayAuthMode } from "../config/types.gateway.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { isPlainObject } from "../infra/plain-object.js";
@@ -171,16 +171,11 @@ export async function writeWizardConfigFile(
         : {}),
       ...(opts.baseSnapshot ? { baseSnapshot: opts.baseSnapshot } : {}),
     },
-    transform: (current) => {
-      // SAFETY: Both sides of the wizard delta are typed configs.
-      const nextConfig = opts.mergeBase
-        ? (applyMergePatch(current, createMergePatch(opts.mergeBase, config)) as OpenClawConfig)
-        : config;
-      for (const path of explicitNullPaths) {
-        setConfigValueAtPath(nextConfig, path, null);
-      }
-      return { nextConfig };
-    },
+    transform: (current) => ({
+      nextConfig: opts.mergeBase
+        ? projectSetupConfigChanges(current, opts.mergeBase, config)
+        : config,
+    }),
   });
 }
 

@@ -25,10 +25,8 @@ defineSolidBridge<ChatPageProps>(
     onSettled(() => registerSessionSplitHost(host, state.sessionSplitAvailable));
     return (
       <ChatPageBody
-        context={application}
         snapshot={state.snapshot()}
         indicator={props.data?.creation?.admitted === false ? null : state.sessionDrop.indicator()}
-        containerRef={state.sessionDrop.containerRef}
       />
     );
   },

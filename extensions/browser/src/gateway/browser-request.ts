@@ -12,6 +12,7 @@ import {
 import { clampTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import {
   asNullableRecord,
   normalizeOptionalLowercaseString,
@@ -343,7 +344,7 @@ export async function handleBrowserGatewayRequest({
       });
       respond(true, result);
     } catch (error) {
-      reject(ErrorCodes.INVALID_REQUEST, String(error));
+      reject(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error));
     }
     return;
   }
@@ -395,7 +396,7 @@ export async function handleBrowserGatewayRequest({
         assertBrowserDashboardTargetCurrent(dashboard, scope.data.agentId, authority, profile);
       await assertDashboardCurrent();
     } catch (error) {
-      reject(ErrorCodes.INVALID_REQUEST, String(error));
+      reject(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error));
       return;
     }
   }
@@ -414,7 +415,17 @@ export async function handleBrowserGatewayRequest({
   if (!forceHostLocal && typed.target !== "host") {
     try {
       nodeTarget = await resolveBrowserNodeTarget({
-        nodes: () => context.nodeRegistry.listConnected(),
+        nodes: async () => {
+          const catalog = await getOptionalBrowserStateRuntime()?.gateway?.request<{
+            nodes?: Array<{ nodeId: string; displayName?: string }>;
+          }>("node.list", {}, { signal: requestSignal });
+          const names = new Map(catalog?.nodes?.map((node) => [node.nodeId, node.displayName]));
+          // The catalog owns approved names and operator renames. Live sessions
+          // still supply the command surface used by the invocation checks.
+          return context.nodeRegistry
+            .listConnected()
+            .map((node) => Object.assign({}, node, { displayName: names.get(node.nodeId) }));
+        },
         config: cfg,
         profile: resolveRequestedBrowserProfile({ query, body }),
         explicitTarget: explicitNode,
@@ -422,7 +433,7 @@ export async function handleBrowserGatewayRequest({
       });
       assertRequesterCurrent();
     } catch (err) {
-      reject(ErrorCodes.UNAVAILABLE, String(err));
+      reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(err));
       return;
     }
   }
@@ -470,7 +481,7 @@ export async function handleBrowserGatewayRequest({
       });
       assertRequesterCurrent();
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatErrorMessage(err);
       reject(ErrorCodes.INVALID_REQUEST, message);
       return;
     }
@@ -530,7 +541,7 @@ export async function handleBrowserGatewayRequest({
     try {
       res = await invokeProxy(proxyParams, proxyCommand);
     } catch (error) {
-      reject(ErrorCodes.UNAVAILABLE, String(error));
+      reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(error));
       return;
     }
     const allowAutomaticHostFallback =
@@ -596,7 +607,7 @@ export async function handleBrowserGatewayRequest({
       } catch (error) {
         reject(
           ErrorCodes.UNAVAILABLE,
-          tabScope ? String(error) : "browser proxy file transfer failed",
+          tabScope ? formatErrorMessage(error) : "browser proxy file transfer failed",
         );
       }
       return;
@@ -616,7 +627,7 @@ export async function handleBrowserGatewayRequest({
   try {
     dispatcher = createBrowserRouteDispatcher(createBrowserControlContext());
   } catch (err) {
-    reject(ErrorCodes.UNAVAILABLE, String(err));
+    reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(err));
     return;
   }
 
@@ -668,7 +679,7 @@ export async function handleBrowserGatewayRequest({
       ? await withTimeout(dispatch, timeoutMs, "browser request")
       : await dispatch();
   } catch (err) {
-    reject(ErrorCodes.UNAVAILABLE, String(err));
+    reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(err));
     return;
   }
 
@@ -707,7 +718,7 @@ export async function handleBrowserGatewayRequest({
       : result.body;
     respond(true, scopedResult);
   } catch (error) {
-    reject(ErrorCodes.UNAVAILABLE, String(error));
+    reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(error));
   }
 }
 

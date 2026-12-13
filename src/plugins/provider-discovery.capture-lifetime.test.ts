@@ -30,7 +30,6 @@ it("resolves host SDK imports in a packaged discovery hook after leaving its inv
     compilerOptions: { paths: Record<string, string[]> };
   };
   const tsconfig = path.join(root, "tsconfig.json");
-  // Compile host workspace imports without giving the packaged plugin a source SDK alias.
   fs.writeFileSync(
     tsconfig,
     JSON.stringify({

@@ -81,7 +81,10 @@ it("stale hash/revision, rename, deletion, and unknown metadata preservation", a
   await writeFile(
     full,
     (await f.service.record_detail({ id: created.id, view: "raw" }, f.owner))
-      .record!.raw!.replace("title:", "custom: preserve-me\n# authored comment\ntitle:")
+      .record!.raw!.replace(
+        "title:",
+        "occurrence_period: '2025-01'\noriginal_occurrence_period: 2025\nclaim_occurrence: authored\n# authored comment\ntitle:",
+      )
       .replace("Authored text.", "External prose."),
   );
   const rejected = edit(original);
@@ -96,10 +99,15 @@ it("stale hash/revision, rename, deletion, and unknown metadata preservation", a
   current = (await f.service.record_detail({ id: created.id }, f.owner)).record;
   expect(current!.revision).toBe(3);
   const saved = await f.service.save_page(edit(current, { title: "New title" }), f.owner);
-  const updated = (await f.service.record_detail({ id: created.id }, f.owner)).record;
+  const updated = (await f.service.record_detail({ id: created.id, metadataView: "full" }, f.owner))
+    .record;
   const updatedRaw = (await f.service.record_detail({ id: created.id, view: "raw" }, f.owner))
     .record!.raw;
-  expect(updatedRaw).toMatch(/custom: preserve-me/);
+  expect(updated!.metadata).toMatchObject({
+    occurrence_period: "2025-01",
+    original_occurrence_period: 2025,
+    claim_occurrence: "authored",
+  });
   expect(updatedRaw).toMatch(/# authored comment/);
   expect(updated!.body).toBe("External prose.\n");
   expect(saved.revision).toBe(4);

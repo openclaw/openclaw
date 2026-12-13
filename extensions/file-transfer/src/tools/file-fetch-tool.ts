@@ -1,7 +1,6 @@
 import type { AnyAgentTool } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
 import { readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
-import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import {
   FILE_FETCH_DEFAULT_MAX_BYTES,
   FILE_FETCH_HARD_MAX_BYTES,
@@ -68,7 +67,7 @@ export function createFileFetchTool(): AnyAgentTool {
       }
       const content: Array<
         { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
-      > = [{ type: "text", text: wrapExternalContent(summaryText, { source: "unknown" }) }];
+      > = [{ type: "text", text: summaryText }];
       if (isInlineImage) {
         content.push({ type: "image", data: base64, mimeType });
       }

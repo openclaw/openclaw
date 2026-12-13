@@ -8,7 +8,7 @@ import {
   resolvePreparedTtsProvider,
   resolveTtsProviderOrder,
 } from "./tts-provider-resolution.js";
-import { resolveTtsConfig } from "./tts-settings.js";
+import { resolveTtsConfig, type TtsUserPrefs } from "./tts-settings.js";
 
 const mocks = vi.hoisted(() => ({
   canonicalizeSpeechProviderId: vi.fn((providerId: string | undefined) => {
@@ -28,16 +28,22 @@ vi.mock("./provider-registry.js", async (importOriginal) => ({
 
 describe("speech provider registry", () => {
   const select = (
-    preference: Parameters<typeof resolvePreparedTtsProvider>[0]["preference"],
+    cfg: OpenClawConfig,
+    prefs: TtsUserPrefs,
     providers: readonly SpeechProviderPlugin[],
     configuredByProvider = new Map<string, boolean>(),
-  ) =>
-    resolvePreparedTtsProvider({
-      config: resolveTtsConfig({}),
-      preference,
-      providers,
+  ) => {
+    mocks.listSpeechProviders.mockReturnValue(providers);
+    return resolvePreparedTtsProvider({
+      config: resolveTtsConfig(cfg),
+      prefs,
       configuredByProvider,
     });
+  };
+  const personaCfg = (extra: OpenClawConfig["tts"] = {}) =>
+    ({
+      tts: { persona: "p", personas: { p: { provider: "persona-provider" } }, ...extra },
+    }) as OpenClawConfig;
   it("resolves deterministic fallback order and aliases from a supplied provider inventory", () => {
     const inventory = [
       provider("openai", { aliases: ["oai"], autoSelectOrder: 5 }),
@@ -50,20 +56,31 @@ describe("speech provider registry", () => {
     expect(order).toEqual(["openai", "azure", "google", "elevenlabs"]);
   });
 
-  it.each([
-    [{ provider: "oai", source: "prefs" }, [provider("openai", { aliases: ["oai"] })], "openai"],
-    [{ provider: "custom", source: "config" }, [], "custom"],
-  ] as const)("preserves explicit selection: %j", (preference, inventory, expected) => {
-    expect(select(preference, inventory)).toBe(expected);
+  it("preserves explicit selection", () => {
+    mocks.canonicalizeSpeechProviderId.mockReturnValueOnce("openai");
+    expect(
+      select({}, { tts: { provider: "oai" } }, [provider("openai", { aliases: ["oai"] })]),
+    ).toBe("openai");
+    expect(select({ tts: { provider: "custom" } }, {}, [])).toBe("custom");
   });
 
   it("keeps persona selection conditional on provider availability", () => {
     mocks.getSpeechProvider.mockReturnValueOnce(provider("persona-provider"));
-    const preference = { provider: "persona-provider", source: "persona" } as const;
 
-    expect(select(preference, [])).toBe("persona-provider");
-    expect(select(preference, [provider("fallback")], new Map([["fallback", true]]))).toBe(
+    expect(select(personaCfg(), {}, [])).toBe("persona-provider");
+    expect(select(personaCfg(), {}, [provider("fallback")], new Map([["fallback", true]]))).toBe(
       "fallback",
+    );
+  });
+
+  it("falls through an unregistered persona to tts.provider on every path", async () => {
+    const cfg = personaCfg({ provider: "custom" });
+    const ready = provider("ready", { isConfigured: () => true });
+    mocks.getSpeechProvider.mockReturnValue(undefined);
+
+    expect(select(cfg, {}, [ready], new Map([["ready", true]]))).toBe("custom");
+    expect(await resolveTtsProviderAsync(resolveTtsConfig(cfg), "/unused", undefined, {})).toBe(
+      "custom",
     );
   });
 

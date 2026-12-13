@@ -1,6 +1,7 @@
 import type { TtsSpeakResult } from "@openclaw/gateway-protocol";
 import { chunkText } from "../../../packages/markdown-core/src/chunk-text.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { speechPlaybackBlob } from "./speech-playback.runtime.ts";
 import type { SpeechSegment } from "./speech-playback.ts";
 
 /**
@@ -16,7 +17,7 @@ export async function synthesizeAndPlay(params: {
   cancelled: Promise<undefined>;
   ready: Promise<void> | undefined;
   current: () => boolean;
-  play: (result: TtsSpeakResult) => Promise<void>;
+  play: (clip: Blob) => Promise<void>;
 }): Promise<void> {
   const { client, method, text, maxTextLength, cancelled, current } = params;
   const reader = typeof text === "string" ? undefined : text.getReader();
@@ -73,7 +74,7 @@ export async function synthesizeAndPlay(params: {
         void pending.catch(() => undefined);
         continue;
       }
-      const playing = params.play(response.result);
+      const playing = params.play(speechPlaybackBlob(response.result));
       if (reader) {
         pending = synthesizeNext();
         // A prefetched result can reject before the current clip finishes.

@@ -30,10 +30,17 @@ export default defineSingleProviderPluginEntry({
     docsPath: "/providers/deepseek",
     manifestAuth: { applyConfig: applyDeepSeekConfig },
     catalog: {
-      discoveryMode: "strict",
-      buildProvider: buildDeepSeekProvider,
-      buildStaticProvider: buildDeepSeekProvider,
-      liveModelDiscovery: true,
+      run: async (ctx) => {
+        const { buildOpenAICompatibleProviderCatalog } =
+          await import("openclaw/plugin-sdk/provider-catalog-live-runtime");
+        return buildOpenAICompatibleProviderCatalog({
+          ctx,
+          providerId: PROVIDER_ID,
+          discoveryMode: "strict",
+          buildProvider: () => buildDeepSeekProvider(ctx.manifestModelDefaults),
+        });
+      },
+      staticRun: async (ctx) => ({ provider: buildDeepSeekProvider(ctx.manifestModelDefaults) }),
     },
     augmentModelCatalog: ({ config }) =>
       readConfiguredProviderCatalogEntries({

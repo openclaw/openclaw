@@ -591,6 +591,22 @@ export function createSqliteWorkerBackend(_input, { databasePath }) {
             child.stdin.end('{"type":"stop"}\n');
             return;
           }
+          if (nativeFirst && desktopSharingEnabled === undefined) {
+            // The ready Mac worker stays alive across Gateway updates. Doctor must
+            // be able to acquire its normal exclusion on the same initialized state.
+            try {
+              const migration = new DatabaseSync(databasePath);
+              try {
+                migration.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; ROLLBACK;");
+              } finally {
+                migration.close();
+              }
+            } catch (error) {
+              failure = error;
+              child.stdin.end('{"type":"stop"}\n');
+              return;
+            }
+          }
           ready = true;
           process.stdout.write(
             `${JSON.stringify({ architecture: process.arch, revision, sqlite: selection, nativeFirst, desktopSharingEnabled, build: actual, nativeFiles, databasePath, manifest: message.manifest })}\n`,

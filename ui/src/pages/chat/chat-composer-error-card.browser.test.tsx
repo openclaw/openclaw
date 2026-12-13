@@ -72,12 +72,9 @@ it.each([768, 390])("frames a Stop error like the composer at %ipx", async (widt
     return rect.top + rect.height / 2;
   };
   const refresh = card.querySelector(".chat-error__refresh")!;
-  const report = card.querySelector(".report-issue-link")!;
   const dismiss = card.querySelector(".app-toast__dismiss")!;
   const description = card.querySelector(".app-toast__description")!;
-  // Report, Refresh and dismiss share one row beside the copy; a phone-width
-  // composer moves the link and action under the copy instead.
-  expect(Math.abs(center(report) - center(refresh))).toBeLessThan(1);
+  // A narrow composer moves Refresh below the message.
   if (width > 480) {
     expect(Math.abs(center(refresh) - center(dismiss))).toBeLessThan(1);
   } else {

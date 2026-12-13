@@ -23,7 +23,7 @@ import { createSubscribedToolSearchExecutor } from "./attempt-tool-search-execut
 afterEach(() => vi.restoreAllMocks());
 
 it.each(["accepted", "rejected", "superseded"] as const)(
-  "retains effect evidence while holding terminal presentation for %s activity",
+  "retains effect evidence and returns the real result for %s activity",
   async (outcome) => {
     const manager = SessionManager.inMemory();
     const append = manager.appendMessageAsync.bind(manager);
@@ -106,13 +106,15 @@ it.each(["accepted", "rejected", "superseded"] as const)(
         current = false;
       }
       releaseAppend.resolve();
-      if (rejected) {
-        expect(await settled).toEqual({ error: persistenceError });
-        expect(subscription.getReplayState().replayInvalid).toBe(true);
-      } else {
-        expect(await settled).toHaveProperty("result");
-      }
-      expect(terminalEvents).toEqual(outcome === "accepted" ? ["item:true", "tool:true"] : []);
+      expect(await settled).toHaveProperty("result");
+      expect(subscription.getReplayState().replayInvalid).toBe(true);
+      expect(terminalEvents).toEqual(
+        outcome === "accepted"
+          ? ["item:true", "tool:true"]
+          : rejected
+            ? ["item:false", "tool:false"]
+            : [],
+      );
       expect(await readAttemptNestedToolActivity(manager, nestedToolActivityState)).toMatchObject(
         rejected ? [] : [{ details: { toolCallId: "nested-write", toolName: "write" } }],
       );
@@ -128,7 +130,6 @@ it.each(["accepted", "rejected", "superseded"] as const)(
 it("reads back nested activity that a hidden coordination turn stored without display", async () => {
   const manager = SessionManager.inMemory();
   const append = manager.appendMessageAsync.bind(manager);
-  // Child coordination turns persist every run row with display:false.
   vi.spyOn(manager, "appendMessageAsync").mockImplementation(async (message, ...rest) =>
     append({ ...message, display: false } as typeof message, ...rest),
   );
@@ -165,7 +166,6 @@ it("reads back nested activity that a hidden coordination turn stored without di
   }
 });
 
-// Some OpenAI-compatible gateways encode thought signatures into the tool-call id (3-8k chars).
 const LONG_PROVIDER_CALL_ID = `call_${"x".repeat(4_000)}`;
 
 it("returns a nested tool's real result when the provider's parent call id is long", async () => {

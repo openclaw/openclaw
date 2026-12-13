@@ -97,7 +97,7 @@ afterEach(async () => {
     injection.finish(false);
   }
   findSessionControllerEntry(key)?.active?.complete();
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   for (const input of ownedInputs) {
     if (input.claim) {
       releaseSessionControllerClaim(input.claim);
@@ -293,7 +293,6 @@ describe("controller mailbox scheduling", () => {
     async (owner) => {
       let failure: Error | undefined;
       const signal = new AbortController().signal;
-      // This source assertion fails without recording operator revocation.
       const authority = {
         canonicalIdentity: null,
         profileId: "queued-person",
@@ -396,10 +395,10 @@ describe("controller mailbox scheduling", () => {
     expect(input.protocolRunId).toBe(" id ");
     expect(getExistingSessionControllerMailbox(key)?.entries).toEqual([input]);
     const release = holdSessionControllerSourceWithdrawal(input);
-    expect(abortSessionControllerInput(input)).toBe(false);
+    expect(abortSessionControllerInput(input, undefined)).toBe(false);
     release();
     release();
-    expect(abortSessionControllerInput(input)).toBe(true);
+    expect(abortSessionControllerInput(input, undefined)).toBe(true);
     expect(cancel).toHaveBeenCalledOnce();
     expect(findSessionControllerEntry(key)).toBeUndefined();
   });
@@ -421,7 +420,6 @@ describe("controller mailbox scheduling", () => {
     const task = claimSessionControllerTask(input, () => {
       order.push("native task");
     });
-    // Observe early rejection; awaiting task below still fails the test.
     void task.catch(() => {});
     expect(order).toEqual([]);
     active.complete();
@@ -465,7 +463,7 @@ it("clearFollowupQueue retains delayed native injection and source adoption unti
   assert(input, "Missing source input");
   const injection = input.injection;
   const adoption = admitFollowupRunLifecycle(run);
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   expect(input.mailbox.entries).toContain(input);
   expect(input.injection).toBe(injection);
   expect(settled).not.toHaveBeenCalled();
@@ -553,11 +551,9 @@ describe("early source injection custody", () => {
     await Promise.resolve();
     expect(admitted).not.toHaveBeenCalled();
     await expect(claimSessionControllerTask(first, () => {})).rejects.toThrow(/injection/);
-    // The injection owner settles accepted custody after its native receipt.
     a.finish(true);
     expect(await next).toBe(true);
     expect([first.phase, second.phase]).toEqual(["consumed", "injecting"]);
-    // Old callbacks must not consume a same-ID sibling.
     a.accepted(true);
     a.finish(true);
     expect(second.abortSignal.aborted).toBe(false);
@@ -584,7 +580,7 @@ describe("early source injection custody", () => {
     const receipt = captureSessionControllerSourceSettlement(input);
     const completed = vi.fn();
     void receipt.then(completed);
-    injection.finish(true); // Native rejection is indeterminate, not safe replay.
+    injection.finish(true);
     expect(settled).toHaveBeenCalledOnce();
     expect(input.mailbox.entries).toContain(input);
     await Promise.resolve();
@@ -650,8 +646,6 @@ describe("committed source withdrawal", () => {
     const queued = claimSessionControllerTask(input, selected);
     const revoked = new Error("execution authority revoked by committed publication");
     const rejected = expect(queued).rejects.toBe(revoked);
-    // Publication of the successful DB discard may revoke admission authority
-    // and remove protocol correlation before its await resumes.
     authority.abort(revoked);
     retireSessionControllerInput(input);
     const successor = earlySource();

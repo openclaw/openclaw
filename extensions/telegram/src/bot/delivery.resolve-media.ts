@@ -8,7 +8,11 @@ import {
 } from "openclaw/plugin-sdk/media-runtime";
 import { logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
-import { TelegramBotApiFileTooLargeError } from "../bot-handlers.media.js";
+import { isTelegramCloudApiRoot } from "../api-root.js";
+import {
+  TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB,
+  TelegramBotApiFileTooLargeError,
+} from "../bot-handlers.media.js";
 import {
   resolveTelegramApiBase,
   shouldRetryTelegramTransportFallback,
@@ -35,10 +39,6 @@ function buildTelegramMediaSsrfPolicy(apiRoot?: string, dangerouslyAllowPrivateN
       const customHost = new URL(apiRoot).hostname;
       if (customHost && !hostnames.includes(customHost)) {
         hostnames.push(customHost);
-        // A configured custom Bot API host is an explicit operator override and
-        // may legitimately live on a private network (for example, self-hosted
-        // Bot API or an internal reverse proxy). Keep that host reachable while
-        // still enforcing resolved-IP checks for the default public host.
         allowedHostnames = [customHost];
       }
     } catch (err) {
@@ -46,8 +46,6 @@ function buildTelegramMediaSsrfPolicy(apiRoot?: string, dangerouslyAllowPrivateN
     }
   }
   return {
-    // Restrict media downloads to the configured Telegram API hosts while still
-    // enforcing SSRF checks on the resolved and redirected targets.
     hostnameAllowlist: hostnames,
     ...(allowedHostnames ? { allowedHostnames } : {}),
     ...(dangerouslyAllowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
@@ -68,7 +66,6 @@ function isRetryableGetFileError(err: unknown): boolean {
   if (isRetryableTelegramApiError(err)) {
     return true;
   }
-  // Telegram reports pending file availability as a documented getFile 400.
   return (
     err instanceof GrammyError &&
     err.method === "getFile" &&
@@ -105,8 +102,6 @@ async function resolveTelegramFileWithRetry(
   ctx: Pick<TelegramContext, "getFile">,
   signal: AbortSignal,
 ): Promise<{ file_path?: string }> {
-  // grammY ships a compatible AbortSignal runtime with a structurally distinct
-  // declaration, so keep the cast at this dependency boundary.
   const getFileSignal = signal as Parameters<TelegramContext["getFile"]>[0];
   try {
     for (let attempt = 1; ; attempt += 1) {
@@ -120,8 +115,6 @@ async function resolveTelegramFileWithRetry(
         try {
           await sleepWithAbort(readTelegramRetryAfterMs(err) ?? 1000 * 2 ** (attempt - 1), signal);
         } catch {
-          // Cancellation must not erase the retryable Telegram/network error
-          // that caused this wait; the spool classifier needs its status/cause.
           throw err;
         }
       }
@@ -131,8 +124,6 @@ async function resolveTelegramFileWithRetry(
       throw new TelegramBotApiFileTooLargeError(err);
     }
     const status = err instanceof GrammyError ? err.error_code : undefined;
-    // Keep getFile failures on the same typed path as download failures so the
-    // handler delivers the message without the attachment and warns the user.
     throw new MediaFetchError(
       status ? "http_error" : "fetch_failed",
       `Telegram getFile failed after retries: ${formatErrorMessage(err)}`,
@@ -169,8 +160,6 @@ function resolveTrustedLocalTelegramRoot(
   return null;
 }
 
-// The maintained aiogram/telegram-bot-api image stores --local files here.
-// getFile returns this container path, while OpenClaw reads the host volume mount.
 const TELEGRAM_BOT_API_CONTAINER_DATA_ROOT = "/var/lib/telegram-bot-api";
 
 function normalizeTrustedTelegramRelativeFilePath(filePath: string): string | null {
@@ -199,8 +188,6 @@ function resolveTelegramBotApiContainerRelativePaths(filePath: string, token: st
     return [];
   }
   const candidates = [relativePath];
-  // telegram-bot-api owns a per-token directory. On filesystems that reject
-  // colons it replaces ':' with '~'; accept either host-mount layout.
   for (const tokenDirectory of [token, token.replaceAll(":", "~")]) {
     const tokenPrefix = `${tokenDirectory}/`;
     if (tokenDirectory && relativePath.startsWith(tokenPrefix)) {
@@ -226,9 +213,7 @@ export async function resolveMedia(params: {
   apiRoot?: string;
   trustedLocalFileRoots?: readonly string[];
   dangerouslyAllowPrivateNetwork?: boolean;
-  /** The caller's owner left (shutdown, lost claim). */
   abortSignal?: AbortSignal;
-  /** Time left for every fetch in the caller's batch; covers getFile, its retries and the download. */
   budget: AbortSignal;
 }): Promise<(TelegramResolvedMedia & { path: string; fileName?: string }) | null> {
   const { ctx, ...downloadOptions } = params;
@@ -243,6 +228,16 @@ export async function resolveMedia(params: {
     : resolveMediaMetadata(msg);
   if (!metadata.fileRef?.file_id) {
     return null;
+  }
+  const fileSize = metadata.fileRef.file_size;
+  if (fileSize !== undefined && fileSize > params.maxBytes) {
+    if (
+      fileSize > TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB * 1024 * 1024 &&
+      isTelegramCloudApiRoot(params.apiRoot)
+    ) {
+      throw new TelegramBotApiFileTooLargeError(undefined);
+    }
+    throw new MediaFetchError("max_bytes", "Telegram file exceeds the media byte limit");
   }
   const signal = params.abortSignal
     ? AbortSignal.any([params.abortSignal, params.budget])
@@ -312,8 +307,6 @@ export async function resolveMedia(params: {
           (attempt) => attempt.dispatcherPolicy?.mode === "explicit-proxy",
         ) ?? false,
       shouldRetryFetchError: shouldRetryTelegramTransportFallback,
-      // The update spool and best-effort album/reply callers own failure handling.
-      // Nested retries would multiply this header deadline before those owners act.
       requestInit: { signal },
       filePathHint: filePath,
       maxBytes: downloadOptions.maxBytes,
@@ -335,7 +328,6 @@ export async function resolveMedia(params: {
     const setName = sticker.set_name ?? cached?.setName;
     if (cached) {
       if (fileId !== cached.fileId || emoji !== cached.emoji || setName !== cached.setName) {
-        // Refresh cached sticker metadata on hits so sends/searches use latest file_id.
         await cacheSticker({ ...cached, fileId, emoji, setName });
       }
     }

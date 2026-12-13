@@ -144,6 +144,18 @@ async function observeGlobal(
   return { sessionKey: session.key, agentId: session.agentId };
 }
 
+it("retires retained toast calls with their native view and plugin activation", () => {
+  const { host, dispose } = createRosterHost(vi.fn());
+  const view = scopedHost(host);
+  const notifyView = view.host.ui.showToast;
+  const notifyPlugin = host.ui.showToast;
+  const receipt = { message: "Update failed", severity: "error", placement: "action" } as const;
+  view.view.abort();
+  expect(() => notifyView(receipt)).toThrow("This plugin UI view has ended.");
+  dispose();
+  expect(() => notifyPlugin(receipt)).toThrow("This plugin UI activation has ended.");
+});
+
 describe("native UI roster refresh", () => {
   it("forwards dock conversation creation through the host to the Gateway", async () => {
     const key = "agent:main:board-agent";
@@ -200,6 +212,9 @@ describe("native UI roster refresh", () => {
       limit: 1,
     };
     await fixture.sessions.refresh({ agentId: "main" });
+    const primarySnapshot = fixture.host.sessions.rows;
+    expect(Object.isFrozen(primarySnapshot)).toBe(true);
+    expect(Object.isFrozen(primarySnapshot[0])).toBe(true);
     fixture.host.sessions.observe(query, linkedListener);
     fixture.host.sessions.observe({ agentId: "research", limit: 2 }, researchListener);
     await vi.waitFor(() => {
@@ -229,7 +244,8 @@ describe("native UI roster refresh", () => {
         archivedFilter: archived,
       }).result?.sessions[0]?.label,
     ).toBe("Linked session");
-    expect(fixture.host.sessions.rows).toEqual(primary.sessions);
+    expect(fixture.host.sessions.rows).toBe(primarySnapshot);
+    expect(primarySnapshot).toEqual(primary.sessions);
   });
 
   it("publishes session query errors and rejects failed refreshes while allowing recovery", async () => {

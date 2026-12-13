@@ -7,7 +7,7 @@ import {
   type CodexAppServerBindingStore,
 } from "./app-server/session-binding.js";
 import { assertCodexArchiveDescendantsUnowned } from "./app-server/thread-archive-guard.js";
-import { isAdoptionSessionKeyForThread, requireIdleThread } from "./session-catalog-adoption.js";
+import { adoptionSessionKey, requireIdleThread } from "./session-catalog-adoption.js";
 import { catalogSessionActions } from "./session-catalog-node-adoption.js";
 import { CatalogParamsError, CODEX_LOCAL_SESSION_HOST_ID } from "./session-catalog-parsing.js";
 import type { CodexSessionCatalogControl } from "./session-catalog-types.js";
@@ -25,20 +25,19 @@ async function assertNoPendingSupervisionBranch(params: {
     params.agentId,
     ...listAgentIds(params.config).filter((agentId) => agentId !== params.agentId),
   ];
-  const adoptedEntries = (
-    await Promise.all(
-      agentIds.map((agentId) => params.runtime.agent.session.listSessionEntriesAsync({ agentId })),
-    )
-  )
-    .flat()
-    .filter(
-      (candidate) =>
-        isAdoptionSessionKeyForThread(candidate.sessionKey, params.threadId, params.sourceHomeId) ||
-        (params.sourceHomeId !== undefined &&
-          params.allowLegacy === true &&
-          isAdoptionSessionKeyForThread(candidate.sessionKey, params.threadId)),
-    );
-  for (const adopted of adoptedEntries) {
+  const rests = [adoptionSessionKey(params.threadId, params.sourceHomeId)];
+  if (params.sourceHomeId && params.allowLegacy === true) {
+    rests.push(adoptionSessionKey(params.threadId));
+  }
+  const adoptedEntries = await Promise.all(
+    agentIds.map((agentId) =>
+      params.runtime.agent.session.listSessionEntriesByKeyAsync({
+        agentId,
+        keySelection: { kind: "agent-rest", rests },
+      }),
+    ),
+  );
+  for (const adopted of adoptedEntries.flat()) {
     if (adopted.entry.initializationPending === true) {
       throw new CatalogParamsError(
         "Codex session cannot be archived while its OpenClaw branch is initializing",

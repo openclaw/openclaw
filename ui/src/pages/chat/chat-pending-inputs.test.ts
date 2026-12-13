@@ -154,13 +154,48 @@ describe("server-owned pending input display", () => {
 
   it("keeps legacy interrupted custody out of the conversation", () => {
     expect(buildPendingInputItems([{ ...input, state: "interrupted" }])).toEqual([]);
-    const items = buildPendingInputItems(
-      [{ ...input, state: "queued", runId: undefined }],
-      [],
-      true,
-    );
+    const items = buildPendingInputItems([{ ...input, state: "queued", runId: undefined }], {
+      workerSetupPending: true,
+    });
     expect(items.some((item) => item.kind === "message")).toBe(true);
     expect(noticeText(items)).toEqual([]);
+  });
+
+  it("shows one recovery notice for input that never reached history", () => {
+    const failed = { ...input, endCause: "failed" as const };
+    const failure = (runId: string) => ({
+      role: "custom",
+      content: "Request failed.",
+      timestamp: 110,
+      openclawRunError: { runId, summary: "Request failed." },
+      __openclaw: { id: `${runId}:failure`, seq: 1, runId },
+    });
+    const options = { pendingInputs: [failed], canResend: true };
+    const items = threadItems({
+      ...options,
+      messages: [failure(input.runId!), failure("another-run")],
+    });
+    expect(items.filter((item) => item.kind === "notice").map((item) => item.text)).toEqual([
+      "This message could not be started. Send it again.",
+      "Request failed.",
+    ]);
+    expect(
+      items.some((item) => item.kind === "notice" && item.retiredPendingInput?.id === input.id),
+    ).toBe(true);
+    const admitted = threadItems({
+      ...options,
+      messages: [
+        userMessage("Committed input", {
+          id: input.id,
+          seq: 1,
+          idempotencyKey: `${input.runId}:user`,
+        }),
+        failure(input.runId!),
+      ],
+    });
+    expect(admitted.filter((item) => item.kind === "notice")).toEqual([
+      expect.objectContaining({ runError: expect.objectContaining({ runId: input.runId }) }),
+    ]);
   });
 
   it("keeps cached local submissions available after pane remount", async () => {

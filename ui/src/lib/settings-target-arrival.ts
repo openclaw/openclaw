@@ -181,7 +181,7 @@ function arriveAtSettingsTarget(target: HTMLElement, finish: () => void): (() =>
       };
     }
     timer = setTimeout(finish, ARRIVAL_MS);
-    // Focus lands on the row, never inside its control: no key press can change the value.
+    // Ordinary setting links focus the row, so a key press cannot edit its value.
     // A row that is a control itself, such as a disclosure's summary, already takes focus
     // and names itself.
     if (target.tabIndex < 0) {

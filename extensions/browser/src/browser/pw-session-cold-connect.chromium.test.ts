@@ -28,7 +28,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_COLD_CONNECT_E2E === "1")(
         });
 
         const startedAt = Date.now();
-        await expect(listPagesViaPlaywright({ cdpUrl })).rejects.toThrow(targetId);
+        await expect(listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).rejects.toThrow(targetId);
         expect(Date.now() - startedAt).toBeLessThan(10_000);
         await expect(healthy.title()).resolves.toBe("healthy");
       } finally {

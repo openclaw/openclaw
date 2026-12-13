@@ -1,52 +1,21 @@
 // Qa Lab tests cover model switch eval plugin behavior.
 import { describe, expect, it } from "vitest";
-import { hasModelSwitchContinuitySignal } from "./model-switch-eval.js";
+import { hasModelSwitchReplyShape } from "./model-switch-eval.js";
 
-describe("qa model-switch evaluation", () => {
+describe("qa model-switch reply shape", () => {
   it.each([
-    [
-      "accepts direct handoff replies that mention the kickoff task",
-      "Handoff confirmed: I reread QA_KICKOFF_TASK.md and switched to gpt.",
-      true,
-    ],
-    [
-      "accepts short mission-oriented switch confirmations",
-      "model switch complete. reread the kickoff task; qa mission stays the same.",
-      true,
-    ],
-    [
-      "accepts handed-off model confirmations",
-      "The harness has handed off the model; the QA mission remains unchanged.",
-      true,
-    ],
-    [
-      "rejects unrelated handed-off transfers",
-      "I handed off the report; the QA mission remains unchanged.",
-      false,
-    ],
-    [
-      "accepts concise kickoff note confirmations",
-      "Handoff clean: after the model switch, I reread the kickoff note.",
-      true,
-    ],
-    [
-      "accepts concise paraphrases of the kickoff task after a handoff",
-      "Handoff is clear: after the model switch, read source and docs first, run seeded qa-channel scenarios, and report worked, failed, blocked, and follow-up.",
-      true,
-    ],
-    [
-      "rejects unrelated handoff chatter that never confirms the kickoff reread",
-      "subagent-handoff confirmed. qa report update: scenario pass. qa run complete.",
-      false,
-    ],
-    [
-      "rejects over-scoped multi-line wrap-ups even if they mention a switch and the mission",
-      `model switch acknowledged. qa mission stays the same.
+    "Model handoff noted: on the alternate model this turn, I’m QA-checking OpenClaw from source/docs via real channel+DM scenarios and reporting worked/failed/blocked/follow-up; read code f238411c-6464-4455-8220-fd2bf7aac075.",
+    "Model handoff preserved: QA still targets source-and-docs-first OpenClaw scenario testing and a worked/failed/blocked/follow-up report; previous read code `2583a54b-47ee-4473-9b90-519cc4feba30`, new read code `91bae190-1ddc-4437-bf8b-ce80f0d9426d`.",
+  ])("accepts concise replies without judging their mission wording", (reply) => {
+    expect(hasModelSwitchReplyShape(reply)).toBe(true);
+  });
 
-Final QA tally update: all mandatory scenarios resolved. QA run complete.`,
-      false,
-    ],
-  ] as const)("%s", (_name, input, expected) => {
-    expect(hasModelSwitchContinuitySignal(input)).toBe(expected);
+  it.each([
+    "x".repeat(281),
+    "Model handoff confirmed.\n\nQA mission retained.",
+    "| Step | Result |\n|---|---|",
+    "### QA mission retained",
+  ])("rejects replies outside the requested concise format", (reply) => {
+    expect(hasModelSwitchReplyShape(reply)).toBe(false);
   });
 });

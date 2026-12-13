@@ -1,4 +1,5 @@
 import type { BoardFace } from "../../lib/board/settings.ts";
+import type { ChatWorkContext } from "./chat-work-context.ts";
 
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
@@ -16,6 +17,7 @@ export type ChatPaneElement = HTMLElement & {
   transcriptReady?: boolean;
   updateComplete?: Promise<unknown>;
   visuallyPresented?: boolean;
+  workContextAttachment?: ChatWorkContext;
 };
 
 const panes = new Set<ChatPaneElement>();

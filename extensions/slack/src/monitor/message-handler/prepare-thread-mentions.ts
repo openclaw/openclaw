@@ -35,15 +35,15 @@ export async function resolveSlackThreadMentionPolicy(params: {
   });
   const requireMentionInBotThreads =
     channelConfig?.requireMentionInBotThreads ?? account.config.requireMentionInBotThreads;
+  const broadcastRoot = message.subtype === "thread_broadcast" ? message.root : undefined;
   const parentUserId =
-    normalizeOptionalString(message.parent_user_id) ??
-    (message.subtype === "thread_broadcast"
-      ? normalizeOptionalString(message.root?.user)
-      : undefined);
-  const repliesToBot = Boolean(ctx.botUserId && parentUserId === ctx.botUserId);
+    normalizeOptionalString(message.parent_user_id) ?? normalizeOptionalString(broadcastRoot?.user);
+  const repliesToBot = parentUserId
+    ? parentUserId === ctx.botUserId
+    : Boolean(ctx.botId && broadcastRoot?.bot_id === ctx.botId);
   let isBotOwnedThread = false;
   if (isRoom && thread.isThreadReply && requireMentionInBotThreads !== undefined) {
-    if (parentUserId) {
+    if (parentUserId || repliesToBot) {
       isBotOwnedThread = repliesToBot;
     } else {
       const starter = await params.getThreadStarter();

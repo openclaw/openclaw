@@ -7,7 +7,7 @@ import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { resolvePrefix } from "./store.js";
 
-// #204192: the installed d44f263 launcher counted `gateway status` as a start.
+// The installed d44f263 launcher counted `gateway status` as a start.
 // Exact frozen bytes, not a header, distinguish it from an operator's custom launcher.
 // Retire this repair with the legacy Git-release bridge; no new launcher format or trial owner.
 const LEGACY_LAUNCHER_SHA256 = "2a385c15d15dd9df5cd3a968909600c548ee70100334a7c2d5ba4fcfe6328fda";

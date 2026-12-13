@@ -53,7 +53,7 @@ type ActiveRunSnapshotOptions = {
   events?: unknown[];
   messages?: unknown[];
   persistedToolCall?: boolean;
-  sessionAbortable?: boolean;
+  embedded?: boolean;
   startedAt?: number;
 };
 
@@ -90,7 +90,6 @@ function activeRunSnapshot(
       runId,
       text: streamText,
       startedAt: opts?.startedAt,
-      ...(opts?.sessionAbortable ? { sessionAbortable: true } : {}),
       events: opts?.events ?? [toolEvent(runId)],
     },
     messages: opts?.messages ?? [
@@ -100,7 +99,7 @@ function activeRunSnapshot(
         : []),
     ],
     sessionId: info.sessionId,
-    sessionInfo: opts?.sessionAbortable ? abortableInfo : info,
+    sessionInfo: opts?.embedded ? abortableInfo : info,
     thinkingLevel: null,
   };
 }
@@ -444,13 +443,13 @@ suite.define(() => {
     },
   );
 
-  it("routes recovered embedded-run Stop through the session owner", async () => {
+  it("stops the session after recovering an embedded run", async () => {
     const { page, gateway } = await openActiveTurn();
     const runId = "run-embedded-reload";
     await installRecoverySnapshot(
       gateway,
       activeRunSnapshot(runId, "channel turn", "", {
-        sessionAbortable: true,
+        embedded: true,
         startedAt: Date.now() - 10 * 60_000,
       }),
     );
@@ -459,7 +458,7 @@ suite.define(() => {
     await stopButton(page).click();
 
     const abortRequest = await gateway.waitForRequest("sessions.abort");
-    expect(abortRequest.params).toMatchObject({ key: "agent:main:main", runId });
+    expect(abortRequest.params).toEqual({ key: "agent:main:main", userInitiated: true });
     expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
   });
 

@@ -45,7 +45,7 @@ export function createWebSendApi(params: {
   // When provided, lets outbound resolve `{phone}@s.whatsapp.net` to `{lid}@lid`
   // via Baileys' lid-mapping-{phone-digits}.json files in the auth dir, so
   // proactive sends to LID-addressed contacts reach the recipient instead of
-  // ending up in a sender-only ghost chat (#67378). Defaults to PN-only.
+  // ending up in a sender-only ghost chat. Defaults to PN-only.
   authDir?: string;
 }) {
   const resolveOutboundJid = (recipient: string): string =>

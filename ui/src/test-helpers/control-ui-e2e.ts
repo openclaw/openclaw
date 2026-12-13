@@ -268,7 +268,7 @@ export {
 // Pause an installed virtual clock slightly ahead of its current time so
 // elapsed time advances only through clock.runFor/fastForward. Without this,
 // page.clock.install() keeps ticking at real-time rate, and slow runners break
-// assertions that a virtual deadline has or has not elapsed yet (#115187). The
+// assertions that a virtual deadline has or has not elapsed yet. The
 // headroom keeps the pauseAt target ahead of the still-ticking clock between
 // the Date.now() read and the pause; jumping to it fires nothing relevant.
 export async function pauseVirtualClock(page: Page): Promise<void> {
@@ -1718,6 +1718,25 @@ function installControlUiMockGateway(
             : {}),
         };
       }
+      case "sessions.abort": {
+        const key =
+          isRecord(params) && typeof params.key === "string" ? params.key : scenario.sessionKey;
+        const row = sessions.read(key);
+        const abortedRunId =
+          isRecord(params) && typeof params.runId === "string"
+            ? params.runId
+            : Array.isArray(row.activeRunIds)
+              ? (row.activeRunIds[0] ?? null)
+              : null;
+        return {
+          ok: true,
+          status:
+            abortedRunId || row.hasActiveRun || row.hasActiveSubagentRun
+              ? "aborted"
+              : "no-active-run",
+          abortedRunId,
+        };
+      }
       case "chat.abort":
         return { aborted: true };
       case "skills.workshop.list":
@@ -2171,16 +2190,22 @@ function installControlUiMockGateway(
             this.deliver({ event: "tick", payload: {}, seq: ++seq, type: "event" });
           }, 30_000);
         }
+        if (mockError || !isRecord(frame.params) || !isRecord(payload)) {
+          return;
+        }
+        const sessionAbort = method === "sessions.abort" && payload.status === "aborted";
+        const sessionKey = sessionAbort ? frame.params.key : frame.params.sessionKey;
         if (
-          !mockError &&
-          method === "chat.abort" &&
-          isRecord(frame.params) &&
-          typeof frame.params.sessionKey === "string" &&
-          isRecord(payload) &&
-          payload.aborted === true
+          typeof sessionKey === "string" &&
+          (sessionAbort || (method === "chat.abort" && payload.aborted === true))
         ) {
-          const sessionKey = frame.params.sessionKey;
-          const runIds = Array.isArray(payload.runIds) ? payload.runIds : [];
+          const runIds = sessionAbort
+            ? payload.abortedRunId
+              ? [payload.abortedRunId]
+              : []
+            : Array.isArray(payload.runIds)
+              ? payload.runIds
+              : [];
           for (const runId of runIds) {
             emitGatewayEvent(this, "chat", { runId, sessionKey, state: "aborted" });
           }
@@ -2480,4 +2505,3 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         : "production",
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

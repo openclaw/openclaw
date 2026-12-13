@@ -115,7 +115,6 @@ export function announcementFixture(
         getRuntimeConfig,
       );
       context.localEmbedded = true;
-      // Local contexts own an in-process lifecycle runtime; this one reaches the mocked client.
       const forward = <T>(request: Parameters<typeof callGateway>[0]) => callGateway<T>(request);
       context.lifecycleRuntime = {
         dispatchSessionMethod: (method, params, opts) =>
@@ -133,7 +132,6 @@ export function announcementFixture(
     } else {
       fixture.wake.mockResolvedValue(false);
       if (holdForRequester) {
-        // The session controller owns the spawning requester turn.
         const { holdLiveRequesterTurns } =
           await import("./subagent-requester-turn-liveness.test-support.js");
         onTestFinished(holdLiveRequesterTurns("held-requester-turn").restore);
@@ -162,7 +160,6 @@ export const storedAnnouncement = (
   database?: Parameters<typeof loadSubagentRegistryFromSqlite>[0],
 ) => loadSubagentRegistryFromSqlite(database).get(runId);
 
-/** Hold one native command either before execution or after commit, before its ACK. */
 export function holdAnnouncementCommand(
   select: (command: Parameters<DomainScope["execute"]>[0]) => boolean,
   afterCommit = false,

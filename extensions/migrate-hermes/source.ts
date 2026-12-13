@@ -153,7 +153,7 @@ async function resolveImplicitHermesRoot(): Promise<string> {
   const configuredHome = env.HERMES_HOME?.trim();
   if (configuredHome) {
     const configuredRoot = resolveHomePath(configuredHome);
-    // Mirror Hermes itself (hermes-agent hermes_cli/main.py:461-473, issue #22502):
+    // Mirror Hermes itself (hermes-agent hermes_cli/main.py:461-473):
     // trust HERMES_HOME verbatim only when it already names a profile dir
     // (parent basename `profiles`); when it names the root (e.g. a hardcoded
     // HERMES_HOME=~/.hermes) still honor active_profile.

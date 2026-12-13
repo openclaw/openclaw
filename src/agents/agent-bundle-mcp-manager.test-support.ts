@@ -53,7 +53,6 @@ export const unopenedMcpConfig = {
   mcp: { servers: { fixture: { command: process.execPath } } },
 } satisfies OpenClawConfig;
 
-// Graph-local ownership prevents a previous non-isolated file from bypassing mocks.
 let currentGraphManager: unknown;
 
 export async function bindSessionMcpRuntimeTestScheduler(): Promise<void> {
@@ -85,8 +84,6 @@ export function makeRequesterParams(
   };
 }
 
-// Passive cache/TTL tests deliberately relinquish admission before inspecting the
-// raw runtime. Production callers transfer the acquired lease to their consumer.
 export async function getOrCreateSessionMcpRuntime(params: RuntimeParams) {
   const lease = await acquireSessionMcpRuntime(params);
   lease.releaseLease();

@@ -223,11 +223,13 @@ it("uses current section actions while retaining the header", () => {
   const view = render(() => (
     <SectionHeader
       sectionId="work"
-      sectionHeaders={new Map()}
+      organizer={{
+        sectionHeaders: new Map(),
+        startSidebarSectionDrag: vi.fn(),
+        finishSidebarSectionDrag: vi.fn(),
+      }}
       content="Work"
       draggable={false}
-      onStartDrag={vi.fn()}
-      onFinishDrag={vi.fn()}
       onContextMenu={current() ? currentContext : initialContext}
       status={{
         content: "Expand",
@@ -273,7 +275,7 @@ it("keeps personal pinning and navigation usable in an offline session menu", as
     },
     gatewayTimeForSavedPin: () => undefined,
     findSidebarMenuSessionByKey: () => session,
-    selectedVisibleSessions: () => [],
+    selectedSessionKeys: new Set(),
     readSessionMutationAccess: () => ({ allowed: false, reason: "Reconnect" }),
     knownSessionGroups: () => [],
     sessionOrganizer: {

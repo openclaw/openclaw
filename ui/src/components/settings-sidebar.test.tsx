@@ -765,8 +765,12 @@ describe("Settings agent selector", () => {
     const label = t("agents.createdBy", { id: "Operations (ops-west)" });
     const row = () => selector.querySelector<HTMLElement>(`[data-agent-option][value="notes"]`);
     await waitForSolid(() => expect(row()?.textContent).toContain(label));
-    row()!.click();
-    expect(props.settingsAgentSelection.set).toHaveBeenCalledWith("notes");
+    const operations = (id: string) =>
+      selector.querySelector<HTMLElement>(`[role=option][aria-label="Operations, ${id}"]`);
+    expect(operations("ops-east")?.textContent).toContain("ops-east");
+    expect(operations("ops-west")?.textContent).toContain("ops-west");
+    operations("ops-west")!.click();
+    expect(props.settingsAgentSelection.set).toHaveBeenCalledExactlyOnceWith("ops-west");
   });
 });
 

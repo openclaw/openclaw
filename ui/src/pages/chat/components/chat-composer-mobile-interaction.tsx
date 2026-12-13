@@ -1,6 +1,11 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { containsComposed, registryFor } from "../../../components/overlay-registry.ts";
-import { composerInputElement, focusComposerInput } from "../../../lib/composer-input.ts";
+import { isAndroidBrowserPlatform } from "../../../lib/browser-platform.ts";
+import {
+  composerInputElement,
+  focusComposerInput,
+  preserveComposerActionTarget,
+} from "../../../lib/composer-input.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { createMediaQuery } from "../../../lib/reactive/platform.ts";
 import { adjustTextareaHeight } from "./chat-composer-dom.ts";
@@ -214,8 +219,13 @@ export function createComposerMobileInteraction(
             focusComposerInput(state.composerTextarea, { preventScroll: true });
             changeEditing(true);
           }
-          if (pointerOrigin instanceof Node && !insideComposer(pointerOrigin)) {
-            changeEditing(false);
+          if (origin instanceof Node) {
+            if (!insideComposer(origin)) {
+              changeEditing(false);
+            } else if (event.pointerType === "touch" && isAndroidBrowserPlatform()) {
+              // Android can dismiss the keyboard before the compatibility mousedown.
+              preserveComposerActionTarget(event);
+            }
           }
         },
         true,

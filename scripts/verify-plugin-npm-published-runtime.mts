@@ -313,7 +313,7 @@ function listFiles(rootDir: string, prefix = ""): string[] {
 }
 
 function readPackedPackage(tarballPath: string, extractDir: string) {
-  tar.x({ file: tarballPath, cwd: extractDir, sync: true });
+  tar.extractSync({ file: tarballPath, cwd: extractDir });
   const packageDir = path.join(extractDir, "package");
   const packageJson: unknown = JSON.parse(
     fs.readFileSync(path.join(packageDir, "package.json"), "utf8"),

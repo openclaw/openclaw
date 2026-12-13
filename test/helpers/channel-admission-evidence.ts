@@ -72,25 +72,10 @@ export function bindTestChannelParticipantAdmissionEvidence(params: {
       },
     },
   });
-  const contextParams = {
-    channel: params.channelId,
-    accountId: params.accountId,
-    sender: { id: params.participantId },
-    conversation: { kind: "direct", id: "test-conversation" },
-    route: {
-      agentId: "main",
-      routeSessionKey: "agent:main:test:dm:test-conversation",
-    },
-    reply: {},
-    message: {},
-  };
-  const preparation = prepareHostChannelContextAdmissionEvidence({
+  const { preparation } = prepareHostChannelContextAdmissionEvidence({
     owner,
     channelId: params.channelId,
-    accountId: params.accountId,
     ingress,
-    rawPrincipalRef: params.participantId,
-    contextParams,
   });
   bindHostChannelContextAdmissionEvidence({ context: params.context, preparation });
   return readChannelContextAdmissionEvidence(params.context);

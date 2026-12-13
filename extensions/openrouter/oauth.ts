@@ -1,10 +1,10 @@
 // OpenRouter OAuth support exchanges PKCE browser login codes for API keys.
-import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { ProviderAuthContext, ProviderAuthMethod } from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildApiKeyCredential,
   generatePkceVerifierChallenge,
-  ProviderAuthFailure,
   type ProviderAuthResult,
 } from "openclaw/plugin-sdk/provider-auth";
 import { waitForLocalOAuthCallback } from "openclaw/plugin-sdk/provider-auth-runtime";
@@ -96,7 +96,7 @@ function parseOpenRouterKeyResponse(value: unknown): OpenRouterOAuthKeyResult {
 }
 
 async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
-  const progress = ctx.prompter.progress("Starting OpenRouter OAuth...");
+  let progress = ctx.prompter.progress("Starting OpenRouter OAuth...");
   try {
     const pkce = generatePkceVerifierChallenge();
     const state = generateOAuthState();
@@ -120,61 +120,47 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
       }
 
       const authorizeUrl = buildAuthorizationUrl(OPENROUTER_OAUTH_REDIRECT_URI);
-      // OpenRouter nests the state inside callback_url, so it is passed as the expected state.
-      const promptForCode = async () => {
-        const input = await ctx.prompter.text({
-          message: "Paste the OpenRouter redirect URL",
-          placeholder: `${OPENROUTER_OAUTH_REDIRECT_URI}?state=...&code=...`,
-          validate: (value) => {
-            try {
-              parseOAuthAuthorizationInput(value, { state, signInUrl: authorizeUrl });
-              return undefined;
-            } catch (error) {
-              return formatErrorMessage(error);
-            }
-          },
-        });
-        return parseOAuthAuthorizationInput(input, { state }).code;
-      };
       ctx.runtime.log(`\nOpen this URL in your LOCAL browser:\n\n${authorizeUrl}\n`);
-      // onProgress keeps the listener open after a refusal; only a listen failure or a
-      // timeout falls back to paste.
-      const callback = ctx.isRemote
-        ? undefined
-        : waitForLocalOAuthCallback({
-            expectedState: state,
-            timeoutMs: OPENROUTER_OAUTH_TIMEOUT_MS,
-            port: OPENROUTER_OAUTH_CALLBACK_PORT,
-            callbackPath: OPENROUTER_OAUTH_CALLBACK_PATH,
-            redirectUri: OPENROUTER_OAUTH_REDIRECT_URI,
-            successTitle: "OpenRouter authorization received",
-            onProgress: (message, reason) => progress.update(message, reason),
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
-          }).then(
-            (result) => result.code,
-            async (error: unknown) => {
-              if (ctx.signal?.aborted) {
-                throw error;
+      const linkShown = createDeferred();
+      // The listener binds before the link opens; the paste step opens once it has. onProgress
+      // keeps the listener open after a refusal. OpenRouter nests the state inside
+      // callback_url, so it is the expected state.
+      const callback = waitForLocalOAuthCallback({
+        expectedState: state,
+        timeoutMs: OPENROUTER_OAUTH_TIMEOUT_MS,
+        port: OPENROUTER_OAUTH_CALLBACK_PORT,
+        callbackPath: OPENROUTER_OAUTH_CALLBACK_PATH,
+        redirectUri: OPENROUTER_OAUTH_REDIRECT_URI,
+        successTitle: "OpenRouter authorization received",
+        onProgress: (message, reason) => progress.update(message, reason),
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+        paste: async (signal) => {
+          await linkShown.promise;
+          // A running spinner would draw over the prompt.
+          progress.stop("Sign-in link ready");
+          return await ctx.prompter.text({
+            message: "Paste the OpenRouter redirect URL",
+            placeholder: `${OPENROUTER_OAUTH_REDIRECT_URI}?state=...&code=...`,
+            signal,
+            validate: (value) => {
+              try {
+                parseOAuthAuthorizationInput(value, { state, signInUrl: authorizeUrl });
+                return undefined;
+              } catch (error) {
+                return formatErrorMessage(error);
               }
-              const portBusy = extractErrorCode(error) === "EADDRINUSE";
-              if (!portBusy) {
-                progress.update("OAuth callback not detected; waiting for redirect URL...");
-              }
-              const pasted = promptForCode();
-              // Said once the paste prompt is open, so setup apps show it beside that field.
-              if (portBusy) {
-                progress.update(
-                  new ProviderAuthFailure("callback_port_busy").message,
-                  "callback_port_busy",
-                );
-              }
-              return await pasted;
             },
-          );
+          });
+        },
+      });
+      void callback.catch(() => undefined);
       await ctx.openUrl(authorizeUrl).catch(() => undefined);
-      return await (callback ?? promptForCode());
+      linkShown.resolve();
+      return (await callback).code;
     })();
-    progress.update("Exchanging OpenRouter OAuth code...");
+    // The link step ended the first progress line before the paste prompt opened.
+    progress.stop();
+    progress = ctx.prompter.progress("Exchanging OpenRouter OAuth code...");
     ctx.signal?.throwIfAborted();
     ctx.assertCurrent?.();
     const signal = ctx.signal;
