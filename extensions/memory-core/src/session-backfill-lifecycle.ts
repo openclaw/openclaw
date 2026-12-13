@@ -478,6 +478,9 @@ export async function rewindSessionBackfillIngestionState(params: {
       files[stateKey] = {
         ...current,
         lastContentLine: Math.min(current.lastContentLine, lastContentLine),
+        ...(current.backfillContentLine !== undefined
+          ? { backfillContentLine: Math.min(current.backfillContentLine, lastContentLine) }
+          : {}),
       };
     }
   }

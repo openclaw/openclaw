@@ -28,6 +28,7 @@ import {
   clearMemoryCoreWorkspaceNamespace,
   SESSION_BACKFILL_REWIND_NAMESPACE,
 } from "./dreaming-state.js";
+import { runDreamingSweepPhases } from "./dreaming-sweep-phases.js";
 import { failMemoryEntryOriginWrites } from "./memory-entry-origins-fault.test-support.js";
 import { listMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
@@ -704,6 +705,7 @@ describe("runSessionBackfill", () => {
     expect(
       (await dreamingTestState.readSessionIngestionState(workspaceDir)).seenMessages[scope],
     ).toEqual(["later-live"]);
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(1);
   });
 
   it("resets mixed legacy state when later journal rows do not prove complete coverage", async () => {
@@ -779,4 +781,64 @@ describe("runSessionBackfill", () => {
       rewoundCandidates: 0,
     });
   });
+
+  it.each(["fresh", "legacy"] as const)(
+    "recovers older SQLite messages after dreaming (%s state) and keeps dreaming continuity",
+    async (mode) => {
+      const workspaceDir = await createIsolatedWorkspace(`dreaming-cursor-${mode}-`);
+      const cfg = { agents: { entries: { main: { workspace: workspaceDir } } } };
+      const pluginConfig = {
+        dreaming: {
+          enabled: true,
+          timezone: "UTC",
+          phases: { light: { enabled: true, lookbackDays: 7, limit: 20 }, rem: { enabled: false } },
+        },
+      };
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const sweep = (nowMs: number) =>
+        runDreamingSweepPhases({ agentId: "main", workspaceDir, pluginConfig, cfg, nowMs, logger });
+      await seedCanonicalTranscript("history", [
+        ownerMessage("Keep offline router backups for twelve months.", "2026-10-05T10:00:00.000Z"),
+        ownerMessage("Confirm weekly router failover drill.", "2026-12-04T10:00:00.000Z"),
+      ]);
+      const sweepAt = Date.parse("2026-12-05T12:00:00.000Z");
+      expect((await sweep(sweepAt)).failed).toBe(false);
+      if (mode === "legacy") {
+        const current = await dreamingTestState.readSessionIngestionState(workspaceDir);
+        const files = Object.fromEntries(
+          Object.entries(current.files).map(([k, f]) => [
+            k,
+            {
+              mtimeMs: f.mtimeMs,
+              size: f.size,
+              contentHash: f.contentHash,
+              lineCount: f.lineCount,
+              lastContentLine: f.lastContentLine,
+            },
+          ]),
+        );
+        await writeSessionIngestionState(workspaceDir, { ...current, files });
+      }
+      const range = { from: "2026-10-05", to: "2026-10-05" };
+      expect(await runBackfill(workspaceDir, range)).toMatchObject({ candidateCount: 1 });
+      expect(await runBackfill(workspaceDir, { ...range, apply: true })).toMatchObject({
+        candidateCount: 1,
+        stagedEntries: 1,
+      });
+      expect((await runBackfill(workspaceDir, range)).candidateCount).toBe(0);
+      expect((await runBackfill(workspaceDir)).candidateCount).toBe(0);
+      const dec4Path = path.join(workspaceDir, "memory/.dreams/session-corpus/2026-12-04.txt");
+      expect((await fs.readFile(dec4Path, "utf8")).trim().split("\n")).toHaveLength(1);
+      if (mode === "fresh") {
+        await seedCanonicalTranscript("history", [
+          ownerMessage("Confirm updated router failover checklist.", "2026-12-04T11:00:00.000Z"),
+        ]);
+        expect((await sweep(sweepAt + 60_000)).failed).toBe(false);
+        expect(await fs.readFile(dec4Path, "utf8")).toContain(
+          "Confirm updated router failover checklist.",
+        );
+      }
+      expect(logger.error).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -207,4 +207,62 @@ describe("session ingestion", () => {
       );
     },
   );
+
+  it("keeps dreaming and backfill cursors independent across lookback skips and recent edits", async () => {
+    const { archiveFile, source, scan } = await createArchive();
+    const older = recordLine("old", "Keep offline router backups.", "2026-10-05T10:00:00.000Z");
+    const recent = (text: string) => recordLine("recent", text, "2026-12-04T10:00:00.000Z");
+    const dreamingDay = (day: string) => (day >= "2026-12-01" ? "include" : "skip");
+    const octDay = (day: string) => (day === "2026-10-05" ? "include" : "block");
+    const cursors = (state: ReturnType<typeof checkpoint>) => [
+      state.lastContentLine,
+      state.backfillContentLine,
+    ];
+    await fs.writeFile(archiveFile, older + recent("Confirm weekly failover drill."));
+
+    const dreamed = await scan({ verifyContent: false, classifyDay: dreamingDay });
+    const afterDream = checkpoint(dreamed);
+    expect(dreamed.candidates.map((c) => c.day)).toEqual(["2026-12-04"]);
+    expect(cursors(afterDream)).toEqual([2, undefined]);
+
+    const seen = [dreamed.candidates[0]!.hash];
+    const backfill = (previous: ReturnType<typeof checkpoint>) =>
+      scan({
+        previous,
+        cursor: "backfill",
+        seenMessages: { [source.scope]: seen },
+        includePreviouslySeen: true,
+        classifyDay: octDay,
+      });
+    const backfilled = await backfill(afterDream);
+    const afterBackfill = checkpoint(backfilled);
+    expect(backfilled.candidates.map((c) => c.day)).toEqual(["2026-10-05"]);
+    expect(cursors(afterBackfill)).toEqual([2, 1]);
+    seen.push(backfilled.candidates[0]!.hash);
+
+    await fs.writeFile(archiveFile, older + recent("Confirm weekly failover drill updated."));
+    const edited = await scan({
+      previous: afterBackfill,
+      verifyContent: false,
+      seenMessages: { [source.scope]: seen },
+      classifyDay: dreamingDay,
+    });
+    expect(edited.candidates.map((c) => c.snippet)).toEqual([
+      "User: Confirm weekly failover drill updated.",
+    ]);
+    seen.push(edited.candidates[0]!.hash);
+
+    await fs.writeFile(archiveFile, older + recent("Confirm weekly failover drill edited first."));
+    const preDreamBackfill = checkpoint(await backfill(checkpoint(edited)));
+    expect(cursors(preDreamBackfill)).toEqual([0, 1]);
+    const resumed = await scan({
+      previous: preDreamBackfill,
+      verifyContent: false,
+      seenMessages: { [source.scope]: seen },
+      classifyDay: dreamingDay,
+    });
+    expect(resumed.candidates.map((c) => c.snippet)).toEqual([
+      "User: Confirm weekly failover drill edited first.",
+    ]);
+  });
 });

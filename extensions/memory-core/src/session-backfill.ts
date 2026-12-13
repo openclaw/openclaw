@@ -166,11 +166,13 @@ async function collectSessionBackfillCandidates(params: {
       !source.contentRevision ||
       pending.revision !== revision ||
       pending.fileState.contentHash !== checkpoint?.contentHash ||
-      pending.fileState.lastContentLine !== checkpoint.lastContentLine
+      pending.fileState.lastContentLine !== checkpoint.lastContentLine ||
+      pending.fileState.backfillContentLine !== checkpoint.backfillContentLine
     ) {
       const scan = await scanSessionIngestionSource({
         source,
         previous: params.files[source.stateKey],
+        cursor: "backfill",
         seenMessages: params.seenMessages,
         timezone: params.timezone,
         verifyContent: true,
@@ -190,7 +192,7 @@ async function collectSessionBackfillCandidates(params: {
       }
       const pendingCandidates: SessionBackfillCandidate[] = [];
       let legacyMatch = scan.legacyMatch;
-      let endIndex = scan.fileState.lastContentLine;
+      let endIndex = scan.fileState.backfillContentLine ?? scan.fileState.lastContentLine;
       for (const candidate of scan.candidates) {
         const prior = await params.journal.inspect(candidate);
         if (prior === "copy") {
@@ -525,7 +527,7 @@ async function executeSessionBackfillBatchCore(
     hasMore ||= scan.byTime.size > 0;
     scan.fileState = {
       ...scan.fileState,
-      lastContentLine: Math.min(scan.endIndex, scan.byLine.values().next().value ?? Infinity),
+      backfillContentLine: Math.min(scan.endIndex, scan.byLine.values().next().value ?? Infinity),
     };
     nextFiles[scan.stateKey] = scan.fileState;
   }

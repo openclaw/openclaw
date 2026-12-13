@@ -333,6 +333,7 @@ async function statSessionSource(source: SessionIngestionSource) {
 export async function scanSessionIngestionSource(params: {
   source: SessionIngestionSource;
   previous?: SessionIngestionFileState;
+  cursor?: "dreaming" | "backfill";
   seenMessages: Record<string, string[]>;
   timezone?: string;
   maxCandidates?: number;
@@ -341,6 +342,9 @@ export async function scanSessionIngestionSource(params: {
   acceptProvenance?: (provenance: SessionIngestionMessage["provenance"]) => boolean;
   classifyDay: (day: string) => DayDisposition;
 }): Promise<SessionIngestionScan> {
+  const isBackfill = params.cursor === "backfill";
+  const cursorLine = (fileState?: SessionIngestionFileState) =>
+    isBackfill ? (fileState?.backfillContentLine ?? 0) : (fileState?.lastContentLine ?? 0);
   const emptyScan = (
     status: SessionIngestionScan["status"],
     fileState?: SessionIngestionFileState,
@@ -348,7 +352,7 @@ export async function scanSessionIngestionSource(params: {
     status,
     candidates: [],
     ...(fileState ? { fileState } : {}),
-    scannedEndIndex: fileState?.lastContentLine ?? 0,
+    scannedEndIndex: cursorLine(fileState),
   });
   const fingerprint = await statSessionSource(params.source);
   if (fingerprint === null) {
@@ -360,7 +364,7 @@ export async function scanSessionIngestionSource(params: {
     params.previous?.mtimeMs === fingerprint.mtimeMs &&
     params.previous.size === fingerprint.size &&
     params.previous.contentHash.length > 0 &&
-    params.previous.lastContentLine >= params.previous.lineCount
+    cursorLine(params.previous) >= params.previous.lineCount
   ) {
     return emptyScan("unchanged", params.previous);
   }
@@ -368,16 +372,15 @@ export async function scanSessionIngestionSource(params: {
   // rescan from the start when the completed export shows the prefix changed.
   const previous =
     params.previous && params.previous.contentHash.length > 0 ? params.previous : undefined;
-  const first = await scanSessionEntryLines(
-    params,
+  const previousCursor = cursorLine(previous);
+  const startIndex =
     previous &&
-      !previous.entryIdsHash &&
-      fingerprint &&
-      (previous.size !== fingerprint.size || previous.mtimeMs !== fingerprint.mtimeMs)
+    !previous.entryIdsHash &&
+    fingerprint &&
+    (previous.size !== fingerprint.size || previous.mtimeMs !== fingerprint.mtimeMs)
       ? 0
-      : Math.max(0, previous?.lastContentLine ?? 0),
-    previous,
-  );
+      : Math.max(0, previousCursor);
+  const first = await scanSessionEntryLines(params, startIndex, previous);
   if (!first) {
     // Tolerant readers collapse transient failures to null. The stat boundary
     // above owns absence, so retain any prior checkpoint here.
@@ -404,7 +407,7 @@ export async function scanSessionIngestionSource(params: {
     params.previous.contentHash === terminalState.contentHash &&
     params.previous.entryIdsHash === first.entryIdsHash &&
     params.previous.lineCount === summary.lineCount &&
-    params.previous.lastContentLine >= summary.lineCount
+    previousCursor >= summary.lineCount
   ) {
     return emptyScan("unchanged", params.previous);
   }
@@ -416,12 +419,7 @@ export async function scanSessionIngestionSource(params: {
       previous.contentHash === terminalState.contentHash) ||
       (previous.lineCount < summary.lineCount && summary.prefixHash === previous.contentHash));
   let scan = first;
-  if (
-    !previousSnapshotMatches &&
-    previous &&
-    previous.lastContentLine > 0 &&
-    summary.lineCount > 0
-  ) {
+  if (!previousSnapshotMatches && previous && startIndex > 0 && summary.lineCount > 0) {
     const rescan = await scanSessionEntryLines(params, 0);
     // A transcript that changed between both reads retries from its checkpoint next sweep.
     if (
@@ -433,12 +431,25 @@ export async function scanSessionIngestionSource(params: {
     }
     scan = rescan;
   }
+  const nextCursor = Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity);
+  const preservedBackfill =
+    previousSnapshotMatches && previous.backfillContentLine !== undefined
+      ? Math.min(summary.lineCount, previous.backfillContentLine)
+      : undefined;
+  const preservedDreaming =
+    previousSnapshotMatches &&
+    (previous.entryIdsHash !== undefined ||
+      (previous.size === fileFingerprint.size && previous.mtimeMs === fileFingerprint.mtimeMs))
+      ? Math.min(summary.lineCount, previous.lastContentLine)
+      : 0;
+  const backfillContentLine = isBackfill ? nextCursor : preservedBackfill;
   return {
     status: "scanned",
     candidates: scan.candidates,
     fileState: {
       ...terminalState,
-      lastContentLine: Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity),
+      lastContentLine: isBackfill ? preservedDreaming : nextCursor,
+      ...(backfillContentLine !== undefined ? { backfillContentLine } : {}),
     },
     ...(scan.legacyMatch ? { legacyMatch: scan.legacyMatch } : {}),
     scannedEndIndex: scan.scannedEndIndex,

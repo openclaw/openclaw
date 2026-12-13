@@ -71,6 +71,7 @@ export type SessionIngestionFileState = {
   entryIdsHash?: string;
   /** Consumption cursor within that snapshot; it may trail lineCount. */
   lastContentLine: number;
+  backfillContentLine?: number;
   excludedReason?: string;
 };
 
@@ -159,11 +160,18 @@ export async function readSessionIngestionState(
     const lineCount = asNonNegativeFiniteNumber(Math.floor(Number(file.lineCount))) ?? 0;
     const lastContentLine =
       asNonNegativeFiniteNumber(Math.floor(Number(file.lastContentLine))) ?? 0;
+    const backfillContentLine =
+      typeof file.backfillContentLine === "number"
+        ? asNonNegativeFiniteNumber(Math.floor(file.backfillContentLine))
+        : undefined;
     return {
       contentHash: typeof file.contentHash === "string" ? file.contentHash.trim() : "",
       ...(typeof file.entryIdsHash === "string" ? { entryIdsHash: file.entryIdsHash } : {}),
       lineCount,
       lastContentLine: Math.min(lineCount, lastContentLine),
+      ...(backfillContentLine !== undefined
+        ? { backfillContentLine: Math.min(lineCount, backfillContentLine) }
+        : {}),
       ...(typeof file.excludedReason === "string" && file.excludedReason.trim()
         ? { excludedReason: file.excludedReason.trim() }
         : {}),
