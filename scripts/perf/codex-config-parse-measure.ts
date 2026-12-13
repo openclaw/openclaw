@@ -1,11 +1,3 @@
-/**
- * Codex request config preparation: parse + timeout read + runtime options.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-config-parse-measure.ts
- * --iterations 5000 --samples 5 [--module-dir <baseline app-server source directory>]
- * Synthetic 40-plugin config; live publication and captured config reads interleave.
- * Compare base/candidate with alternating launch order. CPU is untraced; allocation
- * sampling runs separately and includes collected objects. No app-server is spawned.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

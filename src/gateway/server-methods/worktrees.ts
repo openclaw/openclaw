@@ -333,9 +333,8 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       if (params.ifLossless) {
         const removed = await managedWorktrees.removeIfLossless(id, guard);
         readingCleanupStatus = true;
-        const cleanup = (await managedWorktrees.listRegistryRecords()).find(
-          (record) => record.id === id,
-        )?.runEndCleanup;
+        const cleanup = (await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id))
+          ?.runEndCleanup;
         payload = { removed, ...(cleanup ? { cleanup } : {}) };
       } else {
         const result = await managedWorktrees.remove({

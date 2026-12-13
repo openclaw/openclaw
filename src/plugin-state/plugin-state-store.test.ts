@@ -550,7 +550,6 @@ describe("plugin-state-store.errors", () => {
           "a",
         );
         if (failure === "sqlite-step") {
-          // The second native step must take precedence over the first row's decode failure.
           db.exec(`ALTER TABLE plugin_state_entries RENAME TO plugin_state_source;
           CREATE VIEW plugin_state_entries AS SELECT plugin_id, namespace, entry_key,
           CASE WHEN entry_key = 'b' THEN json_extract('invalid SQL JSON', '$') ELSE value_json END AS value_json,
@@ -598,7 +597,6 @@ describe("plugin-state-store.errors", () => {
         const { sync, store } = stores(options);
         const database = openOpenClawStateDatabase({ env: state.env });
         expect(database.path).not.toBe(resolveOpenClawStateSqlitePath());
-        // Seed corrupt storage before any keyed receipt can cache the row.
         database.db
           .prepare(
             "INSERT INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, NULL)",
@@ -686,8 +684,6 @@ describe("plugin-state-store.errors", () => {
     });
     const inspected = openNodeSqliteDatabase(path, { readOnly: true });
     try {
-      // Acquisition can inspect a valid schema before discovering its quarantine.
-      // That refused acquisition must not leave facts usable by the resident owner.
       admitStateSchemaFacts(inspected, path);
       expect(() =>
         openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
@@ -828,7 +824,6 @@ describe("plugin-state-store.retention", () => {
       statements.restore();
     }
 
-    // The final victim ties the protected key; work stays bounded across all 62 victims.
     expect(statements.counts.delete).toBeGreaterThan(0);
     expect(statements.counts.delete).toBeLessThanOrEqual(2);
     expect(store.entries()).toEqual([
