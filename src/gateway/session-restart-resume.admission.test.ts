@@ -11,6 +11,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadExactSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   beginGatewayBootLifecycle,
@@ -49,6 +50,73 @@ import {
   persistRunningSessionsForRestart,
 } from "./session-restart-resume.js";
 import { prepareSessionSystemTurnAuthority } from "./session-system-turn-authority.js";
+
+it("processes saved restart markers after the full inventory read queue drains", async (test) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:restart-after-inventory-overload",
+      sessionId: "restart-after-inventory-overload",
+    };
+    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      resumeAfterRestart: {},
+    });
+    const release = createDeferredCore();
+    const refused = createDeferredCore<WorkerTaskError>();
+    const pool = sessionStoreLane.pool;
+    const blockers = Array.from({ length: 128 }, () =>
+      pool.run(
+        async () => {
+          await release.promise;
+          throw new Error("Synthetic capacity holder released");
+        },
+        { inputBytes: 1, timeoutMs: 60_000 },
+      ),
+    );
+    const holders = Promise.allSettled(blockers);
+    const realRun = pool.run.bind(pool);
+    using _ = vi.spyOn(pool, "run").mockImplementation((input, options) =>
+      realRun(input, options).catch((error: unknown) => {
+        if (error instanceof WorkerTaskError && error.code === "overloaded") {
+          refused.resolve(error);
+        }
+        throw error;
+      }),
+    );
+    const recovery = resumeMarkedSessions({
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    });
+    const outcome = Promise.allSettled([recovery]);
+    try {
+      const error = await withinTest(
+        Promise.race([
+          refused.promise,
+          recovery.then(() => {
+            throw new Error("Restart recovery did not encounter the full inventory queue");
+          }),
+        ]),
+        test.signal,
+      );
+      expect(error.message).toContain("pendingTasks=128 maxPendingTasks=128");
+      expect(error.capacityAvailable).toBeInstanceOf(Promise);
+      expect(pool.getSnapshot().pendingTasks).toBe(128);
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({});
+      release.resolve();
+      await withinTest(recovery, test.signal);
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+      await holders;
+    } finally {
+      release.resolve();
+      await holders;
+      await outcome;
+    }
+  }));
 
 it.for(["aborted", "draining"] as const)(
   "retains restart custody while admission is %s by another restart",

@@ -28,6 +28,10 @@ import {
 import { registerOpenClawStateDatabaseAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import { createStateWorkerMemoryPressureSubscription } from "../../state/openclaw-state-worker-memory-pressure.js";
 import { unwrapSessionTranscriptWorkerReply } from "./session-history-worker-errors.js";
+import {
+  runSessionReadWithCapacityWait,
+  SESSION_READ_CAPACITY_WAIT_MS,
+} from "./session-read-capacity-wait.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import {
   captureSessionStoreReadCandidate,
@@ -500,17 +504,19 @@ export async function prepareSessionStoreCandidatesInWorker(
   clearDatabaseWorkerIdleRetirement(lane);
   lane.pending++;
   try {
-    const reply = await lane.pool.run(
-      () => {
-        lane.native = true;
-        return { kind: "session-target-prepare", request: prepared };
-      },
-      {
-        diagnosticOperation: "session-target-prepare",
-        pointRead,
-        inputBytes,
-        timeoutMs: 60_000,
-      },
+    const reply = await runSessionReadWithCapacityWait(() =>
+      lane.pool.run(
+        () => {
+          lane.native = true;
+          return { kind: "session-target-prepare", request: prepared };
+        },
+        {
+          diagnosticOperation: "session-target-prepare",
+          pointRead,
+          inputBytes,
+          timeoutMs: 60_000,
+        },
+      ),
     );
     const result = unwrapSessionTranscriptWorkerReply(reply);
     if (
@@ -681,14 +687,25 @@ export async function withSessionHistoryWorkerReadCandidates<T>(
         const reply = await runWithAgentDatabaseReadAdmissionTurn(
           admissionPaths,
           () =>
-            lane.pool.run(
-              () => {
-                assertCurrent();
-                dispatched = true;
-                lane.native = true;
-                return input;
-              },
-              { timeoutMs: 60_000, signal, pointRead, inputBytes, diagnosticOperation: input.kind },
+            runSessionReadWithCapacityWait(
+              () =>
+                lane.pool.run(
+                  () => {
+                    assertCurrent();
+                    dispatched = true;
+                    lane.native = true;
+                    return input;
+                  },
+                  {
+                    timeoutMs: 60_000,
+                    signal,
+                    pointRead,
+                    inputBytes,
+                    diagnosticOperation: input.kind,
+                  },
+                ),
+              SESSION_READ_CAPACITY_WAIT_MS,
+              signal,
             ),
           admissionFamilies,
           signal,
