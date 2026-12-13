@@ -4,7 +4,21 @@ import { expect, it } from "vitest";
 import { configureMerge, expectExit, observeMerged } from "./pr-merge-assertions.test-support.js";
 import { createMergeOutcomeFixtureHarness } from "./pr-merge-outcome.test-support.js";
 
-const { fixture, outcomeRef, describePosix } = createMergeOutcomeFixtureHarness();
+const { fixture, reconciledMergeAfterCleanup, outcomeRef, describePosix } =
+  createMergeOutcomeFixtureHarness();
+
+const noPush = { push: false, admin: false, maintain: false };
+
+function sourceDeletes(f: ReturnType<typeof fixture>) {
+  const commands = f.trace().filter((event) => event.event === "start" && event.argv);
+  expect(commands.length).toBeGreaterThan(0);
+  return commands.flatMap(({ argv }) =>
+    argv?.includes("push") &&
+    (argv.includes("--delete") || argv.includes("-d") || argv.some((arg) => /^:[^:]/u.test(arg)))
+      ? [argv]
+      : [],
+  );
+}
 
 describePosix("native merge resource retention", () => {
   it.each(["applied-merged", "applied-open"])(
@@ -250,18 +264,16 @@ describePosix("native merge resource retention", () => {
 
   it("checks deletion policy in the fork head repository rather than the base", () => {
     const f = fixture();
-    configureMerge(f, {
-      retentionSourceRepository: {
-        id: 222,
-        full_name: "fork/repo",
-        html_url: "https://github.com/fork/repo",
-      },
-    });
+    f.fork();
+    const repository = f.state().retentionForkRepository;
+    configureMerge(f, { retentionForkRepository: { ...repository, delete_branch_on_merge: true } });
     const args = ["retention", JSON.stringify(f.state().repo), "123", f.head];
     const refused = f.rest(args);
     expectExit(refused, 65);
     expect(refused.output).toContain("head-branch deletion protection");
-    configureMerge(f, { retentionForkAutoDelete: false });
+    configureMerge(f, {
+      retentionForkRepository: { ...repository, delete_branch_on_merge: false },
+    });
     const admitted = f.rest(args);
     expectExit(admitted);
     expect(JSON.parse(admitted.stdout)).toMatchObject({
@@ -269,6 +281,231 @@ describePosix("native merge resource retention", () => {
       head: f.head,
     });
     expect(f.state().mutations).toBe(0);
+  });
+
+  it("retains a proven fork on direct writer no-push evidence and refuses writer drift", () => {
+    const f = fixture();
+    const fork = f.fork();
+    f.bindWorkflow();
+    f.traceGit();
+    const { retentionForkRepository, operator } = f.state();
+    configureMerge(f, {
+      retentionForkRepository: { ...retentionForkRepository, permissions: noPush },
+    });
+    expectExit(f.retain());
+    expect(f.record()).toMatchObject({
+      version: 2,
+      phase: "retained",
+      retention: {
+        remote: {
+          repository: { id: 222, nameWithOwner: "fork/repo", url: "https://github.com/fork/repo" },
+          ref: "refs/heads/topic",
+          head: f.head,
+          protection: { kind: "fork-writer-no-push", writer: operator },
+        },
+      },
+    });
+    const receipt = f.git(["rev-parse", outcomeRef]);
+    configureMerge(f, { operator: "another-operator" });
+    expectExit(f.complete(receipt), 1);
+    expect(f.git(["rev-parse", outcomeRef])).toBe(receipt);
+    expect(f.state()).toMatchObject({ posts: 1, mutations: 1 });
+    expect(f.git(["--git-dir=" + fork, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+    expect(existsSync(f.worktree)).toBe(true);
+    expect(sourceDeletes(f)).toEqual([]);
+  });
+
+  it("does not dispatch after the merge writer gains push access at intent", () => {
+    const f = fixture();
+    const fork = f.fork();
+    f.bindWorkflow();
+    f.traceGit();
+    configureMerge(f, {
+      retentionForkRepository: { ...f.state().retentionForkRepository, permissions: noPush },
+      grantForkPushAtIntent: true,
+    });
+    expectExit(f.retain(), 1);
+    expect(f.record()).toMatchObject({ version: 2, phase: "intent", accepted: false });
+    expect(f.state()).toMatchObject({ posts: 0, mutations: 0 });
+    expect(f.git(["--git-dir=" + fork, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+    expect(sourceDeletes(f)).toEqual([]);
+  });
+
+  it("refuses a new default fork before recording intent and directs explicit retention", () => {
+    const f = fixture();
+    const fork = f.fork();
+    f.traceGit();
+    const result = expectExit(f.run(), 1);
+    expect(result.output).toContain("--retain-resources");
+    expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
+    expect(f.state()).toMatchObject({ posts: 0, mutations: 0 });
+    expect(f.git(["--git-dir=" + fork, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+    expect(existsSync(f.worktree)).toBe(true);
+    expect(sourceDeletes(f)).toEqual([]);
+  });
+
+  it("completes a legacy receipt without requiring the contributor branch to be absent", () => {
+    const f = reconciledMergeAfterCleanup();
+    expect(f.record()).toMatchObject({ version: 1, phase: "merged" });
+    const fork = f.fork();
+    f.traceGit();
+    const receipt = f.git(["rev-parse", outcomeRef]);
+    const metadata = f.state().retentionForkRepository;
+    configureMerge(f, { retentionForkRepository: { ...metadata, node_id: "R_different" } });
+    expectExit(f.complete(receipt), 1);
+    expect(f.git(["rev-parse", outcomeRef])).toBe(receipt);
+    expect(f.state()).toMatchObject({ posts: 0, mutations: 1 });
+    configureMerge(f, { retentionForkRepository: metadata });
+    expectExit(f.complete(receipt));
+    expect(f.record().phase).toBe("complete");
+    expect(f.state()).toMatchObject({ posts: 1, mutations: 1 });
+    expect(f.git(["--git-dir=" + fork, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+    expect(sourceDeletes(f)).toEqual([]);
+  });
+
+  it("does not issue a deletion when ownership becomes ambiguous after the completion comment", () => {
+    const f = fixture();
+    const fork = f.fork();
+    const { retentionForkRepository: source, repoAuthority: base } = f.state();
+    configureMerge(f, {
+      retentionSourceRepository: null,
+      retentionSourceAfterComment: { ...source, node_id: base.node_id },
+    });
+    f.traceGit();
+    const result = expectExit(f.run());
+    expect(result.output).toContain("completion pending");
+    expect(f.record().phase).toBe("commented");
+    expect(f.state()).toMatchObject({ posts: 1, mutations: 1 });
+    for (const remote of [f.remote, fork]) {
+      expect(f.git(["--git-dir=" + remote, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+    }
+    expect(sourceDeletes(f)).toEqual([]);
+  });
+
+  it.each(["admission", "completion comment"])(
+    "does not delete either same-SHA branch when the PR ref changes during %s",
+    (boundary) => {
+      const f = fixture();
+      const other = "other-topic";
+      const remote = "--git-dir=" + f.remote;
+      f.git([remote, "update-ref", `refs/heads/${other}`, f.head]);
+      f.traceGit();
+      if (boundary === "admission") {
+        configureMerge(f, { observations: [{ pr: { headRefName: other } }] });
+        const result = expectExit(f.run(), 1);
+        expect(result.output).toContain("acquired same-repository PR head");
+        expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
+        expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });
+      } else {
+        configureMerge(f, { headRefNameAfterComment: other });
+        const result = expectExit(f.run());
+        expect(result.output).toContain("completion pending");
+        expect(f.record().phase).toBe("commented");
+        expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
+      }
+      expect(f.state().pr.headRefName).toBe(other);
+      for (const branch of ["topic", other]) {
+        expect(f.git([remote, "rev-parse", `refs/heads/${branch}`])).toBe(f.head);
+      }
+      expect(sourceDeletes(f)).toEqual([]);
+    },
+  );
+
+  it("still deletes the exact same-repository head with its lease", () => {
+    const f = fixture();
+    f.traceGit();
+    expectExit(f.run());
+    expect(f.record().phase).toBe("complete");
+    const deletions = sourceDeletes(f);
+    expect(deletions).toHaveLength(1);
+    expect(deletions[0]).toContain(`--force-with-lease=refs/heads/topic:${f.head}`);
+    expect(f.git(["--git-dir=" + f.remote, "for-each-ref", "refs/heads/topic"])).toBe("");
+  });
+
+  it("requires direct writer evidence, not a pooled reader or a malformed policy", () => {
+    const f = fixture();
+    f.fork();
+    const repository = f.state().retentionForkRepository;
+    const args = ["retention", JSON.stringify(f.state().repo), "123", f.head];
+    const invalid = [
+      {},
+      { permissions: { push: false } },
+      { permissions: { ...noPush, push: true } },
+      { permissions: { ...noPush, admin: true } },
+      { permissions: { ...noPush, maintain: true } },
+      { permissions: { ...noPush, push: "false" } },
+      { permissions: noPush, delete_branch_on_merge: true },
+      { permissions: noPush, delete_branch_on_merge: null },
+      { permissions: noPush, delete_branch_on_merge: "false" },
+    ];
+    for (const evidence of invalid) {
+      configureMerge(f, {
+        retentionForkRepository: { ...repository, ...evidence },
+        retentionForkPooledPermissions: noPush,
+      });
+      expectExit(f.rest(args), 65);
+    }
+    configureMerge(f, {
+      retentionSourceRepository: null,
+      retentionAutoDelete: undefined,
+      repoAuthority: { ...f.state().repoAuthority, permissions: noPush },
+    });
+    expectExit(f.rest(args), 65);
+    expect(f.state()).toMatchObject({ posts: 0, mutations: 0 });
+  });
+
+  it("rejects inconsistent PR, base, head and independently fetched fork identities", () => {
+    const f = fixture();
+    f.fork();
+    const { repo, repoAuthority: base, pr, retentionForkRepository: fork } = f.state();
+    const args = ["retention", JSON.stringify(repo), "123", f.head];
+    const source = { ...fork };
+    const metadata = { ...fork, delete_branch_on_merge: false };
+    configureMerge(f, { retentionForkRepository: metadata });
+    expectExit(f.rest(args));
+    const changes = [
+      { pr: { number: 124 } },
+      { pr: { id: "" } },
+      { pr: { url: repo.url + "/pull/124" } },
+      { pr: { headRefOid: f.base } },
+      { retentionBaseRepository: { ...base, node_id: "R_otherBase" } },
+      { retentionBaseRepository: { ...base, id: undefined } },
+      { retentionBaseRepository: { ...base, id: 333 } },
+      { retentionBaseRepository: { ...base, full_name: "fork/repo" } },
+      { retentionBaseRepository: { ...base, html_url: fork.html_url } },
+      { retentionSourceRepository: { ...source, id: base.id } },
+      { retentionSourceRepository: { ...source, node_id: base.node_id } },
+      {
+        retentionSourceRepository: {
+          ...source,
+          full_name: base.full_name,
+          html_url: base.html_url,
+        },
+      },
+      { retentionSourceRepository: { ...source, node_id: undefined } },
+      { retentionSourceRepository: { ...source, fork: false } },
+      { retentionForkRepository: { ...metadata, fork: undefined } },
+      { retentionForkRepository: { ...metadata, id: 333 } },
+      { retentionForkRepository: { ...metadata, node_id: "R_otherFork" } },
+      { retentionForkRepository: { ...metadata, full_name: base.full_name } },
+      { retentionForkRepository: { ...metadata, html_url: base.html_url } },
+    ];
+    const unexpected = [];
+    for (const change of changes) {
+      configureMerge(f, {
+        retentionBaseRepository: null,
+        retentionSourceRepository: source,
+        retentionForkRepository: metadata,
+        ...change,
+        pr: { ...pr, ...change.pr },
+      });
+      const result = f.rest(args);
+      if (result.status !== 65) {
+        unexpected.push({ change, status: result.status, output: result.output });
+      }
+    }
+    expect(unexpected).toEqual([]);
+    expect(f.state()).toMatchObject({ posts: 0, mutations: 0 });
   });
 
   it.each(["metadata", "phase", "unknown"])(

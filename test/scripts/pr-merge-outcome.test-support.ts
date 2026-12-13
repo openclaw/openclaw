@@ -183,6 +183,7 @@ export function createMergeOutcomeFixtureHarness() {
         owner: { login: "fixture", type: "User" },
         full_name: "fixture/repo",
         html_url: "https://github.com/fixture/repo",
+        fork: false,
         permissions: { admin: true },
         squash_merge_commit_title: "PR_TITLE",
         squash_merge_commit_message: "PR_BODY",
@@ -340,9 +341,22 @@ export function createMergeOutcomeFixtureHarness() {
       },
       review: true,
       ready: true,
+      retentionBaseRepository: null as Record<string, unknown> | null,
+      retentionSourceAfterComment: null as Record<string, unknown> | null,
+      headRefNameAfterComment: "",
       retentionSourceRepository: null as Record<string, unknown> | null,
-      retentionForkAutoDelete: true,
-      retentionAutoDelete: false,
+      retentionForkRepository: {
+        id: 222,
+        node_id: "R_fixtureFork",
+        full_name: "fork/repo",
+        name: "repo",
+        owner: { login: "fork", type: "User" },
+        html_url: "https://github.com/fork/repo",
+        fork: true,
+      } as Record<string, unknown>,
+      grantForkPushAtIntent: false,
+      retentionForkPooledPermissions: { push: true, admin: true, maintain: true },
+      retentionAutoDelete: false as boolean | undefined,
       retentionProtected: false,
       retentionBypass: false,
       retentionRuleset: false,
@@ -424,6 +438,8 @@ const quota=()=>{
 };
 const postComment=(body)=>{
   s.posts++;
+  if(s.retentionSourceAfterComment) s.retentionSourceRepository=s.retentionSourceAfterComment;
+  if(s.headRefNameAfterComment) s.pr.headRefName=s.headRefNameAfterComment;
   if(s.cleanup==="absent") git(["push","-q","origin",":refs/heads/topic"]);
   if(s.cleanup==="advanced") {
     s.cleanupHead=git(["commit-tree",git(["rev-parse",s.pr.headRefOid+"^{tree}"]),"-p",s.pr.headRefOid],"Branch advance\\n");
@@ -542,8 +558,15 @@ if(securityResponse()) {
 else if(args[0]==="browse") out(s.repo.url);
 else if(args[0]==="repo") out(args.includes("--jq")?s.repo.nameWithOwner:s.repo);
 else if(args[0]==="api"&&args.includes("rate_limit")) out({resources:{graphql:{remaining:0,limit:5000,reset:1900000000},core:{remaining:4999,limit:5000,reset:1900000000}}});
-else if(args[0]==="api"&&args.includes("repos/fork/repo")) out({...s.retentionSourceRepository,delete_branch_on_merge:s.retentionForkAutoDelete});
-else if(args[0]==="api"&&args.some(arg=>new RegExp("^repos/[^/]+/[^/]+$").test(arg))) {
+else if(args[0]==="api"&&args.includes("repos/fork/repo")) {
+  const writer=route==="direct"&&args.includes("--include");
+  if(writer&&s.grantForkPushAtIntent&&git(["for-each-ref","--format=%(refname)","refs/openclaw/pr-merge-outcomes/123"])) {
+    s.retentionForkRepository.permissions.push=true;
+  }
+  const meta=writer?s.retentionForkRepository:{...s.retentionForkRepository,permissions:s.retentionForkPooledPermissions};
+  out(args.includes("--include")?"HTTP/2.0 200 OK\\n\\n"+JSON.stringify(meta):meta);
+}
+else if(args[0]==="api"&&args.includes("repos/fixture/repo")) {
   if(!args.includes("Cache-Control: max-age=0")) fail("missing live repository header");
   if(!args.includes("--hostname")) fail("missing repository hostname");
   if(s.repoAuthorityUnavailable) fail("repository metadata unavailable");
@@ -643,7 +666,7 @@ else if(args[0]==="api"&&args.includes("repos/fixture/repo/pulls/123")) {
     state:s.pr.state==="OPEN"?"open":"closed",merged:s.pr.state==="MERGED",merged_at:s.pr.state==="MERGED"?"2026-09-20T00:00:00Z":null,
     merge_commit_sha:s.pr.mergeCommit?.oid??null,draft:s.pr.isDraft,stack:s.stack,
     auto_merge:s.pr.autoMergeRequest?{merge_method:s.pr.autoMergeRequest.mergeMethod.toLowerCase()}:null,
-    head:{sha:s.pr.headRefOid,ref:s.pr.headRefName,repo:s.retentionSourceRepository??(s.priorCi.enabled?{...s.repoAuthority,...s.priorCi.sourceRepository}:s.repoAuthority)},base:{ref:s.pr.baseRefName,sha:main(),repo:s.repoAuthority},
+    head:{sha:s.pr.headRefOid,ref:s.pr.headRefName,repo:s.retentionSourceRepository??(s.priorCi.enabled?{...s.repoAuthority,...s.priorCi.sourceRepository}:s.repoAuthority)},base:{ref:s.pr.baseRefName,sha:main(),repo:s.retentionBaseRepository??s.repoAuthority},
     user:{id:1001,login:s.pr.author.login,type:s.pr.author.__typename},created_at:"2026-09-20T00:00:00Z",changed_files:securityFiles().length,
     mergeable:pendingDispatchProjection?null:s.pr.mergeable==="UNKNOWN"?null:s.pr.mergeable==="MERGEABLE",
     mergeable_state:pendingDispatchProjection?"unknown":s.pooledMergeBlocked&&!args.includes("--include")?"blocked":s.pr.mergeStateStatus.toLowerCase()};
@@ -680,7 +703,8 @@ else if(args[0]==="api"&&args.includes("repos/fixture/repo/git/ref/heads/main"))
   if(s.pr.state==="MERGED"&&s.restAdvanceMain) {s.restAdvanceMain=false;advanceMain();}
 }
 else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/branches/topic","repos/fork/repo/branches/topic"].includes(arg))) {
-  out({name:"topic",commit:{sha:git(["--git-dir="+process.env.FIXTURE_REMOTE,"rev-parse","topic"])},protected:s.retentionProtected});
+  const remote=args.includes("repos/fork/repo/branches/topic")?process.env.FIXTURE_FORK_REMOTE:process.env.FIXTURE_REMOTE;
+  out({name:"topic",commit:{sha:git(["--git-dir="+remote,"rev-parse","topic"])},protected:s.retentionProtected});
 }
 else if(args[0]==="api"&&args.includes("repos/fixture/repo/rules/branches/topic?per_page=100")) out([s.retentionRuleset?[{type:"deletion",ruleset_source_type:"Repository",ruleset_source:"fixture/repo",ruleset_id:42}]:[]]);
 else if(args[0]==="api"&&args.includes("repos/fixture/repo/rulesets/42")&&s.retentionRuleset) {
@@ -770,6 +794,11 @@ else if(args[0]==="pr"&&args[1]==="view") {
   if(fields.includes("headRefName")&&!fields.includes("headRefOid")) fail("missing live cleanup metadata");
   const pr={...s.pr,changedFiles:0,files:[],baseRefOid:main(),baseRepository:s.repoGraphql,
     headRepository:{id:s.repoGraphql.id,name:"repo",nameWithOwner:"fixture/repo",url:s.repo.url},headRepositoryOwner:{login:"fixture"}};
+  if(s.retentionSourceRepository) {
+    const head=s.retentionSourceRepository;
+    pr.headRepository={id:head.node_id,name:head.name,nameWithOwner:head.full_name,url:head.html_url};
+    pr.headRepositoryOwner=head.owner;
+  }
   if(route==="path"&&s.stale) {pr.state="OPEN";pr.mergeCommit=null;}
   if(args.includes("--jq")) {const q=args[args.indexOf("--jq")+1];out(q===".state"?pr.state:q===".mergeCommit.oid"?pr.mergeCommit?.oid??"null":pr.url);}
   else out(pr);
@@ -1104,6 +1133,7 @@ fi
       FIXTURE_ROOT: root,
       FIXTURE_REPO: repo,
       FIXTURE_REMOTE: remote,
+      FIXTURE_FORK_REMOTE: join(root, "fork.git"),
       FIXTURE_SCRIPTS: scripts,
       FIXTURE_GH: gh,
       FIXTURE_GH_BIN: join(bin, "gh"),
@@ -1116,7 +1146,6 @@ fi
       FIXTURE_DISPATCH_BODY: "",
       OPENCLAW_PR_MERGE_METHOD: "squash",
       OPENCLAW_PR_STRICT_DRIFT: "",
-      // Only partial-clone cases consume trace evidence to reject implicit hydration.
       GIT_TRACE2_EVENT: promisor ? tracePath : undefined,
     };
     const run = (
@@ -1306,6 +1335,19 @@ fi
           { cwd: repo, env, input, encoding: "utf8" },
         );
         return { ...result, output: result.stdout + result.stderr };
+      },
+      traceGit: () => {
+        env.GIT_TRACE2_EVENT = tracePath;
+      },
+      fork: () => {
+        const fork = env.FIXTURE_FORK_REMOTE;
+        git(["init", "-q", "--bare", fork]);
+        git(["push", "-q", fork, `${head}:refs/heads/topic`]);
+        git(["config", `url.file://${fork}.insteadOf`, "https://github.com/fork/repo.git"]);
+        const next = state();
+        next.retentionSourceRepository = { ...next.retentionForkRepository };
+        save(next);
+        return fork;
       },
       bindWorkflow: () => {
         env.FIXTURE_WORKFLOW_BINDING = "true";

@@ -145,6 +145,11 @@ merge_outcome_init() {
 merge_outcome_jq_definitions() {
   printf '%s\n' '
     def oid: type == "string" and test("^[0-9a-f]{40}$");
+    def fork_repository($base):
+      (.id | type == "number" and floor == . and . > 0) and (.id | tostring) != ($base.id | tostring) and
+      (.nameWithOwner | test("\\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\\z")) and
+      (.nameWithOwner | ascii_downcase) != ($base.nameWithOwner | ascii_downcase) and
+      .url == (($base.url | rtrimstr($base.nameWithOwner)) + .nameWithOwner);
     def valid_pending_proof_acceptance:
       if has("pendingProofAcceptance") then . as $record |
         (.pendingProofAcceptance |
@@ -234,9 +239,13 @@ merge_outcome_load_local() {
             (.remote | keys == ["head","protection","ref","repository"] and .head == $record.head and
               (.ref | type == "string" and startswith("refs/heads/")) and
               (.repository | keys == ["id","nameWithOwner","url"]) and
-              (.protection | . == {kind:"auto-delete-disabled"} or . == {kind:"classic"} or
+              (.repository as $remote | .protection |
+                . == {kind:"auto-delete-disabled"} or . == {kind:"classic"} or
                 (keys == ["kind","ruleset"] and .kind == "ruleset" and
-                  (.ruleset | type == "number" and floor == . and . > 0)))))
+                  (.ruleset | type == "number" and floor == . and . > 0)) or
+                (keys == ["kind","writer"] and .kind == "fork-writer-no-push" and
+                  (.writer | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9_-]*(?:\\[bot\\])?\\z")) and
+                  ($remote | fork_repository($record.repo))))))
         end;
       select(retention and ($repo == null or .repo == $repo) and .pr == $pr and .base == "main" and
         (.prId | type == "string" and length > 0) and (.head | oid) and (.main | oid) and
@@ -1571,13 +1580,30 @@ merge_outcome_post_comment() {
   merge_outcome_write "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c '.phase="commented"')"
 }
 
-merge_outcome_head_branch() {
-  local pr="$1" head_json
-  head_json=$(pr_gh_plain pr view "$pr" --repo "$MERGE_REPO_URL" --json headRefOid,headRefName,headRepository,headRepositoryOwner) || return 1
-  MERGE_HEAD_REF=$(printf '%s\n' "$head_json" | jq -er --arg head "$(merge_outcome_receipt_head)" \
-    'select(.headRefOid == $head) | .headRefName | select(type == "string" and length > 0)') || return 1
-  MERGE_HEAD_REPO=$(printf '%s\n' "$head_json" | jq -er '.headRepositoryOwner.login + "/" + .headRepository.name | select(test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))') || return 1
-  pr_git check-ref-format "refs/heads/$MERGE_HEAD_REF"
+merge_outcome_same_repository_ref() {
+  local pr="$1" head="$2" current ref
+  current=$(read_pr_observation "$pr") || return 1
+  ref=$(jq -er --argjson entry "$MERGE_ENTRY_OBSERVATION" --argjson repo "$MERGE_REPO" --argjson pr "$pr" --arg head "$head" '
+    def identity: {number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,isCrossRepository};
+    .baseRepository as $base |
+    select(identity == ($entry | identity) and .number == $pr and .url == ($repo.url + "/pull/" + ($pr | tostring)) and
+      ($base | {id,nameWithOwner,url} == $repo or {id:.databaseId,nameWithOwner,url} == $repo) and
+      ($base.id | type == "string" and length > 0) and .baseRefName == "main" and .isCrossRepository == false and
+      (.headRepository | {id,nameWithOwner,url}) == ($base | {id,nameWithOwner,url}) and .headRefOid == $head and
+      .headRefName != .baseRefName and (.headRefName | type == "string" and length > 0 and (test("[[:cntrl:]]") | not))) |
+    "refs/heads/" + .headRefName' <<< "$current") || return 1
+  pr_git check-ref-format "$ref" && printf '%s\n' "$ref"
+}
+
+merge_outcome_matches_acquired_head() {
+  jq -e --argjson entry "$MERGE_ENTRY_OBSERVATION" '
+    .head == $entry.headRefOid and .ref == ("refs/heads/" + $entry.headRefName) and
+    .repository.nameWithOwner == $entry.headRepository.nameWithOwner and .repository.url == $entry.headRepository.url and
+    ($entry.headRepository.id | type == "string" and length > 0) and
+    ($entry.isCrossRepository == ($entry.headRepository.id != $entry.baseRepository.id)) and
+    ($entry.isCrossRepository == (.repository.id != $entry.baseRepository.databaseId)) and
+    .repositoryNodeId == $entry.headRepository.id
+  ' <<< "$1" >/dev/null
 }
 
 merge_retention_resources() {
@@ -1601,9 +1627,10 @@ merge_retention_resources() {
     refs=$(printf '%s\n' "$refs" | jq -c --arg branch "$branch" --arg oid "$oid" '.[$branch] = (if $oid == "" then null else $oid end)') || return 1
   done
   remote=$(merge_rest retention "$pr" "$head") || return 1
+  merge_outcome_matches_acquired_head "$remote" || { merge_outcome_stop "retention no longer matches the acquired PR head repository or ref"; return 1; }
   jq -cn --argjson remote "$remote" --argjson refs "$refs" --arg head "$native_head" --arg tree "$native_tree" \
     --arg identity "$native_identity" --arg binding "$binding" --arg ref "refs/openclaw/pr-workflow-bindings/$pr" \
-    '{remote:$remote,localRefs:$refs,nativeHead:$head,nativeTree:$tree,nativeIdentity:$identity,binding:{ref:$ref,oid:$binding}}'
+    '{remote:($remote | del(.repositoryNodeId)),localRefs:$refs,nativeHead:$head,nativeTree:$tree,nativeIdentity:$identity,binding:{ref:$ref,oid:$binding}}'
 }
 
 merge_retention_verify() {
@@ -1639,7 +1666,7 @@ merge_retention_complete() {
 }
 
 merge_outcome_require_cleanup_absent() {
-  local pr="$1" root worktrees branch ref_status=0
+  local pr="$1" root worktrees branch head ref remote ref_status=0
   root=$(repo_root) || return 1
   worktrees=$(pr_git worktree list --porcelain) || return 1
   if [ -e "$root/.worktrees/pr-$pr" ] || [ -L "$root/.worktrees/pr-$pr" ] ||
@@ -1647,14 +1674,22 @@ merge_outcome_require_cleanup_absent() {
     echo "Completion requires the native worktree to be absent; inspect its ownership before cleanup." >&2
     return 1
   fi
-  merge_outcome_head_branch "$pr" || return 1
   for branch in "temp/pr-$pr" "pr-$pr" "pr-$pr-prep"; do
     ref_status=0
     pr_git show-ref --verify --quiet "refs/heads/$branch" || ref_status=$?
     [ "$ref_status" -eq 1 ] || { echo "Completion requires local branch $branch to be absent; no deletion attempted." >&2; return 1; }
   done
+  head=$(merge_outcome_receipt_head) || return 1
+  if jq -e '.isCrossRepository == true' <<< "$MERGE_ENTRY_OBSERVATION" >/dev/null; then
+    remote=$(merge_rest head-ownership "$pr" "$head") &&
+      jq -e '.ownership == "fork"' <<< "$remote" >/dev/null && merge_outcome_matches_acquired_head "$remote" || {
+        merge_outcome_stop "cannot verify the original contributor fork; completion remains pending"; return 1;
+      }
+    return 0
+  fi
+  ref=$(merge_outcome_same_repository_ref "$pr" "$head") || { merge_outcome_stop "cannot verify exact PR head ownership; never delete a fork branch"; return 1; }
   ref_status=0
-  pr_remote_branch_sha "https://$MERGE_REPO_HOST/$MERGE_HEAD_REPO.git" "$MERGE_HEAD_REF" >/dev/null || ref_status=$?
+  pr_remote_branch_sha "$MERGE_REPO_URL.git" "${ref#refs/heads/}" >/dev/null || ref_status=$?
   [ "$ref_status" -eq 2 ] || { echo "Completion requires authoritative remote branch absence; no deletion attempted." >&2; return 1; }
 }
 
@@ -1669,7 +1704,7 @@ merge_complete() {
   local pr="$1" expected_oid="$2" phase body="" audit
   local MERGE_OUTCOME_REF MERGE_OUTCOME_OID MERGE_OUTCOME_RECORD MERGE_REPO
   local MERGE_REPO_URL MERGE_REPO_HOST MERGE_REPO_NAME MERGE_OBSERVATION MERGE_ENTRY_OBSERVATION
-  local MERGE_HEAD_REF MERGE_HEAD_REPO MERGE_COMPLETION_COMMENT_URL
+  local MERGE_COMPLETION_COMMENT_URL
   merge_outcome_init "$pr" || return 1
   if [ "$MERGE_OUTCOME_OID" != "$expected_oid" ] ||
     ! printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e '.phase != "intent"' >/dev/null; then
@@ -1725,6 +1760,7 @@ merge_complete() {
 
 merge_outcome_print_cleanup_guidance() {
   local pr="$1"
+  echo "Never delete a contributor fork branch: delayed completion checks remote absence only for a verified same-repository head."
   echo "After checking ownership and releasing the checkout's session cwd, run from the persistent checkout with a qualified wrapper."
   echo "Replace the placeholder path with its absolute path. See docs/reference/scripts/merge-recovery.md#delayed-completion."
   printf '/path/to/qualified-checkout/scripts/pr gc --pr %s &&\n' "$pr"

@@ -1120,6 +1120,10 @@ merge_run() {
     recovery_actor=$(pr_gh_writer_login "$MERGE_REPO_HOST") || return 1
     [ -n "$recovery_actor" ] || { merge_outcome_stop "cannot identify the operator recovery actor"; return 1; }
   fi
+  if [ "$retain_resources" != true ] && ! merge_outcome_same_repository_ref "$pr" "$PREP_HEAD_SHA" >/dev/null; then
+    merge_outcome_stop "cannot verify the acquired same-repository PR head; fork branches require explicit --retain-resources for a new immediate squash intent. No merge request sent by this attempt."
+    return 1
+  fi
   # Ordinary squash has one final authority observation before intent.
   # Special routes retain their separate admission and admin authority windows.
   if [ "$route" != immediate ] || [ "$merge_method" != squash ]; then
@@ -1315,10 +1319,6 @@ merge_run() {
     fi
     GIT_NO_LAZY_FETCH=1 verify_prep_branch_matches_prepared_head "$pr" "$LOCAL_PREP_HEAD_SHA" || return 1
   fi
-  if [ "$route" = admin ] && [ "$(pr_merge_now)" -ge "$authority_deadline" ]; then
-    merge_outcome_stop "admin authority deadline expired before intent/dispatch"
-    return 1
-  fi
   local intent attempt
   if [ "$retain_resources" = true ]; then
     [ "$route" = immediate ] || { merge_outcome_stop "retention requires ordinary immediate routing; admin, auto-merge and queues are unsupported"; return 1; }
@@ -1402,6 +1402,10 @@ merge_run() {
   if [ -n "$stale_head_retirement" ]; then
     intent=$(printf '%s\n' "$intent" | jq -c --argjson retirement "$stale_head_retirement" '.recovery.staleHeadRetirement=$retirement') || return 1
   fi
+  if [ "$route" = admin ] && [ "$(pr_merge_now)" -ge "$authority_deadline" ]; then
+    merge_outcome_stop "admin authority deadline expired before intent/dispatch"
+    return 1
+  fi
   mark_pr_operation_side_effects_started
   MERGE_ADMISSION_ACTIVE=false
   if [ -n "$legacy_directory" ]; then
@@ -1474,23 +1478,24 @@ merge_run() {
 
   # Only this uninterrupted completion path owns cleanup. The exact-head lease
   # protects advanced/different-head recreations, but cannot detect same-SHA recreation.
-  local MERGE_HEAD_REF MERGE_HEAD_REPO cleanup_complete=true
-  if merge_outcome_head_branch "$pr"; then
+  local cleanup_head cleanup_ref cleanup_complete=true
+  cleanup_head=$(merge_outcome_receipt_head) || return 1
+  if ! cleanup_ref=$(merge_outcome_same_repository_ref "$pr" "$cleanup_head"); then
+    cleanup_complete=false
+    echo "Warning: remote cleanup pending; unable to verify the acquired same-repository PR head. No remote deletion attempted."
+  else
     local cleanup_error ref_status=0
-    if ! cleanup_error=$(pr_git push --force-with-lease="refs/heads/$MERGE_HEAD_REF:$PREP_HEAD_SHA" \
-      "https://$MERGE_REPO_HOST/$MERGE_HEAD_REPO.git" ":refs/heads/$MERGE_HEAD_REF" 2>&1); then
+    if ! cleanup_error=$(pr_git push --force-with-lease="$cleanup_ref:$cleanup_head" \
+      "$MERGE_REPO_URL.git" ":$cleanup_ref" 2>&1); then
       # GitHub may already have deleted the branch, or the delete response was
       # lost. Only a successful advertisement with no exact ref proves absence.
-      pr_remote_branch_sha "https://$MERGE_REPO_HOST/$MERGE_HEAD_REPO.git" "$MERGE_HEAD_REF" >/dev/null || ref_status=$?
+      pr_remote_branch_sha "$MERGE_REPO_URL.git" "${cleanup_ref#refs/heads/}" >/dev/null || ref_status=$?
       if [ "$ref_status" -ne 2 ]; then
         cleanup_complete=false
-        echo "Warning: remote cleanup pending; branch changed or inaccessible. Inspect $MERGE_HEAD_REPO:$MERGE_HEAD_REF; never delete it by name without verifying ownership."
+        echo "Warning: remote cleanup pending; branch changed or inaccessible. Inspect $MERGE_REPO_NAME:$cleanup_ref; never delete it by name without verifying ownership."
         printf '%s\n' "$cleanup_error" >&2
       fi
     fi
-  else
-    cleanup_complete=false
-    echo "Warning: remote cleanup pending; unable to verify head branch metadata."
   fi
   local root
   root=$(repo_root)

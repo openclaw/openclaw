@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isDirectRunUrl } from "../lib/direct-run.mjs";
 import { parseGithubResponse } from "./gh-api-preflight.mjs";
-import { execPrGh, execPrGhAsync, execPrGhJson } from "./github.mjs";
+import { execPrGh, execPrGhAsync, execPrGhJson, writerLogin } from "./github.mjs";
 
 const OID = /^[0-9a-f]{40}$/;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -99,33 +99,96 @@ function read(repo, endpoint, paginate = false) {
   );
 }
 
-function readRetentionEvidence(repo, pr, head) {
+function readHeadOwnership(repo, pr, head) {
   const current = read(repo, `/pulls/${pr}`);
-  requireEvidence(current.head?.sha === head, "retention PR head changed");
-  const source = current.head.repo;
-  const headRepo = parseMergeRepository(
-    JSON.stringify({
-      id: source?.id,
-      nameWithOwner: source?.full_name,
-      url: source?.html_url,
-    }),
+  const base = current?.base?.repo;
+  const source = current?.head?.repo;
+  requireEvidence(
+    current?.number === pr &&
+      nonemptyString(current.node_id) &&
+      current.html_url === `${repo.url}/pull/${pr}` &&
+      current.base?.ref === "main" &&
+      positiveInteger(base?.id) &&
+      nonemptyString(base.node_id) &&
+      (repo.id === base.id || repo.id === base.node_id) &&
+      base.full_name === repo.nameWithOwner &&
+      base.html_url === repo.url &&
+      current.head?.sha === head &&
+      nonemptyString(current.head.ref) &&
+      positiveInteger(source?.id) &&
+      nonemptyString(source.node_id),
+    "PR head or base repository identity changed",
   );
-  requireEvidence(headRepo.host === repo.host, "retention head repository host changed");
-  const branchName = current.head.ref;
-  requireEvidence(nonemptyString(branchName), "retention branch identity unavailable");
+  const canonicalBase = read(repo, "");
+  requireEvidence(
+    canonicalBase?.id === base.id &&
+      canonicalBase.node_id === base.node_id &&
+      canonicalBase.full_name === repo.nameWithOwner &&
+      canonicalBase.html_url === repo.url,
+    "canonical base repository identity changed",
+  );
+  const repository = { id: source.id, nameWithOwner: source.full_name, url: source.html_url };
+  const headRepo = parseMergeRepository(JSON.stringify(repository));
+  const same = source.id === base.id;
+  requireEvidence(
+    headRepo.host === repo.host &&
+      new URL(headRepo.url).pathname === `/${headRepo.nameWithOwner}` &&
+      (source.node_id === base.node_id) === same &&
+      (source.full_name.toLowerCase() === base.full_name.toLowerCase()) === same &&
+      (!same || (source.html_url === base.html_url && current.head.ref !== current.base.ref)),
+    "inconsistent head repository ownership",
+  );
+  let metadata = canonicalBase;
+  if (!same) {
+    const response = parseGithubResponse(
+      execPrGh(apiArgs(headRepo, "", ["--include"]), { encoding: "utf8" }, "plain"),
+    );
+    metadata = repositoryAuthority(headRepo, response);
+    requireEvidence(
+      metadata.node_id === source.node_id && source.fork === true && metadata.fork === true,
+      "contributor fork identity unavailable",
+    );
+  }
+  return {
+    remote: {
+      repository,
+      repositoryNodeId: source.node_id,
+      ref: `refs/heads/${current.head.ref}`,
+      head,
+    },
+    ownership: same ? "same" : "fork",
+    headRepo,
+    branchName: current.head.ref,
+    metadata,
+  };
+}
+
+function readRetentionEvidence(repo, pr, head) {
+  const { remote, ownership, headRepo, branchName, metadata } = readHeadOwnership(repo, pr, head);
   const branchPath = `/branches/${encodeURIComponent(branchName)}`;
-  const metadata = read(headRepo, "");
   const branch = read(headRepo, branchPath);
   requireEvidence(
-    metadata.id === headRepo.id &&
-      metadata.full_name === headRepo.nameWithOwner &&
-      branch.name === branchName &&
-      branch.commit?.sha === head &&
-      typeof metadata.delete_branch_on_merge === "boolean",
+    branch.name === branchName && branch.commit?.sha === head,
     "retention repository or branch changed",
   );
   let protection = { kind: "auto-delete-disabled" };
-  if (metadata.delete_branch_on_merge) {
+  if (ownership === "fork" && !Object.hasOwn(metadata, "delete_branch_on_merge")) {
+    const permissions = metadata.permissions;
+    requireEvidence(
+      permissions?.push === false && permissions.admin === false && permissions.maintain === false,
+      "cannot verify the merge writer has no write access to the fork",
+    );
+    const writer = writerLogin(repo.host);
+    requireEvidence(
+      /^[A-Za-z0-9][A-Za-z0-9_-]*(?:\[bot\])?$/.test(writer),
+      "invalid retention writer",
+    );
+    protection = { kind: "fork-writer-no-push", writer };
+  } else if (metadata.delete_branch_on_merge !== false) {
+    requireEvidence(
+      metadata.delete_branch_on_merge === true,
+      "retention auto-deletion policy unavailable",
+    );
     requireEvidence(
       branch.protected === true,
       "retention requires effective head-branch deletion protection",
@@ -173,12 +236,7 @@ function readRetentionEvidence(repo, pr, head) {
       protection = { kind: "classic" };
     }
   }
-  return {
-    repository: { id: headRepo.id, nameWithOwner: headRepo.nameWithOwner, url: headRepo.url },
-    ref: `refs/heads/${branchName}`,
-    head,
-    protection,
-  };
+  return { ...remote, protection };
 }
 
 function request(repo, endpoint, paginate = false, raw = false) {
@@ -968,7 +1026,7 @@ async function main([
   expectedObservation,
   ...extra
 ]) {
-  if (mode === "retention") {
+  if (mode === "retention" || mode === "head-ownership") {
     requireEvidence(
       /^[1-9][0-9]*$/.test(prValue ?? "") &&
         OID.test(head ?? "") &&
@@ -977,9 +1035,14 @@ async function main([
         extra.length === 0,
       "invalid retention arguments",
     );
-    process.stdout.write(
-      `${JSON.stringify(readRetentionEvidence(parseMergeRepository(repository), Number(prValue), head))}\n`,
-    );
+    const repo = parseMergeRepository(repository);
+    const pr = Number(prValue);
+    if (mode === "head-ownership") {
+      const { remote, ownership } = readHeadOwnership(repo, pr, head);
+      process.stdout.write(`${JSON.stringify({ ...remote, ownership })}\n`);
+    } else {
+      process.stdout.write(`${JSON.stringify(readRetentionEvidence(repo, pr, head))}\n`);
+    }
     return;
   }
   if (mode === "merge-result") {

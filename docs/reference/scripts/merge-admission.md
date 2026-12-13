@@ -33,8 +33,18 @@ runs; many skipped or empty suites do not require per-suite API subprocesses.
 
 ## Retaining merge resources
 
-Use `scripts/pr merge-run <PR> --retain-resources` for an ordinary immediate exact-head squash when the original head branch, native checkout, local PR branches, and workflow binding must remain. All review, signature, source, authority, and required-check gates still apply. The default version-1 cleanup path is unchanged. Retention does not support admin admission, auto-merge, queues, replacement-head recovery, or switching an existing cleanup intent into retention; these combinations refuse before dispatch.
+For a contributor fork, every new native merge dispatch requires `scripts/pr merge-run <PR> --retain-resources`. Omitting the flag refuses the merge; it does not select fork cleanup. For a same-repository head, retention is optional and the default version-1 cleanup path remains available.
 
-Before recording a version-2 intent and again before dispatch, the workflow checks the exact head repository and branch. Automatic branch deletion must be disabled there, or that branch must have effective no-deletion protection: enforced classic protection including administrators, or an active repository deletion ruleset with no bypass actors and explicit no-bypass authority. Missing, ambiguous, inherited-only, or inaccessible policy evidence refuses. A base repository setting does not establish fork-head retention. The command never changes repository settings or protection.
+Retention supports only ordinary immediate exact-head squash. It preserves the original head branch, native checkout, local PR branches, and workflow binding. All review, signature, source, authority, and required-check gates still apply. Admin admission, auto-merge, queues, replacement-head recovery, and converting an existing cleanup intent to retention are unsupported.
+
+[GitHub automatically deletes a fork head branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-the-automatic-deletion-of-branches) only if the **head repository** enables automatic deletion **and** the user merging the PR has write access to that fork. The base repository's setting is irrelevant.
+
+Before recording a version-2 intent and again immediately before dispatch, the workflow verifies the exact head repository, ref, and SHA. Retention requires one of these proofs:
+
+- The head repository explicitly reports `delete_branch_on_merge: false`.
+- The exact branch has enforced deletion protection: classic protection that includes administrators, or an active repository deletion ruleset with no bypass actors and explicit no-bypass authority.
+- If GitHub omits the setting on a verified contributor fork, a separate direct, authenticated check identifies the actual merge writer and proves its access to that fork is read-only. The omitted setting alone, a pooled reader's permissions, or the preparation writer's identity is not proof.
+
+If no proof qualifies, stop. Do not change repository settings, branch protection, or permissions to qualify.
 
 GitHub can change policy between a check and the merge. These checks cannot eliminate that race. Post-merge verification detects a missing or changed branch and leaves completion unresolved; it never recreates resources. An unexpected queued/auto acknowledgement also remains unresolved without another dispatch. This mode must be available in the admitted canonical workflow; an unlanded implementation cannot authorize its own landing or replace a held workflow binding.
