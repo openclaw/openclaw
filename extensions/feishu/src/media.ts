@@ -539,7 +539,8 @@ export async function sendMediaFeishu(
 
   const loaded = await runBeforeFeishuMessageDispatch(async () => {
     if (mediaBuffer) {
-      return { buffer: mediaBuffer, fileName: fileName ?? "file", contentType: undefined };
+      const name = fileName ?? "file";
+      return { buffer: mediaBuffer, fileName: name, sourceFileName: name, contentType: undefined };
     }
     if (mediaUrl) {
       const media = await getFeishuRuntime().media.loadWebMedia(
@@ -554,14 +555,17 @@ export async function sendMediaFeishu(
       );
       return {
         buffer: media.buffer,
+        // Display-name overrides apply to the upload's file_name only;
+        // upload type selection classifies from the source name.
         fileName: fileName ?? media.fileName ?? "file",
+        sourceFileName: media.fileName ?? fileName ?? "file",
         contentType: media.contentType,
       };
     }
     throw new Error("Either mediaUrl or mediaBuffer must be provided");
   });
   const loadedRouting = await runBeforeFeishuMessageDispatch(() =>
-    resolveFeishuOutboundMediaKind(loaded),
+    resolveFeishuOutboundMediaKind({ ...loaded, fileName: loaded.sourceFileName }),
   );
   await runBeforeFeishuMessageDispatch(() =>
     assertFeishuUploadWithinEnvelope({
@@ -575,7 +579,7 @@ export async function sendMediaFeishu(
     if (isOggOpusAudio(loaded.buffer) || audioAsVoice !== true) {
       return loaded;
     }
-    const ext = normalizeLowercaseStringOrEmpty(path.extname(loaded.fileName));
+    const ext = normalizeLowercaseStringOrEmpty(path.extname(loaded.sourceFileName));
     const contentType = normalizeLowercaseStringOrEmpty(loaded.contentType);
     if (!FEISHU_TRANSCODABLE_AUDIO_EXTS.has(ext) && mediaKindFromMime(contentType) !== "audio") {
       return loaded;
@@ -584,7 +588,7 @@ export async function sendMediaFeishu(
       return {
         buffer: await transcodeAudioBufferToOpus({
           audioBuffer: loaded.buffer,
-          inputFileName: loaded.fileName,
+          inputFileName: loaded.sourceFileName,
           tempPrefix: "feishu-voice-",
           outputFileName: FEISHU_VOICE_FILE_NAME,
           sampleRateHz: 48_000,
@@ -593,17 +597,18 @@ export async function sendMediaFeishu(
           maxDurationSeconds: MEDIA_FFMPEG_MAX_AUDIO_DURATION_SECS,
         }),
         fileName: FEISHU_VOICE_FILE_NAME,
+        sourceFileName: FEISHU_VOICE_FILE_NAME,
         contentType: "audio/ogg",
       };
     } catch (err) {
       console.warn(
-        `[feishu] audioAsVoice transcode failed; sending ${loaded.fileName} as a file attachment:`,
+        `[feishu] audioAsVoice transcode failed; sending ${loaded.sourceFileName} as a file attachment:`,
         err,
       );
       return loaded;
     }
   });
-  const { buffer, fileName: name, contentType } = prepared;
+  const { buffer, fileName: name, sourceFileName, contentType } = prepared;
 
   const routing =
     prepared.buffer === loaded.buffer &&
@@ -611,7 +616,7 @@ export async function sendMediaFeishu(
     prepared.contentType === loaded.contentType
       ? loadedRouting
       : await runBeforeFeishuMessageDispatch(() =>
-          resolveFeishuOutboundMediaKind({ buffer, fileName: name, contentType }),
+          resolveFeishuOutboundMediaKind({ buffer, fileName: sourceFileName, contentType }),
         );
   const voiceIntentDegradedToFile =
     routing.msgType !== "audio" &&
@@ -623,7 +628,7 @@ export async function sendMediaFeishu(
 
   const durationMs =
     routing.msgType === "audio" || routing.msgType === "media"
-      ? await probeMediaDurationMs({ buffer, fileName: name, contentType })
+      ? await probeMediaDurationMs({ buffer, fileName: sourceFileName, contentType })
       : undefined;
   const upload = (uploadBuffer: Buffer, isImage: boolean, httpTimeoutMs?: number) =>
     runBeforeFeishuMessageDispatch(async () => {
