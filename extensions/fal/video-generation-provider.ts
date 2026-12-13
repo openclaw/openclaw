@@ -410,21 +410,21 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         errorContext: string;
       }): Promise<unknown> => {
         const { errorContext, ...request } = params;
-        const requestHeaders =
-          URL.parse(request.url)?.origin === queueUrl.origin ? headers : undefined;
-        const { response, release } = await fetchWithSsrFGuard({
+        const { response, release, finalUrl } = await fetchWithSsrFGuard({
           ...request,
-          init: { ...request.init, headers: requestHeaders },
+          init: { ...request.init, headers },
+          headerOrigin: queueUrl.origin,
           dispatcherPolicy,
         });
         try {
           const label =
-            !requestHeaders && (response.status === 401 || response.status === 403)
+            (response.status === 401 || response.status === 403) &&
+            URL.parse(finalUrl)?.origin !== queueUrl.origin
               ? "fal queue access denied. Configure the relay to return authorized queue links or handle queue requests itself"
               : errorContext;
-          await assertOkOrThrowHttpError(response, label, { requestHeaders });
+          await assertOkOrThrowHttpError(response, label, { requestHeaders: headers });
           return await readProviderJsonResponse<unknown>(response, errorContext, {
-            requestHeaders,
+            requestHeaders: headers,
             malformedResponseError: FAL_VIDEO_MALFORMED_RESPONSE,
           });
         } finally {

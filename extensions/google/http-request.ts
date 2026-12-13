@@ -13,7 +13,6 @@ import {
   type ProviderRequestTransportOverrides,
 } from "openclaw/plugin-sdk/provider-http";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { fetchWithRuntimeDispatcherOrMockedGlobal } from "openclaw/plugin-sdk/runtime-fetch";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asOptionalRecord,
@@ -86,16 +85,11 @@ export function resolveGoogleGenerationHttpConfig(
         url,
         timeoutMs,
         requireHttps: true,
+        init: { headers: http.headers },
+        headerOrigin: origin,
         policy: { allowedOrigins: policy?.allowedOrigins },
         resolveDispatcherPolicy: (target) =>
           target.origin === origin ? http.dispatcherPolicy : undefined,
-        fetchImpl: (input, init) => {
-          const target = new URL(input instanceof Request ? input.url : input);
-          return fetchWithRuntimeDispatcherOrMockedGlobal(
-            input,
-            target.origin === origin ? { ...init, headers: http.headers } : init,
-          );
-        },
       });
     },
     useNativeAuth,

@@ -66,6 +66,7 @@ export type GuardedFetchOptions = {
   /** Observes response headers for each hop, including redirects, before cleanup. */
   onResponse?: (status: number) => void;
   init?: RequestInit;
+  headerOrigin?: string;
   capture?:
     | false
     | {
@@ -446,6 +447,13 @@ async function fetchWithSsrFGuardInternal(
       throw new Error("URL must use https");
     }
 
+    if (
+      params.headerOrigin !== undefined &&
+      parsedUrl.origin !== params.headerOrigin &&
+      currentInit?.headers
+    ) {
+      currentInit.headers = undefined;
+    }
     let dispatcher: Dispatcher | null = null;
     let dispatcherLease: PinnedDispatcherLease | undefined;
     let response: Response | undefined;

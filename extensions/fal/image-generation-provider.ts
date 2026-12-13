@@ -628,6 +628,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       }
       const { response, release } = await fetchWithSsrFGuard({
         url: `${baseUrl}/${model}`,
+        headerOrigin: new URL(baseUrl).origin,
         signal: req.signal,
         init: {
           method: "POST",

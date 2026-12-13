@@ -1,5 +1,6 @@
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import * as providerAuth from "openclaw/plugin-sdk/provider-auth-runtime";
+import { mockPinnedHostnameResolution } from "openclaw/plugin-sdk/test-env";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
 import { generateVideo as generateRuntimeVideo } from "openclaw/plugin-sdk/video-generation-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -202,24 +203,47 @@ describe("fal video generation provider", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     fetchGuardMock.mockReset();
   });
 
-  it("keeps relay headers off upstream queue URLs", async () => {
-    mockCompletedFalVideoJob();
+  it("keeps relay headers off redirected and direct external queue requests", async () => {
+    mockFalProviderRuntime();
+    mockPinnedHostnameResolution();
+    const guard = await vi.importActual<typeof import("openclaw/plugin-sdk/ssrf-runtime")>(
+      "openclaw/plugin-sdk/ssrf-runtime",
+    );
+    fetchGuardMock.mockImplementation(guard.fetchWithSsrFGuard);
     const fal = {
       baseUrl: "https://relay.example",
       models: [],
-      headers: { "X-Tenant": "studio" },
+      headers: { "X-Tenant": "studio", "User-Agent": "studio-relay" },
       request: { auth: { mode: "authorization-bearer" as const, token: "relay" } },
     };
+    const transport = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ ...queueSubmission, status_url: `${fal.baseUrl}/status` }),
+      )
+      .mockResolvedValueOnce(Response.redirect(queueSubmission.status_url))
+      .mockResolvedValueOnce(Response.json({ status: "COMPLETED" }))
+      .mockResolvedValueOnce(Response.json({ video: { url: videoUrl } }))
+      .mockResolvedValueOnce(releasedVideo().response);
+    vi.stubGlobal("fetch", transport);
     await generateVideo({ cfg: { models: { providers: { fal } } } });
-    const sent = (i: number) => new Headers(requireFetchGuardCall(i).init?.headers);
-    expect(sent(1).get("x-tenant")).toBe("studio");
-    expect(sent(1).get("authorization")).toBe("Bearer relay");
-    for (const upstream of [sent(2), sent(3)]) {
-      expect(upstream.has("x-tenant")).toBe(false);
-      expect(upstream.has("authorization")).toBe(false);
+    const sent = (i: number) =>
+      Object.fromEntries(new Headers(transport.mock.calls[i]?.[1]?.headers));
+    const expected = {
+      "x-tenant": "studio",
+      "user-agent": "studio-relay",
+      authorization: "Bearer relay",
+    };
+    expect(sent(0)).toMatchObject(expected);
+    expect(sent(1)).toMatchObject(expected);
+    for (const i of [2, 3]) {
+      for (const name of Object.keys(expected)) {
+        expect(sent(i)).not.toHaveProperty(name);
+      }
     }
   });
 

@@ -510,6 +510,7 @@ export async function fetchWithTimeoutGuarded(
   return await fetchWithSsrFGuard({
     outboundHttpFamily: "media",
     url,
+    headerOrigin: init.headers ? URL.parse(url)?.origin : undefined,
     fetchImpl: fetchFn,
     beforeRequest: options?.beforeRequest,
     init,
