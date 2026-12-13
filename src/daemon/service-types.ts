@@ -198,7 +198,10 @@ export type ReadGatewayServiceStateArgs = GatewayServiceEnvArgs & {
   requireLoadedCommand?: boolean;
   loadForInspection?: GatewayServiceReadOptions["loadForInspection"];
   systemdReadBinding?: GatewayServiceReadOptions["systemdReadBinding"];
-  validateEnvBeforeStatusRead?: (env: GatewayServiceEnv) => void;
+  validateEnvBeforeStatusRead?: (
+    env: GatewayServiceEnv,
+    inspection?: Pick<GatewayServiceState, "systemdInstallation" | "command">,
+  ) => void;
 };
 
 export type GatewayServiceEnvironmentValueSource = "inline" | "file" | "inline-and-file";

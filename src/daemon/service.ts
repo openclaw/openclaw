@@ -299,6 +299,7 @@ const GATEWAY_SERVICE_REGISTRY: Record<SupportedGatewayServicePlatform, GatewayS
 function guardGatewayServiceMutation<
   TArgs extends {
     env?: GatewayServiceEnv;
+    definitionTransaction?: GatewayServiceInstallArgs["definitionTransaction"];
     assertCurrent?: () => void;
     beforeMutation?: () => void | Promise<void>;
   },
@@ -313,9 +314,10 @@ function guardGatewayServiceMutation<
 ): (args: TArgs) => Promise<TResult> {
   return async (args) => {
     if (kind === "gateway") {
-      assertGatewayServiceMutationAllowed(action, process.env);
+      const unit = args.definitionTransaction?.systemdUserUnit;
+      assertGatewayServiceMutationAllowed(action, process.env, unit);
       if (args.env && args.env !== process.env) {
-        assertGatewayServiceMutationAllowed(action, args.env);
+        assertGatewayServiceMutationAllowed(action, args.env, unit);
       }
     }
     const assertCaller = args.assertCurrent;

@@ -221,6 +221,13 @@ function mutationHooks(
     assertCurrent();
   };
   return {
+    systemdUserUnit:
+      process.platform === "linux" && params.command.sourcePath
+        ? {
+            unitName: path.basename(params.command.sourcePath),
+            savedUnit: params.command.environment?.OPENCLAW_SYSTEMD_UNIT,
+          }
+        : undefined,
     assertCurrent,
     beforeWrite,
     filePrepared: async (sourcePath, temporaryPath) => {

@@ -374,6 +374,48 @@ it.each([
   },
 );
 
+it("admits a saved legacy unit only on the matching profile's discovered user service", async () => {
+  const { home, callerOverrides } = admissionHome("update-legacy-unit-");
+  const root = path.join(home, "package");
+  const programArguments = [
+    getNodeRuntimeFixture().execPath,
+    path.join(root, "dist", "index.js"),
+    "gateway",
+  ];
+  await writePackageRoot(root, "1.0.0");
+  mockProcessPlatform("linux");
+  mockSystemAccountHome();
+  const legacy = "openclaw-caller.service";
+  const current = "openclaw-gateway-caller.service";
+  const environment = { ...callerOverrides, OPENCLAW_SYSTEMD_UNIT: legacy };
+  vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+    createMockGatewayService({
+      readCommand: async () => ({ programArguments, environment }),
+      isLoaded: async () => true,
+      readRuntime: async () => ({ status: "running", systemd: { managerUid: 2001 } }),
+    }),
+  );
+  const read = gatewayService.readGatewayServiceState;
+  const admit = (unitName: string, callerUnit?: string) => {
+    vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", callerUnit);
+    const unitPath = resolveSystemdUnitPath({ ...process.env, OPENCLAW_SYSTEMD_UNIT: unitName });
+    vi.spyOn(gatewayService, "readGatewayServiceState").mockImplementation((service, args) =>
+      read(service, {
+        ...args,
+        systemdInstallation: { kind: "user", user: { scope: "user", unitName, unitPath } },
+      }),
+    );
+    return resolveUpdateCommandAdmissionEnv({ opts: {}, root });
+  };
+  await expect(admit(legacy)).resolves.toMatchObject(environment);
+  await expect(admit(current)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
+  await expect(admit(current, current)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
+  environment.OPENCLAW_SYSTEMD_UNIT = current;
+  await expect(admit(legacy, legacy)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
+  environment.OPENCLAW_SYSTEMD_UNIT = "openclaw-other.service";
+  await expect(admit(environment.OPENCLAW_SYSTEMD_UNIT)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
+});
+
 const unmask = "systemctl --user unmask openclaw-gateway.service";
 const maskedRefusal = {
   reason: "masked" as const,

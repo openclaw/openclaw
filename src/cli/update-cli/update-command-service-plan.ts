@@ -36,7 +36,10 @@ import {
 } from "../../daemon/service.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
-import { assertGatewayServiceMutationAllowed } from "../../infra/gateway-supervision.js";
+import {
+  assertGatewayServiceMutationAllowed,
+  resolveGatewayServiceInspectionIdentity,
+} from "../../infra/gateway-supervision.js";
 import {
   GIT_RELEASE_LAUNCHER,
   resolveGitReleaseEntrypointForForwardingTree,
@@ -147,9 +150,20 @@ export function resolveGatewayServiceManagementBlockMessageForUpdate(
 
 export function assertGatewayServiceManagementAllowedForUpdate(
   env: NodeJS.ProcessEnv = process.env,
+  inspection?: Pick<GatewayServiceState, "systemdInstallation" | "command">,
 ): void {
   try {
-    assertGatewayServiceMutationAllowed("manage the gateway service during update", env);
+    const installation = inspection?.systemdInstallation;
+    assertGatewayServiceMutationAllowed(
+      "manage the gateway service during update",
+      env,
+      installation?.kind === "user"
+        ? {
+            unitName: installation.user.unitName,
+            savedUnit: inspection?.command?.environment?.OPENCLAW_SYSTEMD_UNIT,
+          }
+        : undefined,
+    );
   } catch (err) {
     throw new GatewayServiceUpdateOwnershipError(
       err instanceof Error ? err.message : String(err),
@@ -473,7 +487,11 @@ export async function resolveManagedServicePackageUpdatePlan(params: {
     rootRedirect: null,
     serviceUnitTarget: "not inspected (service management unavailable)",
   };
-  if (!isGatewayServiceManagementAllowedForUpdate(process.env)) {
+  if (
+    !isGatewayServiceManagementAllowedForUpdate(
+      resolveGatewayServiceInspectionIdentity(process.env),
+    )
+  ) {
     return plan;
   }
   const inspected = await readManagedGatewayServiceForUpdate(process.env);

@@ -331,7 +331,7 @@ export async function revalidateManagedGatewayServiceAfterUpdate(params: {
 }): Promise<ManagedGatewayUpdateVerdict> {
   const before = params.preManagedServiceStop;
   const verdict = before?.serviceUpdateVerdict;
-  assertGatewayServiceManagementAllowedForUpdate(params.state.env);
+  assertGatewayServiceManagementAllowedForUpdate(params.state.env, params.state);
   if (
     params.expectedDefinitionFingerprint !== undefined &&
     (await fingerprintGatewayServiceDefinition(params.state.command)) !==
