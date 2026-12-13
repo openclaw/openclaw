@@ -1,7 +1,7 @@
 import type { ProgressCard } from "@openclaw/gateway-protocol";
 import { createComponent, createSignal, merge } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { observeResize } from "../../../lib/reactive/observers.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { stubResizeObserver } from "../../../test-helpers/resize-observer.ts";
@@ -474,6 +474,13 @@ describe("chat Details presentation", () => {
     await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
     expect(panel.getAttribute("role")).toBe("dialog");
     point(closeTool);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const dialog = document.createElement("dialog");
+    dialog.append(document.createElement("button"));
+    pane.append(dialog);
+    dialog.showModal();
+    await userEvent.keyboard("{Escape}");
+    expect(dialog.open).toBe(false);
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     const toast = document.createElement("button");
     toast.className = "app-toast-lane--top-right";

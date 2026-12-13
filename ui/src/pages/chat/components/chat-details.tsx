@@ -429,6 +429,9 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       opened() &&
       (!docked() || panel.contains(document.activeElement)) &&
       !event.defaultPrevented &&
+      !event
+        .composedPath()
+        .some((target) => target instanceof HTMLDialogElement && target.matches(":modal")) &&
       !progressMenu?.overlay.open
     ) {
       event.preventDefault();
