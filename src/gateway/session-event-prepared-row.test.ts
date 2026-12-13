@@ -144,6 +144,40 @@ it.each(["replacement", "reset"])(
   },
 );
 
+it.each(["agent.input.settled", "background-processes", "run-capacity", "subagent-status"])(
+  "invalidates the roster when %s row preparation fails",
+  async (reason) => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = "agent:main:run-status";
+    const projection = createSessionRowProjectionFixture({
+      cfg,
+      store: { [sessionKey]: { sessionId: "run-status", updatedAt: 1 } },
+    });
+    onTestFinished(() => projection.dispose());
+    const error = new Error("Synthetic row read failure");
+    const prepare = vi.spyOn(projection, "withPreparedExactRows").mockRejectedValueOnce(error);
+    const broadcastToConnIds = vi.fn();
+    const handler = createLifecycleEventBroadcastHandler({
+      broadcastToConnIds,
+      sessionEventSubscribers: { getAll: () => new Set(["viewer"]) },
+      getSessionRowProjection: () => projection,
+    });
+    await expect(handler({ sessionKey, reason })).rejects.toBe(error);
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
+      "sessions.changed",
+      { agentId: "main", sessionKey, reason, ts: expect.any(Number) },
+      new Set(["viewer"]),
+      {
+        dropIfSlow: false,
+        sessionEventSubscriptionKeys: [sessionKey],
+        prepareSessionProjection: expect.any(Function),
+      },
+    );
+  },
+);
+
 it("delivers a burst of workspace changes without exhausting row preparation", async () => {
   const cfg = { agents: { entries: { main: {} } } };
   setRuntimeConfigSnapshot(cfg);

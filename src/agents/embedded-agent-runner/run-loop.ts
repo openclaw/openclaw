@@ -4,6 +4,7 @@ import { buildContextEngineRuntimeSettings } from "../../context-engine/runtime-
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withProviderRateLimitRetryDeadline } from "../../llm/provider-rate-limit.js";
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
+import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
 import {
   getAdmittedRunDelegatedAuthority,
   resolveAdmittedRunActiveAssertion,
@@ -116,6 +117,7 @@ export async function runPreparedEmbeddedLoop(
     ...input,
     runParams: params,
     modelCallSequence: runContext?.modelCallSequence ?? { value: 0 },
+    projectMemoryBudget: projectMemoryBudgetForRun(runContext),
   };
   ({ provider, modelId } = preparedRuntime);
   const {

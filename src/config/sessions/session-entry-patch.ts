@@ -13,6 +13,10 @@ import type {
 } from "../../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { createSqliteWorkerTransferCollector } from "../../infra/sqlite-worker-transfer.js";
+import {
+  registerSessionPatchEntry,
+  settleTurnObjectScope,
+} from "../../infra/turn-object-census.js";
 import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
@@ -96,7 +100,11 @@ export async function patchSessionEntryInWorker(params: {
   let commitRefusal: Error | undefined;
   let committing = false;
   let retainedEntry: SessionEntry | undefined;
-  return await runSessionEntryWorkerOperation<SessionEntryPatchCommitted, SessionEntryPatchResult>({
+  let standaloneCensus: ReturnType<typeof registerSessionPatchEntry>;
+  const operation = runSessionEntryWorkerOperation<
+    SessionEntryPatchCommitted,
+    SessionEntryPatchResult
+  >({
     ...params,
     workspaceEvidence: source?.workspaceEvidence,
     readCustody: source?.readCustody,
@@ -105,12 +113,22 @@ export async function patchSessionEntryInWorker(params: {
     decodeCandidate(candidate) {
       const delta = candidate.entryDelta;
       if (!delta) {
+        const key = normalizeStoreSessionKey(
+          params.selection.kind === "entry"
+            ? params.selection.sessionKey
+            : params.selection.target.canonicalKey,
+        );
+        standaloneCensus = registerSessionPatchEntry(
+          candidate.publication?.fullEntries?.get(key) ?? candidate.entry ?? undefined,
+          standaloneCensus,
+        );
         return;
       }
       if (!retainedEntry) {
         throw new Error("Session patch delta omitted its retained preimage");
       }
       const entry = { ...retainedEntry, ...Object.fromEntries(delta.values) };
+      standaloneCensus = registerSessionPatchEntry(entry, standaloneCensus);
       for (const key of delta.removed) {
         Reflect.deleteProperty(entry, key);
       }
@@ -354,12 +372,19 @@ export async function patchSessionEntryInWorker(params: {
         writtenSource: committed.publication ? fileIdentity : undefined,
       };
     },
-  }).catch((error: unknown) => {
+  });
+  try {
+    const result = await operation;
+    settleTurnObjectScope(standaloneCensus, "ok");
+    return result;
+  } catch (error) {
     if (error === commitRefusal) {
+      settleTurnObjectScope(standaloneCensus, "aborted");
       return { entry: null };
     }
+    settleTurnObjectScope(standaloneCensus, "error");
     throw error;
-  });
+  }
 }
 
 export async function runSessionEntryWorkerOperation<

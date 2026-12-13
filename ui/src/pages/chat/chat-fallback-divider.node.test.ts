@@ -104,7 +104,12 @@ describe("model fallback transcript dividers", () => {
       ...notice,
       timestamp: 3000,
       __openclaw: { id: "switch-2", runId: "run-1", seq: 3 },
-      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, toModel: "secondary/model-c" },
+      openclawDeliveryMirror: {
+        ...notice.openclawDeliveryMirror,
+        toModel: "secondary/model-c",
+        requestedFastMode: "ultrafast",
+        reason: undefined,
+      },
     };
     const again = {
       ...notice,
@@ -116,9 +121,12 @@ describe("model fallback transcript dividers", () => {
     expect(items.filter((item) => item.kind === "divider")).toEqual([
       expect.objectContaining({
         label: "Model fallback: primary/model-a → secondary/model-b",
-        description: "Speed: Standard · Reason: empty response",
+        description: "Reason: empty response",
       }),
-      expect.objectContaining({ label: "Model fallback: primary/model-a → secondary/model-c" }),
+      expect.objectContaining({
+        label: "Model fallback: primary/model-a → secondary/model-c",
+        description: undefined,
+      }),
       expect.objectContaining({
         key: expect.stringContaining("restore-1"),
         label: "Returned to selected model: secondary/model-c → primary/model-a",
@@ -131,6 +139,23 @@ describe("model fallback transcript dividers", () => {
       }),
     ]);
     expect(items.filter((item) => item.kind === "group")).toHaveLength(0);
+  });
+
+  it("does not repeat a fallback whose only change is the requested speed", () => {
+    const standard = {
+      ...notice,
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, requestedFastMode: false },
+    };
+    const ultrafast = {
+      ...notice,
+      timestamp: 3000,
+      __openclaw: { id: "switch-2", runId: "run-1", seq: 3 },
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, requestedFastMode: "ultrafast" },
+    };
+    const items = buildItems({ messages: [standard, ultrafast] });
+    expect(items.filter((item) => item.kind === "divider")).toEqual([
+      expect.objectContaining({ key: expect.stringContaining("switch-1") }),
+    ]);
   });
 
   it("does not interpret an unknown phase as a transition", () => {

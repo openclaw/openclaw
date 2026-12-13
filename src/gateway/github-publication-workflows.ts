@@ -5,12 +5,12 @@ import {
   TREE_LISTING_MAX_OUTPUT_BYTES,
   type runPublicationCommand,
 } from "./github-publication-git-transport.js";
-import type { GitHubPublicationRequesterPolicy } from "./github-publication-requester.js";
+import type { GitHubPublicationRequesterV2 } from "./github-publication-requester.js";
 
 const workflowDirectory = ".github/workflows/";
 
 export function assertGitHubPublicationWorkflowChangesAllowed(
-  requester: GitHubPublicationRequesterPolicy,
+  requester: GitHubPublicationRequesterV2,
 ): void {
   requester.assertCurrent();
   if (

@@ -21,7 +21,6 @@ describe("zod default locale", () => {
     const previousLocaleError = z.config().localeError;
 
     try {
-      // Zod 4.5 registers its default during schema construction, including in bundles.
       z.config({ localeError: undefined });
       const { OpenClawSchema } = await import("./zod-schema.js");
       const restored = OpenClawSchema.safeParse({

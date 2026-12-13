@@ -362,7 +362,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     expect((await fresh()).forkImages).toBeUndefined();
     const steerPng = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
     const run = context.params.admittedRunContext.operationalRunInstance;
-    for (const steerTargetRunId of [run.runId, "another-run"]) {
+    for (const steerTargetRunId of ["another-run", run.runId]) {
       const saved = await saveMediaBuffer(
         steerTargetRunId === run.runId ? steerPng : png,
         "image/png",
@@ -377,6 +377,11 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       };
       await SessionManager.appendMessageToTranscriptAsync(target, message);
     }
+    const correction = {
+      ...makeUserMessage("Use the revised design", Date.now()),
+      __openclaw: { steerTargetRunId: run.runId },
+    };
+    await SessionManager.appendMessageToTranscriptAsync(target, correction);
     const leafKey = "agent:main:leaf";
     const nested = await forkSessionFromParentTranscript({
       ...target,
@@ -408,12 +413,20 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     await executePreparedCliRun(context, undefined, { forkImages: opening.forkImages });
     const inherited = await fresh("message-policy", leaf, taskId);
     expect(inherited.forkImages).toEqual([...opening.forkImages, steered]);
+    expect(inherited.reseedMessages.slice(-2)).toMatchObject([
+      { content: "[Image message 2]" },
+      { content: "Use the revised design" },
+    ]);
     const captions = inherited.resumeContext?.split("```json\n")[1]?.split("\n```")[0];
     assert(captions);
     expect(captions).toContain("…[truncated]");
     expect(captions).not.toContain("```");
     const quotedImages: { content: string }[] = JSON.parse(captions);
     expect(quotedImages[0]?.content).toBe(captioned ? openingRequest : "[Image attachment]");
+    expect(quotedImages[1]).toMatchObject({
+      reference: "[Image message 2]",
+      content: expect.stringContaining("Look at this screenshot"),
+    });
     expect(quotedImages.map(({ content }) => content).join("").length).toBeLessThanOrEqual(
       12 * 1024,
     );

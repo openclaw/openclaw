@@ -1,4 +1,3 @@
-/** Ordered strength of one identifier-authentication claim. */
 export type IdentifierAuthentication = "verified" | "asserted" | "unverified" | "mutable";
 
 const IDENTIFIER_AUTHENTICATION_RANK: Record<IdentifierAuthentication, number> = {
@@ -8,7 +7,6 @@ const IDENTIFIER_AUTHENTICATION_RANK: Record<IdentifierAuthentication, number> =
   mutable: 0,
 };
 
-/** Existing channels remain asserted until they opt into a more precise claim. */
 export const DEFAULT_IDENTIFIER_AUTHENTICATION: IdentifierAuthentication = "asserted";
 
 export function meetsIdentifierAuthentication(
@@ -18,7 +16,6 @@ export function meetsIdentifierAuthentication(
   return IDENTIFIER_AUTHENTICATION_RANK[actual] >= IDENTIFIER_AUTHENTICATION_RANK[minimum];
 }
 
-/** Entry and subject claims combine by taking the weaker exact-pair claim. */
 export function weakestIdentifierAuthentication(
   entry: IdentifierAuthentication,
   subject: IdentifierAuthentication,

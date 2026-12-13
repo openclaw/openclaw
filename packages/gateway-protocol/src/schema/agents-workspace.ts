@@ -4,15 +4,6 @@ import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-/**
- * Read-only agent workspace browsing schemas.
- *
- * These contracts back the workspace file browser in operator clients
- * (mobile apps, Control UI). The surface is intentionally read-only:
- * write/delete/upload stay out of this namespace until a separately
- * reviewed mutation contract exists.
- */
-
 export const AgentsWorkspaceEntrySchema = closedObject({
   path: NonEmptyString,
   name: NonEmptyString,
@@ -28,7 +19,6 @@ export const AgentsWorkspaceListParamsSchema = closedObject({
   limit: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 
-/** Paginated directory listing rooted at the agent workspace. */
 export const AgentsWorkspaceListResultSchema = closedObject({
   agentId: NonEmptyString,
   path: Type.String(),
@@ -48,7 +38,6 @@ export const AgentsWorkspaceFileSchema = closedObject({
   content: Type.String(),
 });
 
-/** Reads one workspace file by workspace-relative path. */
 export const AgentsWorkspaceGetParamsSchema = closedObject({
   agentId: NonEmptyString,
   path: NonEmptyString,
@@ -59,8 +48,6 @@ export const AgentsWorkspaceGetResultSchema = closedObject({
   file: AgentsWorkspaceFileSchema,
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type AgentsWorkspaceEntry = Static<typeof AgentsWorkspaceEntrySchema>;
 export type AgentsWorkspaceFile = Static<typeof AgentsWorkspaceFileSchema>;
 export type AgentsWorkspaceListParams = Static<typeof AgentsWorkspaceListParamsSchema>;
