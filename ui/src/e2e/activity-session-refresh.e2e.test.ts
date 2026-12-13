@@ -204,7 +204,7 @@ suite.define(() => {
         const state = {
           history: gate(),
           running: null as ReturnType<typeof gate> | null,
-          active: [migration] as unknown[],
+          active: [migration],
         };
         const gateway = await installMockGateway(
           page,
