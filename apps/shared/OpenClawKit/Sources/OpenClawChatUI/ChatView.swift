@@ -319,8 +319,15 @@ extension OpenClawChatView {
                 self.composer
                     .chatBehaviorProbe(.composer)
                     .chatColumn(column, inset: inset)
-                    .padding(.top, Layout.stackSpacing)
                     .padding(.bottom, bottom)
+                    #if os(iOS)
+                    .background {
+                        if self.usesFloatingComposer, self.isKeyboardVisible {
+                            ChatKeyboardDismissArea().padding(.top, inset)
+                        }
+                    }
+                    #endif
+                    .padding(.top, Layout.stackSpacing)
             }
         }
     }
@@ -611,7 +618,7 @@ extension OpenClawChatView {
             TapGesture().onEnded {
                 self.dismissKeyboardIfNeeded()
             })
-        .onChange(of: self.viewModel.isLoading) { _, isLoading in
+        .onChange(of: self.viewModel.isLoading, initial: !self.loadsOnAppear) { _, isLoading in
             guard !isLoading, !self.hasPerformedInitialScroll else { return }
             self.restoreInitialScrollPosition()
             self.hasPerformedInitialScroll = true

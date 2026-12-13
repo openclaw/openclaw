@@ -3545,6 +3545,37 @@ struct ChatViewModelTests {
         #expect(viewModel.activeSessionRunIDs.isEmpty)
     }
 
+    @Test @MainActor func `project continuation shows activity without claiming a run id`() {
+        let key = "agent:main:dashboard:billing"
+        let vm = OpenClawChatViewModel(sessionKey: key, transport: TestChatTransport(historyResponses: []))
+        defer { vm.detachTransport() }
+        vm.replaceMessages([cacheMessage(role: "user", text: "Move to Billing and review the files", timestamp: 1)])
+        vm.sessions = [sessionEntry(key: key, updatedAt: 1, hasActiveRun: true, activeRunIds: ["original"])]
+        vm.pendingRuns = ["original"]
+        vm.handleTransportEvent(.sessionsChanged(.init(
+            sessionKey: key,
+            phase: "end",
+            runId: "original",
+            session: sessionEntry(key: key, updatedAt: 2, hasActiveRun: false, activeRunIds: []))))
+        #expect(!vm.hasBlockingRunActivity)
+
+        vm.handleTransportEvent(.sessionsChanged(.init(
+            sessionKey: key,
+            phase: "start",
+            runId: "continuation",
+            session: sessionEntry(key: key, updatedAt: 3, hasActiveRun: true),
+            activeRunIdsPresent: true)))
+        #expect(vm.hasBlockingRunActivity)
+        #expect(vm.abortableRunIDs.isEmpty)
+        #expect(vm.liveUsageRunID == nil)
+
+        vm.handleTransportEvent(.sessionsChanged(.init(
+            sessionKey: key,
+            phase: "end",
+            session: sessionEntry(key: key, updatedAt: 4, hasActiveRun: false, activeRunIds: []))))
+        #expect(!vm.hasBlockingRunActivity)
+    }
+
     @Test @MainActor func `lifecycle tombstone clears instead of inferring an exact run id`() {
         let viewModel = OpenClawChatViewModel(
             sessionKey: "main",
