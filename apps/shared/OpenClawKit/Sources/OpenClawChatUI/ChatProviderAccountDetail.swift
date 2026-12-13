@@ -153,8 +153,6 @@ struct ChatProviderAccountFacts: View {
     }
 }
 
-/// Removing a saved credential floats at the bottom of the provider page. With more than one removable
-/// sign-in it opens a menu naming each; either way the system confirmation comes before anything is removed.
 struct ChatRemoveProviderSignIn: View {
     struct Removable {
         let index: Int
@@ -246,7 +244,6 @@ struct ChatRemoveProviderSignIn: View {
     }
 }
 
-/// Shown in the list after a removal the Gateway didn't confirm.
 struct ChatRemoveProviderSignInRecovery: View {
     let model: ChatModelSignInModel
 

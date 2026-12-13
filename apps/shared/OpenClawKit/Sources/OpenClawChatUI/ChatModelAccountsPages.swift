@@ -191,7 +191,6 @@ struct ChatModelAccountPage: View {
         .task { await self.owner.open(self.viewModel) }
     }
 
-    /// Removing a sign-in floats under the list while no sign-in is under way on this page.
     @ViewBuilder
     private var removeBar: some View {
         if let removal = self.removal {
@@ -248,7 +247,7 @@ struct ChatModelAccountPage: View {
     }
 }
 
-/// The step of a sign-in started on this provider's page, while it runs.
+/// The step of the sign-in started on this page, while it runs.
 @MainActor
 private func chatModelRunningSignInStep(_ model: ChatModelSignInModel, account: ChatModelAccount) -> WizardStep? {
     guard let attempt = model.attempt, account.options.contains(attempt), model.sessionID != nil
