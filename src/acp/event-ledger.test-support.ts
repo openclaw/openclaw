@@ -13,7 +13,6 @@ type TestAcpLedgerHandle = {
 
 const testLedgerHandles: TestAcpLedgerHandle[] = [];
 
-/** Creates a test-owned SQLite ACP ledger and registers its DB/tempdir cleanup. */
 export function createTestAcpEventLedger(): AcpEventLedger {
   const tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-acp-ledger-")));
   const databasePath = path.join(tempDir, "openclaw.sqlite");
@@ -55,7 +54,6 @@ async function closeTestAcpEventLedgers(): Promise<void> {
 
 afterEach(closeTestAcpEventLedgers);
 
-/** Independent stored-content ground truth, including NUL and replacement characters. */
 export function expectAcpReplayUtf8Accounting(db: DatabaseSync): number {
   const encoder = new TextEncoder();
   const bytes = (value: unknown) => (typeof value === "string" ? encoder.encode(value).length : 0);

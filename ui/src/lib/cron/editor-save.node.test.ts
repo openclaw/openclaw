@@ -17,7 +17,6 @@ import { addCronJob, cancelCronEdit, startCronEdit, switchCronJobToScript } from
 import type { CronFormState, CronState } from "./types.ts";
 
 function applyWirePatch(stored: CronStoredJob, params: unknown) {
-  // Exercise the Gateway's normalization against the serialized UI request.
   const serialized = JSON.stringify(params);
   const wire: { patch: unknown } = JSON.parse(serialized);
   const patch = normalizeCronJobPatch(wire.patch);
@@ -220,7 +219,6 @@ describe("automation save editor ownership", () => {
         }
         if (method === "cron.get") {
           exactReads += 1;
-          // Conflict reconciliation first refreshes the selected runtime, then its definition.
           return exactReads === 1 ? job : pending.promise;
         }
         if (method === "cron.list") {

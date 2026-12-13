@@ -37,8 +37,6 @@ export class DiscordVoiceSpeakerContextResolver {
   async resolvePolicyIdentity(guildId: string | undefined, userId: string) {
     const member = guildId
       ? await this.params.client.fetchMember(guildId, userId).catch((error: unknown) => {
-          // A routed speaker need not belong to the destination guild. Other lookup failures
-          // cannot establish which nickname-based tool policy applies.
           if (
             error instanceof DiscordError &&
             error.discordCode === RESTJSONErrorCodes.UnknownMember

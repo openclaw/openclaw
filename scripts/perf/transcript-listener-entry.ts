@@ -1,4 +1,3 @@
-/** Diagnostic entry for the isolated transcript-listener Gateway workload. */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -189,17 +188,13 @@ if (surge) {
         const controlEndAt = controlStartedAt + 1250;
         let continuations = 0;
         if (message.action === "block") {
-          while (performance.now() < controlEndAt) {
-            // Hold the Gateway thread while the provider in the parent keeps writing.
-          }
+          while (performance.now() < controlEndAt) {}
         } else {
           while (performance.now() < controlEndAt) {
             await Promise.resolve();
             continuations++;
             const workEndsAt = performance.now() + 0.1;
-            while (performance.now() < workEndsAt) {
-              // Keep each continuation short while the drain as a whole exceeds the threshold.
-            }
+            while (performance.now() < workEndsAt) {}
           }
         }
         result = {

@@ -4,6 +4,5 @@ import { getSqliteRuntimeCapabilities } from "../../src/infra/bun-sqlite-library
 const capabilitiesAtCollection = getSqliteRuntimeCapabilities();
 
 it("settles SQLite close admission before test collection", () => {
-  // A negative probe is valid; missing admission would permanently disable worker reuse.
   expect(capabilitiesAtCollection.decided).toBe(true);
 });

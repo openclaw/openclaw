@@ -1,4 +1,3 @@
-// CommonJS fixture server for ClawHub package/install E2E scenarios.
 const { execFileSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -51,8 +50,6 @@ async function assertPrepublishRequests(
   const requests = await readRequests(baseUrl);
   const packagePath = `/api/v1/packages/${encodeURIComponent(requestedPackage)}`;
   const versionPath = `${packagePath}/versions/${encodeURIComponent(version)}`;
-  // Installation concludes with a best-effort package detail read. This fixture
-  // intentionally returns 404 for that endpoint but still fences the exact request.
   const expected = [
     `GET ${packagePath}`,
     `GET ${versionPath}/artifact`,
@@ -60,8 +57,6 @@ async function assertPrepublishRequests(
     `GET ${versionPath}/artifact/download`,
     `GET ${packagePath}/detail`,
   ];
-  // Multi-command upgrade recovery can stage an artifact in several convergence
-  // phases. Every request must still belong to a complete authorized install sequence.
   const count = attempts === "complete" ? requests.length / expected.length : Number(attempts);
   if (!Number.isInteger(count) || count < minimumCount || count > 16) {
     throw new Error(`expected ${minimumCount}-16 complete ClawHub artifact audit sequences`);
@@ -135,8 +130,6 @@ function startPrepublishArtifactServer() {
       ) {
         throw new Error(`prepublish artifact metadata mismatch for ${entry.name}`);
       }
-      // The shared npm set also carries root and core packages; only declared
-      // plugin entrypoints belong in the ClawHub install fixture.
       if (!Array.isArray(packedPackage.openclaw?.extensions)) {
         return [];
       }

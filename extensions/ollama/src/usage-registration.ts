@@ -11,7 +11,6 @@ import { readProviderBaseUrl } from "./provider-base-url.js";
 import { resolveOllamaApiBase } from "./provider-models.js";
 
 const loadOllamaUsage = createLazyRuntimeModule(() => import("./usage.js"));
-// Usage descriptors must not load credential resolution until the auth hook is called.
 const resolveConfiguredSecretInputString = createLazyRuntimeMethod(
   createLazyRuntimeModule(() => import("openclaw/plugin-sdk/secret-input-runtime")),
   (runtime) => runtime.resolveConfiguredSecretInputString,
@@ -31,7 +30,6 @@ export function createOllamaUsageHooks(): Pick<
           ref.toLowerCase().startsWith("ollama/"),
         )
       ) {
-        // Hosted credentials alone do not opt into the daemon's separate account.
         return { handled: true };
       }
       const baseUrl = readProviderBaseUrl(provider) ?? OLLAMA_DEFAULT_BASE_URL;
@@ -47,8 +45,6 @@ export function createOllamaUsageHooks(): Pick<
         return token ? { token } : { handled: true };
       }
 
-      // Resolve this endpoint's explicit key before ambient Cloud credentials,
-      // regardless of whether the configured server is local or public.
       const resolved = await resolveConfiguredSecretInputString({
         config: ctx.config,
         env: ctx.env,
