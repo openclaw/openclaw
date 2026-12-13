@@ -35,7 +35,10 @@ import {
 } from "../../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import type { SqliteSessionReclamationAdmissionDiagnostics } from "./session-accessor.sqlite-contract.js";
-import { revokeSqliteReclamationCommit } from "./session-accessor.sqlite-reclamation-commit.js";
+import {
+  createSqliteReclamationCommitGate,
+  revokeSqliteReclamationCommit,
+} from "./session-accessor.sqlite-reclamation-commit.js";
 import {
   observeSqliteMutationWorkerEnd,
   terminateSqliteMutationWorker,
@@ -65,7 +68,7 @@ export function withSqliteMutationWorkerLifetime<T>(
   const state = captureOpenClawStateDatabaseReadAdmission(
     resolveOpenClawStateSqlitePath(options.env),
   );
-  const commitGate = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+  const commitGate = createSqliteReclamationCommitGate();
   const controller = new AbortController();
   const revoke = (reason: unknown) => {
     revokeSqliteReclamationCommit(commitGate);

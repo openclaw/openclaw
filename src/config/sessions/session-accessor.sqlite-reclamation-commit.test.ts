@@ -12,6 +12,7 @@ import {
   runOpenClawAgentWriteAdmission,
 } from "../../state/openclaw-agent-write-admission.js";
 import {
+  createSqliteReclamationCommitGate,
   revokeSqliteReclamationCommit,
   withSqliteReclamationAuthorization,
 } from "./session-accessor.sqlite-reclamation-commit.js";
@@ -27,7 +28,7 @@ function createCommitFixture(options: CommitOptions = {}) {
   database.exec(
     "PRAGMA journal_mode=WAL; CREATE TABLE proof(value INTEGER); INSERT INTO proof VALUES (1)",
   );
-  const gate = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+  const gate = createSqliteReclamationCommitGate();
   const progress = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const register = `import { register } from ${JSON.stringify(import.meta.resolve("tsx/esm/api"))}; register();`;
   const worker = new Worker(
@@ -83,11 +84,19 @@ function createCommitFixture(options: CommitOptions = {}) {
 test("serves queued work during an accepted commit while retaining writer admission", async () => {
   await using fixture = createCommitFixture({ holdAfterApproval: true });
   let settled = false;
+  const start = process.hrtime.bigint();
   const operation = fixture.run().finally(() => {
     settled = true;
   });
   const writes: number[] = [];
   await fixture.accepted;
+  const acceptedAt = process.hrtime.bigint();
+  const deadline = Atomics.load(
+    new BigInt64Array(fixture.gate, BigInt64Array.BYTES_PER_ELEMENT, 1),
+    0,
+  );
+  expect(deadline).toBeGreaterThanOrEqual(start + 5_000_000_000n);
+  expect(deadline).toBeLessThanOrEqual(acceptedAt + 5_000_000_000n);
   const queued = [1, 2].map((value) => fixture.nextWrite(() => writes.push(value)));
   await setImmediate();
   expect.soft({ settled, value: fixture.value(), writes }).toEqual({
