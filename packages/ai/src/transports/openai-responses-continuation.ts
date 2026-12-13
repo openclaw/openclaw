@@ -11,7 +11,10 @@ import {
   type ProviderStateScope,
   type SessionResourceOwner,
 } from "../session-resources.js";
-import type { OpenAIResponsesRequestParams } from "./openai-responses-contracts.js";
+import {
+  RESPONSES_COMPLETED_REPLY,
+  type OpenAIResponsesRequestParams,
+} from "./openai-responses-contracts.js";
 import {
   isTimingItem,
   restoreCompactedResponsesDeadline,
@@ -727,21 +730,22 @@ function lastUnanchoredTiming(
 
 function persistentTransitionIndex(
   input: NonNullable<ResponsesContinuationRequest["input"]>,
+  requireCompletedReply = false,
 ): number | undefined {
   let start: number | undefined;
   let timed = false;
-  let replied = false;
+  let reply: "completed" | "other" | undefined;
   for (const [index, item] of input.entries()) {
     if ("role" in item && item.role === "user") {
-      if (replied && !timed) {
-        start = index;
+      if (reply && !timed) {
+        start = !requireCompletedReply || reply === "completed" ? index : undefined;
       }
       timed = false;
-      replied = false;
+      reply = undefined;
     } else if (isTimingItem(item)) {
       timed = true;
     } else if (("role" in item && item.role === "assistant") || item.type === "function_call") {
-      replied = true;
+      reply = RESPONSES_COMPLETED_REPLY in item ? "completed" : "other";
     }
   }
   return start;
@@ -769,7 +773,8 @@ export class PersistentResponsesTurn {
       (ids) => {
         if (
           !this.#discardsTiming(
-            buildOpenAIResponsesParams(model, context, { sessionId }).input,
+            buildOpenAIResponsesParams(model, context, { sessionId, missingCompactedDeadline: ids })
+              .input,
             ids,
           )
         ) {
@@ -786,7 +791,7 @@ export class PersistentResponsesTurn {
     input: NonNullable<ResponsesContinuationRequest["input"]>,
     ids: ReadonlySet<string>,
   ) {
-    const start = persistentTransitionIndex(input);
+    const start = persistentTransitionIndex(input, true);
     const last = lastUnanchoredTiming(input, ids);
     return (
       start !== undefined && last >= 0 && last < Math.min(this.#transitionIndex ?? start, start)
@@ -805,7 +810,7 @@ export class PersistentResponsesTurn {
       const last = lastUnanchoredTiming(input, missingDeadline);
       if (
         last >= 0 &&
-        (request.previous_response_id || transition === undefined || last >= transition)
+        (request.previous_response_id || !this.#discardsTiming(input, missingDeadline))
       ) {
         throw new Error(
           "Persistent lost the response chain. Check completed tool actions before starting another turn.",

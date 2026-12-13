@@ -350,6 +350,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "no deadline",
     "fixed reply before return",
     "fixed reply removed from request",
+    "fixed reply truncated",
     "other turn",
     "yield and failed wakes",
     "wrong yield result",
@@ -537,12 +538,20 @@ describe("native OpenAI Responses SSE continuation", () => {
       messages.push(userMessage(text), rejected);
     }
     if (scenario.startsWith("fixed reply")) {
+      const { openclawResponsesInputReplay: _timing, ...fixed } = last;
+      if (scenario === "fixed reply removed from request") {
+        messages.push({
+          ...fixed,
+          responseId: "truncated",
+          stopReason: "length",
+          content: [{ type: "text", text: "Fixed-effort reply." }],
+        });
+      }
       messages.push({
-        ...last,
+        ...fixed,
         responseId: "fixed",
-        stopReason: "stop",
+        stopReason: scenario === "fixed reply truncated" ? "length" : "stop",
         content: [{ type: "text", text: "Fixed-effort reply." }],
-        openclawResponsesInputReplay: undefined,
       });
     }
     messages.push(userMessage("continue"));
@@ -558,7 +567,10 @@ describe("native OpenAI Responses SSE continuation", () => {
         scenario === "fixed reply removed from request"
           ? (payload) => {
               if (Array.isArray(payload.input)) {
-                payload.input = payload.input.filter((item) => item.role !== "assistant");
+                const lastAssistant = payload.input.findLastIndex(
+                  (item) => item.role === "assistant",
+                );
+                payload.input = payload.input.filter((_, index) => index !== lastAssistant);
               }
             }
           : undefined,

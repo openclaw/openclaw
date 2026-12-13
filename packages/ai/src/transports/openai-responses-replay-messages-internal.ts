@@ -31,6 +31,7 @@ import {
   OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY,
   OPENAI_RESPONSES_REASONING_REPLAY_META_KEY,
   OPENAI_RESPONSES_REPLAY_ITEM_ID_MAX_LENGTH,
+  RESPONSES_COMPLETED_REPLY,
   RESPONSES_SYSTEM_PROMPT,
   type OpenAIResponsesReasoningReplayMetadata,
   type ReplayableResponseOutputMessage,
@@ -221,6 +222,7 @@ export type ConvertResponsesMessagesOptions = {
   sessionId?: string;
   replayMode?: OpenAIResponsesReplayMode;
   mutableInput?: boolean;
+  markCompletedReplies?: boolean;
   onItemRecovery?: () => void;
 };
 
@@ -629,6 +631,13 @@ function convertResponsesMessagesWithStyle(
       output = cloneResponsesInputForPayloadHook(output);
     }
     if (msg.role === "assistant") {
+      if (options?.markCompletedReplies && msg.stopReason === "stop") {
+        output = output.map((item) =>
+          "role" in item && item.role === "assistant"
+            ? { ...item, [RESPONSES_COMPLETED_REPLY]: true }
+            : item,
+        );
+      }
       appendAssistant(messages, output, msg);
     } else {
       messages.push(...output);

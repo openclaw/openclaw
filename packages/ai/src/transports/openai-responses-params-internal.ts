@@ -139,6 +139,7 @@ export function buildOpenAIResponsesParams(
     replayResponsesItemIds,
     authProfileId: options?.authProfileId,
     mutableInput: hasMutableModelPayloadHook(options?.onPayload),
+    markCompletedReplies: options?.missingCompactedDeadline !== undefined,
     sessionId: options?.sessionId,
     replayMode,
     onItemRecovery,
