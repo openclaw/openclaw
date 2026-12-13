@@ -2,13 +2,14 @@
 // page, because native window.confirm/window.prompt silently answer in webviews with no
 // dialog bridge and would end the action with no outcome and no recorded reason.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import type {
   ExecApprovalsNodeSnapshot as GatewayExecApprovalsNodeSnapshot,
   ExecApprovalsSnapshot as GatewayExecApprovalsSnapshot,
 } from "../../../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import type { DevicePairingList } from "../../../../src/gateway/device-pairing-list.types.js";
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
-import { copyWithPathPatch } from "../config-form-utils.ts";
+import { copyWithPathPatch, pruneEmptyConfigForm } from "../config-form-utils.ts";
 import { formatUiError } from "../format-error.ts";
 import { clearDeviceAuthToken, loadOrCreateDeviceIdentity, storeDeviceAuthToken } from "./index.ts";
 
@@ -83,6 +84,7 @@ type ExecApprovalsState = NodesRequestState & {
   execApprovalsSaving: boolean;
   execApprovalsDirty: boolean;
   execApprovalsSnapshot: ExecApprovalsSnapshot | null;
+  gatewayHostDefaults: ExecApprovalsResolvedDefaults | null;
   execApprovalsForm: ExecApprovalsFile | null;
   execApprovalsError: string | null;
   execApprovalsSavedNotice: boolean;
@@ -111,6 +113,7 @@ export function createInitialDevicesState(
     execApprovalsSaving: false,
     execApprovalsDirty: false,
     execApprovalsSnapshot: null,
+    gatewayHostDefaults: null,
     execApprovalsForm: null,
     execApprovalsError: null,
     execApprovalsSavedNotice: false,
@@ -496,10 +499,16 @@ export async function loadExecApprovals(
     }
     const res = await client.request<ExecApprovalsSnapshot>(rpc.method, rpc.params);
     if (isCurrentNodesRequest(state, client, generation)) {
+      // A fresh read can inform the display without rebasing an open host draft.
+      state.gatewayHostDefaults =
+        target?.kind !== "node" && !isNativeExecApprovalsSnapshot(res)
+          ? (res.resolvedDefaults ?? null)
+          : null;
       applyExecApprovalsSnapshot(state, res);
     }
   } catch (err) {
     if (isCurrentNodesRequest(state, client, generation)) {
+      state.gatewayHostDefaults = null;
       state.execApprovalsError = formatUiError(err);
     }
   } finally {
@@ -566,9 +575,11 @@ export async function saveExecApprovals(
     // Set together, so the row holding the Save a person just pressed stays mounted.
     state.execApprovalsDirty = false;
     state.execApprovalsSavedNotice = true;
+    state.gatewayHostDefaults = null;
     await loadExecApprovals(state, target);
   } catch (err) {
     if (isCurrentNodesRequest(state, client, generation)) {
+      state.gatewayHostDefaults = null;
       state.execApprovalsError = formatUiError(err);
     }
   } finally {
@@ -589,10 +600,13 @@ function mutateExecApprovalsForm(
       "Device approvals are read-only here. Use the companion app or approvals set --node.";
     return;
   }
-  const base = state.execApprovalsForm ?? state.execApprovalsSnapshot?.file ?? {};
+  const original = state.execApprovalsSnapshot?.file ?? {};
+  const base = state.execApprovalsForm ?? original;
   const next = copyWithPathPatch(base, path, value, mode);
   state.execApprovalsForm = (next.ok ? asOptionalRecord(next.value) : undefined) ?? base;
-  state.execApprovalsDirty = true;
+  state.execApprovalsDirty =
+    stableStringify(pruneEmptyConfigForm(state.execApprovalsForm, original)) !==
+    stableStringify(original);
   state.execApprovalsSavedNotice = false;
 }
 

@@ -21,6 +21,7 @@ export function normalizeDeclarativeLabel(
 }
 
 export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
+  const { operatorSource } = job;
   return {
     pluginCommand: job.pluginCommand,
     schedule: job.schedule,
@@ -29,13 +30,18 @@ export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
     pacing: job.pacing,
     activeHours: job.activeHours,
     idleOnly: job.idleOnly,
+    cyberAccessProgram: job.cyberAccessProgram,
     trigger: job.trigger,
     payload: job.payload,
     scheduledToolPolicy: job.scheduledToolPolicy,
     toolsAllowProvenance: job.toolsAllowProvenance,
     toolsAllowExecTarget: job.toolsAllowExecTarget,
     runtimeAuthority: job.runtimeAuthority,
-    operatorSource: job.operatorSource,
+    // Each direct Gateway request gets a fresh run ID, even for the same saved grant.
+    operatorSource:
+      operatorSource?.source.kind === "gateway"
+        ? { ...operatorSource, source: { ...operatorSource.source, sourceRunId: undefined } }
+        : operatorSource,
     runtimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired,
     delivery: job.delivery,
     displayName: job.displayName,

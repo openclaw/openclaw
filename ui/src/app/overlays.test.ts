@@ -45,7 +45,8 @@ const successfulRequest = () =>
 const isDecision = (method: string) => method.endsWith(".resolve");
 const replyRequest = (response: Promise<unknown>) =>
   vi.fn<RequestFn>((method) => (method.endsWith(".list") ? Promise.resolve([]) : response));
-const reviewOnly = "You need approval access to approve.";
+const reviewOnly =
+  "You can review this request, but you don’t have permission to approve or deny it.";
 const failed = "Approval failed: gateway unavailable";
 function pendingRequests(matches: string | ((method: string) => boolean)) {
   const first = deferred<unknown>();
@@ -170,6 +171,63 @@ describe("Control UI refresh nudge", () => {
 });
 
 describe("application approval overlays", () => {
+  it("admits only the exact creator decision projected by the Gateway without broad approval scope", async () => {
+    const request = successfulRequest();
+    const { harness, overlays } = fixture(request, ["operator.sessions.read"], {
+      selfUser: { id: "creator" },
+    });
+    await flushMicrotasks();
+    const bound = { ...approval("participation", 1_000), canDecide: true };
+    harness.emitEvent("exec.approval.requested", bound);
+    harness.emitEvent("exec.approval.requested", {
+      ...approval("unrelated", 2_000),
+      request: { command: "echo unrelated", turnActor: { id: "participant", label: "Pat" } },
+    });
+    expectQueue(overlays, "participation");
+    expect(overlays.snapshot.approvalCanGrant).toBe(false);
+    expect(request.mock.calls.some(([method]) => method.endsWith("approval.list"))).toBe(false);
+    harness.update({ sessionKey: "another-session" });
+    expectQueue(overlays, "participation");
+    await overlays.decideApproval("allow-once", "participation");
+    expect(request).toHaveBeenCalledWith("approval.resolve", {
+      id: "participation",
+      kind: "exec",
+      decision: "allow-once",
+    });
+    expectQueue(overlays);
+    harness.emitEvent("exec.approval.requested", bound);
+    harness.emitEvent("exec.approval.resolved", { id: "participation" });
+    expectQueue(overlays);
+    harness.emitEvent("exec.approval.requested", bound);
+    harness.update({ selfUser: { id: "participant" } });
+    expectQueue(overlays);
+    request.mockClear();
+    await overlays.decideApproval("allow-once", "participation");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("uses exact eligibility for inline projections without promoting turn attribution", async () => {
+    const request = successfulRequest();
+    const { overlays } = fixture(request, ["operator.sessions.read"]);
+    const projected = {
+      ...approval("inline", 1_000),
+      kind: "exec" as const,
+      request: { command: "pwd", turnActor: { id: "participant", label: "Pat" } },
+    };
+    await overlays.decideApproval("deny", projected.id, projected);
+    expect(request).not.toHaveBeenCalledWith("approval.resolve", expect.anything());
+    await overlays.decideApproval("deny", projected.id, { ...projected, canDecide: true });
+    expect(request).toHaveBeenCalledWith("approval.resolve", {
+      id: projected.id,
+      kind: "exec",
+      decision: "deny",
+    });
+    const broad = fixture(request, ["operator.approvals"]);
+    request.mockClear();
+    await broad.overlays.decideApproval("deny", projected.id, { ...projected, canDecide: false });
+    expect(request).not.toHaveBeenCalledWith("approval.resolve", expect.anything());
+  });
+
   it("leaves approval authority and presentation untouched by live tool output", async () => {
     const request = successfulRequest();
     const { harness, overlays } = fixture(request, ["operator.approvals"]);
@@ -327,8 +385,9 @@ describe("application approval overlays", () => {
       await overlays.decideApproval("allow-once", "remote-request");
       await flushMicrotasks();
       expectQueue(overlays);
-      expect(request).toHaveBeenCalledWith("exec.approval.resolve", {
+      expect(request).toHaveBeenCalledWith("approval.resolve", {
         id: "remote-request",
+        kind: "exec",
         decision: "allow-once",
       });
       expect(request.mock.calls.filter(([method]) => method === "node.list")).toHaveLength(
@@ -375,7 +434,7 @@ describe("application approval overlays", () => {
         harness.setScopes(["operator.read"]);
         expectQueue(overlays);
         await overlays.decideApproval("allow-once", "protected-first");
-        expect(request).not.toHaveBeenCalledWith("exec.approval.resolve", expect.anything());
+        expect(request).not.toHaveBeenCalledWith("approval.resolve", expect.anything());
         harness.setScopes(["operator.admin"]);
       } else {
         harness.update({ phase: "stopped" });
@@ -495,7 +554,7 @@ describe("application approval overlays", () => {
     harness.replaceSnapshotWithoutPublishing(change);
     await overlays.decideApproval("allow-once", "stale");
     expectError(overlays, "stale", error);
-    expect(request.mock.calls.some(([method]) => method === "exec.approval.resolve")).toBe(false);
+    expect(request.mock.calls.some(([method]) => method === "approval.resolve")).toBe(false);
   });
 
   it.each(["read", "write"])(
@@ -606,7 +665,7 @@ describe("application approval overlays", () => {
       .mockRejectedValueOnce(new Error("gateway unavailable"))
       .mockResolvedValue({ ok: true });
     const request = vi.fn<RequestFn>((method) =>
-      method === "exec.approval.resolve" ? resolve() : Promise.resolve([]),
+      method === "approval.resolve" ? resolve() : Promise.resolve([]),
     );
     const { overlays } = fixture(request);
     const projectedApproval = {
@@ -625,7 +684,7 @@ describe("application approval overlays", () => {
   });
 
   it("keeps A's failure visible after deciding B successfully", async () => {
-    const { request, first, second } = pendingRequests("exec.approval.resolve");
+    const { request, first, second } = pendingRequests("approval.resolve");
     const { harness, overlays } = fixture(request);
 
     harness.emitApproval("approval-a", 1_000);

@@ -170,6 +170,7 @@ it("keeps MCP file and upload authority on the original actor when a same-ID act
     using connection = createSessionFileDownloadClient();
     Object.assign(connection.client, admin);
     const options = {
+      req: { type: "req", id: "actor-file-view", method: "mcp.app.launch" },
       client: connection.client,
       context: { ...context, broadcastToConnIds() {} },
       hasCurrentClientAuthority: () => true,

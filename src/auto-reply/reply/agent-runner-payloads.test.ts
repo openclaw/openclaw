@@ -332,24 +332,32 @@ describe("buildReplyPayloads media filter integration", () => {
     });
   });
 
-  it.each<[string, boolean, boolean]>([
-    ["Done", false, false],
-    ["Done", true, true],
-    ["✅", false, false],
-    ["✅", true, true],
-    ["already delivered", false, true],
-  ])("dedupes %s with routed evidence=%s: %s", async (text, routed, suppressed) => {
-    await expectBuiltPayloads({
-      payloads: [{ text }],
-      messageProvider: "slack",
-      originatingTo: "channel:C1",
-      messagingToolSentTexts: [text],
-      messagingToolSentTargets: routed
-        ? [{ tool: "message", provider: "slack", to: "channel:C1", text }]
-        : undefined,
-      expected: suppressed ? [] : [{ text }],
-    });
-  });
+  it.each<[string, string, boolean, boolean]>([
+    ["Done", "Done", false, false],
+    ["Done", "Done", true, true],
+    ["✅", "✅", true, true],
+    ["already delivered", "already delivered", false, false],
+    [
+      'Sent "Deploy started, checking logs now". Logs clean.',
+      "Deploy started, checking logs now",
+      true,
+      false,
+    ],
+  ])(
+    "dedupes %s after send %s with routed evidence=%s: %s",
+    async (text, sent, routed, suppressed) => {
+      await expectBuiltPayloads({
+        payloads: [{ text }],
+        messageProvider: "slack",
+        originatingTo: "channel:C1",
+        messagingToolSentTexts: [sent],
+        messagingToolSentTargets: routed
+          ? [{ tool: "message", provider: "slack", to: "channel:C1", text: sent }]
+          : undefined,
+        expected: suppressed ? [] : [{ text }],
+      });
+    },
+  );
 
   it.each<ReplyRouteDedupeCase>([
     {
@@ -617,7 +625,7 @@ describe("buildReplyPayloads media filter integration", () => {
       originatingChannel: "telegram",
       originatingTo: "268300329",
       accountId: "personal",
-      messagingToolSentTexts: ["different message"],
+      messagingToolSentTexts: ["hello world!"],
       messagingToolSentTargets: [
         {
           tool: "telegram",

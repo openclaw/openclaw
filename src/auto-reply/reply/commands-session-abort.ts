@@ -11,8 +11,7 @@ import {
   stopSubagentsForRequester,
 } from "./abort-operation.js";
 import { completeAbortRetirements } from "./abort-retirements.js";
-import { isAbortTrigger } from "./abort-trigger-text.js";
-import { formatAbortReplyText } from "./abort.js";
+import { formatAbortReplyText, resolveAbortReplyOutcome } from "./abort.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import {
   persistAbortTargetEntry,
@@ -92,6 +91,8 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
   }
   const stop = abortSessionRunTargetWithOutcome({
     capture,
+    commandTarget: capture,
+    onTargetStopped: params.opts?.isCommandTargetCurrent?.onTargetStopped,
     retirements,
     assertCurrent,
     hookContext: {
@@ -117,6 +118,7 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
     stopChildren: (applyParentStop) =>
       stopSubagentsForRequester({
         cfg: params.cfg,
+        notifyStoppedSubagents: true,
         requesterSessionKey: abortTarget.key ?? params.sessionKey,
         requesterAgentId: params.agentId,
         requesterSession:
@@ -137,13 +139,9 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
       }),
   });
   return await completeAbortRetirements(async () => {
-    const outcome = await stop.completed;
     return commandReply(
       formatAbortReplyText(
-        outcome.childrenStopped,
-        outcome.alreadyFinalizing ? "finalizing" : undefined,
-        outcome.childFailures,
-        outcome.localModelMayStillBeFinishing,
+        resolveAbortReplyOutcome(await stop.completed, params.ctx.CommandCancelledQueuedCount),
       ),
     );
   }, retirements);
@@ -151,13 +149,5 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
 
 export const handleStopCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/stop", match: (body) => (body === "/stop" ? true : null) },
-  executeChannelUserStop,
-);
-
-export const handleAbortTrigger: CommandHandler = defineAuthorizedTextCommand(
-  {
-    label: "abort trigger",
-    match: (_body, params) => (isAbortTrigger(params.command.rawBodyNormalized) ? true : null),
-  },
   executeChannelUserStop,
 );

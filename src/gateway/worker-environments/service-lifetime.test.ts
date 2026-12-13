@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import {
   resetGatewayWorkAdmission,
@@ -454,7 +458,7 @@ describe("worker environment service", () => {
   });
 
   it.each([false, true])(
-    "settles provisioning before reporting a timeout (committed=%s)",
+    "settles the pending transition before failing an unallocated timeout (committed=%s)",
     async (committed) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const transitionEntered = createDeferred();
@@ -465,16 +469,12 @@ describe("worker environment service", () => {
         if (input.from !== "requested" || input.to !== "provisioning") {
           return transition(input);
         }
-        if (committed) {
-          const record = await transition(input);
-          transitionEntered.resolve();
-          await releaseTransition.promise;
-          return record;
-        }
+        const record = committed ? await transition(input) : undefined;
         transitionEntered.resolve();
         await releaseTransition.promise;
-        return transition(input);
+        return record ?? transition(input);
       });
+      const settled = vi.fn();
       const provision = vi.fn(support.createProvider().provision);
       const workerService = support.createService(support.createProvider({ provision }), {
         providerCallTimeoutMs: 5,
@@ -487,7 +487,8 @@ describe("worker environment service", () => {
         .then(
           (value) => ({ ok: true as const, value }),
           (error: unknown) => ({ ok: false as const, error }),
-        );
+        )
+        .finally(settled);
       try {
         await Promise.race([
           transitionEntered.promise,
@@ -495,7 +496,9 @@ describe("worker environment service", () => {
             throw new Error("Creation ended before provisioning transition", { cause: result });
           }),
         ]);
+        expect(store.list()[0]?.state).toBe(committed ? "provisioning" : "requested");
         await vi.advanceTimersByTimeAsync(5);
+        expect(settled).not.toHaveBeenCalled();
       } finally {
         releaseTransition.resolve();
         await creationResult;
@@ -507,7 +510,7 @@ describe("worker environment service", () => {
       });
       expect(provision).not.toHaveBeenCalled();
       expect(store.list()[0]).toMatchObject({
-        state: committed ? "provisioning" : "failed",
+        state: "failed",
         lastError: "Worker provider operation timed out after 5ms",
       });
     },
@@ -743,9 +746,13 @@ describe("worker environment service", () => {
     expect(provision).toHaveBeenCalledTimes(1);
   });
 
-  it("retains a destroy queued behind bootstrap when shutdown interrupts it", async () => {
+  it("retains a destroy queued behind bootstrap when shutdown interrupts it", async ({
+    signal,
+  }) => {
+    const bootstrapEntered = createDeferred();
     const { promise: bootstrapPending, resolve: finishBootstrap } = createDeferred();
     support.testState.bootstrapWorker = vi.fn(async () => {
+      bootstrapEntered.resolve();
       await bootstrapPending;
       return support.BOOTSTRAP_RECEIPT;
     });
@@ -755,29 +762,35 @@ describe("worker environment service", () => {
       profileId: "development",
       idempotencyKey: "request-destroy-before-stop",
     });
-    await support.waitForFast(() =>
-      expect(support.testState.bootstrapWorker).toHaveBeenCalledTimes(1),
-    );
-    const environmentId = support.testState.store.list()[0]?.environmentId;
-    expect(environmentId).toBeTruthy();
-    const teardown = workerService.destroy(environmentId!);
-    const teardownResult = expect(teardown).rejects.toThrow("Worker reconciliation paused");
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(bootstrapEntered.promise, creation, "Creation skipped bootstrap"),
+        signal,
+      );
+      const environmentId = support.testState.store.list()[0]?.environmentId;
+      expect(environmentId).toBeTruthy();
+      const teardown = workerService.destroy(environmentId!);
+      const stopping = workerService.stop();
+      finishBootstrap();
 
-    const stopping = workerService.stop();
-    finishBootstrap?.();
-
-    await expect(creation).resolves.toMatchObject({ state: "ready" });
-    await teardownResult;
-    await stopping;
-    expect(destroy).not.toHaveBeenCalled();
-    expect(workerService.get(environmentId!)).toMatchObject({
-      state: "destroying",
-      lastError: "Worker reconciliation paused",
-    });
-    const restarted = support.createService(support.createProvider({ destroy }));
-    await restarted.reconcileOnce();
-    expect(restarted.get(environmentId!)?.state).toBe("destroyed");
-    expect(destroy).toHaveBeenCalledTimes(1);
+      await Promise.all([
+        expect(creation).resolves.toMatchObject({ state: "ready" }),
+        expect(teardown).rejects.toThrow("Worker reconciliation paused"),
+        stopping,
+      ]);
+      expect(support.testState.bootstrapWorker).toHaveBeenCalledTimes(1);
+      expect(destroy).not.toHaveBeenCalled();
+      expect(workerService.get(environmentId!)).toMatchObject({
+        state: "destroying",
+        lastError: "Worker reconciliation paused",
+      });
+      const restarted = support.createService(support.createProvider({ destroy }));
+      await restarted.reconcileOnce();
+      expect(restarted.get(environmentId!)?.state).toBe("destroyed");
+      expect(destroy).toHaveBeenCalledTimes(1);
+    } finally {
+      finishBootstrap();
+    }
   });
 
   it.each([false, true])(
@@ -798,10 +811,12 @@ describe("worker environment service", () => {
     },
   );
 
-  it("drains accepted operations after readiness rejects during shutdown", async () => {
+  it("drains accepted operations after readiness rejects during shutdown", async ({ signal }) => {
     const durableStore = support.testState.store;
+    const bootstrapEntered = createDeferred();
     const { promise: bootstrapPending, resolve: finishBootstrap } = createDeferred();
     support.testState.bootstrapWorker = vi.fn(async () => {
+      bootstrapEntered.resolve();
       await bootstrapPending;
       return support.BOOTSTRAP_RECEIPT;
     });
@@ -810,10 +825,11 @@ describe("worker environment service", () => {
       profileId: "development",
       idempotencyKey: "request-stop-after-reconcile-failure",
     });
-    await support.waitForFast(() =>
-      expect(support.testState.bootstrapWorker).toHaveBeenCalledTimes(1),
-    );
     try {
+      await withinTest(
+        awaitGateBeforeSettlement(bootstrapEntered.promise, creation, "Creation skipped bootstrap"),
+        signal,
+      );
       vi.spyOn(durableStore, "ready").mockRejectedValueOnce(
         new Error("reconcile database read failed"),
       );
@@ -834,6 +850,7 @@ describe("worker environment service", () => {
       await expect(creation).resolves.toMatchObject({ state: "ready" });
       await stopping;
       expect(stopped).toBe(true);
+      expect(support.testState.bootstrapWorker).toHaveBeenCalledTimes(1);
       expect(durableStore.list()).toHaveLength(1);
     } finally {
       finishBootstrap();

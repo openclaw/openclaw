@@ -32,6 +32,149 @@ const summary = (text: string) => ({ type: "summary", summary: text });
 const writeRows = (filePath: string, rows: readonly unknown[]) =>
   fs.writeFile(filePath, rows.map((row) => JSON.stringify(row)).join("\n"));
 
+const reply = (uuid: string, id = uuid, stopReason: string | null = "end_turn") => ({
+  type: "assistant",
+  uuid,
+  message: { role: "assistant", id, stop_reason: stopReason, content: blocks(uuid) },
+});
+const hookText = "Stop hook feedback:\nRewrite.";
+const feedback = (uuid: string, parentUuid: string) =>
+  claudeUser(hookText, {
+    uuid,
+    parentUuid,
+    isSidechain: false,
+    isMeta: true,
+    rowSource: "hook",
+    hookText: true,
+  });
+const hookSummary = (parentUuid: string, hookErrors: string[]) => ({
+  type: "system",
+  subtype: "stop_hook_summary",
+  isSidechain: false,
+  parentUuid,
+  hookErrors,
+  hasOutput: hookErrors.length > 0,
+});
+const nativeRows = (...ids: string[]) => ids.map((externalId) => ({ __openclaw: { externalId } }));
+
+it("omits only the Stop-hook-rejected reply from native history and fallback context", () =>
+  withClaudeProjectsDir(async ({ filePath, readMessages, sessionId, projectsDir }) => {
+    await writeRows(filePath, [
+      reply("before-steer"),
+      claudeUser(hookText, { uuid: "steer", parentUuid: "before-steer" }),
+      hookSummary("steer", ["Unrelated warning."]),
+      reply("before-warning"),
+      feedback("orphan", "before-warning"),
+      hookSummary("before-warning", ["Nonblocking error."]),
+      reply("before-sidechain"),
+      { ...feedback("other", "before-sidechain"), isSidechain: true },
+      { ...hookSummary("other", ["Rewrite."]), isSidechain: true },
+      reply("narration", "tool-message", "tool_use"),
+      reply("draft-1", "refused", null),
+      { ...reply("child"), isSidechain: true },
+      { ...reply("draft-2", "refused", "stop_sequence"), parentUuid: "draft-1" },
+      {
+        type: "attachment",
+        attachment: { type: "prompt_snapshot" },
+        uuid: "snapshot",
+        parentUuid: "draft-2",
+      },
+      { type: "last-prompt" },
+      feedback("feedback", "snapshot"),
+      { ...hookSummary("feedback", ["Other thread."]), isSidechain: true },
+      {
+        type: "attachment",
+        attachment: { type: "hook_blocking_error", hookEvent: "Stop" },
+        uuid: "block",
+        parentUuid: "feedback",
+      },
+      feedback("second-feedback", "block"),
+      {
+        type: "attachment",
+        attachment: { type: "hook_additional_context", hookEvent: "Stop" },
+        uuid: "context",
+        parentUuid: "second-feedback",
+      },
+      hookSummary("context", ["Rewrite.", "Try again."]),
+      reply("sibling", "refused-thinking", null),
+      { ...reply("draft-before-thinking", "refused-thinking", null), parentUuid: "context" },
+      {
+        type: "assistant",
+        uuid: "thinking-tail",
+        parentUuid: "draft-before-thinking",
+        message: {
+          role: "assistant",
+          id: "refused-thinking",
+          stop_reason: "end_turn",
+          content: [{ type: "thinking", thinking: "Fixture reasoning." }],
+        },
+      },
+      feedback("thinking-feedback", "thinking-tail"),
+      hookSummary("thinking-feedback", ["Rewrite."]),
+      reply("accepted"),
+      hookSummary("accepted", []),
+    ]);
+    const prefix = ["before-steer", "steer", "before-warning", "before-sidechain", "narration"];
+    const expected = nativeRows(...prefix, "sibling", "accepted");
+    expect(await readMessages()).toMatchObject(expected);
+    const seed = await readClaudeCliFallbackSeed({ cliSessionId: sessionId, projectsDir });
+    expect(seed?.recentTurns).toMatchObject(expected);
+    // A fork checkpoint before the summary cannot use a later rejection as evidence.
+    expect(await readMessages({ throughCheckpointId: "feedback" })).toMatchObject(
+      nativeRows(...prefix, "draft-1", "draft-2"),
+    );
+  }));
+
+it.each(["end_turn", "pause_turn"])(
+  "does not revive a rejected %s draft if Claude stops before writing the hook summary",
+  (reason) =>
+    withClaudeProjectsDir(async ({ filePath, readMessages, sessionId, projectsDir }) => {
+      const rows = [
+        reply("earlier"),
+        reply("draft", "draft", reason),
+        { type: "last-prompt" },
+        { type: "atis-latch" },
+        feedback("blocked", "draft"),
+        { type: "last-prompt" },
+        { type: "cost-state" },
+      ];
+      await writeRows(filePath, rows);
+      expect(await readMessages()).toMatchObject(nativeRows("earlier"));
+      const seed = await readClaudeCliFallbackSeed({ cliSessionId: sessionId, projectsDir });
+      expect(seed?.recentTurns).toMatchObject(nativeRows("earlier"));
+      expect(await readMessages({ throughCheckpointId: "draft" })).toMatchObject(
+        nativeRows("earlier", "draft"),
+      );
+      await writeRows(filePath, [...rows, { ...reply("resumed"), parentUuid: "blocked" }]);
+      expect(await readMessages()).toMatchObject(nativeRows("earlier", "resumed"));
+    }),
+);
+
+it("omits rejected and preserves accepted native replies beyond the Stop-hook lookahead budget", () =>
+  withClaudeProjectsDir(async ({ filePath, readMessages }) => {
+    // Each block has tiny visible text, but their full UTF-8 JSON exceeds the budget.
+    const diagnostic = "界".repeat(180 * 1024);
+    await writeRows(filePath, [
+      { ...reply("large-1", "large", null), diagnostic },
+      { ...reply("large-2", "large", null), diagnostic },
+      reply("large-tail", "large"),
+      feedback("large-feedback", "large-tail"),
+      hookSummary("large-feedback", ["Rewrite."]),
+      { ...reply("accepted-1", "accepted", null), diagnostic },
+      { ...reply("child"), isSidechain: true },
+      { ...reply("accepted-2", "accepted"), diagnostic },
+      hookSummary("accepted-2", []),
+    ]);
+    expect((await readMessages()).map((row) => row.content)).toEqual([
+      blocks("accepted-1"),
+      blocks("accepted-2"),
+    ]);
+    // A fork before the feedback must still see the same oversized reply as accepted.
+    expect(await readMessages({ throughCheckpointId: "large-tail" })).toMatchObject(
+      nativeRows("large-1", "large-2", "large-tail"),
+    );
+  }));
+
 const merge = (localMessages: unknown[], importedMessages: unknown[]) =>
   mergeImportedChatHistoryMessages({ localMessages, importedMessages });
 
@@ -106,7 +249,7 @@ function readSeed(
   lines: readonly unknown[] | undefined,
   options: { fromHome?: boolean; cliSessionId?: string } = {},
 ) {
-  return withClaudeProjectsDir(async ({ filePath, sessionId, homeDir }) => {
+  return withClaudeProjectsDir(async ({ filePath, sessionId, projectsDir }) => {
     if (lines) {
       await fs.writeFile(filePath, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
     } else {
@@ -114,7 +257,7 @@ function readSeed(
     }
     return readClaudeCliFallbackSeed({
       cliSessionId: options.cliSessionId ?? sessionId,
-      ...(options.fromHome ? {} : { homeDir }),
+      ...(options.fromHome ? {} : { projectsDir }),
     });
   });
 }
@@ -191,4 +334,26 @@ it("seeds from a trailing summary without a boundary", async () => {
       claudeUser("later turn"),
     ]),
   ).toMatchObject({ summaryText: "trailing summary without boundary" });
+});
+
+it.each([
+  ["tool_use", "toolUse"],
+  ["end_turn", "end_turn"],
+] as const)("imports Claude stop_reason %s as %s", (stopReason, expected) => {
+  const message = parseClaudeCliHistoryEntry(
+    {
+      type: "assistant",
+      message: {
+        role: "assistant",
+        model: "claude-sonnet-4-5",
+        content: blocks("Checking the config before I run the command."),
+        stop_reason: stopReason,
+      },
+    },
+    "native-session",
+    1,
+    new Map(),
+    { reseedMode: "recover" },
+  );
+  expect(message).toMatchObject({ role: "assistant", stopReason: expected });
 });

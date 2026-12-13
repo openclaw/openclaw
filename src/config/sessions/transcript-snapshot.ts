@@ -1,5 +1,12 @@
 import { isProxy } from "node:util/types";
-import { freezeTrustedJsonSnapshot, isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  freezeJsonSnapshot,
+  freezeTrustedJsonSnapshot,
+  freezeTrustedTranscriptJsonTree,
+  isDeeplyFrozenPlainData,
+} from "../../shared/immutable-data.js";
+import type { SessionTranscriptBoundedActiveContext } from "./session-accessor.sqlite-contract.js";
 import type { SessionTranscriptReadSnapshot } from "./session-history-read.types.js";
 import { isOwnedTranscriptPayload, retainOwnedTranscriptPayload } from "./transcript-json.js";
 
@@ -13,22 +20,45 @@ const immutableMapMethods = {
   clear: { value: rejectTranscriptMapMutation },
 };
 
-/** Admit decoded snapshots once; internal readers share payloads and navigation. */
-export function freezeTranscriptSnapshot<T extends SessionTranscriptReadSnapshot>(snapshot: T): T {
+/** Seal decoded transcript rows and retain ownership of their message payloads. */
+export function freezeTranscriptEvents<T extends readonly unknown[]>(events: T): T {
+  if (isOwnedTranscriptPayload(events)) {
+    return events;
+  }
+  for (const event of events) {
+    if (!event || typeof event !== "object" || isOwnedTranscriptPayload(event)) {
+      continue;
+    }
+    freezeTrustedTranscriptJsonTree(event);
+    retainOwnedTranscriptPayload(event);
+    if (isRecord(event) && event.type === "message" && isRecord(event.message)) {
+      retainOwnedTranscriptPayload(event.message);
+    }
+  }
+  retainOwnedTranscriptPayload(events);
+  return Object.freeze(events);
+}
+
+/** Admit decoded history roots independently of the generic freezer's rotating memo. */
+export function freezeTranscriptSnapshot<
+  T extends SessionTranscriptReadSnapshot | SessionTranscriptBoundedActiveContext,
+>(snapshot: T): T {
   if (isOwnedTranscriptPayload(snapshot)) {
     return snapshot;
   }
-  for (const value of Object.values(snapshot)) {
-    if (value instanceof Map) {
-      for (const member of value.values()) {
-        freezeTrustedJsonSnapshot(member);
-      }
-      // Freezing a Map's properties alone does not prevent set/delete/clear.
-      Object.defineProperties(value, immutableMapMethods);
-      Object.freeze(value);
-    } else {
-      freezeTrustedJsonSnapshot(value);
+  freezeTranscriptEvents(snapshot.events);
+  Object.freeze(snapshot.version);
+  if ("parents" in snapshot) {
+    for (const range of snapshot.firstKeptRanges.values()) {
+      Object.freeze(range);
     }
+    for (const map of [snapshot.opaqueParents, snapshot.parents, snapshot.firstKeptRanges]) {
+      Object.freeze(Object.defineProperties(map, immutableMapMethods));
+    }
+    freezeTrustedJsonSnapshot(snapshot.cacheTtlProjectionPrefixes);
+  } else {
+    Object.freeze(snapshot.eventJson);
+    Object.freeze(snapshot.eventSeqs);
   }
   retainOwnedTranscriptPayload(snapshot);
   return Object.freeze(snapshot);
@@ -43,9 +73,16 @@ class NativeCloneRequired extends Error {
 /** Detach mutable containers while sharing sealed transcript payloads. */
 export function cloneTranscriptView<T>(
   snapshot: T,
-  { shareImmutablePayloads = true }: { shareImmutablePayloads?: boolean } = {},
+  {
+    shareImmutablePayloads = true,
+    freeze = false,
+  }: {
+    shareImmutablePayloads?: boolean;
+    freeze?: boolean;
+  } = {},
 ): T {
   const copies = new Map<object, object>();
+  let plain = true;
   const copy = (value: unknown): unknown => {
     if (typeof value === "function" || typeof value === "symbol") {
       throw new NativeCloneRequired();
@@ -68,12 +105,14 @@ export function cloneTranscriptView<T>(
     }
     const prototype = Object.getPrototypeOf(value);
     if (value instanceof Map && prototype === Map.prototype) {
+      plain = false;
       const result = new Map<unknown, unknown>();
       copies.set(value, result);
       value.forEach((member, key) => result.set(copy(key), copy(member)));
       return result;
     }
     if (value instanceof Set && prototype === Set.prototype) {
+      plain = false;
       const result = new Set<unknown>();
       copies.set(value, result);
       value.forEach((member) => result.add(copy(member)));
@@ -99,6 +138,7 @@ export function cloneTranscriptView<T>(
       Object.defineProperty(result, key, descriptor);
     }
     for (const key of Object.getOwnPropertySymbols(value)) {
+      plain = false;
       const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
       if ("value" in descriptor) {
         descriptor.value = copy(descriptor.value);
@@ -109,13 +149,24 @@ export function cloneTranscriptView<T>(
   };
   try {
     // SAFETY: Copying containers preserves the snapshot's shape and shared references.
-    return copy(snapshot) as T;
+    const cloned = copy(snapshot) as T;
+    if (freeze) {
+      if (!plain) {
+        return freezeJsonSnapshot(cloned);
+      }
+      // Copied containers are private and all shared descendants are already sealed.
+      for (const container of copies.values()) {
+        Object.freeze(container);
+      }
+    }
+    return cloned;
   } catch (error) {
     if (!(error instanceof NativeCloneRequired)) {
       throw error;
     }
     // fromEntries accepts opaque structured-cloneable SDK data. Clone the whole
     // graph so references crossing an opaque value retain their original identity.
-    return structuredClone(snapshot);
+    const cloned = structuredClone(snapshot);
+    return freeze ? freezeJsonSnapshot(cloned) : cloned;
   }
 }

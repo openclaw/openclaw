@@ -1,13 +1,14 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import http from "node:http";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
   listenLoopback,
   closeHttpServer,
   readRequestText,
   respondJson,
 } from "../../test/helpers/gateway-integration-fixtures.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import {
   prepareSystemAgentRunAdmission,
   type PreparedAgentRunAdmission,
@@ -131,8 +132,6 @@ async function startProbeServer() {
       } else if (message.method === "tools/list") {
         const hook = state.onToolsList;
         state.onToolsList = undefined;
-        // Runs while OpenClaw awaits the catalog refresh, after the loopback
-        // handler already admitted the call.
         await hook?.();
       }
       respondJson(response, { jsonrpc: "2.0", id: message.id, result: probeResult(message) });
@@ -144,7 +143,7 @@ async function startProbeServer() {
     counts,
     state,
     /**
-     * Server-initiated tools/list_changed: OpenClaw refreshes before the next call.
+     * Server-initiated tools/list_changed: the next call starts background refresh.
      * A ping follows on each stream; a client handles stream messages in order,
      * so every ping reply proves that client consumed the notification.
      */
@@ -177,7 +176,7 @@ let state: OpenClawTestState;
 let config: OpenClawConfig;
 let probe: Awaited<ReturnType<typeof startProbeServer>>;
 let scheduler: ReturnType<typeof createTestGatewayScheduler>;
-let resetWorkshopPlugin: (() => void) | undefined;
+let workshopPlugin: Awaited<ReturnType<typeof activateWorkshopPluginForTest>>;
 const contexts: PreparedCliRunContext[] = [];
 const admissions: PreparedAgentRunAdmission[] = [];
 
@@ -243,11 +242,11 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  resetWorkshopPlugin = (await activateWorkshopPluginForTest(config)).reset;
+  workshopPlugin = await activateWorkshopPluginForTest(config, state.workspaceDir);
 });
 
 afterEach(async () => {
-  resetWorkshopPlugin?.();
+  workshopPlugin?.reset();
   await closeSkillsWatchers(true);
 });
 
@@ -272,8 +271,15 @@ async function prepareTurn(
   name: string,
   completion: boolean,
   signal: AbortSignal,
-  skillLibraryAuthoring?: SkillLibraryAuthoringCapability,
-  agentId = "main",
+  {
+    skillLibraryAuthoring,
+    agentId = "main",
+    toolsAllow,
+  }: {
+    skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+    agentId?: string;
+    toolsAllow?: string[];
+  } = {},
 ) {
   const sessionId = "configured-" + name;
   const sessionKey = "agent:" + agentId + ":" + sessionId;
@@ -319,6 +325,7 @@ async function prepareTurn(
     model: "sonnet",
     modelHasVision: false,
     prompt: "Use the probe server.",
+    toolsAllow,
     skillsSnapshot: { prompt: "", skills: [] },
     senderIsOwner: true,
     ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
@@ -358,6 +365,7 @@ async function prepareTurn(
   return {
     rpc,
     call,
+    preparedToolNames: context.params.cliToolAvailability?.openClaw,
     // The real grant store revokes the minted token.
     revoke: async () => {
       expect(revokeMcpLoopbackClientGrant(token)).toBe(true);
@@ -397,6 +405,57 @@ async function workshopDefinition(
   return expectDefined(listed.body.result?.tools, "MCP catalog").find((tool) => tool.name === name);
 }
 
+it("skips unrelated plugin factories when the CLI mints an empty MCP grant", async ({ signal }) => {
+  const workshop = expectDefined(
+    workshopPlugin.registry.tools.find((entry) => entry.names.includes("skill_workshop")),
+    "registered Workshop tool",
+  );
+  using factory = vi.spyOn(workshop, "factory");
+  const { port, runtime } = await mcp.startLoopbackServerForTest();
+  const uncapped = await mcp.sendRaw({
+    port,
+    token: runtime.ownerToken,
+    signal,
+    headers: mcp.jsonHeaders({ "x-session-key": "agent:main:uncapped-probe" }),
+    body: mcp.mcpToolsListBody(),
+  });
+  mcp.expectMcpToolNames(await mcp.readOkMcpPayload(uncapped), ["skill_workshop"]);
+  expect(factory).toHaveBeenCalled();
+
+  const allowed = await prepareTurn("probe-only", false, signal, { toolsAllow: ["probe__echo"] });
+  factory.mockClear();
+  const listed = await allowed.rpc("tools/list");
+  expect(listed.body.result?.tools).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        name: "probe__echo",
+        inputSchema: expect.objectContaining({ properties: { word: { type: "string" } } }),
+      }),
+      expect.objectContaining({ name: "skill_workshop" }),
+    ]),
+  );
+  expect(await allowed.call("probe__echo", { word: "granted" })).toEqual({
+    isError: false,
+    text: expect.stringContaining("probe:granted"),
+  });
+  expect((await allowed.call("skill_workshop", { action: "list" })).isError).toBe(true);
+  expect(factory).toHaveBeenCalled();
+
+  const emptyGrant = await prepareTurn("empty-grant", false, signal, { toolsAllow: [] });
+  expect(emptyGrant.preparedToolNames).toEqual([]);
+  factory.mockClear();
+  const upstreamCalls = probe.counts["tools/call"];
+  const empty = await emptyGrant.rpc("tools/list");
+  expect(empty.status).toBe(200);
+  expect(empty.body.result?.tools).toEqual([]);
+  expect(await emptyGrant.call("probe__echo", { word: "denied" })).toEqual({
+    isError: true,
+    text: "Tool not available: probe__echo",
+  });
+  expect(probe.counts["tools/call"]).toBe(upstreamCalls);
+  expect(factory).not.toHaveBeenCalled();
+});
+
 it("serves complete configured-server instructions", async ({ signal }) => {
   const turn = await prepareTurn("allowed", false, signal);
   const initialized = await turn.rpc("initialize", {});
@@ -409,7 +468,7 @@ it.for(
     { ...operation, change: "reassigned completion lineage", completion: true },
   ]),
 )(
-  "refuses $tool before server I/O after a $change during a catalog refresh",
+  "calls known $tool during refresh and refuses the next call after a $change",
   async (operation, { signal }) => {
     const turn = await prepareTurn(
       operation.tool + (operation.completion ? "-lineage" : "-revoked"),
@@ -420,17 +479,35 @@ it.for(
       isError: false,
       text: expect.stringContaining(operation.text),
     });
-    // The next call now waits on a catalog refresh from the server.
+    const refreshStarted = createDeferred();
+    const releaseRefresh = createDeferred();
+    const changed = createDeferred();
     await probe.notifyToolsChanged();
     const before = { ...probe.counts };
-    probe.state.onToolsList = operation.completion ? turn.reassign : turn.revoke;
-    expect(await turn.call(operation.tool, operation.args)).toEqual({
-      isError: true,
-      text: expect.stringContaining("Tool call authorization expired"),
-    });
-    // The refresh ran; the refused request never reached the server.
-    expect(probe.counts["tools/list"]).toBe((before["tools/list"] ?? 0) + 1);
-    expect(probe.counts[operation.method]).toBe(before[operation.method]);
+    probe.state.onToolsList = async () => {
+      refreshStarted.resolve();
+      await releaseRefresh.promise;
+      await (operation.completion ? turn.reassign() : turn.revoke());
+      changed.resolve();
+    };
+    try {
+      expect(await turn.call(operation.tool, operation.args)).toEqual({
+        isError: false,
+        text: expect.stringContaining(operation.text),
+      });
+      await withinTest(refreshStarted.promise, signal);
+      releaseRefresh.resolve();
+      await withinTest(changed.promise, signal);
+      const denied = await turn.rpc("tools/call", {
+        name: operation.tool,
+        arguments: operation.args,
+      });
+      expect(denied.status).toBe(operation.completion ? 500 : 401);
+      expect(probe.counts["tools/list"]).toBe((before["tools/list"] ?? 0) + 1);
+      expect(probe.counts[operation.method]).toBe((before[operation.method] ?? 0) + 1);
+    } finally {
+      releaseRefresh.resolve();
+    }
   },
 );
 
@@ -449,14 +526,20 @@ it.for(["personal", "workspace"] as const)(
       },
     };
     const name = "workshop-" + defaultTarget;
-    const humanTurn = await prepareTurn(name, false, signal, human);
+    const humanTurn = await prepareTurn(name, false, signal, { skillLibraryAuthoring: human });
     const humanDefinitions = {
       library: await workshopDefinition(humanTurn, "skill_library"),
       workshop: await workshopDefinition(humanTurn),
     };
-    const completionTurn = await prepareTurn(name, true, signal);
     expect(humanDefinitions.library).toBeDefined();
-    expect(humanDefinitions.workshop !== undefined).toBe(defaultTarget === "workspace");
+    // A personal-default requester's Workshop stays listed and refuses its calls.
+    expect(humanDefinitions.workshop).toBeDefined();
+    if (defaultTarget === "personal") {
+      expect((await humanTurn.call("skill_workshop", { action: "list" })).text).toContain(
+        "authors only their personal library",
+      );
+    }
+    const completionTurn = await prepareTurn(name, true, signal);
     // Same definitions on the completion turn keep Claude's cached prefix.
     expect({
       library: await workshopDefinition(completionTurn, "skill_library"),
@@ -502,10 +585,11 @@ it.for([
         .toSorted();
     const before = await snapshot();
     const name = "workshop-" + agentId;
+    const toolsAllow = ["skill_workshop", "skill_library"];
     const humanDefinition = await workshopDefinition(
-      await prepareTurn(name, false, signal, human, agentId),
+      await prepareTurn(name, false, signal, { skillLibraryAuthoring: human, agentId, toolsAllow }),
     );
-    const completionTurn = await prepareTurn(name, true, signal, undefined, agentId);
+    const completionTurn = await prepareTurn(name, true, signal, { agentId, toolsAllow });
     // The plugin withholds Workshop in sandboxed runs even when tool policy allows it.
     expect(await workshopDefinition(completionTurn)).toEqual(humanDefinition);
     expect(humanDefinition).toBeUndefined();

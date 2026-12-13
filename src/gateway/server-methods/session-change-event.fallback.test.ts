@@ -45,8 +45,8 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it.each(["ready", "preparation"] as const)(
-  "publishes private repository facts or refreshes subscribers after %s preparation",
+it.each(["ready", "preparation", "presentation"] as const)(
+  "publishes private repository facts or refreshes subscribers when the row reaches %s",
   async (failure) => {
     await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
       const cfg = { agents: { entries: { main: {} } } };
@@ -119,11 +119,13 @@ it.each(["ready", "preparation"] as const)(
           sql: sql.reduce((count, statement) => count + statement.mock.calls.length, 0),
         });
       });
+      const currentSubscribers = new Set(["conn-1", "no-read"]);
+      let subscribers = currentSubscribers;
       const context = {
         ...bindSessionRowProjection({}, () => projection),
         broadcastToConnIds: broadcast,
         getRuntimeConfig: () => cfg,
-        getSessionEventSubscriberConnIds: () => new Set(["conn-1", "no-read"]),
+        getSessionEventSubscriberConnIds: () => subscribers,
       };
       try {
         await sessions.refresh({ agentId: "main", force: true });
@@ -133,6 +135,24 @@ it.each(["ready", "preparation"] as const)(
             new Error("synthetic preparation failure"),
           );
           vi.useFakeTimers();
+        } else if (failure === "presentation") {
+          subscribers = new Set(["departed"]);
+          const prepare = projection.withPreparedExactRows.bind(projection);
+          vi.spyOn(projection, "withPreparedExactRows").mockImplementationOnce(
+            (select, consume, options) =>
+              prepare(
+                select,
+                (read) => {
+                  subscribers = currentSubscribers;
+                  vi.spyOn(read, "present").mockImplementationOnce(() => {
+                    vi.useFakeTimers();
+                    throw new Error("synthetic row presentation failure");
+                  });
+                  return consume(read);
+                },
+                options,
+              ),
+          );
         }
         emitSessionsChanged(context, {
           sessionKey,

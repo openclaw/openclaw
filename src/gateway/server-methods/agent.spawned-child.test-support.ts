@@ -419,9 +419,9 @@ export function registerPluginSubagentAdmissionTests() {
           cleanupCompletedAt: expect.any(Number),
           runId,
           childSessionKey,
-          controllerSessionKey: "agent:work:main",
-          requesterSessionKey: "agent:work:main",
-          requesterDisplayKey: "main",
+          controllerSessionKey: childSessionKey,
+          requesterSessionKey: childSessionKey,
+          requesterDisplayKey: childSessionKey,
           cleanup: "keep",
           spawnMode: "run",
           label: "plugin:memory-core",
@@ -522,7 +522,7 @@ export function registerPluginSubagentAdmissionTests() {
             }
             committed = true;
             const admitted = requireValue(rpcSourceTesting.get(runId), "admitted controller");
-            requestRpcSourceCancellation(admitted);
+            requestRpcSourceCancellation(admitted, undefined);
             if (kind === "replacement") {
               replacement = createSubagentRunRecord({
                 ...entry,

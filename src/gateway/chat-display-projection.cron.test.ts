@@ -1,5 +1,5 @@
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
 import {
@@ -14,11 +14,13 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareForwardedMessageCronJobNameResolver } from "./chat-display-projection.cron.js";
 import { projectForwardedMessages } from "./chat-display-projection.history.js";
 import { SerializedJsonArray } from "./serialized-json.js";
+import { readChatHistoryDelta } from "./server-methods/chat-history-delta.js";
 import { readChatHistoryPage } from "./server-methods/chat-history-pages.js";
 import {
   readSessionHistorySnapshotAsync as readSnapshot,
   SessionHistorySseState,
 } from "./session-history-state.js";
+import * as transcriptEntry from "./session-transcript-entry-message.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
 
 async function appendInline(
@@ -115,6 +117,8 @@ it("batches automation names across history reads after rename and deletion with
     const emptyAppend = await measure(() => appendInline(emptySse, ordinaryMessage));
     expect(emptyAppend?.message).toMatchObject(ordinaryMessage);
     await appendTranscriptMessage(scope, { eventId: "forwarded-result", message, now: 2 });
+    const { deltaCursor: cursor } = await measure(() => readChatHistoryPage(pageParams));
+    expect(cursor).toBeTypeOf("string");
     await appendTranscriptMessages(scope, {
       messages: messages.slice(1).map((next, index) => ({
         eventId: `forwarded-result-${index + 1}`,
@@ -143,6 +147,22 @@ it("batches automation names across history reads after rename and deletion with
           label: name ? (index % jobs.length === 0 ? name : `${name} ${index}`) : "Automation",
         },
       }));
+      const delta = await measure(async () => {
+        using projectEntry = vi.spyOn(transcriptEntry, "projectTranscriptEntryMessage");
+        const result = await readChatHistoryDelta({
+          agentId: scope.agentId,
+          cursor: cursor!,
+          scope: target,
+          sessionKey: scope.sessionKey,
+          sessionSnapshot: {},
+        });
+        expect(projectEntry).toHaveBeenCalledTimes(expected.length - 1);
+        return result;
+      });
+      expect(delta).toMatchObject({
+        kind: "delta",
+        messages: expected.slice(1).map((forwarded) => ({ message: forwarded })),
+      });
       for (const messageId of [undefined, "forwarded-result"]) {
         const page = await measure(() =>
           readChatHistoryPage({ ...pageParams, messageId, encodeResponse: true }),

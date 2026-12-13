@@ -18,7 +18,7 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
-// Match #141109's shared-state reader without importing stores that can migrate.
+// Match the shared-state reader without importing stores that can migrate.
 function readContentVersion(database, kind, published) {
   if (
     kind !== "state" ||

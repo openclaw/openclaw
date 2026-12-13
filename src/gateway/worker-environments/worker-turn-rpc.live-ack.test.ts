@@ -67,6 +67,60 @@ async function recoveredTurn(ackedSeq = 5) {
 describe("worker ACK ownership and ordering", () => {
   support.setupWorkerEnvironmentServiceSuite();
 
+  it("settles turn receipts while provider inspection is still pending", async () => {
+    const inspectionStarted = createDeferredCore();
+    const provider = support.createProvider({
+      inspect: async () => {
+        inspectionStarted.resolve();
+        await new Promise((resolve) => {
+          setTimeout(resolve, 3_000);
+        });
+        return { status: "active", sharedHost: false };
+      },
+    });
+    const { liveEvents } = support.sequencedLiveEvents();
+    const { identity, workerService } = await support.placementHarness(
+      "worker-inspection-receipts",
+      "session-inspection-receipts",
+      {
+        resolveProvider: () => provider,
+        liveEvents,
+        applyTranscriptCommit: support.successfulTranscriptCommit("input-context"),
+      },
+    );
+    const credential = await workerService.acquireTurnCredential(identity.turnClaim!);
+    await workerService.acknowledgeCredentialDelivery(credential);
+    identity.credentialHash = credential.deliveryId;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const reconciliation = workerService.reconcileOnce(identity.environmentId);
+    await inspectionStarted.promise;
+    const startedAt = Date.now();
+    let receiptMs: number | undefined;
+    const receipts = (async () => {
+      await expect(
+        workerService.pushLiveEvent(identity, {
+          ...support.LIVE_EVENT,
+          runEpoch: identity.ownerEpoch,
+          runId: identity.runId!,
+          event: { kind: "lifecycle", payload: { phase: "start", startedAt: Date.now() } },
+        }),
+      ).resolves.toEqual(ack(1));
+      await expect(
+        turnRequests(identity, workerService).transcript("input context"),
+      ).resolves.toMatchObject({
+        ok: true,
+      });
+      receiptMs = Date.now() - startedAt;
+    })();
+    try {
+      await vi.advanceTimersByTimeAsync(3_000);
+      await receipts;
+      expect(receiptMs).toBe(0);
+    } finally {
+      await reconciliation;
+    }
+  });
+
   it.each([
     { ackedSeq: 5, seq: 21, lastAckedSeq: 20, transcriptFirst: false },
     { ackedSeq: 5, seq: 5, lastAckedSeq: 5, transcriptFirst: true },

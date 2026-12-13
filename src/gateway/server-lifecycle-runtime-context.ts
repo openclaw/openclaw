@@ -1,5 +1,4 @@
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
-import { pluginInvocationContext } from "../plugins/plugin-instance-scope.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { callGateway } from "./call.js";
 import type { GatewayLifecycleRuntime } from "./server-instance-runtime.types.js";
@@ -40,7 +39,9 @@ export function bindGatewayLifecycleRequest(
   const resolver = explicitResolver ?? scope?.resolveGatewayContext;
   const context = resolver ? resolver() : scope?.context;
   const runtime = context?.lifecycleRuntime;
-  const hosted = context?.localEmbedded !== true && Boolean(resolver || context);
+  // Local contexts carry a lifecycle runtime too, so lifecycle reads stay in-process. Tool
+  // routing (`in-process-gateway.ts`) still treats them as unhosted: it chooses a transport.
+  const hosted = Boolean(resolver || context);
   return async <T>(request: Parameters<typeof callGateway>[0]): Promise<T> => {
     const assertCurrent = () => {
       if (hosted && (!runtime || (resolver && resolver() !== context))) {
@@ -70,15 +71,11 @@ export function bindGatewayLifecycleRequest(
       request.method === "chat.abort" ||
       request.method === "sessions.delete"
     ) {
-      const method = request.method;
-      // The requesting turn may have finished and closed its plugin scope.
-      result = await pluginInvocationContext.exit(() =>
-        runtime.dispatchSessionMethod<T>(method, request.params, {
-          timeoutMs,
-          signal: request.signal,
-          assertCurrent,
-        }),
-      );
+      result = await runtime.dispatchSessionMethod<T>(request.method, request.params, {
+        timeoutMs,
+        signal: request.signal,
+        assertCurrent,
+      });
     } else {
       throw new Error(`Gateway lifecycle principal cannot dispatch ${request.method}`);
     }

@@ -43,46 +43,89 @@ it.each([
   { argv: ["node", "/app with spaces/openclaw.mjs", "", "doctor"], serviceMarker: undefined },
   { argv: ["openclaw-gateway", "", "", ""], serviceMarker: "" },
   { argv: ["node", "dist/index.js"], serviceMarker: "openclaw" },
-])("preserves exact argv $argv and selects only the service marker", ({ argv, serviceMarker }) => {
+  // Helpers the Gateway starts inherit its marker; only a JS runtime reports it, as on Linux.
+  {
+    executable: "/opt/homebrew/bin/op",
+    argv: ["op", "daemon"],
+    serviceMarker: "openclaw",
+    inherited: true,
+  },
+])("preserves exact argv $argv and selects only the service marker", (row) => {
+  const { argv, serviceMarker, executable = "/runtime path/node" } = row;
   readCommand.mockReturnValue({
-    executable: "/runtime path/node",
+    executable,
     argv: Object.freeze(argv),
     environment: serviceMarker === undefined ? {} : { OPENCLAW_SERVICE_MARKER: serviceMarker },
   });
   expect(readDarwinProcessCommand(12, "same")).toEqual({
     argv,
-    executable: "/runtime path/node",
-    ...(serviceMarker === undefined ? {} : { serviceMarker }),
+    executable,
+    ...(serviceMarker === undefined || "inherited" in row ? {} : { serviceMarker }),
   });
   expect(readCommand).toHaveBeenCalledExactlyOnceWith(12, {
     environmentKeys: ["OPENCLAW_SERVICE_MARKER"],
   });
 });
 
-it.each([
-  { executable: "/bin/zsh", argv: ["/bin/zsh", "-c", "sleep 30"], unknown: false },
-  { executable: "/opt/homebrew/bin/node", argv: ["node", "/app/dist/index.js"], unknown: true },
-  { executable: "/usr/local/bin/bun", argv: ["bun", "run", "start"], unknown: true },
-  { executable: "/bin/sleep", argv: ["/Users/me/.local/bin/tsx", "app.ts"], unknown: true },
-])("reads $executable argv when Darwin omits its environment", ({ executable, argv, unknown }) => {
-  // macOS 27 ends hardened executables' argument images right after argv.
-  const incomplete = new ProcSafeError("incomplete", "unterminated Darwin environment");
-  readCommand.mockImplementation((_pid: number, options?: { environmentKeys?: string[] }) => {
-    if (options?.environmentKeys?.length) {
-      throw incomplete;
-    }
-    return { executable, argv: Object.freeze(argv), environment: {} };
-  });
-  // A JS runtime keeps its argv; only the marker decision stays unknown.
-  expect(readDarwinProcessCommand(12, "same")).toEqual({
+it.each(
+  [
+    ...["node", "bun", "tsx"].flatMap((family) =>
+      ["image", "argv", "both"].map((identity) => ({
+        name: `${family} in ${identity}`,
+        executable: identity === "argv" ? "/bin/ordinary" : `/runtime/${family}`,
+        argv0: identity === "image" ? "ordinary" : `/runtime/${family}`,
+        isRuntime: true,
+      })),
+    ),
+    { name: "shell", executable: "/bin/zsh", argv0: "/bin/zsh", isRuntime: false },
+  ].flatMap((profile) =>
+    [
+      { name: "plain", tail: ["app.js", "--check"] },
+      {
+        name: "exact",
+        tail: ["", "/app with spaces/script.mjs", '"quoted"', "line\nbreak", "雪🦊"],
+      },
+    ].flatMap((args) =>
+      [false, true].map((serviceMarker) => ({
+        name: `${profile.name} ${args.name} marker=${serviceMarker}`,
+        profile,
+        tail: args.tail,
+        serviceMarker,
+      })),
+    ),
+  ),
+)("reads exact argv without environment for $name", ({ profile, tail, serviceMarker }) => {
+  const argv = Object.freeze([profile.argv0, ...tail]);
+  const command = Object.freeze({
+    executable: profile.executable,
     argv,
-    executable,
-    ...(unknown ? { serviceMarkerUnavailable: true } : {}),
+    environment: Object.freeze({}),
   });
-  expect(readDarwinProcessCommand(12, "same", { serviceMarker: false })).toEqual({
-    argv,
-    executable,
+  const before = structuredClone(command);
+  readCommand.mockImplementation(
+    (_pid: number, options?: { environmentKeys?: readonly string[] }) => {
+      if (options?.environmentKeys?.length) {
+        throw new ProcSafeError("incomplete", "unterminated Darwin environment");
+      }
+      return command;
+    },
+  );
+
+  const result = serviceMarker
+    ? readDarwinProcessCommand(12, "same")
+    : readDarwinProcessCommand(12, "same", { serviceMarker: false });
+
+  expect(result).toEqual({
+    argv: [profile.argv0, ...tail],
+    executable: profile.executable,
+    ...(serviceMarker && profile.isRuntime ? { serviceMarkerUnavailable: true } : {}),
   });
+  expect(readCommand.mock.calls).toEqual(
+    serviceMarker ? [[12, { environmentKeys: ["OPENCLAW_SERVICE_MARKER"] }], [12]] : [[12]],
+  );
+  expect(command).toEqual(before);
+  expect(spawn).not.toHaveBeenCalled();
+  expect(dead).not.toHaveBeenCalled();
 });
 
 it("returns no command for proven absence", () => {

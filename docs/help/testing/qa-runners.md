@@ -18,10 +18,10 @@ The direct `OpenClaw Release Checks` child alone may use `rerun_group=qa` as a
 manual aggregate of both groups. Stable/full, soak-enabled, and explicit
 `qa-live` release checks include the QA-live Matrix and Telegram lanes. Bounded
 beta-publish `all` without soak runs parity but defers those live lanes to
-postpublish-confidence. `QA-Lab - All Lanes` runs
-nightly on `main` and from manual dispatch with the mock parity lane, live
-Matrix lane, Convex-managed live Telegram lane, and Convex-managed live Discord
-lane as parallel jobs. Scheduled QA and selected release checks run the
+postpublish-confidence. `QA-Lab - All Lanes` runs nightly on `main`.
+You can still run Discord and WhatsApp manually while their
+[nightly checks](/ci/scheduled-workflows#qa-lab) are paused.
+Scheduled QA and selected release checks run the
 catalog-derived Matrix selection through the shared live adapter. Release
 transport checks use `mock-openai/gpt-5.6-luna` so they use fixed responses and
 avoid normal provider-plugin startup. These live transport gateways disable
@@ -74,6 +74,11 @@ inside every shard.
   - Live runs copy selected provider overrides from the normal JSON5 OpenClaw
     config. `OPENCLAW_QA_LIVE_PROVIDER_CONFIG_PATH` overrides
     `OPENCLAW_CONFIG_PATH`; otherwise QA reads `~/.openclaw/openclaw.json`.
+    Selected model credentials also retain their referenced SecretRef provider
+    definitions and source policy. File-provider paths are resolved before the
+    child receives its isolated home. Unrelated resolver definitions, host
+    secret-store data, installed secret plugins, and opaque exec dependencies
+    are not copied; those dependencies must already work in the QA environment.
 - `pnpm openclaw qa coverage --match <query>`
   - Searches scenario IDs, titles, surfaces, coverage IDs, docs refs, code
     refs, plugins, and provider requirements, then prints matching suite

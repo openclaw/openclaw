@@ -188,14 +188,13 @@ suite.define(() => {
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
+      const session = createControlUiSessionRow("agent:main:main", "Delivery notes", Date.now(), {
+        visibility: "shared",
+        sharingRole: "owner",
+      });
       const gateway = await installMockGateway(page, {
         operatorScopes: ["operator.sessions.read", "operator.sessions.write"],
-        sessions: [
-          createControlUiSessionRow("agent:main:main", "Delivery notes", Date.now(), {
-            visibility: "shared",
-            sharingRole: "owner",
-          }),
-        ],
+        sessions: [session],
         methodResponses: {
           "artifacts.list": { artifacts: [] },
           "sessions.files.list": {
@@ -227,9 +226,22 @@ suite.define(() => {
           },
         },
       });
-      await page.route("**/api/artifacts/download/navigation/notes", (route) =>
-        route.fulfill({ body: "# Delivery notes\n", contentType: "text/markdown" }),
-      );
+      await page.route("**/api/artifacts/download/navigation/notes", async (route) => {
+        // Keep the original HTTP bytes pending until the same-session frame commits.
+        await gateway.emitGatewayEvent("sessions.changed", {
+          ...session,
+          sessionKey: session.key,
+          label: "Delivery notes updated",
+          reason: "patch",
+          updatedAt: Date.now() + 1,
+        });
+        await page
+          .getByText("Delivery notes updated", { exact: true })
+          .first()
+          .waitFor({ state: "attached" });
+        await waitForLayoutSettled(page, ".agent-chat__composer-combobox");
+        await route.fulfill({ body: "# Delivery notes\n", contentType: "text/markdown" });
+      });
       await page.goto(`${suite.server.baseUrl}chat`);
       const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
       await composer.fill("Please review the delivery notes before publishing.");
@@ -376,8 +388,15 @@ suite.define(() => {
         gateway.setMethodResponse("sessions.files.list", {
           files: [{ kind: "modified", name, path: `/workspace/${name}` }],
         });
-      const listRequests = () => gateway.getRequests("sessions.files.list");
+      const catalog = { sessionKey: "agent:main:main", agentId: "main" };
+      const assistantOutputs = { ...catalog, messageRole: "assistant" };
+      const rootListing = { ...catalog, path: "", search: "" };
+      const listRequests = async () =>
+        (await gateway.getRequests("sessions.files.list")).map(({ params }) => params);
+      const catalogRequests = async () =>
+        (await gateway.getRequests("artifacts.list")).map(({ params }) => params);
       await page.goto(`${suite.server.baseUrl}chat`);
+      await expect.poll(catalogRequests).toEqual([assistantOutputs]);
       expect(await listRequests()).toHaveLength(0);
       expect(await page.locator(".workspace-desktop:visible").count()).toBe(0);
 
@@ -386,8 +405,8 @@ suite.define(() => {
       await waitForFile("preview.png");
       await page.getByText("Project files").waitFor({ timeout: 10_000 });
       await waitForFile("package.json");
-      expect(await listRequests()).toHaveLength(1);
-      expect(await gateway.getRequests("artifacts.list")).toHaveLength(1);
+      expect(await listRequests()).toEqual([rootListing]);
+      expect(await catalogRequests()).toEqual([assistantOutputs, catalog]);
       expect(
         await page.locator(".workspace-desktop").evaluate((element) => {
           return window.innerWidth - element.getBoundingClientRect().right;
@@ -423,7 +442,7 @@ suite.define(() => {
       await page.locator('[data-panel-slot="detail"]:not([hidden])').waitFor();
       await page.getByRole("button", { name: "Actions for AFTER_RUN.md" }).click();
       await page.locator('openclaw-session-diff-menu button[value="reveal-file"]').click();
-      await expect.poll(listRequests).toHaveLength(2);
+      await expect.poll(listRequests).toEqual([rootListing, rootListing]);
       await waitForFile("AFTER_RUN.md");
       await page.setViewportSize({ height: 900, width: 640 });
       await openChatPanels(page, "mobile");

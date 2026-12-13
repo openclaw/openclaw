@@ -47,10 +47,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import { settlesWithin } from "../../shared/settle-within.js";
 import { SessionControllerAdmissionRequiredError } from "../harness/errors.js";
-import {
-  createAgentRunDirectAbortError,
-  createAgentRunRestartAbortError,
-} from "../run-termination.js";
+import { createAgentRunRestartAbortError } from "../run-termination.js";
 import { resolveSessionPlacementForcedTerminalSettlement } from "../session-placement-forced-terminal-settlement.js";
 import { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import {
@@ -84,8 +81,6 @@ import { createEmbeddedRunsTestApi } from "./runs.test-cleanup.js";
 
 export type { EmbeddedAgentQueueHandle, EmbeddedAgentQueueMessageOptions } from "./run-state.js";
 export { claimPendingEmbeddedAgentQuestionAnswer } from "./runs.question-answer.js";
-
-export type EmbeddedRunTimeoutRecoveryMarker = AbandonedEmbeddedRun;
 
 type AbandonmentOwner = SessionControllerEntry | string;
 type AbandonmentQuery = {
@@ -184,49 +179,6 @@ export function resolveEmbeddedRunAbandonment(
   return matches.length === 1 ? matches[0]![1].reason : undefined;
 }
 
-/**
- * Temporarily releases terminal-timeout delivery suppression while a timed-out
- * attempt is performing an eligible compaction-and-retry recovery.
- */
-export function markEmbeddedRunRecoveringTimeout(params: {
-  sessionId: string;
-  runId?: string;
-  operation?: ReplyOperation;
-}): EmbeddedRunTimeoutRecoveryMarker | undefined {
-  const matches = params.operation
-    ? [ABANDONED_EMBEDDED_RUNS.get(getSessionControllerEntryForOperation(params.operation))]
-    : [...ABANDONED_EMBEDDED_RUNS.values()].filter(
-        (abandoned) =>
-          abandoned.sessionId === params.sessionId.trim() &&
-          (!abandoned.runId || abandoned.runId === params.runId?.trim()),
-      );
-  const abandoned = matches.length === 1 ? matches[0] : undefined;
-  if (
-    !abandoned ||
-    abandoned.sessionId !== params.sessionId.trim() ||
-    abandoned.reason !== "timeout" ||
-    (abandoned.runId && abandoned.runId !== params.runId?.trim())
-  ) {
-    return undefined;
-  }
-  abandoned.reason = "recovering_timeout";
-  return abandoned;
-}
-
-/** Restores terminal-timeout suppression when recovery cannot continue. */
-export function restoreEmbeddedRunTimeoutAbandonment(
-  marker: EmbeddedRunTimeoutRecoveryMarker,
-): boolean {
-  if (
-    marker.reason !== "recovering_timeout" ||
-    ![...ABANDONED_EMBEDDED_RUNS.values()].includes(marker)
-  ) {
-    return false;
-  }
-  marker.reason = "timeout";
-  return true;
-}
-
 function clearEmbeddedRunAbortability(handle: EmbeddedAgentQueueHandle): void {
   getEmbeddedRunAttachment(handle)?.humanInputWaits?.clear();
   if (!handle.runId || ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(handle.runId)?.handle !== handle) {
@@ -240,9 +192,8 @@ function interruptSessionTurn(operation: ReplyOperation, reason?: "restart"): bo
   return stopSession({
     source: "interrupt",
     capture: captureSessionControllerStop({ operations: [operation] }),
-    // A direct run abort keeps its typed reason, so callers record it as a direct abort.
-    reason:
-      reason === "restart" ? createAgentRunRestartAbortError() : createAgentRunDirectAbortError(),
+    // Without a restart, the "interrupt" source supplies the typed direct abort it records.
+    reason: reason === "restart" ? createAgentRunRestartAbortError() : undefined,
     // The controller result distinguishes a committed abort from an observer failure.
     onError: () => "continue",
   }).aborted;
@@ -1114,5 +1065,3 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
       createEmbeddedRunsTestApi(detachActiveEmbeddedRun),
   });
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

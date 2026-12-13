@@ -29,7 +29,7 @@ function recoverRateLimit(scenario: Parameters<typeof recoverAfterTransportDrop>
   });
 }
 
-// Keep #147546's transport-truth 429 text, rather than hand-projecting an error.
+// Use the transport’s actual 429 text rather than constructing an error.
 async function fetchRealPerDayCapErrorMessage(): Promise<string | undefined> {
   const { default: openrouterPlugin } = await loadBundledPluginFacade<{
     default: Parameters<typeof registerSingleProviderPlugin>[0];
@@ -105,13 +105,13 @@ it("routes a real HTTP per-day 429 straight to fallback with zero same-model ret
 });
 
 it.each<[string, "proceed" | "retry", number]>([
-  // MiniMax Token Plan 2056 from #172165, without Retry-After.
+  // MiniMax Token Plan error 2056, without Retry-After.
   [
     '429: {"error":{"message":"已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)","type":"rate_limit_error"},"type":"error"}',
     "proceed",
     0,
   ],
-  // z.ai weekly/monthly quota from #173436.
+  // z.ai weekly/monthly quota.
   ["429 您已达到每周/每月使用上限，您的限额将在 2026-10-20 00:00:00 重置。", "proceed", 0],
   ["429 您已达到每周使用上限，请等待限额重置。", "proceed", 0],
   ["429 您已达到每月使用上限，请等待限额重置。", "proceed", 0],

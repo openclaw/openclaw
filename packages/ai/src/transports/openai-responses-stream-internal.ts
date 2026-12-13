@@ -31,7 +31,6 @@ import {
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import { withFirstStreamEventTimeout } from "../utils/stream-first-event-timeout.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
-import { createCompactionTracker } from "./openai-responses-compaction-replay.js";
 import {
   OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY,
   isResponsesTerminalEventType,
@@ -39,7 +38,6 @@ import {
 import { normalizeResponsesFailedEvent, ResponsesStreamFailure } from "./openai-responses-debug.js";
 import { encodeTextSignatureV1 } from "./openai-responses-replay-internal.js";
 import { normalizeOpenAIResponsesReasoningReplayItem } from "./openai-responses-replay.js";
-import { countToolCallTrailingWhitespace } from "./openai-responses-stream-errors.js";
 import { adaptResponsesStreamEvent } from "./openai-responses-stream-observer-internal.js";
 import {
   appendResponsesPendingTextDelta,
@@ -81,7 +79,6 @@ export async function processResponsesStream<TApi extends Api>(
     contentIndex: number;
     // Preview refresh schedule for streamed arguments; done/terminal parses stay authoritative.
     previewSchedule: ToolArgumentPreviewSchedule;
-    trailingWhitespaceChars: number;
   };
   type ResponsesOutputSlot = ResponsesStreamOutputSlot<
     ResponsesStreamOutputMessage,
@@ -91,16 +88,12 @@ export async function processResponsesStream<TApi extends Api>(
   type TextOutputSlot = Extract<ResponsesOutputSlot, { type: "text" }>;
   const streamingToolCalls = createResponsesToolCallTracker<StreamingToolCallState>();
   const outputSlots = createResponsesOutputSlotTracker<ResponsesOutputSlot>();
-  const outputs = createResponsesOutputTracker({
-    output,
-    canRetryIdentityConflict: options?.canRetryIdentityConflict,
-  });
+  const outputs = createResponsesOutputTracker(output, options);
   const stream = outputs.trackStream(sink);
   let terminalResponse: CompletedResponse | null | undefined;
   let rejectedToolCall: { error: unknown } | undefined;
   let lastTextBlock: TextBlockReference | null = null;
   const blocks = output.content;
-  const compactionTracker = createCompactionTracker(output, model, options);
   const createTextBlock = (item: ResponsesStreamOutputMessage, text: string): TextContent => ({
     type: "text",
     text,
@@ -209,7 +202,7 @@ export async function processResponsesStream<TApi extends Api>(
     item: CompletedToolCall,
     outputIndex: number | undefined,
     streamingToolCall: StreamingToolCallState | undefined,
-    validated: Pick<ToolCall, "name" | "arguments">,
+    validated: Pick<ToolCall, "name" | "arguments" | "argumentsSignature">,
   ): void => {
     const identity = {
       type: item.type,
@@ -337,7 +330,6 @@ export async function processResponsesStream<TApi extends Api>(
       } else if (event.type === "response.output_item.added") {
         materializeDeferredTextSlots();
         const item = event.item;
-        compactionTracker.added(item, blocks.length);
         if (item.type !== "message") {
           // Snapshot collapse only applies to back-to-back message items; any
           // other item is a real boundary (see resolveResponsesMessageSnapshotCollapse).
@@ -361,7 +353,6 @@ export async function processResponsesStream<TApi extends Api>(
             argumentStreamReliable: true,
             argumentsStreamed: false,
             previewSchedule: createToolArgumentPreviewSchedule(),
-            trailingWhitespaceChars: countToolCallTrailingWhitespace(toolCallBlock.partialJson),
             ...readResponsesToolCallItemIdentity(item),
           };
           streamingToolCalls.register(event, toolCallState);
@@ -468,10 +459,6 @@ export async function processResponsesStream<TApi extends Api>(
         }
         let delta: string | undefined;
         if (event.type === "response.function_call_arguments.delta") {
-          toolCall.trailingWhitespaceChars = countToolCallTrailingWhitespace(
-            event.delta,
-            toolCall.trailingWhitespaceChars,
-          );
           toolCall.block.partialJson += event.delta;
           toolCall.argumentsStreamed = true;
           // Preview refresh is geometric; the done event and terminal finalize
@@ -488,7 +475,6 @@ export async function processResponsesStream<TApi extends Api>(
             doneArguments !== undefined &&
             (doneArguments.length > 0 || previousPartialJson === "")
           ) {
-            toolCall.trailingWhitespaceChars = countToolCallTrailingWhitespace(doneArguments);
             toolCall.block.partialJson = doneArguments;
             toolCall.block.arguments = parseStreamingJson(toolCall.block.partialJson);
             toolCall.argumentStreamReliable = true;
@@ -516,7 +502,6 @@ export async function processResponsesStream<TApi extends Api>(
         const existingOutputSlot = outputSlots.resolveOutputItem(event, item);
         materializeDeferredTextSlots(existingOutputSlot);
         const outputSlot = existingOutputSlot ?? createOutputSlot(event, item);
-        compactionTracker.completed(item, blocks.length);
         if (item.type === "reasoning" && outputSlot?.type === "thinking") {
           const summaryText = item.summary?.map((s) => s.text).join("\n\n") || "";
           const contentText = item.content?.map((c) => c.text).join("\n\n") || "";
@@ -568,7 +553,7 @@ export async function processResponsesStream<TApi extends Api>(
             // Cumulative snapshot of the prior message item: replace its text
             // instead of appending another copy. The deferred block was never
             // started publicly, and the newest item's signature is kept so
-            // replay carries the item that produced this content (#91959).
+            // replay carries the item that produced this content.
             const extended = extendResponsesMessageText(
               rendered,
               outputSlot.collapseCandidate.rendered,
@@ -653,12 +638,8 @@ export async function processResponsesStream<TApi extends Api>(
           ) {
             continue;
           }
-          // The output_item.done snapshot can carry stale partial arguments that
-          // disagree with the streamed buffer. Prefer the streamed buffer only
-          // when it was populated by routed argument deltas or a done event
-          // (not just the opening added snapshot), is reliable (not marked
-          // unreliable by an unrouteable delta), and parses as complete JSON;
-          // otherwise fall back to the done snapshot.
+          // Prefer reliable, complete streamed JSON over a stale done snapshot.
+          // Opening snapshots and unrouteable deltas are not authoritative.
           const streamedArguments = streamingToolCall?.block.partialJson || "";
           const parsedStreamedArguments =
             streamingToolCall?.argumentStreamReliable &&
@@ -668,11 +649,12 @@ export async function processResponsesStream<TApi extends Api>(
             streamedArguments !== completedArguments
               ? parseJsonObjectPreservingUnsafeIntegers(streamedArguments)
               : null;
-          let validated: Pick<ToolCall, "name" | "arguments">;
+          let validated: Pick<ToolCall, "name" | "arguments" | "argumentsSignature">;
           try {
             validated = resolveCompletedResponsesToolCall(item, {
               name: streamingToolCall?.providerName,
               arguments: parsedStreamedArguments ?? (completedArguments || streamedArguments),
+              rawArguments: parsedStreamedArguments ? streamedArguments : undefined,
             });
           } catch (error) {
             // Preserve the original validation code and bounded argument diagnostics.
@@ -713,7 +695,7 @@ export async function processResponsesStream<TApi extends Api>(
       } else if (event.type === "response.failed") {
         const failure = normalizeResponsesFailedEvent(isRecord(event) ? event : {}, model);
         terminal.finalizeFailedResponse(event.response, failure.responseId);
-        throw new ResponsesStreamFailure(failure, event.response);
+        throw new ResponsesStreamFailure(failure, event.response, options?.getResponseHeaders?.());
       }
     }
     // openai-node turns an aborted SSE iterator into normal completion; preserve

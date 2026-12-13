@@ -1,6 +1,13 @@
+import fs from "node:fs/promises";
 import { isUpdateDoctorInspectionReportMode } from "../../commands/doctor/shared/update-phase.js";
+import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
+import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint.js";
+import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import { resolveGatewayService } from "../../daemon/service.js";
+import { ignoreMissingPath } from "../../infra/errno.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { sameFsObject } from "../../infra/path-case.js";
 import { buildControlPlaneUpdateRestartHealthPendingResult } from "../../infra/update-control-plane-sentinel.js";
 import { unsafeUpdateRecovery } from "../../infra/update-recovery.js";
 import { recordUpdateRunStep } from "../../infra/update-run-ledger.js";
@@ -8,8 +15,11 @@ import { isUpdateGatewayReadinessPending } from "../../infra/update-run-step.js"
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
+import { createNullWriter } from "../../shared/null-writer.js";
 import { classifyUpdateOutcome } from "../../shared/update-outcome-classification.js";
 import { isVerifiedUpdateRollback } from "../../shared/update-outcome.js";
+import { waitForGatewayHealthyListener } from "../daemon-cli/restart-health-external.js";
+import { DEFAULT_RESTART_HEALTH_DELAY_MS } from "../daemon-cli/restart-health.constants.js";
 import { commitVerifiedUpdatePluginCohort } from "./update-command-cohort.js";
 import { convergeUpdatePlugins } from "./update-command-convergence.js";
 import { verifyUpdateFailureRecovery } from "./update-command-failure-recovery.js";
@@ -21,6 +31,7 @@ import {
   completePostUpdateMaintenance,
   parkPostUpdateService,
   preparePostUpdateService,
+  reportCurrentCoreServiceSkip,
   settlePostUpdateWindowsAutoStartFailure,
   resumePostUpdateWindowsAutoStart,
 } from "./update-command-post-update-maintenance.js";
@@ -29,7 +40,6 @@ import { assertUpdateCommandPackageFinalization } from "./update-command-recover
 import { prepareUpdateRestart } from "./update-command-restart-context.js";
 import {
   markControlPlaneUpdateRestartSentinelFailureBestEffort,
-  recordServiceReconciliationWarning,
   UpdateCommandFailure,
   UpdateCommandPendingRecoveryFailure,
   recordUpdateResultNextAction,
@@ -49,6 +59,7 @@ import {
   maybeRestartService,
   maybeRestartServiceAfterFailedMutableUpdate,
 } from "./update-command-service.js";
+import { withUpdateStateReleasedAcrossRestart } from "./update-command-state-handoff.js";
 import * as terminal from "./update-command-terminal-publication.js";
 import {
   captureUpdateCommandTerminalRecord,
@@ -59,12 +70,22 @@ import {
   deferUpdateCommandTerminalPreparation,
   recordUpdatePackageCompletion,
 } from "./update-command-terminal.js";
+import { releaseLaunchedState } from "./update-command-verification.js";
+
+async function sameInstalledFile(left: string | undefined, right: string | undefined) {
+  if (!left || !right) {
+    return false;
+  }
+  const stat = (file: string) => fs.stat(file, { bigint: true }).catch(ignoreMissingPath);
+  const [a, b] = await Promise.all([stat(left), stat(right)]);
+  return Boolean(a?.isFile() && b?.isFile() && a.ino !== 0n && sameFsObject(a, b));
+}
 
 export async function finishUpdate(
   params: FinishUpdateParams,
   { beforeFinalization, ...options }: FinishUpdateOptions = {},
 ): Promise<UpdateRunResult> {
-  const captured = terminal.captureUpdateFinalization(params);
+  const captured = terminal.captureUpdateFinalization(params, options);
   return await terminal.withUpdateProgressSettlement(
     params,
     beforeFinalization,
@@ -447,12 +468,17 @@ async function finishSettledUpdate(
       }
 
       const postUpdateRoot = params.result.root ?? params.root;
+      const completeMaintenance = () =>
+        completePostUpdateMaintenance(params, resultWithPostUpdate, assertCurrent, {
+          root: postUpdateRoot,
+        });
       // A current core may converge plugins online, parking before fresh Doctor.
-      // A replaced core keeps convergence in its original stopped interval.
+      // A replaced core keeps convergence in its original stopped interval; a switched
+      // Git release converges after it verified, never stranding plugins on a failed trial.
       const deferPluginConvergence =
         shouldRestart &&
         params.preManagedServiceStop?.serviceMutationAllowed !== false &&
-        params.coreAlreadyCurrent === true &&
+        (params.coreAlreadyCurrent === true || params.gitRelease === true) &&
         params.preManagedServiceStop?.serviceUpdateVerdict?.kind === "owned";
       const runsPostActivationInspections =
         shouldRestart &&
@@ -481,20 +507,8 @@ async function finishSettledUpdate(
       if (!deferPluginConvergence) {
         ({ resultWithPostUpdate, postUpdateConfigSnapshot } = await convergePlugins());
         if (params.coreAlreadyCurrent) {
-          if (
-            params.preManagedServiceStop?.serviceUpdateVerdict?.kind === "absent" &&
-            params.preManagedServiceStop.serviceMutationSkipMessage
-          ) {
-            // An absent service needs no repair. Keep the explanation without
-            // reporting a service-install command as completed maintenance.
-            defaultRuntime.error(params.preManagedServiceStop.serviceMutationSkipMessage);
-          } else if (params.preManagedServiceStop?.serviceMutationSkipMessage) {
-            recordServiceReconciliationWarning(
-              resultWithPostUpdate,
-              params.preManagedServiceStop.serviceEnv ?? process.env,
-              params.preManagedServiceStop.serviceMutationSkipMessage,
-            );
-          }
+          reportCurrentCoreServiceSkip(params, resultWithPostUpdate);
+          await completeMaintenance();
           return resultWithPostUpdate;
         }
       }
@@ -534,6 +548,58 @@ async function finishSettledUpdate(
         });
         throw createFailure(reported, message, { cause: error });
       }
+      const startup = restartContext.stoppedStartupCommand;
+      if (
+        startup &&
+        !deferPluginConvergence &&
+        // CLI admission also sets the run ID; only a managed handoff has a handoff ID.
+        !params.controlPlaneUpdateSentinelMeta?.handoffId &&
+        process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1" &&
+        !currentServiceStop()?.windowsTaskAutoStartRecovery &&
+        (await sameInstalledFile(
+          startup.programArguments[0],
+          params.packageUpdateNodeRunner ?? process.execPath,
+        )) &&
+        (await sameInstalledFile(
+          resolveServiceEntrypoint(startup),
+          await resolveGatewayInstallEntrypoint(postUpdateRoot),
+        ))
+      ) {
+        try {
+          await withUpdateStateReleasedAcrossRestart(params.opts.run, async () => {
+            onGatewayStartAttempted();
+            await resolveGatewayService().start({
+              env: restartContext.gatewayServiceEnv,
+              stdout: createNullWriter(),
+              assertCurrent,
+            });
+            const health = await waitForGatewayHealthyListener({
+              port: restartContext.gatewayPort,
+              env: restartContext.gatewayServiceEnv,
+              attempts: Math.ceil(
+                resolveGatewayStartupTiming().deadlineMs / DEFAULT_RESTART_HEALTH_DELAY_MS,
+              ),
+              signal: params.opts.run?.deadline?.signal,
+            });
+            if (!health.healthy) {
+              throw new Error(`no healthy Gateway on port ${restartContext.gatewayPort}`);
+            }
+          });
+          if (params.opts.run) {
+            recordUpdateRunStep(
+              params.opts.run.runId,
+              { step: "service-start", status: "completed", endedAtMs: Date.now() },
+              params.opts.run,
+            );
+          }
+        } catch (error) {
+          defaultRuntime.error(`Gateway start failed: ${formatErrorMessage(error)}`);
+          resultWithPostUpdate.reason = "manual-gateway-start";
+          resultWithPostUpdate.verification = { serviceRunning: false };
+        }
+        await completeMaintenance();
+        return resultWithPostUpdate;
+      }
       const notifyRestart = () =>
         writeRestartSentinel(
           buildControlPlaneUpdateRestartHealthPendingResult(resultWithPostUpdate),
@@ -543,16 +609,26 @@ async function finishSettledUpdate(
         await restoreWindowsAutoStart(resultWithPostUpdate);
       }
       let verificationFailure = "restart-unhealthy";
+      // The new build's boot upgrade may replace the shared state database file.
+      // Without a restart nothing replaces it during this update; keep the open handles.
+      const restartService = (restartParams: Parameters<typeof maybeRestartService>[0]) =>
+        restartParams.shouldRestart
+          ? withUpdateStateReleasedAcrossRestart(params.opts.run, () =>
+              maybeRestartService(restartParams),
+            )
+          : maybeRestartService(restartParams);
       const restart = async () => {
         const restarted = await forward(() =>
-          maybeRestartService({
+          restartService({
             onGatewayStartAttempted,
+            rollbackBlockedReason: params.rollbackBlockedReason,
             originalManagedServiceRuntime: params.originalManagedServiceRuntime,
             shouldRestart: shouldRestart && restartContext.serviceMutationAllowed,
             observePackageReplacement:
               params.opts.restart === false && currentServiceStop()?.running === true,
             result: resultWithPostUpdate,
             opts: params.opts,
+            gitReleaseRestartMode: restartContext.gitReleaseRestartMode,
             refreshServiceEnv: restartContext.refreshGatewayServiceEnv,
             definitionRecovery,
             serviceUpdateVerdict: restartContext.serviceUpdateVerdict,
@@ -585,6 +661,8 @@ async function finishSettledUpdate(
         if (activationVerified && restarted === "restart-health-failed") {
           throw new GatewayRestartHealthError(`Restart finalization: ${verificationFailure}.`);
         }
+        // A launched candidate owns the state it migrated; rollback stays unattempted.
+        rollbackAttempted ||= await releaseLaunchedState(params, restarted, resultWithPostUpdate);
         const failure: UpdateRunResult = {
           ...resultWithPostUpdate,
           status: "error",
@@ -630,7 +708,11 @@ async function finishSettledUpdate(
           });
           pendingRestartAtMs ??= stopped.stoppedAtMs;
         }));
+        // Only an already-current core reaches here with its root unbound: a replaced core's
+        // first restart rebound it, or owed the rebind. A second pass would restart again, or
+        // restart the previous definition.
         const requiresInstallRootRefresh =
+          params.coreAlreadyCurrent === true &&
           restartContext.serviceUpdateVerdict?.kind === "owned" &&
           restartContext.serviceUpdateVerdict.requiresInstallRootRefresh;
         if (
@@ -691,20 +773,7 @@ async function finishSettledUpdate(
           }),
         );
       }
-      if (deferPluginConvergence) {
-        return resultWithPostUpdate;
-      }
-      const maintenanceFailure = await completePostUpdateMaintenance(
-        params,
-        resultWithPostUpdate,
-        assertCurrent,
-        { root: postUpdateRoot, sentinel: sentinelOptions, activationVerified },
-      );
-      if (maintenanceFailure) {
-        const reported = await reportResult(maintenanceFailure.result, false, undefined, false);
-        throw createFailure(reported, maintenanceFailure.detail, undefined, 1);
-      }
-
+      await completeMaintenance();
       return resultWithPostUpdate;
     } catch (error) {
       if (
@@ -715,11 +784,7 @@ async function finishSettledUpdate(
           cause: error,
         });
       }
-      if (
-        (error instanceof UpdateCommandFailure &&
-          (!activationVerified || error.result.reason !== "wrapper-retirement-failed")) ||
-        hasCommandProcessCleanupError(error)
-      ) {
+      if (error instanceof UpdateCommandFailure || hasCommandProcessCleanupError(error)) {
         // Unsettled commands may still change files. Keep intent/material for fenced reconciliation.
         throw error;
       }

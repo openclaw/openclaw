@@ -19,11 +19,24 @@ const TOOL_NAME_ALIASES = new Map<string, string>([
 ]);
 
 const TOOL_ALLOWLIST_INTERSECTION = Symbol.for("openclaw.toolAllowlistIntersection");
+const TOOL_EXECUTION_ALLOWLIST = Symbol.for("openclaw.toolExecutionAllowlist");
 type ToolAllowlistWithIntersection = readonly string[] & {
   [TOOL_ALLOWLIST_INTERSECTION]?: readonly string[][];
+  [TOOL_EXECUTION_ALLOWLIST]?: true;
 };
 
 const TOOL_GROUPS: Record<string, string[]> = { ...CORE_TOOL_GROUPS };
+
+export function attachToolExecutionAllowlist(toolsAllow: string[]): string[] {
+  Object.defineProperty(toolsAllow, TOOL_EXECUTION_ALLOWLIST, { value: true });
+  return toolsAllow;
+}
+
+export function isToolExecutionAllowlist(
+  toolsAllow: ToolAllowlistWithIntersection | undefined,
+): boolean {
+  return toolsAllow?.[TOOL_EXECUTION_ALLOWLIST] === true;
+}
 
 /**
  * Preserves independent allowlists until a concrete tool surface can evaluate

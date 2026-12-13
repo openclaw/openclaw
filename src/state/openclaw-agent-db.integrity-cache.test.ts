@@ -28,8 +28,9 @@ import {
   releaseOpenClawAgentDatabaseLease,
 } from "./openclaw-agent-db-lease.js";
 import { closeCachedOpenClawAgentDatabase } from "./openclaw-agent-db-lifecycle.js";
+import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
 import { openOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";
-import * as schema from "./openclaw-agent-db-schema.js";
+import * as schema from "./openclaw-agent-db-schema-admission.js";
 import {
   closeOpenClawAgentDatabaseByPath,
   closeOpenClawAgentDatabasesAsync,
@@ -103,6 +104,10 @@ it.each([false, true])("defers seal-less Doctor reopens (pinned WAL: %s)", async
         reader.prepare("SELECT * FROM auth_profile_state").all();
         first.db.exec("INSERT INTO auth_profile_state VALUES ('pinned', '{}', 1)");
       }
+      const walBytes = pinned ? fs.statSync(`${first.path}-wal`).size : undefined;
+      if (pinned) {
+        expect(walBytes).toBeGreaterThan(0);
+      }
       closeCachedOpenClawAgentDatabase(first);
       expect(readSqliteDatabaseCleanClose(first.path)).toBe(false);
       expect(readSqliteDatabaseIntegrityVerification(first.path)).toBeUndefined();
@@ -119,7 +124,15 @@ it.each([false, true])("defers seal-less Doctor reopens (pinned WAL: %s)", async
       expect(diagnostics.every((record) => record.integrityCheckSyncMs === undefined)).toBe(true);
       expect(logger.info).toHaveBeenCalledWith(
         `agent database clean-close receipt: ${pinned ? "checkpoint-incomplete" : "verification-missing"}; agent=doctor`,
-        expect.anything(),
+        pinned
+          ? expect.objectContaining({
+              checkpoint: expect.objectContaining({
+                alreadyClosed: false,
+                pathCurrent: true,
+                walBytes,
+              }),
+            })
+          : expect.anything(),
       );
     });
   } finally {
@@ -623,10 +636,8 @@ it("rechecks the media version guard after a validated handle is replaced by a p
   const { DatabaseSync } = sqlite.requireNodeSqlite();
   const downgraded = new DatabaseSync(databasePath);
   try {
-    downgraded.exec(`
-      PRAGMA user_version = 0;
-      UPDATE schema_meta SET schema_version = 0 WHERE meta_key = 'primary';
-    `);
+    downgraded.exec("PRAGMA user_version = 0");
+    persistAgentSchemaMetadata(downgraded, "worker-1", 0);
   } finally {
     downgraded.close();
   }

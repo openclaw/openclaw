@@ -16,6 +16,7 @@ import {
   sharedAgentIdentityProjection,
   sharedAgentsProjection,
 } from "../../lib/reactive/shared-application-projections.ts";
+import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
   isSessionKeyAddressable,
@@ -31,13 +32,13 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { activityRunInspectorHref } from "./run-inspector-model.ts";
 import { ActivitySessionGit } from "./session-activity-git.tsx";
-import { ActivitySessionMedia } from "./session-activity-media.tsx";
 import { isUnresolvedPerson, UnknownPersonAvatar } from "./session-activity-people.tsx";
 import { ACTIVITY_PHONE_QUERY, sessionActivityOwner } from "./session-activity.ts";
 
 registerEnglishCatalog(registerActivityEnglish);
 
 export function SessionLinkView(props: {
+  elementRef?: (key: string) => (element: HTMLDivElement) => void;
   row: GatewaySessionRow;
   onSummaryRetry?: (row: GatewaySessionRow) => void;
   presentationRevision?: number;
@@ -86,11 +87,12 @@ export function SessionLinkView(props: {
     return presenceViewerLabel(owner());
   };
   const activityAt = () => sessionActivityTimestamp(props.row);
-  const relativeTime = createMemo(() => {
+  const relativeTime = () => {
     void props.presentationRevision;
     getLocale();
+    readVisibleTime(60_000);
     return formatRelativeTimestamp(activityAt(), { fallback: "" });
-  });
+  };
   const activeObserverRunId = createMemo(() => {
     const runId = props.row.observerDigest?.runId;
     return props.row.hasActiveRun === true && runId && props.row.activeRunIds?.includes(runId)
@@ -108,14 +110,22 @@ export function SessionLinkView(props: {
       ? "missing"
       : (summary()?.state ?? "missing");
   const updating = () => state() === "updating";
-  const feedback = () =>
-    state() === "stale"
-      ? t(summary()?.text ? "activityFeed.recapStale" : "activityFeed.recapMissing")
-      : state() === "unavailable"
-        ? t(summary()?.text ? "activityFeed.recapRefreshFailed" : "activityFeed.recapUnavailable")
-        : state() === "missing"
-          ? t("activityFeed.recapMissing")
-          : "";
+  const feedback = () => {
+    switch (state()) {
+      case "updating":
+        return summary()?.text ? "" : t("activityFeed.recapUpdating");
+      case "stale":
+        return t(summary()?.text ? "activityFeed.recapStale" : "activityFeed.recapMissing");
+      case "unavailable":
+        return t(
+          summary()?.text ? "activityFeed.recapRefreshFailed" : "activityFeed.recapUnavailable",
+        );
+      case "missing":
+        return t("activityFeed.recapMissing");
+      default:
+        return "";
+    }
+  };
   const title = createActivityMemo(() => {
     const updatedAt = summary()?.updatedAt;
     return updatedAt
@@ -154,6 +164,7 @@ export function SessionLinkView(props: {
   );
   return (
     <div
+      ref={[props.elementRef?.(props.row.key)]}
       class={[
         "activity-feed__session-row",
         { "activity-feed__session-row--link": Boolean(target()) },
@@ -250,20 +261,15 @@ export function SessionLinkView(props: {
           <p class={["activity-feed__recap-text", { "text-shimmer": updating() }]}>
             {summary()?.text}
           </p>
-        ) : updating() ? (
-          <div class="activity-feed__recap-skeleton" aria-hidden="true">
-            <div class="skeleton skeleton-line skeleton-line--long" />
-            <div class="skeleton skeleton-line skeleton-line--medium" />
-          </div>
         ) : undefined}
-        {updating() ? (
+        {updating() && summary()?.text ? (
           <span class="sr-only" role="status">
             {t("activityFeed.recapUpdating")}
           </span>
         ) : undefined}
         {feedback() ? (
           <div class="activity-feed__note">
-            <span>{feedback()}</span>
+            <span role={updating() ? "status" : undefined}>{feedback()}</span>
             {props.onSummaryRetry &&
             summary()?.canEnsure === true &&
             (state() === "unavailable" || state() === "stale") ? (
@@ -282,13 +288,6 @@ export function SessionLinkView(props: {
         context={context}
         sessionKey={scopedSessionArtifactKey(props.row.key, agentId())}
         agentId={agentId()}
-      />
-      <ActivitySessionMedia
-        context={context}
-        sessionKey={scopedSessionArtifactKey(props.row.key, agentId())}
-        agentId={agentId()}
-        revision={props.row.updatedAt ?? 0}
-        session={props.row}
       />
       {phone() ? undefined : <InspectRun />}
     </div>

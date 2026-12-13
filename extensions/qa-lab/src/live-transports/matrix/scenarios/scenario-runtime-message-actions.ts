@@ -73,7 +73,12 @@ export async function runPublicMessageActionsScenario(context: MatrixQaScenarioC
       `Matrix ${name} result`,
     );
     remaining();
-    assert.equal(result.ok, true, `Matrix ${name} must succeed`);
+    if (name === "send") {
+      assert.equal(result.channel, "matrix", "Matrix send must identify its channel");
+      assert.equal(result.deliveryStatus, "sent", "Matrix send must succeed");
+    } else {
+      assert.equal(result.ok, true, `Matrix ${name} must succeed`);
+    }
     return result;
   };
   const observe = async (predicate: (event: MatrixQaObservedEvent) => boolean) =>
@@ -94,23 +99,18 @@ export async function runPublicMessageActionsScenario(context: MatrixQaScenarioC
   };
 
   try {
-    // The topology gives SUT room ownership; inspect actual permissions rather than granting more.
-    const power = await read("state/m.room.power_levels");
-    const users = record(power.users, "Matrix power-level users");
-    const events = isRecord(power.events) ? power.events : {};
-    const sutPower = users[context.sutUserId] ?? power.users_default ?? 0;
-    const pinPower = events["m.room.pinned_events"] ?? power.state_default ?? 50;
-    assert(
-      typeof sutPower === "number" && typeof pinPower === "number" && sutPower >= pinPower,
-      "SUT must already have permission to set the room's pinned events",
-    );
+    // Room v12 omits creators from power_levels. The real pin below checks authorization.
+    const creation = await read("state/m.room.create?format=event");
+    assert.equal(creation.sender, context.sutUserId, "the SUT must be the actual room creator");
     assert(await observer.prime(), "Matrix observer needs a pre-action sync cursor");
 
     const sent = await action("send", { to: room.roomId, message: marker });
     const sendResult = record(sent.result, "Matrix send payload");
     const messageId = acceptedEventId(sendResult.messageId, "Matrix send");
     completed.push(`send accepted=${messageId}`);
-    assert.equal(sendResult.roomId, room.roomId, "send result must identify the requested room");
+    const sendTarget = record(sendResult.target, "Matrix send target");
+    assert.equal(sendTarget.kind, "room");
+    assert.equal(sendTarget.id, room.roomId, "send result must identify the requested room");
     await observe((event) => event.eventId === messageId && event.type === "m.room.message");
     const original = await eventContent(messageId, "m.room.message");
     assert.equal(original.body, marker);
@@ -175,7 +175,6 @@ export async function runPublicMessageActionsScenario(context: MatrixQaScenarioC
     return {
       details: [
         "Five public Gateway message.action operations independently observed on Matrix.",
-        `SUT room power=${sutPower}; pin requirement=${pinPower}`,
         ...completed,
       ].join("\n"),
     } satisfies MatrixQaScenarioExecution;

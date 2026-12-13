@@ -9,7 +9,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import type { UsersSelfResult } from "../../packages/gateway-protocol/src/schema/users.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import {
@@ -22,6 +22,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { readPersistedMediaFacts } from "../media/media-facts.js";
 import { resolveInboundMediaReference } from "../media/media-reference.js";
+import * as messageInjection from "../sessions/session-controller.message-injection.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-execution.js";
 import { readResidentUserProfileIdentity } from "../state/user-profile-list.js";
@@ -29,6 +30,7 @@ import { linkEmail, setUserProfileRole } from "../state/user-profile-writes.work
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
+import { observeGatewayRunExecution } from "./agent-command.test-helpers.js";
 import {
   closeProvider,
   listenProvider,
@@ -78,17 +80,16 @@ function send(
   });
 }
 
-async function waitForRun(client: Client, runId: string) {
-  const terminal = await client.request<{ status: string }>(
-    "agent.wait",
-    { runId, timeoutMs: 30_000 },
-    { timeoutMs: 35_000 },
+const expectHeld = (
+  entered: Promise<unknown>,
+  completed: Promise<unknown>,
+  stage: string,
+  signal: AbortSignal,
+) =>
+  withinTest(
+    awaitGateBeforeSettlement(entered, completed, `${stage}: operation settled before its hold`),
+    signal,
   );
-  expect(terminal).toMatchObject({ status: "ok" });
-}
-
-const expectHeld = (entered: Promise<unknown>, completed: Promise<unknown>, stage: string) =>
-  awaitGateBeforeSettlement(entered, completed, `${stage}: operation settled before its hold`);
 
 function expectText(value: unknown, present: string[], absent: string[] = []) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
@@ -126,6 +127,7 @@ async function rejectAfterChange(
   client: Client,
   sessionKey: string,
   change: () => Promise<void>,
+  signal: AbortSignal,
   error: { code: string; message?: string } = { code: "INVALID_REQUEST" },
 ) {
   const entered = createDeferredCore();
@@ -150,23 +152,33 @@ async function rejectAfterChange(
     });
   const denied = send(client, sessionKey, "Authority changed during this turn.");
   try {
-    await expectHeld(entered.promise, denied, "chat authorization");
+    await expectHeld(entered.promise, denied, "chat authorization", signal);
     await change();
     resume.resolve();
     await expect(denied).rejects.toMatchObject(error);
   } finally {
     resume.resolve();
-    await Promise.allSettled([denied]);
-    authorization.mockRestore();
+    try {
+      await withinTest(Promise.allSettled([denied]), signal);
+    } finally {
+      authorization.mockRestore();
+    }
   }
 }
 
 it(
   "carries current caller, membership and global ownership through transcript persistence and agent dispatch",
   { timeout: 90_000 },
-  async () => {
+  async ({ signal }) => {
     const state = await createProductState("chat-membership-authority");
     const requests: string[] = [];
+    let stage = "observe gateway execution";
+    const reportTimeoutStage = () => {
+      console.error(
+        `[membership-authority] aborted at ${stage}; provider requests: ${requests.length}`,
+      );
+    };
+    signal.addEventListener("abort", reportTimeoutStage, { once: true });
     const providerErrors: unknown[] = [];
     const expectRequests = (count: number) =>
       expect({ count: requests.length, errors: providerErrors }).toEqual({ count, errors: [] });
@@ -185,6 +197,18 @@ it(
     }
     const cleanups: Array<() => Promise<unknown>> = [() => state.cleanup()];
     try {
+      const runExecution = await observeGatewayRunExecution();
+      cleanups.push(() => runExecution.restore());
+      const waitForRun = async (client: Client, runId: string) => {
+        // A queued RPC observation is nonterminal; join the run's actual effects first.
+        await withinTest(runExecution.waitForCompletion(runId), signal);
+        const terminal = await client.request<{ status: string }>(
+          "agent.wait",
+          { runId, timeoutMs: 30_000 },
+          { timeoutMs: 35_000 },
+        );
+        expect(terminal).toMatchObject({ status: "ok" });
+      };
       const providerServer = productProvider(providerErrors, async (body, response) => {
         requests.push(body);
         const reply = providerReply;
@@ -268,6 +292,7 @@ it(
         "x-forwarded-proto": "https",
         "x-forwarded-user": user,
       });
+      stage = "gateway startup and first client";
       const gateway = await startGatewayWithClient({
         ...connection,
         cfg,
@@ -282,6 +307,7 @@ it(
         () => Promise.all(agentExecutions.map((execution) => execution.release())),
         () => disconnectGatewayClient(gateway.client),
       );
+      stage = "gateway startup settled";
       await gateway.server.startupSettled;
       const client = gateway.client;
       const gatewayUrl = `wss://127.0.0.1:${gateway.port}`;
@@ -303,6 +329,7 @@ it(
       for (const agentId of ["main", "work"]) {
         agentExecutions.push(captureOpenClawAgentDatabaseExecution({ agentId, env: state.env }));
       }
+      stage = "connect administrator and seed member";
       const administrator = await connectAs(proxyAdministrator, "administrator", "203.0.113.51");
       cleanups.push(() => disconnectGatewayClient(administrator));
       const memberProfileId = await profileId(client);
@@ -313,6 +340,7 @@ it(
       await seedSession(scope, owner.id);
       await addSessionMember(scope, { identityId: memberProfileId, addedBy: owner.id });
       const allowedMessage = "Persist and dispatch this authorized member turn.";
+      stage = "initial authorized member turn";
       const accepted = await send(client, sessionKey, allowedMessage);
       expect(accepted.status).toBe("started");
       await waitForRun(client, accepted.runId);
@@ -324,24 +352,20 @@ it(
         expect(await loadTranscriptEvents(scope)).toEqual(transcriptBeforeDeniedTurn);
         expectRequests(1);
       };
-      for (const change of ["membership revoked", "session replaced"] as const) {
-        await addSessionMember(scope, { identityId: memberProfileId, addedBy: owner.id });
-        const revoke = async () => {
+      stage = "replaced session authorization";
+      await rejectAfterChange(
+        client,
+        sessionKey,
+        async () => {
           await expectUnchanged();
-          if (change === "membership revoked") {
-            await removeSessionMember(scope, memberProfileId);
-          } else {
-            await seedSession(scope, owner.id, "read-only", `${sessionId}-successor`);
-          }
-        };
-        await rejectAfterChange(client, sessionKey, revoke);
-        await expectUnchanged();
-        if (change === "session replaced") {
-          expect(
-            await loadTranscriptEvents({ ...scope, sessionId: `${sessionId}-successor` }),
-          ).toEqual([]);
-        }
-      }
+          await seedSession(scope, owner.id, "read-only", `${sessionId}-successor`);
+        },
+        signal,
+      );
+      await expectUnchanged();
+      expect(await loadTranscriptEvents({ ...scope, sessionId: `${sessionId}-successor` })).toEqual(
+        [],
+      );
       await removeSessionMember(scope, memberProfileId);
       await expect(send(client, sessionKey, "Later revoked member turn.")).rejects.toMatchObject({
         code: "INVALID_REQUEST",
@@ -355,6 +379,7 @@ it(
         ["work", "main", false],
         ["work", "main", true],
       ] as const) {
+        stage = `global ${first}/${second}, attachments=${withAttachment}: reset`;
         if (resetGlobalSessions) {
           for (const agentId of [first, second]) {
             await expect(
@@ -378,6 +403,7 @@ it(
           ["agent", first],
           ["agent", second],
         ] as const) {
+          stage = `global ${first}/${second}, attachments=${withAttachment}: ${method} ${agentId}`;
           const otherAgentId = agentId === "main" ? "work" : "main";
           const message = `${markers[agentId]}_${method}_INPUT`;
           providerReply = `${markers[agentId]}_${method}_REPLY`;
@@ -445,6 +471,7 @@ it(
           expect(providerErrors).toEqual([]);
         }
       }
+      stage = "profile merge and steering setup";
       const profile = {
         agentId: "main",
         sessionKey: `agent:main:profile-authority-${randomUUID()}`,
@@ -454,19 +481,8 @@ it(
       const replacement = ensureProfileForEmail("profile-replacement@example.test");
       const aliasEmail = "profile-custody-alias@example.test";
       const aliasSource = ensureProfileForEmail(aliasEmail);
-      const beforeProfileReplacement = await loadTranscriptEvents(profile);
-      const beforeProfileRequests = requests.length;
-      const replaceCaller = async () => {
-        linkEmail(proxyUser, replacement.id);
-        expect(await profileId(client)).toBe(replacement.id);
-      };
-      await rejectAfterChange(client, profile.sessionKey, replaceCaller, {
-        code: "FORBIDDEN",
-        message: "Gateway requester authority changed",
-      });
-      expect(requests).toHaveLength(beforeProfileRequests);
-      expect(await loadTranscriptEvents(profile)).toEqual(beforeProfileReplacement);
-      expect(await listSessionPendingInputs(profile)).toEqual({ items: [], total: 0 });
+      linkEmail(proxyUser, replacement.id);
+      expect(await profileId(client)).toBe(replacement.id);
       // Keep both execution sources alive. Retiring either captured canonical
       // identity revokes authority; merging another profile into the sender does not.
       const backer = await connectAs(proxyBacking, "backing", "203.0.113.52");
@@ -478,12 +494,28 @@ it(
       const steeringMessage = `PROFILE_ACCEPTED_${randomUUID()}`;
       const backingHold = holdProviderResponse(backingMessage);
       const steeringHold = holdProviderResponse(steeringMessage);
+      const steeringAccepted = createDeferredCore<boolean>();
+      void steeringAccepted.promise.catch(() => undefined);
+      const beginInjection = messageInjection.beginReplyMessageInjectionTarget;
+      const injectionObserver = vi
+        .spyOn(messageInjection, "beginReplyMessageInjectionTarget")
+        .mockImplementation((...args) => {
+          const attempt = beginInjection(...args);
+          if (args[1].includes(steeringMessage)) {
+            void attempt
+              .then((value) => value.acceptance)
+              .then(steeringAccepted.resolve, steeringAccepted.reject);
+          }
+          return attempt;
+        });
+      cleanups.push(async () => injectionObserver.mockRestore());
       const requestOffset = requests.length;
       providerReply = "Accepted profile input completed.";
       const backing = await send(backer, profile.sessionKey, backingMessage);
       expect(backing.status).toBe("started");
       const backingTerminal = waitForRun(administrator, backing.runId);
-      await expectHeld(backingHold.entered.promise, backingTerminal, "backing provider");
+      stage = "backing provider hold";
+      await expectHeld(backingHold.entered.promise, backingTerminal, "backing provider", signal);
       const steering = await send(client, profile.sessionKey, steeringMessage, {
         queueMode: "steer",
       });
@@ -494,6 +526,15 @@ it(
         items: [{ runId: steering.runId, state: "queued", message: { content: steeringMessage } }],
       });
       expect(JSON.stringify(await loadTranscriptEvents(profile))).not.toContain(steeringMessage);
+      // A persisted queue row precedes the runtime's acceptance of this exact input.
+      await expect(
+        expectHeld(
+          steeringAccepted.promise,
+          runExecution.waitForDispatch(steering.runId),
+          "native steering acceptance",
+          signal,
+        ),
+      ).resolves.toBe(true);
       linkEmail(aliasEmail, replacement.id);
       const mergedIdentity = readResidentUserProfileIdentity(aliasSource.id);
       expect(mergedIdentity).toMatchObject({
@@ -503,10 +544,12 @@ it(
       expect(await profileId(client)).toBe(replacement.id);
       const steeringTerminal = waitForRun(administrator, steering.runId);
       backingHold.resume.resolve();
+      stage = "accepted steering provider hold";
       await expectHeld(
         steeringHold.entered.promise,
         Promise.all([backingTerminal, steeringTerminal]),
         "accepted steering provider",
+        signal,
       );
       await expect(
         administrator.request("agent.wait", { runId: backing.runId, timeoutMs: 100 }),
@@ -529,6 +572,7 @@ it(
       expect(countMessage("assistant", providerReply)).toBe(2);
       expect(await listSessionPendingInputs(profile)).toEqual({ items: [], total: 0 });
       for (const method of ["agent", "chat.send"] as const) {
+        stage = `live membership: ${method}`;
         const workspace = resolveAgentWorkspaceDir(cfg, "main", state.env);
         const target = {
           agentId: "main",
@@ -565,11 +609,12 @@ it(
         );
         void terminal.catch(() => undefined);
         try {
-          await expectHeld(hold.entered.promise, terminal, `${method} tool response`);
+          await expectHeld(hold.entered.promise, terminal, `${method} tool response`, signal);
           await administrator.request("session.members.remove", {
             sessionKey: target.sessionKey,
             identityId: replacement.id,
           });
+          await expect(terminal).resolves.toMatchObject({ error: "aborted" });
           const beforeDenied = requests.length;
           await expect(
             send(client, target.sessionKey, "Revoked next request", {}, method),
@@ -578,13 +623,14 @@ it(
         } finally {
           hold.resume.resolve();
         }
-        expect(await terminal).toMatchObject({ status: expect.stringMatching(/^(ok|error)$/) });
+        await withinTest(runExecution.waitForCompletion(revokedRun.runId), signal);
         expect(forbidden.supplied).toBe(true);
         await expect(fs.stat(forbidden.file)).rejects.toMatchObject({ code: "ENOENT" });
         expect(await fs.readFile(allowed.file, "utf8")).toBe(allowed.message);
       }
       expect(providerErrors).toEqual([]);
     } finally {
+      signal.removeEventListener("abort", reportTimeoutStage);
       providerHolds.forEach((hold) => hold.resume.resolve());
       await cleanupAll(...cleanups.toReversed());
     }

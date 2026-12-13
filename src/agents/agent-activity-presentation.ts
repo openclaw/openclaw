@@ -89,13 +89,27 @@ export function projectAgentActivityItem<
   ) {
     return { ...item, status: "failed" };
   }
+  const args = asRecord(facts.args);
+  // Keep pending sends visible. The external route identifies the conversation,
+  // but only its complete delivery receipt confirms the send.
+  const delivery = asRecord(details?.messageDelivery);
+  const sourceReply =
+    name === "message" &&
+    item.status === "completed" &&
+    ((details?.sourceReplySink === "internal-ui" && details.deliveryStatus === "sent") ||
+      (args?.action === "send" &&
+        args.dryRun !== true &&
+        details?.sourceReplyRoute === "current-source" &&
+        delivery?.status === "settled" &&
+        delivery.partialDelivery === false));
   const routine =
     facts.nativeOperation === "wait" ||
     facts.nativeOperation === "process.poll" ||
     isAgentPlanProgressToolName(name) ||
     name === "sessions_yield" ||
-    (name === "process" && asRecord(facts.args)?.action === "poll") ||
-    (name === "message" && asRecord(facts.args)?.action === "react");
+    (name === "process" && args?.action === "poll") ||
+    (name === "message" && args?.action === "react") ||
+    sourceReply;
   return routine && (item.status === "running" || item.status === "completed")
     ? { ...item, hideFromChannelProgress: true }
     : item;

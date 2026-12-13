@@ -40,6 +40,7 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
             agentId: this.agentId,
             settings: {
               extraPaths: this.settings.extraPaths,
+              excludePaths: this.settings.excludePaths,
               multimodal: this.settings.multimodal,
               sync: { watchDebounceMs: this.settings.sync.watchDebounceMs },
             },
@@ -73,7 +74,9 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
       settings: this.settings,
       onDirty: () => this.markMemoryWatchDirty(),
       onChange: () => {
-        this.markMemoryWatchDirty();
+        if (!this.dirty) {
+          return undefined;
+        }
         return this.syncBackground({ reason: "watch" });
       },
       onUnavailable: () => {

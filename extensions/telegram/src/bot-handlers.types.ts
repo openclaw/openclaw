@@ -6,7 +6,10 @@ import type {
 } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginCommandDispatch } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import type { BuildTelegramMessageContextParams } from "./bot-message-context.types.js";
+import type {
+  BuildTelegramMessageContextParams,
+  TelegramChannelIngressResolver,
+} from "./bot-message-context.types.js";
 import type {
   TelegramMessageProcessingResult,
   TelegramSpooledReplayDeferredParticipant,
@@ -49,6 +52,7 @@ type ProcessTelegramMessageOptions = Pick<
   | "replyChain"
   | "promptContext"
   | "resolveSenderMedia"
+  | "resolveBufferedReplyMedia"
 > & {
   ctx: TelegramContext;
   turnContext: TelegramMessageProcessorTurnContext;
@@ -63,6 +67,8 @@ export type TelegramPluginCommandContinuation = (params: {
   ctx: TelegramContext;
   threadSpec: TelegramThreadSpec;
   storeAllowFrom: string[];
+  /** The command sender, admitted by the command gate and bound to the continued turn. */
+  channelIngress: TelegramChannelIngressResolver;
   pluginCommandDispatch: PluginCommandDispatch;
 }) => Promise<void>;
 

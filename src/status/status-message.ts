@@ -1,9 +1,5 @@
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
-  asNonNegativeFiniteNumber,
-  asPositiveFiniteNumber,
-} from "@openclaw/normalization-core/number-coercion";
-import {
   type FastMode,
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -18,7 +14,6 @@ import { resolveAuthoredModelContextTokens } from "../agents/context-resolution.
 import { resolveContextTokensForModel } from "../agents/context.js";
 import { resolveCronStyleNow } from "../agents/current-time.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { resolveExtraParams } from "../agents/embedded-agent-runner/extra-params.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
@@ -27,7 +22,7 @@ import {
   shouldPreferActiveRuntimeAliasAuthLabel,
 } from "../agents/model-runtime-aliases.js";
 import { buildModelAliasIndex, resolveModelRefFromString } from "../agents/model-selection.js";
-import { resolveOpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
+import type { OpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { formatCompactionStatus } from "../auto-reply/reply/compaction-notice.js";
 import type {
@@ -63,11 +58,15 @@ import { formatFastModeStatusValue } from "../shared/fast-mode.js";
 import { resolveStatusTtsSnapshot } from "../tts/status-config.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
 import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
-import { formatTokenCount, formatUsd } from "../utils/usage-format.js";
+import { formatUsd } from "../utils/usage-format.js";
 import { resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { resolveAgentRuntimeLabel } from "./agent-runtime-label.js";
 import { resolveActiveFallbackState } from "./fallback-notice-state.js";
-import { formatModelEndpointUrl } from "./status-model-endpoint.js";
+import {
+  formatContextTokensValue,
+  formatEstimatedContextBudgetTokens,
+} from "./status-context-format.js";
+import { formatStatusEndpoint } from "./status-model-endpoint.js";
 import {
   formatTokensPairValue,
   formatCacheHitValue,
@@ -91,6 +90,7 @@ type QueueStatus = {
 
 type StatusArgs = StatusMessageUsageArgs & {
   preparedUsage?: ReturnType<typeof resolveStatusMessageUsage>;
+  preparedTextVerbosity?: OpenAITextVerbosity;
   estimatedCostUsd?: number;
   preparedTtsPreferences?: PreparedTtsPreferences;
   agent: AgentConfig;
@@ -115,6 +115,8 @@ type StatusArgs = StatusMessageUsageArgs & {
   resolvedElevated?: ElevatedLevel;
   modelAuth?: string;
   selectedEndpoint?: string;
+  /** "not sent" when the session's last request to this OpenAI-style route had no prompt cache key. */
+  selectedCacheKey?: string;
   activeModelAuth?: string;
   usageLine?: string;
   uptimeValue?: string;
@@ -172,39 +174,10 @@ function resolveExecutionLabel(
   return sandboxMode === "off" ? "direct" : `unknown/${sandboxMode}`;
 }
 
-const formatTokens = (total: number | null | undefined, contextTokens: number | null) => {
-  const ctxLabel = contextTokens ? formatTokenCount(contextTokens) : "?";
-  if (total == null) {
-    return `?/${ctxLabel}`;
-  }
-  const pct = contextTokens ? Math.min(999, Math.round((total / contextTokens) * 100)) : null;
-  const totalLabel = formatTokenCount(total);
-  return `${totalLabel}/${ctxLabel}${pct !== null ? ` (${pct}%)` : ""}`;
-};
-
-const formatEstimatedContextBudgetTokens = (
-  status: SessionEntry["contextBudgetStatus"] | undefined,
-  contextTokens: number | null | undefined,
-) => {
-  if (!status || status.source !== "pre-prompt-estimate") {
-    return null;
-  }
-  const estimate = asNonNegativeFiniteNumber(status.estimatedPromptTokens);
-  if (estimate === undefined) {
-    return null;
-  }
-  const estimatedPromptTokens = Math.floor(estimate);
-  const ctx = asPositiveFiniteNumber(contextTokens);
-  const pct = ctx ? Math.min(999, Math.round((estimatedPromptTokens / ctx) * 100)) : null;
-  const totalLabel = formatTokenCount(estimatedPromptTokens);
-  const ctxLabel = ctx ? formatTokenCount(ctx) : "?";
-  return `~${totalLabel}/${ctxLabel}${pct !== null ? ` (${pct}% est)` : " (est)"}`;
-};
-
 export const formatContextUsageShort = (
   total: number | null | undefined,
   contextTokens: number | null | undefined,
-) => `Context ${formatTokens(total, contextTokens ?? null)}`;
+) => `Context ${formatContextTokensValue(total, contextTokens ?? null)}`;
 
 const formatQueueDetails = (queue?: QueueStatus) => {
   if (!queue) {
@@ -569,8 +542,8 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const contextUsageLabel =
     totalTokens == null || (totalTokens === 0 && usageReport?.state !== "available")
       ? (formatEstimatedContextBudgetTokens(contextBudgetStatus, contextTokens) ??
-        formatTokens(totalTokens, contextTokens ?? null))
-      : formatTokens(totalTokens, contextTokens ?? null);
+        formatContextTokensValue(totalTokens, contextTokens ?? null))
+      : formatContextTokensValue(totalTokens, contextTokens ?? null);
   const queueMode = args.queue?.mode ?? "unknown";
   const queueDetails = formatQueueDetails(args.queue);
   const verboseLabel =
@@ -588,19 +561,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
         ? "elevated"
         : `elevated:${elevatedLevel}`
       : null;
-  const textVerbosityProvider = activeProvider?.trim();
-  const textVerbosityModel = activeModel?.trim();
-  const textVerbosity =
-    textVerbosityProvider === "openai" && textVerbosityModel
-      ? resolveOpenAITextVerbosity(
-          resolveExtraParams({
-            cfg: args.config,
-            provider: textVerbosityProvider,
-            modelId: textVerbosityModel,
-            agentId: args.agentId,
-          }),
-        )
-      : undefined;
+  const textVerbosity = args.preparedTextVerbosity;
   const fastModeValue = formatFastModeStatusValue({
     mode: fastMode,
     fastAutoOnSeconds: fastModeState.fastAutoOnSeconds,
@@ -671,9 +632,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const liveSwitchNote = entry?.liveModelSwitchPending ? " · ⏳ live switch pending" : "";
   const modelValue = `${selectedModelLabel}${modelNote}${overrideLabel}${liveSwitchNote}`;
 
-  const selectedEndpoint = args.selectedEndpoint
-    ? formatModelEndpointUrl(args.selectedEndpoint)
-    : undefined;
+  const selectedEndpoint = formatStatusEndpoint(args.selectedEndpoint, args.selectedCacheKey);
   const configuredFallbacks = (() => {
     const modelConfig = args.agent?.model;
     if (typeof modelConfig === "object" && modelConfig) {
@@ -724,6 +683,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
     [versionLine, cronNow?.timeLine, uptimeLine],
     [
       `🧠 Model: ${modelValue}`,
+      entry?.cyberAccessProgram ? `🔐 Access: ${entry.cyberAccessProgram}` : null,
       `🌐 Endpoint: ${selectedEndpoint ?? "unknown"}`,
       selectedAuthLabelValue ? `🔑 Auth: ${selectedAuthLabelValue}` : null,
       configuredFallbacksLine,
@@ -765,6 +725,9 @@ export function buildStatusMessageParts(args: StatusArgs) {
     }
   };
   pushStatusRow("🧠 Model", modelValue);
+  if (entry?.cyberAccessProgram) {
+    pushStatusRow("🔐 Access", entry.cyberAccessProgram);
+  }
   pushStatusRow("🌐 Endpoint", selectedEndpoint ?? "unknown");
   pushStatusRow("🔑 Auth", selectedAuthLabelValue);
   pushStatusRow("🔄 Fallbacks", configuredFallbacks?.join(", "));
@@ -825,4 +788,3 @@ export function buildStatusMessageParts(args: StatusArgs) {
 
   return { text, presentation };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

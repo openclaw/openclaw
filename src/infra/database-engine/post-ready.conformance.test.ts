@@ -3,6 +3,7 @@ import { channel } from "node:diagnostics_channel";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Client } from "pg";
 import { describe, expect, it, afterEach, beforeEach, vi } from "vitest";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { loadPersistedPluginModelCatalogs } from "../../agents/plugin-model-catalog-execution.js";
@@ -28,6 +29,7 @@ import {
 } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { readTranscriptExportSnapshotReadOnlySync } from "../../config/sessions/session-accessor.sqlite-export-read.js";
 import { readSessionTranscriptJsonlBytesInDatabase } from "../../config/sessions/session-accessor.sqlite-maintenance-store.js";
 import { readCurrentProjectionSnapshot } from "../../config/sessions/session-accessor.sqlite-projection-read.js";
 import { readVisibleTranscriptStats } from "../../config/sessions/session-accessor.sqlite-reset-window.js";
@@ -41,6 +43,8 @@ import { readTranscriptStatsFromDatabase } from "../../config/sessions/session-a
 import { replaceSqliteTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { appendTranscriptMessage } from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
+import { prepareSessionTranscriptProjection } from "../../config/sessions/session-transcript-projection-rebuild.js";
+import { readTranscriptReportNavigation } from "../../config/sessions/session-transcript-report-read.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
@@ -48,12 +52,15 @@ import { CronService } from "../../cron/service.js";
 import { loadCronJobsStore, saveCronJobsStore } from "../../cron/store.js";
 import { makeStore } from "../../cron/store.test-support.js";
 import { createWorkerSessionPlacementStore } from "../../gateway/worker-environments/placement-store.js";
+import { seedPluginStateEntriesForTests } from "../../plugin-state/plugin-state-store.test-helpers.js";
+import { observePluginStateInWorker } from "../../plugin-state/plugin-state-worker-client.js";
 import {
   withPluginLifecycleLeaseAsync,
   type PluginMetadataLeaseContext,
 } from "../../plugins/plugin-lifecycle-lease.js";
 import { readPluginMetadataStateRow } from "../../plugins/plugin-metadata-state-worker.js";
 import { refreshPluginRegistryAfterConfigMutation } from "../../plugins/registry-refresh.js";
+import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -82,6 +89,8 @@ import {
   readCurrentConversationBindingSelectionAsync as selectBindings,
 } from "../outbound/current-conversation-bindings.js";
 import type { SessionBindingRecord } from "../outbound/session-binding.types.js";
+import { PostgresSyncConnection } from "../postgres-sync/connection.js";
+import { isPostgresSqlConnection } from "../sql-connection.js";
 import { withEngineStoreAdmission as admit } from "./admission-scope.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
 
@@ -94,6 +103,37 @@ function conformance(
     (engine) => run(useMixedAgentPair(engine, engine), engine),
   );
 }
+
+conformance("plugin state observation under writer lock", (_fixture, engine) => {
+  it.skipIf(engine !== "postgres")(
+    "observes the committed value while an advisory writer lock is held",
+    async () => {
+      const input = { pluginId: "sample", namespace: "workflow", key: "turn" };
+      const database = admit(() => {
+        seedPluginStateEntriesForTests([{ ...input, value: "ready" }]);
+        return openOpenClawStateDatabase();
+      });
+      const { db } = database;
+      assert(isPostgresSqlConnection(db));
+      const observeNative = (signal?: AbortSignal) =>
+        withArtifactPreservingStateReads(() => observePluginStateInWorker({ ...input, signal }));
+      const before = await observeNative();
+      expect(before.value).toBe("ready");
+      const locker = new Client({ connectionString: mixedAgentConnection });
+      await locker.connect();
+      try {
+        await locker.query("BEGIN");
+        await locker.query("SELECT pg_advisory_xact_lock($1::bigint)", [
+          db.advisoryLockKey.toString(),
+        ]);
+        await expect(observeNative(AbortSignal.timeout(5000))).resolves.toEqual(before);
+      } finally {
+        await locker.query("ROLLBACK");
+        await locker.end();
+      }
+    },
+  );
+});
 
 conformance("post-ready storage consumers", (fixture) => {
   it("reads and updates operator preferences with absent and binary profile avatars", async () => {
@@ -249,7 +289,7 @@ conformance("pending input workers", () => {
   afterEach(async () => {
     const retained = receipts.splice(0);
     for (const receipt of retained) {
-      receipt.finish("interrupted");
+      receipt.finish("interrupted", "failed");
     }
     await Promise.all(retained.map(async (receipt) => receipt.settled?.()));
   });
@@ -275,10 +315,10 @@ conformance("pending input workers", () => {
 
   it("retains failed sends while excluding legacy interrupted and consumed inputs from history", async () => {
     const retained = await stage("retained");
-    retained.finish("cancelled");
+    retained.finish("cancelled", "failed");
     await retained.settled?.();
     const legacy = await stage("legacy-interrupted");
-    legacy.finish("interrupted");
+    legacy.finish("interrupted", "failed");
     await legacy.settled?.();
     expect(await readSessionSubmittedInput(scope, "legacy-interrupted:user")).toEqual(
       legacy.message,
@@ -314,7 +354,7 @@ conformance("pending input workers", () => {
     assert(first.completeAsync);
     const outcome = buildAgentRunTerminalOutcome({ status: "ok" });
     expect(await first.completeAsync(outcome)).toEqual(outcome);
-    first.finish("interrupted");
+    first.finish("interrupted", "failed");
     await first.settled?.();
 
     const replay = await stage("completed", true);
@@ -465,6 +505,57 @@ conformance("transcript report navigation", (_fixture, engine) => {
       });
     });
   });
+
+  it("keeps the active branch across bounded report reads up to the transcript fence", () => {
+    const scope = scopeFor("report-pages");
+    const body = "x".repeat(1024 * 1024);
+    const events = [
+      { type: "session", id: scope.sessionId, version: CURRENT_SESSION_VERSION },
+      message("root", null, "user", body),
+      message("middle", "root", "assistant", body),
+      message("tail", "middle", "user", "Next turn"),
+      message("later", "tail", "assistant", "Outside the fence"),
+    ];
+    withTranscript(scope, events, (database) => {
+      const { db } = database;
+      using query = isPostgresSqlConnection(db) ? vi.spyOn(db, "query") : undefined;
+      const branch = readTranscriptReportNavigation(database, scope.sessionId, 4).facts();
+      expect(branch.path.map((entry) => entry.id)).toEqual(["root", "middle", "tail"]);
+      if (query) {
+        expect(
+          query.mock.results.map((result) => result.type === "return" && result.value.rows.length),
+        ).toEqual([3, 1]);
+      }
+    });
+  });
+
+  it.runIf(engine === "postgres")(
+    "pages linear index scans and stops exports at the last full page",
+    () => {
+      const scope = scopeFor("full-pages");
+      const events = Array.from({ length: 512 }, (_, i) =>
+        message(String(i), i ? String(i - 1) : null, "user", "Short message"),
+      );
+      using query = vi.spyOn(PostgresSyncConnection.prototype, "query");
+      const pageSizes = () =>
+        query.mock.results.flatMap((result) =>
+          result.type === "return" && result.value.columns.some(({ name }) => name === "event_json")
+            ? [result.value.rows.length]
+            : [],
+        );
+      withTranscript(scope, events, ({ db }) => {
+        query.mockClear();
+        expect(prepareSessionTranscriptProjection(db, scope.sessionId)).toMatchObject({
+          activeMessageCount: 512,
+          leafEventId: "511",
+        });
+        expect(pageSizes().filter(Boolean)).toEqual([256, 256, 256, 256]);
+      });
+      query.mockClear();
+      expect(admit(() => readTranscriptExportSnapshotReadOnlySync(scope))?.events).toEqual(events);
+      expect(pageSizes()).toEqual([256, 256]);
+    },
+  );
 
   it("selects the latest custom report from persisted transcript navigation", async () => {
     const scope = scopeFor("report-navigation");

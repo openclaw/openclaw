@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeStallingStream } from "../providers/provider-stream.test-support.js";
-import { readAnthropicMessagesErrorSnippet } from "./transport-utils.js";
+import { readProviderErrorSnippet } from "./transport-utils.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -27,7 +27,7 @@ describe("Anthropic Messages error snippet cancellation", () => {
       );
       const response = new Response(body);
       let outcome: { value?: string; error?: unknown } | undefined;
-      const pending = readAnthropicMessagesErrorSnippet(response).then(
+      const pending = readProviderErrorSnippet(response, "Anthropic Messages").then(
         (value) => {
           outcome = { value };
         },

@@ -4,7 +4,6 @@ import { incrementCompactionCount } from "../../auto-reply/reply/session-updates
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { CompactionAccountingFact } from "../embedded-agent-runner/run/internal-params.js";
-import type { CompactionRequestBudget } from "../sessions/compaction/request-budget.js";
 import type { AgentCommandOpts } from "./types.js";
 
 const log = createSubsystemLogger("agents/agent-command");
@@ -54,28 +53,17 @@ export function createCommandCompactionAccounting(params: {
   refreshSessionEntry: (sessionKey: string) => void;
 }) {
   let accounting: DurableCompactionFact | undefined;
-  let requestBudget: CompactionRequestBudget | undefined;
   return {
     get fact() {
       return accounting;
     },
-    get requestBudget() {
-      return requestBudget;
-    },
-    beginCandidate(signal?: AbortSignal) {
-      let acceptsRequestBudget = true;
-      requestBudget = undefined;
+    beginCandidate() {
       if (accounting?.currentContextSnapshot) {
         // Only an ordered fact from this candidate can restore current context.
         accounting = { ...accounting, currentContextSnapshot: { tokens: undefined } };
       }
       let candidateFact: CompactionAccountingFact | undefined;
       return {
-        observeRequestBudget: (budget: CompactionRequestBudget | undefined) => {
-          if (acceptsRequestBudget && !signal?.aborted) {
-            requestBudget = budget;
-          }
-        },
         observe: (fact: CompactionAccountingFact | undefined) => {
           if (
             fact?.kind === "durable" &&
@@ -92,8 +80,6 @@ export function createCommandCompactionAccounting(params: {
           }
         },
         async finish(sessionEntry: SessionEntry | undefined) {
-          // Close the foreground observer before count persistence can yield to late callbacks.
-          acceptsRequestBudget = false;
           const fact = candidateFact;
           if (fact?.kind !== "durable") {
             return;

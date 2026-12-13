@@ -147,7 +147,6 @@ async function fixture(invited: boolean) {
         invited: {
           agents: "*",
           scopes: ["operator.read", "operator.write"],
-          // @ts-expect-error Runtime invitation policy precedes config enum activation.
           sessions: { others: "invited" },
         },
       },
@@ -260,6 +259,55 @@ it.each(["audience", "membership"] as const)(
     }
   },
 );
+
+it("refuses a superseded avatar while its bytes are loading", async () => {
+  const { scope, request } = await fixture(false);
+  const entered = createDeferredCore();
+  const release = createDeferredCore();
+  media.read.mockImplementationOnce(async () => {
+    entered.resolve();
+    await release.promise;
+    return { buffer: bytes };
+  });
+  const pending = request("selected");
+  try {
+    await awaitGateBeforeSettlement(entered.promise, pending, "avatar media read");
+    await applySessionEntryCanonicalReplacements({
+      agentId: scope.agentId,
+      storePath,
+      sessionKeys: [scope.sessionKey],
+      update: (rows) => ({
+        result: undefined,
+        replacements: rows.map((row) => {
+          const delivery = row.entry.delivery;
+          if (delivery?.kind !== "external") {
+            throw new Error("expected external delivery");
+          }
+          return {
+            ...row,
+            previousSessionKeys: [],
+            entry: {
+              ...row.entry,
+              delivery: {
+                ...delivery,
+                origin: { ...delivery.origin, avatar: "/state/media/inbound/replaced.png" },
+              },
+            },
+          };
+        }),
+      }),
+    });
+    release.resolve();
+    const response = await pending;
+    expect(response.status).not.toBe(200);
+    expect(response.headers.get("content-type") ?? "").not.toMatch(/^image\//);
+    expect(response.headers.get("etag")).toBeNull();
+    expect(Buffer.from(await response.arrayBuffer()).equals(bytes)).toBe(false);
+  } finally {
+    release.resolve();
+    await pending;
+  }
+});
 
 type ImageConsumer = "avatar" | "workspace icon";
 async function sourceFixture(consumer: ImageConsumer) {

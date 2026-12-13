@@ -64,6 +64,283 @@ it("merges provisional and committed live-output interest without changing the w
   expectWire(request, "unsubscribe");
 });
 
+it.each([false, true])(
+  "drops a departed approval owner (live output: %s) while preserving the shared replay",
+  async (includeLiveToolOutput) => {
+    const { approval, coordinator, request } = pendingApprovalClient();
+    const original = coordinator.acquire("main", { includeApprovals: true });
+    const view = new AbortController();
+    const joining = coordinator.acquire("main", {
+      includeApprovals: true,
+      includeLiveToolOutput,
+      initialHistory: { limit: 20 },
+      signal: view.signal,
+    });
+    view.abort();
+    const replay = { approvals: [{ id: "pending" }] };
+    approval.resolve({ key: "main", approvalReplay: replay });
+    const owner = await original;
+    await expect(joining).rejects.toMatchObject({ name: "AbortError" });
+    expect(owner.approvalReplay).toEqual(replay);
+    expectWireCalls(request, "subscribe", [{ includeApprovals: true }]);
+    await coordinator.release(owner);
+    expectWire(request, "unsubscribe");
+  },
+);
+
+it("unsubscribes when the only provisional owner leaves before admission", async () => {
+  const { approval, coordinator, request } = pendingApprovalClient();
+  const view = new AbortController();
+  const pending = coordinator.acquire("main", { includeApprovals: true, signal: view.signal });
+  view.abort();
+  approval.resolve({ key: "main", approvalReplay: { approvals: [] } });
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  expectWireCalls(request, "subscribe", [{ includeApprovals: true }]);
+  expectWireCalls(request, "unsubscribe", [{}]);
+});
+
+it.each([false, true])(
+  "re-establishes the same observer after canceled cleanup loses its reply (unsubscribe applied: %s)",
+  async (applied) => {
+    const admission = createDeferred();
+    const observers = new Set<unknown>();
+    const timeout = new GatewayProtocolRequestTimeoutError({
+      method: "sessions.messages.unsubscribe",
+      timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+      requestSent: applied,
+    });
+    let loseReply = true;
+    const { coordinator, request } = createClient(async (method, params) => {
+      if (method === "sessions.messages.subscribe") {
+        observers.add(params.subscriptionId);
+        await admission.promise;
+        return { key: params.key };
+      }
+      if (loseReply) {
+        loseReply = false;
+        if (applied) {
+          observers.delete(params.subscriptionId);
+        }
+        throw timeout;
+      }
+      observers.delete(params.subscriptionId);
+      return {};
+    });
+    const view = new AbortController();
+    const pending = coordinator.acquire("main", { includeApprovals: true, signal: view.signal });
+    const id = request.mock.calls[0]?.[1].subscriptionId;
+    view.abort();
+    admission.resolve();
+    await expect(pending).rejects.toBe(timeout);
+    const reopened = await coordinator.acquire("main");
+    expect([...observers]).toEqual([id]);
+    expectWireCalls(request, "subscribe", [{ includeApprovals: true }, {}]);
+    expect(request.mock.lastCall?.[1].subscriptionId).toBe(id);
+    await coordinator.release(reopened);
+    expect(observers.size).toBe(0);
+  },
+);
+
+it("restores the full stream after a canceled chat's downgrade applies without a reply", async () => {
+  const sent = createDeferred();
+  const reply = createDeferred();
+  const timeout = new GatewayProtocolRequestTimeoutError({
+    method: "sessions.messages.subscribe",
+    timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+    requestSent: true,
+  });
+  let gatewayMode: "narration" | "full" | undefined;
+  let holdFull = true;
+  let loseDowngrade = true;
+  const { coordinator, request } = createClient(async (method, params) => {
+    if (method === "sessions.messages.unsubscribe") {
+      return {};
+    }
+    if (holdFull && !params.mode) {
+      holdFull = false;
+      sent.resolve();
+      await reply.promise;
+    }
+    gatewayMode = params.mode === "narration" ? "narration" : "full";
+    if (!holdFull && loseDowngrade && params.mode === "narration") {
+      loseDowngrade = false;
+      throw timeout;
+    }
+    return { key: params.key };
+  });
+  const sidebar = await coordinator.acquire("main", { mode: "narration", includeApprovals: true });
+  const view = new AbortController();
+  const pending = coordinator.acquire("main", { signal: view.signal });
+  await sent.promise;
+  view.abort();
+  reply.resolve();
+  await expect(pending).rejects.toBe(timeout);
+  expect(gatewayMode).toBe("narration");
+  const reopened = await coordinator.acquire("main");
+  expect(gatewayMode).toBe("full");
+  expectWire(request, "subscribe", { includeApprovals: true });
+  expect(new Set(request.mock.calls.map(([, params]) => params.subscriptionId)).size).toBe(1);
+  await coordinator.release(reopened);
+  await coordinator.release(sidebar);
+  expectWireCalls(request, "unsubscribe", [{}]);
+});
+
+it.each(["none", "approvals", "history"] as const)(
+  "samples surviving history demand when dispatching a queued replay (peer: %s)",
+  async (peer) => {
+    const sent = createDeferred();
+    const reply = createDeferred();
+    const firstQuery = { limit: 10 };
+    const peerQuery = { limit: 30 };
+    const replay = { approvals: [{ id: "still-pending" }] };
+    const { coordinator, request } = createClient(async (_method, params) => {
+      if (params.initialHistory && !params.includeApprovals) {
+        sent.resolve();
+        await reply.promise;
+      }
+      return {
+        key: params.key,
+        ...(params.includeApprovals ? { approvalReplay: replay } : {}),
+        ...(params.initialHistory
+          ? { initialHistory: { ok: true, payload: params.initialHistory } }
+          : {}),
+      };
+    });
+    const sidebar = await coordinator.acquire("main", { mode: "narration" });
+    const first = coordinator.acquire("main", { initialHistory: firstQuery });
+    await sent.promise;
+    const view = new AbortController();
+    const departed = coordinator.acquire("main", {
+      includeApprovals: true,
+      initialHistory: { limit: 20 },
+      signal: view.signal,
+    });
+    const surviving =
+      peer === "none"
+        ? undefined
+        : coordinator.acquire("main", {
+            includeApprovals: true,
+            ...(peer === "history" ? { initialHistory: peerQuery } : {}),
+          });
+    await Promise.resolve();
+    view.abort();
+    reply.resolve();
+    const firstOwner = await first;
+    await expect(departed).rejects.toMatchObject({ name: "AbortError" });
+    expect(firstOwner.initialHistory).toEqual({ ok: true, payload: firstQuery });
+    const peerOwner = await surviving;
+    if (peerOwner) {
+      expect(peerOwner.approvalReplay).toEqual(replay);
+      expect(peerOwner.initialHistory).toEqual(
+        peer === "history" ? { ok: true, payload: peerQuery } : undefined,
+      );
+    }
+    expectWireCalls(request, "subscribe", [
+      { mode: "narration" },
+      { initialHistory: firstQuery },
+      ...(peerOwner
+        ? [{ includeApprovals: true, ...(peer === "history" ? { initialHistory: peerQuery } : {}) }]
+        : []),
+    ]);
+    if (peerOwner) {
+      await coordinator.release(peerOwner);
+    }
+    await coordinator.release(firstOwner);
+    await coordinator.release(sidebar);
+    expectWireCalls(request, "unsubscribe", [{}]);
+  },
+);
+
+it("drops a canceled history upgrade queued behind another viewer's request", async () => {
+  const sent = createDeferred();
+  const reply = createDeferred<{ key: string }>();
+  const { coordinator, request } = createClient(async (_method, params) => {
+    if (params.initialHistory) {
+      sent.resolve();
+      return reply.promise;
+    }
+    return { key: params.key };
+  });
+  const sidebar = await coordinator.acquire("main", { mode: "narration" });
+  const first = coordinator.acquire("main", { initialHistory: { limit: 10 } });
+  await sent.promise;
+  const view = new AbortController();
+  const queued = coordinator.acquire("main", {
+    initialHistory: { limit: 20 },
+    signal: view.signal,
+  });
+  // Allow the second ready observer to enqueue its upgrade behind the first wire request.
+  await Promise.resolve();
+  view.abort();
+  reply.resolve({ key: "main" });
+  const owner = await first;
+  await expect(queued).rejects.toMatchObject({ name: "AbortError" });
+  expectWireCalls(request, "subscribe", [{ mode: "narration" }, { initialHistory: { limit: 10 } }]);
+  await coordinator.release(owner);
+  await coordinator.release(sidebar);
+  expectWire(request, "unsubscribe");
+});
+
+it("replays pending approvals for a viewer that reopens after a queued replay was skipped", async () => {
+  const replay = { approvals: [{ id: "still-pending" }] };
+  const { coordinator, request } = approvalClient(() => replay);
+  const sidebar = await coordinator.acquire("main", { mode: "narration" });
+  const sent = createDeferred();
+  const reply = createDeferred<unknown>();
+  request.mockImplementationOnce(async () => {
+    sent.resolve();
+    return await reply.promise;
+  });
+  const full = coordinator.acquire("main");
+  await sent.promise;
+  const view = new AbortController();
+  const departed = expect(
+    coordinator.acquire("main", { includeApprovals: true, signal: view.signal }),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  await Promise.resolve();
+  view.abort();
+  // The full viewer can reopen approvals before the skipped replay's promise settles.
+  const reopen = full.then(() => coordinator.acquire("main", { includeApprovals: true }));
+  reply.resolve({ key: "main" });
+  const viewer = await reopen;
+  await departed;
+  expect(viewer.approvalReplay).toEqual(replay);
+  expectWireCalls(request, "subscribe", [{ mode: "narration" }, {}, { includeApprovals: true }]);
+  await coordinator.release(sidebar);
+  await coordinator.release(await full);
+  expectWireCalls(request, "unsubscribe", []);
+  await coordinator.release(viewer);
+  expectWireCalls(request, "unsubscribe", [{}]);
+});
+
+it("restores narration when a shared replay has already sampled a departing full viewer", async () => {
+  const { approval, coordinator, request } = pendingApprovalClient();
+  const sidebar = await coordinator.acquire("main", { mode: "narration" });
+  const view = new AbortController();
+  const replay = coordinator.acquire("main", { mode: "narration", includeApprovals: true });
+  // The replay dispatches before this viewer resumes from the shared admission.
+  queueMicrotask(() => view.abort());
+  const departed = expect(
+    coordinator.acquire("main", { signal: view.signal }),
+  ).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  await Promise.resolve();
+  expectWire(request, "subscribe", { includeApprovals: true });
+  approval.resolve({ key: "main", approvalReplay: { approvals: [] } });
+  const peer = await replay;
+  await departed;
+  expect(peer.mode).toBe("narration");
+  expectWireCalls(request, "subscribe", [
+    { mode: "narration" },
+    { includeApprovals: true },
+    { mode: "narration", includeApprovals: true },
+  ]);
+  await coordinator.release(peer);
+  await coordinator.release(sidebar);
+  expectWireCalls(request, "unsubscribe", [{}]);
+});
+
 it("settles the final plain release after a failed provisional output/approval admission", async () => {
   const { approval, coordinator, request } = pendingApprovalClient();
   const plain = await coordinator.acquire("main");
@@ -100,6 +377,27 @@ it.each([
   await coordinator.release(later);
   expectWire(request, "unsubscribe");
 });
+it.each([false, true])(
+  "returns fresh initial history to the viewer upgrading sidebar narration (approvals: %s)",
+  async (includeApprovals) => {
+    const fresh = { ok: true, payload: { messages: ["saved answer"] } };
+    const query = { limit: 20 };
+    const { coordinator, request } = createClient(async (_method, params) => ({
+      key: params.key,
+      ...(params.initialHistory ? { initialHistory: fresh } : {}),
+    }));
+    const sidebar = await coordinator.acquire("main", { mode: "narration" });
+    const viewer = coordinator.acquire("main", { includeApprovals, initialHistory: query });
+    const peer = coordinator.acquire("main", { mode: "narration", includeApprovals });
+    expect((await viewer).initialHistory).toEqual(fresh);
+    expect(await peer).not.toHaveProperty("initialHistory");
+    expect(sidebar).not.toHaveProperty("initialHistory");
+    expectWireCalls(request, "subscribe", [
+      { mode: "narration" },
+      { initialHistory: query, ...(includeApprovals ? { includeApprovals: true } : {}) },
+    ]);
+  },
+);
 it("coalesces configured main aliases before the first canonical acknowledgment", async () => {
   const requestedKey = "agent:ops:main";
   const canonicalKey = "agent:ops:work";
@@ -227,7 +525,9 @@ it("shares final release settlement before acquiring a replacement", async () =>
   const first = await coordinator.acquire("main");
   const release = coordinator.release(first);
   expect(coordinator.release(first)).toBe(release);
-  const replacement = coordinator.acquire("main");
+  const options = { includeApprovals: false };
+  const replacement = coordinator.acquire("main", options);
+  options.includeApprovals = true;
   expect(request).toHaveBeenCalledTimes(2);
   unsubscribe.resolve({});
   await release;

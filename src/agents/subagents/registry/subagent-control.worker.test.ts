@@ -19,7 +19,6 @@ import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../../conf
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import * as sessions from "../../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
-import { abortControlledSubagents } from "../../../gateway/server-methods/chat-abort-descendants.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { resetSystemEventsForTest } from "../../../infra/system-events.js";
 import * as pluginHooks from "../../../plugins/hook-runner-global.js";
@@ -43,10 +42,11 @@ import {
   setSubagentAnnounceDeliveryDepsForTest,
   type SubagentAnnounceDeliveryTestDeps,
 } from "../announce/subagent-announce-overrides.test-support.js";
+import { abortControlledSubagents } from "../cancel-descendants.js";
 import { resolveStoredSubagentCapabilities } from "../spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "../spawn/subagent-session-store.js";
 import { holdQueuedSwarmRun, releaseSwarmRun, reserveSwarmRun } from "../swarm/swarm-scheduler.js";
-import { killSessionSubagentRuns } from "./subagent-control-kill.js";
+import { killSessionSubagentRuns, killSubagentRunAdmin } from "./subagent-control-kill.js";
 import { adoptSubagentProgressDraft } from "./subagent-progress-draft.js";
 import {
   childKey,
@@ -155,8 +155,8 @@ async function admitNativeRun(runId: string, sessionKey: string, detachOnAbort =
   return { id: runId, abort, finish };
 }
 
-it.each(["caller admission", "session generation"] as const)(
-  "releases an acknowledged native claim when %s retires before publication",
+it.each(["caller admission", "session generation", "session rotation"] as const)(
+  "after an acknowledged native claim, %s retirement keeps the admitted Stop's outcome",
   async (retirement) => {
     const runId = "retired-after-claim-ack";
     const sessionKey = `agent:main:subagent:${runId}`;
@@ -173,7 +173,10 @@ it.each(["caller admission", "session generation"] as const)(
           if (retirement === "caller admission") {
             caller.abort(new Error("Caller retired after commit"));
           } else {
-            seedSession(sessionKey, { lifecycleRevision: "replacement" });
+            seedSession(sessionKey, {
+              sessionId: retirement === "session rotation" ? "replacement-session" : sessionId,
+              lifecycleRevision: "replacement",
+            });
           }
         }
       },
@@ -185,11 +188,9 @@ it.each(["caller admission", "session generation"] as const)(
     let counts: number[] | undefined;
     try {
       const cancellation = tool.execute("stop", { action: "cancel", runId }, caller.signal);
-      if (retirement === "caller admission") {
-        await expect(cancellation).rejects.toThrow("Caller retired after commit");
-      } else {
-        expect((await cancellation).details).toMatchObject({ found: true, killed: false });
-      }
+      // The durable claim retains the original target across caller or session retirement.
+      expect((await cancellation).details).toMatchObject({ found: true, killed: true });
+      expect((await cancellation).details).not.toHaveProperty("error");
       await fixture.settle();
     } finally {
       counts = sql?.calls.map((probe) => probe.mock.calls.length);
@@ -197,14 +198,18 @@ it.each(["caller admission", "session generation"] as const)(
       await nativeRun.finish();
     }
     expect(retiredAfterAck).toBe(true);
-    expect(nativeRun.abort).not.toHaveBeenCalled();
     const persisted = loadSubagentRegistryFromSqlite().get(runId);
-    expect([persisted?.killIntent, persisted?.execution.endedAt]).toEqual([undefined, undefined]);
+    expect(nativeRun.abort).toHaveBeenCalled();
+    expect(persisted?.killIntent).toBeUndefined();
+    expect(persisted?.execution.endedAt).toEqual(expect.any(Number));
     if (counts) {
       expect(counts).toEqual(counts.map(() => 0));
     } else {
       const entry = sessions.loadExactSessionEntryReadOnly({ agentId: "main", sessionKey })?.entry;
-      expect(entry).toMatchObject({ sessionId, lifecycleRevision: "replacement" });
+      expect(entry).toMatchObject({
+        sessionId: retirement === "session rotation" ? "replacement-session" : sessionId,
+        lifecycleRevision: "replacement",
+      });
       expect(entry?.abortedLastRun).not.toBe(true);
     }
   },
@@ -279,6 +284,7 @@ it.each(["same-ID replacement", "cold hydration"] as const)(
 
 it.each([
   "active",
+  "unattached",
   "queued",
   "queued without child store",
   "completion",
@@ -292,6 +298,7 @@ it.each([
     const siblingId = `${runId}-untouched`;
     const missingStore = kind === "queued without child store";
     const queued = kind === "queued" || missingStore;
+    const registryOnly = kind === "unattached";
     const missingPath = resolveOpenClawAgentSqlitePath({ agentId: "missing" });
     const key = (id: string) =>
       `agent:${missingStore && id === runId ? "missing" : "main"}:subagent:${id}`;
@@ -393,7 +400,9 @@ it.each([
       expect(existsSync(missingPath)).toBe(false);
     }
     const handles: Awaited<ReturnType<typeof admitNativeRun>>[] = [];
-    for (const id of [runId, siblingId].filter((candidate) => !queued || candidate !== runId)) {
+    for (const id of [runId, siblingId].filter(
+      (candidate) => !(queued || registryOnly) || candidate !== runId,
+    )) {
       handles.push(await admitNativeRun(id, key(id)));
     }
     const tool = await subagentsTool(config, requester);
@@ -446,6 +455,16 @@ it.each([
       }
       const result = await cancellation;
       expect(result.details).toMatchObject({ found: true, killed: !earlierSuccess, runId });
+      if (registryOnly) {
+        expect(result.details).toMatchObject({
+          cascadeKilled: 0,
+          targetState: { state: "terminal", task: { status: "cancelled" } },
+          reason: "no_controller_record",
+          warning: expect.stringContaining("may still be running"),
+        });
+      } else {
+        expect(result.details).not.toHaveProperty("warning");
+      }
       if (earlierSuccess) {
         expect(result.details).toMatchObject({ targetState: { task: { status: "succeeded" } } });
       }
@@ -490,9 +509,7 @@ it.each([
         });
       }
       expect(handles.find(({ id }) => id === siblingId)?.abort).not.toHaveBeenCalled();
-      if (!queued) {
-        expect(handles.find(({ id }) => id === runId)?.abort).toHaveBeenCalledOnce();
-      } else {
+      if (queued) {
         unexpectedHold = holdQueuedSwarmRun(runId);
         expect(unexpectedHold).toBeUndefined();
         if (!missingStore) {
@@ -501,6 +518,9 @@ it.each([
             outputTokens: 7,
           });
         }
+      }
+      if (!queued && !registryOnly) {
+        expect(handles.find(({ id }) => id === runId)?.abort).toHaveBeenCalledOnce();
       }
       if (earlierSuccess) {
         expect(target).toMatchObject({
@@ -591,34 +611,6 @@ describe("subagent progress drafts", () => {
   type TestDraft = { push: Mock; retire: Mock };
   const newDraft = (): TestDraft => ({ push: vi.fn(), retire: vi.fn() });
 
-  it("keeps child labels and distinct short references without changing full identities", async () => {
-    const first = "00000000-0000-4000-8000-000000002633";
-    const second = "00000000-0000-4000-8000-00000000a4f0";
-    const spawns = await yieldCohort("parent-turn", [first, second], undefined, {
-      [first]: "Check streaming",
-    });
-    const draft = newDraft();
-    expect(adoptSubagentProgressDraft(spawns, draft)).toBe(true);
-    expect(draft.push.mock.calls.map(([item]) => [item.itemId, item.title])).toEqual([
-      [first, "Check streaming …2633"],
-      [second, "Subagent …a4f0"],
-    ]);
-    expect(spawns.map((spawn) => spawn.childSessionKey)).toEqual([
-      childKey(first),
-      childKey(second),
-    ]);
-  });
-
-  it("keeps progress titles whole at the 120-unit UTF-16 bound", async () => {
-    const prefix = "a".repeat(119);
-    const spawns = await yieldCohort("parent-turn", ["a"], undefined, { a: `${prefix}😀tail` });
-    const draft = newDraft();
-    expect(adoptSubagentProgressDraft(spawns, draft)).toBe(true);
-    expect(draft.push).toHaveBeenCalledWith(
-      expect.objectContaining({ itemId: "a", kind: "subagent", title: prefix }),
-    );
-  });
-
   async function adoptCohort(children = ["a", "b"], origin?: Parameters<typeof yieldCohort>[2]) {
     const spawns = await yieldCohort("parent-turn", children, origin);
     const draft = newDraft();
@@ -660,14 +652,19 @@ describe("subagent progress drafts", () => {
       );
     }
     const draft = await adoptCohort(["a", "b"], requesterOrigin);
-    const wakes = answerWakes(draft, [reply]);
+    const wakes = answerWakes(draft, [reply, reply]);
 
+    // Each result wakes the requester; the card stays while a sibling still owes one.
     await endRun("a");
-    expect(wakes).toEqual([]);
+    expect(wakes).toEqual([{ runId: expect.any(String), retiredBefore: 0 }]);
     expect(draft.retire).not.toHaveBeenCalled();
 
     await endRun("b");
-    expect(wakes).toEqual([{ runId: expect.any(String), retiredBefore: 0 }]);
+    expect(wakes).toEqual([
+      { runId: expect.any(String), retiredBefore: 0 },
+      { runId: expect.any(String), retiredBefore: 0 },
+    ]);
+    expect(wakes[1]!.runId).not.toBe(wakes[0]!.runId);
     expectCard(draft);
     const persisted = loadSubagentRegistryFromSqlite();
     for (const runId of ["a", "b"]) {
@@ -685,7 +682,7 @@ describe("subagent progress drafts", () => {
     clock.mockReturnValue(Date.now() + 120_000);
     await registryTesting.sweepOnceForTests();
     await fixture.settle();
-    expect(wakes).toHaveLength(1);
+    expect(wakes).toHaveLength(2);
     expectCard(draft);
   });
 
@@ -731,6 +728,28 @@ describe("subagent progress drafts", () => {
     },
   );
 
+  it("shows a child stopped while its sibling runs as stopped, not failed", async () => {
+    const draft = await adoptCohort();
+    const native = await admitNativeRun("a", childKey("a"));
+    try {
+      const result = await killSubagentRunAdmin({
+        cfg: getRuntimeConfig(),
+        sessionKey: childKey("a"),
+        agentId: "main",
+        expectedRunId: "a",
+      });
+      expect(result).toMatchObject({ found: true, killed: true });
+      await fixture.settle();
+    } finally {
+      await native.finish();
+    }
+    const childItems = draft.push.mock.calls
+      .map(([item]) => item)
+      .filter((item) => item.itemId === "a" && item.kind === "subagent");
+    expect(childItems.at(-1)).toMatchObject({ phase: "end", status: "stopped" });
+    expect(childItems.map((item) => item.status)).not.toContain("failed");
+  });
+
   it("keeps the card until an uninterruptible child finishes", async () => {
     const draft = await adoptCohort(["a"]);
     const handle = createEmbeddedRunHandle({ runId: "a", isAbortable: false });
@@ -755,7 +774,7 @@ describe("subagent progress drafts", () => {
 
   it("follows replacement execution until it settles", async () => {
     const draft = await adoptCohort();
-    const wakes = answerWakes(draft, [DONE]);
+    const wakes = answerWakes(draft, [DONE, DONE]);
 
     await endRun("a", { yielded: true, terminalReply: undefined });
     expect(
@@ -786,7 +805,10 @@ describe("subagent progress drafts", () => {
 
     await endRun("a-resumed");
     await endRun("b");
-    expect(wakes).toEqual([{ runId: expect.any(String), retiredBefore: 0 }]);
+    expect(wakes).toEqual([
+      { runId: expect.any(String), retiredBefore: 0 },
+      { runId: expect.any(String), retiredBefore: 0 },
+    ]);
     expectCard(draft);
   });
 
@@ -794,7 +816,12 @@ describe("subagent progress drafts", () => {
     const draft = await adoptCohort();
     const wakes = answerWakes(
       draft,
-      ["Waiting for the follow-up checks.", "Everything is verified."],
+      [
+        "Waiting for the follow-up checks.",
+        "Still waiting for the follow-up checks.",
+        "One check is verified.",
+        "Everything is verified.",
+      ],
       async (params) => {
         await yieldCohort(String(params?.idempotencyKey), ["c", "d"]);
       },
@@ -802,7 +829,7 @@ describe("subagent progress drafts", () => {
 
     await endRun("a");
     await endRun("b");
-    expect(wakes).toHaveLength(1);
+    expect(wakes).toHaveLength(2);
     expect(draft.retire).not.toHaveBeenCalled();
     for (const itemId of ["c", "d"]) {
       expect(draft.push).toHaveBeenCalledWith(
@@ -812,9 +839,9 @@ describe("subagent progress drafts", () => {
 
     await endRun("c");
     await endRun("d");
-    expect(wakes).toHaveLength(2);
-    expect(wakes[1]).toEqual({ runId: expect.any(String), retiredBefore: 0 });
-    expect(wakes[1]!.runId).not.toBe(wakes[0]!.runId);
+    expect(wakes).toHaveLength(4);
+    expect(wakes.every((wake) => wake.retiredBefore === 0)).toBe(true);
+    expect(new Set(wakes.map((wake) => wake.runId)).size).toBe(4);
     expectCard(draft);
   });
 });

@@ -223,7 +223,10 @@ sessions do not passively receive session content
   a `disconnect` reason, and their visible watched sessions. Device, network,
   connection, scope, and email fields are omitted, and rows without a resolved
   profile carry no person. `presence.query` remains `operator.read` only.
-- Transport events such as `heartbeat` and `tick` remain available to every
+- `heartbeat` events require `operator.read`, the same scope as
+  `last-heartbeat`: they carry the reply preview and delivery target of a
+  proactive check.
+- Transport events such as `tick` and `shutdown` remain available to every
   authenticated session.
 - Unknown broadcast event families are blocked unless the caller has the required scope
   unless a registered handler explicitly relaxes them.

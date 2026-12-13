@@ -82,7 +82,7 @@ it("acknowledges staged chat input and joins its terminal disposition without ho
     await recorder.completeProcessingAsync?.(
       buildAgentRunTerminalOutcome({ status: "error", stopReason: "rpc" }),
     );
-    recorder.finishPendingInput?.("cancelled");
+    recorder.finishPendingInput?.("cancelled", "failed");
     expect(() => recorder.withPendingInput?.(() => {})).toThrow("ownership ended");
     await fixture.finishDispatch();
     const writes = sql.queries.filter((query) =>
@@ -270,7 +270,7 @@ it.for(["failure", "cancel"] as const)(
       expect(acknowledged).toEqual({
         claim: {
           sessionId: fixture.scope.sessionId,
-          // #165733: admission clears the prior outcome; the run registry owns liveness.
+          // Admission clears the prior outcome; the run registry owns liveness.
           status: null,
           lastInteractionAt: expect.any(Number),
           lifecycleRunId: runId,

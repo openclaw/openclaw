@@ -213,6 +213,32 @@ describe("Gateway self-profile ownership", () => {
     },
   );
 
+  it("retries a timed-out profile read in the same connection without a user action", async () => {
+    gateway.start();
+    current()
+      .request.mockRejectedValueOnce(
+        new GatewayRequestError({
+          code: "UNAVAILABLE",
+          message: "Request start timed out",
+          retryable: true,
+          retryAfterMs: 45_000,
+        }),
+      )
+      .mockResolvedValue({ profile });
+    current().testOptions.onHello?.(hello());
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(current().request.mock.calls.filter(([method]) => method === "users.self")).toHaveLength(
+      1,
+    );
+    expect(gateway.snapshot.selfUser).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(gateway.snapshot.selfUser?.id).toBe(profile.id);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(current().request.mock.calls.filter(([method]) => method === "users.self")).toHaveLength(
+      2,
+    );
+  });
+
   it.each(["FORBIDDEN", "UNAVAILABLE"])(
     "keeps self reads unidentified on %s and permits retry",
     async (code) => {

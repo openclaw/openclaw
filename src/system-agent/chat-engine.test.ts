@@ -6,6 +6,7 @@ import {
   withPreparedModelRuntimePluginGenerationScope,
 } from "../agents/prepared-model-runtime-generation-scope.js";
 import type { PreparedModelRuntimePluginGeneration } from "../agents/prepared-model-runtime.types.js";
+import { createSystemAgentTool } from "../agents/tools/system-agent-tool.js";
 import type { SystemAgentSession } from "./agent-turn.js";
 import {
   mocks,
@@ -22,6 +23,7 @@ import {
   type OpenClawConfig,
   type SystemAgentChatEngineOptions,
 } from "./chat-engine.test-support.js";
+import { approvalQuestion } from "./dialogue.js";
 import { createInferenceConfigFixture } from "./inference-config.test-support.js";
 
 vi.mock("../agents/embedded-agent.js", async (importOriginal) => ({
@@ -85,6 +87,31 @@ it.each(["requester", "alternate"])("preserves runtime ownership for %s", async 
   );
   const expectedGeneration = requester === "alternate" ? inheritedGeneration : undefined;
   expect(observedGenerations).toEqual([expectedGeneration, expectedGeneration]);
+});
+
+it("shows the host description once, on the turn the model stages a proposal", async () => {
+  const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
+  const question = approvalQuestion({ kind: "setup", workspace: "/tmp/release-notes" });
+  vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {
+    if (!params.systemAgentTool) {
+      throw new Error("system agent tool missing");
+    }
+    await createSystemAgentTool(params.systemAgentTool).execute("proposal", {
+      action: "setup",
+      workspace: "/tmp/release-notes",
+    });
+    return { meta: { durationMs: 1, finalAssistantVisibleText: "Session goal staged." } };
+  });
+  const engine = await verifiedEngine(config, {
+    runAgentTurn: runSystemAgentTurn,
+    classifyApproval: async () => "other",
+  });
+
+  const staged = await engine.handle("create a session goal: ship the release notes");
+  const followUp = await engine.handle("what does setup do?");
+
+  expect(staged.text).toBe(`Session goal staged.\n\n${question}`);
+  expect(followUp.text).toBe("Session goal staged.");
 });
 
 it("ends a partial timed-out agent turn without starting a second planner inference", async () => {

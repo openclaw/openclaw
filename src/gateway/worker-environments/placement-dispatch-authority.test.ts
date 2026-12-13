@@ -289,22 +289,16 @@ describe("worker placement cancellation and reclaim authority", () => {
     expect(harness.placements.current()).toMatchObject({ state: "reclaimed" });
   });
 
-  it("stops failed-placement teardown when authority closes after tunnel cleanup", async () => {
+  it("rejects failed-placement teardown when authority is closed before reclaim", async () => {
     const authority = revocableAuthority();
-    let revokeAfterStop = false;
     const harness = await createTestHarness({
       failAt: "activation",
       destroyFailureCount: 1,
-      afterStopTunnel: () => {
-        if (revokeAfterStop) {
-          authority.revoke();
-        }
-      },
     });
     await expect(harness.service.dispatch(REQUEST)).rejects.toThrow("activation failed");
     expect(harness.placements.current()).toMatchObject({ state: "failed" });
 
-    revokeAfterStop = true;
+    authority.revoke();
     await expect(harness.service.reclaim(REQUEST, authority.assertCurrent)).rejects.toThrow(
       "session recovery authority closed",
     );

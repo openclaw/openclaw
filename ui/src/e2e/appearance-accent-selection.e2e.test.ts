@@ -62,6 +62,11 @@ suite.define(() => {
       await accentSection.scrollIntoViewIfNeeded();
       expect(await swatches.first().getAttribute("data-accent-preset")).toBe("default");
       await expectSelection("default", 0);
+      expect(
+        await page
+          .getByRole("group", { name: "Theme", exact: true })
+          .getAttribute("id", { timeout: 2000 }),
+      ).toBe("local.theme");
       await capture(page, "theme-default-selected.png");
 
       await selectAccent("coral", "#ff8066");

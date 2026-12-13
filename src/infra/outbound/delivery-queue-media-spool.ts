@@ -19,12 +19,12 @@ import {
   type DeliveryQueueStateContext,
 } from "../delivery-queue-sqlite.js";
 import { ignoreMissingPath } from "../errno.js";
+import { runFsSafeStoreOperation } from "../fs-safe-filesystem-worker.js";
 import { FsSafeError } from "../fs-safe.js";
 import { generateSecureUuid } from "../secure-random.js";
-import { getOrLoadSqliteDatabaseAdmissionForPath } from "../sqlite-database-admission.js";
+import { peekSqliteDatabaseAdmissionForPath } from "../sqlite-database-admission.js";
 import {
   ARTIFACT_NAME_RE,
-  collectEntrySpoolPaths,
   payloadMediaSources,
   spoolRelativePath,
 } from "./delivery-queue-media-paths.js";
@@ -41,10 +41,20 @@ const log = createSubsystemLogger("outbound/deliver");
 
 function openSpoolStore(stateDir: string | undefined, maxBytes?: number) {
   return fileStore({
+    allowDrvfsRenameRecovery: true,
     rootDir: resolveDeliveryQueueMediaDir(stateDir),
     dirMode: 0o700,
     mode: 0o600,
     maxBytes,
+  });
+}
+
+async function removeSpoolArtifact(relativePath: string, stateDir?: string): Promise<void> {
+  // Terminal cleanup retains its own task after the originating request loses authority.
+  await runFsSafeStoreOperation({
+    type: "remove-store-file",
+    rootDir: resolveDeliveryQueueMediaDir(stateDir),
+    relativePath,
   });
 }
 
@@ -77,7 +87,7 @@ export async function stageQueuePayloadMedia(
     mediaAccess?: OutboundMediaAccess;
     maxBytes: number;
     stateDir?: string;
-    artifactFormat?: "session-generation-v1" | "command-owner-v1";
+    artifactFormat?: "session-generation-v1" | "command-owner-v1" | "media-candidate-v1";
   },
   context?: DeliveryQueueStateContext,
 ): Promise<StageQueueMediaResult> {
@@ -94,11 +104,13 @@ export async function stageQueuePayloadMedia(
   // Older queue readers skip these artifacts instead of collecting media whose
   // authority-bound queue namespace they cannot inventory.
   const artifactPrefix =
-    params.artifactFormat === "command-owner-v1"
-      ? "c1-"
-      : params.artifactFormat === "session-generation-v1"
-        ? "g1-"
-        : "";
+    params.artifactFormat === "media-candidate-v1"
+      ? "r1-"
+      : params.artifactFormat === "command-owner-v1"
+        ? "c1-"
+        : params.artifactFormat === "session-generation-v1"
+          ? "g1-"
+          : "";
   const artifactsBySource = new Map<string, string>();
   for (const source of params.payloads.flatMap(payloadMediaSources)) {
     if (isSpoolableSource(source) && !artifactsBySource.has(source)) {
@@ -139,6 +151,8 @@ export async function stageQueuePayloadMedia(
       buildOutboundMediaLoadOptions({
         maxBytes: params.maxBytes,
         mediaAccess: params.mediaAccess,
+        // Candidate custody preserves paid originals, not a send-time downscale.
+        ...(params.artifactFormat === "media-candidate-v1" ? { optimizeImages: false } : {}),
         mediaLocalRoots: params.mediaAccess?.localRoots,
         mediaReadFile: params.mediaAccess?.readFile,
       }),
@@ -152,7 +166,7 @@ export async function stageQueuePayloadMedia(
       await root.move(partRelative, finalRelative, { overwrite: false });
       publishedSources.add(source);
     } catch (err) {
-      await store.remove(partRelative).catch(() => undefined);
+      await removeSpoolArtifact(partRelative, stateDir).catch(() => undefined);
       throw err;
     }
     return stagedPath;
@@ -205,7 +219,7 @@ export async function releaseSpoolArtifacts(
     const relative = spoolRelativePath(artifact, stateDir);
     if (relative) {
       try {
-        await openSpoolStore(stateDir).remove(relative);
+        await removeSpoolArtifact(relative, stateDir);
       } catch (err) {
         if (!(err instanceof FsSafeError && err.code === "not-found")) {
           log.warn(`failed to remove delivery queue media artifact ${relative}: ${String(err)}`);
@@ -234,10 +248,11 @@ export async function pruneOrphanedDeliveryQueueMedia(
       { expireBeforeMs: cutoffMs },
       captured,
     );
+    const retainedMedia = snapshot.mediaSources
+      .filter((source) => path.isAbsolute(source) && spoolRelativePath(source, stateDir))
+      .map((source) => path.resolve(source));
     retainPaths = new Set(
-      snapshot.stagedArtifacts
-        .concat(snapshot.payloads.flatMap((payloads) => collectEntrySpoolPaths(payloads, stateDir)))
-        .map((entry) => path.resolve(entry)),
+      snapshot.stagedArtifacts.concat(retainedMedia).map((entry) => path.resolve(entry)),
     );
     return retainPaths;
   };
@@ -261,10 +276,9 @@ export async function pruneOrphanedDeliveryQueueMedia(
     await releaseSpoolArtifacts([artifactPath], stateDir);
   }
   if (!retainPaths) {
-    const oldest = getOrLoadSqliteDatabaseAdmissionForPath(
+    const oldest = peekSqliteDatabaseAdmissionForPath(
       captured.workerContext.admission.databasePath,
       oldestDeliveryQueueMediaStageAdmission,
-      () => undefined,
     );
     // A crashed producer can leave an expiring stage without ever creating a file.
     if (oldest === undefined || (oldest !== null && oldest <= cutoffMs)) {

@@ -1,4 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { queryObjects } from "node:v8";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
@@ -8,14 +10,84 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
+import { prepareSessionRowSharing } from "./session-row-prepared-read.js";
+import {
+  createSessionSharingConsumption,
+  prepareSessionSharingProfiles,
+} from "./session-sharing-read.js";
 import { prepareProjectedSessionSharing, prepareSessionSharing } from "./session-sharing.js";
 import {
+  roleClient,
   sharingPolicyClient,
   sharingPolicyTarget,
   rolePolicyConfig,
 } from "./session-sharing.test-utils.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("releases superseded sharing policies while the session viewer stays connected", async () => {
+  const cfg = rolePolicyConfig();
+  const client = sharingPolicyClient({ scopes: ["operator.read"] });
+  const previous = new WeakRef(prepareSessionRowSharing(cfg, client));
+  client.connect.scopes!.push("operator.admin");
+  const current = prepareSessionRowSharing(cfg, client);
+
+  await nextTurn();
+  queryObjects(WeakRef);
+  expect(previous.deref()).toBeUndefined();
+  expect(prepareSessionRowSharing(cfg, client)).toBe(current);
+});
+
+it("keeps retained policies isolated across memberships and current across authority changes", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const cfg = rolePolicyConfig();
+    const client = roleClient("view") as GatewayWsClient;
+    delete client.preparedSessionProfile;
+    const identityId = client.authenticatedUserProfile!.profileId;
+    const profiles = await prepareSessionSharingProfiles(client);
+    const target = sharingPolicyTarget({ type: "human", id: "another-person" });
+    target.entry.visibility = "shared";
+    const [member, outsider] = Array.from({ length: 2 }, () =>
+      createSessionSharingConsumption({ client, sharing: undefined, getProfiles: () => profiles }),
+    );
+    const outer = member!.policy(cfg, [identityId])!;
+    expect(outer.roleForTarget(target)).toBe("member");
+    // Interleaved consumers reuse only their own current prepared facts.
+    expect(member!.policy(cfg, [identityId])).toBe(outer);
+    expect(outsider!.policy(cfg, [])!.roleForTarget(target)).toBe("viewer");
+    expect(member!.policy(cfg, [identityId])!.roleForTarget(target)).toBe("member");
+    member!.consume(undefined, () => {
+      expect(member!.policy(cfg, [])!.roleForTarget(target)).toBe("viewer");
+      expect(outsider!.policy(cfg, [identityId])!.roleForTarget(target)).toBe("member");
+    });
+    expect(outer.roleForTarget(target)).toBe("member");
+    expect(outsider!.policy(cfg, [])!.roleForTarget(target)).toBe("viewer");
+
+    const scopes = client.connect.scopes!;
+    scopes[0] = "operator.admin";
+    expect(member!.policy(cfg, [identityId])!.roleForTarget(target)).toBe("admin");
+    scopes[0] = "operator.read";
+    expect(member!.policy(cfg, [identityId])!.roleForTarget(target)).toBe("member");
+    cfg.gateway!.roles!.definitions.view!.sessions.others = "none";
+    setRuntimeConfigSnapshot(cfg);
+    const restricted = member!.policy(cfg, [identityId])!;
+    expect(restricted.roleForTarget(target)).toBe("viewer");
+    expect(restricted.canReadTarget(target)).toBe(false);
+    const unadmitted = await prepareSessionSharingProfiles(client);
+    profiles.admit();
+    setUserProfileRole(identityId, "none");
+    expect(profiles.readCurrent().roleProfile?.role).toBe("view");
+    expect(unadmitted.readCurrent).toThrow();
+    expect((await prepareSessionSharingProfiles(client)).readCurrent().roleProfile?.role).toBe(
+      "none",
+    );
+
+    client.authenticatedUserProfile = undefined;
+    prepareGatewayRecipientProfile(client);
+    expect(() => member!.policy(cfg, [identityId])).toThrow("Gateway requester identity changed");
+    expect(() => outsider!.policy(cfg, [])).toThrow("Gateway requester identity changed");
+  });
+});
 
 it("reuses interleaved audience keys and copies scope snapshots without iteration", () => {
   const cfg = rolePolicyConfig();
@@ -59,7 +131,7 @@ it("refreshes retained sharing facts on profile changes and clears them when ide
     prepareGatewayRecipientProfile(client);
     const stop = onUserProfilesChanged(() => prepareGatewayRecipientProfile(client));
     const cfg = rolePolicyConfig();
-    const share = () => prepareProjectedSessionSharing({ cfg, client, isMember: () => false });
+    const share = () => prepareSessionRowSharing(cfg, client);
     const key = () => share().getCacheKey();
     try {
       const initialKey = key();

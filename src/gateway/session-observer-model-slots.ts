@@ -6,7 +6,6 @@ const MAX_CONCURRENT_MODEL_SESSIONS = 6;
 
 export function createSessionObserverModelSlots(params: {
   states: Map<string, SessionObserverState>;
-  resolve: (agentId: string) => string | undefined;
   demote: (state: SessionObserverState) => void;
 }) {
   const demoted = new WeakSet<SessionObserverState>();
@@ -25,15 +24,14 @@ export function createSessionObserverModelSlots(params: {
     release(state: SessionObserverState): void {
       running.delete(state);
     },
-    claim(agentId: string, current?: SessionObserverState): string | undefined {
-      const resolved = params.resolve(agentId);
-      if (!resolved || current?.utilityModelRef === resolved) {
-        return resolved;
+    claim(current?: SessionObserverState): boolean {
+      if (current?.utilityModelRef) {
+        return true;
       }
       let occupied = 0;
       let evicted: SessionObserverState | undefined;
       for (const state of params.states.values()) {
-        if (state === current || !state.utilityModelRef) {
+        if (!state.utilityModelRef) {
           continue;
         }
         occupied += 1;
@@ -49,14 +47,14 @@ export function createSessionObserverModelSlots(params: {
       }
       if (occupied >= MAX_CONCURRENT_MODEL_SESSIONS) {
         if ((current && demoted.has(current)) || !evicted) {
-          return undefined;
+          return false;
         }
         demoted.add(evicted);
         params.demote(evicted);
       } else if (current) {
         demoted.delete(current);
       }
-      return resolved;
+      return true;
     },
   };
 }

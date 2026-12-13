@@ -18,7 +18,10 @@ export type VideoGenerationProviderConfiguredContext = {
 export type VideoGenerationModelCapabilitiesContext = Pick<
   VideoGenerationRequest,
   "provider" | "model" | "cfg" | "agentDir" | "authStore" | "timeoutMs"
->;
+> & {
+  /** One role per input image, in request order; an untagged image has an undefined role. */
+  inputImageRoles?: ReadonlyArray<VideoGenerationSourceAsset["role"]>;
+};
 
 /** Normalized request object passed to a selected video generation provider. */
 export type VideoGenerationRequest = {

@@ -78,8 +78,13 @@ export default function PickerWindow<Option extends PickerOption>(props: {
     const { _didMount: mount } = virtualizer;
     return mount();
   });
+  // The key extractor is a measurement input: a highlight alone does not reorder rows.
+  const itemKey = createMemo(() => {
+    const source = props.options;
+    return (index: number) => source[index]!.value;
+  });
   createLayoutMeasurement(
-    () => ({ rows: props.options, active: props.active }),
+    () => ({ rows: props.options, active: props.active, itemKey: itemKey() }),
     (next) => {
       if (!next) {
         return;
@@ -89,7 +94,7 @@ export default function PickerWindow<Option extends PickerOption>(props: {
       virtualizer.setOptions({
         ...virtualizer.options,
         count: current.length,
-        getItemKey: (index) => current[index]!.value,
+        getItemKey: next.itemKey,
         rangeExtractor: (range) =>
           [
             ...new Set([

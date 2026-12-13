@@ -25,11 +25,12 @@ export function readCronStoreSelectionForDoctor(
 export async function maybeRepairCronStoreSelection(params: {
   cfg: OpenClawConfig;
   options: DoctorOptions;
+  selection?: CronStoreSelection;
   prompter: Partial<Pick<DoctorPrompter, "selectRuntimeRepair">>;
   env?: NodeJS.ProcessEnv;
 }): Promise<boolean> {
   const env = params.env ?? process.env;
-  const selection = await readCronStoreSelectionForDoctor(params.cfg, env);
+  const selection = params.selection ?? (await readCronStoreSelectionForDoctor(params.cfg, env));
   if (selection.status === "ready") {
     return true;
   }
@@ -67,7 +68,7 @@ export async function maybeRepairCronStoreSelection(params: {
     storeKey,
   );
   note(
-    `Selected default cron partition ${JSON.stringify(storeKey)}. Saved pre-repair backup: ${result.backupPath}. Restart the Gateway to resume cron.`,
+    `Selected default cron partition ${JSON.stringify(storeKey)}.${result.backupPath ? ` Saved pre-repair backup: ${result.backupPath}.` : ""} Restart the Gateway to resume cron.`,
     "Doctor changes",
   );
   if (result.warnings.length > 0) {

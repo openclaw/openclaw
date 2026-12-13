@@ -5,7 +5,12 @@ import { settleLitElement } from "../lit-settle.ts";
 import "../../components/app-sidebar.tsx";
 
 describe("AppSidebar catalog session visibility", () => {
-  const mountCatalog = async (grouping: "project" | "none", sessionCount = 7) => {
+  const mountCatalog = async (
+    grouping: "project" | "none",
+    sessionCount = 7,
+    nextCursor?: string,
+    cwd = (_index: number) => "/workspace/openclaw",
+  ) => {
     const gateway = createGateway({} as GatewayBrowserClient);
     const { sidebar } = await mountSidebar(gateway, createSessions("main", ["agent:main:main"]));
     (
@@ -24,10 +29,11 @@ describe("AppSidebar catalog session visibility", () => {
             label: "Local Codex",
             kind: "gateway",
             connected: true,
+            nextCursor,
             sessions: Array.from({ length: sessionCount }, (_, index) => ({
               threadId: `thread-${index + 1}`,
               name: `Session ${index + 1}`,
-              cwd: "/workspace/openclaw",
+              cwd: cwd(index),
               status: "stored" as const,
               archived: false,
               canContinue: true,
@@ -82,6 +88,46 @@ describe("AppSidebar catalog session visibility", () => {
     const host = sidebar.querySelector<HTMLElement>(".sidebar-session-catalog-host");
     expect(host).not.toBeNull();
     await verifyExpansion(host!, sidebar);
+  });
+
+  it.each(["none", "project"] as const)(
+    "shows the catalog cursor after held %s rows",
+    async (grouping) => {
+      const sidebar = await mountCatalog(grouping, 7, "next");
+      const section = sidebar.querySelector<HTMLElement>('[data-session-section="catalog:codex"]')!;
+      const remote = () =>
+        section.querySelector<HTMLButtonElement>("[data-session-catalog-load-more]");
+      const show = () =>
+        section.querySelector<HTMLButtonElement>('button[aria-label="Show more"]')!;
+      expect(remote()).toBeNull();
+      if (grouping === "project") {
+        const heading = section.querySelector<HTMLButtonElement>(
+          ".sidebar-session-catalog-project__head",
+        )!;
+        heading.click();
+        await settleLitElement(sidebar);
+        expect(remote()?.disabled).toBe(false); // A closed project must not block catalog discovery.
+        heading.click();
+        await settleLitElement(sidebar);
+        expect(remote()).toBeNull();
+      }
+      show().click();
+      await settleLitElement(sidebar);
+      expect(section.querySelectorAll("[data-session-key]")).toHaveLength(7);
+      expect(remote()?.textContent?.trim()).toBe("Show more");
+    },
+  );
+
+  it("keeps catalog discovery available across project groups", async () => {
+    const sidebar = await mountCatalog("project", 8, "second-page", (index) =>
+      index === 7 ? "/workspace/other" : "/workspace/openclaw",
+    );
+    expect(sidebar.querySelectorAll(".sidebar-session-catalog-project__head")).toHaveLength(2);
+    expect(sidebar.querySelectorAll("[data-catalog-session-key]")).toHaveLength(6);
+    expect(
+      sidebar.querySelector<HTMLButtonElement>('[data-session-catalog-load-more="codex"]')
+        ?.disabled,
+    ).toBe(false);
   });
 
   it("omits the control when a group has five sessions", async () => {

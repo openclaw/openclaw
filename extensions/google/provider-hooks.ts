@@ -15,13 +15,11 @@ import {
 import { sanitizeGoogleThinkingPayload } from "./thinking-api.js";
 
 export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
-  ...buildProviderReplayFamilyHooks({
-    family: "google-gemini",
-  }),
+  ...buildProviderReplayFamilyHooks({ family: "google-gemini" }),
   ...buildProviderToolCompatFamilyHooks("gemini"),
   resolveThinkingProfile: resolveGoogleThinkingProfile,
-  wrapStreamFn: (ctx: ProviderWrapStreamFnContext) =>
-    createPayloadPatchStreamWrapper(ctx.streamFn, ({ payload, model }) => {
+  wrapStreamFn: (ctx: ProviderWrapStreamFnContext) => {
+    return createPayloadPatchStreamWrapper(ctx.streamFn, ({ payload, model }) => {
       if (
         model.api !== "google-generative-ai" &&
         model.api !== "google-vertex" &&
@@ -39,14 +37,17 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
       if (
         model.api === "google-interactions" &&
         normalizeLowercaseStringOrEmpty(model.provider) === "google" &&
-        !isGoogleVertexBaseUrl(model.baseUrl)
+        !isGoogleVertexBaseUrl(model.baseUrl) &&
+        // Plan (per-user quota) requests accept only Google's documented fields.
+        ctx.auth?.mode !== "oauth"
       ) {
         const serviceTier = resolveGoogleServiceTier(ctx.extraParams);
         if (serviceTier) {
           payload.service_tier = serviceTier;
         }
       }
-    }),
+    });
+  },
   // Google-family gRPC status codes stay with the shared Gemini provider hook.
   classifyFailoverReason: ({ code }: ProviderFailoverErrorContext) => {
     switch (code?.trim().toUpperCase()) {

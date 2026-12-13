@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
+import { isWorkerIdleForPressure } from "@openclaw/worker-runtime";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
+import { observeSqliteDatabaseAdmissionLocation } from "../infra/sqlite-database-admission.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
@@ -45,6 +47,7 @@ function createSharedStateWorkerOwner() {
   const moduleUrl = resolveRuntimeProcessEntrypointUrl("sharedStateStore");
   const stores = new Set<Entry>();
   const activeEntries = new Set<Entry>();
+  const retireWhenReleased = new Set<Entry>();
   const retiring = new Map<Entry, { pending?: Promise<void> }>();
   const refreshPressureSubscription = createStateWorkerMemoryPressureSubscription(
     () => stores.size > 0 || retiring.size > 0 || activeEntries.size > 0,
@@ -57,6 +60,7 @@ function createSharedStateWorkerOwner() {
       entry.actor ? active.actor === entry.actor : active === entry,
     );
   const clearIdleRetirement = (entry: Entry) => {
+    entry.idleSince = undefined;
     clearTimeout(entry.idleTimer);
     entry.idleTimer = undefined;
   };
@@ -64,8 +68,9 @@ function createSharedStateWorkerOwner() {
     entry.cleanup?.pending ??
     (!entry.context.maintenanceScope &&
       hasUnclaimedSharedStateSqliteCleanup(entry.context.admission.databasePath));
-  const retire = (entry: Entry) => {
+  const retire = (entry: Entry, closeLeases = false): Promise<void> => {
     clearIdleRetirement(entry);
+    retireWhenReleased.delete(entry);
     stores.delete(entry);
     let attempt = retiring.get(entry);
     if (!attempt) {
@@ -75,6 +80,14 @@ function createSharedStateWorkerOwner() {
     refreshPressureSubscription();
     if (attempt.pending) {
       return attempt.pending;
+    }
+    if (closeLeases) {
+      notifyListeners(entry.nativeLostListeners, undefined, (error: unknown) => {
+        log.warn("Shared-state worker lease retirement failed", {
+          path: entry.context.admission.databasePath,
+          error,
+        });
+      });
     }
     const pending = entry.store
       ? entry.store.close()
@@ -108,6 +121,7 @@ function createSharedStateWorkerOwner() {
     ) {
       return;
     }
+    entry.idleSince = performance.now();
     const timer: IdleTimer = runInDetachedAsyncContext(() =>
       setTimeout(() => {
         if (entry.idleTimer !== timer || entry.activeOperations !== 0 || !stores.has(entry)) {
@@ -130,6 +144,11 @@ function createSharedStateWorkerOwner() {
     error: unknown,
     stage: "admission" | "binding",
   ): Promise<never> => {
+    if (stores.has(entry) && entry.activeOperations !== 0) {
+      // A failed open cannot close the client holding another caller's accepted scope.
+      retireWhenReleased.add(entry);
+      throw error;
+    }
     try {
       await retire(entry);
     } catch (cleanupError) {
@@ -169,14 +188,18 @@ function createSharedStateWorkerOwner() {
         activeEntries.delete(entry);
       }
       refreshPressureSubscription();
+      if (!stores.has(entry)) {
+        return undefined;
+      }
+      const unavailable = !isSqliteWorkerStoreAvailable(store);
       if (
-        stores.has(entry) &&
-        !isSqliteWorkerStoreAvailable(store) &&
-        !hasActiveActorOperations(entry)
+        unavailable
+          ? !hasActiveActorOperations(entry)
+          : entry.activeOperations === 0 && retireWhenReleased.has(entry)
       ) {
         // Co-users may await each other's callbacks across maintenance scopes.
         // Only their final release can join actor-wide client closure.
-        const pending = entry.actor ? retireActor(entry.actor) : retire(entry);
+        const pending = unavailable && entry.actor ? retireActor(entry.actor) : retire(entry);
         void pending.catch((error: unknown) => {
           log.warn("Shared-state worker retirement failed", {
             path: entry.context.admission.databasePath,
@@ -203,11 +226,13 @@ function createSharedStateWorkerOwner() {
   async function close(identity?: DatabasePathIdentity): Promise<void> {
     for (const entry of stores.values()) {
       if (matches(entry, identity)) {
-        void retire(entry);
+        void retire(entry, true);
       }
     }
     const settled = await Promise.allSettled(
-      [...retiring.keys()].filter((entry) => matches(entry, identity)).map(retire),
+      [...retiring.keys()]
+        .filter((entry) => matches(entry, identity))
+        .map((entry) => retire(entry, true)),
     );
     const errors = settled.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],
@@ -230,8 +255,11 @@ function createSharedStateWorkerOwner() {
       });
     }
   });
-  function retireIdleWorkers() {
+  function retireIdleWorkers(critical: boolean) {
     for (const entry of stores) {
+      if (!isWorkerIdleForPressure(entry.idleSince, critical)) {
+        continue;
+      }
       void runInDetachedAsyncContext(() => retireIdle(entry))?.catch((error: unknown) => {
         log.warn("Idle shared-state worker retirement failed", {
           path: entry.context.admission.databasePath,
@@ -488,11 +516,16 @@ function createSharedStateWorkerOwner() {
       }
       try {
         if (!entry.bound) {
+          const actor = getSqliteWorkerActorIdentity(store);
           publishOpenClawStateDatabaseWorkerAdmission(
             entry.context.admission,
-            getSqliteWorkerActorIdentity(store).identity,
+            actor.identity,
+            actor.createdIdentity,
           );
           entry.bound = true;
+        }
+        if (admission !== entry.context.admission) {
+          observeSqliteDatabaseAdmissionLocation(admission.databasePath, admission.identity);
         }
       } catch (error) {
         return retireAfterFailure(entry, error, "binding");

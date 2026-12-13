@@ -12,7 +12,7 @@ const CODEX_NPM_PLUGIN_LIVE_ASSERTIONS_SCRIPT =
   "scripts/e2e/lib/codex-npm-plugin-live/assertions.mjs";
 const auditTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function runAssertions(root: string, args: string[], env: NodeJS.ProcessEnv = {}) {
+function runAssertions(root: string, args: string[], env: NodeJS.ProcessEnv) {
   return spawnSync(process.execPath, [CODEX_NPM_PLUGIN_LIVE_ASSERTIONS_SCRIPT, ...args], {
     encoding: "utf8",
     env: {

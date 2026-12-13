@@ -102,23 +102,31 @@ it("keeps QR/relink actions and busy state tied to the shared login snapshot", (
   f.button("Show QR").click();
   expect(f.start).toHaveBeenCalledWith(false);
   f.update({ status: { linked: true }, login: qrLogin });
-  expect(f.container.querySelector('[role="status"]')?.textContent).toBe("Scan now");
+  // The shown code is watched by the login owner; no separate wait action remains.
+  expect(
+    [...f.container.querySelectorAll('[role="status"]')].map((node) => node.textContent),
+  ).toEqual(["Scan now", "Waiting for a scan. The code refreshes on its own."]);
+  expect(f.buttons().map((node) => node.textContent?.trim())).toEqual(["Relink", "Logout"]);
   f.button("Relink").click();
   expect(f.start).toHaveBeenLastCalledWith(true);
-  f.button("Wait for scan").click();
-  expect(f.wait).toHaveBeenCalledOnce();
   f.update({ login: { ...qrLogin, message: null, busy: true } });
-  for (const label of ["Relink", "Wait for scan", "Logout"]) {
+  for (const label of ["Relink", "Logout"]) {
     expect(f.button(label).disabled).toBe(true);
   }
+  f.update({ login: { ...emptyLogin, message: "Code expired" } });
+  expect(f.container.querySelector('[role="status"]')?.textContent).toBe("Code expired");
+  expect(f.wait).not.toHaveBeenCalled();
 });
-it("uses the declared default account for configured fallback and keeps absent status booleans false", () => {
+it("uses the declared default account for configured fallback without inventing status facts", () => {
   const configuredAccount = { accountId: "selected", configured: true };
   const f = fixture({
     accounts: [{ accountId: "first", configured: false }, configuredAccount],
     defaultAccountId: "selected",
   });
-  f.expectFacts({ Configured: "Yes", Linked: "No", Running: "No", Connected: "No" });
+  f.expectFacts({ Configured: "Yes" });
+  expect([...f.container.querySelectorAll("dt")].map((row) => row.textContent)).toEqual([
+    "Configured",
+  ]);
   f.update({ status: { configured: false } });
   f.expectFacts({ Configured: "No" });
   f.update({
@@ -128,15 +136,44 @@ it("uses the declared default account for configured fallback and keeps absent s
   });
   f.expectFacts({ Configured: "Yes" });
 });
+it("keeps unknown linkage and connection facts distinct from observed false values", () => {
+  const f = fixture({ status: undefined });
+  const linked = () => f.container.querySelector(".settings-row__desc")?.textContent;
+  expect(linked()).toBe("");
+  expect(f.container.querySelectorAll("dt")).toHaveLength(0);
+  expect(f.container.querySelector("details")?.hidden).toBe(true);
+  f.update({
+    status: { configured: true, statusState: "unstable", running: false, connected: false },
+  });
+  expect(linked()).toBe("");
+  expect([...f.container.querySelectorAll("dt")].map((row) => row.textContent)).not.toContain(
+    "Linked",
+  );
+  f.expectFacts({ Configured: "Yes", Running: "No", Connected: "No" });
+  expect(f.container.querySelector("details")?.hidden).toBe(false);
+  for (const value of [true, false]) {
+    f.update({ status: { linked: value, running: value, connected: value } });
+    expect(linked()).toBe(value ? "Yes" : "No");
+    f.expectFacts({
+      Linked: value ? "Yes" : "No",
+      Running: value ? "Yes" : "No",
+      Connected: value ? "Yes" : "No",
+    });
+  }
+  expect([f.start, f.wait, f.logout].map((mock) => mock.mock.calls)).toEqual([[], [], []]);
+});
 it("retains localized rows and login controls until the configuration slot is disposed", async () => {
-  const f = fixture({ login: qrLogin, locale: "de", status: { configured: true } });
+  const known = { linked: false, running: false, connected: false };
+  const f = fixture({ login: qrLogin, locale: "de", status: { ...known, configured: true } });
   await settle(() => f.expectFacts({ Konfiguriert: "Ja" }));
   const expectOriginal = f.retainNodes("dt, dd, button, img");
   const qr = f.container.querySelector("img");
-  f.update({ locale: "en", status: { configured: true, running: true } });
+  f.update({ locale: "en", status: { ...known, configured: true, running: true } });
   expectOriginal();
   f.expectFacts({ Configured: "Yes", Running: "Yes" });
-  f.update({ status: { configured: true, running: true, self: { e164: "+15555550123" } } });
+  f.update({
+    status: { ...known, configured: true, running: true, self: { e164: "+15555550123" } },
+  });
   const phone = () => f.container.querySelector(".settings-row__desc")?.textContent;
   expect(phone()).toBe("+15555550123");
   expectOriginal();
@@ -152,7 +189,7 @@ it("retains localized rows and login controls until the configuration slot is di
   }
   expect(qr?.getAttribute("src")).toBe(qrLogin.qrDataUrl);
   expect(f.mountConfig).toHaveBeenCalledOnce();
-  f.update({ status: { configured: true, running: true } });
+  f.update({ status: { ...known, configured: true, running: true } });
   expect(phone()).toBe("No");
   expectOriginal();
   f.dispose();

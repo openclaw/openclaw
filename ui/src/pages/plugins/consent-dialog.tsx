@@ -1,12 +1,11 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, onSettled, Show, For, Errored, Loading } from "solid-js";
+import { createMemo, For, Errored, Loading } from "solid-js";
 import type { CapabilityConsentErrorDetails } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import {
   PLUGIN_DECLARED_SURFACE_GROUPS,
   type PluginDeclaredSurfaceGroup,
 } from "../../../../packages/gateway-protocol/src/schema/plugin-declared-surface-groups.js";
 import { IconButton } from "../../components/solid/icon-button.tsx";
-import { Icon } from "../../components/solid/icon.tsx";
 import "../../components/modal-dialog.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
@@ -26,7 +25,7 @@ import type {
   PluginsInspectResult,
 } from "../../lib/plugins/index.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
-import { pluginFallbackGradient, pluginMonogram } from "./presentation.ts";
+import { PluginArtTile } from "./presentation.tsx";
 import { ReasonedDisabledControl } from "./reasoned-disabled-control.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
@@ -67,105 +66,10 @@ type PluginConsentDialogProps = {
   onRetry: () => void;
 };
 
-type ArtTileProps = {
-  registerIcon?: (readId: () => string) => () => void;
-  slug: string;
-  name: string;
-  iconUrl?: string;
-  onIconError?: () => void;
-  authorIconUrl?: string;
-  loading?: boolean;
-  class?: string;
-  whiteBackground?: boolean;
-};
-
-export function PluginArtTile(props: ArtTileProps): JSX.Element {
-  const slug = () => props.slug;
-  let disposed = false;
-  onSettled(() => {
-    const unregister = props.registerIcon?.(slug);
-    return () => {
-      disposed = true;
-      unregister?.();
-    };
-  });
-  type ImageState = { source: string | undefined; status: "loading" | "ready" | "failed" };
-  const [packageImage, setPackageImage] = createSignal<ImageState>((previous) => {
-    const source = props.iconUrl;
-    return previous && previous.source === source ? previous : { source, status: "loading" };
-  });
-  const [authorImage, setAuthorImage] = createSignal<ImageState>((previous) => {
-    const source = props.authorIconUrl;
-    return previous && previous.source === source ? previous : { source, status: "loading" };
-  });
-  const currentImage = () =>
-    packageImage().source && packageImage().status !== "failed"
-      ? { state: packageImage(), update: setPackageImage, package: true }
-      : { state: authorImage(), update: setAuthorImage, package: false };
-  const gradient = () => pluginFallbackGradient(slug());
-  const monogram = createMemo(() => pluginMonogram(props.name));
-  const source = () =>
-    currentImage().state.status === "failed" ? undefined : currentImage().state.source;
-  const pending = () =>
-    source() ? currentImage().state.status === "loading" : Boolean(props.loading);
-  const className = () => props.class ?? "plugins-tile";
-  const settle = (url: string, status: "ready" | "failed") => {
-    const image = currentImage();
-    if (disposed || image.state.source !== url) {
-      return;
-    }
-    image.update({ ...image.state, status });
-    if (status === "failed" && image.package) {
-      props.onIconError?.();
-    }
-  };
-  // Only the displayed image is admitted; failed sources stay failed until their URL changes.
-  return (
-    <>
-      {source() || pending() ? (
-        <span
-          class={[
-            className(),
-            { "plugins-tile--white": props.whiteBackground, skeleton: pending() },
-          ]}
-          data-plugin-icon-id={slug()}
-          aria-hidden="true"
-        >
-          <Show when={source()} keyed>
-            {(url) => (
-              <img
-                class="plugins-icon"
-                src={url}
-                alt=""
-                loading="eager"
-                decoding="async"
-                hidden={pending()}
-                onLoad={() => settle(url, "ready")}
-                onError={() => settle(url, "failed")}
-              />
-            )}
-          </Show>
-        </span>
-      ) : (
-        <span
-          class={[className(), `${className()}--fallback`]}
-          data-plugin-icon-id={slug()}
-          style={{
-            "--plugins-art-a": gradient()[0],
-            "--plugins-art-b": gradient()[1],
-          }}
-          aria-hidden="true"
-        >
-          {monogram() ? <span>{monogram()}</span> : <Icon name="plug" />}
-        </span>
-      )}
-    </>
-  );
-}
-
 function renderPluginMetaRow(label: string, value: JSX.Element | string, warning = false) {
   return (
     <SettingsRow
+      info
       title={label}
       control={<span class={{ "plugins-consent__row--warning": warning }}> {value}</span>}
       stackedOnNarrow
@@ -214,7 +118,7 @@ function renderPluginDeclaredCapabilities(declared: PluginDeclaredSurface): JSX.
       description={t("pluginConsent.declaredDescription")}
       carapace
     >
-      {rows.length ? rows : <SettingsRow title={t("pluginConsent.declaredEmpty")} carapace />}
+      {rows.length ? rows : <SettingsRow info title={t("pluginConsent.declaredEmpty")} carapace />}
       {declared.hooks.length === 0
         ? renderPluginMetaRow(t("pluginConsent.hooks"), t("pluginConsent.runtimeHooks"))
         : undefined}
@@ -295,6 +199,7 @@ function renderPluginGrants(grants: PluginOperatorGrants, origin?: string): JSX.
       carapace
     >
       <SettingsRow
+        info
         title={t("pluginConsent.promptInjection")}
         description={t("pluginConsent.promptInjectionDescription")}
         control={
@@ -432,7 +337,7 @@ function renderTrust(trust: PluginsInspectResult["trust"]) {
 
 export function renderPluginConsentDialog(props: PluginConsentDialogProps): JSX.Element {
   const consent = () => props.consent;
-  const inspection = () => props.inspection;
+  const inspection = createMemo(() => props.inspection);
   const receipt = createMemo(() => props.inspectionRead);
   const details = () => consent().details;
   const plugin = () => inspection()?.plugin;
@@ -498,6 +403,7 @@ export function renderPluginConsentDialog(props: PluginConsentDialogProps): JSX.
   }
   return (
     <openclaw-modal-dialog
+      class="plugins-consent-modal"
       label={name()}
       style={{ "--openclaw-modal-width": "min(560px, calc(100vw - 32px))" }}
       onModal-cancel={() => props.onCancel()}

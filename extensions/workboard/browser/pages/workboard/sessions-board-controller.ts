@@ -1,6 +1,8 @@
 import type { UsersSelfResult } from "@openclaw/gateway-protocol";
 import type {
   WorkboardBoardSummary,
+  WorkboardSessionsBoard,
+  WorkboardSessionsBoardMoveResult,
   WorkboardSessionsBoardRead,
   WorkboardSessionsBoardRevision,
   WorkboardSessionsBoardView,
@@ -31,18 +33,26 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
   let attempted = false;
   let pending: Promise<boolean> | undefined;
   let snapshot: WorkboardSessionsBoardRead | undefined;
+  // Board metadata survives people-filter changes; session emptiness needs its own accepted read.
+  let sessionsLoaded = false;
   let revision: WorkboardSessionsBoardRevision | undefined;
   let error: string | undefined;
-  let busy = false;
+  type Move = Pick<
+    WorkboardSessionsBoardRead["sessions"][number],
+    "key" | "sessionId" | "columnId"
+  >;
+  let writing: { move?: Move; rowRevision?: WorkboardSessionsBoardRevision } | undefined;
   let draggedKey: string | undefined;
   let dropColumn: string | undefined;
   let peopleFilter = "everyone";
+  let agentFilter: string | undefined;
   let viewerProfileId: string | undefined;
   let gatewayId: string | undefined;
   let identityLoad: Promise<{ gatewayId?: string; viewerProfileId?: string }> | undefined;
   let restoredBoardId: string | undefined;
   const invalidate = () => {
     generation += 1;
+    writing = undefined;
     pending = undefined;
     revision = undefined;
   };
@@ -118,6 +128,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
         restoreFilter(id);
         const view: WorkboardSessionsBoardView = {
           includePeople: true,
+          ...(agentFilter ? { agentId: agentFilter } : {}),
           ...(peopleFilter === "me" ? { involvingMe: true } : {}),
           ...(peopleFilter.startsWith("profile:")
             ? { involvingProfileId: peopleFilter.slice(8) }
@@ -139,28 +150,36 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
           const sessions = new Map(
             (more ? (previous?.sessions ?? []) : []).map((session) => [session.key, session]),
           );
-          for (const session of page.sessions) {
-            sessions.set(session.key, session);
-          }
-          // A refresh restores the loaded window, while Load more requests just one page.
-          if (!more) {
-            while (page.nextCursor && sessions.size < (previous?.sessions.length ?? 0)) {
-              page = await host.request<
-                WorkboardSessionsBoardRead & { revision: WorkboardSessionsBoardRevision }
-              >("workboard.sessionsBoard.read", { boardId: id, view, after: page.nextCursor });
-              if (!current(id, receipt)) {
-                return false;
+          const move = writing?.move;
+          let rowRevision = more ? writing?.rowRevision : undefined;
+          for (;;) {
+            for (const session of page.sessions) {
+              sessions.set(session.key, session);
+              if (move && session.key === move.key && session.sessionId === move.sessionId) {
+                rowRevision = page.revision;
               }
-              for (const session of page.sessions) {
-                sessions.set(session.key, session);
-              }
+            }
+            // A refresh restores the loaded window, while Load more requests just one page.
+            if (more || !page.nextCursor || sessions.size >= (previous?.sessions.length ?? 0)) {
+              break;
+            }
+            page = await host.request<
+              WorkboardSessionsBoardRead & { revision: WorkboardSessionsBoardRevision }
+            >("workboard.sessionsBoard.read", { boardId: id, view, after: page.nextCursor });
+            if (!current(id, receipt)) {
+              return false;
             }
           }
           snapshot = { ...result, sessions: [...sessions.values()], nextCursor: page.nextCursor };
+          if (writing?.move) {
+            // Cursors read fresh projections. Publish the target row's clock only with its window.
+            writing.rowRevision = rowRevision;
+          }
         }
         if (!more) {
           revision = result.revision;
         }
+        sessionsLoaded = true;
         error = undefined;
         return true;
       } catch (cause) {
@@ -182,14 +201,14 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     }
   };
 
-  const write = async (operation: (id: string, receipt: number) => Promise<void>) => {
-    if (!boardId || !writable() || busy) {
+  const write = async (operation: (id: string, receipt: number) => Promise<void>, move?: Move) => {
+    if (!boardId || !writable() || writing) {
       return;
     }
     const id = boardId;
     invalidate();
     const receipt = generation;
-    busy = true;
+    writing = { move };
     error = undefined;
     notify();
     try {
@@ -206,7 +225,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
       }
     } finally {
       if (current(id, receipt)) {
-        busy = false;
+        writing = undefined;
       }
       notify();
     }
@@ -227,6 +246,9 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     get snapshot() {
       return snapshot;
     },
+    get sessionsLoaded() {
+      return sessionsLoaded;
+    },
     get peopleFilter() {
       return peopleFilter;
     },
@@ -234,7 +256,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
       return viewerProfileId;
     },
     selectPeople(value: string) {
-      if (!boardId || !active || busy || value === peopleFilter) {
+      if (!boardId || !active || writing || value === peopleFilter) {
         return;
       }
       peopleFilter = value;
@@ -248,6 +270,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
       }
       invalidate();
       snapshot = snapshot ? { ...snapshot, sessions: [], nextCursor: undefined } : undefined;
+      sessionsLoaded = false;
       error = undefined;
       void read();
     },
@@ -258,7 +281,10 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
       return Boolean(pending);
     },
     get busy() {
-      return busy;
+      return Boolean(writing);
+    },
+    get pendingMove() {
+      return writing?.move;
     },
     get draggedKey() {
       return draggedKey;
@@ -271,17 +297,26 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     },
     sync(board: WorkboardBoardSummary | undefined | null, enabled: boolean) {
       const nextId = board?.kind === "sessions" ? board.id : undefined;
+      const nextAgent = host.agents.scopeId || undefined;
+      const agentChanged = agentFilter !== nextAgent;
+      const clearSessions = () => {
+        snapshot = snapshot ? { ...snapshot, sessions: [], nextCursor: undefined } : undefined;
+        sessionsLoaded = false;
+        error = undefined;
+      };
       if (boardId !== nextId || active !== enabled) {
         invalidate();
         attempted = false;
-        busy = false;
         draggedKey = undefined;
         dropColumn = undefined;
         if (boardId !== nextId) {
           restoredBoardId = undefined;
           peopleFilter = "everyone";
           snapshot = undefined;
+          sessionsLoaded = false;
           error = undefined;
+        } else if (agentChanged) {
+          clearSessions();
         }
         if (enabled && !active) {
           resetIdentity();
@@ -289,6 +324,12 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
         }
         boardId = nextId;
         active = enabled;
+        agentFilter = nextAgent;
+      } else if (agentChanged) {
+        agentFilter = nextAgent;
+        invalidate();
+        attempted = false;
+        clearSessions();
       }
       if (active && boardId && !attempted) {
         void read();
@@ -296,9 +337,84 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     },
     read: () => read(),
     loadMore: () => read(true),
-    move: (sessionKey: string, columnId: string) =>
-      write(async (id) => {
-        await host.request("workboard.sessionsBoard.move", { boardId: id, sessionKey, columnId });
+    move: (sessionKey: string, columnId: string) => {
+      const row = snapshot?.sessions.find((session) => session.key === sessionKey);
+      if (!row) {
+        return undefined;
+      }
+      return write(
+        async (id, receipt) => {
+          const { placement, revision: moveRevision } =
+            await host.request<WorkboardSessionsBoardMoveResult>("workboard.sessionsBoard.move", {
+              boardId: id,
+              sessionKey,
+              columnId,
+            });
+          // Settle an overlapping scoped read before deciding whether the move adds newer facts.
+          if (current(id, receipt) && pending) {
+            await pending;
+          }
+          const readRevision = writing?.rowRevision ?? revision;
+          if (
+            !current(id, receipt) ||
+            !snapshot ||
+            placement?.key !== row.key ||
+            placement.sessionId !== row.sessionId ||
+            !snapshot.columns.some((column) => column.id === placement.columnId) ||
+            (readRevision &&
+              (!moveRevision ||
+                moveRevision.epoch !== readRevision.epoch ||
+                moveRevision.boardId !== readRevision.boardId ||
+                moveRevision.revision <= readRevision.revision))
+          ) {
+            return;
+          }
+          // Move and read share the board clock, not the scoped read's conditional token.
+          // Only update placement; the scoped read owns membership and facts.
+          snapshot = {
+            ...snapshot,
+            sessions: snapshot.sessions.map((entry) =>
+              entry.key === placement.key && entry.sessionId === placement.sessionId
+                ? { ...entry, ...placement }
+                : entry,
+            ),
+          };
+        },
+        { key: row.key, sessionId: row.sessionId, columnId },
+      );
+    },
+    hide: (sessionKey: string) =>
+      write(async (id, receipt) => {
+        const previous = snapshot;
+        if (!previous) {
+          return;
+        }
+        const scope = previous.board.sessions.scope ?? {};
+        const nextScope = {
+          ...scope,
+          hiddenSessionKeys: [...new Set([...(scope.hiddenSessionKeys ?? []), sessionKey])],
+        };
+        // Hiding takes effect at once; the read that follows the write reconciles the board.
+        snapshot = {
+          ...previous,
+          board: { ...previous.board, sessions: { ...previous.board.sessions, scope: nextScope } },
+          sessions: previous.sessions.filter((row) => row.key !== sessionKey),
+        };
+        notify();
+        try {
+          const { board } = await host.request<{ board: WorkboardSessionsBoard }>(
+            "workboard.sessionsBoard.update",
+            { boardId: id, patch: { scopeChanges: { hideSessionKey: sessionKey } } },
+          );
+          if (current(id, receipt) && snapshot) {
+            snapshot = { ...snapshot, board };
+          }
+        } catch (cause) {
+          if (current(id, receipt) && snapshot !== previous) {
+            snapshot = previous;
+          }
+          throw cause;
+        }
       }),
     drag(sessionKey?: string, columnId?: string) {
       draggedKey = sessionKey;

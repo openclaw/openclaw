@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { TriageUpdateFailure } from "../commands/triage-update.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { buildRestartSentinelRow } from "./restart-sentinel-store.js";
+import { buildRestartSentinelRow } from "./restart-sentinel-codec.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { triageTestRuntimeEntrypoints } from "./triage-runtime.test-support.js";
 import { managedServiceStateUpdateScript } from "./update-managed-service-handoff-state.test-support.js";
@@ -77,7 +77,15 @@ export type ManagedServiceManagerBoundaryOptions = {
   updaterOutput?: "malformed" | "overflow" | "missing" | "split-utf8";
   updaterSignal?: boolean;
   updaterNotification?: "published" | "consumed" | "consumed-before-exit";
-  gatewayHealth?: "ready" | "unready" | "wrong-version" | "wrong-build" | "exited" | "throw";
+  gatewayHealth?:
+    | "ready"
+    | "http-only"
+    | "missing-read-scope"
+    | "unready"
+    | "wrong-version"
+    | "wrong-build"
+    | "exited"
+    | "throw";
   diagnosticReadFailure?: "before-recovery" | "after-recovery";
 };
 
@@ -419,9 +427,9 @@ export function createManagedServiceUpdaterFixtureScript(params: {
           },
         })
       : null;
-  // Use the canonical row shape without moving publication ahead of the child.
+  // The child publishes this row; the Gateway decodes it from the typed columns.
   const notificationRow = notification
-    ? buildRestartSentinelRow(notification, notification.ts)
+    ? buildRestartSentinelRow(notification, notification.ts, "current")
     : null;
   const consume =
     options?.updaterNotification === "consumed-before-exit" ||

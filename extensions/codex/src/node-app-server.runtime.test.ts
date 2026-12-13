@@ -115,13 +115,35 @@ describe("Codex worker model process", () => {
             changedHelper,
           ),
         );
+        const posix = process.platform !== "win32";
+        if (posix) {
+          await fs.chmod(helperPath, 0o460);
+        }
         await expect(command.prepare?.({ config: {}, env: process.env })).rejects.toThrow(
           "configuration version",
         );
         expect(requests).toHaveLength(0);
+        if (posix) {
+          expect((await fs.stat(helperPath)).mode & 0o777).toBe(0o460);
+          await fs.chmod(helperPath, 0o600);
+        }
         await fs.writeFile(helperPath, originalHelper);
         await fs.writeFile(path.join(configDir, "version"), version);
+        const bystander = path.join(configDir, "other.mjs");
+        if (posix) {
+          await fs.chmod(helperPath, 0o460);
+          await fs.link(helperPath, bystander);
+          await expect(command.prepare?.({ config: {}, env: process.env })).rejects.toThrow();
+          expect((await fs.stat(bystander)).mode & 0o777).toBe(0o460);
+          await fs.unlink(bystander);
+          await fs.writeFile(bystander, originalHelper);
+          await fs.chmod(bystander, 0o660);
+        }
         await command.prepare?.({ config: {}, env: process.env });
+        if (posix) {
+          expect((await fs.stat(helperPath)).mode & 0o777).toBe(0o400);
+          expect((await fs.stat(bystander)).mode & 0o777).toBe(0o660);
+        }
         const placement = {
           cwd: workspaceDir,
           environmentId: "worker-environment",
@@ -264,6 +286,10 @@ describe("Codex worker model process", () => {
             request(30, "command/exec", {
               command: [process.execPath, "-e", "process.stdout.write('worker-command-proof')"],
               cwd: workspaceDir,
+              // Proves gated forwarding, not Linux namespace availability: Codex's
+              // default policy wraps the command in bwrap, which containers and
+              // AppArmor-restricted hosts deny.
+              sandboxPolicy: { type: "dangerFullAccess" },
             }),
           ).resolves.toMatchObject({ result: { stdout: "worker-command-proof", exitCode: 0 } });
           return startedThreadId;

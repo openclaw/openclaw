@@ -1611,8 +1611,7 @@ if (commandArgs[0] === "list") {
   });
 
   it("seeds agent workspace state before OS smoke agent turns", () => {
-    // workspace-state.json was retired (b6535fb8de5: stop writing retired
-    // smoke state); identity/bootstrap seeding remains the contract.
+    // Do not recreate the retired workspace-state.json; seed identity and bootstrap files instead.
     expect(workspace).not.toContain("workspace-state.json");
     expect(workspace).toContain("IDENTITY.md");
     expect(workspace).toContain("BOOTSTRAP.md");

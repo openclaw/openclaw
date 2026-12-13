@@ -72,7 +72,8 @@ if [ -n "$author_email" ]; then git config user.email "$author_email"; fi
 `;
 
 export const WORKSPACE_MANIFEST_PROGRAM = String.raw`const crypto = require("node:crypto");
-const fs = require("node:fs");
+const fs = manifestFilesystem;
+const captureDiagnostics = require("node:diagnostics_channel").channel("openclaw.workspace.capture.step");
 const path = require("node:path");
 ${WORKSPACE_PATH_EXCLUSIONS_JS}
 ${WORKSPACE_HASH_MEMO_JS}
@@ -197,7 +198,7 @@ function addEntry(relative) {
   const absolute = path.join(root, relative);
   let stats;
   try {
-    stats = fs.lstatSync(absolute);
+    stats = fs.lstatSync(absolute, { bigint: true });
   } catch (error) {
     if (error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return;
     throw error;
@@ -205,11 +206,19 @@ function addEntry(relative) {
   recordNode(relative, absolute, stats);
 }
 function recordNode(relative, absolute, stats) {
-  const mode = stats.mode & 0o777;
+  const mode = Number(stats.mode & 0o777n);
   if (stats.isDirectory()) {
     recordEntry(relative, { path: relative, type: "directory", mode });
   } else if (stats.isFile()) {
-    recordEntry(relative, { path: relative, type: "file", mode, size: stats.size, sha256: null });
+    const identity = workspaceStatIdentity("worker", stats);
+    const reusable = workspaceCtimeIsReusable(stats.ctimeNs, Date.now());
+    const sha256 = reusable ? hashMemo.get(identity) : undefined;
+    recordEntry(relative, { path: relative, type: "file", mode, size: Number(stats.size), sha256: sha256 ?? null });
+    if (sha256) {
+      capturedHashMemo.set(identity, sha256);
+      usedHashMemo.set(identity, sha256);
+      metrics.memoHitCount += 1;
+    }
   } else if (stats.isSymbolicLink()) {
     const target = fs.readlinkSync(absolute);
     if (target.includes("\\") || path.posix.isAbsolute(target) || path.win32.parse(target).root) {
@@ -259,7 +268,7 @@ function walk(relativeDirectory) {
   for (const name of names.toSorted(comparePathNames)) {
     const relative = relativeDirectory ? relativeDirectory + "/" + name : name;
     const absolute = path.join(root, relative);
-    const stats = fs.lstatSync(absolute);
+    const stats = fs.lstatSync(absolute, { bigint: true });
     if (stats.isDirectory()) {
       if (!walk(relative)) {
         hasDerivedEntry = true;
@@ -275,7 +284,7 @@ function comparePathNames(left, right) {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 async function nulPaths(args) {
-  const value = await readManifestGit(root, ["ls-files", "-z", ...args], MAX_WORKSPACE_INVENTORY_PATH_BYTES);
+  const value = await readManifestGit(root, ["-c", "core.fsmonitor=false", "ls-files", "-z", ...args], MAX_WORKSPACE_INVENTORY_PATH_BYTES);
   const paths = value.toString("utf8").split("\0").filter(Boolean);
   if (paths.length > MAX_WORKSPACE_GIT_CANDIDATES) {
     fail("worker workspace has too many Git path candidates");
@@ -408,6 +417,11 @@ async function hashFiles(entries) {
       if (failure) return;
       const entry = entries[next++];
       if (entry.type !== "file") {
+        continue;
+      }
+      if (entry.sha256) {
+        openedBytes += entry.size;
+        if (openedBytes > MAX_WORKSPACE_INVENTORY_TOTAL_BYTES) fail("worker workspace manifest exceeds its eligible byte limit");
         continue;
       }
       const absolute = path.join(root, entry.path);
@@ -544,7 +558,7 @@ async function main() {
     for (const relative of await eligiblePaths(ignoredPaths)) addWithParents(relative);
     if (!eligibleOnly) {
       const absolute = path.join(root, ".artifacts");
-      const stats = fs.lstatSync(absolute, { throwIfNoEntry: false });
+      const stats = fs.lstatSync(absolute, { throwIfNoEntry: false, bigint: true });
       if (stats && (!stats.isDirectory() || walk(".artifacts"))) {
         recordNode(".artifacts", absolute, stats);
       }
@@ -554,7 +568,9 @@ async function main() {
   }
   const entries = [...entriesByPath.values()];
   assertSerializedManifestBudget(requestedBaseCommit, entries);
+  const hashStartedAt = captureDiagnostics.hasSubscribers ? performance.now() : 0;
   await hashFiles(entries);
+  if (captureDiagnostics.hasSubscribers) captureDiagnostics.publish({ step: "content hash pass", elapsedMs: performance.now() - hashStartedAt, contentHashCount: metrics.contentHashCount, memoHitCount: metrics.memoHitCount });
   preserveWindowsFileModes(entries, manifestRoot);
   const manifest = serializeManifest(requestedBaseCommit, entries);
   assertManifestCurrent();
@@ -597,6 +613,7 @@ export function createRemoteWorkspaceManifestScript(
 ): string {
   return String.raw`const childProcess = require("node:child_process");
 const MAX_WORKSPACE_HASH_MEMO_BYTES = ${maxHashMemoBytes};
+const manifestFilesystem = require("node:fs");
 ${WORKSPACE_MANIFEST_PROGRAM}
 function readManifestInput() { return fs.readFileSync(0, "utf8"); }
 function assertManifestCurrent() {}

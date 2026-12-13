@@ -14,13 +14,21 @@ export function createServiceChildCleanupDeadline(params: {
   let expiryTimer: NodeJS.Timeout | undefined;
   let expiryPoll: NodeJS.Immediate | undefined;
   let escalationTimer: NodeJS.Timeout | undefined;
-  const clear = () => {
+  let forceAt = Infinity;
+  const scheduleForce = (delay: number) => {
+    const at = performance.now() + delay;
+    if (at >= forceAt) {
+      return;
+    }
+    clearTimeout(escalationTimer);
+    forceAt = at;
+    escalationTimer = setTimeout(params.force, delay);
+  };
+  const clearExpiry = () => {
     clearTimeout(expiryTimer);
     expiryTimer = undefined;
     clearImmediate(expiryPoll);
     expiryPoll = undefined;
-    clearTimeout(escalationTimer);
-    escalationTimer = undefined;
   };
   const begin = (shutdownBudget?: ProcessCleanupBudget) => {
     // Shutdown may adopt cleanup already started by a receipt. Accept that
@@ -28,7 +36,7 @@ export function createServiceChildCleanupDeadline(params: {
     if (!params.enabled() || (deadline !== undefined && (!shutdownBudget || budget))) {
       return;
     }
-    clear();
+    clearExpiry();
     const now = performance.now();
     startedAt ??= now;
     budget = shutdownBudget;
@@ -36,10 +44,7 @@ export function createServiceChildCleanupDeadline(params: {
     const remainingMs = budget ? Math.max(0, deadline - now) : GRACEFUL_CANCEL_TIMEOUT_MS;
     if (budget) {
       // Leave time to observe native exit after escalation on a short stop budget.
-      escalationTimer = setTimeout(
-        params.force,
-        Math.min(GRACEFUL_CANCEL_TIMEOUT_MS, remainingMs / 2),
-      );
+      scheduleForce(Math.min(GRACEFUL_CANCEL_TIMEOUT_MS, remainingMs / 2));
     }
     // A busy host can have native completion queued behind this timer.
     // Timers truncate fractional delays; round up so expiry cannot run early.
@@ -57,13 +62,55 @@ export function createServiceChildCleanupDeadline(params: {
     get budget() {
       return budget;
     },
+    /**
+     * Shutdown bound for lineage EOF after the group KILL. A descendant that left
+     * the group keeps lineage open for its whole life, so the budget does not
+     * extend this one join; budget expiry still caps it. Without a budget the
+     * deadline is already this short.
+     */
+    get lineageWaitMs() {
+      return budget ? GRACEFUL_CANCEL_TIMEOUT_MS : undefined;
+    },
     begin,
-    cancel(signal: "SIGTERM" | "SIGKILL") {
+    cancel(signal: "SIGTERM" | "SIGKILL", forceKillAfterDelay?: number) {
+      if (signal === "SIGTERM" && forceKillAfterDelay !== undefined && params.enabled()) {
+        scheduleForce(forceKillAfterDelay);
+      }
       const shutdownBudget = getProcessCleanupBudget();
       if (shutdownBudget || signal === "SIGKILL") {
         begin(shutdownBudget);
       }
     },
-    clear,
+    clear() {
+      clearExpiry();
+      clearTimeout(escalationTimer);
+      escalationTimer = undefined;
+      forceAt = Infinity;
+    },
   };
+}
+
+/** Bounded expiry report: pending joins in the message, owner identity in the cause. */
+export function createCleanupExpiryError(
+  pending: Record<string, boolean>,
+  owner: Record<string, string | number | undefined>,
+  diagnostics: { durationMs: number; escalationAfterMs?: number; signalError?: Error },
+): Error {
+  return new Error(
+    "service child cleanup did not complete before its hard deadline; pending: " +
+      JSON.stringify(pending),
+    {
+      // Stability bundles retain bounded Error messages, not arbitrary cause objects.
+      // Keep owner attribution payload-free and the signaling failure in the error graph.
+      cause: new Error(
+        "service child cleanup owner: " +
+          JSON.stringify({
+            ...owner,
+            durationMs: diagnostics.durationMs,
+            escalationAfterMs: diagnostics.escalationAfterMs,
+          }),
+        { cause: diagnostics.signalError },
+      ),
+    },
+  );
 }

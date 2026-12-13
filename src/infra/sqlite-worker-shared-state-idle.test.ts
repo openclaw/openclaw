@@ -1,5 +1,6 @@
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
+import { linkSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
@@ -15,7 +16,9 @@ import {
 } from "../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateWorkerContext as captureContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext as Context } from "../state/openclaw-state-worker-context.types.js";
+import { getOpenClawStateWorkerOwner } from "../state/openclaw-state-worker-owner.js";
 import {
+  createOpenClawStateWorkerLease,
   executeOpenClawStateWorker as execute,
   openOpenClawStateWorkerCleanupStore as openCleanupStore,
   runOpenClawStateWorkerOperation as runOperation,
@@ -116,6 +119,7 @@ async function fixture() {
 }
 
 it("retains pressure retirement across path close and releases its subscription after drainage", async () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
   const pressure = channel("openclaw.memory.critical");
   const context = contextFor();
   await expect(openCleanup(context)).resolves.toBeUndefined();
@@ -133,14 +137,20 @@ it("retains pressure retirement across path close and releases its subscription 
   await closePath(first.context.admission.databasePath);
   expect(pressure.hasSubscribers).toBe(true);
   expect(second.worker.threadId).not.toBe(-1);
-  const secondExited = once(second.worker, "exit");
   pressure.publish({});
+  await nextTurn();
+  expect(second.worker.threadId).not.toBe(-1);
+  expect(await second.read()).toBeUndefined();
+  clock.mockReturnValue(500);
+  const secondExited = once(second.worker, "exit");
+  pressure.publish(true);
   await secondExited;
   await closeAll();
   expect(pressure.hasSubscribers).toBe(false);
 
   const reopened = await first.open(captureContext({ env: context.environment }));
   expect(pressure.hasSubscribers).toBe(true);
+  clock.mockReturnValue(2_000);
   const reopenedExited = once(reopened.worker, "exit");
   pressure.publish({});
   await reopenedExited;
@@ -185,6 +195,104 @@ async function openClient(context: Context) {
     messages.mockRestore();
   }
 }
+
+function expireReusingCaller(context: Context) {
+  const pathname = context.admission.databasePath;
+  const staleAlias = path.join(path.dirname(pathname), "stale-lease-alias.sqlite");
+  const freshAlias = path.join(path.dirname(pathname), "fresh-lease-alias.sqlite");
+  linkSync(pathname, staleAlias);
+  const captureCaller = () => captureContext({ path: staleAlias, env: context.environment });
+  const caller = context.maintenanceScope?.run(captureCaller) ?? captureCaller();
+  const failed = getOpenClawStateWorkerOwner()
+    .open(caller)
+    .catch((error: unknown) => error);
+  // The reused open has yielded. Cold admission through a new hardlink drops only the stale alias.
+  unlinkSync(staleAlias);
+  linkSync(pathname, freshAlias);
+  captureContext({ path: freshAlias, env: context.environment });
+  expect(caller.admission.isCurrent()).toBe(false);
+  context.admission.assertCurrent();
+  return failed;
+}
+
+poolIt("keeps a leased actor serving when a reusing caller loses its alias", async () => {
+  const first = await openClient(contextFor());
+  const owner = getOpenClawStateWorkerOwner();
+  const lease = createOpenClawStateWorkerLease(first.context);
+  await lease.ready;
+  const failed = expireReusingCaller(first.context);
+  try {
+    await nextTurn();
+    expect(await owner.open(first.context)).toBe(first.store);
+    expect(await failed).toMatchObject({ code: "STATE_DATABASE_READ_ADMISSION_INVALIDATED" });
+    await expect(lease.execute(read)).resolves.toBeUndefined();
+    expect(first.worker.threadId).not.toBe(-1);
+  } finally {
+    await lease.release();
+    await failed;
+  }
+});
+
+poolIt("seals a retained lease before explicit close and reopens its persisted write", async () => {
+  const first = await openClient(contextFor());
+  const lease = createOpenClawStateWorkerLease(first.context);
+  const key = "idle-fixture:retained-writer";
+  const value = { source: "retained lease" };
+  let closing: Promise<void> | undefined;
+  try {
+    await lease.ready;
+    await lease.execute({ type: "machineState.write", input: { key, value } });
+    closing = getOpenClawStateWorkerOwner().close(first.context.admission.identity);
+    await expect(lease.execute(read)).rejects.toThrow("Shared-state worker lease is closed");
+    await closing;
+    expect(first.worker.threadId).toBe(-1);
+    const reopened = await openClient(captureContext({ env: first.context.environment }));
+    expect(reopened.actor).not.toBe(first.actor);
+    await expect(readMachineState(key, { env: first.context.environment })).resolves.toEqual(value);
+  } finally {
+    await lease.release();
+    await closing;
+  }
+});
+
+poolIt("lets a sibling callback await lease release before retiring a failed actor", async () => {
+  const { firstContext, first, peerContext, worker } = await maintenancePair();
+  const owner = getOpenClawStateWorkerOwner();
+  const lease = createOpenClawStateWorkerLease(firstContext);
+  await lease.ready;
+  const peerGate = pause();
+  const actorRetirement = createDeferredCore();
+  const retireActor = sqliteWorkers.retireSqliteWorkerActor;
+  vi.spyOn(sqliteWorkers, "retireSqliteWorkerActor").mockImplementation((actor) => {
+    actorRetirement.resolve();
+    return retireActor(actor);
+  });
+  const peer = track(
+    runOperation(peerContext, async () => {
+      await peerGate.wait();
+      // Observe the real actor-wide close without making a regressed test wait on itself.
+      return Promise.race([
+        lease.release().then(() => "lease released"),
+        actorRetirement.promise.then(() => "actor retirement began inside the peer callback"),
+      ]);
+    }),
+  );
+  await peerGate.entered;
+  const failed = expireReusingCaller(firstContext);
+  try {
+    await nextTurn();
+    expect(await owner.open(firstContext)).toBe(first.store);
+    expect(await failed).toMatchObject({ code: "STATE_DATABASE_READ_ADMISSION_INVALIDATED" });
+    await worker.terminate();
+    peerGate.resume();
+    await expect(peer).resolves.toBe("lease released");
+    await actorRetirement.promise;
+    expect(worker.threadId).toBe(-1);
+  } finally {
+    peerGate.resume();
+    await Promise.allSettled([peer, lease.release(), failed]);
+  }
+});
 
 poolIt(
   "reclaims only an idle shared-state client at 64 and reopens its persisted state",

@@ -130,6 +130,8 @@ export function resolveMessageActionDetails(
 }
 
 type MessageActionOptions = MessageReactionOptions & {
+  agentId?: string;
+  sessionKey?: string;
   onReply?: (target: MessageReplyTarget) => void;
 };
 
@@ -166,6 +168,7 @@ export function MessageActions(props: {
       <Show when={props.details?.markdown}>
         <CopyButton
           text={props.details!.markdown!}
+          class="chat-footer-btn"
           bare
           ref={(element) => {
             elements.copy = element;
@@ -174,6 +177,7 @@ export function MessageActions(props: {
       </Show>
       <Show when={props.details?.readAloudText}>
         <ReadAloud
+          sessionKey={props.options.sessionKey}
           text={props.details!.readAloudText!}
           buttonRef={(element) => {
             elements.readAloud = element;
@@ -204,7 +208,7 @@ export function ReplyButton(props: {
   return (
     <openclaw-tooltip prop:content={t("chat.messages.reply")} prop:describe={false}>
       <button
-        class="chat-reply-btn"
+        class="chat-reply-btn chat-footer-btn"
         type="button"
         aria-label={t("chat.messages.replyToMessage")}
         onClick={() => props.onReply(props.target)}

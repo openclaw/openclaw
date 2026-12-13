@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, expect, test } from "vitest";
@@ -15,7 +16,7 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
+import { createGatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
 import { listActiveSessionRunIds } from "../sessions/session-controller.queries.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -66,6 +67,18 @@ function recordApprovedInput(sessionKey: string) {
     }
   });
   return completed;
+}
+
+/** Cancel the fixture's idle polling when Vitest cancels the current test. */
+async function waitForFixtureIdle(signal: AbortSignal) {
+  while (true) {
+    signal.throwIfAborted();
+    const snapshot = createGatewayActiveWorkSnapshot();
+    if (snapshot.idle) {
+      return { drained: true, snapshot };
+    }
+    await sleep(250, undefined, { signal });
+  }
 }
 
 const describeSession = (socket: WebSocket, key: string) =>
@@ -207,6 +220,8 @@ async function client(actor: Actor) {
 }
 
 beforeEach(async () => {
+  // A timed-out RPC may leave a queued mockImplementationOnce for the next test.
+  dispatchInboundMessageMock.mockReset();
   // The suite reset preserves the physical store, not mutable config fixtures.
   await configureAccess();
   await seedEntry({ agentId: "main", sessionKey: privateKey }, "acl-private-fixture", {
@@ -326,7 +341,7 @@ test("applies the profile default before the first ordinary chat.send is publish
   });
   expect(accepted, JSON.stringify(accepted.error)).toMatchObject({ ok: true });
   await withinTest(completed.promise, signal);
-  expect(await withinTest(waitForGatewayActiveWork(), signal)).toMatchObject({ drained: true });
+  expect(await waitForFixtureIdle(signal)).toMatchObject({ drained: true });
   await flushPendingSessionsChangedEvents();
   // Cross each socket after the publisher drains before checking absence.
   for (const socket of [creator, other]) {
@@ -675,7 +690,7 @@ test.for([
         payload: { runId, status: "started" },
       });
       await withinTest(completed.promise, signal);
-      expect(await withinTest(waitForGatewayActiveWork(), signal)).toMatchObject({ drained: true });
+      expect(await waitForFixtureIdle(signal)).toMatchObject({ drained: true });
       expect(JSON.stringify(loadTranscriptEventsSync(scope))).toContain(message);
     }
     expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(2);
@@ -773,7 +788,7 @@ test.for(["sessions.send", "sessions.steer"] as const)(
       });
       expect(accepted, JSON.stringify(accepted.error)).toMatchObject({ ok: true });
       await withinTest(completed.promise, signal);
-      expect(await withinTest(waitForGatewayActiveWork(), signal)).toMatchObject({ drained: true });
+      expect(await waitForFixtureIdle(signal)).toMatchObject({ drained: true });
       expect(JSON.stringify(loadTranscriptEventsSync(scope))).toContain(message);
     }
     expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(2);

@@ -8,6 +8,7 @@ import { observeHostDataSql } from "../../test/helpers/sqlite-statement-executio
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { SqliteReadOnlyInspectionContentionError } from "../infra/sqlite-readonly-worker-protocol.js";
+import { SqliteSnapshotCapacityError } from "../infra/sqlite-snapshot-capacity-error.js";
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { SQLITE_STAGING_TOKEN_FILES } from "../infra/sqlite-staging-token.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
@@ -24,6 +25,7 @@ import {
   rejectSnapshot,
 } from "./database-preflight-fixtures.test-support.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
+import { stampAgentSchemaForTest } from "./openclaw-agent-db.test-support.js";
 import {
   assertOpenClawDatabasesReady,
   preflightOpenClawStateDatabasePath,
@@ -34,6 +36,7 @@ import {
   snapshotPreflightSourceManifest,
   snapshotSourceFamily,
 } from "./openclaw-database-preflight.test-support.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import {
   CLAW_LAZY_ADDITIVE_STATE_COLUMN_DEFINITIONS,
   CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS,
@@ -82,7 +85,10 @@ it("keeps restart discovery off the caller thread and observes changed retained-
   const { statePath, ready, agent: openAgent } = createState();
   const agent = openAgent("retained");
   closeDatabases();
-  execSql(agent.path, `PRAGMA user_version = ${supportedVersions.agent + 1};`);
+  {
+    using database = openRawDatabase(agent.path);
+    stampAgentSchemaForTest(database, agent.agentId, supportedVersions.agent + 1);
+  }
   {
     using database = openRawDatabase(statePath);
     database
@@ -156,9 +162,8 @@ it("refuses a configured legacy agent database without mutating its WAL or creat
   fixture.agent("main", agentPath);
   closeDatabases();
   using writer = openRawDatabase(agentPath);
-  writer.exec(
-    "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; PRAGMA user_version = 15; UPDATE schema_meta SET schema_version = 15;",
-  );
+  writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+  stampAgentSchemaForTest(writer, "main", 15);
   const config = { session: { store: path.join(stateDir, "custom", "sessions.json") } };
   const before = snapshotPreflightSourceManifest(stateDir, agentPath);
   await expect(fixture.ready(config)).rejects.toBeInstanceOf(
@@ -432,6 +437,20 @@ it("admits a dangling Workshop index only for Doctor without mutating the source
 
 it.each([
   {
+    name: "snapshot storage exhaustion",
+    error: new SqliteSnapshotCapacityError("snapshot storage unavailable (code=ENOSPC)"),
+    guidance: "Free snapshot disk space or quota, then retry the inspection.",
+    restore: false,
+  },
+  {
+    name: "worker-hydrated snapshot quota exhaustion",
+    error: Object.assign(new Error("snapshot storage unavailable (code=EDQUOT)"), {
+      name: "SqliteSnapshotCapacityError",
+    }),
+    guidance: "Free snapshot disk space or quota, then retry the inspection.",
+    restore: false,
+  },
+  {
     name: "retryable snapshot contention",
     error: new SqliteReadOnlyInspectionContentionError("snapshot did not stabilize"),
     guidance: "Wait a moment for write activity to settle, then retry the inspection.",
@@ -462,10 +481,11 @@ it.each([
   },
 );
 
-it("keeps retry and restore guidance with their affected agent databases", async () => {
+it("keeps capacity, retry, and restore guidance with their affected agent databases", async () => {
   const fixture = databaseFixture(tempDirs.make("doctor-mixed-readiness-"));
   const busy = fixture.agent("busy");
   const corrupt = fixture.agent("corrupt");
+  const full = fixture.agent("full");
   closeDatabases();
   const prepare = snapshots.prepareSqliteReadOnlyLocation;
   vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation((source, options) => {
@@ -475,13 +495,16 @@ it("keeps retry and restore guidance with their affected agent databases", async
     if (source === corrupt.path) {
       throw new Error("database disk image is malformed");
     }
+    if (source === full.path) {
+      throw new SqliteSnapshotCapacityError("snapshot storage unavailable (code=ENOSPC)");
+    }
     return prepare(source, options);
   });
 
   await expect(
     withArtifactPreservingStateReads(() => fixture.doctor(), { agentDatabases: true }),
   ).rejects.toThrow(
-    `Doctor could not complete repair because persisted database readiness could not be verified:\nagent ${busy.path}: snapshot did not stabilize Wait a moment for write activity to settle, then retry the inspection.\nagent ${corrupt.path}: database disk image is malformed Stop OpenClaw processes, then restore the affected database from a verified backup.`,
+    `Doctor could not complete repair because persisted database readiness could not be verified:\nagent ${busy.path}: snapshot did not stabilize Wait a moment for write activity to settle, then retry the inspection.\nagent ${corrupt.path}: database disk image is malformed Stop OpenClaw processes, then restore the affected database from a verified backup.\nagent ${full.path}: snapshot storage unavailable (code=ENOSPC) Free snapshot disk space or quota, then retry the inspection.`,
   );
 });
 
@@ -617,9 +640,6 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
   closeDatabases();
   using writer = openRawDatabase(agentPath);
   writer.exec("PRAGMA journal_mode=DELETE; PRAGMA wal_autocheckpoint=0;");
-  writer
-    .prepare("UPDATE schema_meta SET app_version='inspection-fixture' WHERE meta_key='primary'")
-    .run();
   rejectSnapshot(agentPath, "No space for a full agent database snapshot", true);
   const config = { agents: { entries: { worker: {} } } };
   const ready = (operation: "doctor" | "gateway-restart" | "gateway-startup") =>
@@ -644,7 +664,11 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
   } finally {
     writer.exec("ROLLBACK;");
   }
-  writer.exec(`PRAGMA user_version=${supportedVersions.agent + 1};`);
+  const newerVersion = supportedVersions.agent + 1;
+  stampAgentSchemaForTest(writer, "worker", newerVersion);
+  writer
+    .prepare("UPDATE schema_meta SET app_version='inspection-fixture' WHERE meta_key='primary'")
+    .run();
   for (const verifyCurrentSchemaShape of [false, true]) {
     expect(
       await inspect(verifyCurrentSchemaShape),
@@ -652,15 +676,19 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
     ).toMatchObject({
       incompatible: [
         {
-          ...versionRow("agent", agentPath, supportedVersions.agent + 1),
+          ...versionRow("agent", agentPath, newerVersion),
           writerAppVersion: "inspection-fixture",
         },
       ],
       indeterminate: [],
     });
   }
-  writer.exec(`PRAGMA user_version=${supportedVersions.agent};`);
-  writer.prepare("UPDATE schema_meta SET agent_id = ? WHERE meta_key = 'primary'").run("foreign");
+  stampAgentSchemaForTest(
+    writer,
+    "foreign",
+    supportedVersions.agent,
+    agentReaderFloor(undefined, supportedVersions.agent),
+  );
   for (const verifyCurrentSchemaShape of [false, true]) {
     expect(
       (await inspect(verifyCurrentSchemaShape)).agentRefusals,

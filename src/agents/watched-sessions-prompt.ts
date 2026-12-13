@@ -1,5 +1,5 @@
 /**
- * Prepares the Watched Sessions awareness snapshot (openclaw#114797).
+ * Prepares the Watched Sessions awareness snapshot.
  *
  * Ambient group watches make same-agent group sessions readable from the main
  * session, but the model only acts on that when the prompt names them. Prepare
@@ -215,6 +215,8 @@ export async function prepareWatchedSessionsPromptAsync(
   }
 }
 
+export const WATCHED_SESSIONS_HEADING = "## Watched Sessions";
+
 /** Renders the shared Watched Sessions block used by every prompt-assembly surface. */
 export function buildWatchedSessionsPromptLines(
   prepared?: PreparedWatchedSessionsPrompt,
@@ -224,7 +226,7 @@ export function buildWatchedSessionsPromptLines(
   }
   const listHint = prepared.listToolAvailable ? "; rows appear in sessions_list" : "";
   return [
-    "## Watched Sessions",
+    WATCHED_SESSIONS_HEADING,
     `Group/topic sessions this session ambiently watches. Readable now (read-only) via ${prepared.readToolNames.join("/")}${listHint}.`,
     ...prepared.sessions.map((session) => {
       const title = session.title ? ` — ${sanitizeForPromptLiteral(session.title)}` : "";

@@ -187,6 +187,10 @@ openclaw message send \
 node scripts/e2e/lib/release-user-journey/assertions.mjs assert-clickclack-state outbound "$CLICKCLACK_STATE" "release upgrade outbound"
 
 start_gateway "$GATEWAY_LOG"
+tar -xOf "$OPENCLAW_CURRENT_PACKAGE_TGZ" package/dist/build-info.json >"$LOG_DIR/candidate-build.json"
+openclaw gateway status --require-rpc --json >"$LOG_DIR/serving-gateway.json"
+node scripts/e2e/lib/upgrade-survivor/assertions.mjs assert-status-json \
+  "$LOG_DIR/serving-gateway.json" "$LOG_DIR/candidate-build.json"
 openclaw sessions --json >"$LOG_DIR/sessions-after.json"
 session_key="$(node scripts/e2e/lib/external-package-transition.mjs session-key \
   "$LOG_DIR/sessions-after.json" release-upgrade-user-journey-agent)"

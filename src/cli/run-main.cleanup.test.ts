@@ -234,6 +234,48 @@ async function runProcessEntry() {
 }
 
 describe("CLI process harness cleanup", () => {
+  it("retires an activated CLI plugin without a harness at command exit", async () => {
+    const dir = temp.make("cli-root-registry-");
+    const id = "cli-retirement-fixture";
+    const event = "openclaw:test:cli-root-retired";
+    const cleanup = vi.fn();
+    fs.writeFileSync(
+      path.join(dir, "openclaw.plugin.json"),
+      JSON.stringify({ id, configSchema: { type: "object", additionalProperties: false } }),
+    );
+    const entry = path.join(dir, "index.cjs");
+    fs.writeFileSync(
+      entry,
+      'module.exports = { id: "' +
+        id +
+        '", register(api) {' +
+        'api.registerRuntimeLifecycle({ id: "close", cleanup() { process.emit("' +
+        event +
+        '"); } }); } };',
+    );
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(dir, "state"));
+    process.on(event, cleanup);
+    dispatch.run = async () => {
+      const { ensureCliPluginRegistryLoaded } = await import("./plugin-registry-loader.js");
+      await ensureCliPluginRegistryLoaded({
+        scope: "all",
+        config: { plugins: { allow: [id], load: { paths: [entry] }, slots: { memory: "none" } } },
+      });
+      expect(runtime.getActivePluginRegistry()?.plugins).toContainEqual(
+        expect.objectContaining({ id, status: "loaded" }),
+      );
+      expect(cleanup).not.toHaveBeenCalled();
+    };
+    try {
+      await runProcessEntry();
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(runtime.getActivePluginRegistry()).toBeNull();
+    } finally {
+      process.off(event, cleanup);
+      await runtime.clearActivePluginRegistry();
+    }
+  });
+
   it("reclaims earlier CLI captures and owns periodic cleanup until command exit", async () => {
     const stateDir = temp.make("cli-capture-orphans-");
     const source = path.join(stateDir, "fixture");
@@ -253,7 +295,8 @@ describe("CLI process harness cleanup", () => {
     const { PluginInstance } = await import("../plugins/plugin-instance.js");
     const { capturePluginGenerationArtifact } =
       await import("../plugins/plugin-generation-artifact.js");
-    // Fixture imports initialize WAL maintenance before we observe the command scheduler.
+    // Initialize WAL maintenance before we observe the command scheduler.
+    await import("../infra/sqlite-wal.js");
     const clock = createGatewaySchedulerClock(Date.now());
     const scheduler = createTestGatewayScheduler(clock.clock);
     const schedulerModule = await import("../infra/gateway-scheduler.js");
@@ -551,6 +594,35 @@ describe("CLI process harness cleanup", () => {
       }
     }
     expect(dispatch.memoryClosed).toHaveBeenCalledOnce();
+  });
+
+  it("disposes a plugin-owned harness acquired in a turn that ended before command exit", async () => {
+    const { createOwnedInstance } = await import("../plugins/plugin-instance.test-support.js");
+    const { PluginInvocationScope } = await import("../plugins/plugin-invocation-scope.js");
+    const { instance, registry } = createOwnedInstance("turn-harness");
+    const resource = resourceHarness("turn-harness");
+    registry.agentHarnesses.push({
+      pluginId: instance.pluginId,
+      source: "runtime",
+      harness: instance.adopt(resource.harness),
+    });
+    dispatch.run = async () => {
+      const turn = new PluginInvocationScope(registry, [instance], { retained: true });
+      try {
+        await turn.run(() =>
+          scopes.withPluginRuntimeRegistryScope(registry, () => acquire("turn-harness")),
+        );
+      } finally {
+        turn.release();
+      }
+    };
+    try {
+      await runProcessEntry();
+      expect(resource.snapshot()).toEqual({ disposeCalls: 1, exitCode: 0, signalCode: null });
+    } finally {
+      await resource.closeAndJoin();
+      await instance.dispose();
+    }
   });
 
   it("retains transient cleanup from the primary executable bootstrap", async () => {

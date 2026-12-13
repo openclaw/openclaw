@@ -16,6 +16,7 @@ import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target
 import { AuthStorage } from "../../agents/sessions/auth-storage.js";
 import { ModelRegistry } from "../../agents/sessions/model-registry.js";
 import * as simpleCompletionRuntime from "../../agents/simple-completion-runtime.js";
+import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import * as sessionEntryRuntime from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -28,10 +29,9 @@ import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
-import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-scope.js";
-import type { WorkerConnectionIdentity } from "./connection-identity.js";
+import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-state.js";
+import type { WorkerConnectionIdentity, WorkerInferenceExecutor } from "./connection-identity.js";
 import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
-import type { WorkerInferenceExecutionParams } from "./inference-runtime.js";
 import { executeWorkerInference } from "./inference.js";
 import * as workerTurnOwners from "./placement-turn-claim-events.js";
 import { prepareWorkerTurnModel } from "./worker-turn-model.js";
@@ -44,7 +44,7 @@ type Deps = {
   resolveProviderStream: typeof providerStreamRuntime.registerProviderStreamForModel;
   resolveStream: typeof streamResolutionRuntime.resolveEmbeddedAgentStream;
 };
-export type Execution = WorkerInferenceExecutionParams;
+export type Execution = Parameters<WorkerInferenceExecutor>[0];
 const prepareRealModel = simpleCompletionRuntime.prepareSimpleCompletionModel;
 const registerRealProvider = providerStreamRuntime.registerProviderStreamForModel;
 
@@ -55,10 +55,10 @@ afterEach(() => {
 
 export const PROVIDER = "openai";
 export const MODEL = "gpt-5.4";
-export const ALIAS = "fast";
-export const BASE_URL = "https://chatgpt.com/backend-api";
-export const ENDPOINT = `${BASE_URL}/codex`;
-export const PROFILE = ["gateway", "profile"].join("-");
+const ALIAS = "fast";
+const BASE_URL = "https://chatgpt.com/backend-api";
+
+const PROFILE = ["gateway", "profile"].join("-");
 export const AUTH_MARKER = ["gateway", "profile", "value"].join("-");
 export const SESSION_ID = "session-runtime-test";
 export const SESSION_KEY = "agent:runtime-agent:main";
@@ -68,7 +68,7 @@ const sessionTarget: BoundAgentRunSessionTarget = {
   sessionKey: SESSION_KEY,
   storePath: "runtime-sessions.json",
 };
-export const TOOL_CALL = { type: "toolCall" as const, id: "call-1", name: "lookup", arguments: {} };
+const TOOL_CALL = { type: "toolCall" as const, id: "call-1", name: "lookup", arguments: {} };
 const WORKSPACE_BASE = "/gateway-workspace";
 export const WORKSPACE = `${WORKSPACE_BASE}/runtime-agent`;
 
@@ -109,7 +109,7 @@ const identity: WorkerConnectionIdentity = createWorkerConnectionIdentity(turnCl
   protocolFeatures: ["worker-inference-v1"],
   credentialExpiresAtMs: 100_000,
 });
-export const usage: Usage = {
+const usage: Usage = {
   input: 11,
   output: 7,
   cacheRead: 3,
@@ -173,7 +173,7 @@ export function finalMessage(): AssistantMessage {
   };
 }
 
-export function providerStream(message = finalMessage(), options: { omitToolEnd?: boolean } = {}) {
+function providerStream(message = finalMessage(), options: { omitToolEnd?: boolean } = {}) {
   const stream = createAssistantMessageEventStream();
   const fragmented = {
     ...message,
@@ -294,7 +294,7 @@ export function setup(
   const releaseRuntime = vi.fn(async () => {});
   const readPromptCacheContext = vi
     .spyOn(workerTurnOwners, "readWorkerTurnPromptCacheContext")
-    .mockReturnValue({ boundaryCount: 0 });
+    .mockReturnValue({});
   const acquireRuntimeLease = vi.fn<Deps["acquireRuntimeLease"]>(async (runtimeParams) => {
     scope.agentDir = runtimeParams.agentDir;
     const leased = { ...preparedModelRuntime, agentDir: runtimeParams.agentDir };
@@ -353,6 +353,7 @@ export function setup(
   const withPreparedInference = async <T>(
     run: () => Promise<T>,
     input = params(request(), vi.fn()),
+    thinkLevel?: ThinkLevel,
   ) => {
     await using lease = await acquireRuntimeLease({
       config: options.config ?? config,
@@ -364,7 +365,7 @@ export function setup(
       modelRef: input.request.modelRef,
       runtimeSnapshot: lease.snapshot,
       inferencePlacement: "gateway",
-      turn: { abortSignal: input.signal, workspaceDir: WORKSPACE },
+      turn: { abortSignal: input.signal, workspaceDir: WORKSPACE, thinkLevel },
       assertCurrent: () => {
         if (!input.isCurrent()) {
           throw new Error("Worker inference source is no longer current");

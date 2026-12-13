@@ -5,6 +5,10 @@ import { threadId } from "node:worker_threads";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
+import {
+  sqliteWatchedRowScope,
+  type OpenClawStateWatchedRow,
+} from "../state/openclaw-state-row-watch.js";
 import { sqlPublicationAnchor, type EngineConnection } from "./sql-connection.js";
 import {
   isSqliteDatabaseAdmissionRetired as isRetired,
@@ -18,6 +22,7 @@ import {
 } from "./sqlite-database-admission-record.js";
 import { isPreparingSqliteNativeMutation } from "./sqlite-native-observer.js";
 import { hasSqlitePostCommitScope, stageSqliteTransactionState } from "./sqlite-post-commit.js";
+import type { DatabasePathIdentity } from "./sqlite-worker-identity.js";
 
 const state = resolveGlobalSingleton(Symbol.for("openclaw.sqliteDatabaseWriteScopes"), () => ({
   writeScopes: new WeakMap<DatabaseSync, readonly string[]>(),
@@ -36,7 +41,11 @@ export function sqliteSessionIdWriteScope(sessionId: string): { sessionId: strin
 /** Scoped revisions borrow physical admission and publication from their existing owner. */
 export function createSqliteDatabaseWriteReceipts(owner: {
   admission(this: void, database: DatabaseSync): Admission | undefined;
-  pathAdmission(this: void, location: string): Admission | undefined;
+  pathAdmission(
+    this: void,
+    location: string,
+    preparedIdentity?: DatabasePathIdentity,
+  ): Admission | undefined;
   retain(this: void, record: Admission): void;
   release(this: void, record: Admission): void;
   writeListeners: WeakMap<Admission, Set<() => void>>;
@@ -70,6 +79,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     if (references && Atomics.exchange(new Int32Array(references), 1, 0) > 0) {
       advanceSqliteDatabaseGeneration(record, "writeRevision");
       advanceSqliteDatabaseGeneration(record, "unscopedWriteRevision");
+      advanceSqliteDatabaseGeneration(record, "unknownRowRevision");
       const listeners = owner.writeListeners.get(record);
       if (listeners) {
         notifyListeners(listeners, undefined);
@@ -172,10 +182,21 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     return false;
   }
 
+  let scopeStates: SharedArrayBuffer | undefined;
+  let scopeStateOffset = 0;
+
   function createScopeRevision(): ScopedWriteRevision {
+    if (!scopeStates || scopeStateOffset === scopeStates.byteLength) {
+      // Small chunks reduce worker clone handles while bounding sparse retention.
+      // Never reuse a slot: a retired scope can still have views in another worker.
+      scopeStates = new SharedArrayBuffer(16 * 3 * Int32Array.BYTES_PER_ELEMENT);
+      scopeStateOffset = 0;
+    }
+    const scopeState = new Int32Array(scopeStates, scopeStateOffset, 3);
+    scopeStateOffset += scopeState.byteLength;
     return {
       identity: randomUUID(),
-      state: new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT)),
+      state: scopeState,
     };
   }
 
@@ -305,7 +326,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     let released = false;
     return {
       read(): number | undefined {
-        if (released || Atomics.load(generation, SqliteDatabaseGenerationSlot.retired) !== 0) {
+        if (released || isRetired(record, generation)) {
           return undefined;
         }
         pending = false;
@@ -350,6 +371,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     keys: readonly string[],
     pending?: Set<string> | null,
     schemaRevisionDelta = 0,
+    wildcard: "unscopedWriteRevision" | "unknownRowRevision" = "unscopedWriteRevision",
   ): string {
     const schemaRevision =
       (readSqliteDatabaseGeneration(record, "schemaRevision") + schemaRevisionDelta) | 0;
@@ -380,8 +402,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
       record.identity,
       record.generationId,
       schemaRevision,
-      (readSqliteDatabaseGeneration(record, "unscopedWriteRevision") + (pending === null ? 1 : 0)) |
-        0,
+      (readSqliteDatabaseGeneration(record, wildcard) + (pending === null ? 1 : 0)) | 0,
       scopes,
     ]);
   }
@@ -464,9 +485,10 @@ export function createSqliteDatabaseWriteReceipts(owner: {
   function readSqliteDatabaseScopedWriteTokenForPath(
     location: string,
     scope: string | readonly SqliteDatabaseWriteScope[],
+    preparedIdentity?: DatabasePathIdentity,
   ): string | undefined {
     const keys = normalizedWriteScopes(scope);
-    const record = owner.pathAdmission(location);
+    const record = owner.pathAdmission(location, preparedIdentity);
     if (!record || isRetired(record)) {
       return undefined;
     }
@@ -511,6 +533,27 @@ export function createSqliteDatabaseWriteReceipts(owner: {
       return undefined;
     }
     return `${record.identity}:${record.generationId}:${readSqliteDatabaseGeneration(record, "writeRevision")}`;
+  }
+
+  /** Survives writes that the native writer showed left all of these watched rows unchanged. */
+  function readSqliteDatabaseRowTokenForPath(
+    location: string,
+    rows: readonly OpenClawStateWatchedRow[],
+  ): string | undefined {
+    const record = owner.pathAdmission(location);
+    if (!record || isRetired(record)) {
+      return undefined;
+    }
+    const keys = rows.map(([table, key]) => sqliteWatchedRowScope(table, key));
+    ensureWriteScopes(record, keys);
+    // A native writer may have observed a row before this registration, or committed
+    // without publishing its exact changes yet. Neither interval certifies dispatch.
+    for (const references of record.references.values()) {
+      if (Atomics.load(new Int32Array(references), 1) > 0) {
+        return undefined;
+      }
+    }
+    return scopedWriteToken(record, keys, undefined, 0, "unknownRowRevision");
   }
 
   /** Predict the token published when the current native mutation settles. */
@@ -596,6 +639,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     readSqliteDatabaseScopedWriteTokensForPath,
     readSqliteDatabasePendingScopedWriteToken,
     readSqliteDatabaseWriteTokenForPath,
+    readSqliteDatabaseRowTokenForPath,
     readSqliteDatabasePendingWriteToken,
   };
 }

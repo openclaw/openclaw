@@ -75,7 +75,6 @@ suite.define(() => {
         const trigger = page.locator("[data-chat-model-select]");
         await trigger.click();
         const panel = page.locator(".chat-picker-overlay:popover-open");
-        await page.locator("[data-chat-model-provider-toggle]").first().click();
         await page.locator("[data-chat-model-more-toggle]").click();
         const options = panel.locator(".chat-controls__model-options");
         await options.evaluate((node) => node.scrollTo(0, node.scrollHeight));
@@ -182,22 +181,28 @@ suite.define(() => {
                   ),
                 ]
                   .filter((node) => node.checkVisibility())
-                  .map((node) => node.getBoundingClientRect())
-                  .filter((rect) => rect.width > 0);
+                  .map((node) => ({
+                    name: node.getAttribute("aria-label") ?? node.className,
+                    rect: node.getBoundingClientRect(),
+                  }))
+                  .filter(({ rect }) => rect.width > 0);
                 const overlaps = (a: DOMRect, b: DOMRect) =>
                   Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
                   Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
                 return {
                   inside: controls.every(
-                    (rect) => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1,
+                    ({ rect }) => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1,
                   ),
-                  separate: !controls.some((a, index) =>
-                    controls.slice(index + 1).some((b) => overlaps(a, b)),
+                  overlaps: controls.flatMap((a, index) =>
+                    controls
+                      .slice(index + 1)
+                      .filter((b) => overlaps(a.rect, b.rect))
+                      .map((b) => [a.name, b.name]),
                   ),
                 };
               }),
             )
-            .toEqual({ inside: true, separate: true });
+            .toEqual({ inside: true, overlaps: [] });
           const layout = await composer.evaluate((node) => {
             const ring = node.querySelector<HTMLElement>(".context-ring")!;
             const ringBox = ring.getBoundingClientRect();
@@ -240,12 +245,20 @@ suite.define(() => {
                   }),
                 )
                 .toBe(true);
+              const overlay = composer.locator(menuSelector).locator("..");
               await layoutBox(trigger);
               await trigger.click({ delay });
               await expect.poll(() => composer.locator(menuSelector).isVisible()).toBe(true);
+              await expect.poll(() => overlay.getAttribute("data-phase")).toBe("open");
               expect(await composer.locator(otherMenuSelector).isVisible()).toBe(false);
               if (cycle % 2 === 0) {
                 await page.keyboard.press("Escape");
+              } else if (triggerSelector === "model" && width <= 640) {
+                // The phone sheet covers its trigger; tap its exposed backdrop instead.
+                await page.mouse.click(width / 2, 0);
+                await expect.poll(() => overlay.getAttribute("data-phase")).toBe("hidden");
+                // An outside tap also collapses the phone composer; resume editing.
+                await composer.locator("textarea").click();
               } else {
                 await trigger.click();
               }

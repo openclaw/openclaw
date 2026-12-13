@@ -12,6 +12,7 @@ import {
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitDiagnosticsTimelineEvent } from "../infra/diagnostics-timeline.js";
+import { consoleReportWithFoldedSeparators } from "../logging/console.js";
 import { resolvePluginInstallSources } from "../plugins/install-channel-specs.js";
 import type {
   HostedOfficialExternalPluginCatalogLoadResult,
@@ -26,7 +27,7 @@ import { tracePluginLifecyclePhaseAsync } from "../plugins/plugin-lifecycle-trac
 import { defaultRuntime } from "../runtime.js";
 import { displayPath, shortenHomeInString, shortenHomePath } from "../utils.js";
 import { formatMissingPluginMessage } from "./error-format.js";
-import { formatCliJsonFailure } from "./failure-output.js";
+import { ExpectedCliError, formatCliJsonFailure } from "./failure-output.js";
 import { exitCliAfterOutput } from "./one-shot-exit.js";
 import { resolvePluginCapabilityConsentCliOptions } from "./plugin-capability-consent.js";
 import type {
@@ -198,7 +199,7 @@ export async function runPluginsRegistryCommand(opts: PluginRegistryOptions): Pr
             });
             exitCliAfterOutput(defaultRuntime, 1);
           }
-          throw new Error(message);
+          throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
         }
         if (opts.json) {
           defaultRuntime.writeJson({
@@ -490,7 +491,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
   if (opts.json) {
     defaultRuntime.writeStdout(output);
   } else {
-    defaultRuntime.log(output);
+    defaultRuntime.log(consoleReportWithFoldedSeparators(output));
   }
 }
 
@@ -828,5 +829,3 @@ export async function runPluginMarketplaceRefreshCommand(
     }
   });
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

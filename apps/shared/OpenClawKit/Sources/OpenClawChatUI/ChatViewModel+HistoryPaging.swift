@@ -1,0 +1,292 @@
+import Foundation
+import OpenClawKit
+
+/// Older history pages, ported from web `ui/src/pages/chat/chat-pane-history.ts:383-567`.
+/// The newest page owns the first `olderCursor`; each older page owns the next one.
+extension OpenClawChatViewModel {
+    private enum OlderHistoryPage {
+        case prepended
+        /// The page only overlapped loaded rows; its boundary still moved.
+        case empty
+        case stopped
+    }
+
+    /// A reader action may cross this many overlapping pages before yielding (web `chat-pane-history.ts:393`).
+    private static let olderHistoryPagesPerLoad = 3
+
+    var canLoadOlderHistory: Bool {
+        !self.usesWebConversation && self.historyOlderCursor != nil
+    }
+
+    /// Loads rows before the oldest loaded row. Callers for the same boundary share one read.
+    /// Returns true when rows were prepended.
+    @discardableResult
+    func loadOlderHistory() async -> Bool {
+        guard self.canLoadOlderHistory, !self.isTransportDetached,
+              let cursor = self.historyOlderCursor else { return false }
+        if let active = self.olderHistoryLoad {
+            // The next boundary starts only after its predecessor publishes.
+            return active.cursor == cursor ? await active.task.value : false
+        }
+        self.lastOlderHistoryLoadID &+= 1
+        let id = self.lastOlderHistoryLoadID
+        let session = self.currentSessionSnapshot()
+        self.isLoadingOlderHistory = true
+        self.olderHistoryLoadFailed = false
+        let task = Task { [weak self] in
+            guard let self else { return false }
+            var prepended = false
+            for _ in 0..<Self.olderHistoryPagesPerLoad {
+                guard let pageCursor = self.historyOlderCursor else { break }
+                let page = await self.loadOlderHistoryPage(cursor: pageCursor, session: session)
+                if case .empty = page { continue }
+                prepended = page == .prepended
+                break
+            }
+            if self.olderHistoryLoad?.id == id {
+                self.olderHistoryLoad = nil
+                self.isLoadingOlderHistory = false
+            }
+            return prepended
+        }
+        self.olderHistoryLoad = (id, cursor, task)
+        return await task.value
+    }
+
+    private func loadOlderHistoryPage(cursor: String, session: SessionSnapshot) async -> OlderHistoryPage {
+        let cursorGeneration = self.historyCursorGeneration
+        let depth = self.olderHistoryDepth
+        let pageCache = self.transcriptCache as? OpenClawChatSQLiteTranscriptCache
+        let agentID = Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID)
+        do {
+            async let request = self.transport.requestHistory(sessionKey: session.key, cursor: cursor)
+            if self.provisionalOlderHistoryIDs.isEmpty,
+               let cached = await pageCache?.loadHistoryPage(sessionKey: session.key, agentID: agentID, cursor: cursor),
+               !cached.isEmpty,
+               try await self.waitToPublishOlderHistory(cursor: cursor, session: session)
+            {
+                let unique = self.unloadedOlderHistory(cached)
+                self.provisionalOlderHistoryIDs = Set(unique.map(\.id))
+                _ = self.prependOlderHistory(unique, reconcilingLocalSends: false)
+            }
+            let payload = try await request
+            guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
+            if payload.windowReset == true {
+                guard cursorGeneration == self.historyCursorGeneration else { return .stopped }
+                _ = self.replaceProvisionalOlderHistory(with: [])
+                await pageCache?.invalidateHistoryPages(sessionKey: session.key, agentID: agentID)
+                guard !Task.isCancelled,
+                      self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
+                self.invalidateHistoryCursor(replacingCanonicalHistory: true)
+                let request = self.beginHistoryRequest(for: session)
+                let refresh = await self.refreshHistoryAfterRun(historyRequest: request)
+                if !refresh.applied, !Task.isCancelled, self.canApplyHistory(request),
+                   self.ownsOlderHistoryBoundary(cursor, session: session)
+                {
+                    self.olderHistoryLoadFailed = true
+                }
+                return .stopped
+            }
+            let next = payload.hasMore == false ? nil : payload.olderCursor
+            if next == cursor {
+                // Retrying the same boundary cannot make progress (web `chat-pane-history.ts:499-501`).
+                chatUILogger.error("older history returned the same boundary")
+                _ = self.replaceProvisionalOlderHistory(with: [])
+                self.historyOlderCursor = nil
+                self.olderHistorySourceCounts = nil
+                return .stopped
+            }
+            let older = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
+            guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
+            var unique = self.provisionalOlderHistoryIDs.isEmpty ? self.unloadedOlderHistory(older) : []
+            if !self.provisionalOlderHistoryIDs.isEmpty || !unique.isEmpty, self.olderHistoryCanPublish?() == false {
+                guard try await self.waitToPublishOlderHistory(cursor: cursor, session: session)
+                else { return .stopped }
+                if self.provisionalOlderHistoryIDs.isEmpty { unique = self.unloadedOlderHistory(older) }
+            }
+            if next == nil, !self.provisionalOlderHistoryIDs.isEmpty {
+                self.olderHistoryWillFinishCachedPage?()
+            }
+            self.historyOlderCursor = next
+            self.olderHistoryDepth += 1
+            let prepended = if self.provisionalOlderHistoryIDs.isEmpty {
+                self.prependOlderHistory(unique)
+            } else {
+                self.replaceProvisionalOlderHistory(with: older, finishing: next == nil)
+            }
+            if next == nil { self.olderHistorySourceCounts = nil }
+            await self.confirmOutboxCommandsNow(
+                in: older,
+                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
+            await pageCache?.storeHistoryPage(
+                older, sessionKey: session.key, agentID: agentID, cursor: cursor, depth: depth)
+            return prepended ? .prepended : (next == nil ? .stopped : .empty)
+        } catch {
+            guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
+            chatUILogger.error("older history failed \(error.localizedDescription, privacy: .public)")
+            self.olderHistoryLoadFailed = true
+            return self.provisionalOlderHistoryIDs.isEmpty ? .stopped : .prepended
+        }
+    }
+
+    private func waitToPublishOlderHistory(cursor: String, session: SessionSnapshot) async throws -> Bool {
+        while !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) {
+            if self.olderHistoryCanPublish?() != false { return true }
+            try await Task.sleep(for: .milliseconds(33))
+        }
+        return false
+    }
+
+    private func replaceProvisionalOlderHistory(with older: [OpenClawChatMessage], finishing: Bool = false) -> Bool {
+        let ids = self.provisionalOlderHistoryIDs
+        guard !ids.isEmpty else { return false }
+        self.provisionalOlderHistoryIDs = []
+        let provisional = self.messages.filter { ids.contains($0.id) }
+        var remaining = self.messages.filter { !ids.contains($0.id) }
+        var sources = Set(remaining.compactMap(Self.historySourceIdentity(for:)))
+        let unique = older.filter { message in
+            guard let source = Self.historySourceIdentity(for: message) else { return true }
+            return sources.insert(source).inserted
+        }
+        let localSends = remaining.filter { $0.role == "user" && $0.idempotencyKey != nil }
+        let provisionalBySource = Dictionary(provisional.compactMap { message in
+            Self.historySourceIdentity(for: message).map { ($0, message) }
+        }, uniquingKeysWith: { first, _ in first })
+        let canonical = Self.reconcileMessageIDs(previous: provisional + localSends, incoming: unique).map { message in
+            guard let source = Self.historySourceIdentity(for: message),
+                  let cached = provisionalBySource[source], cached.id != message.id else { return message }
+            return Self.adoptingCanonicalMessage(message, over: cached)
+        }
+        let canonicalIDs = Set(canonical.map(\.id))
+        remaining.removeAll { canonicalIDs.contains($0.id) }
+        self.olderHistoryMessageIDs.subtract(ids)
+        self.olderHistoryMessageIDs.formUnion(canonicalIDs)
+        let updated = canonical + remaining
+        if updated != self.messages {
+            if !finishing { self.olderHistoryWillPrepend?() }
+            self.replaceMessages(updated)
+        }
+        return true
+    }
+
+    private func ownsOlderHistoryBoundary(_ cursor: String, session: SessionSnapshot) -> Bool {
+        self.isCurrentSession(session) && self.historyOlderCursor == cursor
+    }
+
+    /// Prepends rows not already loaded, matched by `__openclaw.id`, else `__openclaw.seq`
+    /// (web `lib/chat/history-message-identity.ts:57-127`).
+    private func unloadedOlderHistory(_ older: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
+        guard !older.isEmpty else { return [] }
+        if self.olderHistorySourceCounts == nil {
+            var counts: [String: Int] = [:]
+            counts.reserveCapacity(self.messages.count)
+            for message in self.messages {
+                if let source = Self.historySourceIdentity(for: message) {
+                    counts[source, default: 0] += 1
+                }
+            }
+            self.olderHistorySourceCounts = counts
+        }
+        var seen = Set<String>()
+        return older.filter { message in
+            guard let source = Self.historySourceIdentity(for: message) else { return true }
+            return self.olderHistorySourceCounts?[source] == nil && seen.insert(source).inserted
+        }
+    }
+
+    private func prependOlderHistory(_ unique: [OpenClawChatMessage], reconcilingLocalSends: Bool = true) -> Bool {
+        guard !unique.isEmpty else { return false }
+        // A local send has no transcript ID until its canonical page arrives. Move that same
+        // bubble into transcript order; equal text from another send is not a match.
+        let localSends = reconcilingLocalSends ? self.messages
+            .filter { $0.role == "user" && $0.idempotencyKey != nil } : []
+        let canonical = Self.reconcileMessageIDs(previous: localSends, incoming: unique)
+        let prependedIDs = Set(canonical.map(\.id))
+        self.olderHistoryMessageIDs.formUnion(prependedIDs)
+        self.olderHistoryWillPrepend?()
+        // Keep exclusive ownership of the index across the write, which normally invalidates it.
+        // Narration reconciliation can change display UUIDs, but never source identities.
+        var counts: [String: Int]?
+        swap(&counts, &self.olderHistorySourceCounts)
+        let remaining = self.messages.filter { message in
+            guard prependedIDs.contains(message.id) else { return true }
+            if let source = Self.historySourceIdentity(for: message), let count = counts?[source] {
+                counts?[source] = count == 1 ? nil : count - 1
+            }
+            return false
+        }
+        for message in canonical {
+            if let source = Self.historySourceIdentity(for: message) {
+                counts?[source, default: 0] += 1
+            }
+        }
+        self.replaceMessages(canonical + remaining)
+        self.olderHistorySourceCounts = counts
+        return true
+    }
+
+    static func historySourceIdentity(for message: OpenClawChatMessage) -> String? {
+        if let id = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID) { return "id:\(id)" }
+        if let seq = message.sourceMetadata?.seq, seq > 0 { return "seq:\(seq)" }
+        return nil
+    }
+
+    /// A newest-page refresh does not contain prepended older rows: keep them ahead of it and keep
+    /// their boundary while the page still reaches them. Until older rows exist beyond the page,
+    /// or once the page has slid past rows nothing can reload, the page owns the boundary.
+    func applyOlderHistoryBoundary(
+        _ payload: OpenClawChatHistoryPayload,
+        page: [OpenClawChatMessage],
+        isDelta: Bool,
+        replacingCanonicalHistory: Bool,
+        to nextMessages: inout [OpenClawChatMessage])
+    {
+        guard !isDelta else { return }
+        if replacingCanonicalHistory { self.resetOlderHistory() }
+        let pageIDs = Set(page.map(\.id))
+        let pageSources = Set(page.compactMap(Self.historySourceIdentity(for:)))
+        let isOnPage = { (message: OpenClawChatMessage) in
+            pageIDs.contains(message.id) ||
+                Self.historySourceIdentity(for: message).map { pageSources.contains($0) } ?? false
+        }
+        let loadedOlderIDs = self.olderHistoryMessageIDs
+        let retained = self.messages.filter { loadedOlderIDs.contains($0.id) && !isOnPage($0) }
+        if !retained.isEmpty {
+            let canonicalIDs = self.historyDeltaMessageIDs
+            let firstOverlap = self.messages.firstIndex { message in
+                (loadedOlderIDs.contains(message.id) || canonicalIDs.contains(message.id)) && isOnPage(message)
+            }
+            // The canonical rows before the overlap bridge the previously loaded history to the
+            // new page. Local and provisional rows still belong to the normal reconciliation path.
+            if page.isEmpty || firstOverlap != nil {
+                let bridge = self.messages.prefix(firstOverlap ?? 0)
+                    .filter { canonicalIDs.contains($0.id) && !loadedOlderIDs.contains($0.id) }
+                let retainedPrefix = retained + bridge
+                let retainedIDs = Set(retainedPrefix.map(\.id))
+                self.olderHistoryMessageIDs = retainedIDs
+                // Local-row retention may already have placed some of them; older rows lead the transcript.
+                nextMessages = retainedPrefix + nextMessages.filter { !retainedIDs.contains($0.id) }
+                return
+            }
+            // A nonempty page without overlap leaves an unverified gap. Restart at its boundary.
+            let retainedIDs = Set(retained.map(\.id))
+            self.resetOlderHistory()
+            nextMessages.removeAll { retainedIDs.contains($0.id) }
+        }
+        self.olderHistoryMessageIDs = []
+        self.olderHistoryDepth = 0
+        self.historyOlderCursor = payload.hasMore == false ? nil : payload.olderCursor
+    }
+
+    func resetOlderHistory() {
+        self.olderHistoryLoad?.task.cancel()
+        self.olderHistoryLoad = nil
+        self.historyOlderCursor = nil
+        self.isLoadingOlderHistory = false
+        self.olderHistoryLoadFailed = false
+        self.olderHistoryMessageIDs = []
+        self.olderHistoryDepth = 0
+        self.provisionalOlderHistoryIDs = []
+        self.olderHistorySourceCounts = nil
+    }
+}

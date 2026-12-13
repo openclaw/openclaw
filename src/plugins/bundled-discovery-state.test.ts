@@ -62,7 +62,7 @@ describe("readBundledDiscoveryModeMemoized", () => {
   });
 
   it("honors a caller-supplied env's state root over the process root", async () => {
-    // #123416: explicit caller roots must not inherit the process root's mode.
+    // Explicit caller roots must not inherit the process root's mode.
     const compatRoot = await createRoot("compat");
     await createRoot();
     clearBundledDiscoveryModeMemo();

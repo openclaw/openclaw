@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { serializeSidebarEntry } from "../../app-navigation.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { resolveSidebarSessionParentKey } from "../../components/app-sidebar-session-parent.ts";
 import type {
   SidebarSessionMutationResult,
@@ -123,7 +124,9 @@ export async function runHeaderSessionOperation(
     renameSession,
     setSessionInvolvement,
     snoozeSessionWithUndo,
-  } = await import("../../components/session-organizer-operations.runtime.ts");
+  } = await retryControlUiImport(
+    () => import("../../components/session-organizer-operations.runtime.ts"),
+  );
   if (!callbacks.isCurrent(scope)) {
     return;
   }
@@ -248,7 +251,7 @@ export async function runHeaderSessionOperation(
       if (currentSession) {
         const patch = headerSessionMetadataPatch(action, currentSession);
         await patchSession(host, currentSession, patch, scope, {
-          sessionScope: action.kind === "toggle-unread",
+          sessionScope: action.kind !== "set-communication",
         });
       }
       break;

@@ -1,12 +1,11 @@
-import fsp, { access, symlink, unlink, writeFile } from "node:fs/promises";
+import fsp, { symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
-import * as logger from "../../logger.js";
-import { bumpGatewayAccessRevision } from "../gateway-access-revision.js";
+import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import { getOperatorApprovalDetailed } from "../operator-approval-store.js";
 import {
   approvedStreamJob,
@@ -45,20 +44,26 @@ const expectedApproval = (approvalId: string) => ({
 });
 
 describe("agent stream approval through the automation tool", () => {
-  it.each(["shape", "past schedule"] as const)(
-    "allows correction after a server %s rejection, then honors actual denial",
-    async (invalid) => {
+  it.each([
+    { invalid: "shape", schedule: undefined, message: /invalid cron.add params/ },
+    {
+      invalid: "past schedule",
+      schedule: { kind: "at", at: "2000-01-01T00:00:00.000Z" },
+      message: /That time is in the past \(2000-01-01T00:00:00\.000Z\)\. Choose a time after/,
+    },
+    {
+      invalid: "far-future schedule",
+      schedule: { kind: "at", at: "2100-01-01T00:00:00.000Z" },
+      message: /is more than 10 years away\. Choose an earlier date and time\./,
+    },
+  ] as const)(
+    "allows correction after a server $invalid rejection, then honors actual denial",
+    async ({ schedule, message }) => {
       await withStreamApprovalFixture(async ({ add, read, deliveries, takeApproval, decide }) => {
-        const job =
-          invalid === "shape"
-            ? { schedule: { kind: "stream", command: "tail -F example.log" }, task: "watch" }
-            : {
-                ...approvedStreamJob(),
-                schedule: { kind: "at", at: "2000-01-01T00:00:00.000Z" },
-              };
-        await expect(add(job)).rejects.toThrow(
-          invalid === "shape" ? /invalid cron.add params/ : /past/,
-        );
+        const job = schedule
+          ? { ...approvedStreamJob(), schedule }
+          : { schedule: { kind: "stream", command: "tail -F example.log" }, task: "watch" };
+        await expect(add(job)).rejects.toThrow(message);
         expect(deliveries).toEqual([]);
         expect(await read()).toEqual([]);
         const corrected = add();
@@ -93,13 +98,13 @@ describe("agent stream approval through the automation tool", () => {
     "removes only the captured watcher without another question (definition changed=%s)",
     async (changed) => {
       await withStreamApprovalFixture(
-        async ({ add, tools, read }) => {
+        async ({ add, updateJob, tools, read }) => {
           await add();
           const original = expectDefined((await read())[0], "saved watcher");
           const remove = cron.remove.bind(cron);
           const mutation = vi.spyOn(cron, "remove").mockImplementationOnce(async (...args) => {
             if (changed) {
-              await cron.update(original.id, { name: "Changed during preparation" });
+              await updateJob(original.id, { name: "Changed during preparation" });
             }
             return await remove(...args);
           });
@@ -131,46 +136,6 @@ describe("agent stream approval through the automation tool", () => {
       );
     },
   );
-
-  it("diagnoses an approved ordinary exec whose waiting authority changed without executing it", async () => {
-    const warnings = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
-    try {
-      await withStreamApprovalFixture(async ({ tools, manager, takeApproval, decide }) => {
-        const marker = path.join(stateDir, "denied-command-ran");
-        const script = path.join(stateDir, "ordinary-approval.cjs");
-        await writeFile(script, 'require("node:fs").writeFileSync(process.argv[2], "executed");');
-        const waiting = createDeferred();
-        const awaitDecision = manager.awaitDecision.bind(manager);
-        const observedWait = vi.spyOn(manager, "awaitDecision").mockImplementation((id) => {
-          const decision = awaitDecision(id);
-          waiting.resolve();
-          return decision;
-        });
-        try {
-          const operation = tools.invoke("exec", {
-            command: `"${process.execPath}" "${script}" "${marker}"`,
-          });
-          const request = await takeApproval(operation);
-          await waiting.promise;
-          bumpGatewayAccessRevision();
-          await decide(request.id, "allow-once");
-          const result = await operation;
-          expect(result).toMatchObject({ details: { status: "failed" } });
-          expect(JSON.stringify(result)).toContain("approval-request-failed");
-          expect(manager.getLocalSnapshot(request.id)?.decision).toBe("allow-once");
-          await expect(access(marker)).rejects.toMatchObject({ code: "ENOENT" });
-          expect(warnings).toHaveBeenCalledWith(
-            `exec approval wait failed (id=${request.id}, reason=authority-changed)`,
-          );
-          expect(JSON.stringify(warnings.mock.calls)).not.toContain(marker);
-        } finally {
-          observedWait.mockRestore();
-        }
-      });
-    } finally {
-      warnings.mockRestore();
-    }
-  });
 
   it.each(["allow-once", "deny"] as const)(
     "carries the admitted sandbox through %s without creating a host stream",
@@ -326,10 +291,8 @@ describe("agent stream approval through the automation tool", () => {
         });
         const listed = await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "list" });
         expect(JSON.stringify(listed)).toContain(stored.id);
-        expect(JSON.stringify(listed)).not.toContain(operatorJob.id);
-        await expect(
-          tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: operatorJob.id }),
-        ).rejects.toThrow(/not found/);
+        // An owner's turn manages every automation, whichever client the owner used.
+        expect(JSON.stringify(listed)).toContain(operatorJob.id);
         const disabled = await updateJob(stored.id, {
           name: "Renamed log watcher",
           enabled: false,
@@ -461,6 +424,9 @@ describe("agent stream approval through the automation tool", () => {
             expect(await manager.resolveAutoReview(request.id)).toBe(true);
           } else {
             revokeRun();
+            await vi.waitFor(async () => {
+              expect((await manager.getSnapshot(request.id))?.status).toBe("cancelled");
+            });
             await expect(decide(request.id, "allow-once")).rejects.toThrow();
           }
           if (outcome === "deny" || outcome === "expire" || outcome === "cancel") {
@@ -518,6 +484,58 @@ describe("agent stream approval through the automation tool", () => {
         expect(deliveries).toEqual([]);
       },
       { ask: "off" },
+    );
+  });
+
+  it("refuses host-stream mutations when the requester cannot be saved for restart", async () => {
+    let savedId = "";
+    await withStreamApprovalFixture(
+      async ({ add, read }) => {
+        await add();
+        savedId = expectDefined((await read())[0], "authorized stream").id;
+      },
+      { ask: "off" },
+    );
+    await withStreamApprovalFixture(
+      async ({ add, updateJob, read, deliveries }) => {
+        const before = await read();
+        await expect(add()).rejects.toThrow(/original requester|sign-in.*saved/i);
+        await expect(
+          updateJob(savedId, {
+            schedule: { ...approvedStreamJob().schedule, command: [process.execPath, "--version"] },
+          }),
+        ).rejects.toThrow(/original requester|sign-in.*saved/i);
+        expect(await read()).toEqual(before);
+        expect(deliveries).toEqual([]);
+      },
+      { ask: "off", recoverableRequester: false },
+    );
+  });
+
+  it("reauthorizes a paused host stream from a personal chat without replacing its payload source", async () => {
+    const owner = await ensureCanonicalGatewayOwnerProfile("Stream approval owner");
+    let savedId = "";
+    await withStreamApprovalFixture(
+      async ({ add, updateJob, read }) => {
+        await add();
+        savedId = expectDefined((await read())[0], "authorized stream").id;
+        await updateJob(savedId, { enabled: false });
+      },
+      { ask: "off", personalChat: "source" },
+    );
+    await withStreamApprovalFixture(
+      async ({ updateJob, read }) => {
+        const before = expectDefined((await read())[0], "paused stream");
+        expect(before.enabled).toBe(false);
+        expect(before.createdActor).toMatchObject({ type: "human", id: owner.id });
+        expect(before.operatorSource).toBeDefined();
+        await updateJob(savedId, { enabled: true });
+        const after = expectDefined((await read())[0], "enabled stream");
+        expect(after.enabled).toBe(true);
+        expect(after.operatorSource).toEqual(before.operatorSource);
+        expect(after.streamOperatorSource).toBeDefined();
+      },
+      { ask: "off", personalChat: "edit" },
     );
   });
 

@@ -19,6 +19,18 @@ const mocks = vi.hoisted(() => ({
   readSharing: vi.fn(),
 }));
 
+// The confidential suite exercises the full SQLite entry predicate.
+vi.mock("../config/sessions/session-entry-source-authority.js", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../config/sessions/session-entry-source-authority.js")>();
+  return {
+    ...original,
+    captureSessionEntrySourceAssertion: () => ({
+      prepareSessionSource: async () => ({ assertCurrent() {}, release() {} }),
+    }),
+  };
+});
+
 vi.mock("./http-utils.js", () => ({
   authorizeControlUiSessionOwnerReadRequestOrReply: (...args: unknown[]) =>
     mocks.authorize(...args),
@@ -69,7 +81,6 @@ function avatarEntry(reference = AVATAR_REFERENCE) {
 describe("handleChannelAvatarHttpRequest", () => {
   let port = 0;
   let server: ReturnType<typeof createServer>;
-  let authorityCurrent = true;
 
   beforeAll(async () => {
     server = createServer((req, res) => {
@@ -99,10 +110,11 @@ describe("handleChannelAvatarHttpRequest", () => {
   });
 
   let sessionVisible = true;
+  let authorityCurrent = true;
 
   beforeEach(() => {
-    authorityCurrent = true;
     sessionVisible = true;
+    authorityCurrent = true;
     mocks.authorize.mockReset().mockImplementation(({ res }: { res: ServerResponse }) =>
       bindHttpResponseAuthority(
         {
@@ -252,28 +264,6 @@ describe("handleChannelAvatarHttpRequest", () => {
     expect((await fetch(url)).status).toBe(200);
   });
 
-  it("rejects revoked authority while channel avatar bytes are loading", async () => {
-    const reading = createDeferredCore();
-    const release = createDeferredCore();
-    mocks.readMedia.mockImplementationOnce(async () => {
-      reading.resolve();
-      await release.promise;
-      return { buffer: PNG_BYTES };
-    });
-
-    const pending = fetch(avatarRoute("agent:main:revoked"));
-    await reading.promise;
-    authorityCurrent = false;
-    release.resolve();
-
-    const response = await pending;
-    expect(response.status).toBe(401);
-    expect(response.headers.get("etag")).toBeNull();
-    expect(await response.json()).toEqual({
-      error: { message: "Unauthorized", type: "unauthorized" },
-    });
-  });
-
   it.each([
     { label: "PNG", buffer: PNG_BYTES },
     { label: "APNG", buffer: APNG_BYTES },
@@ -309,6 +299,29 @@ describe("handleChannelAvatarHttpRequest", () => {
       expect(mocks.readMedia).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("rejects expired requester authority while avatar bytes are loading", async () => {
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    mocks.readMedia.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return { buffer: PNG_BYTES };
+    });
+    const pending = fetch(avatarRoute("agent:main:revoked-authority"));
+    try {
+      await entered.promise;
+      authorityCurrent = false;
+      release.resolve();
+      const response = await pending;
+      expect(response.status).toBe(401);
+      expect(response.headers.get("etag")).toBeNull();
+      expect(response.headers.get("content-type") ?? "").not.toMatch(/^image\//);
+    } finally {
+      release.resolve();
+      await pending;
+    }
+  });
 
   it("shares one cold load across concurrent GET and HEAD requests", async () => {
     const arrived = createDeferredCore();

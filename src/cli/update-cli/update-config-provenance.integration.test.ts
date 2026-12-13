@@ -11,6 +11,8 @@ import * as configIO from "../../config/io.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { POST_CORE_UPDATE_REQUESTED_CHANNEL_ENV } from "../../infra/update-post-core-context.js";
 import { createUpdateRun } from "../../infra/update-run-ledger.js";
+import type * as DoctorContractRegistry from "../../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../../plugins/doctor-contract-registry.test-fixtures.js";
 import { createPluginManifestRecordFixture } from "../../plugins/plugin-metadata.test-support.js";
 import * as pluginModuleLoader from "../../plugins/plugin-module-loader-cache.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -36,11 +38,18 @@ vi.mock("../../plugins/plugin-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/plugin-registry.js")>()),
   loadPluginManifestRegistryForPluginRegistry: () => manifest(),
 }));
-vi.mock("../../plugins/doctor-contract-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../plugins/doctor-contract-registry.js")>()),
-  listPluginDoctorLegacyConfigRules: () => [],
-  applyPluginDoctorCompatibilityMigrations: (config: OpenClawConfig) => ({ config, changes: [] }),
-}));
+vi.mock("../../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture()
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 // mock-isolation: Model cohort config mutations without installing plugin packages.
 vi.mock("../../plugins/update-cohort.js", () => ({
   convergePluginReleaseCohort: async ({ config }: { config: OpenClawConfig }) => {
@@ -213,13 +222,17 @@ it.each([
     [undefined, "beta" as const].map((requestedChannel) => ({ flow, requestedChannel })),
   ),
 ])(
-  "retains env refs through $flow (channel: $requestedChannel)",
+  "retains env refs and memory selections through $flow (channel: $requestedChannel)",
   async ({ flow, requestedChannel }) => {
     await withTempHome(async (home) => {
       controls.root = home;
       vi.stubEnv("UPDATE_PROVENANCE_TOKEN", "synthetic-before");
       vi.stubEnv(POST_CORE_UPDATE_REQUESTED_CHANNEL_ENV, requestedChannel);
+      const memory = {
+        search: { provider: "local", local: { modelPath: "hf:example/embedding.gguf" } },
+      };
       const prepared = await prepareConfig(home, {
+        memory,
         gateway: {
           mode: "local",
           ...(flow === "legacy" ? { bind: "localhost" } : {}),
@@ -293,6 +306,7 @@ it.each([
         ...(flow === "legacy" ? { bind: "loopback" } : { port: 19001 }),
       });
       expect(saved.update?.channel).toBe(requestedChannel);
+      expect(saved.memory).toEqual(memory);
       const after = await configIO.readConfigFileSnapshot();
       expect(after.sourceConfig.gateway?.auth?.token).toBe("synthetic-after");
     });

@@ -15,6 +15,7 @@ import { withSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.j
 import { schemaAdmission } from "../infra/sqlite-schema-admission.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { assertionSucceeds } from "../shared/assertion.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createPermitPool } from "../shared/permit-pool.js";
@@ -114,13 +115,6 @@ class AgentDatabaseStartupAdmission {
     return this.stopped;
   }
 
-  private startProgress(): void {
-    this.progressTimer ??= startAgentDatabasePreparationProgress(
-      this.pending,
-      () => this.publishingAgentId,
-    );
-  }
-
   /** Bootstrap reuses this startup's compatibility headers; writable opens retain admission. */
   prepareSchemaHeaders(env: NodeJS.ProcessEnv) {
     const prepared: PreparedSchemaHeaders = {
@@ -128,16 +122,16 @@ class AgentDatabaseStartupAdmission {
       headers: new Map(),
     };
     this.preparedSchemaHeaders = prepared;
-    return (pathname: string) =>
-      ({ version, writerAppVersion, agentSchemaMeta }: PreparedSchemaHeader) => {
-        if (
-          !this.stopped &&
-          this.preparedSchemaHeaders === prepared &&
-          version === OPENCLAW_AGENT_SCHEMA_VERSION
-        ) {
-          prepared.headers.set(pathname, { version, writerAppVersion, agentSchemaMeta });
-        }
-      };
+    return (pathname: string) => (header: PreparedSchemaHeader) => {
+      if (
+        !this.stopped &&
+        this.preparedSchemaHeaders === prepared &&
+        header.version >= OPENCLAW_AGENT_SCHEMA_VERSION &&
+        (header.minReader ?? header.version) <= OPENCLAW_AGENT_SCHEMA_VERSION
+      ) {
+        prepared.headers.set(pathname, header);
+      }
+    };
   }
 
   takePreparedSchemaHeaders(env: NodeJS.ProcessEnv) {
@@ -147,7 +141,9 @@ class AgentDatabaseStartupAdmission {
       const header = prepared?.headers.get(pathname);
       return !this.stopped &&
         prepared?.statePath === resolveOpenClawStateSqlitePath(env) &&
-        header?.version === supportedVersion
+        header !== undefined &&
+        header.version >= supportedVersion &&
+        (header.minReader ?? header.version) <= supportedVersion
         ? header
         : undefined;
     };
@@ -167,6 +163,10 @@ class AgentDatabaseStartupAdmission {
     if (schema && identity) {
       prepared.state = { identity, schemaAdmissionId: schema.admissionId };
     }
+  }
+
+  hasPreparedStateSchema(): boolean {
+    return this.preparedSchemaHeaders?.state !== undefined;
   }
 
   takePreparedStateSchema(env: NodeJS.ProcessEnv): (() => void) | undefined {
@@ -189,12 +189,7 @@ class AgentDatabaseStartupAdmission {
         throw new Error("Prepared startup state schema changed before source inspection");
       }
     };
-    try {
-      assertCurrent();
-      return assertCurrent;
-    } catch {
-      return undefined;
-    }
+    return assertionSucceeds(assertCurrent) ? assertCurrent : undefined;
   }
 
   /** Joins startup work already scheduled before a background consumer begins. */
@@ -334,7 +329,10 @@ class AgentDatabaseStartupAdmission {
         recovery.phaseStartedAt = now;
       };
       this.pending.set(agentId, recovery);
-      this.startProgress();
+      this.progressTimer ??= startAgentDatabasePreparationProgress(
+        this.pending,
+        () => this.publishingAgentId,
+      );
       refusals.push(refusal);
       log.info(refusal.reason, { agentId, paths });
       const witnesses = paths.map((pathname) => {
@@ -355,7 +353,7 @@ class AgentDatabaseStartupAdmission {
           withdraw?: () => void;
         } = {};
         let revokeReadAdmission: (() => void) | undefined;
-        const publicationComplete = createDeferredCore();
+        let publicationComplete = createDeferredCore();
         const releasePublication = () => {
           if (this.publishingAgentId === agentId) {
             this.publishingAgentId = undefined;
@@ -454,7 +452,10 @@ class AgentDatabaseStartupAdmission {
               await preparePendingAgentDatabase(refusal, preparationOptions, async () => {
                 await using prepared = new AsyncDisposableStack();
                 const input = { agentId, paths, env, signal: this.signal, assertCurrent, phase };
-                const publish = async () => {
+                const publish = async (ifMissing = false) => {
+                  if (ifMissing) {
+                    publicationComplete = createDeferredCore();
+                  }
                   phase("publication-wait");
                   const previous = this.publication;
                   this.publication = publicationComplete.promise;
@@ -464,7 +465,8 @@ class AgentDatabaseStartupAdmission {
                     this.publishingAgentId = agentId;
                     for (let attempt = 1; ; attempt++) {
                       try {
-                        preparation.withdraw = (await activation.publishAgent(input)) || undefined;
+                        const withdraw = await activation.publishAgent({ ...input, ifMissing });
+                        preparation.withdraw = withdraw || preparation.withdraw;
                         break;
                       } catch (error) {
                         const superseded =
@@ -490,7 +492,7 @@ class AgentDatabaseStartupAdmission {
                     }
                     phase("publication");
                     await assertNotDeleted();
-                    if (activation.captureReadAdmission) {
+                    if (activation.captureReadAdmission && !revokeReadAdmission) {
                       // Publish only prepared inputs. Sibling auth/model refreshes must see
                       // this agent before physical cleanup, which can stall independently.
                       revokeReadAdmission = publishPendingAgentDatabaseReadAdmission(refusal, {
@@ -510,6 +512,8 @@ class AgentDatabaseStartupAdmission {
                       releasePublication();
                       recovery.readReady = undefined;
                       readReady.resolve();
+                    } else if (ifMissing) {
+                      releasePublication();
                     }
                   } catch (error) {
                     // Refuse failed publication before cleanup can block its handoff.
@@ -588,6 +592,7 @@ class AgentDatabaseStartupAdmission {
                     if (preparation.recoverInputs) {
                       this.observation.registerInputRecovery(agentId, {
                         sessions: preparation.recoverInputs.sessions,
+                        deferred: preparation.recoverInputs.deferred,
                         completion: inputReady.promise,
                       });
                     }
@@ -599,6 +604,7 @@ class AgentDatabaseStartupAdmission {
                   await publish();
                 } else {
                   await assertNotDeleted();
+                  await publish(true);
                 }
               });
             },
@@ -662,6 +668,8 @@ class AgentDatabaseStartupAdmission {
             });
           }
         } finally {
+          // Published admission callbacks can retain this scope after recovery completes.
+          preparation.recoverInputs = undefined;
           finishInputs();
         }
         // End the admission borrow and publication turn before advisory repair.

@@ -851,4 +851,3 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

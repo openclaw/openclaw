@@ -7,6 +7,8 @@ export {
   resolveSlackWebClientOptions,
 } from "./src/client.js";
 
+export type SlackDmReplyTestApi = typeof import("./dm-reply.test-api.js");
+
 type SlackActions = typeof import("./src/actions.js");
 
 // Async imports keep Jiti from resolving the action graph on one deep synchronous stack.

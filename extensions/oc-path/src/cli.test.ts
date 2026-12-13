@@ -6,6 +6,7 @@
  */
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   closeSync,
   constants as fsConstants,
   openSync,
@@ -188,21 +189,23 @@ describe("openclaw path CLI", () => {
     },
   );
 
-  describe("resolve", () => {
-    it("CLI-R04 finds a leaf in yaml and prints it", async () => {
-      const { workspaceDir, filePath } = fileFixture("workflow.yaml");
-      writeFileSync(filePath, "name: inbox-triage\nsteps:\n  - id: fetch\n", "utf-8");
-      const rt = createTestRuntime();
-      await pathResolveCommand(
-        "oc://workflow.yaml/steps/0/id",
-        { cwd: workspaceDir, json: true },
-        rt,
-      );
-      expect(rt.exitCode).toBe(0);
-      const out = JSON.parse(stdoutText(rt));
-      expect(out).toMatchObject({ resolved: true, match: { kind: "leaf", valueText: "fetch" } });
-    });
+  it.each([
+    ["oc://alias", "settings.json"],
+    ["oc://settings.json", "snapshot.md"],
+  ])("resolves, finds and sets %s/count in a JSON --file named %s", async (address, name) => {
+    const { filePath: file } = fileFixture(name);
+    writeFileSync(file, '{"count":1}');
+    const rts = [createTestRuntime(), createTestRuntime(), createTestRuntime()] as const;
+    await pathResolveCommand(`${address}/count`, { file, json: true }, rts[0]);
+    await pathFindCommand(`${address}/*`, { file, json: true }, rts[1]);
+    await pathSetCommand(`${address}/count`, "2", { file, json: true, valueJson: true }, rts[2]);
+    expect(rts.map((rt) => rt.exitCode)).toEqual([0, 0, 0]);
+    expect(JSON.parse(stdoutText(rts[0])).match.valueText).toBe("1");
+    expect(JSON.parse(stdoutText(rts[1])).matches).toMatchObject([{ path: `${address}/count` }]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ count: 2 });
+  });
 
+  describe("resolve", () => {
     it("CLI-R02 returns 1 for not-found path", async () => {
       const { workspaceDir, filePath } = fileFixture("gateway.jsonc");
       writeFileSync(filePath, '{ "version": "1.0" }', "utf-8");
@@ -340,6 +343,25 @@ describe("openclaw path CLI", () => {
         });
       },
     );
+
+    it.each<[string, { json?: boolean; human?: boolean }]>([
+      ["json", { json: true }],
+      ["human", { human: true }],
+    ])("CLI-R06 reports an unreadable file inside the %s error envelope", async (_mode, mode) => {
+      const { workspaceDir } = fileFixture("missing.md");
+      const rt = createTestRuntime();
+      await pathResolveCommand("oc://missing.md/heading", { cwd: workspaceDir, ...mode }, rt);
+      const output = `${stdoutText(rt)}${stderrText(rt)}`;
+      expect(rt.exitCode).toBe(2);
+      expect(output).toContain("OC_PATH_FILE_UNREADABLE");
+      expect(output).toContain("ENOENT");
+      if (mode.json === true) {
+        expect(JSON.parse(stdoutText(rt))).toMatchObject({
+          ok: false,
+          error: { type: "cli_error", code: "OC_PATH_FILE_UNREADABLE" },
+        });
+      }
+    });
   });
 
   describe("set", () => {
@@ -559,6 +581,18 @@ describe("openclaw path CLI", () => {
           ok: false,
           reason: "wildcard-not-allowed",
           detail: "setOcPath requires a concrete path; use findOcPaths to enumerate matches first",
+        },
+      },
+      {
+        label: "an existing quoted Markdown frontmatter key",
+        file: "note.md",
+        before: '---\r\n"title": original\r\n---\r\nBody\r\n',
+        path: "oc://note.md/[frontmatter]/+title",
+        value: "new",
+        expected: {
+          ok: false,
+          reason: "type-mismatch",
+          detail: "frontmatter key 'title' already exists; use set, not insert",
         },
       },
       {
@@ -988,6 +1022,40 @@ describe("openclaw path CLI", () => {
       expect(out).toMatchObject({ ok: false, reason: "parse-error" });
       expect(readFileSync(filePath, "utf-8")).toBe(before);
     });
+
+    // Root and DAC-override containers ignore the 0o444 mode, so the write would
+    // succeed there; skip those the way root-memory-files.test.ts does. Windows keeps
+    // the case: 0o444 becomes the read-only attribute and fs.writeFile fails at open,
+    // and fs.rmSync chmods read-only entries before retrying its own cleanup.
+    const canDenyWrites = process.getuid?.() !== 0;
+    it.runIf(canDenyWrites).each<[string, { json?: boolean; human?: boolean }]>([
+      ["json", { json: true }],
+      ["human", { human: true }],
+    ])("CLI-S11 reports a failed write inside the %s error envelope", async (_mode, mode) => {
+      const { workspaceDir, filePath } = fileFixture("note.md");
+      const before = "---\nname: old\n---\n";
+      writeFileSync(filePath, before, "utf-8");
+      chmodSync(filePath, 0o444);
+      const rt = createTestRuntime();
+      await pathSetCommand(
+        "oc://note.md/[frontmatter]/name",
+        "new",
+        { cwd: workspaceDir, ...mode },
+        rt,
+      );
+      const output = `${stdoutText(rt)}${stderrText(rt)}`;
+      expect(rt.exitCode).toBe(2);
+      expect(output).toContain("OC_PATH_WRITE_FAILED");
+      expect(output).toContain("The file was left unchanged");
+      expect(output).not.toContain("restore it from a backup");
+      expect(readFileSync(filePath, "utf-8")).toBe(before);
+      if (mode.json === true) {
+        expect(JSON.parse(stdoutText(rt))).toMatchObject({
+          ok: false,
+          error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
+        });
+      }
+    });
   });
 
   describe("find", () => {
@@ -1037,32 +1105,40 @@ describe("openclaw path CLI", () => {
   });
 
   describe("emit", () => {
-    it.each([
-      ["comments", '// keep this comment\n{\n  "v": 1\n}\n'],
-      ["empty file", ""],
-    ])("CLI-E01 round-trips jsonc bytes verbatim: %s", async (_label, before) => {
-      const { filePath } = fileFixture("gateway.jsonc");
-      writeFileSync(filePath, before, "utf-8");
+    it.each(["human", "json"] as const)("refuses a lossy %s round-trip", async (mode) => {
+      const { filePath } = fileFixture("notes.md");
+      // Windows PowerShell Out-File writes UTF-16LE with a BOM by default.
+      const source = Buffer.from("\uFEFF# Meeting notes\r\n", "utf16le");
+      writeFileSync(filePath, source);
       const rt = createTestRuntime();
-      await pathEmitCommand(filePath, { json: true }, rt);
-      expect(rt.exitCode).toBe(0);
-      const out = JSON.parse(stdoutText(rt));
-      expect(out.kind).toBe("jsonc");
-      expect(out.bytes).toBe(before);
+      await pathEmitCommand(filePath, { [mode]: true }, rt);
+      expect(rt.exitCode).toBe(2);
+      if (mode === "json") {
+        expect(JSON.parse(stdoutText(rt))).toMatchObject({
+          ok: false,
+          error: { code: "OC_PATH_INPUT_NOT_UTF8" },
+        });
+      } else {
+        expect(stdoutText(rt)).toBe("");
+        expect(stderrText(rt)).toContain("OC_PATH_INPUT_NOT_UTF8");
+      }
+      expect(readFileSync(filePath)).toEqual(source);
     });
 
-    it.each([["sections", "## Tools\n- gh\n## Boundaries\n- never rm -rf\n"]])(
-      "CLI-E02 round-trips md verbatim: %s",
-      async (_label, before) => {
-        const { filePath } = fileFixture("AGENTS.md");
-        writeFileSync(filePath, before, "utf-8");
-        const rt = createTestRuntime();
-        await pathEmitCommand(filePath, { json: true }, rt);
-        expect(rt.exitCode).toBe(0);
-        const out = JSON.parse(stdoutText(rt));
-        expect(out.kind).toBe("md");
-        expect(out.bytes).toBe(before);
-      },
-    );
+    it.each([
+      ["gateway.jsonc", undefined, "jsonc", '// keep this comment\n{\n  "v": 1\n}\n'],
+      ["empty.jsonc", undefined, "jsonc", ""],
+      ["notes.md", undefined, "md", "\uFEFF# 東京 �\r\n"],
+      ["AGENTS.md", undefined, "md", "## Tools\n- gh\n## Boundaries\n- never rm -rf\n"],
+      ["snapshot.tmp", "original.json", "jsonc", '{"count":7}\n'],
+      ["snapshot.yaml", "original.json", "yaml", '{"count":7}\n'],
+    ] as const)("round-trips %s with the expected kind", async (name, declared, kind, bytes) => {
+      const { filePath } = fileFixture(name);
+      writeFileSync(filePath, bytes, "utf-8");
+      const rt = createTestRuntime();
+      await pathEmitCommand(declared ?? filePath, { json: true, file: declared && filePath }, rt);
+      expect(rt.exitCode).toBe(0);
+      expect(JSON.parse(stdoutText(rt))).toMatchObject({ kind, bytes });
+    });
   });
 });

@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs/promises";
 import {
   createServer,
@@ -37,13 +37,20 @@ import {
   deliveryQueueEntriesQuery,
   inflateDeliveryQueueRow,
 } from "../../../../src/infra/delivery-queue-sqlite-bound.js";
+import { resolveDeliveryQueueAttemptCount } from "../../../../src/infra/delivery-queue-sqlite.types.js";
 import { executeSqliteQuerySync } from "../../../../src/infra/kysely-sync.js";
 import { OUTBOUND_EXECUTABLE_QUEUE_NAMES } from "../../../../src/infra/outbound/delivery-queue-namespaces.js";
 import { projectOutboundDelivery } from "../../../../src/infra/outbound/delivery-queue-projection.js";
 import { withOpenClawStateDatabaseReadOnly } from "../../../../src/state/openclaw-state-db-readonly.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { readQaSubagentRuns } from "../../../helpers/qa-subagent-runs.js";
-import { listenLoopback } from "./gateway-recovery.test-support.js";
+import {
+  createRequestSummary,
+  deliveryErrorCode,
+  deliveryQueueDiagnostics,
+  rethrowWithDeliveryDiagnostics,
+} from "./delivery-diagnostics.test-support.js";
+import { listenLoopback, messageText } from "./gateway-recovery.test-support.js";
 
 const MODEL = "mock-openai/progress-fixture";
 const FINAL_MARKER = "TOOL-PROGRESS-FINAL";
@@ -200,7 +207,13 @@ async function injectProviderMessage(
 ) {
   const inbound = adapter.createInbound({
     input: {
-      conversation: { id: conversationId, kind: "group" },
+      conversation: {
+        id: conversationId,
+        kind:
+          adapter.manifest.provider === "slack" && conversationId.startsWith("D")
+            ? "direct"
+            : "group",
+      },
       senderId: adapter.manifest.provider === "slack" ? "U12345678" : "123456789012345679",
       text,
       ...(threadId ? { threadId } : {}),
@@ -253,10 +266,12 @@ async function startPresentationApi(
     rejectStop = false,
     clearOrigin,
     unidentifiedFinalMarker,
+    onAccepted,
   }: {
     rejectStop?: boolean;
     clearOrigin?: () => Promise<void>;
     unidentifiedFinalMarker?: string;
+    onAccepted?: (write: WireWrite) => void;
   } = {},
 ) {
   const manifest = adapter.manifest;
@@ -278,6 +293,7 @@ async function startPresentationApi(
           id,
           text: (readStringValue(message?.text ?? message?.content) ?? "").slice(0, 250),
         };
+        response.once("finish", () => onAccepted?.(wire));
       };
       const reply = (result: unknown, status = 200) => {
         response.writeHead(status, { "content-type": "application/json" });
@@ -741,6 +757,533 @@ describe("channel progress presentation through an isolated Gateway", () => {
     await runQaGatewayFixture(async () => {}, ...cleanups.splice(0).toReversed());
   });
 
+  it.each([
+    { name: "channel control", queued: false, compact: false, dm: false },
+    { name: "DM control", queued: false, compact: false, dm: true },
+    { name: "queued DM", queued: true, compact: false, dm: true },
+    { name: "compact DM", queued: false, compact: true, dm: true },
+  ])(
+    "proves first-reply routing: $name",
+    async ({ queued, compact, dm }) => {
+      const directory = await createDirectory("slack-first-", cleanups);
+      const { writes, adapter, api } = await createPresentationTransport(
+        "slack",
+        cleanups,
+        directory,
+      );
+      const requests: Array<Record<string, unknown>> = [];
+      let previewOffset = 0;
+      let nextControlTs: string | undefined;
+      let leadingResponse: PromiseWithResolvers<void> | undefined;
+      const inputMarker = /^FIRST-INPUT\[([a-z-]+)\]:/mu;
+      const channelId = dm ? "D12345678" : "C12345678";
+      const providerBaseUrl = await startProviderProxy(cleanups, async (request, response, raw) => {
+        const body = parseBody(raw);
+        if (request.url?.endsWith("/wait-preview")) {
+          await waitForFact(
+            () =>
+              writes
+                .slice(previewOffset)
+                .some(
+                  (write) =>
+                    write.route.endsWith("chat.postMessage") &&
+                    typeof write.body.text === "string" &&
+                    !write.body.text.startsWith("FIRST-"),
+                ),
+            "compact preview before acknowledgement",
+          );
+          response.writeHead(200).end("preview-ready");
+          return;
+        }
+        if (!request.url?.endsWith("/chat/completions")) {
+          response
+            .writeHead(200, { "content-type": "application/json" })
+            .end(JSON.stringify({ data: [] }));
+          return;
+        }
+        const messages = Array.isArray(body.messages) ? body.messages.map(asRecord) : [];
+        let label: string | undefined;
+        const sourceIndex = messages.findLastIndex((message) => {
+          if (message.role !== "user") {
+            return false;
+          }
+          label = messageText(message).match(inputMarker)?.[1];
+          return label !== undefined;
+        });
+        if (!label) {
+          throw new Error("missing Slack fixture input marker");
+        }
+        const toolResults = messages
+          .slice(sourceIndex + 1)
+          .filter((message) => message.role === "tool");
+        const toolNames = Array.isArray(body.tools)
+          ? body.tools.map((tool) => asRecord(asRecord(tool).function).name)
+          : [];
+        requests.push({ case: label, toolNames, toolResults });
+        if (label === "leading") {
+          await leadingResponse?.promise;
+        }
+        const needsAck = label !== "control" && label !== "next-control" && label !== "leading";
+        const sendProgressTool = compact && needsAck && toolResults.length === 0;
+        const sendTool =
+          needsAck &&
+          (toolResults.length === (compact ? 1 : 0) ||
+            (label === "duplicate-top" && toolResults.length === 1));
+        if (sendTool && !toolNames.includes("message")) {
+          throw new Error("message tool is not exposed: " + JSON.stringify(toolNames));
+        }
+        const id = "chatcmpl-slack-first-" + requests.length;
+        const chunk = (delta: Record<string, unknown>, finish_reason: string | null = null) => ({
+          id,
+          object: "chat.completion.chunk",
+          model: "progress-fixture",
+          choices: [{ index: 0, delta, finish_reason }],
+        });
+        const delta =
+          sendTool || sendProgressTool
+            ? {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: sendProgressTool
+                      ? "slack-first-progress"
+                      : toolResults.length === 1 && label === "duplicate-top"
+                        ? "slack-first-answer"
+                        : "slack-first-ack",
+                    type: "function",
+                    function: {
+                      name: sendProgressTool ? "exec" : "message",
+                      arguments: JSON.stringify(
+                        sendProgressTool
+                          ? {
+                              command:
+                                process.execPath +
+                                " -e " +
+                                JSON.stringify(
+                                  "fetch(" +
+                                    JSON.stringify(providerBaseUrl + "/wait-preview") +
+                                    ").then(r => r.text()).then(console.log)",
+                                ),
+                            }
+                          : {
+                              action: "send",
+                              channel: "slack",
+                              target: "channel:" + channelId,
+                              message:
+                                label === "duplicate" ||
+                                (label === "duplicate-top" && toolResults.length === 1)
+                                  ? "FIRST-FINAL-" + label
+                                  : "FIRST-ACK",
+                              final: false,
+                            },
+                      ),
+                    },
+                  },
+                ],
+              }
+            : { role: "assistant", content: "FIRST-FINAL-" + label };
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(
+          [chunk(delta), chunk({}, sendTool || sendProgressTool ? "tool_calls" : "stop")]
+            .map((event) => "data: " + JSON.stringify(event) + "\n\n")
+            .join("") + "data: [DONE]\n\n",
+        );
+      });
+      const owner = createQaGatewayChild();
+      cleanups.push(() => stopQaGatewayFixture(owner));
+      const gateway = await owner.start({
+        ...presentationGatewayOptions(adapter, api, providerBaseUrl),
+        mutateConfig: (config) => {
+          const configured = progressConfig(config, "slack", false, compact, compact);
+          configured.channels!.slack!.replyToMode = "first";
+          if (!compact) {
+            configured.channels!.slack!.streaming = { mode: "off", nativeTransport: false };
+          }
+          configured.channels!.slack!.replyToModeByChatType = { direct: "first" };
+          if (dm) {
+            configured.channels!.slack!.dmPolicy = "open";
+            configured.channels!.slack!.allowFrom = ["*"];
+          }
+          configured.messages!.queue = { byChannel: { slack: "followup" } };
+          configured.channels!.slack!.joinIntro = false;
+          const qa = configured.agents!.entries!.qa!;
+          qa.tools = { ...qa.tools, alsoAllow: [...(qa.tools?.alsoAllow ?? []), "message"] };
+          const modelProvider = configured.models!.providers!["mock-openai"]!;
+          modelProvider.api = "openai-completions";
+          for (const model of modelProvider.models) {
+            model.api = "openai-completions";
+            model.reasoning = false;
+          }
+          return configured;
+        },
+      });
+      cleanups.push(async () => leadingResponse?.resolve());
+      await waitForChannel(gateway, "slack", ["running"]);
+      const observations: Array<Record<string, unknown>> = [];
+      for (const label of [
+        "ack",
+        "control",
+        "thread",
+        ...(queued ? ["duplicate", "duplicate-top"] : []),
+      ]) {
+        previewOffset = writes.length;
+        if (queued) {
+          leadingResponse = Promise.withResolvers<void>();
+          const requestOffset = requests.length;
+          const first = await injectProviderMessage(
+            adapter,
+            "FIRST-INPUT[leading]: wait for the next request.",
+            channelId,
+          );
+          const firstEvent = asRecord(await first.json()).event;
+          asRecord(asRecord(firstEvent).event).channel_type = "im";
+          await deliverSlackEvent(adapter, gateway, firstEvent);
+          await waitForFact(
+            () => requests.slice(requestOffset).some((request) => request.case === "leading"),
+            "slow turn awaiting provider response",
+          );
+        }
+        const offset = writes.length;
+        const controlRoot = asRecord(
+          asRecord(observations.find((row) => row.case === "control" && row.posts)?.inbound).event,
+        ).ts;
+        const injected = await injectProviderMessage(
+          adapter,
+          label === "control"
+            ? "FIRST-INPUT[control]: give a final answer without tools."
+            : `FIRST-INPUT[${label}]: send a progress acknowledgement using message final false, then give the final answer.`,
+          channelId,
+          label === "thread" ? String(controlRoot) : undefined,
+        );
+        const event = asRecord(await injected.json()).event;
+        if (dm) {
+          asRecord(asRecord(event).event).channel_type = "im";
+        }
+        if (label === "control") {
+          const rejected = await fetch(gateway.baseUrl + "/slack/events", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-slack-request-timestamp": String(Math.floor(Date.now() / 1000)),
+              "x-slack-signature": "v0=" + "0".repeat(64),
+            },
+            body: JSON.stringify(event),
+          });
+          expect(rejected.status).toBeGreaterThanOrEqual(400);
+          observations.push({ invalidSignatureStatus: rejected.status });
+        }
+        await deliverSlackEvent(adapter, gateway, event);
+        if (queued) {
+          try {
+            await waitForFact(
+              () =>
+                writes
+                  .slice(offset)
+                  .some(
+                    (write) =>
+                      write.route.endsWith("reactions.add") &&
+                      write.body.timestamp === asRecord(asRecord(event).event).ts,
+                  ),
+              "second signed Slack input acknowledged while first response held",
+            );
+            if (label === "ack") {
+              const next = await injectProviderMessage(
+                adapter,
+                "FIRST-INPUT[next-control]: give a final answer without tools.",
+                channelId,
+              );
+              const nextEvent = asRecord(await next.json()).event;
+              asRecord(asRecord(nextEvent).event).channel_type = "im";
+              nextControlTs = String(asRecord(asRecord(nextEvent).event).ts);
+              await deliverSlackEvent(adapter, gateway, nextEvent);
+              await waitForFact(
+                () =>
+                  writes
+                    .slice(offset)
+                    .some(
+                      (write) =>
+                        write.route.endsWith("reactions.add") &&
+                        write.body.timestamp === nextControlTs,
+                    ),
+                "third signed input acknowledged while the first response is held",
+              );
+            }
+            expect(requests.at(-1)?.case).toBe("leading");
+            observations.push({ queuedWhileProviderHeld: label, inbound: event });
+          } finally {
+            leadingResponse?.resolve();
+            leadingResponse = undefined;
+          }
+        }
+        await waitForFact(
+          () =>
+            writes
+              .slice(offset)
+              .some(
+                (write) =>
+                  write.route.endsWith("chat.postMessage") &&
+                  write.body.text === "FIRST-FINAL-" + label &&
+                  Boolean(write.accepted),
+              ),
+          "final wire write for " + label,
+        );
+        if (queued && label === "ack") {
+          await waitForFact(
+            () =>
+              writes
+                .slice(offset)
+                .some(
+                  (write) =>
+                    write.route.endsWith("chat.postMessage") &&
+                    write.body.text === "FIRST-FINAL-next-control" &&
+                    Boolean(write.accepted),
+                ),
+            "second queued input final",
+          );
+        }
+        if (label === "duplicate" || label === "duplicate-top") {
+          await waitForFact(
+            () =>
+              requests.some(
+                (request) =>
+                  request.case === label &&
+                  (request.toolResults as unknown[]).length === (label === "duplicate-top" ? 2 : 1),
+              ),
+            "ordinary final provider execution after the equal-text tool send",
+          );
+        }
+        await waitForFact(async () => {
+          const sessions = (await listSessions(gateway)).filter(
+            (session) => dm || String(session.key).includes(":slack:"),
+          );
+          return sessions.length > 0 && sessions.every((session) => session.hasActiveRun === false);
+        }, "turn settlement for " + label);
+        const posts = writes
+          .slice(offset)
+          .filter(
+            (write) =>
+              write.route.endsWith("chat.postMessage") &&
+              (write.body.text === "FIRST-ACK" || write.body.text === "FIRST-FINAL-" + label),
+          );
+        observations.push({ case: label, inbound: event, posts, wire: writes.slice(offset) });
+      }
+      const output = {
+        queued,
+        compact,
+        dm,
+        source: "real isolated Gateway and signed HTTP events; synthetic Slack and model endpoints",
+        observations,
+        requests,
+      };
+      console.log("SLACK-FIRST-PROOF " + JSON.stringify(output));
+      const control = observations.find((row) => row.case === "control" && row.posts)!;
+      const ack = observations.find((row) => row.case === "ack" && row.posts)!;
+      const controlPosts = control.posts as WireWrite[];
+      const ackPosts = ack.posts as WireWrite[];
+      expect(controlPosts).toHaveLength(1);
+      expect(controlPosts[0]?.body.thread_ts).toBeTruthy();
+      expect(ackPosts.map((post) => post.body.text)).toEqual(["FIRST-ACK", "FIRST-FINAL-ack"]);
+      expect(ackPosts[0]?.body.thread_ts).toBeTruthy();
+      expect(
+        requests.some(
+          (request) => request.case === "ack" && (request.toolResults as unknown[]).length > 0,
+        ),
+      ).toBe(true);
+      const thread = observations.find((row) => row.case === "thread" && row.posts)!;
+      const threadPosts = thread.posts as WireWrite[];
+      expect(threadPosts.map((post) => post.body.text)).toEqual([
+        "FIRST-ACK",
+        "FIRST-FINAL-thread",
+      ]);
+      expect(
+        threadPosts.every((post) => post.body.thread_ts === controlPosts[0]?.body.thread_ts),
+      ).toBe(true);
+      if (compact) {
+        expect(
+          (ack.wire as WireWrite[]).some(
+            (write) =>
+              write.route.endsWith("chat.postMessage") && String(write.body.text).includes("Exec"),
+          ),
+        ).toBe(true);
+      }
+      if (queued) {
+        const nextFinal = (ack.wire as WireWrite[]).find(
+          (write) =>
+            write.route.endsWith("chat.postMessage") &&
+            write.body.text === "FIRST-FINAL-next-control" &&
+            Boolean(write.accepted),
+        );
+        expect(nextFinal?.body.thread_ts).toBe(nextControlTs);
+        const duplicate = observations.find((row) => row.case === "duplicate" && row.posts)!;
+        const duplicatePosts = (duplicate.posts as WireWrite[]).filter((post) => post.accepted);
+        expect(duplicatePosts.map((post) => post.body.text)).toEqual(["FIRST-FINAL-duplicate"]);
+        expect(duplicatePosts[0]?.body.thread_ts).toBe(
+          asRecord(asRecord(duplicate.inbound).event).ts,
+        );
+        const duplicateTop = observations.find((row) => row.case === "duplicate-top" && row.posts)!;
+        const topPosts = (duplicateTop.posts as WireWrite[]).filter((post) => post.accepted);
+        expect(topPosts.map((post) => post.body.text)).toEqual([
+          "FIRST-ACK",
+          "FIRST-FINAL-duplicate-top",
+        ]);
+        expect(topPosts[0]?.body.thread_ts).toBeTruthy();
+        expect(topPosts[1]?.body.thread_ts).toBeUndefined();
+      }
+      expect(ackPosts[1]?.body.thread_ts).toBeUndefined();
+    },
+    180_000,
+  );
+
+  it("posts the final outside a partial preview thread after a message-tool acknowledgement", async () => {
+    const directory = await createDirectory("slack-partial-preack-", cleanups);
+    const accepted = new EventEmitter();
+    const previewText =
+      "PREACK-MODEL-TEXT: I am checking the requested work before acknowledgement.";
+    const ackText = "PREACK-TOOL-ACK";
+    const finalText = "PREACK-ORDINARY-FINAL";
+    let toolReceipt: Record<string, unknown> | undefined;
+    const { writes, adapter, api } = await createPresentationTransport(
+      "slack",
+      cleanups,
+      directory,
+      {
+        onAccepted: (write) => {
+          if (write.accepted?.text === previewText) {
+            accepted.emit("preview", write);
+          }
+        },
+      },
+    );
+    const providerBaseUrl = await startProviderProxy(cleanups, async (request, response, raw) => {
+      if (!request.url?.endsWith("/chat/completions")) {
+        response.writeHead(200, { "content-type": "application/json" }).end('{"data":[]}');
+        return;
+      }
+      const body = parseBody(raw);
+      const messages = Array.isArray(body.messages) ? body.messages.map(asRecord) : [];
+      const toolResults = messages.filter((message) => message.role === "tool");
+      const chunk = (delta: Record<string, unknown>, finish_reason: string | null = null) =>
+        `data: ${JSON.stringify({
+          id: `chatcmpl-preack-${toolResults.length}`,
+          object: "chat.completion.chunk",
+          model: "progress-fixture",
+          choices: [{ index: 0, delta, finish_reason }],
+        })}\n\n`;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (toolResults.length === 0) {
+        const previewAccepted = once(accepted, "preview", { signal: AbortSignal.timeout(30_000) });
+        response.write(chunk({ role: "assistant", content: previewText }));
+        await previewAccepted;
+        response.end(
+          chunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: "preack-message-tool",
+                type: "function",
+                function: {
+                  name: "message",
+                  arguments: JSON.stringify({
+                    action: "send",
+                    channel: "slack",
+                    target: "channel:D12345678",
+                    message: ackText,
+                    final: false,
+                  }),
+                },
+              },
+            ],
+          }) +
+            chunk({}, "tool_calls") +
+            "data: [DONE]\n\n",
+        );
+        return;
+      }
+      toolReceipt = parseBody(messageText(toolResults[0]!));
+      response.end(
+        chunk({ role: "assistant", content: finalText }) + chunk({}, "stop") + "data: [DONE]\n\n",
+      );
+    });
+    const owner = createQaGatewayChild();
+    cleanups.push(() => stopQaGatewayFixture(owner));
+    const gateway = await owner.start({
+      ...presentationGatewayOptions(adapter, api, providerBaseUrl),
+      mutateConfig: (config) => {
+        const configured = progressConfig(config, "slack", false, true);
+        const slack = configured.channels!.slack!;
+        slack.replyToMode = "first";
+        slack.replyToModeByChatType = { direct: "first" };
+        slack.streaming = { mode: "partial", nativeTransport: false };
+        slack.dmPolicy = "open";
+        slack.allowFrom = ["*"];
+        slack.joinIntro = false;
+        const qa = configured.agents!.entries!.qa!;
+        delete qa.identity;
+        qa.tools = { ...qa.tools, alsoAllow: [...(qa.tools?.alsoAllow ?? []), "message"] };
+        const provider = configured.models!.providers!["mock-openai"]!;
+        provider.api = "openai-completions";
+        for (const model of provider.models) {
+          model.api = "openai-completions";
+          model.reasoning = false;
+        }
+        return configured;
+      },
+    });
+    await waitForChannel(gateway, "slack", ["running"]);
+    const injected = await injectProviderMessage(
+      adapter,
+      "Show your model-text preamble, then use message(action=send, final=false) for a brief acknowledgement, then return a distinct ordinary final answer.",
+      "D12345678",
+    );
+    const event = asRecord(await injected.json()).event;
+    const inbound = asRecord(asRecord(event).event);
+    inbound.channel_type = "im";
+    await deliverSlackEvent(adapter, gateway, event);
+    await waitForFact(
+      () => writes.some((write) => write.accepted?.text === finalText),
+      "accepted distinct ordinary final",
+    );
+    await waitForFact(async () => {
+      const sessions = await listSessions(gateway);
+      return sessions.length > 0 && sessions.every((session) => session.hasActiveRun === false);
+    }, "partial preack turn settlement");
+    console.log(
+      "SLACK-PARTIAL-PREACK-PROOF " +
+        JSON.stringify({
+          event,
+          toolReceipt,
+          writes,
+          remainingMessages: [...api.messages.entries()],
+        }),
+    );
+    const preview = writes.find((write) => write.accepted?.text === previewText);
+    const ack = writes.find(
+      (write) => write.route === "/api/chat.postMessage" && write.accepted?.text === ackText,
+    );
+    expect(preview).toBeDefined();
+    expect(ack).toBeDefined();
+    expect(writes.indexOf(preview!)).toBeLessThan(writes.indexOf(ack!));
+    expect(preview?.body.thread_ts).toBe(inbound.ts);
+    expect(ack?.body.thread_ts).toBe(inbound.ts);
+    expect(toolReceipt).toMatchObject({
+      deliveryStatus: "sent",
+      result: {
+        receipt: {
+          primaryPlatformMessageId: ack?.accepted?.id,
+          threadId: inbound.ts,
+        },
+      },
+    });
+    const finals = [...api.messages.values()].filter((message) => message.text === finalText);
+    expect(finals).toHaveLength(1);
+    const finalCreation = writes.find(
+      (write) => write.route === "/api/chat.postMessage" && write.accepted?.id === finals[0]!.ts,
+    );
+    expect(finalCreation).toBeDefined();
+    expect(finalCreation?.body.thread_ts).toBeUndefined();
+  }, 150_000);
+
   it("retires unphased Slack previews across tool-only assistant messages", async () => {
     const directory = await createDirectory("slack-preview-", cleanups);
     const { writes, adapter, api } = await createPresentationTransport(
@@ -841,12 +1384,15 @@ describe("channel progress presentation through an isolated Gateway", () => {
     expect(remainingMessages).toEqual([finalText]);
     const modelRequests = (await fs.readFile(requestLog, "utf8")).trim().split("\n").map(parseBody);
     // The shared provider log also records requests outside Chat Completions.
-    const toolResultCounts = modelRequests.flatMap((request) =>
-      Array.isArray(request.messages)
-        ? [request.messages.map(asRecord).filter((message) => message.role === "tool").length]
-        : [],
+    const chats = modelRequests.flatMap((request) =>
+      Array.isArray(request.messages) ? [request.messages.map(asRecord)] : [],
     );
+    const toolResultCounts = chats.map(
+      (messages) => messages.filter((message) => message.role === "tool").length,
+    );
+    // A direct tool turn ends at its answer: no hidden completion check, no repeated tool.
     expect(toolResultCounts).toEqual([0, 1, 2]);
+    expect(chats.at(-1)?.at(-1)?.role).toBe("tool");
   }, 120_000);
 
   it("records suppressed Slack announcements without claiming delivery", async () => {
@@ -855,6 +1401,7 @@ describe("channel progress presentation through an isolated Gateway", () => {
     const deliveredMarker = "QA-SUBAGENT-TERMINAL-RESTART-OK";
     const observerModel = "mock-openai/observer-failure-fixture";
     const pluginId = "qa-announce-suppression";
+    const suppressionLog = "QA Slack announcement cancelled by fixture policy";
     const pluginDir = path.join(directory, pluginId);
     await writePluginManifest(pluginDir, pluginId);
     await fs.writeFile(
@@ -862,8 +1409,11 @@ describe("channel progress presentation through an isolated Gateway", () => {
       `module.exports = {
       id: ${JSON.stringify(pluginId)},
       register(api) {
-        api.on("message_sending", (event) => event.content.includes(${JSON.stringify(cancelledMarker)})
-          ? { cancel: true, cancelReason: "synthetic announcement policy" } : undefined);
+        api.on("message_sending", (event) => {
+          if (!event.content.includes(${JSON.stringify(cancelledMarker)})) return;
+          api.logger.info(${JSON.stringify(suppressionLog)});
+          return { cancel: true, cancelReason: "synthetic announcement policy" };
+        });
       }
     };`,
     );
@@ -1025,7 +1575,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
               sessionKey: run.requesterSessionKey,
               status: run.execution.status,
               deliveryStatus: run.delivery?.status,
-              error: run.delivery?.lastError,
             }
           : undefined;
         return (
@@ -1034,13 +1583,10 @@ describe("channel progress presentation through an isolated Gateway", () => {
         );
       }, `settled ${caseName} task`);
       tasks.push(terminalTask!);
-      expect(terminalTask?.deliveryStatus, JSON.stringify(terminalTask)).toBe(
-        caseName === "visible" ? "failed" : "delivered",
-      );
+      // Child-result settlement is not evidence of a visible channel send.
+      expect(terminalTask?.deliveryStatus, JSON.stringify(terminalTask)).toBe("delivered");
       if (caseName === "visible") {
-        expect(terminalTask?.error, JSON.stringify(terminalTask)).toContain(
-          "cancelled_by_message_sending_hook",
-        );
+        await waitForFact(() => gateway.logs().includes(suppressionLog), "Slack suppression hook");
       }
       // Delivery settlement does not join the final observer digest. Wait before
       // admitting another turn on this session so its failure cannot be dropped.
@@ -1074,7 +1620,7 @@ describe("channel progress presentation through an isolated Gateway", () => {
     expect(new Set(observerEvents.map((event) => event.runId)).size).toBeGreaterThanOrEqual(2);
   }, 240_000);
 
-  it("retains ambiguous Discord announcement custody after an unidentified send", async () => {
+  it("settles a consumed child result while Discord tracks an unidentified send", async () => {
     const directory = await createDirectory("discord-announce-", cleanups);
     const marker = "QA-SUBAGENT-TERMINAL-VISIBLE-OK";
     const { writes, adapter, api } = await createPresentationTransport(
@@ -1193,8 +1739,11 @@ describe("channel progress presentation through an isolated Gateway", () => {
     });
     let task: ReturnType<typeof readQaSubagentRuns>[number] | undefined;
     let taskRuns: ReturnType<typeof readQaSubagentRuns> = [];
-    let queued: { recoveryState?: string; lastError?: string } | undefined;
-    let delivery: { status?: string; disposition?: string } | undefined;
+    let sawUnidentifiedSendInQueue = false;
+    let delivery: NonNullable<typeof task>["delivery"];
+    const settlementHistory: Array<{ at: number; state: object }> = [];
+    let lastSettlementState: string | undefined;
+    const observedQueueIds = new Set<string>();
     await waitForChannel(gateway, "discord", ["connected"]);
     const injected = await injectProviderMessage(
       adapter,
@@ -1233,19 +1782,81 @@ describe("channel progress presentation through an isolated Gateway", () => {
           entry.channel === "discord" &&
           entry.lastError === "platform send returned no delivery identity",
       );
-      queued = pending;
+      // Transport recovery can reconcile the queue row independently of child settlement.
+      sawUnidentifiedSendInQueue ||= pending?.recoveryState === "unknown_after_send";
+      // Keep IDs from before the send becomes ambiguous, so a later
+      // compacted receipt can still be matched after it loses its session key.
+      for (const row of pendingRows) {
+        if (
+          observedQueueIds.size < 6 &&
+          row.channel === "discord" &&
+          (row === pending ||
+            row.session?.key === requesterKey ||
+            (childSessionKey && row.session?.key === childSessionKey))
+        ) {
+          observedQueueIds.add(row.id);
+        }
+      }
+      // Reuse the existing poll's observations, including transitions that may
+      // disappear from committed state before the deadline.
+      const state = {
+        execution: task?.execution.status ?? "unobserved",
+        delivery: delivery?.status,
+        disposition: delivery?.disposition,
+        attempts: run?.delivery?.attemptCount,
+        requesterDelivery: run?.delivery?.requesterDelivery?.state,
+        requesterVisibleFinal: Boolean(run?.delivery?.requesterVisibleFinal),
+        errorCode: deliveryErrorCode(run?.delivery?.lastError),
+        queue: pending && {
+          id: pending.id,
+          state: pending.recoveryState,
+          attempts: resolveDeliveryQueueAttemptCount(pending),
+          leaseOwnerPresent: Boolean(pending.producerClaimId || pending.platformSendAttemptId),
+          errorCode: deliveryErrorCode(pending.lastError),
+        },
+      };
+      const serialized = JSON.stringify(state);
+      if (serialized !== lastSettlementState) {
+        lastSettlementState = serialized;
+        settlementHistory.push({ at: Date.now(), state });
+        if (settlementHistory.length > 5) {
+          settlementHistory.splice(1, 1);
+        }
+      }
       return (
         task?.execution.status === "terminal" &&
-        delivery?.disposition === "ambiguous" &&
-        Boolean(queued) &&
-        gateway.logs().includes("automatic completion delivery could not be confirmed")
+        delivery?.status === "delivered" &&
+        delivery.requesterDelivery?.state === "consumed" &&
+        sawUnidentifiedSendInQueue
       );
-    }, "ambiguous announcement settlement");
-    expect(delivery?.status).toBe("pending");
+    }, "child settlement and unidentified Discord send").catch((error: unknown) =>
+      rethrowWithDeliveryDiagnostics(error, () => {
+        const requests = createRequestSummary();
+        for (const { method, route } of writes) {
+          const operation = /\/channels\/\d+\/(messages|typing)(?=[/?]|$)/u.exec(route)?.[1];
+          requests.record(method, operation ? `/channels/:id/${operation}` : "/other");
+        }
+        const taskQueueId = task?.delivery?.queueId;
+        return {
+          taskRunId,
+          requesterSettledBeforeWorker,
+          parentAcknowledged,
+          completions,
+          unidentifiedSends: writes.filter((write) => write.identityOmitted).length,
+          sawUnidentifiedSendInQueue,
+          settlementHistory,
+          requests: requests.snapshot(),
+          ...deliveryQueueDiagnostics(
+            gateway,
+            childSessionKey ? [requesterKey, childSessionKey] : [requesterKey],
+            [...observedQueueIds, ...(taskQueueId ? [taskQueueId] : [])],
+          ),
+        };
+      }),
+    );
     expect(requesterSettledBeforeWorker).toBe(true);
     expect(parentAcknowledged).toBe(true);
     expect(taskRuns).toHaveLength(1);
-    expect(queued?.recoveryState).toBe("unknown_after_send");
     expect(writes.filter((write) => write.identityOmitted)).toHaveLength(1);
     expect(
       [...api.messages.values()].filter((message) =>
@@ -1399,7 +2010,14 @@ describe("channel progress presentation through an isolated Gateway", () => {
       expect(progressText).toContain(HEADLINE);
       const slackCard = channel === "slack" && !native && !compact;
       const expectedToolRow = slackCard ? slackCardToolRow : toolRow;
-      if (!tools) {
+      if (!tools && channel === "slack" && native) {
+        // The quiet native card's one work-summary row names the current
+        // activity; tool calls get no rows of their own.
+        const ownRows = progressWrites
+          .flatMap(({ body }) => readChunks(body.chunks))
+          .filter((chunk) => chunk.type === "task_update" && chunk.id !== "openclaw_summary");
+        expect(JSON.stringify(ownRows)).not.toMatch(expectedToolRow);
+      } else if (!tools) {
         expect(progressText).not.toMatch(expectedToolRow);
       } else if (channel !== "slack" || !native) {
         expect(progressText).toMatch(expectedToolRow);
@@ -1448,10 +2066,14 @@ describe("channel progress presentation through an isolated Gateway", () => {
         .filter((chunk) => chunk.type === "task_update");
       if (channel === "slack" && native) {
         // Detailed cards give the exec call its own task row; quiet cards keep
-        // one stable summary row. Both complete with the turn.
-        expect(tasks.some((task) => nativeToolTitle.test(readStringValue(task.title) ?? ""))).toBe(
-          tools,
+        // one stable summary row (it may name the running tool). Both
+        // complete with the turn.
+        const toolRows = tasks.filter(
+          (task) =>
+            task.id !== "openclaw_summary" &&
+            nativeToolTitle.test(readStringValue(task.title) ?? ""),
         );
+        expect(toolRows.length > 0).toBe(tools);
         if (tools) {
           const startedTaskIndex = tasks.findIndex(
             (task) =>

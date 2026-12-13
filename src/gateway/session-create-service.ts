@@ -41,7 +41,7 @@ import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { recordSessionCreated } from "../sessions/session-created.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
-import { resolveCreatorSandbox } from "./operator-role-policy.js";
+import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "./operator-role-policy.js";
 import {
   prepareSessionCreateFilesystemRoot,
   prepareSessionForkFilesystemRoot,
@@ -65,16 +65,16 @@ import {
 import { prepareGatewaySessionFork } from "./session-create-fork.js";
 import {
   inheritSessionCreateParentFields,
+  isStandaloneSessionCreate,
   prepareSessionCreateParent,
   resolveSessionCreateInheritance,
-  resolveSessionCreateRoot,
-  resolveSessionCreateSpawnPolicy,
+  resolveSpawnPolicy,
 } from "./session-create-inheritance.js";
 import {
   resolveSessionCreateTrustedOwners,
   validateFreshSessionConstraints,
   validateSessionCreateTarget,
-  withInitialAssistantTranscript,
+  withInitialSessionTranscript,
 } from "./session-create-initial-assistant.js";
 import { buildDashboardSessionKey, resolveSessionCreateTargetKey } from "./session-create-key.js";
 import { buildSessionCreateLifecycleTargets } from "./session-create-lifecycle-targets.js";
@@ -96,7 +96,7 @@ import type {
 } from "./session-create-service.types.js";
 import { prepareSessionCreationSharing } from "./session-create-sharing.js";
 import {
-  authorizeSessionCreationRequest,
+  authorizeSessionSourceCreation,
   guardSessionSourceCreation,
 } from "./session-create-source-access.js";
 import {
@@ -116,7 +116,6 @@ import {
   rollbackGatewaySessionPreparation,
 } from "./session-lifecycle-preparation.js";
 import { loadSessionLifecycleRuntime } from "./session-lifecycle-runtime-loader.js";
-import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { prepareSessionPublicShareGrant } from "./session-publication-grant.js";
 import * as sessionAgent from "./session-request-agent.js";
 import {
@@ -185,24 +184,17 @@ async function createGatewaySessionInScope(
   // Fresh account authority covers title generation and resource preparation,
   // not just the final row. An inherited parent pin is not a new selection.
   let validateRuntimeSelection: (() => ErrorShape | undefined) | undefined;
+  let validateVisibility: (() => ErrorShape | undefined) | undefined;
   let validateCreationSharing: (() => ErrorShape | undefined) | undefined;
   let releaseRuntimeSelection: (() => void) | undefined;
-  const assertCreationCurrent = resolveSessionCreationCommitGuard(params, {
+  const commitGuard = resolveSessionCreationCommitGuard(params, {
     readOperatorAuthority: () => operatorAuthority,
     assertPreparedTargetCurrent: () => assertPreparedTargetCurrent?.(),
     validateSelection: () => validateRuntimeSelection?.(),
+    isCreationCommitted: () => createdTargetCommitted,
+    assertPermissionDefaultCurrent: () => assertPermissionDefaultCurrent?.(),
+    validateVisibility: () => validateVisibility?.() ?? validateCreationSharing?.(),
   });
-  const commitGuard = () => {
-    assertCreationCurrent?.();
-    if (!createdTargetCommitted) {
-      assertPermissionDefaultCurrent?.();
-    }
-    // Creation restrictions end at commit; a later policy change cannot block this chat's turn.
-    const error = !createdTargetCommitted && validateCreationSharing?.();
-    if (error) {
-      throw new SessionMutationAuthorizationChangedError(error);
-    }
-  };
   commitGuard?.();
   const displayName = truncateUtf16Safe(params.displayName?.trim() ?? "", 500).trimEnd();
   const label = normalizeOptionalString(params.label);
@@ -361,13 +353,12 @@ async function createGatewaySessionInScope(
       return initializingSessionFailure();
     }
   }
-  const { standalone: standaloneRoot, mainParentSessionKey: dashboardParentSessionKey } =
-    resolveSessionCreateRoot(params, {
-      parentSessionKey,
-      incognito,
-      targetSessionKey,
-      mainSessionKey: resolveAgentMainSessionKey({ cfg: params.cfg, agentId }),
-    });
+  const standaloneRoot = isStandaloneSessionCreate(params, {
+    parentSessionKey,
+    incognito,
+    targetSessionKey,
+    mainSessionKey: resolveAgentMainSessionKey({ cfg: params.cfg, agentId }),
+  });
 
   const authorityTargets = params.operatorAuthority
     ? [
@@ -439,7 +430,7 @@ async function createGatewaySessionInScope(
     params.emitCommandHooks === true ||
     params.fork === true ||
     params.authorizedPluginId !== undefined;
-  const spawnToolPolicy = resolveSessionCreateSpawnPolicy(params, canonicalParentSessionKey);
+  const spawnToolPolicy = resolveSpawnPolicy(params, canonicalParentSessionKey, parentSessionEntry);
   const createChildSession = async (): Promise<GatewaySessionCommitResult> => {
     commitGuard?.();
     if (preparedCreation) {
@@ -537,6 +528,7 @@ async function createGatewaySessionInScope(
       target,
       initialTargetEntry?.sessionId,
       targetLifecycleIdentities,
+      operatorAuthority,
     );
     commitGuard?.();
     if (!targetRead.ok) {
@@ -579,7 +571,7 @@ async function createGatewaySessionInScope(
       !params.prepareLifecycle &&
       !params.pendingWorktree &&
       !params.pendingProjectGitUrl
-        ? prepareSessionForkFilesystemRoot({
+        ? await prepareSessionForkFilesystemRoot({
             cfg: params.cfg,
             parent: currentParentSessionEntry,
             targetAgentId: target.agentId,
@@ -587,6 +579,7 @@ async function createGatewaySessionInScope(
             sandboxRequired,
           })
         : undefined;
+    commitGuard();
     if (forkWorkspace && !forkWorkspace.ok) {
       return { ok: false, error: forkWorkspace.error };
     }
@@ -595,7 +588,7 @@ async function createGatewaySessionInScope(
     // The parent lock has resolved inherited policy; validate direct roots before binding
     // a child or allowing transcript/baseline preparation to process the selected checkout.
     if (sandboxRequired && requestedRoot && !params.execNode) {
-      const root = prepareSessionCreateFilesystemRoot({
+      const root = await prepareSessionCreateFilesystemRoot({
         cfg: params.cfg,
         enforceSandboxContainment: true,
         sandboxRequired,
@@ -604,6 +597,7 @@ async function createGatewaySessionInScope(
         sessionKey: target.canonicalKey,
         targetAgentId: target.agentId,
       });
+      commitGuard();
       if (!root.ok) {
         return { ok: false, error: root.error };
       }
@@ -665,7 +659,17 @@ async function createGatewaySessionInScope(
         // This callback owns generated and explicit keys alike; no existing row
         // is the canonical signal that this request will actually create one.
         if (!existingEntry) {
-          const creationError = authorizeSessionCreationRequest(params, target);
+          const creationError =
+            authorizeSessionSourceCreation(params, target.canonicalKey) ??
+            authorizeGatewaySessionCreation({
+              cfg: params.cfg,
+              agentId: target.agentId,
+              ...(operatorAuthority
+                ? { authority: operatorAuthority }
+                : params.operatorRoleActor
+                  ? { actor: params.operatorRoleActor }
+                  : { profileId: params.requestingOperatorProfileId }),
+            });
           if (creationError) {
             return { ok: false, error: creationError };
           }
@@ -698,6 +702,16 @@ async function createGatewaySessionInScope(
           return sharing;
         }
         const { visibility, creationAccess } = sharing;
+        if (!existingEntry && visibility.value) {
+          validateVisibility = () => {
+            const current = resolveSessionCreateVisibility(
+              { ...params, sessionKey: target.canonicalKey },
+              undefined,
+              currentParentSessionEntry,
+            );
+            return current.ok ? undefined : current.error;
+          };
+        }
         validateCreationSharing = sharing.validate;
         // Adoption of an existing key must not stamp provenance or emit a
         // `created` event; only a genuinely new row is a node creation.
@@ -722,6 +736,8 @@ async function createGatewaySessionInScope(
           isLabelInUse: () => labelInUse,
           storeKey: target.canonicalKey,
           agentId: target.agentId,
+          recordFullAccessConsent:
+            params.recordFullAccessConsent === true && params.permissionMode === "full",
           preparedSessionRoot: sessionRoot,
           preparedAgentRuntime: catalogAgentRuntime,
           patch: buildSessionCreateSettingsPatch(
@@ -883,12 +899,12 @@ async function createGatewaySessionInScope(
             parent: currentParentSessionEntry,
             overrides: params,
             newExplicitChild: createdNewEntry && Boolean(canonicalParentSessionKey),
-            newDashboardRoot: newStandaloneRoot && Boolean(dashboardParentSessionKey),
+            newStandaloneRoot,
             newOperatorRoot: newStandaloneRoot && creation?.via === "operator",
             selectedModel: initializedEntry.modelOverride,
           }),
           ...buildSessionParentLink({
-            parentSessionKey: explicitParentSessionKey ?? dashboardParentSessionKey,
+            parentSessionKey: explicitParentSessionKey,
             parent: canonicalParentSessionKey ? currentParentSessionEntry : undefined,
             captureSpawnAuthority:
               createdNewEntry && params.creation?.via === "spawn" && Boolean(spawnToolPolicy),
@@ -956,12 +972,14 @@ async function createGatewaySessionInScope(
           entry.publicShare = prepareSessionPublicShareGrant(entry, target.canonicalKey);
         }
         if (params.fork !== true) {
-          return withInitialAssistantTranscript(
-            patched,
-            entry,
-            params.initialAssistantMessage,
-            runtimeCwd,
-          );
+          const prepared = withInitialSessionTranscript(patched, entry, params, {
+            cwd: runtimeCwd,
+            isNew: createdNewEntry,
+          });
+          if (params.beforeCreateCommit) {
+            await params.beforeCreateCommit(prepared.entry, createdNewEntry);
+          }
+          return prepared;
         }
         if (!canonicalParentSessionKey || !currentParentSessionEntry || !parentSessionTarget) {
           return unavailableSessionRequest("failed to resolve parent session for fork");
@@ -984,7 +1002,7 @@ async function createGatewaySessionInScope(
           ? { certifyNotCommitted: true as const }
           : {}),
         creationOperation: params.creationOperation,
-        label,
+        label: creation?.via === "spawn" && creation.unclaimedLabel ? undefined : label,
         ...(params.initialEntry
           ? {
               activeSessionKey: target.canonicalKey,
@@ -1120,8 +1138,8 @@ async function createGatewaySessionInScope(
       agentId: target.agentId,
       entry: projectPublicSessionEntry(created.entry),
       resolved: {
-        modelProvider: selectedModel.provider,
-        model: selectedModel.model,
+        modelProvider: selectedModel?.provider,
+        model: selectedModel?.model,
       },
       resetExisting: false,
     };
@@ -1184,4 +1202,3 @@ async function createGatewaySessionInScope(
     releaseRuntimeSelection?.();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

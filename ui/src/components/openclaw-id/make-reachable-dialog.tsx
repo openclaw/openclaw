@@ -24,6 +24,7 @@ import type { RecoveryKitDetails } from "../../lib/openclaw-id/kit-export.ts";
 import {
   LINK_STEPS,
   runLinkSteps,
+  watchRelay,
   type LinkStep,
   type LinkStepState,
 } from "../../lib/openclaw-id/link-steps.ts";
@@ -36,6 +37,7 @@ import type {
 } from "../../lib/openclaw-id/types.ts";
 import { openClawIdUiError, type OpenClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import { showConfirmDialog } from "../confirm-dialog.ts";
 import { handleCopyButton } from "../copy-button-state.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
@@ -47,21 +49,16 @@ import { OpenClawIdErrorMessage } from "./error-message.tsx";
 import { RecoveryKitForm } from "./recovery-kit-form.tsx";
 import { RecoveryKitPanel } from "./recovery-kit-panel.tsx";
 import { createSetupMotion } from "./setup-motion.ts";
+import { profileNotice, SetupProfileNotice, type ProfileNotice } from "./setup-profile-notice.tsx";
 
-function StepTooltip(props: { error: OpenClawIdUiError; failed: boolean }) {
+function StepTooltip(props: { error: OpenClawIdUiError }) {
   return (
     <Tooltip class="openclaw-id-steps__tooltip" placement="top-end" openOnClick>
-      <button
-        type="button"
-        class="openclaw-id-steps__info"
-        aria-label={props.failed ? t("openclawId.technicalDetails") : props.error.message}
-      >
-        <Icon name={props.failed ? "circleAlert" : "info"} />
+      <button type="button" class="openclaw-id-steps__info" aria-label={props.error.message}>
+        <Icon name="info" />
       </button>
       <span slot="content" class="openclaw-id-steps__tip">
-        <Show when={!props.failed}>
-          <span>{props.error.message}</span>
-        </Show>
+        <span>{props.error.message}</span>
         <Show when={props.error.detail}>
           <code tabindex={props.error.detail.length > 160 ? 0 : undefined}>
             {props.error.detail}
@@ -80,7 +77,7 @@ type Step =
   | { kind: "kit"; preparation: OpenClawIdLinkPreparation; details: RecoveryKitDetails }
   | { kind: "linking"; hostname: string }
   | { kind: "done"; hostname: string; publication: OpenClawIdPublication | null }
-  | { kind: "failed"; hostname: string; message: OpenClawIdUiError };
+  | { kind: "failed"; hostname: string };
 
 // The step when it is of `kind`, otherwise false (for <Match when>).
 function stepOfKind<K extends Step["kind"]>(
@@ -154,12 +151,17 @@ const DEFAULT_CLAW_NAME = "claw";
  * claw, registration (possession proof and address reservation) and the relay
  * connection. Only signed statements reach the Gateway. Resolves true once linked.
  * When the Control UI is signed in to OpenClaw ID, the link code comes from the
- * account; otherwise (or if that fails) the owner pastes one.
+ * account; otherwise (or if that fails) the owner pastes one. With `linkProfile` (an admin
+ * on a personal sign-in), the commit also links that account to the admin's profile; if the
+ * Gateway does not, a note under the steps says so, offers Link your profile when a fresh
+ * sign-in can fix it, and the claw stays linked. The relay step keeps checking the claw's
+ * relay connection while the dialog stays open.
  */
 export function showMakeReachableDialog(params: {
   client: GatewayBrowserClient;
   loaderDomain: string;
   signedIn?: OpenClawIdSignedIn | null;
+  linkProfile?: boolean;
 }): Promise<boolean> {
   const ceremony = createOpenClawIdCeremony();
   // Closes when the feature turns off; the kit's secrets are dropped however it closes.
@@ -179,6 +181,7 @@ export function showMakeReachableDialog(params: {
       const [codeFromAccount, setCodeFromAccount] = createSignal(Boolean(params.signedIn));
       const [codeError, setCodeError] = createSignal<OpenClawIdUiError | null>(null);
       const [closeAttempt, setCloseAttempt] = createSignal<{ result: Promise<boolean> }>();
+      const [profile, setProfile] = createSignal<ProfileNotice | null>(null);
       const closeResult = createMemo(() => closeAttempt()?.result.then(() => null) ?? null);
       const nameRequest = () => ({
         enrollmentCode: enrollmentCode().trim(),
@@ -272,6 +275,8 @@ export function showMakeReachableDialog(params: {
           LinkStepState
         >,
       );
+      const reportStep = (id: LinkStep, state: LinkStepState) =>
+        setLinkStates((current) => ({ ...current, [id]: state }));
       // The four honest linking steps (lib/openclaw-id/link-steps.ts).
       const link = async (preparation: OpenClawIdLinkPreparation) => {
         if (modal.settled) {
@@ -279,6 +284,7 @@ export function showMakeReachableDialog(params: {
         }
         setStep({ kind: "linking", hostname: preparation.hostname });
         let signed: Awaited<ReturnType<typeof ceremony.sign>> | undefined;
+        let profileLink: string | null = null;
         try {
           const publication = await runLinkSteps(
             {
@@ -292,32 +298,47 @@ export function showMakeReachableDialog(params: {
               },
               commit: async () => {
                 lifetime.signal?.throwIfAborted();
+                const idToken = params.linkProfile ? params.signedIn?.idToken : undefined;
                 const result = await params.client.request<{
                   publication: OpenClawIdPublication | null;
+                  profileLink?: string | null;
                 }>("openclawId.authority", {
                   action: "commit",
                   ...signed,
                   enrollmentCode: nameRequest().enrollmentCode,
+                  ...(idToken ? { idToken } : {}),
                 });
                 announceOwnerDeviceKey();
+                profileLink = result.profileLink ?? null;
                 return result.publication;
               },
-              relayOnline: () => readRelayOnline(params.client),
             },
-            {
-              notPublished: (outcome) => publicationError(outcome).message,
-              relayOffline: t("openclawId.stepRelayOffline"),
-            },
-            (id, state) => setLinkStates((current) => ({ ...current, [id]: state })),
+            { notPublished: (outcome) => publicationError(outcome).message },
+            reportStep,
           );
+          if (params.linkProfile) {
+            setProfile(profileNotice(profileLink));
+          }
           setStep({ kind: "done", hostname: preparation.hostname, publication });
+          void watchRelay(
+            {
+              relayOnline: () => readRelayOnline(params.client),
+              sleep: (ms) =>
+                new Promise((resolve) => {
+                  setTimeout(resolve, ms);
+                }),
+              active: () => !modal.settled && !lifetime.signal?.aborted,
+              now: () => Date.now(),
+            },
+            t("openclawId.stepRelayOffline"),
+            reportStep,
+          );
         } catch (error) {
           ceremony.discard();
-          setStep({
-            kind: "failed",
-            hostname: preparation.hostname,
-            message: openClawIdUiError(error, "setup"),
-          });
+          if (!modal.settled) {
+            setStep({ kind: "failed", hostname: preparation.hostname });
+            showToast({ severity: "error", message: openClawIdUiError(error, "setup").message });
+          }
         }
       };
       const progress = () => {
@@ -336,12 +357,10 @@ export function showMakeReachableDialog(params: {
         ) {
           return publicationError(current.publication);
         }
-        if (current.kind === "failed" && state.state === "failed") {
-          return current.message;
-        }
         return "message" in state ? { message: state.message, detail: "" } : null;
       };
       const needsAttention = () =>
+        profile() !== null ||
         LINK_STEPS.some((id) => ["warning", "failed"].includes(linkStates()[id].state));
       const requestClose = async () => {
         if (step().kind === "linking" || modal.settled) {
@@ -547,7 +566,6 @@ export function showMakeReachableDialog(params: {
                           accountEmail={params.signedIn?.email}
                           saved={saved()}
                           onSaved={setSaved}
-                          statusRef={motion.slot}
                         />
                         <Loading on={closeAttempt()}>
                           <Errored
@@ -578,31 +596,21 @@ export function showMakeReachableDialog(params: {
                   {(current) => (
                     <>
                       <div role="status" aria-live="polite">
-                        <p
-                          class={[
-                            "openclaw-id-linking__title",
-                            { "is-error": current().kind === "failed" },
-                          ]}
-                        >
-                          <Show
-                            when={stepOfKind(current(), "failed")}
-                            fallback={
-                              <Show
-                                when={current().kind === "done"}
-                                fallback={t("openclawId.linkingTitle", {
-                                  name: clawNameFromHostname(current().hostname),
-                                })}
-                              >
-                                <AddressMessage
-                                  message={t("openclawId.doneBody", { host: current().hostname })}
-                                  hostname={current().hostname}
-                                />
-                              </Show>
-                            }
-                          >
-                            {(failed) => failed().message.message}
-                          </Show>
-                        </p>
+                        <Show when={current().kind !== "failed"}>
+                          <p class="openclaw-id-linking__title">
+                            <Show
+                              when={current().kind === "done"}
+                              fallback={t("openclawId.linkingTitle", {
+                                name: clawNameFromHostname(current().hostname),
+                              })}
+                            >
+                              <AddressMessage
+                                message={t("openclawId.doneBody", { host: current().hostname })}
+                                hostname={current().hostname}
+                              />
+                            </Show>
+                          </p>
+                        </Show>
                         <ol class="openclaw-id-steps">
                           <For each={LINK_STEPS}>
                             {(id) => {
@@ -610,9 +618,7 @@ export function showMakeReachableDialog(params: {
                               const error = createMemo(() => stepError(id));
                               const tooltip = () => {
                                 const value = error();
-                                return value && (state() === "warning" || value.detail)
-                                  ? value
-                                  : null;
+                                return state() === "warning" ? value : null;
                               };
                               return (
                                 <li class="openclaw-id-steps__item" data-state={state()}>
@@ -646,12 +652,7 @@ export function showMakeReachableDialog(params: {
                                         />
                                       }
                                     >
-                                      {(value) => (
-                                        <StepTooltip
-                                          error={value()}
-                                          failed={state() === "failed"}
-                                        />
-                                      )}
+                                      {(value) => <StepTooltip error={value()} />}
                                     </Show>
                                   </span>
                                 </li>
@@ -660,6 +661,16 @@ export function showMakeReachableDialog(params: {
                           </For>
                         </ol>
                       </div>
+                      <Show when={current().kind === "done" && profile()}>
+                        {(notice) => (
+                          <SetupProfileNotice
+                            notice={notice()}
+                            client={params.client}
+                            active={() => !modal.settled}
+                            onChange={setProfile}
+                          />
+                        )}
+                      </Show>
                       <openclaw-modal-actions>
                         <Show when={stepOfKind(step(), "done")}>
                           {(done) => (

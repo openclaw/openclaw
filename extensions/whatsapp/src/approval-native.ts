@@ -28,6 +28,7 @@ const whatsappApproval = createApproverRestrictedNativeApprovalCapabilityFromFor
   channel: "whatsapp",
   channelLabel: "WhatsApp",
   authorizeActorAction: (params) => whatsappApprovalAuth.authorizeActorAction(params),
+  authorizeActorActionAsync: (params) => whatsappApprovalAuth.authorizeActorActionAsync(params),
   routing: {
     defaultForwardingMode: "session",
     isTransportEnabled: isWhatsAppApprovalTransportEnabled,

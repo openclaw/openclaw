@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
-import { resolveStateDir } from "../../config/paths.js";
+import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { ProjectCheckoutBusyError } from "../../projects/project-checkout.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
@@ -29,9 +29,13 @@ import {
   requireGit,
   runGit,
 } from "./git.js";
-import { appendNameOrdinal, validateName } from "./name.js";
+import { appendWorktreeIdSuffix, validateName } from "./name.js";
 import { assertOwnerWorktreeReuse, worktreeOwnerMatches } from "./owner.js";
-import { readPendingWorktrees, releasePendingWorktree } from "./pending-slots.js";
+import {
+  readPendingWorktrees,
+  readWorktreeSlotCount,
+  releasePendingWorktree,
+} from "./pending-slots.js";
 import {
   startWorktreePreparationPhase,
   timeWorktreePreparationPhase,
@@ -43,6 +47,7 @@ import {
 } from "./registry-read.js";
 import { updateRegistryWorktree } from "./registry.js";
 import {
+  resolveRegisteredRepository,
   resolveRepository,
   resolveRepositoryFromRealPath,
   type ResolvedRepository,
@@ -53,6 +58,7 @@ import {
   withWorktreeRunEnd,
 } from "./run-end-lifecycle.js";
 import { acquireWorktreeRunLease } from "./run-lease.js";
+import { resolveManagedWorktreeRoot } from "./storage-root.js";
 import type {
   CreateManagedWorktreeParams,
   ManagedWorktreeCreationOutcome,
@@ -96,12 +102,13 @@ export async function prepareWorktreeDestination(params: {
   configuredRoot?: string;
   repository: ResolvedRepository;
   gitInventory: Awaited<ReturnType<typeof readWorktreeGitInventory>>;
-  owner: Pick<CreateManagedWorktreeParams, "ownerKind" | "ownerId">;
   suppliedName?: string;
   suggestedName: string;
+  /** The new worktree's ID; generated names carry its prefix. */
+  worktreeId: string;
 }) {
   const { env, repository } = params;
-  const configuredRoot = params.configuredRoot ?? path.join(resolveStateDir(env), "worktrees");
+  const configuredRoot = resolveManagedWorktreeRoot(env, params.configuredRoot);
   await fs.mkdir(configuredRoot, { recursive: true });
   // Git canonicalizes checkout paths; creation and lock/adoption comparisons must agree.
   const root = path.join(await fs.realpath(configuredRoot), repository.fingerprint);
@@ -110,8 +117,8 @@ export async function prepareWorktreeDestination(params: {
     params.gitInventory,
     repository.fingerprint,
     root,
-    params.owner,
     params.suggestedName,
+    params.worktreeId,
     params.suppliedName,
   );
   return { root, name, worktreePath: path.join(root, name), branch: `openclaw/${name}` };
@@ -151,14 +158,16 @@ export async function createWithWorktreeAllocation(
                 error instanceof OpenClawStateLeaseError &&
                 error.code === "OPENCLAW_STATE_LEASE_LOST"
               ) &&
-              publication.pending &&
-              !(await worktreePathExists(publication.pending.path))
+              publication.pending
             ) {
               try {
                 // Caller cancellation cannot retire checkout custody before its slot rollback.
-                await releasePendingWorktree(params.env, publication.id, {
-                  leaseSet: guard.workerAuthority.leaseSet,
-                });
+                await releasePendingWorktree(
+                  params.env,
+                  publication.id,
+                  { leaseSet: guard.workerAuthority.leaseSet },
+                  await worktreePathExists(publication.pending.path),
+                );
                 publication.pending = undefined;
               } catch (cleanupError) {
                 throw new AggregateError([error, cleanupError], "Worktree slot rollback failed", {
@@ -180,7 +189,7 @@ export async function createWithWorktreeAllocation(
       const failures = [error];
       if (publication.pending) {
         try {
-          await withWorktreeAllocationLease(
+          await withWorktreeMutationLease(
             { env: params.env, id: publication.id },
             async (allocation) => {
               if (publication.pending && !(await worktreePathExists(publication.pending.path))) {
@@ -228,13 +237,20 @@ export async function createWithWorktreeAllocation(
         await withWorktreeMutationLease({ ...params, id: error.worktreeId }, async () => {});
         // The creator can die during the wait. Release checkout custody before allocation recovery.
         await withWorktreeAllocationLease(params, async () => {
-          const pending = (await readPendingWorktrees(params.env)).find(
-            ({ record, state }) => record.id === error.worktreeId && state === "pending",
-          );
-          if (pending) {
-            await requireNewWorktreeBranch(pending.record.repoRoot, pending.record.branch);
+          if (
+            !(await readPendingWorktrees(params.env)).some(
+              ({ record, state }) => record.id === error.worktreeId && state === "pending",
+            )
+          ) {
+            return;
+          }
+          if (!error.capacityLimit) {
+            throw error;
+          }
+          const limit = error.capacityLimit();
+          if ((await readWorktreeSlotCount(params.env)) >= limit) {
             throw new Error(
-              "Worktree creation did not settle; run openclaw worktrees gc to recover its pending slot",
+              `Managed worktree cap ${limit} reached; an unfinished checkout still occupies a slot. Wait for a slot to open and try again.`,
               { cause: error },
             );
           }
@@ -383,10 +399,10 @@ export async function withWorktreeSource<T>(
     withSource,
     params.waitBudget,
     (source) => {
-      const commitGuard = () => {
-        params.commitGuard?.();
-        source.assertCurrent();
-      };
+      const commitGuard = composeSessionSourceAssertion(
+        [params.commitGuard, source.assertCurrent].filter((assertion) => assertion !== undefined),
+        (assertSources) => assertSources(),
+      );
       commitGuard();
       const signal =
         params.signal && source.signal
@@ -398,6 +414,12 @@ export async function withWorktreeSource<T>(
       };
       const workerAuthority = {
         ...params.workerAuthority,
+        workspaceEvidence: [
+          ...(params.workerAuthority?.workspaceEvidence ?? []),
+          ...(source.workerAuthority?.workspaceEvidence ?? []),
+        ],
+        stateOwnerPath:
+          source.workerAuthority?.stateOwnerPath ?? params.workerAuthority?.stateOwnerPath,
         assertCurrent: () => {
           signal?.throwIfAborted();
           (params.workerAuthority ? params.workerAuthority.assertCurrent : params.commitGuard)?.();
@@ -431,30 +453,25 @@ async function resolveWorktreeName(
   gitInventory: Awaited<ReturnType<typeof readWorktreeGitInventory>>,
   fingerprint: string,
   root: string,
-  owner: Pick<CreateManagedWorktreeParams, "ownerKind" | "ownerId">,
   suggestedName: string,
+  worktreeId: string,
   suppliedName?: string,
 ): Promise<string> {
   if (suppliedName !== undefined) {
     if (gitInventory.branches.has(`refs/heads/openclaw/${suppliedName}`)) {
-      throw new Error(`branch already exists: openclaw/${suppliedName}`);
+      throw new Error(
+        `branch already exists: openclaw/${suppliedName}. Choose an unused worktree name or omit the name to generate one.`,
+      );
     }
     return suppliedName;
   }
   validateName(suggestedName);
+  // Only this repository's local state is checked below; the ID keeps the branch unique remotely.
   for (let ordinal = 1; ordinal <= 1_000; ordinal += 1) {
-    const candidate = ordinal === 1 ? suggestedName : appendNameOrdinal(suggestedName, ordinal);
+    const candidate = appendWorktreeIdSuffix(suggestedName, worktreeId, ordinal);
     const worktreePath = path.join(root, candidate);
+    // A new ID never names the caller's existing checkout; owner reuse happens before naming.
     const registered = await findWorktreeByName(env, fingerprint, candidate);
-    // Reuse the caller's live checkout, but never resurrect a retired inferred name.
-    if (
-      owner.ownerId &&
-      registered &&
-      registered.removedAt === undefined &&
-      worktreeOwnerMatches(registered, owner)
-    ) {
-      return candidate;
-    }
     // External Git can change after discovery; native creation owns the final check.
     if (
       !registered &&
@@ -471,21 +488,6 @@ async function resolveWorktreeName(
   throw new Error(`no available worktree name for ${suggestedName}`);
 }
 
-async function requireNewWorktreeBranch(repoRoot: string, branch: string): Promise<void> {
-  const existing = await runGit(repoRoot, [
-    "show-ref",
-    "--quiet",
-    "--verify",
-    `refs/heads/${branch}`,
-  ]);
-  if (existing.code === 0) {
-    throw new Error(`branch already exists: ${branch}`);
-  }
-  if (existing.code !== 1) {
-    throw commandError("git show-ref --verify", existing);
-  }
-}
-
 /** Rebind a live checkout only after its canonical repository and recorded origin agree. */
 export async function rebindLiveWorktreeRepository(
   env: NodeJS.ProcessEnv,
@@ -500,7 +502,7 @@ export async function rebindLiveWorktreeRepository(
     if (repository.sourceRoot !== worktreePath) {
       throw new WorktreeRepositoryError(`repository does not own worktree: ${record.path}`);
     }
-    const registeredRepository = await resolveRepository(record.repoRoot);
+    const registeredRepository = await resolveRegisteredRepository(record.repoRoot);
     if (registeredRepository.originUrl !== repository.originUrl) {
       throw new WorktreeRepositoryError(`repository origin does not match: ${record.path}`);
     }

@@ -2,7 +2,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { getRuntimeConfig } from "../config/io.js";
-import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
+import {
+  captureSessionEntryMetadataRead,
+  captureSessionEntrySourceAssertion,
+} from "../config/sessions/session-entry-source-authority.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { resolveInboundMediaReference } from "../media/media-reference.js";
 import { readMediaBuffer } from "../media/store.js";
@@ -110,7 +113,6 @@ export async function handleChannelAvatarHttpRequest(
   if (!requestAuth) {
     return true;
   }
-  requestAuth.assertCurrent();
   if (!selected.ok) {
     throw selected.error;
   }
@@ -121,6 +123,7 @@ export async function handleChannelAvatarHttpRequest(
     return true;
   }
 
+  const getConfig = opts.getRuntimeConfig ?? getRuntimeConfig;
   const serve = async (
     reference: string | undefined,
     assertCurrent: () => void,
@@ -172,7 +175,7 @@ export async function handleChannelAvatarHttpRequest(
         current?.lifecycleRevision !== entry?.lifecycleRevision ||
         sessionDeliveryOrigin(current)?.avatar !== reference
       ) {
-        throw new Error("Channel avatar session authority changed");
+        throw new Error("Channel avatar session changed. Retry the request.");
       }
     };
     return serve(
@@ -186,7 +189,7 @@ export async function handleChannelAvatarHttpRequest(
   }
   let sharing: SessionFactsRead<PreparedSessionSourceFacts>;
   try {
-    const cfg = getRuntimeConfig();
+    const cfg = getConfig();
     sharing = await prepareSessionMutationFacts({
       cfg,
       agentId: resolveSessionStoreIdentity({ cfg, sessionKey }).agentId,
@@ -200,7 +203,7 @@ export async function handleChannelAvatarHttpRequest(
     const loaded = await getSessionStoreModule()
       .then((store) =>
         store.loadGatewaySessionEntryReadOnlyInWorker({
-          cfg: getRuntimeConfig(),
+          cfg: getConfig(),
           key: requestedKey,
           assertActive: requestAuth.assertCurrent,
         }),
@@ -209,7 +212,7 @@ export async function handleChannelAvatarHttpRequest(
     requestAuth.assertCurrent();
     const entry = loaded?.entry;
     const canRead = () => {
-      const current = sharing.readCurrent(getRuntimeConfig());
+      const current = sharing.readCurrent(getConfig());
       return (
         !current.target ||
         requestAuth.canReadSession(sessionKey, current.target.entry, current.membership)
@@ -219,21 +222,52 @@ export async function handleChannelAvatarHttpRequest(
       sendSessionReadForbidden(res);
       return true;
     }
-    const origin = sessionDeliveryOrigin(entry);
-    const reference = matchesChannelAvatarSender(requestUrl.searchParams, origin)
-      ? origin?.avatar
-      : undefined;
-    const assertCurrent = () => {
-      requestAuth.assertCurrent();
-      const current = sharing.readCurrent(getRuntimeConfig()).target?.entry;
-      if (
-        current?.sessionId !== entry?.sessionId ||
-        current?.lifecycleRevision !== entry?.lifecycleRevision
-      ) {
+    if (!loaded || !entry) {
+      return await serve(undefined, requestAuth.assertCurrent);
+    }
+    const admitted = sharing.readCurrent(getConfig());
+    // Sharing facts omit delivery. Pin the full entry at the same physical source
+    // and revalidate it before disclosing the loaded image.
+    const avatarSource = await captureSessionEntrySourceAssertion({
+      scope: {
+        agentId: loaded.agentId,
+        sessionKey: loaded.canonicalKey,
+        storePath: loaded.storePath,
+      },
+      readSource: admitted.readSource,
+      expected: entry,
+      fields: ["sessionId", "lifecycleRevision", "delivery"],
+      assertCurrent: requestAuth.assertCurrent,
+      refuse: () => {
         throw new Error("Channel avatar session authority changed");
-      }
-    };
-    return await serve(reference, assertCurrent, canRead);
+      },
+    }).prepareSessionSource();
+    try {
+      const origin = sessionDeliveryOrigin(entry);
+      const reference = matchesChannelAvatarSender(requestUrl.searchParams, origin)
+        ? origin?.avatar
+        : undefined;
+      const assertCurrent = () => {
+        requestAuth.assertCurrent();
+        avatarSource.assertCurrent();
+        const current = sharing.readCurrent(getConfig()).target?.entry;
+        if (
+          current?.sessionId !== entry.sessionId ||
+          current?.lifecycleRevision !== entry.lifecycleRevision
+        ) {
+          throw new Error("Channel avatar session authority changed");
+        }
+      };
+      return await serve(reference, assertCurrent, () => {
+        const current = sharing.readCurrent(getConfig());
+        return Boolean(
+          current.target &&
+          requestAuth.canReadSession(sessionKey, current.target.entry, current.membership),
+        );
+      });
+    } finally {
+      await avatarSource.release?.();
+    }
   } finally {
     sharing.release();
   }

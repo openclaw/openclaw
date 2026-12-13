@@ -98,7 +98,7 @@ function publishCapacityChange(item: QueuedSwarmRun) {
   const waiting = isSwarmRunWaitingForCapacity(item.runId, item.owner);
   if (waiting !== (item.reportedCapacityWait === true)) {
     item.reportedCapacityWait = waiting;
-    notifyGatewayWorkMetricsChanged();
+    notifyGatewayWorkMetricsChanged({ runId: item.runId });
     item.onCapacityChange?.();
   }
 }
@@ -288,7 +288,7 @@ export function bindSwarmRunReservation(
     item.owner = owner;
     reservationRevision++;
     item.onCapacityChange = onCapacityChange;
-    notifyGatewayWorkMetricsChanged();
+    notifyGatewayWorkMetricsChanged({ runId });
     publishCapacityChange(item);
   }
 }
@@ -356,7 +356,7 @@ export function releaseSwarmRun(runId: string): boolean {
   if (location.item?.owner !== undefined) {
     reservationRevision++;
   }
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged({ runId });
   publishLaneCapacityChange(location.lane, previouslyFull);
   pumpLane(location.lane);
   deleteLaneIfIdle(location.lane);
@@ -374,7 +374,7 @@ function removeQueuedSwarmRun(runId: string): boolean {
   if (location.item.owner !== undefined) {
     reservationRevision++;
   }
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged({ runId });
   void finalizeRemovedRun(location.item);
   publishCapacityChange(location.item);
   pumpLane(location.lane);

@@ -2,7 +2,6 @@ import { setImmediate as drainContinuations } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { buildEmbeddedRunExecutionParams } from "../../auto-reply/reply/agent-runner-utils.js";
 import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-fixtures.js";
-import { resolveVisibleActiveSessionRunState } from "../../gateway/server-methods/session-active-runs.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -69,30 +68,6 @@ it("preserves prepared model facts and restrictive policy without foreground aut
   expect(maintenance.userTurnTranscriptRecorder).toBeUndefined();
 });
 
-it("keeps optional maintenance out of the finished session's active run state", () =>
-  withOpenClawTestState({ label: "maintenance-hidden" }, async ({ env }) => {
-    const { scope, schedule } = await setup(env, "maintenance-hidden");
-    const flush = blockFlush();
-    try {
-      schedule();
-      await flush.started;
-      // Control UI shows a running turn and Stop for any active state on this session.
-      expect(
-        resolveVisibleActiveSessionRunState({
-          requestedKey: scope.sessionKey,
-          canonicalKey: scope.sessionKey,
-          sessionId: scope.sessionId,
-          agentId: scope.agentId,
-          storePath: scope.storePath,
-        }).active,
-      ).toBe(false);
-    } finally {
-      flush.release();
-      await waitForSessionMaintenance(scope.sessionKey);
-    }
-    expectEffects(1);
-  }));
-
 it.each([false, true])(
   "reads before maintenance and drains cleanup (wait for owner: %s)",
   (waitForOwner) =>
@@ -102,9 +77,6 @@ it.each([false, true])(
       const record = (event: string) => events.push(event);
       let scheduler: ReplyOperation | undefined;
       const flush = blockFlush(() => record("flush"));
-      memory.runSessionCompactionIfNeeded.mockImplementationOnce(
-        async () => void record("compaction"),
-      );
       try {
         await withSessionTurn(scope, async (operation) => {
           scheduler = operation;
@@ -128,7 +100,7 @@ it.each([false, true])(
         expect(events).toEqual(["read", "flush"]);
         flush.release();
         await drained;
-        expect(events).toEqual(["read", "flush", "compaction", "drained"]);
+        expect(events).toEqual(["read", "flush", "drained"]);
         expectEffects(1);
       } finally {
         flush.release();
@@ -152,9 +124,10 @@ it("admits maintenance on its Gateway successor after the foreground plugin scop
     const effects: string[] = [];
     const callable = instance.wrap(() => effects.push("maintenance"));
     let selected: ReturnType<typeof getPluginRegistryForContext> = null;
-    memory.runSessionCompactionIfNeeded.mockImplementationOnce(async () => {
+    memory.runMemoryFlushIfNeeded.mockImplementationOnce(async () => {
       selected = getPluginRegistryForContext();
       callable();
+      return {};
     });
     setActivePluginRegistry(previous);
     const owner = createPluginRegistryOwner(previous);

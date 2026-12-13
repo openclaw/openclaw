@@ -21,7 +21,7 @@ const { note, unexpectedRuntime } = vi.hoisted(() => ({
 
 const expectNote = (message: string) => expect(note).toHaveBeenCalledWith(message, "Memory search");
 
-function plugin(dreaming = true, enabled?: boolean, frequency = "0 */4 * * *") {
+function plugin(dreaming: boolean, enabled?: boolean, frequency = "0 */4 * * *") {
   return {
     ...(enabled === undefined ? {} : { enabled }),
     config: { dreaming: { enabled: dreaming, frequency } },

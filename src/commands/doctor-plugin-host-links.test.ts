@@ -102,6 +102,7 @@ it("audits and repairs only the selected managed npm generations", async () => {
       }
     }
   }
+  fs.mkdirSync(path.join(stateDir, "extensions"));
   await writeInstallRecords(stateDir, records);
   const reads = vi.spyOn(fs.promises, "readdir");
   const syncReads = vi.spyOn(fs, "readdirSync");
@@ -109,6 +110,10 @@ it("audits and repairs only the selected managed npm generations", async () => {
   const audit = await listPluginOpenClawHostLinkIssues(params);
   await maybeRepairPluginOpenClawHostLinks({ ...params, prompter: { shouldRepair: true } });
 
+  expect(note).not.toHaveBeenCalledWith(
+    expect.stringContaining("outside the extensions root"),
+    "Plugin registry",
+  );
   expect(
     syncReads.mock.calls.some(([dir]) => String(dir) === path.join(stateDir, "npm", "projects")),
   ).toBe(false);

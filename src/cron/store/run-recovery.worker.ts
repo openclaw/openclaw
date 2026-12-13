@@ -3,6 +3,7 @@ import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-con
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import type { CronJobPolicyContext } from "../service/state.js";
+import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
 import { loadedCronStoreFromRows, loadCronRows } from "./row-codec.js";
 import { receiptFromRow, type CronRunReceiptDatabase } from "./run-receipt-read.js";
 import { ensureCronRunReceiptSchema } from "./run-receipt-store.js";
@@ -10,6 +11,7 @@ import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.
 import type { CronRunReceipt } from "./run-receipt.types.js";
 import { recoverCronJobInDatabase } from "./run-recovery.kernel.js";
 import type { CronRunRecoveryInput, CronRunRecoveryOutcome } from "./run-recovery.types.js";
+import { loadCronRuntimeAuthorities } from "./runtime-authority-store.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
 
 /** One startup command restores committed outcomes before scheduling can dispatch work. */
@@ -22,6 +24,10 @@ export function recoverCronRunsInWorker(
       ensureCronRunReceiptSchema(db);
       const receiptSchema = prepareCronRunReceiptWriteSchema(db);
       const jobs = loadedCronStoreFromRows(loadCronRows(db, input.storeKey)).store.jobs;
+      // Persist confirmed ends through the runtime codec before the original history expires.
+      restoreLegacyTimedEnds(db, input.storeKey, jobs);
+      // Recovery publishes whole jobs back to the Gateway, including their private authority.
+      loadCronRuntimeAuthorities({ db, storeKey: input.storeKey, jobs });
       const liveReceiptIds = new Set(input.liveReceiptIds);
       const liveJobIds = new Set<string>();
       const receipts = new Map<string, CronRunReceipt>();
@@ -52,7 +58,6 @@ export function recoverCronRunsInWorker(
           nowMs: () => input.nowMs,
           cronConfig: input.cronConfig,
           defaultAgentId: input.defaultAgentId,
-          failureRepairTimeoutMs: input.failureRepairTimeoutMs,
           log: createCronMutationLogger(outcome.logs),
         },
       };

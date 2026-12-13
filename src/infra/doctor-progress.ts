@@ -1,3 +1,21 @@
+// Doctor's nested phase timers share the terminal, including timers started before a prompt.
+let pendingPrompts = 0;
+
+export async function withDoctorPrompt<T>(prompt: () => Promise<T>): Promise<T> {
+  pendingPrompts++;
+  try {
+    return await prompt();
+  } finally {
+    pendingPrompts--;
+  }
+}
+
+export function writeDoctorProgress(label: string, suffix: string): void {
+  if (pendingPrompts === 0) {
+    process.stderr.write(`Doctor: ${label}${suffix}\n`);
+  }
+}
+
 // Core-owned labels may cross a delegated Doctor's diagnostic boundary. Plugin
 // and config-derived labels remain private to the child and its captured output.
 const CORE_PHASES = [
@@ -20,6 +38,7 @@ const CORE_PHASES = [
   "doctor.sqlite-reclamation",
   "doctor.retained-runtimes",
   "doctor.maintenance.finish",
+  "doctor.after-restart-diagnostics",
   "doctor.maintenance.release",
   "Update schema admission",
   "Update schema rehearsal",

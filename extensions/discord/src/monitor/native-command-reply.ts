@@ -2,7 +2,11 @@ import type { APIEmbed, APIMessageTopLevelComponent } from "discord-api-types/v1
 import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { renderPresentationForDelivery } from "openclaw/plugin-sdk/interactive-runtime";
-import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
+import {
+  buildOutboundMediaLoadOptions,
+  type OutboundMediaAccess,
+} from "openclaw/plugin-sdk/media-runtime";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { resolveChunkMode, resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import {
@@ -13,7 +17,8 @@ import {
   resolveTextChunksWithFallback,
 } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { LocalMediaAccessError, loadWebMedia } from "openclaw/plugin-sdk/web-media";
+import { chunkItems } from "openclaw/plugin-sdk/text-chunking";
+import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { resolveDiscordMaxLinesPerMessage } from "../accounts.js";
 import { chunkDiscordTextWithMode } from "../chunk.js";
 import { registerDiscordComponentEntries } from "../components-registry.js";
@@ -71,6 +76,8 @@ export function resolveDiscordInteractionReplyOptions(
     }),
     maxLinesPerMessage: resolveDiscordMaxLinesPerMessage(params),
     chunkMode: resolveChunkMode(params.cfg, "discord", params.accountId),
+    mediaMaxBytes: (params.discordConfig?.mediaMaxMb ?? 100) * 1024 * 1024,
+    mediaAccess: resolveOutboundMediaAccessForConfig(params.cfg),
   };
 }
 
@@ -141,6 +148,8 @@ export async function deliverDiscordInteractionReply(params: {
   interaction: CommandInteraction | BaseComponentInteraction;
   payload: ReplyPayload;
   mediaLocalRoots?: readonly string[];
+  mediaAccess?: OutboundMediaAccess;
+  mediaMaxBytes?: number;
   componentRoute?: { accountId: string; agentId: string; sessionKey: string };
   textLimit: number;
   maxLinesPerMessage?: number;
@@ -252,7 +261,16 @@ export async function deliverDiscordInteractionReply(params: {
   const loadedFiles = await Promise.all(
     reply.mediaUrls.map(async (url, index) => {
       try {
-        const loaded = await loadWebMedia(url, { localRoots: params.mediaLocalRoots });
+        const attachmentSizeLimit = interaction.rawData.attachment_size_limit;
+        // Keep raw localRoots ([] still denies local reads); only add the remote deny list.
+        const loaded = await loadWebMedia(url, {
+          maxBytes:
+            attachmentSizeLimit === undefined
+              ? params.mediaMaxBytes
+              : Math.min(params.mediaMaxBytes ?? attachmentSizeLimit, attachmentSizeLimit),
+          localRoots: params.mediaLocalRoots,
+          ssrfPolicy: buildOutboundMediaLoadOptions({ mediaAccess: params.mediaAccess }).ssrfPolicy,
+        });
         return {
           name: loaded.fileName ?? "upload",
           data: loaded.buffer,
@@ -260,9 +278,6 @@ export async function deliverDiscordInteractionReply(params: {
         };
       } catch (error) {
         // Nothing of this reply is sent yet; keep its text with a receipt for this file.
-        if (!(error instanceof MediaFetchError || error instanceof LocalMediaAccessError)) {
-          throw error;
-        }
         logVerbose(`discord: interaction media not attached: ${String(error)}`);
         mediaFailures[index] = {
           code: "delivery-failed",
@@ -292,8 +307,10 @@ export async function deliverDiscordInteractionReply(params: {
   if (chunks.length === 0) {
     chunks.push("");
   }
-  for (const [index, chunk] of chunks.entries()) {
-    const chunkFiles = index === 0 && files.length > 0 ? files : undefined;
+  const fileChunks = chunkItems(files, 10);
+  for (let index = 0; index < Math.max(chunks.length, fileChunks.length); index += 1) {
+    const chunk = chunks[index] ?? "";
+    const chunkFiles = fileChunks[index];
     if (!chunk.trim() && !chunkFiles && (payloadDelivered || !hasFirstMessageParts)) {
       continue;
     }

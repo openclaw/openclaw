@@ -126,6 +126,49 @@ describe("cross-OS release checks workflow", () => {
     }
   });
 
+  it.each([
+    ["boat", "", "", "ubuntu-24.04"],
+    ["boat", " repository-linux ", "", "repository-linux"],
+    ["boat", "repository-linux", " explicit-linux ", "explicit-linux"],
+    ["blacksmith", "", "", "blacksmith-2vcpu-ubuntu-2404"],
+  ])(
+    "routes direct dispatch for backend %j, repository runner %j and input %j to %s",
+    (backend, repositoryRunner, inputRunner, expectedRunner) => {
+      const matrixStep = step(prepare, "Resolve runner matrix");
+      const expression = String(matrixStep.env!.VAR_UBUNTU_RUNNER).replace(
+        /^\$\{\{(.*)\}\}$/u,
+        "$1",
+      );
+      const result = runWrapper(
+        [
+          "--resolve-matrix",
+          "--ref",
+          "main",
+          "--mode",
+          "fresh",
+          "--suite-filter",
+          "ubuntu/packaged-fresh",
+          "--ubuntu-runner",
+          inputRunner,
+        ],
+        process.cwd(),
+        {
+          VAR_UBUNTU_RUNNER: runInNewContext(expression, {
+            vars: {
+              OPENCLAW_CI_RUNNER_BACKEND: backend,
+              OPENCLAW_RELEASE_CHECKS_UBUNTU_RUNNER: repositoryRunner,
+            },
+          }),
+          OPENCLAW_RELEASE_CHECKS_UBUNTU_RUNNER: "",
+        },
+      );
+      expect(result).toMatchObject({ stderr: "", status: 0 });
+      expect(
+        JSON.parse(result.stdout).include.map((entry: { runner: string }) => entry.runner),
+      ).toEqual([expectedRunner, expectedRunner]);
+    },
+  );
+
   it.each(["windows/packaged-upgrade", "packaged-fresh"])(
     "filters the cross-OS runner matrix by %s",
     (suiteFilter) => {
@@ -214,6 +257,23 @@ describe("cross-OS release checks workflow", () => {
     expect(restore.with?.path).toMatch(/\/_cacache$/u);
     expect(save.with?.path).toBe(restore.with?.path);
     expectBefore(consumer, restore.name!, "Run cross-OS release checks", save.name!);
+  });
+
+  it("publishes reusable npm downloads only from main", () => {
+    const save = step(consumer, "Save npm downloads");
+    for (const ref of [
+      "refs/heads/main",
+      "refs/heads/release-ci/candidate",
+      "refs/heads/feature",
+    ]) {
+      expect(
+        runInNewContext(save.if!.replace("outputs.cache-hit", 'outputs["cache-hit"]'), {
+          github: { repository: "openclaw/openclaw", event_name: "workflow_dispatch", ref },
+          steps: { npm_downloads: { outputs: { "cache-hit": "false" } } },
+        }),
+        ref,
+      ).toBe(ref === "refs/heads/main");
+    }
   });
 
   it("fails the Windows lane on its first interrupted dashboard probe", () => {

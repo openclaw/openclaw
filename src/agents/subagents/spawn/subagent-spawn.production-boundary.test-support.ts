@@ -31,12 +31,12 @@ import { captureSessionTarget } from "../../../sessions/session-controller.lifec
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import {
-  createAdmittedRunOperatorAuthority,
   createOperationalRunInstanceRef,
   getAdmittedRunDelegatedAuthority,
   prepareAgentRunAdmission,
   type AdmittedRunOperatorAuthority,
 } from "../../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import { finalizeAgentTools } from "../../agent-tools.finalize.js";
 import type { RequesterOrigin } from "../../requester-origin.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
@@ -102,14 +102,13 @@ export function createSpawnOperatorSource(
       throw new Error("operator source has no live owner");
     }
   };
-  const authority = createAdmittedRunOperatorAuthority({
+  const authority = createTestOperatorAuthority({
     profileId,
     scopes,
     ...policy,
     gatewayAccessGrant: null,
     source: {},
     signal: revocation.signal,
-    assertCurrent,
     retain: () => {
       assertCurrent();
       holds += 1;
@@ -251,7 +250,7 @@ export async function createBoundWorker(
 }
 
 export function createBoundSpawnInvocation(
-  bound: Awaited<ReturnType<typeof createSpawnBoundaryParent>>,
+  bound: Awaited<ReturnType<typeof createSpawnBoundaryParent>> & { workspaceDir?: string },
   request?: {
     task?: string;
     runTimeoutSeconds?: number;
@@ -282,6 +281,7 @@ export function createBoundSpawnInvocation(
     requesterRunId: parentRunId,
     requesterTurnRunId: parentRunId,
     requesterModel,
+    workspaceDir: bound.workspaceDir,
   });
   let tool = source;
   if (request?.collect) {
@@ -310,7 +310,7 @@ export function createBoundSpawnInvocation(
     sessionKey: parentSessionKey,
     requesterOrigin: bound.requesterOrigin,
   });
-  return (toolCallId = "spawn-production-boundary", signal?: AbortSignal) =>
+  return (toolCallId = "spawn-production-boundary", signal?: AbortSignal, input?: unknown) =>
     withPluginRuntimeGatewayRequestScope(
       {
         context: bound.context as unknown as GatewayRequestContext,
@@ -318,7 +318,7 @@ export function createBoundSpawnInvocation(
       },
       () =>
         withGatewayToolCallerIdentity(caller, () =>
-          tool.execute!(toolCallId, { task: "bounded child", ...request }, signal),
+          tool.execute!(toolCallId, input ?? { task: "bounded child", ...request }, signal),
         ),
     );
 }
@@ -340,7 +340,7 @@ type GatewayRuntime = ReturnType<typeof createGatewayInstanceRuntime>;
 export type NativePluginSpawnTestOptions = {
   createBoundParent: (
     authority?: AdmittedRunOperatorAuthority,
-    settings?: { guestProfileId?: string },
+    settings?: { guestProfileId?: string; maxChildrenPerAgent?: number },
   ) => Promise<BoundParent>;
   createBoundGateway: (
     bound: BoundParent,
@@ -464,7 +464,7 @@ export async function prepareIsolatedChildAdmissionProof(bound: BoundParent) {
 
 export type RequestCustodySpawnCaseOptions = Pick<
   NativePluginSpawnTestOptions,
-  "closeBoundGateway" | "throwBoundFailures" | "runEmbeddedAgent"
+  "closeBoundGateway" | "throwBoundFailures" | "runEmbeddedAgent" | "settleRootWork"
 > & {
   createBoundParent: () => Promise<BoundParent>;
   createBoundGateway: (bound: BoundParent) => Promise<{ runtime: GatewayRuntime }>;

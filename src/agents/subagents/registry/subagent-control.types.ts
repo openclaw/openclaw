@@ -28,7 +28,7 @@ export type ResolvedSubagentController = {
   controlScope: "children" | "none";
 };
 
-export type SubagentCancellationControl = {
+type SubagentCancellationControl = {
   assertCurrent: () => void;
   prepareRead?: () => Promise<void> | undefined;
 };
@@ -53,6 +53,7 @@ export type SubagentAdminKillResult =
       cascadeKilled: number;
       cascadeLabels?: string[];
       targetState?: SubagentKillTargetState;
+      reason?: SubagentRunKillResult["reason"];
       error?: string;
     };
 export type SubagentAdminKillParams = {
