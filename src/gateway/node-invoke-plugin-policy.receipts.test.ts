@@ -99,7 +99,6 @@ describe("plugin node action receipts", () => {
     });
   });
   afterEach(async () => {
-    // Join the original scenario before removing its receipt sink and registry.
     await Promise.allSettled(authorityScenario ? [authorityScenario] : []);
     authorityScenario = undefined;
     clearReceipts();
