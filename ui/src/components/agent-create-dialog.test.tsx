@@ -82,38 +82,41 @@ function mountDialog() {
   return { view, name, onCancel, onCreate };
 }
 
-it.each([false, true])("submits Scout’s selected identity (inherit main: %s)", (inherit) => {
-  const { view, name, onCancel, onCreate } = mountDialog();
-  const create = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  expect(view.container.querySelector("h2")?.textContent).toBe("New agent");
-  expect(name.placeholder).toBe("Name your agent");
-  expect(
-    view.container.querySelector(".agent-create-dialog__ghost .lobster-pet__svg"),
-  ).not.toBeNull();
-  expect(create.disabled).toBe(true);
-  name.value = "  Scout  ";
-  name.dispatchEvent(new Event("input", { bubbles: true }));
-  flush();
-  expect(create.disabled).toBe(false);
-  picker.select!(selectedAvatar);
-  flush();
-  expect(view.container.querySelector(".agent-create-dialog__ghost")).toBeNull();
-  expect(
-    view.container.querySelector(".agent-create-dialog__preview .identity-avatar--agent"),
-  ).not.toBeNull();
-  const access = view.container.querySelector<HTMLSelectElement>('select[name="accessPreset"]')!;
-  expect(access.value).toBe("restricted");
-  if (inherit) {
-    access.value = "inherit-main";
-  }
-  create.click();
+it.each(["", "restricted", "inherit-main"] as const)(
+  "submits Scout with working access %s",
+  (preset) => {
+    const { view, name, onCancel, onCreate } = mountDialog();
+    const create = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(view.container.querySelector("h2")?.textContent).toBe("New agent");
+    expect(name.placeholder).toBe("Name your agent");
+    expect(
+      view.container.querySelector(".agent-create-dialog__ghost .lobster-pet__svg"),
+    ).not.toBeNull();
+    expect(create.disabled).toBe(true);
+    name.value = "  Scout  ";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+    expect(create.disabled).toBe(false);
+    picker.select!(selectedAvatar);
+    flush();
+    expect(view.container.querySelector(".agent-create-dialog__ghost")).toBeNull();
+    expect(
+      view.container.querySelector(".agent-create-dialog__preview .identity-avatar--agent"),
+    ).not.toBeNull();
+    const access = view.container.querySelector<HTMLSelectElement>('select[name="accessPreset"]')!;
+    expect(access.value).toBe("");
+    if (preset) {
+      access.value = preset;
+    }
+    create.click();
 
-  const identity = { name: "Scout", avatar: selectedAvatar };
-  const expected = inherit ? { ...identity, accessPreset: "inherit-main" } : identity;
-  expect(onCreate).toHaveBeenCalledExactlyOnceWith(expected);
-  expect(onCancel).not.toHaveBeenCalled();
-  view.dispose();
-});
+    const identity = { name: "Scout", avatar: selectedAvatar };
+    const expected = preset ? { ...identity, accessPreset: preset } : identity;
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(onCancel).not.toHaveBeenCalled();
+    view.dispose();
+  },
+);
 
 it("keeps the entered name and permits a restricted retry after rejected inheritance", async () => {
   const { view, name, onCreate, onCancel } = mountDialog();
@@ -135,7 +138,7 @@ it("keeps the entered name and permits a restricted retry after rejected inherit
   expect(name.value).toBe("Scout");
   access.value = "restricted";
   submit.click();
-  expect(onCreate.mock.lastCall?.[0]).not.toHaveProperty("accessPreset");
+  expect(onCreate.mock.lastCall?.[0]).toMatchObject({ accessPreset: "restricted" });
   view.dispose();
 });
 
@@ -143,7 +146,8 @@ it.each(["dismissed", "uncertain"] as const)(
   "toasts a %s failure and disables duplicate submit",
   async (kind) => {
     const notification = vi.spyOn(toast, "showToast").mockReturnValue(true);
-    const { view, name, onCreate } = mountDialog();
+    const { view, name, onCreate, onCancel } = mountDialog();
+    onCancel.mockImplementation(() => view.dispose());
     const pending = createDeferred<boolean>();
     onCreate.mockReturnValue(pending.promise);
     try {
@@ -171,10 +175,13 @@ it.each(["dismissed", "uncertain"] as const)(
           expect.objectContaining({ message: error.message }),
         ),
       );
+      expect(onCancel).toHaveBeenCalledTimes(kind === "uncertain" ? 1 : 0);
+      expect(form.isConnected).toBe(false);
+      expect(onCreate).toHaveBeenCalledOnce();
       expect(form.querySelector('[role="alert"]')).toBeNull();
     } finally {
       notification.mockRestore();
-      if (kind !== "dismissed") {
+      if (view.container.isConnected) {
         view.dispose();
       }
     }

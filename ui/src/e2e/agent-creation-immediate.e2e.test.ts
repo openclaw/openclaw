@@ -89,7 +89,7 @@ suite.define(() => {
     });
   });
 
-  it("keeps a refused inheritance choice editable and retries restricted without sending a preset", async () => {
+  it("keeps a refused inheritance choice editable and retries with an explicit restricted preset", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       const gateway = await installMockGateway(page, {
         assistantName: "Harbor",
@@ -100,6 +100,14 @@ suite.define(() => {
       const access = dialog.getByRole("combobox");
       const submit = dialog.locator('button[type="submit"]');
       await name.fill("Contributor");
+      expect(await access.inputValue()).toBe("");
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        const dir = createControlUiE2eArtifactDir("agent-create-gateway-defaults");
+        await writeFile(
+          path.join(dir, "omitted.png"),
+          await dialog.screenshot({ animations: "disabled" }),
+        );
+      }
       await access.selectOption("inherit-main");
       await gateway.deferNext("agents.create");
       await submit.click();
@@ -122,8 +130,7 @@ suite.define(() => {
       await submit.click();
       await expect.poll(async () => (await gateway.getRequests("agents.create")).length).toBe(2);
       const retry = (await gateway.getRequests("agents.create"))[1];
-      expect(retry?.params).not.toHaveProperty("accessPreset");
-      expect(retry?.params).toMatchObject({ name: "Contributor" });
+      expect(retry?.params).toMatchObject({ name: "Contributor", accessPreset: "restricted" });
       await dialog.waitFor({ state: "hidden" });
     });
   });
@@ -158,6 +165,8 @@ suite.define(() => {
             scenario === "dismissed" ? message : "hasn’t confirmed whether your agent was saved",
         });
         await toast.waitFor({ state: "visible" });
+        await dialog.waitFor({ state: "hidden" });
+        expect(await gateway.getRequests("agents.create")).toHaveLength(1);
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const artifacts = createControlUiE2eArtifactDir("creation-toast-" + scenario);
           await writeFile(
@@ -332,6 +341,12 @@ suite.define(() => {
       ) {
         throw new Error("Expected the pending agent's stable identity");
       }
+      expect(request.params).toEqual({
+        name: "New agent",
+        agentId: request.params.agentId,
+        onboarding: true,
+        locale: "en",
+      });
       const agentId = request.params.agentId;
       expect(new URL(page.url()).pathname).toBe(`/chat/${agentId}`);
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);

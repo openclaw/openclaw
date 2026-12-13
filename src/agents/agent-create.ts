@@ -504,9 +504,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             !existingEntry && !automaticBootstrap && !restoringRetained && !params.restorePaths;
           const authored = params.entry?.tools || params.entry?.newSessionPermissionMode;
           const access =
-            fresh && !authored && "accessPreset" in params
-              ? creationAccess(currentConfig, params.accessPreset)
-              : undefined;
+            fresh && !authored ? creationAccess(currentConfig, params.accessPreset) : undefined;
           if (params.entry || template || access) {
             const list = listAgentEntries(nextConfig);
             const index = findAgentEntryIndex(list, agentId);

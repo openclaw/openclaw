@@ -296,7 +296,7 @@ const fullTools = {
 };
 const limitedTools = { profile: "minimal", exec: { mode: "deny" } };
 it.each([
-  [undefined, limitedTools, "read-only"],
+  [undefined, undefined, undefined],
   ["inherit-main", fullTools, "guarded"],
   ["restricted", limitedTools, "read-only"],
 ] as const)("sets new-agent access: %s", async (accessPreset, tools, mode) => {
@@ -315,7 +315,10 @@ it.each(["restricted", "inherit-main"] as const)(
   "refuses noninteractive %s for an existing agent without writing config",
   async (accessPreset) => {
     const original = JSON.stringify({
-      agents: { entries: { main: {}, writer: { tools: { profile: "messaging" } } } },
+      agents: {
+        ownership: "explicit",
+        entries: { main: {}, writer: { tools: { profile: "messaging" } } },
+      },
     });
     await fs.writeFile(configPath, original);
     await expect(

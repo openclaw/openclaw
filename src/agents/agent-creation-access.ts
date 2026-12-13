@@ -32,7 +32,10 @@ function check<T extends z.ZodType>(schema: T, value: unknown, path: string): z.
   return refuse([path, ...issue.path, ...keys].join("."));
 }
 export function creationAccess(cfg: OpenClawConfig, preset: AgentsCreateParams["accessPreset"]) {
-  if (preset !== "inherit-main") {
+  if (preset === undefined) {
+    return undefined;
+  }
+  if (preset === "restricted") {
     return {
       tools: { profile: "minimal", exec: { mode: "deny" } },
       newSessionPermissionMode: "read-only",

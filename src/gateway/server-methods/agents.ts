@@ -168,6 +168,9 @@ export const agentsHandlers: GatewayRequestHandlers = {
       const source = readGatewayDeviceSourceAuthority(options.hasCurrentClientAuthority);
       const request = readGatewayRequestMutationAuthority(options);
       const assertPresetCurrent = () => {
+        if (!params.accessPreset) {
+          return;
+        }
         request.assertCurrent();
         if (
           inherit &&
@@ -181,7 +184,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
       };
       if (inherit) {
         assertPresetCurrent();
-        creationAccess(context.getRuntimeConfig(), params.accessPreset);
+        creationAccess(context.getRuntimeConfig(), "inherit-main");
       }
       let preparation: PreparedAgentOnboarding | undefined;
       if (params.onboarding) {

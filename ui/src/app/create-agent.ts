@@ -116,15 +116,14 @@ export async function createApplicationAgent(
       throw new Error(onboarding.error);
     }
   } catch (error) {
-    const current = context.gateway.snapshot.client === client;
-    if (!created && current) {
-      restoreUncreatedChat();
-    }
-    if (!created && identity) {
-      throw error;
-    }
-    if (!current) {
+    if (context.gateway.snapshot.client !== client) {
       return false;
+    }
+    if (!created) {
+      restoreUncreatedChat();
+      if (identity?.accessPreset === "inherit-main") {
+        throw error;
+      }
     }
     showToast({
       severity: created ? "warning" : "error",

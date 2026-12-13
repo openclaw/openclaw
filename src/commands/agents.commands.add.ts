@@ -48,12 +48,12 @@ import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import { describeBinding, describeBindingConflict } from "./agents.binding-format.js";
 import { applyAgentBindings, buildChannelBindings } from "./agents.bindings.js";
-import { applyAgentConfig, listAgentEntries } from "./agents.config.js";
+import { applyAgentConfig, findAgentEntryIndex, listAgentEntries } from "./agents.config.js";
 import { promptAuthChoiceGrouped } from "./auth-choice-prompt.js";
 import { prepareAuthChoice } from "./auth-choice.apply.js";
 import { warnIfModelConfigLooksOff } from "./auth-choice.model-check.js";
 import { storeChannelSetupCredentials } from "./channels/plugin-config-persistence.js";
-import { requireValidConfigForWrite } from "./config-validation.js";
+import { requireValidConfigForWrite, requireValidConfigFileSnapshot } from "./config-validation.js";
 import {
   ensureOnboardingAgentWorkspace,
   applyOnboardingUtilityModel,
@@ -147,6 +147,15 @@ export async function agentsAddCommand(
       runtime.log(terminalText`Normalized agent id to "${agentId}".`);
     }
 
+    if (opts.accessPreset) {
+      const snapshot = await requireValidConfigFileSnapshot(runtime, { observe: false });
+      if (!snapshot) {
+        return;
+      }
+      if (findAgentEntryIndex(listAgentEntries(snapshot.sourceConfig), agentId) >= 0) {
+        throwExpectedCliError("Access presets apply only to new agents.");
+      }
+    }
     const created = await runWithLocalStateOwner<
       Pick<
         CreateAgentSuccess,
@@ -156,7 +165,7 @@ export async function agentsAddCommand(
       method: "agents.create",
       params: {
         name: nameInput,
-        ...(opts.accessPreset === "inherit-main" ? { accessPreset: opts.accessPreset } : {}),
+        ...(opts.accessPreset ? { accessPreset: opts.accessPreset } : {}),
         workspace: workspaceFlag,
         ...(opts.model ? { model: opts.model } : {}),
       },
@@ -315,12 +324,16 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
         await prompter.outro(terminalText`${gateError.message}`);
         return;
       }
-      if (
-        !accessPreset &&
-        (await prompter.confirm({ message: "Inherit main’s working access?", initialValue: false }))
-      ) {
-        accessPreset = "inherit-main";
-      }
+      accessPreset ??=
+        (await prompter.select({
+          message: "Working access for this agent",
+          initialValue: "",
+          options: [
+            { value: "", label: "Use Gateway defaults" },
+            { value: "inherit-main", label: "Inherit main’s working access" },
+            { value: "restricted", label: "Start restricted" },
+          ] as const,
+        })) || undefined;
       if (accessPreset === "inherit-main") {
         creationAccess(cfg, accessPreset);
       }

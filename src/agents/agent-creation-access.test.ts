@@ -14,6 +14,11 @@ function refuses(cfg: OpenClawConfig, path: string) {
   );
 }
 describe("strict working access", () => {
+  it("omits the entire creation policy when no preset was chosen", () => {
+    expect(
+      creationAccess({ tools: { profile: "full", exec: { mode: "full" } } }, undefined),
+    ).toBeUndefined();
+  });
   for (const source of ["tools", "agents.entries.main.tools"] as const) {
     const config = (overrides: object): OpenClawConfig =>
       source === "tools"

@@ -63,6 +63,27 @@ export function registerAgentConfigMutationTests({
     expect(saved.newSessionPermissionMode).toBe("read-only");
   }, 180_000);
 
+  it("preserves main's omitted creation entry and preflights explicit restricted with a running Gateway", async () => {
+    const original = await getCurrentConfigObject();
+    const name = "contributor",
+      workspace = workspacePath(name);
+    await expectOk(rpc("agents.create", { name, workspace }, 60_000));
+    const before = await fs.readFile(original.path, "utf8");
+    const entry = JSON.parse(before).agents.entries[name];
+    const agentDir = path.join(path.dirname(original.path), "agents", name, "agent");
+    expect(JSON.stringify(entry)).toBe(
+      JSON.stringify({ name, workspace, agentDir, identity: { name } }),
+    );
+    const owner = await import("../cli/local-state-owner.js");
+    const { agentsAddCommand } = await import("../commands/agents.commands.add.js");
+    using route = vi.spyOn(owner, "runWithLocalStateOwner");
+    await expect(
+      agentsAddCommand({ name, workspace, nonInteractive: true, accessPreset: "restricted" }),
+    ).rejects.toThrow("Access presets apply only to new agents.");
+    expect(route).not.toHaveBeenCalled();
+    expect(await fs.readFile(original.path, "utf8")).toBe(before);
+  }, 180_000);
+
   it("uses fresh revisions after agent create, update, and delete before reload applies", async () => {
     const workspace = workspacePath("revision-workspace");
     const skill = { name: "revision-guide", description: "Ready after acknowledgement" };

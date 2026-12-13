@@ -1,4 +1,12 @@
-import { action, createMemo, createOptimistic, createSignal, createUniqueId, Show } from "solid-js";
+import {
+  action,
+  createMemo,
+  createOptimistic,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  Show,
+} from "solid-js";
 import type { AgentsAvatarGenerateResult } from "../../../packages/gateway-protocol/src/index.js";
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -107,10 +115,20 @@ export function AgentCreateDialog(props: {
   });
 
   let nameInput: HTMLInputElement | null = null;
+  let notifyOnClose: (() => void) | undefined;
+  onCleanup(() => {
+    if (notifyOnClose) {
+      queueMicrotask(notifyOnClose);
+    }
+  });
   function onError(error: unknown) {
     const message = formatUiError(error);
-    if (!nameInput?.isConnected || error instanceof AgentCreationUncertainError) {
-      showToast({ severity: "error", message, durationMs: 12_000 });
+    const notify = () => showToast({ severity: "error", message, durationMs: 12_000 });
+    if (!nameInput?.isConnected) {
+      notify();
+    } else if (error instanceof AgentCreationUncertainError) {
+      notifyOnClose = notify;
+      props.onCancel();
     } else {
       setCreationError(message);
     }
@@ -131,13 +149,17 @@ export function AgentCreateDialog(props: {
       const created = await props.onCreate({
         name: submittedName,
         avatar: avatar(),
-        ...(preset === "inherit-main" ? { accessPreset: preset } : {}),
+        ...(preset === "inherit-main" || preset === "restricted" ? { accessPreset: preset } : {}),
       });
       if (created && preset === "inherit-main" && form.isConnected) {
         props.onCancel();
       }
+    } catch (error) {
+      onError(error);
     } finally {
-      setSubmitting(false);
+      if (!notifyOnClose) {
+        setSubmitting(false);
+      }
     }
   }
 
@@ -152,7 +174,7 @@ export function AgentCreateDialog(props: {
         class="oc-dialog agent-create-dialog"
         onSubmit={(event) => {
           event.preventDefault();
-          void submit(event.currentTarget).catch(onError);
+          void submit(event.currentTarget);
         }}
       >
         <DialogHeader
@@ -204,6 +226,7 @@ export function AgentCreateDialog(props: {
           <label class="field">
             <span>{t("agentChip.creationAccess")}</span>
             <select name="accessPreset">
+              <option value="">{t("agentChip.creationAccessDefault")}</option>
               <option value="restricted">{t("agentChip.creationAccessRestricted")}</option>
               <option value="inherit-main">{t("agentChip.creationAccessMain")}</option>
             </select>

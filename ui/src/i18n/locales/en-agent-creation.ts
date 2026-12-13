@@ -4,6 +4,7 @@ import { en } from "./en.ts";
 const enAgentCreation = {
   agentChip: {
     creationAccess: "Working access",
+    creationAccessDefault: "Use Gateway defaults",
     creationAccessMain: "Main’s saved access (not approvals)",
     creationAccessRestricted: "Restricted (no exec, read-only chats)",
     createDialogTitle: "New agent",
