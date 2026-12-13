@@ -8,17 +8,17 @@ import type {
   CliBackendMessageInjection,
   CliBackendToolPermissionResult,
 } from "openclaw/plugin-sdk/cli-backend";
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { hasClaudeRawToolInvocation } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
-import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
 import * as promptHooks from "./cli-runtime-prompt-context.js";
 import { createClaudeTurnStatus } from "./cli-runtime-status.js";
 import * as tasks from "./cli-runtime-tasks.js";
-import { createClaudeCliTransport } from "./cli-transport.js";
+import { type createClaudeCliTransport, startSessionTransport } from "./cli-transport.js";
 import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
@@ -302,6 +302,7 @@ function closeSession(session: ClaudeCliSession, error?: unknown) {
   }
   session.closed = true;
   clearTimeout(session.idleTimer);
+  session.idleTimer = undefined;
   session.capability?.remove(session.handle);
   const turn = session.currentTurn;
   session.currentTurn = undefined;
@@ -333,7 +334,9 @@ function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn) {
     // Input written into a turn that ended unanswered is the same kind of debt.
     session.handle.close(holdsBackgroundTasks || orphanedInput ? "abort" : "idle");
   } else {
-    session.idleTimer = setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS);
+    session.idleTimer = runInDetachedAsyncContext(() =>
+      setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS),
+    );
     session.idleTimer.unref();
   }
 }
@@ -585,6 +588,49 @@ function createSession(capability?: CliBackendLiveSessionCapability): ClaudeCliS
   return session;
 }
 
+function sessionTransportHandlers(
+  session: ClaudeCliSession,
+): Pick<
+  Parameters<typeof createClaudeCliTransport>[0],
+  "currentContext" | "onMessage" | "onRequest" | "onError"
+> {
+  return {
+    currentContext: () => session.currentTurn?.context,
+    onMessage: (message) => acceptMessage(session, message),
+    onRequest: async (request, signal) => {
+      // No interactive MCP elicitation handler is registered; preserve its declined outcome.
+      if (request.subtype === "elicitation") {
+        return () => ({ action: "decline" });
+      }
+      const admittedTurn = activeTurn(session);
+      const response = await handleRequest(session, request, signal);
+      // The transport invokes this synchronously at its final write, after all awaits.
+      return () => {
+        if (admittedTurn && activeTurn(session) === admittedTurn && !signal.aborted) {
+          // Saved turn context leaves here, so it takes the private-input check too.
+          return carriesTurnContext(request, response) && !privateInputHolds(admittedTurn)
+            ? {}
+            : response;
+        }
+        const message = "The OpenClaw run is no longer active.";
+        if (request.subtype === "can_use_tool") {
+          return { behavior: "deny", message, toolUseID: request.tool_use_id };
+        }
+        return request.callback_id === "PreToolUse"
+          ? {
+              hookSpecificOutput: {
+                hookEventName: "PreToolUse",
+                permissionDecision: "deny",
+                permissionDecisionReason: message,
+              },
+            }
+          : {};
+      };
+    },
+    onError: (error) => session.handle.close("abort", error),
+  };
+}
+
 export async function* executeClaudeCli(
   context: ClaudeCliExecuteContext,
   secretInput?: ClaudeCliSecretInput,
@@ -607,6 +653,7 @@ export async function* executeClaudeCli(
     throw new Error("Claude CLI live session is closed or already handling another turn.");
   }
   clearTimeout(session.idleTimer);
+  session.idleTimer = undefined;
   const inputUuid = randomUUID();
   const turn: ClaudeCliTurn = {
     context,
@@ -638,65 +685,16 @@ export async function* executeClaudeCli(
       capability?.activate(session.handle);
       let transport = session.transport;
       if (!transport) {
-        const { args, excludeDynamicSections } = prepareClaudeCliTransportArgs(context);
-        session.transportStartup = createClaudeCliTransport({
+        session.transportStartup = startSessionTransport(
+          sessionTransportHandlers(session),
           context,
-          args,
           secretInput,
-          currentContext: () => session.currentTurn?.context,
-          initialize: {
-            // Replace Claude Code's default prompt rather than appending to it, so the
-            // agent does not run under Claude Code's identity and coding-CLI guidance.
-            systemPrompt: context.systemPrompt,
-            // Native snapshots must not override the host's refreshed prompt on resume.
-            systemPromptSnapshot: false,
-            excludeDynamicSections,
-            hooks: {
-              UserPromptSubmit: [{ hookCallbackIds: promptHooks.PROMPT_CONTEXT_HOOK_IDS }],
-              PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
-            },
-          },
-          onMessage: (message) => acceptMessage(session, message),
-          onRequest: async (request, signal) => {
-            // No interactive MCP elicitation handler is registered; preserve its declined outcome.
-            if (request.subtype === "elicitation") {
-              return () => ({ action: "decline" });
-            }
-            const admittedTurn = activeTurn(session);
-            const response = await handleRequest(session, request, signal);
-            // The transport invokes this synchronously at its final write, after all awaits.
-            return () => {
-              if (admittedTurn && activeTurn(session) === admittedTurn && !signal.aborted) {
-                // Saved turn context leaves here, so it takes the private-input check too.
-                return carriesTurnContext(request, response) && !privateInputHolds(admittedTurn)
-                  ? {}
-                  : response;
-              }
-              const message = "The OpenClaw run is no longer active.";
-              if (request.subtype === "can_use_tool") {
-                return { behavior: "deny", message, toolUseID: request.tool_use_id };
-              }
-              return request.callback_id === "PreToolUse"
-                ? {
-                    hookSpecificOutput: {
-                      hookEventName: "PreToolUse",
-                      permissionDecision: "deny",
-                      permissionDecisionReason: message,
-                    },
-                  }
-                : {};
-            };
-          },
-          onError: (error) => session.handle.close("abort", error),
-        }).then((created) => {
-          session.transport = created;
-          if (session.closed) {
-            created.close();
-          }
-          return created;
-        });
+        );
         transport = await session.transportStartup;
+        session.transportStartup = undefined;
+        session.transport = transport;
         if (session.closed) {
+          transport.close();
           throw turn.error ?? new Error("Claude CLI closed during startup.");
         }
         await transport.initialize();

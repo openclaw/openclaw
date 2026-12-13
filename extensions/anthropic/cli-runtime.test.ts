@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -171,6 +172,20 @@ async function fixtureReadyBeforeSettlement(
 }
 
 describe("Claude native stdio boundary", () => {
+  it("starts the reusable Claude transport outside the launching turn's async context", async () => {
+    const scope = new AsyncLocalStorage<object>();
+    const nativeSpawn = stdio.createOwnedStdioProcess;
+    const spawnContexts: Array<object | undefined> = [];
+    vi.spyOn(stdio, "createOwnedStdioProcess").mockImplementation((options) => {
+      spawnContexts.push(scope.getStore());
+      return nativeSpawn(options);
+    });
+    const context = await createContext();
+    const firstTurn = await scope.run({}, () => runDetail(context));
+    await scope.run({}, () => expectWarmResume(context, firstTurn));
+    expect(spawnContexts).toEqual([undefined]);
+  });
+
   it.for([
     { scenario: "shutdown-ignore", name: "native parent and child ignore EOF and SIGTERM" },
     { scenario: "shutdown-eof", name: "native parent exits immediately on EOF" },

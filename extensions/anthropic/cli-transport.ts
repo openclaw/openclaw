@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -6,6 +7,9 @@ import {
   type ClaudeCliProcessContext,
   type ClaudeCliSecretInput,
 } from "./cli-process.js";
+import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
+import { PROMPT_CONTEXT_HOOK_IDS } from "./cli-runtime-prompt-context.js";
+import type { ClaudeCliExecuteContext } from "./cli.runtime.js";
 
 // Match the host's per-record JSONL budget, including large image/tool records.
 const MAX_LINE_CHARS = 8 * 1024 * 1024;
@@ -20,8 +24,48 @@ export type ClaudeCliTransport = {
   initialize(): Promise<Record<string, unknown>>;
 };
 
+export function startSessionTransport(
+  handlers: Pick<
+    Parameters<typeof createClaudeCliTransport>[0],
+    "currentContext" | "onMessage" | "onRequest" | "onError"
+  >,
+  context: ClaudeCliExecuteContext,
+  secretInput?: ClaudeCliSecretInput,
+) {
+  const { args, excludeDynamicSections } = prepareClaudeCliTransportArgs(context);
+  return runInDetachedAsyncContext(() =>
+    createClaudeCliTransport({
+      ...handlers,
+      context,
+      args,
+      secretInput,
+      initialize: {
+        // Replace Claude Code's default prompt rather than appending to it, so the
+        // agent does not run under Claude Code's identity and coding-CLI guidance.
+        systemPrompt: context.systemPrompt,
+        // Native snapshots must not override the host's refreshed prompt on resume.
+        systemPromptSnapshot: false,
+        excludeDynamicSections,
+        hooks: {
+          UserPromptSubmit: [{ hookCallbackIds: PROMPT_CONTEXT_HOOK_IDS }],
+          PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
+        },
+      },
+    }),
+  );
+}
+
 /** One Claude Code subprocess and its bidirectional stream-json control channel. */
-export async function createClaudeCliTransport(params: {
+export async function createClaudeCliTransport({
+  context: launchContext,
+  args,
+  secretInput,
+  currentContext,
+  initialize,
+  onMessage,
+  onRequest,
+  onError,
+}: {
   context: ClaudeCliProcessContext;
   args: string[];
   initialize: Record<string, unknown>;
@@ -31,17 +75,17 @@ export async function createClaudeCliTransport(params: {
   onRequest: (request: Record<string, unknown>, signal: AbortSignal) => Promise<() => unknown>;
   onError: (error: unknown) => void;
 }): Promise<ClaudeCliTransport> {
-  const owner = createClaudeCliProcessOwner(params.currentContext, params.secretInput);
+  const owner = createClaudeCliProcessOwner(currentContext, secretInput);
   let child: Awaited<ReturnType<typeof owner.spawn>>;
   try {
-    const env = { ...params.context.env };
+    const env = { ...launchContext.env };
     delete env.NODE_OPTIONS;
     delete env.DEBUG;
     child = await owner.spawn({
-      ...params.context,
-      args: params.args,
+      ...launchContext,
+      args,
       env,
-      signal: params.context.abortSignal,
+      signal: launchContext.abortSignal,
     });
   } catch (error) {
     owner[Symbol.dispose]();
@@ -123,7 +167,7 @@ export async function createClaudeCliTransport(params: {
     if (process.platform === "win32" || !isRecord(error) || error.code !== "EPIPE") {
       return undefined;
     }
-    const context = params.currentContext();
+    const context = currentContext();
     // Pipe failure can precede the exit event. Share settlement across both stdin
     // notifications, retaining diagnostics until the existing shutdown owner joins.
     inputFailure ??= Promise.resolve()
@@ -149,7 +193,7 @@ export async function createClaudeCliTransport(params: {
     const diagnostic = await (inputFailure ?? owner.withDiagnostics(error));
     if (!closed) {
       rejectReady(diagnostic);
-      params.onError(diagnostic);
+      onError(diagnostic);
       close();
     }
   };
@@ -211,7 +255,7 @@ export async function createClaudeCliTransport(params: {
     try {
       let response: () => Record<string, unknown>;
       try {
-        const reply = await params.onRequest(request, controller.signal);
+        const reply = await onRequest(request, controller.signal);
         response = () => ({
           subtype: "success",
           request_id: id,
@@ -267,7 +311,7 @@ export async function createClaudeCliTransport(params: {
         requests.get(message.request_id)?.abort();
       }
     } else if (message.type !== "keep_alive") {
-      await params.onMessage(message);
+      await onMessage(message);
     }
   };
   const read = async () => {
@@ -331,7 +375,7 @@ export async function createClaudeCliTransport(params: {
       await send({
         type: "control_request",
         request_id: initializeId,
-        request: { subtype: "initialize", ...params.initialize },
+        request: { subtype: "initialize", ...initialize },
       });
       return await ready;
     },
