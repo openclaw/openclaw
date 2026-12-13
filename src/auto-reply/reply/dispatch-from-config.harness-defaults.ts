@@ -19,6 +19,7 @@ import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolvePluginMetadataSnapshotAsync } from "../../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
+import { isAcpSessionKey } from "../../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import {
@@ -138,7 +139,11 @@ async function resolveHarnessSourceVisibleRepliesDefault(params: {
   turnModelOverride?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
 }): Promise<HarnessSourceVisibleRepliesDefault | undefined> {
-  if (isNativeCommandTurn(resolveCommandTurnContext(params.ctx))) {
+  if (
+    isNativeCommandTurn(resolveCommandTurnContext(params.ctx)) ||
+    isAcpSessionKey(params.sessionKey) ||
+    params.entry?.acp !== undefined
+  ) {
     return undefined;
   }
   try {
