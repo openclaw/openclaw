@@ -348,7 +348,7 @@ export async function rehydratePromotionCandidate(
   sourceReader = createPromotionSourceReader(workspaceDir),
 ): Promise<PreparedPromotionCandidate["source"]> {
   const sourcePaths = resolveShortTermSourcePathCandidates(workspaceDir, candidate.path);
-  let skipped: "invalid-utf8" | null = null;
+  let skipped: "invalid-utf8" | "unavailable" | null = null;
   for (const sourcePath of sourcePaths) {
     let source: PromotionSourceFile;
     try {
@@ -367,12 +367,13 @@ export async function rehydratePromotionCandidate(
       }
       if (code === "ERR_INVALID_UTF8" && onUnreadableSource) {
         onUnreadableSource(sourcePath, formatErrorMessage(err));
-        skipped = "invalid-utf8";
+        skipped ??= "invalid-utf8";
         continue;
       }
       if (onUnreadableSource && code && Object.hasOwn(constants.errno, code)) {
         onUnreadableSource(sourcePath, `Cannot read cached memory source ${sourcePath} (${code}).`);
-        return "unavailable";
+        skipped = "unavailable";
+        continue;
       }
       throw err;
     }

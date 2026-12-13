@@ -683,7 +683,7 @@ describe("dreaming sweep diary publication", () => {
     },
   );
 
-  it("reuses a healthy legacy fallback behind a malformed primary", async () => {
+  it.each(["UTF-8", "EIO"])("reuses a healthy fallback after %s", async (failure) => {
     const sweep = await createSweep({
       promote: true,
       empty: true,
@@ -713,8 +713,17 @@ describe("dreaming sweep diary publication", () => {
         source: "memory",
       })),
     });
+    const read = memoryWorkspaceFiles.readWorkspaceFile;
     const reads = vi.spyOn(memoryWorkspaceFiles, "readWorkspaceFile");
+    if (failure === "EIO") {
+      reads.mockImplementation((dir, file) =>
+        file === primary
+          ? Promise.reject(Object.assign(new Error("Read failed"), { code: "EIO" }))
+          : read(dir, file),
+      );
+    }
     expectUnreadableHandled(await sweep.run());
+    expect(await sweep.readReport("deep")).toContain(failure);
     const memory = await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8");
     expect(snippets.some((snippet) => memory.includes(snippet))).toBe(true);
     expect(memory.match(/<!-- openclaw-memory-promotion:/g)).toHaveLength(1);
