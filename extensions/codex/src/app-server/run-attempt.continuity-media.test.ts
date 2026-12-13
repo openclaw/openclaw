@@ -342,10 +342,7 @@ describe("Codex attachment continuity", () => {
             }
           : {}),
       });
-      // Model an already committed current source with no read fence, so both
-      // rows enter projection and only exact current-source identity removes it.
       params.userTurnTranscriptRecorder = {
-        // Deferred media resolution can leave the original input snapshot text-only.
         message: mode === "telegram-current-omitted" ? { ...current, __openclaw: {} } : current,
         resolveMessage: async () => current,
         getAdmissionReceipt: () => undefined,

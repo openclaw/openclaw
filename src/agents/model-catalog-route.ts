@@ -46,7 +46,6 @@ type ModelCatalogLogicalOverrides = Partial<
   >
 >;
 
-/** Prepares configured-row indexes for one stable catalog config and policy projection. */
 export function createConfiguredModelCatalogOverridesResolver(params: {
   cfg: OpenClawConfig;
 }): (
@@ -77,7 +76,6 @@ export function createConfiguredModelCatalogOverridesResolver(params: {
         normalizeConfiguredModelId,
       );
       findModel = (modelId) => resolveModel(normalizeConfiguredModelId(modelId));
-      // Policy callbacks receive the original spelling, even when config keys normalize alike.
       modelsByProvider.set(providerId, findModel);
     }
     if (findModel === null) {
@@ -108,7 +106,6 @@ function logicalIdentity(
     name: name ?? id,
     provider: entry.provider,
     ...(entry.alias ? { alias: entry.alias } : {}),
-    // Family names the model's developer, so it survives a route projection with the identity.
     ...(lifecycleEntry.family ? { family: lifecycleEntry.family } : {}),
     ...(lifecycleEntry.providerOrder !== undefined
       ? { providerOrder: lifecycleEntry.providerOrder }
@@ -137,14 +134,6 @@ function applyLogicalOverrides(
   return servingWindow === undefined ? merged : { ...merged, contextTokens: servingWindow };
 }
 
-/**
- * Builds public and private runtime rows from one selected physical donor.
- *
- * Selected-route capabilities come only from a physical row accepted by the
- * provider-owned matcher. Unresolved managed routes expose identity only.
- * Auth, runtime, request overrides, and other private transport facts never
- * enter the public catalog shape.
- */
 export function projectModelCatalogEntryForRoute(params: {
   entry: ModelCatalogEntry;
   projection: ModelCatalogRouteProjection;
@@ -154,7 +143,6 @@ export function projectModelCatalogEntryForRoute(params: {
   if (params.projection.kind === "unmanaged") {
     const provider = normalizeProviderId(params.entry.provider);
     const surface = resolveProviderModelPolicySurface(provider);
-    // Route-capable owners project identity only with their route facts.
     const id = surface?.resolveModelRoutes
       ? null
       : resolveProviderModelCatalogId({ provider, modelId: params.entry.id, surface });
@@ -195,7 +183,6 @@ export function projectModelCatalogEntryForRoute(params: {
     donor?.name ?? params.entry.name,
     donor ?? params.entry,
   );
-  // Only the selected physical donor can supply its prepared policy owner.
   const thinkingPolicy = donor?.[PREPARED_THINKING_POLICY];
   const entry = applyLogicalOverrides(
     {
@@ -239,7 +226,6 @@ export function projectModelCatalogEntryForRoute(params: {
   };
 }
 
-/** Returns true for loopback, wildcard, and mDNS local base URLs. */
 export const isLocalBaseUrl = (baseUrl: string) => {
   const url = URL.parse(baseUrl);
   if (!url) {

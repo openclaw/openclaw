@@ -94,7 +94,6 @@ it.each([
               reasoning: false,
               input: ["text", "image"],
               maxTokens: 128000,
-              // Configured header values are guarded as credentials; avoid response field names.
               headers: { "X-Model": "synthetic-model-header", "X-Precedence": "model" },
               cost: { input: 42, output: 42, cacheRead: 0, cacheWrite: 0 },
             },
@@ -130,7 +129,6 @@ it.each([
           },
           path.dirname(pluginRoot),
         );
-        // Private routes retain real sockets and guarded fetch; only public HTTP is synthetic.
         if (!privateRoute) {
           mockFetch(baseUrl + "/decisions");
         }
@@ -163,7 +161,6 @@ it.each([
               pluginSdkResolution: "src",
             });
             const agentId = resolveDefaultAgentId(config);
-            // Unresolved config must fail through the public host, including preparation.
             await using prepared =
               route === "unresolved header"
                 ? undefined
@@ -207,7 +204,6 @@ it.each([
                 }
                 return lookup(...args);
               });
-              // The loaded SDK uses native modules, outside Vitest's facade.
               syncBuiltinESMExports();
               restoreDns = () => {
                 spy.mockRestore();
@@ -264,7 +260,6 @@ it.each([
                     finalAdmission: true,
                   },
                 );
-                // A request admitted before DNS may finish; the host rejects its stale result.
                 expect(requests).toHaveLength(1);
                 expect(events).toEqual([]);
                 expect(registry.decisionProviders[0]?.host.inspect(config).activeRequests).toBe(0);

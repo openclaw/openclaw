@@ -1,6 +1,5 @@
 export const DEFAULT_GRADIUM_VOICE_ID = "YTpq7expH9539ERJ";
 
-/** Native unary payload shared by direct and catalog-scoped proxy transports. */
 export function buildGradiumSpeechRequestBody(params: {
   text: string;
   voiceId: string;

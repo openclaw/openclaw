@@ -24,7 +24,6 @@ import { isSameOpenClawAgentDatabasePath } from "./openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "./openclaw-state-worker-store.js";
 
-/** Join one unambiguous transient owner before removing its durable registration. */
 export async function disposeOpenClawAgentDatabaseByPath(
   databasePath: string,
   options: { env?: NodeJS.ProcessEnv } = {},
@@ -198,7 +197,6 @@ export async function disposeOpenClawAgentDatabaseByPath(
       return true;
     });
   };
-  // A lexical alias and the physical owner retain the same exclusion through publication.
   const fence = (index: number): Promise<boolean> =>
     index === paths.length
       ? dispose()

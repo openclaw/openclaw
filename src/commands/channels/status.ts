@@ -30,7 +30,6 @@ function redactGatewayUrlSecretsInText(text: string): string {
   });
 }
 
-/** Query gateway channel status, falling back to config-only output when unavailable. */
 export async function channelsStatusCommand(
   opts: ChannelsStatusOptions,
   runtime: RuntimeEnv = defaultRuntime,

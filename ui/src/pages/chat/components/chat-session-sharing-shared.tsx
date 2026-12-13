@@ -17,7 +17,6 @@ export type ChatSessionSharingOutcome =
   | { status: "unchanged" | "unavailable" | "cancelled" | "stale" }
   | { status: "failed"; error: string };
 
-// Legacy parents may still discard the result; only confirmed success closes a surface.
 export type ChatSessionSharingAction =
   | void
   | ChatSessionSharingOutcome
@@ -25,9 +24,7 @@ export type ChatSessionSharingAction =
 
 export type ChatSessionSharingState = {
   loading: boolean;
-  /** Session generation that produced `result`. */
   sessionId?: string;
-  /** Completes after the pane publishes or retires its admitted membership read. */
   read?: Promise<void>;
   result?: SessionMembersListEvidenceResult;
   publicUrl?: string;
@@ -40,7 +37,6 @@ export type ChatSessionSharingProps = {
   state: ChatSessionSharingState | undefined;
   allowedVisibilities?: readonly SessionVisibility[];
   membersAvailable?: boolean;
-  /** Display only until the admitted sharing read confirms public access. */
   cachedPublished?: boolean;
   openDisabledReason?: string;
   visibilityDisabledReason?: string;

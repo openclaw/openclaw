@@ -530,7 +530,6 @@ describe("concurrent Feishu sends", () => {
     const exhausted = sendMessageFeishu({ cfg, to: "oc_exhausted", text: "exhausted" });
     const recovering = sendMessageFeishu({ cfg, to: "oc_recovering", text: "recovering" });
     const successful = sendMessageFeishu({ cfg, to: "oc_successful", text: "successful" });
-    // Attach rejection handlers before advancing the retry clock.
     const settled = Promise.allSettled([exhausted, recovering, successful]);
 
     try {

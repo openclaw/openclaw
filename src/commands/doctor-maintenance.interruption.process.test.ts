@@ -22,8 +22,6 @@ type InterruptionOptions = {
   closedChildStdin?: boolean;
 };
 
-// Keep the maintenance, restoration, signal, and console owners real. Native
-// service and database adapters record effects only in this process's fixture.
 function interruptionScript(eventsPath: string, options: InterruptionOptions) {
   const { pendingApproval, restoringApproval, progress, archiveSignal, closedChildStdin } = options;
   return `

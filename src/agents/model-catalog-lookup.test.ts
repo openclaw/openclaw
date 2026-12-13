@@ -155,7 +155,6 @@ it("resolves a CLI-native alias only through the menu-published row", () => {
   ];
   expect(findModelByNativeAlias(catalog, "claude-cli", "fable")?.id).toBe("claude-fable-5-1");
   expect(findModelByNativeAlias(catalog, "claude-cli", "opus")).toBeUndefined();
-  // Ambiguous menus resolve nothing rather than guessing.
   expect(
     findModelByNativeAlias(
       [...catalog, { provider: "claude-cli", id: "x", params: { nativeModelAliases: ["fable"] } }],

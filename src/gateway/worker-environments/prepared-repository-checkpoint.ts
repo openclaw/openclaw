@@ -33,8 +33,6 @@ type PreparedCheckpointIdentity = Pick<
   PreparedRepositoryWorkspace,
   "baseCommit" | "sourceManifestRef" | "preparedManifestRef"
 > & { environmentId: string; snapshot?: PreparedRepositorySnapshot };
-// Compact receipts only: the path binds the physical state root, snapshot (or
-// reserve), commit and both content manifests. Recipe admission stays with bind.
 const admittedCheckpoints = new Map<string, ReadonlyMap<string, string>>();
 
 function rememberCheckpoint(root: string, objects: ReadonlyMap<string, string>) {
@@ -90,7 +88,6 @@ export async function removePreparedRepositoryArtifacts(environmentId: string) {
   await removeArtifactRoot(preparedRepositoryArtifactPath(environmentId));
 }
 
-/** Admit restored immutable artifacts before READY; misses keep ordinary capture. */
 export async function readPreparedRepositoryCheckpoint(params: PreparedCheckpointIdentity) {
   const root = preparedRepositoryArtifactPath(params.environmentId, params, params.snapshot);
   const admitted = admittedCheckpoints.get(root);
@@ -115,7 +112,6 @@ export async function readPreparedRepositoryCheckpoint(params: PreparedCheckpoin
   }
 }
 
-/** The existing provider maintenance owner retires artifacts only after its snapshot/holds end. */
 export async function collectPreparedRepositorySnapshots(
   providerId: string,
   readRetained: () => Promise<string[]>,
@@ -143,7 +139,6 @@ export async function collectPreparedRepositorySnapshots(
   }
 }
 
-/** Provisioning owns these bytes until an adopting session has its independent copy. */
 export async function prepareRepositoryCheckpoint(params: {
   environmentId: string;
   snapshot?: PreparedRepositorySnapshot;
@@ -249,7 +244,6 @@ async function capturePreparedRepositoryCheckpoint(
   }
 }
 
-/** Import independently of remote Git binding; acceptance must wait for its result. */
 export async function prepareRepositoryCheckpointAdoption(params: {
   repository: SessionRepositoryWorkspaceRecord;
   prepared: PreparedRepositoryWorkspace;
@@ -278,17 +272,12 @@ export async function prepareRepositoryCheckpointAdoption(params: {
   try {
     if (!(await pathEntryExists(target))) {
       await fs.mkdir(target, { mode: 0o700 });
-      // Local cloning hardlinks immutable objects, without alternates. Removing
-      // the reserve cannot remove the session's links. Only custom result refs
-      // exist at the source; bare clone leaves their publication to the owner below.
       await requireWorkspaceResultGit(
         path.dirname(target),
         ["clone", "--quiet", "--bare", "--local", "--no-tags", "--template=", root, target],
         { beforeRun: assertCurrent },
       );
     } else {
-      // An interrupted acceptance may already own artifacts. Import into that
-      // repository instead of replacing its immutable refs or object files.
       await requireWorkspaceResultGit(target, workspaceResultCheckpointInitArgs());
       await requireWorkspaceResultGit(
         target,
@@ -305,8 +294,6 @@ export async function prepareRepositoryCheckpointAdoption(params: {
       );
     }
   } catch (error) {
-    // Preserve ordinary capture after unexpected artifact loss, without probing
-    // admitted immutable files on every successful dispatch.
     if (!(await pathEntryExists(root))) {
       admittedCheckpoints.delete(root);
       assertCurrent();

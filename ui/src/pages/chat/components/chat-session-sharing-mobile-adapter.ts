@@ -22,18 +22,15 @@ export type ChatSessionSharingMobileAdapter = {
   options: ChatSessionSharingOptionsProps;
   sharing: ChatSessionSharingMobileProps;
   access: ChatSessionAccessMobileProps;
-  /** Call on native destination entry/re-entry, not on every render. */
   prepare: () => void;
 };
 
-/** Create once under the retained session owner; read must expose live native Sharing props. */
 export function createChatSessionSharingMobileAdapter(
   read: () => PreparedChatSessionSharing | null | undefined,
   navigation: {
     onOpenSharing: () => void;
     onOpenAccess: () => void;
     onApplied: () => void;
-    /** Host-owned destination instance; undefined while Session access is not presented. */
     accessTarget: () => object | undefined;
   },
 ): ChatSessionSharingMobileAdapter {

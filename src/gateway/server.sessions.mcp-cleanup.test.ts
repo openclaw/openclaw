@@ -1,4 +1,3 @@
-// Session lifecycle mutations own reclamation even when the idle sweep started it.
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, test } from "vitest";
 import {
@@ -68,7 +67,6 @@ test.for(["sessions.reset", "sessions.delete", "sessions.patch"] as const)(
     let mutationFinished = false;
     const pending: Promise<unknown>[] = [];
     bundleMcpRuntimeMocks.retireSessionMcpRuntime.mockImplementation(async (params) => {
-      // Observe the existing fixture seam while the real manager owns retirement.
       const retirement = retireSessionMcpRuntime(params);
       retirementStarted.resolve();
       const result = await retirement;

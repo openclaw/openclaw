@@ -24,7 +24,6 @@ beforeAll(async () => {
   const scope = { agentId: "main", env: state.env, storePath };
   const targetFor = (id: string) =>
     resolveScope({ ...scope, sessionId: id, sessionKey: `agent:main:dashboard:${id}` });
-  // Seed new rows in one transaction; child readers see only committed disk state.
   transaction(
     (db) => {
       for (let index = 0; index < 128; index++) {
@@ -96,6 +95,5 @@ test("releases transcript payloads after caching title fields", () => {
   };
   expect(output.previews).toEqual(Array(128).fill("Short reply."));
   expect(output.unicodePreview).toBe("\ud800 visible text");
-  // Reject caches retaining the 32 MiB of source text behind 240-character previews.
   expect(output.retainedBytes).toBeLessThan(8 * 1024 * 1024);
 }, 30_000);

@@ -60,7 +60,6 @@ export function normalizeOpenRouterBaseUrl(baseUrl: string | undefined): string 
 }
 
 export function resolveOpenRouterApiBaseUrl(baseUrl: string | undefined): string {
-  // Credentialed catalog, inference, and usage paths must share one validated provider destination.
   const normalized =
     normalizeOpenRouterBaseUrl(baseUrl) ?? normalizeBaseUrl(baseUrl, OPENROUTER_BASE_URL);
   const parsed = URL.parse(normalized);
@@ -84,7 +83,6 @@ export function resolveOpenRouterSsrfPolicy(
   >,
   request?: ModelProviderConfig["request"],
 ) {
-  // Explicit deny must override the configured-origin trust used by normal proxy requests.
   return requestConfig.allowPrivateNetwork
     ? { allowPrivateNetwork: true }
     : request?.allowPrivateNetwork === false
@@ -243,7 +241,6 @@ export async function buildOpenrouterLiveProvider(params: {
     ttlMs: OPENROUTER_MODELS_CACHE_TTL_MS,
     auditContext: "openrouter-model-discovery",
     policy: resolveOpenRouterSsrfPolicy(requestConfig, params.request),
-    // Destination and request policy isolate cached rows between proxy tenants and auth overrides.
     cacheKeyParts: [
       "openrouter",
       "model-rows",
@@ -253,7 +250,6 @@ export async function buildOpenrouterLiveProvider(params: {
     ],
     buildRequestHeaders: ({ apiKey, discoveryApiKey }) =>
       resolveRequest(discoveryApiKey ?? apiKey).headers,
-    // A successful live list is the catalog; static rows are only the fallback.
     projectRows: (rows) =>
       rows
         .flatMap((row) => {

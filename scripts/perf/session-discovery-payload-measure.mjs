@@ -1,11 +1,3 @@
-/**
- * Real session discovery request preparation + native MessagePort microbenchmark.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-discovery-payload-measure.mjs
- * Run on each revision. Five passes of 2,000 requests per operation, with separate
- * CPU/allocation passes and a 40-plugin synthetic config. The pool is replaced by
- * a native loopback port: measures host preparation, serialization and decoding,
- * not database execution or whole-Gateway latency. No production state is read.
- */
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { Session } from "node:inspector/promises";

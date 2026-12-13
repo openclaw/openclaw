@@ -1,5 +1,3 @@
-/** Cancellation binds session incarnations and retains exact durable dispatch fences. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { afterEach, expect, it, vi } from "vitest";
@@ -71,8 +69,6 @@ it.each([false, true].flatMap((reset) => [true, false].map((completed) => ({ res
         childSessionKey,
         lifecycleRevision: "original",
       });
-      // Running fixture turns need real ownership so cold lifecycle setup cannot
-      // let the registry sweeper mistake them for lost executions.
       registerAgentRunContext(runId, {
         sessionKey: childSessionKey,
         sessionId: `${runId}-session`,
@@ -121,8 +117,6 @@ it.each([false, true].flatMap((reset) => [true, false].map((completed) => ({ res
           Array.from(params.identities).includes(endedKey)
         ) {
           holdEndedMutation = false;
-          // Preserve the reset/admission-before-Stop race at the actual mutation
-          // entry. Completed ancestors remain ungated late-discovery coverage.
           endedMutationEntered.resolve();
           await resumeEndedMutation.promise;
         }
@@ -135,7 +129,6 @@ it.each([false, true].flatMap((reset) => [true, false].map((completed) => ({ res
       .mockImplementation(async function (this: SubagentLifecycleController, runId) {
         const release = await acquireTerminal.call(this, runId);
         if (runId === "active") {
-          // Pause terminal settlement after the real admission drain has finished.
           entered.resolve();
           await resume.promise;
         }
@@ -288,7 +281,6 @@ it.each(["child", "ancestor"])(
       }
       try {
         expect(loadSubagentRegistryFromSqlite().get("bad")?.killIntent).toBeDefined();
-        // Closure revokes the prepared identity synchronously; worker teardown may still run.
         expect(closeOpenClawAgentDatabaseByPath(database.path)).toBe(true);
         closed = true;
       } catch (error) {
@@ -307,7 +299,6 @@ it.each(["child", "ancestor"])(
       fixture.queueRun({
         groupId: "read-failure",
         runId,
-        // Keep these reservations queued while Stop prepares its session snapshot.
         activeRunIds: [capacityOwner],
         start,
       });
@@ -333,7 +324,6 @@ it.each(["child", "ancestor"])(
       }
       const persisted = loadSubagentRegistryFromSqlite().get("bad");
       if (faultOwner === "ancestor") {
-        // The child's admitted claim can finish after its ancestor owner closes.
         expect(persisted).toMatchObject({
           execution: { status: "terminal" },
           endedReason: "subagent-killed",

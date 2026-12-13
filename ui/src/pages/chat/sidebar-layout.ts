@@ -51,7 +51,6 @@ function createSidebarColumn(): SidebarColumn {
   };
 }
 
-// Layout edits mutate containers and launcher state; panel records are immutable.
 function editSidebarLayout(layout: SidebarLayout): SidebarLayout {
   return {
     ...layout,
@@ -60,7 +59,6 @@ function editSidebarLayout(layout: SidebarLayout): SidebarLayout {
   };
 }
 
-/** Logical presentation, independent of responsive/narrow viewport projection. */
 export function sidebarDashboardPresentation(
   layout: SidebarLayout,
 ): "split" | "expanded" | undefined {
@@ -70,7 +68,6 @@ export function sidebarDashboardPresentation(
   return layout.expanded || layout.open !== true ? "expanded" : "split";
 }
 
-/** Open without changing panel identities, docking, dimensions, or other panel state. */
 export function openDashboardPresentation(
   layout: SidebarLayout,
   presentation: "split" | "expanded",
@@ -102,7 +99,6 @@ function nextPanelId(layout: SidebarLayout, slot: string): string {
   return `${slot}-${suffix}`;
 }
 
-/** Ordered side tab identities; resource enumeration stays in sidebarSidePanels. */
 export function sidebarSideTabIds(layout: SidebarLayout): string[] {
   const ids = sidebarSidePanels(layout).map((panel) => panel.id);
   if (layout.newTab) {
@@ -171,7 +167,6 @@ function selectPanel(layout: SidebarLayout, column: SidebarColumn, panelId: stri
   }
 }
 
-/** Explicit + action only; an empty open container does not create a tab. */
 export function openSidebarNewTab(
   layout: SidebarLayout,
   options?: { returnPanelId?: string },
@@ -181,8 +176,6 @@ export function openSidebarNewTab(
     id: nextPanelId(next, "new-tab"),
     index: sidebarSidePanels(next).length,
   };
-  // A retained launcher can be reopened from another real panel. Repeated + on
-  // the launcher itself keeps its last origin rather than making a self-return.
   const origin = next.columns[0]!.panels.find((panel) => panel.id === options?.returnPanelId);
   if (origin) {
     next.newTab.returnPanelId = origin.id;
@@ -215,7 +208,6 @@ export function closeSidebarNewTab(layout: SidebarLayout): SidebarLayout {
   return next;
 }
 
-/** Finish a successful native open; existing panels keep their own identity/order. */
 export function replaceSidebarNewTab(
   before: SidebarLayout,
   opened: SidebarLayout,
@@ -237,7 +229,6 @@ export function replaceSidebarNewTab(
   return next;
 }
 
-/** Called only after native close guards settle. Never discard a remaining resource. */
 export function finishSidebarCloseAll(layout: SidebarLayout): SidebarLayout | null {
   if (sidebarSidePanels(layout).some((panel) => panel.slot !== "conversation")) {
     return null;
@@ -278,7 +269,6 @@ export function closeSlot(layout: SidebarLayout, slot: SidebarSlotId): SidebarLa
       }
       return next;
     }
-    // Capture side order before Chat becomes main and leaves the tab strip.
     const sideIds = sidebarSideTabIds(next);
     if (panel.id === next.mainPanelId) {
       next = ensureSidebarConversation(next);
@@ -365,16 +355,11 @@ export function setSidebarOpen(layout: SidebarLayout, open: boolean): SidebarLay
 }
 
 export function setSidebarExpanded(layout: SidebarLayout, expanded: boolean): SidebarLayout {
-  // Restore split must reveal the side even when focus began with that panel closed.
   const next = { ...layout };
   delete next.expandedSide;
   return { ...next, expanded, open: true };
 }
 
-/**
- * Focus in place without swapping main and side views. Omit panelId to expand
- * the container, including its empty launcher, without changing the selection.
- */
 export function toggleSidebarPanelExpanded(layout: SidebarLayout, panelId?: string): SidebarLayout {
   if (
     panelId !== undefined &&
@@ -402,20 +387,12 @@ export function toggleSidebarPanelExpanded(layout: SidebarLayout, panelId?: stri
 
 const narrowPresentations = new WeakMap<SidebarLayout, SidebarLayout>();
 
-/**
- * How a narrow pane shows a layout. It can only stack its side panel under the
- * main view, which leaves a list-and-detail panel too little room, so an open
- * Subagents or Processes panel is shown focused in place. Mobile chrome uses
- * this presentation for every panel. The saved layout is unchanged, so a wider
- * pane shows the original split again.
- */
 export function presentNarrowSidebarLayout(
   layout: SidebarLayout,
   options?: { allPanels: boolean },
 ): SidebarLayout {
   const slot =
     layout.open === true && !layout.expanded ? sidebarActivePanel(layout)?.slot : undefined;
-  // Phone layouts show the selected side view, including Chat beside a page.
   if (!slot || (!options?.allPanels && slot !== "subagents" && slot !== "processes")) {
     return layout;
   }

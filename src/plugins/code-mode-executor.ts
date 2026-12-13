@@ -11,7 +11,6 @@ import { passesManifestOwnerBasePolicy } from "./manifest-owner-policy.js";
 import { loadValidatedPublicSurfaceModule } from "./public-surface-loader.js";
 import { resolvePluginRootPublicSurfaceLocation } from "./public-surface-runtime.js";
 
-/** Explicit executor selection activates only its admitted manifest owner. */
 export function resolvePluginCodeModeExecutor(
   executorId: CodeModeExecutor["id"],
   config?: OpenClawConfig,
@@ -27,7 +26,6 @@ export function resolvePluginCodeModeExecutor(
         plugin,
         config,
         normalizedConfig,
-        // A selected bundled executor replaces a core runtime and keeps its availability.
         allowRestrictiveAllowlistBypass: plugin.origin === "bundled",
       }) &&
       (plugin.origin === "bundled" || passesManifestOwnerBasePolicy({ plugin, normalizedConfig })),

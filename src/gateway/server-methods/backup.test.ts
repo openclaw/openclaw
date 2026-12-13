@@ -56,7 +56,6 @@ async function invoke(params: Record<string, unknown>, jobs: CronJob[] = []) {
 }
 
 it("backup.status returns destination freshness, cron-owned schedules and config-only storage", async () => {
-  // Latest-vs-successful selection and namespace grouping belong to backup-run-records.test.ts.
   const run: BackupRunRecord = {
     id: "offsite-ok",
     archivePath: "",

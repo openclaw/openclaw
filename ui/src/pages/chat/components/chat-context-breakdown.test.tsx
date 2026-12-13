@@ -203,7 +203,6 @@ it("rereads on reopen when the token count moved and returned while the ring was
     flush();
   }
   expect(request).toHaveBeenCalledTimes(1);
-  // The run added spend while hidden, so the same count no longer proves the total is current.
   setPresented(true);
   flush();
   await expect.poll(() => request.mock.calls.length).toBe(2);

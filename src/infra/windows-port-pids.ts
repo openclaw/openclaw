@@ -1,4 +1,3 @@
-// Resolves Windows process identity and listening-port ownership.
 import { spawnSync } from "node:child_process";
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { parseWindowsNativeCommandLine } from "../process/windows-command-line.js";
@@ -22,8 +21,6 @@ export type WindowsListeningPidsResult =
 export type WindowsProcessArgsResult =
   | { ok: true; args: string[] | null }
   | { ok: false; permanent: boolean };
-
-// Windows listening-PID discovery (PowerShell → netstat fallback)
 
 function readListeningPidsViaPowerShell(port: number, timeoutMs: number): number[] | null {
   const ps = spawnSync(
@@ -80,7 +77,6 @@ export function readWindowsListeningPidsResultSync(
   return { ok: true, pids: parseListeningPidsFromNetstat(netstat.stdout, port) };
 }
 
-/** Read-only bounded listener observation, without PID enrichment or a second budget. */
 export function readWindowsPortUsageSync(port: number, timeoutMs: number): PortUsageStatus {
   if (
     process.platform !== "win32" ||
@@ -115,8 +111,6 @@ export function readWindowsPortUsageSync(port: number, timeoutMs: number): PortU
   const count = result.stdout.trim();
   return /^\d+$/.test(count) ? (Number(count) === 0 ? "free" : "busy") : "unknown";
 }
-
-// Windows process identity reading (PowerShell → WMIC fallback)
 
 function extractWindowsCommandLine(raw: Buffer | string): string | null {
   const output = decodeWindowsProcessOutput(raw).trim();
@@ -163,7 +157,6 @@ export function readWindowsProcessArgsResultSync(
       [
         `$command = (Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" | Select-Object -ExpandProperty CommandLine)`,
         "$bytes = [Text.Encoding]::UTF8.GetBytes([string]$command)",
-        // Write pipe bytes directly; changing OutputEncoding can require a console.
         "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)",
       ].join("; "),
     ],
@@ -176,7 +169,6 @@ export function readWindowsProcessArgsResultSync(
   );
   if (!powershell.error && powershell.status === 0) {
     const command = powershell.stdout;
-    // Native process argv has already passed through any batch-script escaping.
     const args = command ? parseWindowsNativeCommandLine(command) : null;
     return command && args === null ? { ok: false, permanent: false } : { ok: true, args };
   }

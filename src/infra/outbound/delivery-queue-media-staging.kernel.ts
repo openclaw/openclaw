@@ -1,4 +1,3 @@
-// SQLite media custody runs on the queue operation's admitted connection.
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asNullableRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
@@ -82,10 +81,6 @@ export function createDeliveryQueueMediaRetentionInDatabase(
   return id;
 }
 
-/**
- * Atomically expire abandoned stages and return every artifact still owned by
- * either a replayable outbound row or a producer that may still commit one.
- */
 export function loadDeliveryQueueMediaRetentionSnapshotInDatabase(
   database: OpenClawStateDatabase,
   params: {
@@ -191,8 +186,6 @@ export function loadDeliveryQueueMediaRetentionSnapshotInDatabase(
       operationLabel: "expire delivery queue staging entries",
     },
   );
-  // A failed migration backup still owns its original media, even without a runnable row.
-  // The migration receipt releases this custody only after all copies are verified and recorded.
   const { rows: migrationRows } = executeSqliteQuerySync(
     database.db,
     getNodeSqliteKysely<Pick<DB, "migration_sources">>(database.db)

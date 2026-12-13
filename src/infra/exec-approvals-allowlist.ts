@@ -131,8 +131,6 @@ async function isSafeBinUsage(params: {
   trustedSafeBinDirs?: ReadonlySet<string>;
   safeBinProfiles?: Readonly<Record<string, SafeBinProfile>>;
 }): Promise<boolean> {
-  // Windows host exec uses PowerShell, which has different parsing/expansion rules.
-  // Keep safeBins conservative there (require explicit allowlist entries).
   if (isWindowsPlatform(params.platform ?? process.platform)) {
     return false;
   }
@@ -641,8 +639,6 @@ async function evaluateSegments(
         : null;
     if (inlineResult) {
       allowlistMatches.push(...inlineResult);
-      // Keep per-segment metadata aligned with segments: one satisfaction marker
-      // for this wrapper segment, even when the inline payload has multiple parts.
       segmentSatisfiedBy.push("allowlist");
       continue;
     }
@@ -815,7 +811,6 @@ function resolveShellWrapperScriptCandidatePath(params: {
     if (hasDisqualifyingShellWrapperScriptOption(token)) {
       return undefined;
     }
-    // fish runs `+x` as the script and `-f`/`-o` take attached values; do not model its options.
     if (wrapperName === "fish" && (token.startsWith("-") || token.startsWith("+"))) {
       return undefined;
     }
@@ -1082,7 +1077,6 @@ async function collectAllowAlwaysPatterns(
     }
     return;
   }
-  // POSIX inline payloads cannot use the Windows parser to mint reusable grants.
   if (
     !isWindowsPlatform(params.platform) ||
     POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(segment.argv[0] ?? ""))
@@ -1103,7 +1097,6 @@ async function collectAllowAlwaysPatterns(
   }
 }
 
-/** Derive persisted allowlist patterns for an "allow always" decision. */
 export async function resolveAllowAlwaysPatternEntries(params: {
   segments: ExecCommandSegment[];
   cwd?: string;
@@ -1125,7 +1118,6 @@ export async function evaluateShellAllowlistWithAuthorization(
   } & ExecAllowlistContext,
 ): Promise<ExecAllowlistAnalysis> {
   if (isWindowsPlatform(params.platform)) {
-    // Shell line continuations can rewrite token boundaries at runtime.
     const analysis = hasShellLineContinuation(params.command)
       ? undefined
       : await analyzeWindowsShellCommand(params);

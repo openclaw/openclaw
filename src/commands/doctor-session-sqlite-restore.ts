@@ -92,7 +92,6 @@ async function restoreManifestContexts(
   return restoreReport;
 }
 
-/** Undo only recorded, still-linked publication intermediates before a fresh import or restore. */
 export async function reconcileSessionSqliteMigrationPublications(params: {
   env: NodeJS.ProcessEnv;
   trustedTargets: readonly SessionSqliteMigrationTargetInput[];
@@ -153,8 +152,6 @@ async function reconcileRestorePublications(
           [context.manifestPath, ...resolveSqliteDatabaseFilePaths(target.sqlitePath)],
           [stateDir],
         );
-        // The exact recorded original stays at its source; reconciliation never needs
-        // the replacement SQLite database to exist or opens it for ownership inspection.
         await moveMigrationArtifact(
           move.archivePath,
           move.sourcePath,
@@ -174,14 +171,10 @@ function recordRestoredMigrationMove(
   manifestPath: string,
   move: SessionSqliteMigrationMove,
 ): void {
-  // Sessions and archives are siblings. Retry their parent sync even when a previous
-  // attempt created the sessions directory, before consuming its original archive.
   requireDirectorySync(
     syncDirectorySync(path.dirname(path.dirname(move.sourcePath))),
     "Restored session directory",
   );
-  // Commit consumption before unlinking the archive, so an interrupted restore cannot
-  // make a settled generation look like unexplained missing history.
   const consumed = collectRecordedConsumedArchives(manifest);
   consumed.add(move.archivePath);
   manifest.restore = {
@@ -238,10 +231,6 @@ function loadRestoreManifestContexts(
   return contexts;
 }
 
-/**
- * Resolve every duplicate destination before moving an archive. A missing archive only disappears
- * from the conflict set when its own manifest proves that an earlier restore consumed it.
- */
 function createRestorePlan(
   contexts: readonly RestoreManifestContext[],
 ): Map<string, RestoreMovePlan> {
@@ -348,8 +337,6 @@ function createRestorePlan(
       );
       continue;
     }
-    // Shared owners can repeat one publication. Every copy of its plan key must select
-    // the same action, or a later owner overwrites the winner with a skip.
     const winnerKey = restoreMovePlanKey(winner.context.manifestPath, winner.move);
     for (const candidate of available) {
       const candidateKey = restoreMovePlanKey(candidate.context.manifestPath, candidate.move);
@@ -465,8 +452,6 @@ function inspectRestoreArchive(move: SessionSqliteMigrationMove): RestoreArchive
       }
       legacyEntryCount = Object.keys(parsed).length;
     } else {
-      // Transcript-like archives can be arbitrarily large. Hash them incrementally so duplicate
-      // planning cannot turn a Doctor restore into a synchronous whole-file allocation.
       const hashed = hashFileDescriptorSync(fd, descriptorStat.size);
       if (hashed.sizeBytes !== descriptorStat.size) {
         throw new Error("archive changed while it was inspected");
@@ -546,7 +531,6 @@ function readRestoreArchiveIdentity(
   expectedLinks = 1n,
 ): MigrationArtifactIdentity {
   const identity = readMigrationArtifactIdentity(move.archivePath, expectedLinks);
-  // A retained receipt can predate an APFS remount; publication must bind to the live device.
   if (
     move.artifact &&
     !sameMigrationArtifact(identity, move.artifact.identity, { ignoreDevice: true })
@@ -603,7 +587,6 @@ async function restoreMigrationMove(params: {
     fs.mkdirSync(path.dirname(move.sourcePath), { recursive: true, mode: 0o700 });
     assertRestoreDirectories(move);
     const identity = readRestoreArchiveIdentity(move);
-    // Publication rechecks these exact bytes; matching the plan also preserves its index count.
     if (
       planned.action === "restore" &&
       (identity.sha256 !== planned.snapshot.digest || identity.size !== planned.snapshot.size)
@@ -611,8 +594,6 @@ async function restoreMigrationMove(params: {
       throw new Error("archive changed after restore planning; refusing restore");
     }
     if (!move.artifact) {
-      // Historical manifests need an identity before the first link so a crash is retryable.
-      // This proves the original's identity, not its import; cleanup must keep it protected.
       move.artifact = {
         identity,
         classification: "protected",

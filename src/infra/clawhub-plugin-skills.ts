@@ -21,7 +21,6 @@ import {
   type ClawHubRequestParams,
 } from "./clawhub-client.js";
 
-/** A release inventory supplies both the declared boundary and exact hashes; no archive or install. */
 export async function fetchClawHubPluginSkill(
   params: Pick<ClawHubRequestParams, "baseUrl" | "token" | "skipAuth" | "timeoutMs"> & {
     packageName: string;
@@ -30,7 +29,6 @@ export async function fetchClawHubPluginSkill(
     path?: string;
   },
 ): Promise<PluginsSkillsReadResult> {
-  // Inventory plus one selected body share the request budget; never prefetch siblings.
   if (params.path !== undefined) {
     validatePluginSkillPath(params.path);
   }
@@ -68,7 +66,6 @@ export async function fetchClawHubPluginSkill(
   if (rootPath !== ".") {
     validatePluginSkillPath(rootPath);
   }
-  // A declared package-root skill owns the whole exact-version inventory.
   const prefix = rootPath === "." ? "" : `${rootPath}/`;
   const entryPath = entry.slice(prefix.length);
   if (!entry.startsWith(prefix) || entryPath.toLowerCase() !== "skill.md") {
@@ -80,13 +77,10 @@ export async function fetchClawHubPluginSkill(
         throw new Error("Invalid ClawHub file inventory.");
       }
       const fullPath = readRequiredClawHubStringField(candidate, "path", "skill file");
-      // Display paths normalize the leading dot; fetches retain signed inventory bytes.
       const bundlePath = fullPath.replace(/^(?:\.\/)+/u, "");
       if (!bundlePath.startsWith(prefix)) {
         return [];
       }
-      // Root and skill-relative paths have independent portable-path bounds,
-      // matching the installed reader without changing signed fetch paths.
       const filePath = bundlePath.slice(prefix.length);
       validatePluginSkillPath(filePath);
       const size = readRequiredClawHubNumberField(candidate, "size", "skill file");
@@ -137,8 +131,6 @@ export async function fetchClawHubPluginSkill(
       result.files.push({ path: file.path, sizeBytes: file.size, status: "too-large" });
       continue;
     }
-    // Charge the complete eligible inventory in deterministic order so selections
-    // cannot evade the aggregate bundle limit. Only the chosen body is transferred.
     totalBytes += file.size;
     if (file.path !== selectedPath) {
       result.files.push({ path: file.path, sizeBytes: file.size, status: "deferred" });

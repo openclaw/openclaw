@@ -1,9 +1,3 @@
-/**
- * Offline benchmark of the SDK read phases of Discord thread reset and Codex archive.
- * Run with node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/plugin-session-key-selection-measure.ts [--allocations].
- * A1/A2 list and filter the full store. B uses the public key-scoped reader.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";

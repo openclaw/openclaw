@@ -18,8 +18,6 @@ export async function runCliBeforeAgentReply(
   assertCurrent?: () => void,
 ): Promise<EmbeddedAgentRunResult | undefined> {
   const hookStartedAt = Date.now();
-  // Prompt-only inference cannot enter agent hooks: they may replace the turn
-  // or add side effects before the exact zero-tool process even starts.
   const hookResult =
     params.isolatedCompletion || params.controlOperation
       ? undefined

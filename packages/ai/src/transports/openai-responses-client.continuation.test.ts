@@ -131,7 +131,6 @@ function sdkCompletion(responseId: string, content: string): SdkResponse {
   return sdkEvents(completedEvent(responseId, content));
 }
 
-/** A completion without url_citation, for tool-flow tests whose replies cite nothing. */
 function sdkUncitedCompletion(responseId: string, content: string): SdkResponse {
   const event = completedEvent(responseId, content);
   for (const item of event.response.output) {
@@ -895,7 +894,6 @@ describe("native OpenAI Responses SSE continuation", () => {
     const tools = [functionTool("lookup")];
     const messages: Context["messages"] = [userMessage("first question", 1)];
     const first = await run({ messages, tools }, { onPayload }, astra);
-    // Sources reach the visible reply; the server keeps only the provider prose.
     expect(first.content).toContainEqual(
       expect.objectContaining({
         type: "text",
@@ -1062,7 +1060,6 @@ describe("native OpenAI Responses SSE continuation", () => {
     await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
     const manager = SessionManager.open(scope, dir);
     for (const message of messages) {
-      // This append traverses the production transcript redactor and SQLite store.
       manager.appendMessage(message);
     }
     cleanupSessionResources();
@@ -1221,7 +1218,6 @@ describe("native OpenAI Responses SSE continuation", () => {
       }),
       sdkUncitedCompletion("resp_final", "used lookup result"),
     );
-    // plugins is synchronous but cannot collect async results (cron surfaces lack sessions_yield).
     const agent = new Agent({
       initialState: {
         model: astra,

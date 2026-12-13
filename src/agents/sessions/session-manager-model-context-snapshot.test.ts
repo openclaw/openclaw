@@ -175,7 +175,6 @@ it("reuses resident transcript bytes for admitted reads outside the actor withou
           await admitted.promise;
         });
       try {
-        // Join the same pending worker read, before any receiver can seed the retained actor path.
         const [expected, ...joined] = await withinTest(
           runWithoutOwnedSessionTranscriptWrites(() =>
             Promise.all(Array.from({ length: 4 }, () => prepareHydration().read())),
@@ -883,7 +882,6 @@ it.each(["append", "rewrite"] as const)(
             expect(source.removeTrailingEntries((entry) => entry.type === "message")).toBe(1);
           }
           await source.appendMessageAsync(userMessage("changed", 2));
-          // Finish the rewrite's derived writes before measuring its single retry.
           await waitForSessionTranscriptIndexReconcile({
             agentId: scope.agentId,
             path: scope.storePath,
