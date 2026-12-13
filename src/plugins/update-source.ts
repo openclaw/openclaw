@@ -40,7 +40,6 @@ import {
   resolveOfficialExternalPluginInstall,
 } from "./official-external-plugin-catalog.js";
 
-/** Logger surface used by plugin update flows. */
 export type PluginUpdateLogger = {
   info?: (message: string) => void;
   warn?: (message: string) => void;
@@ -48,7 +47,6 @@ export type PluginUpdateLogger = {
   terminalLinks?: boolean;
 };
 
-/** The staged artifact, including compatibility fallback, must stay on the stable core line. */
 export function createStablePluginUpdateVersionPolicy(params: {
   pluginId: string;
   currentVersion?: string;
@@ -158,7 +156,6 @@ export type UpdateInstalledPluginsParams = {
   syncOfficialPluginInstalls?: boolean;
   retainOnUnavailable?: boolean;
   timeoutMs?: number;
-  /** Null removes the forward-work deadline while metadata remains bounded. */
   workTimeoutMs?: number | null;
   dryRun?: boolean;
   updateChannel?: UpdateChannel;
@@ -167,13 +164,11 @@ export type UpdateInstalledPluginsParams = {
   versionBoundPluginIds?: ReadonlySet<string>;
   onInstallPolicyWarning?: InstallSafetyOverrides["onInstallPolicyWarning"];
   specOverrides?: Record<string, string>;
-  /** Prepared package targets that preserve the recorded update selector. */
   npmInstallSpecOverrides?: Record<string, string>;
   onIntegrityDrift?: (params: PluginUpdateIntegrityDriftParams) => boolean | Promise<boolean>;
   onCapabilityConsent?: PluginCapabilityConsentHandler;
   beforePersistentEffect?: () => void | Promise<void>;
   packagePluginIds?: Readonly<Record<string, readonly string[]>>;
-  /** Once aborted, no further plugin update starts; this loop does not stop one in progress. */
   signal?: AbortSignal;
 };
 
@@ -192,7 +187,6 @@ export function isPluginInstallRecordUpdateSource(
   );
 }
 
-/** Return whether update identity compatibility can migrate an unscoped install key. */
 export function pluginInstallRecordMayMigrateConfigId(params: {
   pluginId: string;
   record: PluginInstallRecord | undefined;
@@ -202,8 +196,6 @@ export function pluginInstallRecordMayMigrateConfigId(params: {
     return false;
   }
   if (params.record?.source !== "npm") {
-    // Generic package/archive installers can resolve an unscoped tracked key
-    // to a scoped package id; the exact package identity is unavailable preflight.
     return !params.pluginId.includes("/");
   }
   const packageName =
@@ -311,8 +303,6 @@ export async function resolveNewerExactPinnedNpmDefaultLine(params: {
   if (!params.currentVersion || !params.probeNpmVersion || !params.recordedSpec) {
     return undefined;
   }
-  // Core alignment can produce an exact install target without changing user intent.
-  // Only the recorded selector owns pin diagnostics.
   const packageName = resolveNpmSpecPackageName(params.recordedSpec);
   const exactVersion = resolveExactNpmSpecVersion(params.recordedSpec);
   const probeNpmVersion = normalizeExactSemverVersion(params.probeNpmVersion);
@@ -444,7 +434,6 @@ export function isTrustedSourceLinkedOfficialBridgeNpmInstall(params: {
   return Boolean(officialPackageName && requestedPackageName === officialPackageName);
 }
 
-/** Older managed releases resume the catalog's update policy after a successful update. */
 function resolveUnpinnedOfficialReleaseSpec(params: {
   spec?: string;
   officialSpec?: string;
@@ -467,7 +456,6 @@ function resolveUnpinnedOfficialReleaseSpec(params: {
   return order !== null && order <= 0 ? official.raw : undefined;
 }
 
-/** Apply selector and release-pin policy before automatic cohort targets. */
 export function resolveNpmUpdateTarget(params: {
   record: PluginInstallRecord;
   trustedOfficialInstall?: ReturnType<
@@ -580,7 +568,6 @@ export async function resolveClawHubUpdateSpecs(params: {
   });
 }
 
-/** Only a catalog-declared alternate may satisfy an implicit exact ClawHub target. */
 export function resolveClawHubNpmUpdateFallback(
   officialInstall: ReturnType<
     typeof officialInstallRecords.resolveTrustedSourceLinkedOfficialClawHubInstall
@@ -610,7 +597,6 @@ export function resolveClawHubNpmUpdateFallback(
   };
 }
 
-/** Identity matching permits id/path cleanup, never an implicit registry-source switch. */
 export function isBridgeRegistryInstall(
   bridge: ExternalizedBundledPluginBridge,
   record: PluginInstallRecord,
