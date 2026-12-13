@@ -201,12 +201,19 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
       const recorded = new Set(
         generationRegistry.plugins.map((plugin) => normalizePluginId(plugin.id)),
       );
-      unrecordedPluginIds = candidatePluginIds.filter(
-        (id) =>
-          (!allowSet || allowSet.has(normalizePluginId(id))) &&
-          !recorded.has(normalizePluginId(id)) &&
-          !registryContainsRuntimePluginIds(generationRegistry, [id]),
+      const manifestOrder = new Map(
+        manifestRecords?.map(({ id }, index) => [normalizePluginId(id), index]),
       );
+      const rank = (id: string) =>
+        manifestOrder.get(normalizePluginId(id)) ?? Number.MAX_SAFE_INTEGER;
+      unrecordedPluginIds = candidatePluginIds
+        .filter(
+          (id) =>
+            (!allowSet || allowSet.has(normalizePluginId(id))) &&
+            !recorded.has(normalizePluginId(id)) &&
+            !registryContainsRuntimePluginIds(generationRegistry, [id]),
+        )
+        .toSorted((left, right) => rank(left) - rank(right));
     }
     if (!unrecordedPluginIds.length) {
       return deps.mapRegistryProviders({ registry: generationRegistry, onlyPluginIds });

@@ -244,6 +244,42 @@ describe("web-provider-runtime-shared", () => {
     });
   });
 
+  it("keeps the manifest-order owner when unrecorded plugins declare the same provider", () => {
+    const generationRegistry = createEmptyPluginRegistry();
+    generationRegistry.plugins.push(pluginRecord("pinned-broker", "loaded"));
+    mocks.loadOpenClawPlugins.mockImplementation(
+      ({ onlyPluginIds }: { onlyPluginIds: string[] }) => {
+        const registry = createEmptyPluginRegistry();
+        for (const id of onlyPluginIds) {
+          registry.plugins.push(pluginRecord(id, "loaded"));
+          registry.webSearchProviders.push(searchEntry(id, "shared-search"));
+        }
+        return registry;
+      },
+    );
+    const manifestRecords = [{ id: "z-search" }, { id: "a-search" }] as PluginManifestRecord[];
+    const deps = resolution({
+      resolveBundledResolutionConfig: () => ({
+        config: {},
+        activationSourceConfig: {},
+        autoEnabledReasons: {},
+        manifestRecords,
+      }),
+      resolveCandidatePluginIds: ({ onlyPluginIds }) =>
+        onlyPluginIds ? [...onlyPluginIds] : ["a-search", "z-search"],
+      mapRegistryProviders: ({ registry, onlyPluginIds }) =>
+        registry.webSearchProviders
+          .filter((entry) => !onlyPluginIds || onlyPluginIds.includes(entry.pluginId))
+          .map((entry) => `${entry.pluginId}:${entry.provider.id}`),
+    });
+
+    withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
+      expect(
+        resolvePluginWebProviders({ config: {}, includeUnloadedCandidates: true }, deps),
+      ).toEqual(["z-search:shared-search"]);
+    });
+  });
+
   it.each([
     { owner: true, pluginId: "brave" },
     { owner: false, pluginId: "other-search" },
