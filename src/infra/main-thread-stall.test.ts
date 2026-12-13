@@ -28,7 +28,6 @@ function fixture(initial = 0) {
 }
 
 describe("main-thread stall attribution", () => {
-  // Bun has no V8 Promise continuation hooks.
   it.skipIf(Boolean(process.versions.bun))(
     "names a resumed fs-safe write without duplicating nested scopes",
     async () => {
