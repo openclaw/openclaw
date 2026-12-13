@@ -20,6 +20,26 @@ import { defaultRuntime } from "../runtime.js";
 
 const CONTINUATION_CHAIN_HOP_PATTERN = /\[continuation:chain-hop:(\d+)\]/;
 
+export class ContinuationFoldHoldPersistenceError extends Error {
+  readonly cohortId: string;
+  readonly holdReason: string;
+  constructor(cohortId: string, holdReason: string, cause: unknown) {
+    super(
+      `Failed to persist durable continuation fold hold ${cohortId} (${holdReason}): ${String(cause)}`,
+      { cause },
+    );
+    this.name = "ContinuationFoldHoldPersistenceError";
+    this.cohortId = cohortId;
+    this.holdReason = holdReason;
+  }
+}
+
+export function isContinuationFoldHoldPersistenceError(
+  error: unknown,
+): error is ContinuationFoldHoldPersistenceError {
+  return error instanceof ContinuationFoldHoldPersistenceError;
+}
+
 export type ContinuationChainState = {
   currentChainCount: number;
   chainStartedAt: number;
@@ -319,7 +339,7 @@ export async function prepareSubagentContinuationAccounting(params: {
           defaultRuntime.log(
             `[subagent-chain-hop] Failed to persist ${holdPayer} hold for ${cohort.cohortId}: ${String(holdError)}`,
           );
-          throw holdError;
+          throw new ContinuationFoldHoldPersistenceError(cohort.cohortId, holdPayer, holdError);
         }
         if (!alreadyPaid) {
           childChainTokensToFold = accumulatedChildTokens;
@@ -395,7 +415,11 @@ export async function prepareSubagentContinuationAccounting(params: {
               `[subagent-chain-hop] Failed to persist durable hold for ${cohort.cohortId}: ${String(holdError)}`,
             );
             if (!alreadyPaid) {
-              throw holdError;
+              throw new ContinuationFoldHoldPersistenceError(
+                cohort.cohortId,
+                "witness-lookup-failed",
+                holdError,
+              );
             }
           }
           if (!alreadyPaid) {

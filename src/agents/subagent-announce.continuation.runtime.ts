@@ -299,7 +299,15 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
       continuationEnabled,
       isContinuationChainDelegate: accounting.isContinuationChainDelegate,
       ownerAgentId: childOwnerAgentId,
+      ...(accounting.childChainFoldHeld
+        ? { childChainFoldHeld: accounting.childChainFoldHeld }
+        : {}),
     };
+  }
+  if (accounting.childChainFoldHeld) {
+    defaultRuntime.log(
+      `[subagent-chain-hop] Recorded durable fold hold ${accounting.childChainFoldHeld.cohortId} for ${params.childSessionKey} (${accounting.childChainFoldHeld.reason}${accounting.childChainFoldHeld.amountUnknown ? ", amountUnknown" : ""})`,
+    );
   }
 
   let findings = params.findings;
@@ -787,6 +795,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     continuationEnabled,
     isContinuationChainDelegate: isChain,
     ownerAgentId: childOwnerAgentId,
+    ...(accounting.childChainFoldHeld ? { childChainFoldHeld: accounting.childChainFoldHeld } : {}),
     ...(originDelegateFlowStatus ? { originDelegateFlowStatus } : {}),
   };
 }

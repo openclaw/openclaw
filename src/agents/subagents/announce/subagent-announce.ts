@@ -21,6 +21,7 @@ import {
 } from "../../announce-idempotency.js";
 import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { buildSubagentAnnounceMessages } from "../../subagent-announce-message.js";
+import { isContinuationFoldHoldPersistenceError } from "../../subagent-announce.continuation.accounting.js";
 import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
 import { describeEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
@@ -612,7 +613,7 @@ async function runSubagentAnnounceFlowBound(
     );
   } catch (err) {
     shouldDeleteChildSession = false;
-    if (hasSqliteWorkerOutcomeUnknown(err)) {
+    if (hasSqliteWorkerOutcomeUnknown(err) || isContinuationFoldHoldPersistenceError(err)) {
       throw err;
     }
     defaultRuntime.error(

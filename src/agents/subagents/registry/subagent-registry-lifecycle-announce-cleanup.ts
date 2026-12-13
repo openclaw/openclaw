@@ -4,6 +4,7 @@ import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-requ
 import { defaultRuntime } from "../../../runtime.js";
 import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
+import { isContinuationFoldHoldPersistenceError } from "../../subagent-announce.continuation.accounting.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import { reserveSubagentCompletionControllerSource } from "../announce/subagent-announce-controller-source.js";
 import { loadSessionEntryByKey } from "../announce/subagent-announce-delivery.runtime.js";
@@ -29,12 +30,14 @@ import {
   resolveRequesterDeliveryOutcome,
 } from "./subagent-delivery-state.js";
 import { resolveAnnounceDeliveryDeadline } from "./subagent-registry-cleanup.js";
+import { MIN_ANNOUNCE_RETRY_DELAY_MS } from "./subagent-registry-helpers.js";
 import {
   retireSupersededCleanupIfNeeded,
   beginSubagentCleanup,
   runDetachedCleanupAttempt,
   runWithSubagentCleanupWorkAdmission,
   isSubagentCompletionDeliveryAllowed,
+  scheduleResumeSubagentRun,
 } from "./subagent-registry-lifecycle-cleanup.js";
 import type { SubagentLifecycleAnnounceCleanupContext } from "./subagent-registry-lifecycle-context.js";
 import {
@@ -608,6 +611,31 @@ export const startSubagentAnnounceCleanupFlow = (
     } catch (error) {
       if (hasSqliteWorkerOutcomeUnknown(error)) {
         throw error;
+      }
+      if (isContinuationFoldHoldPersistenceError(error)) {
+        defaultRuntime.log(
+          `[warn] Subagent continuation fold hold persistence failed during cleanup for run ${runId}; leaving cleanup incomplete and retryable: ${String(error)}`,
+        );
+        await commit(
+          (draft) => {
+            const deliveryState = ensureDeliveryState(draft);
+            if (deliveryState.status !== "in_progress") {
+              deliveryState.status = "pending";
+            }
+            deliveryState.lastAttemptAt = Date.now();
+            deliveryState.lastError = String(error);
+            draft.cleanupHandled = false;
+          },
+          () => params.resumedRuns.delete(runtimeKey),
+        );
+        scheduleResumeSubagentRun(
+          context,
+          entry,
+          MIN_ANNOUNCE_RETRY_DELAY_MS,
+          cleanupGeneration,
+          stateContext,
+        );
+        return;
       }
       defaultRuntime.log(
         `[warn] Subagent announce flow failed during cleanup for run ${runId}: ${String(error)}`,

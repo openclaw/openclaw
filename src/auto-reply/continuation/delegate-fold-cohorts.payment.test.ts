@@ -5724,4 +5724,234 @@ describe("fold payment across the state and agent databases", () => {
       }
     }
   });
+
+  it("keeps native announce cleanup incomplete and retryable when a hold write fails so native restart reaches durable held state (R19)", async () => {
+    const custodyStore = await import("./custody/custody-store.js");
+    const { annotateContinuationFoldCohort } = custodyStore;
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
+    const { runSubagentAnnounceFlow } =
+      await import("../../agents/subagents/announce/subagent-announce.js");
+    const { coordinateSubagentContinuation } =
+      await import("../../agents/subagent-announce.continuation.runtime.js");
+    const { SubagentLifecycleController } =
+      await import("../../agents/subagents/registry/subagent-registry-lifecycle.js");
+    const { createSubagentRegistrationRecord } =
+      await import("../../agents/subagents/registry/subagent-registry-run-launch-record.js");
+    const { subagentRuns } =
+      await import("../../agents/subagents/registry/subagent-registry-memory.js");
+
+    const { saveSubagentRegistryToSqlite, loadSubagentRegistryFromSqlite } =
+      await import("../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js");
+    const r19StorePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+    const cases = [
+      {
+        label: "r7",
+        runId: "run-r19-r7-native",
+        childKey: "agent:main:subagent:r19-r7-child",
+        reqKey: "agent:main:r19-r7-req",
+        childIdentity: { sessionId: "sess-r19-r7", lifecycleRevision: "rev-r19-r7-1" },
+        usageAbsentAtTerminal: false,
+        expectedReason: "missing-child-identity",
+      },
+      {
+        label: "flag-only",
+        runId: "run-r19-flag-native",
+        childKey: "agent:main:subagent:r19-flag-child",
+        reqKey: "agent:main:r19-flag-req",
+        childIdentity: {
+          sessionId: "sess-r19-flag",
+          continuationChainId: "chain-r19-flag",
+          lifecycleRevision: "rev-r19-flag-1",
+        },
+        usageAbsentAtTerminal: true,
+        expectedReason: "usage-unavailable",
+      },
+    ] as const;
+
+    // Ensure state DB + custody tables are initialized before installing TEMP TRIGGER.
+    await annotateContinuationFoldCohort({
+      ownerSessionKey: "agent:main:subagent:r19-bootstrap",
+      cohortId: "continuation-fold-r19-bootstrap",
+      amount: 1,
+      amountUnknown: true,
+      records: [],
+      initialState: "held",
+      initialPayer: "bootstrap",
+      now: Date.now(),
+    });
+
+    const records = new Map<string, ReturnType<typeof createSubagentRegistrationRecord>>();
+    for (const c of cases) {
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: c.childKey, storePath: r19StorePath },
+        {
+          sessionId: c.childIdentity.sessionId,
+          ...("continuationChainId" in c.childIdentity
+            ? { continuationChainId: c.childIdentity.continuationChainId }
+            : {}),
+          lifecycleRevision: c.childIdentity.lifecycleRevision,
+          updatedAt: Date.now(),
+          continuationChainTokens: BASE_TOKENS,
+          continuationChainCount: 1,
+          continuationChainStartedAt: Date.now() - 10_000,
+        },
+      );
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: c.reqKey, storePath: r19StorePath },
+        {
+          sessionId: `sess-req-${c.label}`,
+          continuationChainId: `chain-req-${c.label}`,
+          lifecycleRevision: `rev-req-${c.label}-1`,
+          updatedAt: Date.now(),
+          continuationChainTokens: BASE_TOKENS,
+          continuationChainCount: 1,
+          continuationChainStartedAt: Date.now() - 10_000,
+        },
+      );
+      const rec = createSubagentRegistrationRecord(
+        {
+          runId: c.runId,
+          childSessionKey: c.childKey,
+          requesterSessionKey: c.reqKey,
+          requesterDisplayKey: c.reqKey,
+          task: "[continuation:chain-hop:2] native hold failure control",
+          cleanup: "keep",
+        },
+        { now: Date.now() - 5_000, generation: 1 },
+      );
+      rec.childSessionIdentity = c.childIdentity;
+      rec.execution.status = "terminal";
+      rec.execution.endedAt = Date.now() - 1_000;
+      rec.completion = {
+        ...rec.completion,
+        resultText: "done",
+        capturedAt: Date.now() - 1_000,
+        ...(c.usageAbsentAtTerminal ? { usageAbsentAtTerminal: true } : {}),
+      };
+      rec.delivery = { ...rec.delivery, status: "pending" };
+      records.set(c.runId, rec);
+      subagentRuns.set(c.runId, rec);
+    }
+    saveSubagentRegistryToSqlite(records);
+
+    const runNativeCleanupOnce = async (runId: string) => {
+      const resumedRuns = new Set<object>();
+      let scheduledRetry = false;
+      const controller = new SubagentLifecycleController({
+        runs: subagentRuns,
+        resumedRuns,
+        subagentAnnounceTimeoutMs: 10_000,
+        getRuntimeConfig: () => ({ agents: { defaults: { continuation: { enabled: true } } } }),
+        clearPendingLifecycleError: () => {},
+        countPendingDescendantRuns: async () => 0,
+        getLatestRunForChildSession: (childKey) =>
+          [...subagentRuns.values()].find((r) => r.childSessionKey === childKey) ?? null,
+        suppressAnnounceForSteerRestart: () => false,
+        shouldEmitEndedHookForRun: () => false,
+        emitSubagentEndedHookForRun: async () => {},
+        emitSubagentProgressEndedForRun: async () => {},
+        notifyContextEngineSubagentEnded: async () => {},
+        retireSupersededRun: async () => {},
+        adoptDescendantReview: async () => {},
+        resumeSubagentRun: () => {
+          scheduledRetry = true;
+        },
+        confirmProvisionalKill: () => {},
+        callGateway: (async () => ({})) as unknown as Parameters<
+          typeof SubagentLifecycleController
+        >[0]["callGateway"],
+        captureSubagentCompletionReply: async () => undefined,
+        runSubagentAnnounceFlow: (announceParams) => runSubagentAnnounceFlow(announceParams),
+        maybeWakeRequesterAfterAllChildrenSettled: async () => false,
+        warn: () => {},
+      });
+      const bgWork: Promise<unknown>[] = [];
+      const origRunBg = controller.runBackgroundWork;
+      controller.runBackgroundWork = (runEntry, run) => {
+        const p = origRunBg(runEntry, run);
+        bgWork.push(p);
+        return p;
+      };
+      controller.startSubagentAnnounceCleanupFlow(subagentRuns.get(runId)!);
+      await Promise.allSettled(bgWork);
+      return { record: subagentRuns.get(runId)!, scheduledRetry };
+    };
+
+    const holdWriteSpy = vi
+      .spyOn(custodyStore, "annotateContinuationFoldCohort")
+      .mockRejectedValue(new Error("r19-injected-hold-write-failure"));
+    try {
+      for (const c of cases) {
+        const { record: afterFailure } = await runNativeCleanupOnce(c.runId);
+        // Native restart discovery requires delivery.status in ('pending','in_progress') and cleanupHandled === false!
+        expect(afterFailure.delivery?.status).not.toBe("delivered");
+        expect(["pending", "in_progress"]).toContain(afterFailure.delivery?.status);
+        expect(afterFailure.cleanupHandled).toBe(false);
+        expect(afterFailure.cleanupCompletedAt).toBeUndefined();
+        const persistedAfterFailure = loadSubagentRegistryFromSqlite().get(c.runId);
+        expect(["pending", "in_progress"]).toContain(persistedAfterFailure?.delivery?.status);
+        expect(persistedAfterFailure?.cleanupHandled).toBe(false);
+        expect(persistedAfterFailure?.cleanupCompletedAt).toBeUndefined();
+      }
+    } finally {
+      holdWriteSpy.mockRestore();
+    }
+
+    // Verify no cohorts leaked during the failed hold writes.
+    const beforeRecovery = await listContinuationFoldCohorts({
+      states: ["unpaid", "paying", "held", "paid"],
+    });
+    for (const c of cases) {
+      const cId = continuationFoldEventCohortId(c.childKey, c.runId);
+      expect(beforeRecovery.some((row) => row.cohortId === cId)).toBe(false);
+    }
+
+    // Simulate process death + fresh reopen after fault cleared: native resume path ONLY
+    // (no manual accounting call) re-enters runSubagentAnnounceFlow -> coordinateSubagentContinuation
+    // -> prepareSubagentContinuationAccounting and reaches durable held state on both child & requester.
+    vi.setSystemTime(Date.now() + 120_000);
+    await closeOpenClawStateDatabaseAsync();
+    for (const c of cases) {
+      await runNativeCleanupOnce(c.runId);
+    }
+    await restart();
+
+    // Also verify coordinateSubagentContinuation explicitly exposes childChainFoldHeld on replay.
+    for (const c of cases) {
+      const rec = subagentRuns.get(c.runId)!;
+      const coord = await coordinateSubagentContinuation({
+        cfg: { agents: { defaults: { continuation: { enabled: true } } } },
+        childSessionKey: c.childKey,
+        childRunId: c.runId,
+        childSessionIdentity: c.childIdentity,
+        ...(c.usageAbsentAtTerminal ? { childUsageAbsentAtTerminal: true } : {}),
+        targetRequesterSessionKey: c.reqKey,
+        task: rec.task,
+        findings: "done",
+        skipAnnounceDelivery: true,
+        followUpActive: false,
+        loadEntry: (key) => entry(key),
+        invalidateSessionEntry: () => {},
+      });
+      expect(coord.childChainFoldHeld).toEqual({
+        cohortId: continuationFoldEventCohortId(c.childKey, c.runId),
+        reason: c.expectedReason,
+        amountUnknown: true,
+      });
+    }
+
+    const held = await listContinuationFoldCohorts({ states: ["held"] });
+    const byId = new Map(held.map((c) => [c.cohortId, c]));
+    for (const c of cases) {
+      const cId = continuationFoldEventCohortId(c.childKey, c.runId);
+      const rId = continuationFoldRequesterCohortId(c.childKey, c.runId);
+      expect(byId.get(cId)).toMatchObject({ state: "held", amountUnknown: true });
+      expect(byId.get(rId)).toMatchObject({ state: "held", amountUnknown: true });
+      expect(entry(c.childKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+      expect(entry(c.reqKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+      subagentRuns.delete(c.runId);
+    }
+  });
 });
