@@ -238,10 +238,11 @@ function resolveWrappedFetch(fetchImpl: typeof fetch): typeof fetch {
   return resolveFetch(fetchImpl) ?? fetchImpl;
 }
 
-function collectErrorCodes(err: unknown): Set<string> {
+function collectErrorCodes(err: unknown, includeAttempts = false): Set<string> {
   const codes = new Set<string>();
   for (const current of collectErrorGraphCandidates(err, (candidate) => [
     candidate.cause,
+    ...(includeAttempts && Array.isArray(candidate.attemptErrors) ? candidate.attemptErrors : []),
     ...(Array.isArray(candidate.errors) ? candidate.errors : []),
   ])) {
     if (current && typeof current === "object") {
@@ -291,11 +292,12 @@ export function isTelegramDownloadConnectionReset(err: unknown): boolean {
   if (findTelegramRequestAuthorityError(err)) {
     return false;
   }
-  const codes = collectErrorCodes(err);
-  return (
-    DOWNLOAD_CONNECTION_RESET_CODES.some((code) => codes.has(code)) &&
-    !DOWNLOAD_TIMEOUT_OR_ABORT_CODES.some((code) => codes.has(code))
-  );
+  const finalCodes = collectErrorCodes(err);
+  if (!DOWNLOAD_CONNECTION_RESET_CODES.some((code) => finalCodes.has(code))) {
+    return false;
+  }
+  const allCodes = collectErrorCodes(err, true);
+  return !DOWNLOAD_TIMEOUT_OR_ABORT_CODES.some((code) => allCodes.has(code));
 }
 
 const UNDICI_PROXY_TUNNEL_REJECTED_RE = /^Proxy response \((\d{3})\) !== 200 when HTTP Tunneling$/;
