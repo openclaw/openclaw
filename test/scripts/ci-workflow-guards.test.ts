@@ -1363,7 +1363,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
   );
 
   it.skipIf(process.platform === "win32")(
-    "disarms a stale generated PR before locale matrix work",
+    "disarms a stale generated PR without fetching locale inputs",
     () => {
       const result = runGeneratedPublisherScenario(null, {
         autoMerge: true,
@@ -4632,9 +4632,16 @@ server.listen(0, "127.0.0.1", () => {
     }
   });
 
-  it("keeps full ancestry but only checks out the files Mantis and QA ref validation need", () => {
+  it("limits validation and locale preflight checkouts to the files and history they need", () => {
     const validator = ".github/actions/mantis-validate-trusted-ref/action.yml";
+    const publisher = [
+      CREATE_GENERATED_PR_TOKENS_ACTION,
+      PUBLISH_GENERATED_PR_ACTION,
+      PUBLISH_GENERATED_PR_POLICY,
+    ];
     const cases = [
+      ["control-ui-locale-refresh", "publisher-preflight", publisher, 1],
+      ["native-app-locale-refresh", "publisher-preflight", publisher, 1],
       ["mantis-discord-smoke", "validate_selected_ref", []],
       ["mantis-discord-status-reactions", "validate_refs", [validator]],
       ["mantis-discord-thread-attachment", "validate_candidate", [validator]],
@@ -4648,12 +4655,12 @@ server.listen(0, "127.0.0.1", () => {
       ["qa-live-transports-convex", "validate_selected_ref", []],
       ["qa-profile-evidence", "validate_selected_ref", []],
     ] as const;
-    for (const [name, job, files] of cases) {
+    for (const [name, job, files, depth = 0] of cases) {
       const workflow = readWorkflow(`.github/workflows/${name}.yml`);
       const steps: WorkflowStep[] = workflow.jobs[job].steps;
       const inputs = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
       expect(inputs, name).toMatchObject({
-        "fetch-depth": 0,
+        "fetch-depth": depth,
         "persist-credentials": false,
         "sparse-checkout": expect.stringMatching(/\S/u),
         "sparse-checkout-cone-mode": false,

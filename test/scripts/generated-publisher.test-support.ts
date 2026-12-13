@@ -93,7 +93,7 @@ export function prepareGeneratedPublisherFixture(
   const headBranch = options.headBranch ?? "automation/locale";
   const origin = path.join(root, "origin.git");
   const updater = path.join(root, "updater");
-  const worktree = path.join(root, workspaceName);
+  let worktree = path.join(root, workspaceName);
   const fakeBin = path.join(root, "publisher-bin");
   const runnerTemp = path.join(root, "runner-temp");
   const prState = path.join(root, "pr-open");
@@ -146,10 +146,19 @@ export function prepareGeneratedPublisherFixture(
     }
   }
   if (options.mode === "reconcile-stale") {
-    runGit(worktree, ["fetch", "origin", "main"]);
-    runGit(worktree, ["reset", "--hard", "origin/main"]);
-  }
-  if (!options.noGeneratedChange) {
+    // A fresh transport checkout keeps the producer's blobs from hiding a lazy fetch.
+    runGit(origin, ["config", "uploadpack.allowFilter", "true"]);
+    worktree = path.join(root, "preflight");
+    runGit(root, [
+      "clone",
+      "--no-local",
+      "--no-checkout",
+      "--filter=blob:none",
+      "--depth=1",
+      origin,
+      worktree,
+    ]);
+  } else if (!options.noGeneratedChange) {
     writeFixture(worktree, "generated/a.txt", "desired-a\n");
   }
   for (const [name, contents] of Object.entries(options.generatedFiles ?? {})) {
@@ -378,6 +387,16 @@ function runPreparedGeneratedPublisher(
       `generated publisher exited ${String(publish.status)} (expected ${expectFailure ? "failure" : "success"}):\n${publishOutput}`,
     );
   }
+  if (fixture.env.PUBLISH_MODE === "reconcile-stale") {
+    const types = runGit(fixture.worktree, [
+      "cat-file",
+      "--batch-all-objects",
+      "--batch-check=%(objecttype)",
+    ]);
+    if (types.split("\n").includes("blob")) {
+      throw new Error("Generated PR preflight downloaded file contents");
+    }
+  }
   return fixture.inspect(publishOutput);
 }
 
@@ -393,6 +412,9 @@ export function runGeneratedPublisherReconcileThenPublish() {
       updateSource: true,
     });
     const reconcile = runPreparedGeneratedPublisher(fixture, false);
+    // Only the finalizer checks out source and writes the regenerated files.
+    runGit(fixture.worktree, ["reset", "--hard", "HEAD"]);
+    writeFixture(fixture.worktree, "generated/a.txt", "desired-a\n");
     fixture.env.PUBLISH_MODE = "publish";
     const publish = runPreparedGeneratedPublisher(fixture, false);
     return { publish, reconcile };
