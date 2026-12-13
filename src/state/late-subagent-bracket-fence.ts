@@ -144,7 +144,7 @@ export function withLateSubagentBracketRunIdsStateFence<T>(
     defaultRuntime.log(`[warn] Failed to open state DB for subagent_runs check: ${msg}`);
     throw new Error(`Cannot verify subagent_runs cleanup state: ${msg}`, { cause: err });
   }
-  const runChecksOn = (db: DatabaseSync): T => {
+  const runChecksOn = (db: ReturnType<typeof openOpenClawStateDatabase>["db"]): T => {
     for (const runId of runIds) {
       let completed: boolean;
       try {
