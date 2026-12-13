@@ -85,7 +85,9 @@ describe("security audit read-only plugin scope", () => {
       securityAuditCollectors: [],
     });
     loadPluginMetadataSnapshotMock.mockReturnValue({
+      manifestRegistry: { plugins: [], diagnostics: [] },
       index: {
+        installRecords: {},
         plugins: [
           { pluginId: "external-channel-plugin", enabled: true },
           { pluginId: "audit-plugin", enabled: true },
@@ -129,7 +131,9 @@ describe("security audit read-only plugin scope", () => {
     };
     expect(resolveConfiguredChannelPluginIdsParams.config).toBe(sourceConfig);
     expect(resolveConfiguredChannelPluginIdsParams.activationSourceConfig).toBe(sourceConfig);
-    expect(resolveConfiguredChannelPluginIdsParams.env).toStrictEqual({});
+    expect(resolveConfiguredChannelPluginIdsParams.env).toStrictEqual({
+      OPENCLAW_STATE_DIR: "/tmp/openclaw-test-state",
+    });
 
     const loadSnapshotParams = requireFirstMockArg(
       loadPluginMetadataRegistrySnapshotMock,
@@ -174,6 +178,34 @@ describe("security audit read-only plugin scope", () => {
       onlyPluginIds?: string[];
     };
     expect(loadSnapshotParams.onlyPluginIds).toStrictEqual(["audit-plugin"]);
+  });
+
+  it("resolves the audit profile inventory once and hands it to the runtime loader", async () => {
+    const metadataSnapshot = {
+      index: { plugins: [{ pluginId: "audit-plugin", enabled: true }], installRecords: {} },
+      manifestRegistry: { plugins: [], diagnostics: [] },
+    };
+    loadPluginMetadataSnapshotMock.mockReturnValue(metadataSnapshot);
+    const options = createAuditOptions({ sourceConfig: {}, plugins: [] });
+
+    await runSecurityAuditCore({
+      ...options,
+      env: { OPENCLAW_STATE_DIR: "/profile-a" },
+      stateDir: "/profile-b",
+    });
+
+    expect(loadPluginMetadataSnapshotMock).toHaveBeenCalledTimes(1);
+    expect(loadPluginMetadataRegistrySnapshotMock).toHaveBeenCalledTimes(1);
+    const loadOptions = requireFirstMockArg(
+      loadPluginMetadataRegistrySnapshotMock,
+      "plugin metadata registry snapshot",
+    ) as Parameters<
+      typeof import("../plugins/runtime/metadata-registry-loader.js").loadPluginMetadataRegistrySnapshot
+    >[0];
+    expect(loadOptions?.runtimeContext?.metadataSnapshot).toBe(metadataSnapshot);
+    expect(loadPluginMetadataSnapshotMock).toHaveBeenCalledWith(
+      expect.objectContaining({ stateDir: "/profile-b" }),
+    );
   });
 
   it("skips plugin runtime and collector discovery when collector loading is disabled", async () => {

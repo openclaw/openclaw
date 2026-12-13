@@ -32,6 +32,8 @@ import {
 } from "../infra/exec-safe-bin-runtime-policy.js";
 import { listRiskyConfiguredSafeBins } from "../infra/exec-safe-bin-semantics.js";
 import { resolvePluginControlPlaneWorkspace } from "../plugins/control-plane-workspace.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import type { PluginRegistry } from "../plugins/registry-types.js";
 import { collectAgentRosterFindings } from "./audit-agent-roster.js";
 import { collectDeepCodeSafetyFindings } from "./audit-deep-code-safety.js";
 import { collectDeepProbeFindings } from "./audit-deep-probe-findings.js";
@@ -356,36 +358,43 @@ async function collectFilesystemFindings(params: {
 
 async function collectPluginSecurityAuditFindings(
   context: AuditExecutionContext,
+  activeCollectors: PluginRegistry["securityAuditCollectors"],
+  env: NodeJS.ProcessEnv,
+  metadataSnapshot: PluginMetadataSnapshot | undefined,
 ): Promise<SecurityAuditFinding[]> {
-  if (!context.loadPluginSecurityCollectors) {
-    return [];
-  }
-  const { getActivePluginRegistry } = await import("../plugins/runtime.js");
-  let collectors = getActivePluginRegistry()?.securityAuditCollectors ?? [];
-  if (collectors.length === 0) {
-    const { applyPluginAutoEnable } = await import("../config/plugin-auto-enable.js");
-    const { loadPluginMetadataSnapshot } = await import("../plugins/plugin-metadata-snapshot.js");
-    const autoEnabled = applyPluginAutoEnable({
+  let collectors = activeCollectors;
+  if (metadataSnapshot) {
+    const { resolvePluginRuntimeLoadContext } =
+      await import("../plugins/runtime/load-context.resolve.js");
+    const runtimeContext = resolvePluginRuntimeLoadContext({
       config: context.sourceConfig,
-      env: context.env,
-    });
-    const { index } = loadPluginMetadataSnapshot({
-      config: autoEnabled.config,
-      env: context.env,
+      activationSourceConfig: context.sourceConfig,
+      env,
       workspaceDir: context.workspaceDir,
+      metadataSnapshot,
     });
+    const plugins =
+      runtimeContext.config === context.sourceConfig
+        ? metadataSnapshot.index.plugins
+        : (await import("../plugins/installed-plugin-index.js")).projectInstalledPluginIndexPolicy({
+            plugins: metadataSnapshot.index.plugins,
+            config: runtimeContext.config,
+            env,
+          });
     const requestedPluginIds = new Set(
-      index.plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.pluginId),
+      plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.pluginId),
     );
     if (context.plugins !== undefined) {
       const { resolveConfiguredChannelPluginIdsAsync } =
         await import("../plugins/channel-plugin-ids.js");
       const auditedChannelPluginIds = new Set(context.plugins.map((plugin) => plugin.id));
       for (const pluginId of await resolveConfiguredChannelPluginIdsAsync({
-        config: autoEnabled.config,
+        config: runtimeContext.config,
         activationSourceConfig: context.sourceConfig,
         workspaceDir: context.workspaceDir,
-        env: context.env,
+        env,
+        manifestRecords: metadataSnapshot.manifestRegistry.plugins,
+        discovery: metadataSnapshot.discovery,
       })) {
         if (auditedChannelPluginIds.has(pluginId)) {
           requestedPluginIds.delete(pluginId);
@@ -398,10 +407,7 @@ async function collectPluginSecurityAuditFindings(
     const snapshot = (
       await import("../plugins/runtime/metadata-registry-loader.js")
     ).loadPluginMetadataRegistrySnapshot({
-      config: autoEnabled.config,
-      activationSourceConfig: context.sourceConfig,
-      env: context.env,
-      workspaceDir: context.workspaceDir,
+      runtimeContext,
       onlyPluginIds: [...requestedPluginIds],
     });
     collectors = snapshot.securityAuditCollectors ?? [];
@@ -973,17 +979,34 @@ export async function runSecurityAuditCore(
   const findings: SecurityAuditFinding[] = [];
   const context = await createAuditExecutionContext(opts);
   const { cfg, env, platform, stateDir, configPath } = context;
+  const pluginEnv =
+    stateDir === resolveStateDir(env) ? env : { ...env, OPENCLAW_STATE_DIR: stateDir };
   copyConfigResolutionFacts(context.sourceConfig, cfg);
   const auditNonDeep = await import("./audit.nondeep.runtime.js");
-  const channelMetadata = cfg.channels
-    ? (await import("../plugins/plugin-registry.js"))
-        .loadPluginRegistrySnapshot({
-          config: cfg,
-          env,
+  const activeCollectors =
+    context.loadPluginSecurityCollectors && stateDir === resolveStateDir(process.env)
+      ? ((await import("../plugins/runtime.js")).getActivePluginRegistry()
+          ?.securityAuditCollectors ?? [])
+      : [];
+  const collectorMetadata =
+    context.loadPluginSecurityCollectors && activeCollectors.length === 0
+      ? (await import("../plugins/plugin-metadata-snapshot.js")).loadPluginMetadataSnapshot({
+          config: context.sourceConfig,
+          env: pluginEnv,
           stateDir,
           workspaceDir: context.workspaceDir,
         })
-        .plugins.flatMap((plugin) => (plugin.packageChannel ? [plugin.packageChannel] : []))
+      : undefined;
+  const channelMetadata = cfg.channels
+    ? (
+        (cfg === context.sourceConfig ? collectorMetadata?.registryIndex : undefined) ??
+        (await import("../plugins/plugin-registry.js")).loadPluginRegistrySnapshot({
+          config: cfg,
+          env: pluginEnv,
+          stateDir,
+          workspaceDir: context.workspaceDir,
+        })
+      ).plugins.flatMap((plugin) => (plugin.packageChannel ? [plugin.packageChannel] : []))
     : [];
   const openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg, channelMetadata);
 
@@ -1001,7 +1024,16 @@ export async function runSecurityAuditCore(
       gatewayAuthOverride: context.auditGatewayAuthOverride,
     }),
   );
-  findings.push(...(await collectPluginSecurityAuditFindings(context)));
+  if (context.loadPluginSecurityCollectors) {
+    findings.push(
+      ...(await collectPluginSecurityAuditFindings(
+        context,
+        activeCollectors,
+        pluginEnv,
+        collectorMetadata,
+      )),
+    );
+  }
   findings.push(...collectElevatedFindings(cfg));
   findings.push(...collectExecRuntimeFindings(cfg, openInboundPolicies));
   findings.push(...(await collectAgentSkillMcpBoundaryFindings({ cfg, stateDir })));
@@ -1075,14 +1107,14 @@ export async function runSecurityAuditCore(
         config: cfg,
         activationSourceConfig: context.sourceConfig,
         workspaceDir: context.workspaceDir,
-        env,
+        env: pluginEnv,
       })) ||
       (
         await resolveConfiguredChannelPluginIdsAsync({
           config: cfg,
           activationSourceConfig: context.sourceConfig,
           workspaceDir: context.workspaceDir,
-          env,
+          env: pluginEnv,
         })
       ).length > 0;
   }
@@ -1094,7 +1126,7 @@ export async function runSecurityAuditCore(
       ).listReadOnlyChannelPluginsForConfigAsync(cfg, {
         activationSourceConfig: context.sourceConfig,
         workspaceDir: context.workspaceDir,
-        env,
+        env: pluginEnv,
         stateDir,
         includePersistedAuthState: true,
         includeSetupFallbackPlugins: true,
