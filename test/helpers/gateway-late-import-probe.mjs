@@ -1,6 +1,6 @@
 // Preload for the built Gateway: records module resolutions first seen after SIGTERM.
 // An in-place update replaces hashed dist chunks under a running Gateway, and Node
-// resolves each importer's first import against the files on disk (#160674).
+// resolves each importer's first import against the files on disk.
 import fs from "node:fs";
 import { createRequire, registerHooks, syncBuiltinESMExports } from "node:module";
 import { isMainThread, threadId } from "node:worker_threads";

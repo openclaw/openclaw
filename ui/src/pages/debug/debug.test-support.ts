@@ -9,13 +9,14 @@ import { createStorageMock } from "../../test-helpers/storage.ts";
 export function createDebugApplicationContext(
   request: (method: string) => Promise<unknown>,
   phase: ApplicationGatewaySnapshot["phase"] = "connected",
+  scopes?: readonly string[],
 ): ApplicationContext {
   const client = { request } as unknown as GatewayBrowserClient;
   const gateway = {
     snapshot: {
       phase,
       client: phase === "connected" ? client : null,
-      hello: gatewayHelloForMethods(["system.info", "manual.first", "manual.latest"]),
+      hello: gatewayHelloForMethods(["system.info", "manual.first", "manual.latest"], scopes),
       offlineStable: phase === "offline",
     } as ApplicationGatewaySnapshot,
     eventLog: [],

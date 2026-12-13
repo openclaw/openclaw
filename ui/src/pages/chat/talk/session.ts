@@ -8,9 +8,11 @@ import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider
 import { normalizeTalkTransport } from "../../../../../src/talk/talk-session-controller.js";
 import { VOICE_TRANSCRIPT_QUEUE_POLICY } from "../../../../../src/talk/voice-transcript.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
+import type { TalkChimes, TalkChimePreferences } from "./chimes.ts";
 import { RealtimeTalkInputOwner } from "./input.ts";
 import type {
   RealtimeTalkCallbacks,
@@ -39,6 +41,7 @@ type RealtimeTalkLocalOptions = {
   videoDeviceId?: string;
   split?: SplitTalkOptions;
   playback?: GatewaySpeechPlayback;
+  talkChimes?: TalkChimePreferences;
 };
 
 const activeRealtimeTalkSessions = new Set<RealtimeTalkSession>();
@@ -76,6 +79,8 @@ export class RealtimeTalkSession {
   private transcriptItems: ClientVoiceTranscriptQueue | undefined;
   private transcriptQueue = VOICE_TRANSCRIPT_QUEUE_POLICY.createQueue();
   private clientVoiceSessionOwner: ClientVoiceSessionOwner | undefined;
+  private canPlayWake: (() => boolean) | undefined;
+  private chimes: TalkChimes | undefined;
   private readonly callbacks: RealtimeTalkCallbacks;
 
   constructor(
@@ -91,6 +96,9 @@ export class RealtimeTalkSession {
         if (status === "idle" || status === "error") {
           this.localOptions.playback?.stop();
         }
+        if (!this.closed) {
+          this.chimes?.status(status, this.canPlayWake?.() === true);
+        }
         callbacks.onStatus?.(status, detail);
       },
     };
@@ -105,10 +113,29 @@ export class RealtimeTalkSession {
       // transport, so a failed start cannot restore that transport locally.
       void this.retireTransport();
       const lifecycleGeneration = this.lifecycleGeneration;
+      this.chimes?.end(false);
+      this.chimes = undefined;
+      this.canPlayWake = undefined;
       this.closed = false;
       this.callbacks.onStatus?.("connecting", t("chat.voice.preparing"));
+      if (this.localOptions.talkChimes) {
+        const { TalkChimes: Chimes } = await retryControlUiImport(
+          () => import("./chimes.ts"),
+        ).catch(() => ({
+          TalkChimes: undefined,
+        }));
+        if (this.closed || lifecycleGeneration !== this.lifecycleGeneration) {
+          return;
+        }
+        if (Chimes) {
+          this.chimes = new Chimes(
+            this.localOptions.talkChimes,
+            Boolean(this.options.voiceChangeId),
+          );
+        }
+      }
       if (this.localOptions.split) {
-        const { SplitTalkTransport } = await import("./split.ts");
+        const { SplitTalkTransport } = await retryControlUiImport(() => import("./split.ts"));
         if (this.closed || lifecycleGeneration !== this.lifecycleGeneration) {
           return;
         }
@@ -118,7 +145,9 @@ export class RealtimeTalkSession {
           this.callbacks,
           this.localOptions.split,
           this.localOptions.inputDeviceId,
+          (echoCancellation) => this.chimes?.resumedSplitCapture(echoCancellation),
         );
+        this.canPlayWake = () => transport.hasEchoCancellation();
         this.pendingStartup = transport;
         try {
           const result = await transport.start();
@@ -142,7 +171,7 @@ export class RealtimeTalkSession {
         return;
       }
       const [{ createRealtimeTalkTransport }, providerVideoCapable] = await Promise.all([
-        import("./transport.runtime.ts"),
+        retryControlUiImport(() => import("./transport.runtime.ts")),
         this.resolveVideoCapability(),
       ]);
       if (this.closed || lifecycleGeneration !== this.lifecycleGeneration) {
@@ -152,6 +181,7 @@ export class RealtimeTalkSession {
         () => undefined,
         (detail) => this.callbacks.onStatus?.("connecting", detail),
       );
+      this.canPlayWake = () => input?.hasEchoCancellation() === true;
       this.pendingStartup = input;
       try {
         // Browser permission can wait indefinitely; do not spend a provider's
@@ -387,10 +417,11 @@ export class RealtimeTalkSession {
     );
   }
 
-  stop(options: RealtimeVoiceCloseOptions = {}): Promise<void> {
+  stop(options: RealtimeVoiceCloseOptions = {}, playBye = false): Promise<void> {
     try {
       return this.retireTransport(options);
     } finally {
+      this.chimes?.end(playBye);
       this.callbacks.onStatus?.("idle");
     }
   }

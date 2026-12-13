@@ -9,6 +9,7 @@ import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createGatewayBrowserClientFixture } from "../chat-application-context.test-support.ts";
 import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
 import { createSessionWorkspaceHost } from "./chat-session-workspace-host.test-support.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import { SessionWorkspaceRail } from "./chat-session-workspace-rail-solid.tsx";
 import {
   createWorkspace,
@@ -17,10 +18,7 @@ import {
   setupDesktopLayout,
 } from "./chat-session-workspace-rail.test-support.ts";
 import { clearWorkspaceTimer, sessionWorkspaceForHost } from "./chat-session-workspace-state.ts";
-import {
-  createSessionWorkspaceProps,
-  type SessionWorkspaceHost,
-} from "./chat-session-workspace.ts";
+import type { SessionWorkspaceHost } from "./chat-session-workspace.ts";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
 
 beforeEach(setupDesktopLayout);

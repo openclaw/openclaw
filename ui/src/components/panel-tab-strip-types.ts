@@ -2,7 +2,6 @@ export type PanelTabStripTab<Content = unknown> = {
   id: string;
   domId: string;
   label: string;
-  labelTooltip?: string | null;
   title?: string | null;
   icon?: Content | null;
   statusLabel?: string | null;

@@ -41,8 +41,8 @@ In groups and forum topics, an explicit mention of the configured bot handle add
 
     For one-owner bots, prefer `dmPolicy: "allowlist"` with explicit numeric `allowFrom` IDs over depending on previous pairing approvals.
 
-    Common confusion: DM pairing approval does not mean "this sender is authorized everywhere." Pairing grants DM access only. If no command owner exists yet, the first approved pairing also sets `commands.ownerAllowFrom`. That gives owner-only commands and exec approvals an explicit operator account. Group sender authorization still comes from explicit config allowlists.
-    To be authorized for both DMs and group commands with one identity, put your numeric Telegram user ID in `channels.telegram.allowFrom`. For owner-only commands, make sure `commands.ownerAllowFrom` contains `telegram:<your user id>`.
+    Common confusion: DM pairing approval does not mean "this sender is authorized everywhere." Pairing grants DM access only. To also set `commands.ownerAllowFrom` when no command owner exists yet, approve with `openclaw pairing approve telegram <code> --owner` or select the Control UI's explicit owner checkbox. That gives owner-only commands and exec approvals an explicit operator account. Group sender authorization still comes from explicit config allowlists.
+    To be authorized for both DMs and group commands with one identity, put your numeric Telegram user ID in `channels.telegram.allowFrom`. For owner-only commands, make sure `commands.ownerAllowFrom` contains `telegram:<your user id>`. If an already-approved sender lacks owner access, the refusal from an owner-only command shows the exact configuration command for the operator to run. The consumed pairing code cannot be reused.
 
     Use `channels.telegram.direct.<chatId>.tools` to set the built-in tool policy for one DM. `toolsBySender` selects a sender-specific policy by typed sender key such as `channel:telegram:<userId>` or `id:<userId>`:
 
@@ -201,6 +201,44 @@ curl "https://api.telegram.org/bot<bot_token>/getUpdates"
     This option applies only when OpenClaw knows that the receiving bot created the forum topic. A topic's `requireMentionInBotThreads` overrides the selected group setting. Set it to `true` to require a mention in those topics, even when ordinary `requireMention` is `false` or the message replies to the bot. Native and authorized control commands keep their existing behavior. Omit the option to preserve the existing mention policy.
 
     Telegram must deliver ordinary group messages for `false` to work: disable privacy mode or make the bot a group admin. See [Privacy mode and group visibility](/channels/telegram/setup#privacy-mode-and-group-visibility). Group and sender authorization, group silence policy, and visible-reply policy still apply. See [Bot-created forum topics](/channels/telegram/threads-and-sessions#bot-created-forum-topics) for ownership tracking and its limits.
+
+    By default, a group message that does not mention the bot never starts an agent turn, but it is still retained in the group's history. Set `ingest: true` on a group (or a topic) to also deliver those mention-skipped messages to the internal `message:received` hook, without starting an agent turn:
+
+```json5
+{
+  channels: {
+    telegram: {
+      groups: {
+        "-1001234567890": {
+          requireMention: true,
+          ingest: true,
+        },
+      },
+    },
+  },
+}
+```
+
+    With `ingest: true`, mention-skipped group messages are delivered to the internal `message:received` hook in addition to being retained in history. They never trigger an agent turn. The value is inherited: a topic that leaves `ingest` unset uses the group's setting.
+
+    When `requireMention` is on and a group message contains audio but no text, OpenClaw first transcribes the audio to check whether it mentions the bot. Set `disableAudioPreflight: true` to skip that preflight transcription (for example, when group members routinely send voice notes that should not start a turn):
+
+```json5
+{
+  channels: {
+    telegram: {
+      groups: {
+        "-1001234567890": {
+          requireMention: true,
+          disableAudioPreflight: true,
+        },
+      },
+    },
+  },
+}
+```
+
+    `disableAudioPreflight` applies only when audio arrives without accompanying text in a group that requires a mention. It is inherited the same way as `ingest`: a topic that leaves it unset uses the group's setting.
 
     Group history context is bounded by `historyLimit` (default 50). Set `channels.telegram.historyLimit: 0` to disable the automatic window without deleting retained group messages or disabling explicit history reads. Permitted unmentioned messages are recorded without starting agent turns when mentions are required. See [Retained group history](/channels/telegram/messaging#retained-group-history). `openclaw doctor --fix` removes the retired `includeGroupHistoryContext` key.
 

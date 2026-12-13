@@ -21,7 +21,6 @@ import {
   formatTuiLevelCommandUsage,
   helpText,
   isTuiBtwCommand,
-  isTuiSlashStopCommand,
   parseCommand,
   resolveTuiCommandDescriptor,
   type TuiCommandHandlerName,
@@ -97,8 +96,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   let pickerRequest: PickerRequest | null = null;
   client.onModelsChanged = (scope) => pickerRequest?.refreshModels?.(scope);
 
-  // Hold one owner through the full identity transition so later input cannot
-  // target the session being retired while create/reset awaits the backend.
   const beginSessionTransition = (command: "new" | "reset") => {
     const epoch = sessionTransition.epoch + 1;
     sessionTransition = { active: command, boundary: command, epoch };
@@ -183,8 +180,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     if (!hasTrackedAbortTarget() && state.activityStatus !== "finishing context") {
       return false;
     }
-    // Reset interrupts admitted Gateway work, so both rollover commands must
-    // reject active, queued, and finishing runs before mutating the session.
     chatLog.addSystem(`abort the current run before /${command}`);
     tui.requestRender();
     return true;
@@ -227,13 +222,12 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     selector: { onSelect?: (item: SelectItem) => void; onCancel?: () => void },
     onSelect: (value: string) => Promise<void>,
     request: { overlay?: OverlayHandle },
+    isCurrent = captureTuiSessionIncarnation(state).isCurrent,
   ) => {
-    const { isCurrent } = captureTuiSessionIncarnation(state);
     selector.onSelect = (item) => {
       if (pickerRequest !== request) {
         return;
       }
-      // Close on first selection so a slow backend cannot leave the picker consuming draft input.
       closeOverlayAndRender(overlayHandle);
       void (async () => {
         try {
@@ -334,10 +328,15 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const openSessionSelector = async () => {
     const request = beginPickerRequest();
-    const { selection, isCurrent } = captureTuiSessionIncarnation(state);
+    const awaitingStartup =
+      state.currentSessionId === null && !state.isConnected && !state.historyLoaded;
+    const { selection, isCurrent } = captureTuiSessionIncarnation(
+      state,
+      awaitingStartup ? (current, opened) => current.currentAgentId === opened.agentId : undefined,
+    );
     const selector = new FilterableSelectList(9, filterableSelectListTheme);
     const isCurrentPicker = () => request === pickerRequest && isCurrent();
-    openSelector(selector, setSession, request);
+    openSelector(selector, setSession, request, isCurrent);
     try {
       const sessions = await loadRecentSessions(client, { agentId: selection.agentId });
       if (isCurrentPicker()) {
@@ -362,7 +361,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         }
         if (id === "thinking") {
           state.showThinking = value === "on";
-          void loadHistory();
+          void loadHistory("toggle-thinking");
         }
         tui.requestRender();
       },
@@ -401,8 +400,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     let incarnation = captureTuiSessionIncarnation(state);
     const { selection, sessionId } = incarnation;
     const finishSessionTransition = beginSessionTransition(command);
+    let settleDraft: ((createdKey?: string) => void) | undefined;
     try {
       if (command === "new") {
+        settleDraft = context.beginNewSessionDraft?.();
         const result = await client.createSession(
           {
             key: `tui-${randomUUID()}`,
@@ -417,6 +418,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (!result.key) {
           throw new Error("sessions.create returned no session key");
         }
+        settleDraft?.(result.key);
+        settleDraft = undefined;
         const adoption = setSession(result.key);
         incarnation = captureTuiSessionIncarnation(state);
         await adoption;
@@ -454,6 +457,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         );
       }
     } finally {
+      settleDraft?.();
       finishSessionTransition();
     }
   };
@@ -755,8 +759,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     },
     stop: async () => {
       context.localCli?.cancel();
-      // /stop is the whole-session Stop, as in channels and the Control UI; Esc and
-      // /abort stop only the current turn.
       await abortActive({ wholeSession: true });
     },
     settings: openSettings,
@@ -803,12 +805,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     }
     const isBtw = isTuiBtwCommand(text);
     const forgetRunId = isBtw ? forgetLocalBtwRunId : forgetLocalRunId;
-    if (isTuiSlashStopCommand(text) || (hasTrackedAbortTarget() && isAbortRequestText(text))) {
+    if (isAbortRequestText(text)) {
       await abortActive({ wholeSession: true });
       return;
     }
-    // The Gateway owns queue policy. TUI only serializes pending RPC admission;
-    // an already-active run must not suppress steer/followup/collect/interrupt.
     const runId = randomUUID();
     const {
       selection: sendSelection,
@@ -894,8 +894,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         }
         return;
       }
-      // Adopt a durable turn that beat its ACK; otherwise preserve and re-key
-      // the optimistic viewport until the authoritative message arrives.
       const acknowledgedProjection = reduceTuiSessionProjection(state, {
         type: "sendAcknowledged",
         runId: acceptedRunId,
@@ -910,7 +908,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         state,
         provisionalRunId: runId,
         acceptedRunId,
-        // A run observed before its ACK owns its rendered row already.
         preserveDraft: !(isRunObserved?.(acceptedRunId) || terminalAck),
       });
       if (acceptedRunId !== runId) {
@@ -983,8 +980,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         return;
       }
       if (!isBtw) {
-        // Only clear the failed send's ownership. A queued run may have
-        // terminalized or handed ownership off while the RPC was pending.
         if (state.activeChatRunId === runId) {
           state.activeChatRunId = null;
         }
@@ -1019,4 +1014,3 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     openSessionSelector,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

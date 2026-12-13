@@ -76,7 +76,12 @@ export function registerMcpRelayGatewayMethods(
               }
               result = await active.revoke(params.grantId, assertCurrent);
             } else if (operation === "pair") {
-              result = await active.pair(assertCurrent, consentAuthority(caller, params.ceiling));
+              const ingress = client?.internal?.remoteIngressPrincipal;
+              result = await active.pair(
+                assertCurrent,
+                consentAuthority(caller, params.ceiling),
+                ingress?.pluginId === "mcp-relay" ? ingress.audienceId : undefined,
+              );
             } else {
               if (
                 typeof params.requestId !== "string" ||

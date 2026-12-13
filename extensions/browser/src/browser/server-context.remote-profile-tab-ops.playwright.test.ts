@@ -93,7 +93,7 @@ describe("browser remote profile tab ops via Playwright", () => {
     // CDP handshake, so a tab-heavy session is not mistaken for a dead relay.
     expect(listPagesViaPlaywright).toHaveBeenCalledWith({
       cdpUrl: "https://1.1.1.1:9222/chrome?token=abc",
-      ssrfPolicy: permissiveRemoteCdpPolicy,
+      cdpPolicy: permissiveRemoteCdpPolicy,
       timeoutMs: 60_000,
     });
 
@@ -119,7 +119,7 @@ describe("browser remote profile tab ops via Playwright", () => {
     expect(closePageByTargetIdViaPlaywright).toHaveBeenCalledWith({
       cdpUrl: "https://1.1.1.1:9222/chrome?token=abc",
       targetId: "T1",
-      ssrfPolicy: permissiveRemoteCdpPolicy,
+      cdpPolicy: permissiveRemoteCdpPolicy,
     });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
@@ -227,7 +227,7 @@ describe("browser remote profile tab ops via Playwright", () => {
     expect(focusPageByTargetIdViaPlaywright).toHaveBeenNthCalledWith(1, {
       cdpUrl: "https://1.1.1.1:9222/chrome?token=abc",
       targetId: "B",
-      ssrfPolicy: permissiveRemoteCdpPolicy,
+      cdpPolicy: permissiveRemoteCdpPolicy,
     });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(state.profiles.get("remote")?.lastTargetId).toBe("B");

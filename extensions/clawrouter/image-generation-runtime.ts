@@ -14,7 +14,6 @@ import {
   assertClawRouterImageResponseOk,
   assertClawRouterImageLimits,
   fetchClawRouterImageModels,
-  isSupportedClawRouterImageModel,
   resolveClawRouterImageHttpContext,
 } from "./image-model-catalog.js";
 
@@ -30,11 +29,6 @@ export async function generateClawRouterImage(
 ) {
   const inputImages = req.inputImages ?? [];
   const mode = inputImages.length ? "edit" : "generate";
-  if (!isSupportedClawRouterImageModel(req.model)) {
-    throw new Error(
-      "Unsupported ClawRouter image model; select a qualified flare/sunburst model from the image catalog.",
-    );
-  }
   if (!req.prompt.trim() || Array.from(req.prompt).length > 32_000) {
     throw new Error("ClawRouter image prompt must contain 1–32000 characters.");
   }

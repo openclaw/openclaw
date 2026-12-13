@@ -101,8 +101,8 @@ export function runInstalledWorkspaceBootstrapSmoke(params: { packageRoot: strin
   mkdirSync(homeDir, { recursive: true });
   mkdirSync(cwd, { recursive: true });
 
-  // One-shot `agent --local` runs intentionally do not seed starter files
-  // (#206477). Creating a persistent agent still seeds them through the
+  // One-shot `agent --local` runs intentionally do not seed starter files.
+  // Creating a persistent agent still seeds them through the
   // workspace owner, so it proves the installed template pack is usable.
   const workspaceDir = join(cwd, "workspace");
   try {

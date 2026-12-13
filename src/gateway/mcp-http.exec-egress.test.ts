@@ -134,14 +134,12 @@ it("executes egress-enabled commands through cached CLI grants and rejects a ret
   expect(await mcp.json(await first.request("tools/list"))).toMatchObject({
     result: { tools: [{ name: "exec" }] },
   });
-  // tools/list constructed and cached the tool before this HTTP invocation.
   await expectExecResponse(await first.request("tools/call"), "mcp-egress-ok");
   first.admission.close();
   const retired = await first.request("tools/call");
   expect(retired.status).toBe(401);
   await retired.body?.cancel();
 
-  // A later admitted run in the same session must remain independently usable.
   const next = await mintExecGrant("mcp-egress-next");
   await expectExecResponse(await next.request("tools/call"), "mcp-egress-ok");
 });
@@ -163,6 +161,7 @@ it("routes a command started by a conversation's completion turn back to that co
   await expectExecResponse(await request("tools/call"), "Command still running");
 
   await waitForExecScope(sessionKey);
+  await vi.waitFor(() => expect(completions()).toHaveLength(1), { timeout: 5_000 });
   const receipt = expectDefined(completions()[0], "conversation completion receipt");
   await expect(receipt.accepted).resolves.toEqual({ ok: true });
   expect(enqueue).toHaveBeenCalledExactlyOnceWith(

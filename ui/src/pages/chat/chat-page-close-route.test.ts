@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { createRouter } from "@openclaw/uirouter";
 import { createComponent, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createChangeListeners } from "../../../../src/shared/listeners.ts";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 
 // mock-isolation: Control delayed route handoff with fake pane bindings, without the real tag's session startup.
@@ -74,6 +75,46 @@ describe("chat page close navigation", () => {
     document.body.replaceChildren();
     localStorage.clear();
     vi.unstubAllGlobals();
+  });
+
+  it("labels ambiguous choices from the current roster without retargeting the links", () => {
+    const { context } = createChatPageNavigationContext();
+    const changes = createChangeListeners();
+    Object.assign(context.agents, { subscribe: changes.subscribe });
+    context.agents.state.agentsList = null;
+    const href = "/chat/release-01/checklist-deadbeef1";
+    const data: ChatRouteData = {
+      kind: "ambiguous",
+      face: "chat",
+      shortId: "deadbeef",
+      truncated: false,
+      candidates: [
+        { displayName: "Checklist", agentId: "release-01", href, idPrefix: "deadbeef1" },
+      ],
+    };
+    const view = mountSolid(() => createComponent(ChatRouteView, { data }), {
+      wrapper: createSolidApplicationContextProvider(context).wrapper,
+    });
+    try {
+      const link = view.container.querySelector("a");
+      const attribution = () => view.container.querySelector("small")?.textContent;
+      expect(attribution()).toBe("release-01 · deadbeef1");
+      const agent = { id: "release-01", name: "Release Coordinator" };
+      for (const [agents, label] of [
+        [[agent], "Release Coordinator"],
+        [[agent, { ...agent, id: "release-02" }], "Release Coordinator (release-01)"],
+        [[], "release-01"],
+      ] as const) {
+        context.agents.state.agentsList = makeBootRoster({ agents: [...agents] });
+        changes.publish();
+        flush();
+        expect(attribution()).toBe(label + " · deadbeef1");
+        expect(view.container.querySelector("a")).toBe(link);
+        expect(link?.getAttribute("href")).toBe(href);
+      }
+    } finally {
+      view.unmount();
+    }
   });
 
   it.each([

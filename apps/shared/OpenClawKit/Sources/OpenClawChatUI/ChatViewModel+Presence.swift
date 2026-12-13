@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import OpenClawKit
-import OpenClawProtocol
 
 /// Who has this Gateway open and which chats they show, read on the chat's own connection, and
 /// the chat this presentation last told the Gateway it shows.

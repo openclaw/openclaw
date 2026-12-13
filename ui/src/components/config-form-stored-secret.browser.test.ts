@@ -126,7 +126,7 @@ describe("stored secrets", () => {
       replace: true,
     });
     expect(input.readOnly).toBe(true);
-    expect(input.placeholder).toContain("SecretRef");
+    expect(input.placeholder).toContain("Edit reference in");
     type(input, "new-token");
     expect(secretFields.hold).not.toHaveBeenCalled();
   });

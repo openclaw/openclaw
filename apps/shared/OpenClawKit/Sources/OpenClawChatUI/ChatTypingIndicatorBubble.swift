@@ -84,7 +84,7 @@ struct ChatTypingIndicatorBubble: View {
                 // One style in every state, the transcript's reading size, as the tool rows beside it.
                 .font(OpenClawChatTypography.transcriptBody)
                 .modifier(ChatTextShimmer(
-                    active: !self.reduceMotion,
+                    active: !self.reduceMotion && !self.visibleStatus.isEmpty,
                     base: Color(uiColor: .secondaryLabel),
                     highlight: self.reduceMotion ? Color(uiColor: .secondaryLabel) : OpenClawChatTheme.assistantText))
                 .opacity(self.opacity)

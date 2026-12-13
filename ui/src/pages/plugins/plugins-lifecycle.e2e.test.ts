@@ -15,6 +15,7 @@ import {
   localCalendarDisabled,
   localOnlyDiscoveryPlugin,
   mobileViewport,
+  pluginMethods,
   server,
   setupPluginPage,
   setupPluginsE2e,
@@ -112,6 +113,57 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
     expect(await gateway.getRequests("connect")).toHaveLength(connects);
     expect(await gateway.getRequests("gateway.restart.request")).toHaveLength(0);
   });
+
+  it.each([
+    { name: "desktop", viewport: undefined },
+    { name: "mobile", viewport: mobileViewport },
+  ])(
+    "offers Sign in instead of the Enabled switch until the account connects on $name",
+    async ({ name, viewport }) => {
+      const installedCalendar = { ...calendarPlugin, catalogId: calendarDiscoveryPlugin.id };
+      const inspection = (state: "requires-authorization" | "authorized") => ({
+        ...calendarInspection,
+        plugin: installedCalendar,
+        mcpAuth: [{ serverName: "calendar-plus", state }],
+      });
+      const { page, gateway } = await setupPluginPage(
+        { "mcp.authLogin": { done: true, status: "done" } },
+        { featureMethods: [...pluginMethods, "mcp.authLogin"] },
+        viewport,
+      );
+      await page.goto(`${server.baseUrl}plugins/${calendarDiscoveryPlugin.id}`);
+      await gateway.deferNext("plugins.install");
+      await page.getByRole("button", { name: "Install", exact: true }).click();
+      await gateway.waitForRequest("plugins.install");
+      await gateway.setMethodResponse(
+        "plugins.list",
+        inventory([...initialInventory.plugins, installedCalendar]),
+      );
+      await gateway.setMethodResponse("plugins.inspect", inspection("requires-authorization"));
+      await gateway.resolveDeferred("plugins.install", {
+        ok: true,
+        plugin: installedCalendar,
+        restartRequired: false,
+      });
+      const actions = page.locator(".plugin-catalog-detail__actions");
+      const signIn = actions.getByRole("button", { name: "Sign in to calendar-plus", exact: true });
+      const enabled = page.getByRole("switch", { name: "Calendar Plus", exact: true });
+      await signIn.waitFor();
+      await captureScreenshot(page, `sign-in-required-${name}.png`);
+      expect(await enabled.count()).toBe(0);
+      expect(await actions.locator(".plugin-catalog-detail__enabled").count()).toBe(0);
+      await gateway.setMethodResponse("plugins.inspect", inspection("authorized"));
+      await signIn.click();
+      await gateway.waitForRequest("mcp.authLogin");
+      await enabled.waitFor();
+      expect(await enabled.isChecked()).toBe(true);
+      expect(await signIn.count()).toBe(0);
+      expect(await actions.locator(".plugin-catalog-detail__enabled").textContent()).toContain(
+        "Enabled",
+      );
+      await captureScreenshot(page, `signed-in-${name}.png`);
+    },
+  );
 
   it.each([
     { withWarnings: false, inspection: "before" },

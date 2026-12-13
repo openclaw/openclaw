@@ -224,6 +224,13 @@ it("shows the excluded session source in human and JSON status", async () => {
   expect(json).toEqual([expect.objectContaining({ excludedConfiguredSources: ["sessions"] })]);
 });
 
+it("rejects a whitespace-only --query with a missing-query error", async () => {
+  getRuntimeConfig.mockReturnValue(diagnosticConfig);
+  await expect(
+    runDiagnostic(["search", "positional", "--query", " \t ", "--json"]),
+  ).rejects.toThrow("Missing search query");
+});
+
 it("reports recall recording failure without discarding search results", async () => {
   const result = {
     path: "MEMORY.md",

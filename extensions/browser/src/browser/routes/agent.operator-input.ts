@@ -105,7 +105,7 @@ export function registerBrowserOperatorInputRoutes(
       profileCtx,
       targetId: normalizeOptionalString(body.targetId),
       enforceCurrentUrlAllowed: true,
-      run: async ({ cdpUrl, tab, signal, assertCurrent }) => {
+      run: async ({ cdpUrl, cdpPolicy, tab, signal, assertCurrent }) => {
         const pw = await requirePwAi(res, "operator input");
         if (!pw) {
           return;
@@ -115,6 +115,7 @@ export function registerBrowserOperatorInputRoutes(
         }
         const result = await pw.sendOperatorInputViaPlaywright({
           cdpUrl,
+          cdpPolicy,
           targetId: tab.targetId,
           inputs,
           ...browserNavigationPolicyForProfile(ctx, profileCtx),

@@ -1,26 +1,25 @@
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
+import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "../config/sessions/session-entry-current-check.js";
 import { isUnboundProjectSession } from "../config/sessions/session-project-eligibility.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   captureSessionTarget,
   runSessionMutation,
 } from "../sessions/session-controller.lifecycle.js";
 import type { SkillSnapshot } from "../skills/types.js";
-import { resolveRequesterProject } from "./project-access.js";
+import { resolveRequesterProject, type ProjectRequester } from "./project-access.js";
 import { emitSessionsChanged } from "./server-methods/session-change-event.js";
 import { assertRequiredWorkerSessionCreateCurrent } from "./server-methods/session-create-required-worker.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { prepareSessionFileWorkspace } from "./session-file-workspace.js";
 import { commitPreparedSessionWorkspace } from "./session-lifecycle-preparation.js";
-import {
-  canChooseSessionProject,
-  describeSessionProjectSandboxBlocker,
-  projectRequester,
-  type SessionProjectRequester,
-} from "./session-project-move-policy.js";
+import { describeSessionProjectSandboxBlocker } from "./session-project-move-policy.js";
 import { resolveSessionProjectRootForRecord } from "./session-project-source.js";
 import { resolveExplicitSessionName } from "./session-title-state.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
@@ -36,11 +35,11 @@ import {
   prepareSessionWorktree,
 } from "./session-worktree-preparation.js";
 
-/** Prepare the checkout under the mover's authority, then publish the project and file roots together. */
+const log = createSubsystemLogger("gateway/project-move");
+
 export async function moveSessionIntoProject(params: {
   context: GatewayRequestContext;
   session: { agentId: string; sessionKey: string };
-  /** Where the conversation's files live; the checkout's Git commands run there. */
   carrySource:
     | CarrySource
     | ((scope: {
@@ -48,9 +47,8 @@ export async function moveSessionIntoProject(params: {
         skillsSnapshot?: SkillSnapshot;
       }) => Promise<Disposable & { source: CarrySource }>);
   projectId: string;
-  /** Folder in the conversation's workspace whose commit and unsaved files come along. */
   checkout?: string;
-  requester: SessionProjectRequester;
+  requester: ProjectRequester;
   assertCurrent: () => void;
   signal?: AbortSignal;
 }) {
@@ -80,19 +78,16 @@ export async function moveSessionIntoProject(params: {
     }
   };
   assertUnbound(entry);
-  const access = projectRequester(requester);
-  if (!canChooseSessionProject(cfg, loaded.canonicalKey, entry, requester)) {
-    throw new Error(
-      "Only the person who started this conversation, or someone with full operator write permission, can move it into a project.",
-    );
-  }
   const sandboxBlocker = describeSessionProjectSandboxBlocker(cfg, target, entry);
   if (sandboxBlocker) {
     throw new Error(sandboxBlocker);
   }
   const requiredProfile = cfg.cloudWorkers?.requiredProfile;
   const projectSelection = { projectId: params.projectId, worktree: true };
-  const runSetupScript = canRunSessionWorktreeSetup(requiredProfile, requester?.scopes);
+  const runSetupScript = canRunSessionWorktreeSetup(
+    requiredProfile,
+    requester.kind === "operator" ? requester.scopes : undefined,
+  );
   const assertCurrent = () => {
     signal?.throwIfAborted();
     params.assertCurrent();
@@ -113,7 +108,7 @@ export async function moveSessionIntoProject(params: {
     }
   };
   assertCurrent();
-  return runSessionMutation({
+  const { projectName, ...moved } = await runSessionMutation({
     target: captureSessionTarget({
       storeScope: target.storePath,
       sessionKey: target.sessionKey,
@@ -128,14 +123,15 @@ export async function moveSessionIntoProject(params: {
       const selected = await captureSessionEntryCurrentCheckAsyncInternal({
         ...target,
         expected: { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision },
-        // Workspace eligibility needs the full row.
         fields: [],
         errorMessage: "The conversation changed while preparing its checkout; retry the move.",
       });
       resources.defer(selected.release);
       assertCurrent();
       assertUnbound(selected.entry);
-      const project = await resolveRequesterProject(cfg, params.projectId, access, { fresh: true });
+      const project = await resolveRequesterProject(cfg, params.projectId, requester, {
+        fresh: true,
+      });
       if (!project || project.source === "workspace") {
         throw new Error(`Project ${params.projectId} is not available to you; nothing was moved.`);
       }
@@ -143,7 +139,6 @@ export async function moveSessionIntoProject(params: {
       if (!projectRoot.ok) {
         throw new Error(projectRoot.error.message);
       }
-      // Earlier messages keep opening the files they named in the original workspace.
       const oldFiles = await prepareSessionFileWorkspace(
         cfg,
         target.agentId,
@@ -228,6 +223,7 @@ export async function moveSessionIntoProject(params: {
         return {
           status: "moved" as const,
           projectId: project.id,
+          projectName: project.displayName,
           branch: worktree.branch,
           ...(carried
             ? { carried: { commit: carried.commit, unsavedFiles: carried.unsavedFiles } }
@@ -240,4 +236,28 @@ export async function moveSessionIntoProject(params: {
       }
     },
   });
+  try {
+    const chat = { ...target, sessionId: entry.sessionId };
+    const noted = await runWithoutOwnedSessionTranscriptWrites(() =>
+      appendSessionTranscriptReport(chat, {
+        kind: "custom",
+        customTypes: ["openclaw.project-move"],
+        selectReport: () => ({
+          customType: "openclaw.project-move",
+          content: `Moved to the ${projectName} project`,
+          display: true,
+          excludeFromContext: true,
+          details: { projectName },
+        }),
+      }),
+    );
+    if (noted.ok) {
+      await publishTranscriptUpdate(chat);
+    } else {
+      log.warn(`project move note was not added to the chat: ${noted.error.code}`);
+    }
+  } catch (error) {
+    log.warn(`project move note was not added to the chat: ${String(error)}`);
+  }
+  return moved;
 }

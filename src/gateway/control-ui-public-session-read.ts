@@ -166,8 +166,6 @@ async function readVisiblePage(scope: SessionTranscriptReadScope, offset: number
     if (placeholderIndex >= 0) {
       const sequence = oversizedMessageSequence(page.messages[placeholderIndex]);
       if (sequence !== undefined) {
-        // Public media needs the bounded full row to recover its image descriptor.
-        // Keep newer rows first, then reuse the single-row media read below.
         const newerMessages = page.messages.slice(placeholderIndex + 1);
         const boundaryOffset = totalMessages - sequence + (newerMessages.length ? 0 : 1);
         page = {
@@ -178,14 +176,11 @@ async function readVisiblePage(scope: SessionTranscriptReadScope, offset: number
         };
       }
     }
-    // Retry a row that did not fit the remaining budget with a fresh page budget.
     if (page.omittedOversized && messages.length > 0) {
       olderOffset = nextOffset;
       break;
     }
     if (page.omittedOversized) {
-      // A bounded image envelope may exceed the text-page budget. Publish only
-      // its compact descriptor; the separately authorized media read retains the bytes.
       const mediaPage = await readSessionMessagesPageWithStatsAsync(scope, {
         offset: nextOffset,
         beforeSeq: totalMessages + 1,
@@ -214,7 +209,6 @@ async function readVisiblePage(scope: SessionTranscriptReadScope, offset: number
 
     const items = projectPublicSessionItems(messages);
     if (items.length > PUBLIC_SESSION_PAGE_ITEMS) {
-      // One older item establishes the beginning of the oldest selected tool run.
       const first = items[items.length - PUBLIC_SESSION_PAGE_ITEMS]!;
       const start = first.sourceIndex;
       messages = messages.slice(start);
@@ -280,7 +274,6 @@ function readAuthorizedTarget(
   return { target, source };
 }
 
-/** The resident owner installs committed sharing facts before a response can consume them. */
 export function isPublicSessionShareActive(
   cfg: OpenClawConfig,
   locator: PublicSessionShareLocator,
@@ -289,7 +282,6 @@ export function isPublicSessionShareActive(
   return Boolean(readAuthorizedTarget(cfg, locator, projection));
 }
 
-/** Only the exact published generation is readable; this grants no Gateway session authority. */
 export async function readPublicSessionShare(
   cfg: OpenClawConfig,
   locator: PublicSessionShareLocator,
@@ -318,8 +310,6 @@ export async function readPublicSessionShare(
     storePath: initial.source.path,
     sessionEntry: initial.target.entry,
   };
-  // Read forward source positions for cards: a newest-first byte bound within
-  // the oldest page can otherwise hide the opening behind a later oversized row.
   const history = options.card
     ? await readPublicSessionOpening(scope)
     : await readVisiblePage(scope, options.offset ?? 0);
@@ -364,7 +354,6 @@ export async function readPublicSessionShare(
     };
   });
 }
-/** Media reads share the page's exact publication and physical-store authority. */
 export async function readPublicSessionMessage(
   cfg: OpenClawConfig,
   locator: PublicSessionShareLocator,
@@ -392,7 +381,6 @@ export async function readPublicSessionMessage(
     options.entryId,
     {
       currentOnly: true,
-      // A permitted image may be inline base64, plus bounded message metadata.
       maxBytes: PUBLIC_SESSION_MEDIA_ENTRY_BYTES,
       allowResetArchiveFallback: false,
     },
@@ -410,7 +398,6 @@ export async function readPublicSessionMessage(
   });
 }
 
-/** A saved inline receipt grants document disclosure only for its published generation. */
 export async function readPublicSessionWidget(
   cfg: OpenClawConfig,
   locator: PublicSessionShareLocator,

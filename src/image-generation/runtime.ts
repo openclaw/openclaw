@@ -2,6 +2,10 @@ import {
   buildMediaGenerationNormalizationMetadata,
   resolveMediaGeometryOverrides,
 } from "../../packages/media-generation-core/src/normalization.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { resolveNativeModelPrimary } from "../agents/agent-scope-config.js";
+import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
+import { resolveConfiguredModelFallbacks } from "../agents/model-selection-resolve.js";
 import { resolveAgentModelTimeoutMsValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -40,6 +44,8 @@ type ImageGenerationRuntimeDeps = {
   listProviders?: typeof listImageGenerationProviders;
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
   log?: Pick<typeof log, "warn">;
+  /** The requester's admitted authority for tool and Gateway callers. */
+  operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
 export type { GenerateImageParams, GenerateImageRuntimeResult } from "./runtime-types.js";
@@ -86,6 +92,7 @@ async function runImageGeneration(
     getProviderEnvVars: deps.getProviderEnvVars,
     capability: "image",
     getProvider: (providerId) => getProvider(providerId, params.cfg),
+    operatorAuthority: deps.operatorAuthority,
     onFailure: (attempt) => {
       logger.warn(
         `image-generation candidate failed: ${attempt.provider}/${attempt.model}: ${attempt.error}`,
@@ -186,11 +193,25 @@ async function runImageGeneration(
         }
         // Providers receive only supported overrides. Ignored/normalized values
         // are returned to callers so user-facing replies can explain adjustments.
+        const primary = params.agentId
+          ? resolveNativeModelPrimary(params.cfg, params.agentId)
+          : undefined;
+        const defaultModel =
+          params.agentId && !primary ? resolveDefaultModelForAgent(params) : undefined;
         const result: ImageGenerationResult = await provider.generateImage({
           provider: candidate.provider,
           model: candidate.model,
           prompt: params.prompt,
           cfg: params.cfg,
+          agent: params.agentId
+            ? {
+                id: params.agentId,
+                primary:
+                  primary ??
+                  (defaultModel ? `${defaultModel.provider}/${defaultModel.model}` : undefined),
+                fallbacks: resolveConfiguredModelFallbacks(params),
+              }
+            : undefined,
           agentDir: params.agentDir,
           authStore: params.authStore,
           signal: params.signal,

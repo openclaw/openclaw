@@ -10,6 +10,7 @@ import * as terminalState from "../../sessions/subagent-terminal-state.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
 import { holdStateDatabaseWriteTransaction } from "../../test-utils/state-database-contention.js";
+import { ACPX_STALE_HANDLE, AcpRuntimeError } from "../runtime/errors.js";
 import { stopAcpControllerTurns } from "./manager.controller-test-support.js";
 import {
   AcpSessionManager,
@@ -20,7 +21,9 @@ import {
   mockMutableSession,
   mockParentedAcpSessionEntries,
   readySessionMeta,
+  runtimeTurn,
 } from "./manager.test-helpers.js";
+import type { WriteManagerSessionMeta } from "./manager.types.js";
 
 describe("ACP terminal state signals", () => {
   installAcpSessionManagerTestLifecycle();
@@ -93,6 +96,51 @@ describe("ACP terminal state signals", () => {
       ]);
     });
   });
+
+  it.each(["write failure", "refused CAS"])(
+    "records the original failure when stale-state clearing encounters %s",
+    async (reason) => {
+      await withStateDirEnv("acp-stale-terminal-", async () => {
+        const key = "agent:main:acp:stale-terminal";
+        const { manager, runtimeState, input } = setupParentedTurn(key);
+        const error = new AcpRuntimeError("ACP_TURN_FAILED", "stale record", {
+          detailCode: ACPX_STALE_HANDLE,
+        });
+        const cas = vi.fn();
+        runtimeState.runtime.startTurn = ({ requestId, handle }) => {
+          if (reason === "write failure") {
+            hoisted.upsertAcpSessionMetaMock.mockRejectedValueOnce(
+              new Error("metadata unavailable"),
+            );
+          } else {
+            hoisted.upsertAcpSessionMetaMock.mockImplementationOnce(async (arg) => {
+              const acp = readySessionMeta({
+                backend: "other-backend",
+                runtimeSessionName: handle.runtimeSessionName,
+              });
+              const entry = { sessionId: "child-1", updatedAt: 1, acp };
+              cas((arg as Parameters<WriteManagerSessionMeta>[0]).mutate(acp, entry));
+              return entry;
+            });
+          }
+          return runtimeTurn(requestId, {
+            promptStarted: Promise.reject(error),
+            result: Promise.resolve({ status: "failed", error }),
+          });
+        };
+        await expect(
+          manager.runTurn({ ...input, requestId: "stale-terminal" }),
+        ).rejects.toMatchObject({ detailCode: ACPX_STALE_HANDLE });
+        expect(runtimeState.ensureSession).toHaveBeenCalledOnce();
+        if (reason === "refused CAS") {
+          expect(cas).toHaveBeenCalledExactlyOnceWith(undefined);
+        }
+        expect((await listSessionStateEventsSince(key, "main", 0, 200)).events).toMatchObject([
+          { kind: "run_failed", runId: "stale-terminal", payload: { outcome: "error" } },
+        ]);
+      });
+    },
+  );
 
   it("leaves a same-id predecessor's terminal outcome to it when a queued duplicate is cancelled", async () => {
     await withStateDirEnv("openclaw-acp-manager-", async () => {

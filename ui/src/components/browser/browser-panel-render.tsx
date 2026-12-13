@@ -2,9 +2,15 @@ import { createMemo } from "@solidjs/signals";
 import type { JSX } from "@solidjs/web";
 import { For, Match, onSettled, Show, Switch } from "solid-js";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
+import { normalizeAgentLabel } from "../../lib/agents/display.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { observeResize } from "../../lib/reactive/observers.ts";
+import {
+  sharedAgentIdentityProjection,
+  sharedAgentsProjection,
+} from "../../lib/reactive/shared-application-projections.ts";
 import { createTabFocus } from "../../lib/tabs.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { LinkFaviconFetcher } from "../../pages/chat/link-favicon-cache.ts";
@@ -125,9 +131,33 @@ function NativeViewport(props: ControllerProps) {
   );
 }
 
-function ViewportContent(
-  props: ControllerProps & { mobilePresentation?: boolean; emptyError: boolean },
-) {
+type BrowserEmptyProps = { agentId?: string | null; mobilePresentation?: boolean };
+
+function BrowserEmptyState(props: BrowserEmptyProps) {
+  const context = useOptionalApplication();
+  const agents = context?.agents && sharedAgentsProjection(context.agents);
+  const identities = context?.agentIdentity && sharedAgentIdentityProjection(context.agentIdentity);
+  const description = () => {
+    const id = props.agentId?.trim();
+    if (!id) {
+      return t("chat.sidePanel.browserEmpty");
+    }
+    const agent = agents?.read().agentsList?.agents.find((entry) => entry.id === id);
+    return t("browser.sharedWithAgent", {
+      agent: normalizeAgentLabel(agent ?? { id }, identities?.read().get(id)),
+    });
+  };
+  return (
+    <PanelEmptyState
+      presentation={props.mobilePresentation ? "mobile" : "desktop"}
+      icon={<Icon name="globe" />}
+      heading={t("chat.sidePanel.browser")}
+      description={description()}
+    />
+  );
+}
+
+function ViewportContent(props: ControllerProps & BrowserEmptyProps & { emptyError: boolean }) {
   const remoteInput = () =>
     props.controller.native.activeTab ? undefined : props.controller.input;
   onSettled(() => {
@@ -220,12 +250,7 @@ function ViewportContent(
         <PanelLoadingSkeleton variant="browser-viewport" label={t("browser.loading")} />
       </Match>
       <Match when={!props.controller.view}>
-        <PanelEmptyState
-          presentation={props.mobilePresentation ? "mobile" : "desktop"}
-          icon={<Icon name="globe" />}
-          heading={t("chat.sidePanel.browser")}
-          description={t("chat.sidePanel.browserEmpty")}
-        />
+        <BrowserEmptyState agentId={props.agentId} mobilePresentation={props.mobilePresentation} />
       </Match>
       <Match when={Boolean(props.controller.view)}>
         <div class="bp-stage" ref={(element) => (props.controller.input.elements.stage = element)}>
@@ -259,6 +284,12 @@ function ViewportContent(
               autocorrect="off"
               autocapitalize="off"
               spellcheck="false"
+              onMouseDown={(event) => {
+                // The click focuses this proxy after mapping the tap to the remote page.
+                if (event.button === 0) {
+                  event.preventDefault();
+                }
+              }}
               onClick={(event) => remoteInput()?.handleStageClick(event)}
               onContextMenu={(event) => remoteInput()?.handleStageClick(event)}
               onBeforeInput={(event) => props.controller.input.handleTextInput(event)}
@@ -298,6 +329,23 @@ function ViewportContent(
                   ref={(el) =>
                     queueMicrotask(() => el.isConnected && el.focus({ preventScroll: true }))
                   }
+                  onTouchEnd={(event) => {
+                    const option = event.target;
+                    const touch = event.changedTouches[0];
+                    if (
+                      event.cancelable &&
+                      event.touches.length === 0 &&
+                      touch &&
+                      option instanceof HTMLOptionElement &&
+                      option === option.ownerDocument.elementFromPoint(touch.clientX, touch.clientY)
+                    ) {
+                      // Consume the tap before removing the list so it cannot click the page below.
+                      event.preventDefault();
+                      if (!option.disabled) {
+                        props.controller.input.finishSelect(Number(option.value));
+                      }
+                    }
+                  }}
                   onClick={(event) => {
                     const option = event.currentTarget.selectedOptions[0];
                     if (
@@ -345,18 +393,18 @@ function ViewportContent(
 }
 
 export function BrowserPanelChrome(
-  props: ControllerProps & {
-    dock: BrowserPanelDock;
-    height: number;
-    width: number;
-    onDockChange: (dock: BrowserPanelDock) => void;
-    onClose: () => void;
-    resizer?: JSX.Element;
-    embedded: boolean;
-    tabsInHeader: boolean;
-    mobilePresentation?: boolean;
-    fetchFavicon?: LinkFaviconFetcher;
-  },
+  props: ControllerProps &
+    BrowserEmptyProps & {
+      dock: BrowserPanelDock;
+      height: number;
+      width: number;
+      onDockChange: (dock: BrowserPanelDock) => void;
+      onClose: () => void;
+      resizer?: JSX.Element;
+      embedded: boolean;
+      tabsInHeader: boolean;
+      fetchFavicon?: LinkFaviconFetcher;
+    },
 ) {
   const remoteInput = () =>
     props.controller.native.activeTab ? undefined : props.controller.input;
@@ -517,6 +565,7 @@ export function BrowserPanelChrome(
         aria-busy={props.controller.loading ? "true" : "false"}
       >
         <ViewportContent
+          agentId={props.agentId}
           controller={props.controller}
           mobilePresentation={props.mobilePresentation}
           emptyError={emptyError()}

@@ -15,7 +15,6 @@ import {
 import { hostDesktopSetupCopy } from "../../components/desktop/host-desktop-setup.ts";
 import { DESKTOP_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import "../../components/desktop/desktop-panel-solid.tsx";
-import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerSystemsEnglish } from "../../i18n/locales/en-systems.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -34,7 +33,6 @@ import {
   isUiGlobalSessionKey,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
-import { SystemsBackups } from "./systems-backups.tsx";
 import { indexSystemsAttachedSessions, type SystemsInventoryRow } from "./systems-data.ts";
 import { SystemMeasurements } from "./systems-measurements.tsx";
 import { createSystemsRead } from "./systems-read.ts";
@@ -74,9 +72,6 @@ export function SystemsPage(props: { controller: Systems; presented: boolean }) 
         void active.refresh();
       } else if (active.statsVisible() || active.state.showDetails) {
         void active.refreshTelemetry();
-      }
-      if ((!active.selected() || active.state.selectedId === "gateway") && !needsInventory) {
-        void active.refreshBackups();
       }
     };
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -181,7 +176,7 @@ function SystemsDetails(props: { controller: Systems; row?: SystemsInventoryRow 
       <header>
         <h2>{t("systems.details")}</h2>
         <button
-          class="systems-icon-button"
+          class="systems-icon-button systems-focus"
           aria-label={t("systems.closeDetails")}
           onClick={() =>
             controller().updatePresentation({ showDetails: !controller().state.showDetails })
@@ -236,7 +231,7 @@ function SystemsDetails(props: { controller: Systems; row?: SystemsInventoryRow 
                         <strong class="systems-session-link__title">
                           {resolveSessionDisplayName(session.key, session)}
                         </strong>
-                        <span>{t("systems.relations." + relation.kind)}</span>
+                        <span class="muted">{t("systems.relations." + relation.kind)}</span>
                       </a>
                     );
                   }}
@@ -271,9 +266,6 @@ function SystemsDetails(props: { controller: Systems; row?: SystemsInventoryRow 
           );
         }}
       </Show>
-      {controller().connected() && (!props.row || props.row.environment.id === "gateway") ? (
-        <SystemsBackups controller={controller()} />
-      ) : null}
     </aside>
   );
 }
@@ -322,7 +314,7 @@ function HostDesktopSetup(props: {
       {!enabled() && ready() ? (
         <>
           <button
-            class="btn primary systems-text-button"
+            class="btn primary systems-text-button systems-focus"
             disabled={
               enabling() || controller().desktopSetupBusy() || !controller().canEnableHostDesktop()
             }
@@ -341,7 +333,7 @@ function HostDesktopSetup(props: {
       ) : null}
       {!enabled() && !ready() ? (
         <button
-          class="systems-text-button"
+          class="systems-text-button systems-focus"
           disabled={props.loading || !controller().connected()}
           onClick={() => void controller().refresh("manual")}
         >
@@ -432,19 +424,18 @@ function SystemsWorkspace(props: {
   };
   return (
     <section class="systems-workspace" aria-label={t("systems.title")}>
-      <HubPageHeader
-        active="systems"
-        wide
-        docsUrl="https://docs.openclaw.ai/web/control-ui/sessions-and-sidebar#systems-workspace"
-        class="systems-page-header"
-      />
       <header class="systems-toolbar">
         <div
           class="systems-heading"
           style={{ visibility: inventoryKnown() ? undefined : "hidden" }}
         >
-          <h2>{title()}</h2>
-          <span>{row() ? systemKindLabel(row()!) : t("systems.selectHint")}</span>
+          <h1 class="page-title">{title()}</h1>
+          <span class="systems-heading__facts" data-status={row()?.environment.status}>
+            {row() ? <i class="systems-machine__dot" aria-hidden="true" /> : null}
+            {row()
+              ? [systemKindLabel(row()!), systemPlatform(row()!)].filter(Boolean).join(" · ")
+              : t("systems.selectHint")}
+          </span>
         </div>
         <select
           class="settings-select systems-mobile-picker"
@@ -468,7 +459,7 @@ function SystemsWorkspace(props: {
           </For>
         </select>
         <button
-          class="systems-icon-button"
+          class="systems-icon-button systems-focus"
           title={t(controller().statsVisible() ? "systems.hideStats" : "systems.stats")}
           aria-label={t(controller().statsVisible() ? "systems.hideStats" : "systems.stats")}
           aria-pressed={controller().statsVisible() ? "true" : "false"}
@@ -484,7 +475,7 @@ function SystemsWorkspace(props: {
           <Icon name="activity" />
         </button>
         <button
-          class="systems-icon-button"
+          class="systems-icon-button systems-focus"
           title={t("systems.details")}
           aria-label={t("systems.details")}
           aria-pressed={controller().state.showDetails ? "true" : "false"}
@@ -498,7 +489,7 @@ function SystemsWorkspace(props: {
       <div
         class={["systems-overview", { "systems-overview--compact": !controller().statsVisible() }]}
         role="region"
-        aria-label={`${t("systems.telemetry")} / ${t("systems.backups.title")}`}
+        aria-label={t("systems.telemetry")}
         tabindex={0}
       >
         <Show when={props.inventoryRead.receipt()} keyed>
@@ -527,15 +518,23 @@ function SystemsWorkspace(props: {
           </details>
         ) : null}
         {controller().statsVisible() ? (
-          <div class="systems-overview__telemetry">
+          <div
+            class={[
+              "systems-overview__telemetry",
+              { "systems-overview__telemetry--collapsed": controller().state.healthCollapsed },
+            ]}
+          >
             <Show
               when={row()}
               fallback={
                 <Show when={initialInventoryPending()}>
-                  <div class="systems-metrics" aria-hidden="true">
+                  <div class="systems-metrics">
                     <div class="systems-vitals">
-                      <Repeat count={3}>{() => <div class="systems-vital skeleton" />}</Repeat>
+                      <Repeat count={3}>
+                        {() => <div class="systems-vital skeleton" aria-hidden="true" />}
+                      </Repeat>
                     </div>
+                    <div class="systems-metrics-caption" />
                   </div>
                 </Show>
               }
@@ -546,16 +545,12 @@ function SystemsWorkspace(props: {
                   controller={controller()}
                   summary
                   onDetails={() => controller().updatePresentation({ showDetails: true })}
+                  collapsed={controller().state.healthCollapsed}
+                  onCollapsedChange={(collapsed) => controller().setHealthCollapsed(collapsed)}
                 />
               )}
             </Show>
           </div>
-        ) : null}
-        {controller().connected() && (!row() || row()!.environment.id === "gateway") ? (
-          <SystemsBackups
-            controller={controller()}
-            onDetails={() => controller().updatePresentation({ showDetails: true })}
-          />
         ) : null}
       </div>
       <div class="systems-body">
@@ -589,7 +584,7 @@ function SystemsWorkspace(props: {
               {controller().connected() ? <p>{emptyHint()}</p> : null}
               {row() ? (
                 <button
-                  class="systems-text-button"
+                  class="systems-text-button systems-focus"
                   onClick={() =>
                     controller().updatePresentation({
                       showDetails: !controller().state.showDetails,

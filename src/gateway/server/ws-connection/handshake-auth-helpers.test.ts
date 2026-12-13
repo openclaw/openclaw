@@ -1,4 +1,3 @@
-// Handshake auth helper tests cover browser-origin security, pairing locality, and auth error details.
 import { describe, expect, it } from "vitest";
 import {
   GATEWAY_CLIENT_IDS,
@@ -186,19 +185,22 @@ describe("handshake auth helpers", () => {
     });
   });
 
-  it("treats explicit device-token mismatch as credential update guidance", () => {
-    const resolved = resolveUnauthorizedHandshakeContext({
-      connectAuth: { deviceToken: "device-token" },
-      failedAuth: { ok: false, reason: "device_token_mismatch" },
-      hasDeviceIdentity: true,
-    });
+  it.each(["device_token_mismatch", "issuer-generation-stale", "legacy-browser-token"])(
+    "treats %s as credential update guidance without a device-token retry",
+    (reason) => {
+      const resolved = resolveUnauthorizedHandshakeContext({
+        connectAuth: { deviceToken: "device-token" },
+        failedAuth: { ok: false, reason },
+        hasDeviceIdentity: true,
+      });
 
-    expect(resolved).toEqual({
-      authProvided: "device-token",
-      canRetryWithDeviceToken: false,
-      recommendedNextStep: "update_auth_credentials",
-    });
-  });
+      expect(resolved).toEqual({
+        authProvided: "device-token",
+        canRetryWithDeviceToken: false,
+        recommendedNextStep: "update_auth_credentials",
+      });
+    },
+  );
 
   it("treats device-token scope mismatch as configuration review guidance", () => {
     const resolved = resolveUnauthorizedHandshakeContext({
@@ -279,8 +281,6 @@ describe("handshake auth helpers", () => {
     for (const authMethod of ["none", "token", "password"] as const) {
       expect(allowSilentLocalPairing({ authMethod, reason: "scope-upgrade" })).toBe(true);
     }
-    // Identity-proxy and bearer-token connects never proved local-grade
-    // credentials, so their pairing rows stay a durable scope cap.
     for (const authMethod of [
       "tailscale",
       "trusted-proxy",
@@ -419,14 +419,10 @@ describe("handshake auth helpers", () => {
 
   it("skips backend self-pairing when auth mode is none (scoped, sharedAuthOk-independent)", () => {
     for (const [input, expected] of [
-      // auth:none on local backend skips regardless of sharedAuthOk
       [{ authMethod: "none" }, true],
       [{ locality: "shared_secret_loopback_local", authMethod: "none" }, true],
-      // sharedAuthOk=false is fine for auth:none on local backend
       [{ sharedAuthOk: false, authMethod: "none" }, true],
-      // Remote connections with auth:none should NOT skip
       [{ locality: "remote", authMethod: "none" }, false],
-      // Browser origin with auth:none should NOT skip
       [{ hasBrowserOriginHeader: true, sharedAuthOk: false, authMethod: "none" }, false],
     ] as const) {
       expect(skipBackendSelfPairing(input)).toBe(expected);
@@ -453,8 +449,6 @@ describe("handshake auth helpers", () => {
     for (const [input, expected] of [
       [{ locality: "shared_secret_loopback_local", reason: "scope-upgrade" }, true],
       [{ locality: "shared_secret_loopback_local", reason: "role-upgrade" }, true],
-      // metadata-upgrade now auto-approves for shared_secret_loopback_local
-      // (extended allowlist — see shouldAllowSilentLocalPairing).
       [{ locality: "shared_secret_loopback_local", reason: "metadata-upgrade" }, true],
     ] as const) {
       expect(allowSilentLocalPairing(input)).toBe(expected);
@@ -480,21 +474,63 @@ describe("handshake auth helpers", () => {
       ).toBe(true);
     });
 
-    it("still requires approval for direct local Browser or Control UI metadata-upgrade", () => {
+    it.each(["isControlUi", "isWebchat"] as const)(
+      "limits %s metadata-upgrades to local-grade auth with auto-approval enabled",
+      (clientFlag) => {
+        const browser = {
+          hasBrowserOriginHeader: true,
+          [clientFlag]: true,
+          reason: "metadata-upgrade",
+        } as const;
+        for (const locality of ["direct_local", "browser_container_local"] as const) {
+          for (const authMethod of ["none", "token", "password"] as const) {
+            expect(allowSilentLocalPairing({ ...browser, locality, authMethod })).toBe(true);
+            expect(
+              allowSilentLocalPairing({
+                ...browser,
+                locality,
+                authMethod,
+                autoApproveLocal: false,
+              }),
+            ).toBe(false);
+          }
+          for (const authMethod of [
+            "device-token",
+            "tailscale",
+            "trusted-proxy",
+            "bootstrap-token",
+            undefined,
+          ] as const) {
+            expect(allowSilentLocalPairing({ ...browser, locality, authMethod })).toBe(false);
+          }
+        }
+        expect(allowSilentLocalPairing({ ...browser, locality: "remote" })).toBe(false);
+      },
+    );
+
+    it("keeps other browser-origin metadata-upgrades explicit", () => {
       expect(
         allowSilentLocalPairing({
           hasBrowserOriginHeader: true,
-          isControlUi: true,
           reason: "metadata-upgrade",
         }),
       ).toBe(false);
-      expect(
-        allowSilentLocalPairing({
-          hasBrowserOriginHeader: true,
-          isWebchat: true,
-          reason: "metadata-upgrade",
-        }),
-      ).toBe(false);
+    });
+
+    it("preserves native and non-browser local metadata refresh when auto-approval is disabled", () => {
+      for (const client of [
+        { locality: "direct_local", isNativeAppUi: true },
+        { locality: "cli_container_local" },
+        { locality: "shared_secret_loopback_local" },
+      ] as const) {
+        expect(
+          allowSilentLocalPairing({
+            ...client,
+            autoApproveLocal: false,
+            reason: "metadata-upgrade",
+          }),
+        ).toBe(true);
+      }
     });
   });
 });

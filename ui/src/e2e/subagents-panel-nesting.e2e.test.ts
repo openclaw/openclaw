@@ -76,6 +76,7 @@ suite.define(() => {
           parentSessionKey: child.key,
           activeRunIds: ["nested-reviewer-run"],
         } satisfies GatewaySessionRow;
+        const sibling = { ...fixture.other, label: "Check keyboard navigation" };
         const unrelated = {
           ...reviewer,
           key: "agent:main:subagent:unrelated-reviewer",
@@ -84,10 +85,11 @@ suite.define(() => {
           spawnedBy: "agent:main:another-parent",
           parentSessionKey: "agent:main:another-parent",
         } satisfies GatewaySessionRow;
+        const sessions = [parent, child, reviewer, unrelated, sibling];
         const gateway = await installMockGateway(page, {
           ...previewModel,
           sessionKey: parent.key,
-          sessions: [parent, child, reviewer, unrelated],
+          sessions,
           historyMessages: [
             { role: "assistant", content: "The implementation is awaiting its nested review." },
           ],
@@ -163,7 +165,12 @@ suite.define(() => {
         const reviewerBounds = await reviewerRow.locator(".subagents-desktop__name").boundingBox();
         expect(childBounds).not.toBeNull();
         expect(reviewerBounds).not.toBeNull();
-        expect(reviewerBounds!.y).toBeGreaterThan(childBounds!.y);
+        const siblingBounds = await surface
+          .locator(`[data-session-key="${sibling.key}"]`)
+          .boundingBox();
+        const familySpacing = reviewerBounds!.y - childBounds!.y;
+        expect(familySpacing).toBeGreaterThan(0);
+        expect(familySpacing).toBeLessThan(siblingBounds!.height);
         expect(reviewerBounds!.x).toBeGreaterThan(childBounds!.x);
         expect(await surface.locator(`[data-session-key="${unrelated.key}"]`).count()).toBe(0);
 
@@ -193,9 +200,7 @@ suite.define(() => {
           activeRunIds: ["follow-up-reviewer-run"],
           updatedAt: Date.now() + 1,
         } satisfies GatewaySessionRow;
-        await gateway.setSessionsListResponse({
-          sessions: [parent, child, reviewer, unrelated, added],
-        });
+        await gateway.setSessionsListResponse({ sessions: [...sessions, added] });
         await gateway.emitGatewayEvent("sessions.changed", {
           sessionKey: added.key,
           reason: "create",
@@ -205,7 +210,7 @@ suite.define(() => {
         });
         const addedRow = surface.locator(`[data-session-key="${added.key}"]`);
         await addedRow.waitFor();
-        await gateway.setSessionsListResponse({ sessions: [parent, child, reviewer, unrelated] });
+        await gateway.setSessionsListResponse({ sessions });
         await gateway.emitGatewayEvent("sessions.changed", {
           sessionKey: added.key,
           sessionId: added.sessionId,

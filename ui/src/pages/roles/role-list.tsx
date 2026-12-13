@@ -7,6 +7,7 @@ import {
   SettingsSection,
   SettingsValue,
 } from "../../components/solid/settings-ui.tsx";
+import { settingsDraftFor } from "../../lib/config/settings-drafts.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { buildDefaultRole, isAdminRole } from "./role-catalog.ts";
@@ -117,7 +118,11 @@ export function RoleList(props: {
                       </Show>
                     </span>
                   }
-                  description={roleFacts(role.definition, agentCount())}
+                  description={
+                    settingsDraftFor(props.roles.drafts.edits, role.name)
+                      ? t("rolesPage.unsaved")
+                      : roleFacts(role.definition, agentCount())
+                  }
                   control={
                     <span class="roles-list__people">
                       <RoleFacepile people={people()} />

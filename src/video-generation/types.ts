@@ -109,6 +109,7 @@ export type VideoGenerationProviderCapabilities = VideoGenerationModeCapabilitie
 
 /** Static catalog metadata that overrides provider defaults for one video model. */
 export type VideoGenerationCatalogModelEntry = {
+  label?: string;
   capabilities?: VideoGenerationProviderCapabilities;
   modes?: readonly VideoGenerationMode[];
 };

@@ -1,11 +1,12 @@
 import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
+import { createMemoryScribeWork, type MemoryScribeWork } from "../../knowledge-memory-scribe.js";
 
 export const MAX_BEFORE_AGENT_FINALIZE_REVISIONS = 3;
 
 export type EmbeddedRunCompletionCheck = {
-  /** The latest plan this run saved still lists unfinished steps; reported on the run result. */
   unfinishedPlan: boolean;
   conversationScribe?: ConversationScribeWork;
+  memoryScribe?: MemoryScribeWork;
 };
 
 export type EmbeddedRunTerminalRetryState = {
@@ -19,9 +20,15 @@ export type EmbeddedRunTerminalRetryState = {
   beforeFinalizeRevisionAttempts: number;
 };
 
-export function createEmbeddedRunTerminalRetryState(): EmbeddedRunTerminalRetryState {
+export function createEmbeddedRunTerminalRetryState(
+  scribe?: unknown,
+): EmbeddedRunTerminalRetryState {
+  const memoryScribe = createMemoryScribeWork(scribe);
   return {
-    completionCheck: { unfinishedPlan: false },
+    completionCheck: {
+      unfinishedPlan: false,
+      ...(memoryScribe ? { memoryScribe } : {}),
+    },
     reasoningOnlyAttempts: 0,
     emptyResponseAttempts: 0,
     textToolCallAttempts: 0,

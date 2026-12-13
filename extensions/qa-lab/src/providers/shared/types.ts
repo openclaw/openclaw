@@ -39,6 +39,10 @@ export type QaMockProviderServer = {
   sessionObserverUrl?: string;
   terminalRequesters?: QaTerminalRequesterSettlement;
   holdNextContinuation?: (sessionId: string, signal: AbortSignal) => QaMockContinuationHold;
+  holdTelegramPolicyPreview?: (
+    marker: string,
+    signal: AbortSignal,
+  ) => { release(): void; cancel(): void };
   stop(): Promise<void>;
 };
 

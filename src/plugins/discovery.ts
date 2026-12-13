@@ -1,4 +1,3 @@
-/** Discovers plugin candidates from bundled, workspace, global, package, and bundle roots. */
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -9,6 +8,7 @@ import {
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveIsNixMode } from "../config/paths.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { INSTALL_TRANSACTION_DIR_PREFIX } from "../infra/install-safe-path.js";
 import { resolveUserPath } from "../utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import { detectBundleManifestFormat, loadBundleManifest } from "./bundle-manifest.js";
@@ -48,8 +48,10 @@ import {
   type PackageManifest,
 } from "./manifest.js";
 import {
+  preparePackEntryIds,
   resolvePackageRuntimeExtensions,
   resolvePackageSetupSource,
+  type PackEntryIdHints,
 } from "./package-entry-resolution.js";
 import { PUBLIC_SURFACE_SOURCE_EXTENSIONS } from "./package-entrypoints.js";
 import { formatPosixMode, isPathInside } from "./path-safety.js";
@@ -139,9 +141,6 @@ function checkPathStatAndPermissions(params: {
     }
     let modeBits = stat.mode & 0o777;
     if ((modeBits & 0o002) !== 0 && params.origin === "bundled") {
-      // npm/global installs can create package-managed extension dirs without
-      // directory entries in the tarball, which may widen them to 0777.
-      // Tighten bundled dirs in place before applying the normal safety gate.
       try {
         fs.chmodSync(targetPath, modeBits & ~0o022);
         const repairedStat = refreshPluginCacheStat(targetPath);
@@ -153,9 +152,7 @@ function checkPathStatAndPermissions(params: {
         }
         stat = repairedStat;
         modeBits = repairedStat.mode & 0o777;
-      } catch {
-        // Fall through to the normal block path below when repair is not possible.
-      }
+      } catch {}
     }
     if ((modeBits & 0o002) !== 0) {
       return {
@@ -196,6 +193,7 @@ function shouldIgnoreScannedDirectory(dirName: string): boolean {
   return (
     !normalized ||
     SCANNED_DIRECTORY_IGNORE_NAMES.has(normalized) ||
+    normalized.startsWith(INSTALL_TRANSACTION_DIR_PREFIX) ||
     normalized.endsWith(".bak") ||
     normalized.includes(".backup-") ||
     normalized.includes(".disabled")
@@ -252,8 +250,6 @@ function prepareInstalledPluginPaths(
   for (const [installOwner, record] of Object.entries(installRecords ?? {})) {
     const installPath = resolveRecordPath(record.installPath);
     const sourcePath = resolveRecordPath(record.sourcePath);
-    // Discovery follows the preferred install path, even when it is missing.
-    // Both paths remain managed so a source copy cannot bypass built-entry checks.
     for (const recordedPath of [installPath, sourcePath]) {
       if (recordedPath && pluginCacheExistsSync(recordedPath)) {
         const key = resolveManagedPluginDirKey(recordedPath);
@@ -288,8 +284,6 @@ function prepareInstalledPluginPaths(
       }
     } else {
       byPath.set(pathKey, { path: resolved, requireBuiltRuntimeEntry, installOwner });
-      // Only the retained entry was explicitly scanned. A discarded file alias's
-      // parent may contain other plugins that still need global discovery.
       const dirKey = resolveManagedPluginDirKey(resolved);
       if (dirKey) {
         installedPluginDirKeys.add(dirKey);
@@ -343,8 +337,6 @@ function derivePackagePluginIdHint(packageName: unknown): string | undefined {
   if (!rawPackageName) {
     return undefined;
   }
-  // Scoped package names must normalize to their unscoped runtime owner so
-  // diagnostics, config keys, and discovered plugin identities cannot diverge.
   const unscoped = rawPackageName.slice(rawPackageName.lastIndexOf("/") + 1);
   for (const suffix of ["-provider", "-plugin"]) {
     if (unscoped.endsWith(suffix) && unscoped.length > suffix.length) {
@@ -356,22 +348,19 @@ function derivePackagePluginIdHint(packageName: unknown): string | undefined {
 
 export function resolvePluginPackageEntries(
   params: Parameters<typeof resolvePackageRuntimeExtensions>[0] & { manifestId?: string },
-): Array<{ idHint: string; entryPath: string; source: string }> {
-  const entryIdSources = groupPluginRecords(resolvePackageRuntimeExtensions(params), (entry) => {
-    const filePath = entry.source;
-    const manifestId = params.manifestId;
-    const packageName = params.manifest?.name;
-    const fallbackId = path.basename(params.packageDir);
-    const hasMultipleExtensions = params.extensions.length > 1;
-    const base = path.basename(filePath, path.extname(filePath));
-    // Channel ids own transport diagnostics; package candidates retain their shipped plugin identity.
-    const pluginId =
-      normalizeOptionalString(manifestId) ?? derivePackagePluginIdHint(packageName) ?? fallbackId;
-    return hasMultipleExtensions ? `${pluginId}/${base}` : pluginId;
-  });
-  const entries: Array<{ idHint: string; entryPath: string; source: string }> = [];
+): Array<PackEntryIdHints & { entryPath: string; source: string }> {
+  const packageId =
+    normalizeOptionalString(params.manifestId) ??
+    derivePackagePluginIdHint(params.manifest?.name) ??
+    path.basename(params.packageDir);
+  const entryIdSources = groupPluginRecords(
+    resolvePackageRuntimeExtensions(params),
+    ({ source }) =>
+      params.extensions.length > 1 ? packageId + "/" + path.parse(source).name : packageId,
+  );
+  const entryIds = preparePackEntryIds(packageId, params.extensions, entryIdSources.keys());
+  const entries: ReturnType<typeof resolvePluginPackageEntries> = [];
   for (const [idHint, sources] of entryIdSources) {
-    // Entry ids derive from basenames; colliding entries must not silently vanish in the registry.
     if (params.extensions.length > 1 && sources.length > 1) {
       params.diagnostics.push({
         level: "error",
@@ -385,7 +374,7 @@ export function resolvePluginPackageEntries(
       continue;
     }
     for (const entry of sources) {
-      entries.push({ ...entry, idHint });
+      entries.push({ ...entry, ...entryIds(entry.entryPath, idHint) });
     }
   }
   return entries;
@@ -408,7 +397,6 @@ export function resolveBundledSourceCheckoutExtensionsDir(
     return undefined;
   }
   const legacyRoot = buildLegacyBundledRootPath(bundledRoot);
-  // Discovery must not touch a root that containment has not admitted.
   if (
     !legacyRoot ||
     !isPluginInPackageBundledRoots({
@@ -422,9 +410,6 @@ export function resolveBundledSourceCheckoutExtensionsDir(
   return legacyRoot;
 }
 
-// Host provenance is a fact about where a plugin lives, not how it was referenced.
-// These are exactly the trees the bundled scan walks, so a configured alias of
-// anything inside them is that same host-owned plugin and must classify identically.
 function isHostBundledPluginRoot(dir: string, env: NodeJS.ProcessEnv): boolean {
   const bundledRoot = resolveBundledPluginsDir(env);
   const realDir = pluginCacheRealpathSync(dir) ?? path.resolve(dir);
@@ -469,12 +454,12 @@ function readBundledDistOptOutDirectoryNames(sourceExtensionsDir: string | undef
 function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact = false) {
   const result: PluginDiscoveryResult = { candidates: [], diagnostics: [] };
   const { candidates, diagnostics } = result;
-  // Physical aliases merge only after each acquisition phase independently admits them.
   const attemptedSources = new Map<string, PluginCandidate | undefined>();
 
   function addCandidate(params: {
     idHint: string;
     effectivePluginId?: string;
+    runtimeIdHint?: string;
     installOwner?: string;
     installOwnerAmbiguous?: true;
     diagnosticIdHint?: string;
@@ -531,6 +516,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     const candidate = {
       idHint: params.idHint,
       ...(params.effectivePluginId ? { effectivePluginId: params.effectivePluginId } : {}),
+      ...(params.runtimeIdHint ? { runtimeIdHint: params.runtimeIdHint } : {}),
       ...(params.diagnosticIdHint && params.diagnosticIdHint !== params.idHint
         ? { diagnosticIdHint: params.diagnosticIdHint }
         : {}),
@@ -555,7 +541,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         ? { requiredPluginIds: params.requiredPluginIds }
         : {}),
       ...(params.requiredPluginSource ? { requiredPluginSource: params.requiredPluginSource } : {}),
-    } satisfies PluginCandidate;
+    } satisfies PluginCandidate & PackEntryIdHints;
     recordPluginCandidateInstallOwner(
       candidate,
       params.installOwner,
@@ -581,7 +567,6 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     });
     const manifest = readPackageManifest(dir, rejectHardlinks, rootRealPath);
     const packageMetadata = getPackageManifestMetadata(manifest ?? undefined);
-    // Compatibility can return early, so resolve one canonical diagnostic owner before every check.
     const manifestResult = loadPluginManifest(dir, rejectHardlinks, rootRealPath);
     const candidateManifest = manifestResult.ok ? manifestResult : undefined;
     const manifestId = candidateManifest?.manifest.id;
@@ -630,16 +615,11 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       rejectHardlinks,
     };
     const setupSource = resolvePackageSetupSource(packageEntryParams);
-    const addPackageCandidate = (
-      source: string,
-      idHint: string,
-      effectivePluginId?: string,
-    ): void => {
+    const addPackageCandidate = (entry: PackEntryIdHints & { source: string }) => {
       addCandidate({
-        idHint,
-        ...(effectivePluginId ? { effectivePluginId } : {}),
+        ...entry,
+        effectivePluginId: extensions.length > 1 ? entry.idHint : undefined,
         diagnosticIdHint: pluginIdHint,
-        source,
         ...(setupSource ? { setupSource } : {}),
         rootDir: dir,
         origin: params.origin,
@@ -660,11 +640,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         manifestId: manifestId ?? normalizeOptionalString(packageMetadata?.plugin?.id),
       });
       for (const entry of entries) {
-        addPackageCandidate(
-          entry.source,
-          entry.idHint,
-          extensions.length > 1 ? entry.idHint : undefined,
-        );
+        addPackageCandidate(entry);
       }
       return true;
     }
@@ -707,7 +683,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       .map((candidate) => path.join(dir, candidate))
       .find((candidate) => pluginCacheExistsSync(candidate));
     if (indexFile && isExtensionFile(indexFile)) {
-      addPackageCandidate(indexFile, manifestId ?? path.basename(dir));
+      addPackageCandidate({ source: indexFile, idHint: manifestId ?? path.basename(dir) });
       return true;
     }
     return false;
@@ -808,8 +784,6 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     if (!stat) {
       return;
     }
-    // Origin gates entry resolution and bundled runtime privileges. Configured
-    // paths and install records must resolve host-owned plugins as bundled.
     const origin =
       (params.origin === "config" || params.origin === "global") &&
       isHostBundledPluginRoot(stat.isFile() ? path.dirname(resolved) : resolved, env)
@@ -871,8 +845,6 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         discoverFromPath({ rawPath: loadPath.trim(), origin: "config", workspaceDir });
       }
     }
-    // Explicit operator selection is its own fact: host-owned aliases keep bundled
-    // origin, so duplicate precedence must not read selection off `origin` alone.
     for (const candidate of candidates.slice(firstConfigured)) {
       candidate.configSelected = true;
     }
@@ -882,8 +854,6 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     const seenDiagnostics = new Set<string>();
     const uniqueDiagnostics: PluginDiagnostic[] = [];
     for (const candidate of candidates) {
-      // Only an independently accepted bundled candidate can establish bundled
-      // provenance. A configured alias must not downgrade that same physical entry.
       const key = pluginCacheRealpathSync(candidate.source) ?? path.resolve(candidate.source);
       const existing = candidatesBySource.get(key);
       if (existing) {
@@ -936,7 +906,6 @@ function discoveryPolicy(env: NodeJS.ProcessEnv, bundledRoot?: string) {
   return {
     ownershipUid: currentUid(),
     compatibilityHostVersion: resolveCompatibilityHostVersion(env),
-    // Configured-path classification depends on the host's bundled tree.
     bundledRoot: bundledRoot ?? resolveBundledPluginsDir(env) ?? "",
     nix: resolveIsNixMode(env),
     sourceOverlaysDisabled: env.OPENCLAW_DISABLE_BUNDLED_SOURCE_OVERLAYS ?? "",
@@ -947,7 +916,6 @@ function discoveryPolicy(env: NodeJS.ProcessEnv, bundledRoot?: string) {
   };
 }
 
-/** Discovers only explicit plugins.load.paths candidates without scanning shared roots. */
 export function discoverConfiguredPluginLoadPaths(
   params: ConfiguredPluginDiscoveryParams,
 ): PluginDiscoveryResult {
@@ -966,7 +934,6 @@ export function discoverConfiguredPluginLoadPaths(
   }
   const scanner = createPluginScanner(env, params.inspectingPreviousArtifact);
   scanner.discoverConfiguredPaths(params.loadPaths, normalizeOptionalString(params.workspaceDir));
-  // Doctor needs raw alias counts and diagnostics, not the full scan's publication pass.
   const result = params.deduplicate ? scanner.finish() : scanner.result;
   cache.set(key, result);
   return result;
@@ -1071,7 +1038,6 @@ function discoverSharedPluginRoots(params: {
             scanFiles: true,
           });
         }
-        // Explicit load paths remain the operator's override of bundled candidates.
         discoverInDirectory({
           dir: roots.global,
           origin: "global",
@@ -1082,7 +1048,6 @@ function discoverSharedPluginRoots(params: {
     },
     { scope: "shared" },
   );
-  // Keep raw candidates: final alias merging depends on each workspace's configured paths.
   const shared = {
     candidates: result.candidates.map((candidate) => ({
       candidate,
@@ -1115,7 +1080,6 @@ export function discoverOpenClawPlugins(params: {
     roots,
     workspaceDir,
     loadPaths: params.extraPaths ?? [],
-    // Install order determines which physical alias is retained during discovery.
     installRecords: Object.entries(params.installRecords ?? {}),
     rootScope: params.rootScope ?? "all",
     policy: discoveryPolicy(env, roots.stock),
@@ -1135,7 +1099,6 @@ export function discoverOpenClawPlugins(params: {
           resolvesToSameDirectory(workspaceRoot, roots.stock) ||
           resolvesToSameDirectory(roots.workspace, roots.global);
         if (roots.workspace && workspaceRoot && !workspaceMatchesSharedRoot) {
-          // Scan only workspace extensions; shared roots retain their installed provenance.
           discoverInDirectory({
             dir: roots.workspace,
             origin: "workspace",
@@ -1153,7 +1116,6 @@ export function discoverOpenClawPlugins(params: {
     rootScope: params.rootScope,
   });
   for (const { candidate, usesWorkspace } of shared.candidates) {
-    // Alias merging mutates selection and symbol-backed ownership, never the shared acquisition.
     result.candidates.push({ ...candidate, ...(usesWorkspace ? { workspaceDir } : {}) });
   }
   result.diagnostics.push(...shared.diagnostics);
@@ -1162,4 +1124,3 @@ export function discoverOpenClawPlugins(params: {
   cache.set(key, result);
   return result;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

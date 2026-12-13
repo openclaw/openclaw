@@ -1,4 +1,5 @@
 import { readFile, realpath, writeFile } from "node:fs/promises";
+import net from "node:net";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -10,8 +11,19 @@ import {
   withSyntheticDiagnosticEnv,
 } from "./diagnostic-env.test-support.js";
 import { inspectPortConnections, inspectPortUsage, inspectPortUsages } from "./ports-inspect.js";
+import { listenServer } from "./ports.test-support.js";
 
-// Only command location is substituted; the runner, env merge, Execa, and child are real.
+it.runIf(process.platform === "win32")(
+  "identifies the parent of a listening child",
+  async ({ skip }) => {
+    await using server = net.createServer();
+    const { port } = await listenServer(skip, server, 0, "127.0.0.1");
+    const result = await inspectPortUsage(port, { knownRuntimePid: process.ppid });
+    expect(result.listeners).toMatchObject([{ pid: process.pid, ppid: process.ppid }]);
+  },
+  30_000,
+);
+
 vi.mock("./ports-lsof.js", () => ({ resolveLsofCommand: async () => "lsof" }));
 
 it.skipIf(process.platform === "win32").each([
@@ -40,7 +52,6 @@ it.skipIf(process.platform === "win32").each([
       const ssOutput = connected
         ? `0 0 127.0.0.1:${port} 127.0.0.1:54321 users:(("node",pid=424242,fd=1))\n`
         : `LISTEN 0 128 127.0.0.1:${port} 0.0.0.0:* users:(("node",pid=424242,fd=1))\n`;
-      // TMPDIR can live inside an ESM checkout; these executable fixtures use require.
       await writeFile(path.join(root, "package.json"), '{"type":"commonjs"}');
       for (const command of ["lsof", "ss", "ps"]) {
         await writeFile(

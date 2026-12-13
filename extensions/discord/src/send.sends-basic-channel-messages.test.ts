@@ -929,6 +929,43 @@ it.each(mutations)(
   },
 );
 
+it.each([
+  {
+    name: "public field names",
+    message: "Invalid Form Body",
+    errors: {
+      content: { _errors: [{ message: "reflected request text" }] },
+      arbitrary_request_key: { _errors: [{ message: "private detail" }] },
+      allowed_mentions: { users: { _errors: [{ message: "nested validation detail" }] } },
+    },
+    expected: "Invalid Form Body (status=400, code=50035, fields=allowed_mentions,content)",
+  },
+  {
+    name: "response without field details",
+    message: "Invalid Form Body",
+    expected: "Invalid Form Body (status=400, code=50035)",
+  },
+  {
+    name: "response without an error message",
+    expected: "Discord API request failed (status=400, code=50035)",
+  },
+])(
+  "reports Discord form validation details to a message caller ($name)",
+  async ({ message, errors, expected }) => {
+    const loopback = await loopbackRest({
+      status: () => 400,
+      respond: () => ({ message, code: 50035, errors }),
+    });
+    await expect(
+      editMessageDiscord("123", "456", { content: "hello" }, clientOptions(loopback.rest)),
+    ).rejects.toMatchObject({
+      message: expected,
+      status: 400,
+      discordCode: 50035,
+    });
+  },
+);
+
 it("reads Unknown Message from a real Discord error response", async () => {
   let calls = 0;
   const loopback = await loopbackRest({

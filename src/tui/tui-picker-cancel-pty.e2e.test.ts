@@ -98,7 +98,6 @@ it.for(
     await fixture.row((row) => row.includes(prompt) && row.includes("missing"));
     await fixture.write(key);
     if (key === "\x1b") {
-      // Let the terminal disambiguate lone Escape before sending printable input.
       await fixture.frame((rows) =>
         command === "/sessions"
           ? rows.some((row) => row.trim() === "Filter: >")

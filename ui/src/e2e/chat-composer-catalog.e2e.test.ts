@@ -412,7 +412,7 @@ suite.define(() => {
       await expect.poll(async () => (await gateway.getRequests("models.list")).length).toBe(2);
       await expectText(
         composer.locator("[data-chat-model-catalog-state]"),
-        "Couldn’t refresh some models.",
+        "Couldn’t refresh the model list. Reopen the model picker to try again.",
       );
       await expectVisible(modelOption(composer, "openai/startup-model"));
 

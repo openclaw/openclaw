@@ -46,14 +46,16 @@ export function parseHostForAddressChecks(
     return null;
   }
   const normalizedHost = host.toLowerCase().trim();
-  const canonicalHost = normalizedHost.replace(/\.+$/, "");
+  let end = normalizedHost.length;
+  while (end > 0 && normalizedHost[end - 1] === ".") {
+    end -= 1;
+  }
+  const canonicalHost = normalizedHost.slice(0, end);
   if (canonicalHost === "localhost") {
     return { isLocalhost: true, unbracketedHost: canonicalHost };
   }
   return {
     isLocalhost: false,
-    // URL.hostname canonicalizes IPv6 with brackets in some call sites. Strip
-    // them before net.isIP so address checks do not fall back to hostname rules.
     unbracketedHost:
       normalizedHost.startsWith("[") && normalizedHost.endsWith("]")
         ? normalizedHost.slice(1, -1)

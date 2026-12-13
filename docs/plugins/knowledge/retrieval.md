@@ -2,7 +2,7 @@
 summary: "Knowledge keyword search, exact lookup, citations, index behavior, and structured date queries"
 read_when:
   - You want to know how knowledge_grep ranks results or why a search returned nothing
-  - You are querying Knowledge by date with the timeline or chronicle tools
+  - You are querying Knowledge by date with the timeline tool
   - You need to know which Knowledge SQLite state is rebuildable
 title: "Knowledge retrieval and dates"
 sidebarTitle: "Retrieval and dates"
@@ -177,15 +177,14 @@ zone. The host resolves relative dates. Bounds are inclusive, and a date-only
 upper bound includes the whole UTC day. Date-only records match overlapping
 ranges without claiming an exact instant.
 
-| Tool                            | Use                                                                                                     |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `knowledge_timeline`            | Dated records, optionally by entity, kind, `timeField`, range, order, eligibility, and `includeSources` |
-| `knowledge_chronicle_day`       | One day, or its Monday–Sunday week. Timestamps use the requested IANA time zone (UTC default)           |
-| `knowledge_chronicle_since`     | Occurrence-time range, oldest first. Not "recently imported"                                            |
-| `knowledge_chronicle_last_seen` | Latest dated context for an entity at or before `occurredOnOrBefore` (default now)                      |
+| Question                                        | `knowledge_timeline` input                                                                                                    |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| What records have a date?                       | Omit `mode`. Filter by `entity`, `kind`, `timeField`, range, order, or eligibility.                                           |
+| What happened on a day or in its week?          | Set `mode: "day"` and `date` (`YYYY-MM-DD`). Add `week: true` for Monday–Sunday. `timezone` takes an IANA name (default UTC). |
+| What happened since a date, oldest first?       | Pass `since`, optional `until`, `order: "asc"`, and `timeField: "occurred_at"`. This is occurrence time, not import time.     |
+| What is the latest dated context for an entity? | Set `mode: "last_seen"` and `entity`. `occurredOnOrBefore` sets an inclusive cutoff (default now).                            |
 
-- On `knowledge_timeline`, `knowledge_chronicle_day`, and
-  `knowledge_chronicle_since`, `kind` matches the exact `record.type`, such as
+- In a timeline or day query, `kind` matches the exact `record.type`, such as
   `decision`, `event`, or `meeting`. It is not the record-kind category used by
   `knowledge_grep` and `knowledge_lookup` (`page`, `claim`, or `relationship`).
   Omit `kind` to include all eligible dated types; `kind: "claim"` does not select

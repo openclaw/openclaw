@@ -344,7 +344,7 @@ export async function searchKeyword(
   const ranking = fullText.rank(index);
   const rank = ranking.value.compile(dialect).sql;
   const rankOrder = ranking.order === "asc" ? "ASC" : "DESC";
-  // Lexical FTS is model-agnostic (issue #48300), but old databases may
+  // Lexical FTS is model-agnostic, but old databases may
   // already contain orphaned FTS rows from prior model-scoped cleanup.
   const liveChunkClause = ` AND EXISTS (SELECT 1 FROM memory_index_chunks c WHERE c.id = ${params.ftsTable}.id)`;
   const loadRows = (

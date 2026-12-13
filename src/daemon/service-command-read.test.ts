@@ -315,7 +315,6 @@ describe("native service command inspection", () => {
         native.scheduler.mockImplementation(
           (_command: string, args: string[], options?: { timeout?: number }) => {
             const timeout = options?.timeout;
-            // Match Node 24.21.0 validateTimeout, not an accept-any-number probe mock.
             if (timeout != null && !(Number.isInteger(timeout) && timeout >= 0)) {
               throw Object.assign(new RangeError("timeout must be an unsigned integer"), {
                 code: "ERR_OUT_OF_RANGE",

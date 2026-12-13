@@ -74,7 +74,6 @@ beforeEach(async () => {
   };
   configSnapshot.setRuntimeConfigSnapshot(config);
   openDatabase();
-  // Warm the supported runtime entry before the test controls queue admission.
   await (await acquire(config, "status")).close?.();
   vi.stubEnv("OPENCLAW_STATE_DIR", "state");
   process.chdir(root);

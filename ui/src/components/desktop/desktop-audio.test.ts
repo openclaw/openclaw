@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
@@ -238,6 +238,30 @@ it.each([
     expect(AudioContextMock.instances[0]!.sources).toHaveLength(playing ? 1 : 0);
   },
 );
+
+it("streams audio over the remote-access loader's socket", async () => {
+  const root = document.documentElement;
+  root.setAttribute("data-openclaw-id-enabled", "true");
+  root.setAttribute("data-openclaw-control-ui-base-path", "");
+  onTestFinished(() => {
+    root.removeAttribute("data-openclaw-id-enabled");
+    root.removeAttribute("data-openclaw-control-ui-base-path");
+  });
+  const carried = new AudioSocketMock("wss://gateway.test/desktop/audio");
+  const { send } = carried;
+  AudioSocketMock.instances = [];
+  const createWebSocket = vi.fn(() => carried);
+  vi.stubGlobal("__openclawTransport", { createWebSocket });
+  audio.connect({ audio: desktopAudioStream }, "wss://gateway.test/base/");
+  expect(createWebSocket).toHaveBeenCalledExactlyOnceWith("wss://gateway.test/desktop/audio");
+  expect(AudioSocketMock.instances).toHaveLength(0);
+  carried.open();
+  await toggle();
+  expect(send).toHaveBeenCalledWith(JSON.stringify({ action: "start" }));
+  feed(carried, "started", [0, 64, 0, 192]);
+  expectSamples([[0.5], [-0.5]]);
+  expect(audio.state()).toBe("playing");
+});
 
 it("reports unsupported audio without opening a socket", () => {
   vi.stubGlobal("AudioContext", undefined);

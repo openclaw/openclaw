@@ -403,10 +403,6 @@ export async function readProjectsTreeSnapshot(
   return current.pending;
 }
 
-export function desktopSessionsDir(homeDir: string): string {
-  return path.join(homeDir, "Library", "Application Support", "Claude", "claude-code-sessions");
-}
-
 export function configuredClaudeConfigDir(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
@@ -420,7 +416,7 @@ export function gatewayClaudeScanOptions(allowProcessHomeFallback?: boolean): {
 } {
   const configDir = configuredClaudeConfigDir();
   // Upstream Claude Code's "Respect CLAUDE_CONFIG_DIR everywhere" convention replaces ~/.claude.
-  // Claude Desktop stays HOME/Library-scoped, so isolated scans exclude its metadata.
+  // Claude Desktop uses the user's app data independently, so isolated scans exclude its metadata.
   return {
     ...(configDir ? { configDir } : {}),
     includeDesktop: allowProcessHomeFallback !== false,

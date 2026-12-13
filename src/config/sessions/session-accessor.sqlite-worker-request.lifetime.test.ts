@@ -109,7 +109,6 @@ it.each(["fulfills", "rejects"] as const)(
       expect.soft(request.assertCurrent).toThrow("SQLite mutation Worker request was revoked");
       expect(request.signal.reason).not.toBeInstanceOf(SqliteMutationWorkerRetiredError);
       const commitRequest = vi.fn(() => {
-        // An original, still-open gate reaches this callback; never enter Atomics.wait.
         throw new Error("Commit request escaped its finished lifetime");
       });
       expect

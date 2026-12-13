@@ -268,7 +268,6 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
                 "MCP App view is missing its originating tool call",
               );
             }
-            // Reconstructed or revoked sources can still be pinned read-only.
             resolveMcpAppInteraction = () => supportsMcpAppInteraction(view);
             let interactive = await resolveMcpAppInteraction();
             authority.assertActive();
@@ -311,10 +310,6 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
             content.kind === "html"
               ? {
                   kind: "html",
-                  // Authority-bearing bridge code must precede every admitted
-                  // byte, including complete HTML and managed Canvas documents.
-                  // The wrapper is idempotent so an already-wrapped Canvas view
-                  // keeps one effective bridge owner.
                   html: buildWidgetDocument(
                     requestParams.title ?? requestParams.name,
                     content.html,

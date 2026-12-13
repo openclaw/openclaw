@@ -80,7 +80,6 @@ describe("OpenAI ChatGPT Responses resource limits", () => {
       expect(state.pullCount).toBeLessThanOrEqual(3);
       expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
-      // Drain the fixture even on the baseline, whose outcome still awaits cancellation.
       cancellation.resolve();
       await pending;
     }

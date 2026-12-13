@@ -37,7 +37,7 @@ not of the core `openclaw` package.
 ## Before the first publish
 
 - Agree on the owning package (core, a bundled plugin, or a ClawHub plugin) and its install path.
-- Add a `cargo deny` license gate: one MPL-2.0 crate (`attohttpc`) comes in through iroh's default
-  `portmapper` feature. Decide whether to disable that feature.
+- Add a `cargo deny` license gate for the locked dependency graph, including iroh's default
+  `portmapper` feature.
 - Add release jobs: musl load tests in an Alpine container, then `napi artifacts`,
   `napi pre-publish` and `npm publish --provenance`.

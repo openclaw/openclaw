@@ -3,7 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it as baseIt, vi } from "vitest";
-// Register shared mocks before imports bind their production exports.
 import "./agent-command.test-mocks.js";
 import "./agent-command-attempt.test-mocks.js";
 import { testing as acpManagerTesting } from "../acp/control-plane/manager.js";
@@ -60,7 +59,6 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
 import { interruptSessionControllerEffects } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { resolveEffectiveAgentSkillFilter } from "../skills/discovery/agent-filter.js";
 import {
   loadVisibleSkills,
   loadWorkspaceSkills,
@@ -135,7 +133,6 @@ vi.mock("../auto-reply/reply/session-stable-reply-mode.js", () => ({
 }));
 
 vi.mock("../agents/harness/selection.js", () => ({
-  // Availability fallback is covered in selection.test.ts.
   resolveAvailableAgentHarnessPolicy: vi.fn(() => ({
     runtime: "openclaw",
     runtimeSource: "implicit",
@@ -143,43 +140,21 @@ vi.mock("../agents/harness/selection.js", () => ({
 }));
 
 vi.mock("../agents/harness/hook-helpers.js", () => ({
-  // No command fixture registers tool or transcript hooks.
   runAgentHarnessAfterToolCallHook: vi.fn(async () => undefined),
   runAgentHarnessBeforeMessageWriteHook: ({ message }: { message: unknown }) => message,
 }));
 
-// mock-isolation: Command cases own model metadata; runtime catalog hydration is tested separately.
-vi.mock("../agents/thinking-runtime.js", () => {
-  // Runtime selection is covered in thinking-runtime.test.ts.
-  type Catalog = Array<{ id: string; provider: string; reasoning?: boolean }>;
-  const hasEntry = (catalog: Catalog | undefined, provider: string, model: string) =>
-    catalog?.some(
-      (entry) =>
-        entry.provider.toLowerCase() === provider.toLowerCase() &&
-        entry.id === model &&
-        entry.reasoning !== undefined,
-    ) ?? false;
-  return {
-    hasResolvedThinkingCatalogEntry: (params: {
-      catalog?: Catalog;
-      provider: string;
-      model: string;
-    }) => hasEntry(params.catalog, params.provider, params.model),
-    needsThinkHydration: (
-      catalog: Catalog | undefined,
-      provider: string,
-      model: string,
-      runtime: string,
-    ) => runtime !== "openclaw" || !hasEntry(catalog, provider, model),
-    normalizeThinkingCatalogProviders: <T extends { provider: string }>(catalog: T[]) =>
-      catalog.map((entry) => ({ ...entry, provider: entry.provider.toLowerCase() })),
-    resolveCandidateThinkingLevel: ({ level }: { level?: string }) => level,
-    resolveEffectiveAgentRuntime: vi.fn(() => "openclaw"),
-  };
-});
+const fixtureRuntime = vi.hoisted(() => vi.fn(() => "openclaw"));
+vi.mock("../agents/harness/availability.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/harness/availability.js")>()),
+  resolveAvailableAgentHarnessPolicy: () => ({ runtime: fixtureRuntime(), runtimeSource: "model" }),
+}));
+vi.mock("../agents/thinking-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/thinking-runtime.js")>()),
+  resolveEffectiveAgentRuntime: fixtureRuntime,
+}));
 
 vi.mock("../cli/command-secret-targets.js", () => ({
-  // These fixtures contain no SecretRefs.
   getAgentRuntimeCommandSecretTargetIds: () => new Set<string>(),
   getAgentRuntimeOptionalCommandSecretPaths: () => new Set<string>(),
   getScopedChannelsCommandSecretTargets: () => ({ targetIds: new Set<string>() }),
@@ -187,19 +162,16 @@ vi.mock("../cli/command-secret-targets.js", () => ({
 
 vi.mock("../infra/outbound/channel-bootstrap.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/outbound/channel-bootstrap.runtime.js")>()),
-  // Channel fixtures are already active.
   bootstrapOutboundChannelPlugin: vi.fn(() => undefined),
   bootstrapOutboundChannelPluginAsync: vi.fn(() => undefined),
 }));
 
 vi.mock("../config/sessions/inbound.runtime.js", () => ({
-  // Outbound-session tests own downstream route persistence.
   resolveSessionStorePathCore: vi.fn(() => ""),
   updateSessionLastRoute: vi.fn(async () => null),
 }));
 
 vi.mock("../agents/command/assistant-transcript-repair.js", () => ({
-  // These fixtures have no pending transcript repairs.
   persistAssistantTranscriptRepairRecord: vi.fn(async () => undefined),
   repairPendingAssistantTranscriptTurns: vi.fn(async () => undefined),
 }));
@@ -391,7 +363,6 @@ function expectModelAttempts(expected: Array<{ provider: string; model: string }
 }
 
 function mockModelCatalogOnce(entries: ReturnType<typeof loadManifestModelCatalog>): void {
-  // Startup ranking and turn selection share the captured manifest snapshot.
   vi.mocked(loadManifestModelCatalog).mockReturnValue(entries);
   vi.mocked(readPreparedModelCatalog).mockResolvedValueOnce(entries);
 }
@@ -443,7 +414,6 @@ describe("agentCommand", () => {
   it("delivers a real local Gateway tool result through the normal CLI admission", async ({
     cfg: _cfg,
   }) => {
-    // The synthetic provider substitutes inference only; command admission and RPC stay real.
     vi.mocked(runEmbeddedAgent).mockImplementationOnce(async () => {
       const identity = await callInProcessGatewayTool<{ agentId: string }>("agent.identity.get", {
         agentId: "main",
@@ -818,7 +788,6 @@ describe("agentCommand", () => {
     cfg,
   }) => {
     cfg.agents!.defaults!.skills = ["allowed-skill"];
-    vi.mocked(resolveEffectiveAgentSkillFilter).mockReturnValueOnce(["allowed-skill"]);
     mockUserInvocableSkills(home, ["hidden-skill"]);
 
     await expect(runIngress({ message: "$hidden_skill", agentId: "main" })).rejects.toThrow(
@@ -842,7 +811,6 @@ describe("agentCommand", () => {
 
   it("enforces ingress model override authorization", async () => {
     await expect(
-      // Runtime guard for non-TS callers; TS callsites are statically typed.
       agentCommandFromIngress(
         {
           message: "hi",
@@ -1548,4 +1516,3 @@ describe("agentCommand", () => {
     expect(deliveryContextFromSession(deliveryCall?.sessionEntry)?.to).toBe("+1555");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

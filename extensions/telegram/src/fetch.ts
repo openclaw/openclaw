@@ -12,7 +12,6 @@ export {
 } from "./fetch-transport.js";
 export type { TelegramTransport } from "./fetch-transport.js";
 
-// The ingress worker imports ./fetch-transport.js directly, so this capture graph stays out of it.
 export function resolveTelegramTransport(
   proxyFetch?: typeof fetch,
   options?: { network?: TelegramNetworkConfig },

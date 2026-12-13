@@ -303,17 +303,52 @@ describe("Muse native MSP harness", () => {
     },
   );
 
-  it("includes workspace bootstrap files only on the first turn of a native session", async () => {
-    const { run, log } = setup(true);
+  it("includes bootstrap once and refreshes prompt and effort on the bound session", async () => {
+    const { bindings, params, run, log } = setup(true);
     const bootstrapWorkspace = await mkdtemp(join(workspace, "bootstrap-"));
     await writeFile(join(bootstrapWorkspace, "SOUL.md"), "Speak like a patient astronomer.");
 
-    await run({ workspaceDir: bootstrapWorkspace });
-    await run({ workspaceDir: bootstrapWorkspace, prompt: "next" });
-    const turns = (await readRequests(log)).filter((request) => request.method === "turn/start");
+    const first = await run({
+      workspaceDir: bootstrapWorkspace,
+      extraSystemPrompt: "First overlay.",
+      thinkLevel: "off",
+    });
+    expect(terminal(first).kind).toBe("ok");
+    const sessionId = bindings.get(params.sessionId)?.sessionId;
+    expect(sessionId).toEqual(expect.any(String));
+
+    const next = await run({
+      workspaceDir: bootstrapWorkspace,
+      extraSystemPrompt: "Second overlay.",
+      prompt: "next",
+      thinkLevel: "high",
+    });
+    expect(terminal(next).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)?.sessionId).toBe(sessionId);
+
+    const requests = await readRequests(log);
+    const starts = requests.filter((request) => request.method === "session/start");
+    expect(starts).toHaveLength(1);
+    expect(starts[0].params).toMatchObject({
+      modelId: "muse-spark-1.3",
+      providerId: "meta",
+    });
+    const turns = requests.filter((request) => request.method === "turn/start");
     expect(turns).toHaveLength(2);
-    expect(turns[0].params.input[0].text).toContain("Speak like a patient astronomer.");
-    expect(turns[1].params.input[0].text).toBe("next");
+    expect(turns[0].params).toMatchObject({
+      sessionId,
+      reasoningEffort: "minimal",
+      input: [
+        {
+          type: "text",
+          text: expect.stringMatching(
+            /Speak like a patient astronomer\..*\n\nFirst overlay\.\n\nhello$/su,
+          ),
+        },
+      ],
+    });
+    expect(turns[1].params).toMatchObject({ sessionId, reasoningEffort: "high" });
+    expect(turns[1].params.input).toEqual([{ type: "text", text: "Second overlay.\n\nnext" }]);
   });
 
   it("reseeds context on the next turn when the first turn never reached Muse", async () => {

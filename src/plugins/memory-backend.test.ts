@@ -1,4 +1,3 @@
-/** Verifies which plugins the shared backend policy admits beside the memory slot owner. */
 import { describe, expect, it } from "vitest";
 import { isMemoryBackendRequested, resolveMemoryBackendPolicyIds } from "./memory-backend.js";
 

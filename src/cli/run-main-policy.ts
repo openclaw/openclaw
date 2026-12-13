@@ -8,7 +8,9 @@ import {
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
+import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { PROXY_ENV_KEYS as CLI_PROXY_ENV_KEYS } from "../infra/net/proxy-env.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import type {
@@ -33,6 +35,16 @@ import type { BareRootLaunchTarget } from "./run-main.gateway-types.js";
 
 export const TUI_REQUIRES_TTY =
   "OpenClaw TUI needs an interactive TTY. Use `openclaw agent --local ...` for automation.";
+
+export function requireInteractiveTty(message: string): boolean {
+  if (process.stdin.isTTY && process.stdout.isTTY) {
+    return true;
+  }
+  console.error(message);
+  process.exitCode = 1;
+  return false;
+}
+
 const ROOT_HELP_ALIASES = new Set(["help"]);
 const SETUP_ONBOARD_CONFIGURE_HELP_COMMANDS = new Set(["setup", "onboard", "configure"]);
 const BARE_PARENT_DEFAULT_HELP_COMMANDS = new Set([
@@ -61,7 +73,15 @@ export function shouldLoadCliDotEnv(loadGlobalEnv: boolean): boolean {
   if (cwd && existsSync(path.join(cwd, ".env"))) {
     return true;
   }
-  return loadGlobalEnv && existsSync(path.join(resolveStateDir(), ".env"));
+  if (!loadGlobalEnv) {
+    return false;
+  }
+  const stateEnvPath = path.join(resolveStateDir(), ".env");
+  if (existsSync(stateEnvPath)) {
+    return true;
+  }
+  const gatewayEnvPath = resolveGatewayDotEnvPath(stateEnvPath, resolveEffectiveHomeDir());
+  return gatewayEnvPath !== undefined && existsSync(gatewayEnvPath);
 }
 
 export function isGatewayRunFastPathArgv(argv: string[]): boolean {
@@ -176,7 +196,6 @@ export function shouldStartProxyForCli(argv: string[]): boolean {
   return resolveCliNetworkProxyPolicy(policyArgv) === "default";
 }
 
-/** Bare `openclaw` has no command path, so its launch target decides the TTY rule and proxy routing. */
 export function resolveBareRootLaunchPolicy(target: BareRootLaunchTarget): {
   ttyMessage: string;
   startProxy: boolean;
@@ -189,7 +208,6 @@ export function resolveBareRootLaunchPolicy(target: BareRootLaunchTarget): {
     };
   }
   if (target.kind === "onboarding") {
-    // Onboarding probes providers from this process, like `openclaw onboard`.
     return {
       ttyMessage: target.classic
         ? "OpenClaw config is invalid. Run `openclaw doctor --fix` before onboarding."
@@ -197,8 +215,6 @@ export function resolveBareRootLaunchPolicy(target: BareRootLaunchTarget): {
       startProxy: true,
     };
   }
-  // The local TUI runs the agent here, like `tui --local`; a Gateway-bound TUI keeps
-  // its direct control-plane connection.
   return { ttyMessage: TUI_REQUIRES_TTY, startProxy: target.local };
 }
 
@@ -296,17 +312,10 @@ export function resolveMissingPluginCommandMessage(
     config,
   });
   if (toolOwner) {
-    // Availability metadata does not override the owning plugin's allowlist or disablement.
     const ownerEnabled =
       config?.plugins?.entries?.[toolOwner.pluginId]?.enabled !== false &&
       (allow.length === 0 || allow.includes(toolOwner.pluginId));
     if (ownerEnabled) {
-      // Per-account / per-tool runtime gates (e.g. Feishu's
-      // channels.feishu.enabled / tools.<x> toggles) are not declarable as
-      // manifest configSignals, so a positive manifest-availability signal
-      // proves "could be loaded if config permits", not "currently registered".
-      // Soften the wording when the runtime resolver could only prove
-      // manifest-level ownership.
       if (toolOwner.availability === "manifest-only") {
         return (
           `"${normalizedPluginId}" may be provided by the "${toolOwner.pluginId}" plugin ` +

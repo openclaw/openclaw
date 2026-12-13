@@ -13,7 +13,7 @@ const ATX_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 
 const SETEXT_HEADING_UNDERLINE_RE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 
-// Stay below bootstrap's per-file injection cap so promotion remains visible (#73691).
+// Stay below bootstrap's per-file injection cap so promotion remains visible.
 export const DEFAULT_MEMORY_FILE_MAX_CHARS = 10_000;
 
 // applyShortTermPromotions may restore the empty-file header (20 chars) and final newline.

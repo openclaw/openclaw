@@ -407,7 +407,6 @@ export function redactJsonRecord(
         before !== edit.replacement &&
         before !== projectedMessageValue.slice(sourceEdit.start, sourceEdit.end)
       ) {
-        // A source update cannot restore text hidden by a message-only rule.
         edit.replacement = projection.scalar ? JSON.stringify("***") : "***";
       }
     }
@@ -437,7 +436,6 @@ export function redactJsonRecord(
     };
     for (const group of groups) {
       const visitMatches = group.visitMatches ?? visitRedactMatches;
-      // Earlier serialized rules can change the boundaries inspected by the next group.
       if (group.couldMatch && !group.couldMatch(current)) {
         continue;
       }
@@ -452,7 +450,6 @@ export function redactJsonRecord(
             if (!capture || capture.end < capture.start) {
               return;
             }
-            // Batch rules need token coordinates only after a serialized match exists.
             if (batch && tokens.length === 0) {
               tokens = readBatchTokens(input, origins, batch.preserveLines);
             }
@@ -524,9 +521,7 @@ export function redactJsonRecord(
               if (captureInsideToken) {
                 try {
                   replacement = unquoted ? edit.replacement : JSON.parse(`"${edit.replacement}"`);
-                } catch {
-                  // A legacy hint can cut an escape; its selected span still receives a full mask.
-                }
+                } catch {}
               }
               add(token, { ...edit, replacement });
             }
@@ -542,7 +537,6 @@ export function redactJsonRecord(
             changed.add(token);
           }
         }
-        // Decoded rules read current field values; serialized rules need each rebuilt record.
         if (phase !== 0 && pending.size > 0) {
           current = updateCurrentRecord(input, current, tokens, pending);
         }
@@ -556,7 +550,6 @@ export function redactJsonRecord(
           changed.add(token);
         }
       } else if (commitOriginalEdits(token, fieldEdits(token))) {
-        // Final field protection must not change the hints consumed by configured rules.
         changed.add(token);
       }
     }

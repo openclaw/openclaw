@@ -14,7 +14,7 @@ import type {
   QaTransportFactoryContext,
   QaTransportId,
 } from "./qa-transport-registry.js";
-import type { QaReportCheck } from "./report.js";
+import type { QaReportCheck, QaRestartTrace } from "./report.js";
 import type { QaRuntimeSelection, RuntimeId } from "./runtime-id.js";
 import type { RuntimeParityCell, RuntimeParityResult } from "./runtime-parity.types.js";
 import type { QaSeedScenarioWithSource } from "./scenario-catalog.js";
@@ -39,6 +39,7 @@ export type QaSuiteScenarioResult = QaReportCheck &
     evidenceOccurrenceId?: string;
     // Canonical fixture identity is separate from redacted diagnostic text.
     runtimeParitySessionKeys?: readonly string[];
+    restartTrace?: QaRestartTrace;
     steps: QaReportCheck[];
     modelSwitchEvidence?: Record<string, unknown>;
     runtimeParity?: RuntimeParityResult;

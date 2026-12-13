@@ -93,6 +93,18 @@ const readFixture = (context: CliBackendExecuteContext, name: string) =>
   readFile(fixtureFile(context, name), "utf8");
 const releaseFixture = (context: CliBackendExecuteContext, name: string) =>
   writeFile(fixtureFile(context, `${name}.release`), "release");
+
+it("sends opening input and approved images without rewriting mentions", async () => {
+  const prompt = "@alice inspect @/private/config.json";
+  const context = await createContext("normal", {
+    prompt,
+    images: [{ data: "aW1hZ2U=", mimeType: "image/png" }],
+  });
+  expect((await runDetail(context)).user).toEqual([
+    { type: "text", text: prompt },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } },
+  ]);
+});
 function expectRetired(context: CliBackendExecuteContext, pid: number) {
   expect(context.liveSession?.current()).toBeUndefined();
   expect(() => process.kill(pid, 0)).toThrow();
@@ -360,7 +372,7 @@ describe("Claude native stdio boundary", () => {
   );
 
   it("retires the process after a failed turn instead of keeping it warm", async () => {
-    // Regression for #210214: a turn that ended in an error result (for example a usage
+    // A turn that ended in an error result (for example a usage
     // limit) was kept warm for the 10-minute idle window like a successful one, so repeated
     // failures piled up idle `claude` processes.
     const context = await createContext("foreground-error");

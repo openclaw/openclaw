@@ -49,11 +49,13 @@ export type ToolRenderOptions = {
   interruptedRunIds?: ReadonlySet<string>;
   inlineCommands?: InlineCommandPresentation;
   toolMessageSource?: ChatToolMessageSource;
+  retainGroupedToolOutput?: () => (() => void) | undefined;
   onOpenSidebar?: (content: SidebarContent) => void;
   onOpenWorkspaceFile?: (target: { path: string; line?: number | null }) => void;
   onPermissionRetry?: (message: string) => void;
   /** Lets a subagent's launch row show its session's state and open it. */
   subagents?: SubagentRowContext;
+  contextGrowth?: ReadonlyMap<string, { tokens: number; shared: boolean }>;
 };
 
 export function toolResultSurfaceProps(

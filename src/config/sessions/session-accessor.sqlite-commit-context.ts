@@ -13,7 +13,6 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import type { SessionEntryCommitContext } from "./session-accessor.types.js";
 
-/** Native-only scopes retain their original handle, not a pathname reopened after commit. */
 export async function withNativeSessionCommitContext<T>(
   database: OpenClawAgentDatabase,
   env: NodeJS.ProcessEnv,

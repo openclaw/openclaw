@@ -177,7 +177,6 @@ export async function seedSessions(activityTimes = false): Promise<OpenClawConfi
       ...profileSessionEntry(`${agentId}-${name}`, updatedAt, owner),
       ...overrides,
     });
-    // mergeSessionEntry stamps the current time; activity fixtures need historical main rows.
     if (activityTimes && agentId === "main") {
       entry.updatedAt = updatedAt;
     }

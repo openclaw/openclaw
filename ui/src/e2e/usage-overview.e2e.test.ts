@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { promptReport } from "../../../src/config/sessions/system-prompt-report.test-support.ts";
 import {
   usageMessages,
   buildAggregatesFromSessions,
@@ -18,6 +19,25 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
+  it("keeps the token count beside a long tool name inside the phone panel", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const schemaChars = 2700;
+      const tool = { name: "linear__create_attachment_from_upload", summaryChars: 0, schemaChars };
+      const tools = { listChars: 0, schemaChars, entries: [tool] };
+      const contextWeight = { ...promptReport(1, 4000, 0), tools };
+      const usage = usageTotals(4000, 0.02);
+      const sessions = [{ key: "agent:main:usage", updatedAt: Date.now(), usage, contextWeight }];
+      const result = { sessions, totals: usage, aggregates: buildAggregatesFromSessions(sessions) };
+      const replies = { "sessions.usage": result, "sessions.usage.timeseries": { points: [] } };
+      await installUsageOverviewGateway(page, { methodResponses: replies });
+      await page.goto(`${suite.server.baseUrl}usage`);
+      await page.locator(".session-bar-selection").click();
+      const count = await page.locator(".context-breakdown-item").getByText("~675").boundingBox();
+      const panel = await page.locator(".session-detail-panel").boundingBox();
+      expect(count!.x + count!.width).toBeLessThanOrEqual(panel!.x + panel!.width);
+    });
+  });
+
   it("loads sessions by cost and preserves a quoted label when selecting a provider", async () => {
     await suite.withPage(
       {
@@ -229,7 +249,10 @@ suite.define(() => {
 
         await openUsageFilter(page, "Model");
         const option = page.getByRole("menuitemcheckbox", { name: "Local Model", exact: true });
+        const modelFilter = { projection: "overview", query: 'model:"Local Model" ' };
+        const before = (await gateway.getRequests("sessions.usage", modelFilter)).length;
         await option.click();
+        await gateway.waitForRequest("sessions.usage", { after: before, match: modelFilter });
         await expect.poll(() => option.getAttribute("aria-checked")).toBe("true");
         await page.locator(".usage-filter-menu__trigger").click();
         await option.waitFor({ state: "hidden" });
@@ -256,20 +279,19 @@ suite.define(() => {
         expect(
           await page.locator(".usage-filter-menu__trigger").getAttribute("aria-expanded"),
         ).toBe("true");
-        expect(await query.inputValue()).toBe('model:"Local Model" ');
+        expect(await query.inputValue()).toBe(modelFilter.query);
         await page.keyboard.press("Escape");
         await expect
           .poll(() => page.locator(".usage-filter-menu__trigger").getAttribute("aria-expanded"))
           .toBe("false");
-        expect(await query.inputValue()).toBe('model:"Local Model" ');
+        expect(await query.inputValue()).toBe(modelFilter.query);
 
-        const previous = (await gateway.getRequests("sessions.usage")).length;
         await applyUsageQuery(page, await query.inputValue());
-        await gateway.waitForRequest("sessions.usage", { after: previous });
         await expect.poll(() => rows.allTextContents()).toEqual(["Synthetic usage example"]);
         await expect
           .poll(() => page.locator(".usage-metric-badge").allTextContents())
           .toEqual(["100 Tokens", "$0.01 Cost", "1 Sessions"]);
+        expect(await gateway.getRequests("sessions.usage", modelFilter)).toHaveLength(before + 1);
       },
     );
   });

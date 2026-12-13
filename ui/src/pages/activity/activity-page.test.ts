@@ -94,6 +94,32 @@ async function syncActivityRoster(page: TestActivityPage) {
   );
 }
 
+function missingRunResult(): AuditRunInspectResult {
+  return {
+    schemaVersion: 1,
+    run: { runId: "run-1", status: "unknown" },
+    identity: {
+      state: "unknown",
+      reasonCode: "run_not_found",
+      missingEvidence: ["run.record"],
+      remediation: [],
+    },
+    decisionDisplays: [],
+    coverage: { state: "unknown", missingEvidence: ["run.record"] },
+  };
+}
+
+function inspectorHello(recoveryScope?: string) {
+  return {
+    ...activityHello(recoveryScope),
+    features: { methods: ["audit.run.inspect"], events: [] },
+  };
+}
+
+function mountInspector(source: ApplicationContext["gateway"], search = "?view=run&run=run-1") {
+  return createActivityPage(activityContext(source), { pathname: "/activity", search, hash: "" });
+}
+
 afterEach(async () => {
   cleanupSolid();
   for (const sessions of activeSessions.values()) {
@@ -199,6 +225,82 @@ describe("ActivityPage gateway lifecycle", () => {
         selection.dispose();
         vi.useRealTimers();
       }
+    },
+  );
+
+  it.each([5, 50, 100])(
+    "keeps unaffected Current Work rows out of a no-op sort (%i held)",
+    async (size) => {
+      const { gateway, current } = activityGateway();
+      let clocks = 0;
+      let keys = 0;
+      const rows: GatewaySessionRow[] = Array.from({ length: size }, (_, index) => ({
+        get key() {
+          if (index > 1) {
+            keys++;
+          }
+          return `agent:work:task-${index}`;
+        },
+        agentId: "work",
+        sessionId: `task-${index}`,
+        kind: "direct",
+        label: `Task ${index}`,
+        status: "running",
+        hasActiveRun: true,
+        activeRunIds: [`run-${index}`],
+        get updatedAt() {
+          if (index !== 1) {
+            clocks++;
+          }
+          return 1_000 - index;
+        },
+        snapshotAt: 1_000,
+      }));
+      const target = { ...rows[1]! };
+      current().request.mockImplementation(async (method, params) =>
+        method === "sessions.list" && asOptionalRecord(params)?.activeOnly
+          ? activityRoster(rows)
+          : activityResponse(method, params),
+      );
+      const page = await bindActivity(gateway);
+      const tiles = () => [...page.container.querySelectorAll(".activity-current-work__row")];
+      const before = tiles();
+      expect(before).toHaveLength(size);
+      const emit = (session: GatewaySessionRow) => {
+        current().testOptions.onEvent?.(
+          createGatewayEvent("sessions.changed", {
+            agentId: "work",
+            session,
+            ancestorSessions: [],
+          }),
+        );
+        flush();
+      };
+      clocks = keys = 0;
+      emit(target);
+      const equal = { clocks, keys };
+      clocks = keys = 0;
+      emit({ ...target, updatedAt: 998, snapshotAt: 999 });
+      const older = { clocks, keys };
+      expect(tiles()).toEqual(before);
+      emit({ ...target, updatedAt: 2_000, snapshotAt: 2_000, label: "Newest task" });
+      expect(tiles()[0]).toBe(before[1]);
+      expect(tiles()[0]?.textContent).toContain("Newest task");
+      emit({
+        ...target,
+        updatedAt: 2_001,
+        snapshotAt: 2_001,
+        status: "done",
+        hasActiveRun: false,
+        activeRunIds: [],
+      });
+      expect(tiles()).toEqual(before.filter((_, index) => index !== 1));
+      page.dispose();
+      clocks = keys = 0;
+      emit(target);
+      expect({ clocks, keys }).toEqual({ clocks: 0, keys: 0 });
+      expect(equal).toEqual({ clocks: 0, keys: 0 });
+      expect(older).toEqual({ clocks: 0, keys: 0 });
     },
   );
 
@@ -308,10 +410,7 @@ describe("ActivityPage gateway lifecycle", () => {
     async (mode) => {
       const { gateway: source, current } = activityGateway();
       if (mode === "run") {
-        current().testOptions.onHello?.({
-          ...activityHello(),
-          features: { methods: ["audit.run.inspect"], events: [] },
-        });
+        current().testOptions.onHello?.(inspectorHello());
       }
       let presenceVersion = 0;
       const attachAccount = (id: string) => {
@@ -372,11 +471,7 @@ describe("ActivityPage gateway lifecycle", () => {
 
   it("retains inspected pages offline, refreshes them, and retires them on account change", async () => {
     const { gateway: source, current } = activityGateway();
-    const hello = (recoveryScope = "activity-owner-a") => ({
-      ...activityHello(recoveryScope),
-      features: { methods: ["audit.run.inspect"], events: [] },
-    });
-    current().testOptions.onHello?.(hello());
+    current().testOptions.onHello?.(inspectorHello());
     const first = presentResult("retained-run");
     const second = {
       ...first,
@@ -387,11 +482,7 @@ describe("ActivityPage gateway lifecycle", () => {
     current().request.mockImplementation(async (method, params) =>
       method === "audit.run.inspect" ? inspection : activityResponse(method, params),
     );
-    const page = createActivityPage(activityContext(source), {
-      pathname: "/activity",
-      search: "?view=run&run=retained-run",
-      hash: "",
-    });
+    const page = mountInspector(source, "?view=run&run=retained-run");
     const receipts = () => page.container.querySelectorAll(".run-inspector__receipt-list li");
     const loadMore = () =>
       page.container.querySelector<HTMLButtonElement>(".run-inspector__pagination button")!;
@@ -420,15 +511,17 @@ describe("ActivityPage gateway lifecycle", () => {
 
     const failedRefresh = createDeferred<AuditRunInspectResult>();
     inspection = failedRefresh.promise;
-    current().testOptions.onHello?.(hello());
+    current().testOptions.onHello?.(inspectorHello());
     flush();
     expect(receipts()).toHaveLength(2);
     failedRefresh.reject(new Error("Run inspection refresh unavailable"));
     const retry = () =>
       page.container.querySelector<HTMLButtonElement>(".run-inspector__panel button");
     await waitForSolid(() => expect(retry()?.textContent?.trim()).toBe("Retry inspection"));
-    expect(page.container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Run inspection failed",
+    const alert = page.container.querySelector('[role="alert"]');
+    expect(alert?.querySelector("h3")?.textContent).toBe("Couldn’t inspect this run");
+    expect(alert?.querySelector("p")?.textContent).toBe(
+      "The Gateway didn’t return the requested identity details. The Run inspector doesn’t infer identity from Activity.",
     );
     expect(receipts()).toHaveLength(2);
     const refresh = createDeferred<AuditRunInspectResult>();
@@ -463,7 +556,7 @@ describe("ActivityPage gateway lifecycle", () => {
     const replacement = createDeferred<AuditRunInspectResult>();
     inspection = replacement.promise;
     current().testOptions.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
-    current().testOptions.onHello?.(hello("activity-owner-b"));
+    current().testOptions.onHello?.(inspectorHello("activity-owner-b"));
     flush();
     expect(receipts()).toHaveLength(0);
     replacement.resolve(first);
@@ -471,10 +564,7 @@ describe("ActivityPage gateway lifecycle", () => {
 
   it("makes new receipt pages reachable after reconnecting an exhausted run", async () => {
     const { gateway: source, current } = activityGateway();
-    const hello = {
-      ...activityHello(),
-      features: { methods: ["audit.run.inspect"], events: [] },
-    };
+    const hello = inspectorHello();
     current().testOptions.onHello?.(hello);
     const first = presentResult("growing-run");
     delete first.nextDecisionCursor;
@@ -482,11 +572,7 @@ describe("ActivityPage gateway lifecycle", () => {
     current().request.mockImplementation(async (method, params) =>
       method === "audit.run.inspect" ? inspection : activityResponse(method, params),
     );
-    const page = createActivityPage(activityContext(source), {
-      pathname: "/activity",
-      search: "?view=run&run=growing-run",
-      hash: "",
-    });
+    const page = mountInspector(source, "?view=run&run=growing-run");
     const receipts = () => page.container.querySelectorAll(".run-inspector__receipt-list li");
     const loadMore = () =>
       page.container.querySelector<HTMLButtonElement>(".run-inspector__pagination button");
@@ -532,10 +618,7 @@ describe("ActivityPage gateway lifecycle", () => {
     "clears run A evidence when selecting run B while %s, including after B fails",
     async (phase) => {
       const { gateway: source, current } = activityGateway();
-      const hello = {
-        ...activityHello(),
-        features: { methods: ["audit.run.inspect"], events: [] },
-      };
+      const hello = inspectorHello();
       current().testOptions.onHello?.(hello);
       const first = presentResult("run-a");
       const second = createDeferred<AuditRunInspectResult>();
@@ -543,11 +626,7 @@ describe("ActivityPage gateway lifecycle", () => {
       current().request.mockImplementation(async (method, params) =>
         method === "audit.run.inspect" ? inspection : activityResponse(method, params),
       );
-      const page = createActivityPage(activityContext(source), {
-        pathname: "/activity",
-        search: "?view=run&run=run-a",
-        hash: "",
-      });
+      const page = mountInspector(source, "?view=run&run=run-a");
       const receipts = () => page.container.querySelectorAll(".run-inspector__receipt-list li");
       await waitForSolid(() => expect(receipts()).toHaveLength(1));
       inspection = second.promise;
@@ -585,26 +664,10 @@ describe("ActivityPage gateway lifecycle", () => {
   );
 
   it("renders the safe-only inspection response through its route", async () => {
-    const result = {
-      schemaVersion: 1,
-      run: { runId: "run-1", status: "unknown" },
-      identity: {
-        state: "unknown",
-        reasonCode: "run_not_found",
-        missingEvidence: ["run.record"],
-        remediation: [],
-      },
-      decisionDisplays: [],
-      coverage: { state: "unknown", missingEvidence: ["run.record"] },
-    } satisfies AuditRunInspectResult;
+    const result = missingRunResult();
     const request = vi.fn(async () => result);
-    const client = createTestGatewayClient(request);
-    const activeGateway = inspectorGateway(client);
-    const page = createActivityPage(activityContext(activeGateway), {
-      pathname: "/activity",
-      search: "?view=run&run=run-1",
-      hash: "",
-    });
+    const source = inspectorGateway(createTestGatewayClient(request));
+    const page = mountInspector(source);
     await waitForSolid(() =>
       expect(page.container.querySelector(".run-inspector__result-state")?.textContent).toContain(
         "run_not_found",
@@ -618,29 +681,13 @@ describe("ActivityPage gateway lifecycle", () => {
   });
 
   it("retires a run inspector when route data disappears and excludes its late response", async () => {
-    const result = {
-      schemaVersion: 1,
-      run: { runId: "run-1", status: "unknown" },
-      identity: {
-        state: "unknown",
-        reasonCode: "run_not_found",
-        missingEvidence: ["run.record"],
-        remediation: [],
-      },
-      decisionDisplays: [],
-      coverage: { state: "unknown", missingEvidence: ["run.record"] },
-    } satisfies AuditRunInspectResult;
+    const result = missingRunResult();
     const pending = createDeferred<AuditRunInspectResult>();
     const request = vi.fn(
       (_method: string, _params: unknown, _options?: { signal?: AbortSignal }) => pending.promise,
     );
-    const client = createTestGatewayClient(request);
-    const activeGateway = inspectorGateway(client);
-    const page = createActivityPage(activityContext(activeGateway), {
-      pathname: "/activity",
-      search: "?view=run&run=run-1",
-      hash: "",
-    });
+    const source = inspectorGateway(createTestGatewayClient(request));
+    const page = mountInspector(source);
     try {
       expect(request).toHaveBeenCalledExactlyOnceWith(
         "audit.run.inspect",
@@ -666,6 +713,51 @@ describe("ActivityPage gateway lifecycle", () => {
       flush();
     }
   });
+
+  it("explains unavailable run inspection when the connected Gateway does not advertise it", async () => {
+    const request = vi.fn();
+    const source = inspectorGateway(createTestGatewayClient(request));
+    Object.assign(source.snapshot.hello!, { features: { methods: ["status"], events: [] } });
+    const page = mountInspector(source);
+    const panel = () => page.container.querySelector('.run-inspector__panel[role="status"]');
+    await waitForSolid(() => expect(panel()).not.toBeNull());
+    expect(request).not.toHaveBeenCalled();
+    expect(panel()?.querySelector("h3")?.textContent).toBe(
+      "Run inspection unavailable on this Gateway",
+    );
+    expect(panel()?.querySelector("button")).toBeNull();
+  });
+
+  it.each(["missing scope in hello", "typed read denial"] as const)(
+    "explains the required read access without a retry for %s",
+    async (scenario) => {
+      const callAllowed = scenario === "typed read denial";
+      const request = vi.fn(async () => {
+        throw new GatewayProtocolRequestError({
+          code: "FORBIDDEN",
+          message: "Synthetic permission denied",
+          details: {
+            code: "MISSING_SCOPE",
+            missingScope: "operator.read",
+            requiredScopes: ["operator.read"],
+          },
+        });
+      });
+      const source = inspectorGateway(createTestGatewayClient(request));
+      if (!callAllowed) {
+        Object.assign(source.snapshot.hello!.auth!, { scopes: ["operator.sessions.read"] });
+      }
+      const page = mountInspector(source);
+      const alert = () => page.container.querySelector('.run-inspector__panel[role="alert"]');
+      await waitForSolid(() => expect(alert()).not.toBeNull());
+      expect(alert()?.querySelector("h3")?.textContent).toBe("Read access required");
+      expect(alert()?.querySelector("p")?.textContent).toBe(
+        "You need read access to inspect this run.",
+      );
+      expect(alert()?.querySelector("button")).toBeNull();
+      expect(request).toHaveBeenCalledTimes(callAllowed ? 1 : 0);
+    },
+  );
 
   it.each([
     [
@@ -705,13 +797,11 @@ describe("ActivityPage gateway lifecycle", () => {
     "keeps a %s failure until explicit recovery",
     async (_label, error, recovery, hasCursor) => {
       const request = vi.fn(() => Promise.reject(error));
-      const client = createTestGatewayClient(request);
-      const activeGateway = inspectorGateway(client);
-      const page = createActivityPage(activityContext(activeGateway), {
-        pathname: "/activity",
-        search: `?view=run&run=run-1${hasCursor ? "&receipt=receipt-1&decision=cursor-1" : ""}`,
-        hash: "",
-      });
+      const source = inspectorGateway(createTestGatewayClient(request));
+      const page = mountInspector(
+        source,
+        `?view=run&run=run-1${hasCursor ? "&receipt=receipt-1&decision=cursor-1" : ""}`,
+      );
       await waitForSolid(() =>
         expect(page.container.querySelector('[role="alert"] button')?.textContent).toBe(
           recovery === "restart" ? "Restart inspection" : "Retry inspection",
@@ -723,7 +813,9 @@ describe("ActivityPage gateway lifecycle", () => {
         hash: "",
       });
       expect(request).toHaveBeenCalledOnce();
-      expect(page.container.querySelector('[role="alert"] button')?.textContent).toBe(
+      const alert = page.container.querySelector('[role="alert"]');
+      expect(alert?.querySelector("h3")?.textContent).toBe("Couldn’t inspect this run");
+      expect(alert?.querySelector("button")?.textContent).toBe(
         recovery === "restart" ? "Restart inspection" : "Retry inspection",
       );
     },

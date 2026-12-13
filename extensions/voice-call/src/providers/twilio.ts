@@ -4,7 +4,7 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
-import type { WebhookSecurityConfig } from "../config.js";
+import type { VoiceCallTtsConfig, WebhookSecurityConfig } from "../config.js";
 import { getHeader } from "../http-headers.js";
 import { generateDtmfRedirectTwiml } from "../manager/twiml.js";
 import type { MediaStreamHandler } from "../media-stream.js";
@@ -386,11 +386,8 @@ export class TwilioProvider implements VoiceCallProvider {
   <Pause length="30"/>
 </Response>`;
 
-  private static readonly QUEUE_TWIML = `<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-  <Say voice="alice">Please hold while we connect you.</Say>
-  <Enqueue waitUrl="/voice/hold-music">hold-queue</Enqueue>
-</Response>`;
+  private static readonly BUSY_TWIML =
+    '<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="busy"/></Response>';
 
   private generateTwimlResponse(ctx: WebhookContext): string {
     const params = new URLSearchParams(ctx.rawBody);
@@ -422,7 +419,7 @@ export class TwilioProvider implements VoiceCallProvider {
     }
     if (direction === "inbound") {
       if (this.callStreamMap.size > 0) {
-        return TwilioProvider.QUEUE_TWIML;
+        return TwilioProvider.BUSY_TWIML;
       }
     } else if (!(callId && direction?.startsWith("outbound")) && callStatus !== "in-progress") {
       return TwilioProvider.EMPTY_TWIML;
@@ -603,7 +600,7 @@ export class TwilioProvider implements VoiceCallProvider {
       }
 
       try {
-        await this.playTtsViaStream(input.text, streamSid);
+        await this.playTtsViaStream(input.text, streamSid, input.tts);
         return;
       } catch (err) {
         console.warn(`[voice-call] Telephony TTS failed callId=${input.callId}`);
@@ -640,7 +637,11 @@ export class TwilioProvider implements VoiceCallProvider {
     );
   }
 
-  private async playTtsViaStream(text: string, streamSid: string): Promise<void> {
+  private async playTtsViaStream(
+    text: string,
+    streamSid: string,
+    tts: VoiceCallTtsConfig | undefined,
+  ): Promise<void> {
     if (!this.ttsProvider || !this.mediaStreamHandler) {
       throw new Error("TTS provider and media stream handler required");
     }
@@ -665,7 +666,7 @@ export class TwilioProvider implements VoiceCallProvider {
       const synthTimeoutMs = ttsProvider.synthesisTimeoutMs;
       try {
         muLawAudio = await raceWithTimeout(
-          ttsProvider.synthesizeForTelephony(text),
+          ttsProvider.synthesizeForTelephony(text, tts),
           synthTimeoutMs,
           () => {
             throw new Error(`Telephony TTS synthesis timed out after ${synthTimeoutMs}ms`);

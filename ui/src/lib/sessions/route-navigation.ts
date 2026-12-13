@@ -29,6 +29,8 @@ type SessionNavigationTargetOptions = {
   exactKey?: boolean;
   preferenceDerivedFace?: boolean;
   focusComposer?: boolean;
+  /** Unsent composer text; the user reviews and sends it. */
+  draft?: string;
   navigationKey?: string;
 };
 
@@ -210,6 +212,9 @@ export function sessionNavigationTarget<TRouteId extends string>(
   }
   if (params.focusComposer) {
     navigationParams.set(SESSION_COMPOSER_FOCUS_PARAM, "1");
+  }
+  if (params.draft) {
+    navigationParams.set("draft", params.draft);
   }
   const navigationKey = params.navigationKey?.trim() || row?.key;
   if (

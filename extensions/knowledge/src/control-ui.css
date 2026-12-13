@@ -60,11 +60,13 @@
   border-color: var(--border-strong, var(--border));
   color: var(--text-strong, var(--text));
 }
-.knowledge-page button:disabled {
+.knowledge-page button:disabled,
+.knowledge-file-panel button[aria-disabled="true"] {
   opacity: 0.45;
   cursor: default;
 }
-.knowledge-page :is(button, input, select, textarea, summary):focus-visible {
+.knowledge-page :is(button, input, select, textarea, summary):focus-visible,
+.knowledge-file-panel > pre:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

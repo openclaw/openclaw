@@ -2,7 +2,6 @@ import type { EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import type { UpdateRunAdmissionReadCommand } from "./update-run-admission.types.js";
 
-/** Load only the selected policy before admission. No SQLite handle spans the module await. */
 export async function prepareUpdateRunAdmissionRead(command: UpdateRunAdmissionReadCommand) {
   if (command.type === "updateRuns.recoveryAdmission") {
     const { readUpdateRecoveryAdmissionFacts } = await import("./update-run-recovery-store.js");

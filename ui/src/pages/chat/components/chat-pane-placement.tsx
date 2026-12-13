@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, merge, Show } from "solid-js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ApplicationPlacementStartupStatus } from "../../../app/session-placement-startup.ts";
 import { resolveCloudWorkerStopAction } from "../../../components/cloud-worker-stop.ts";
@@ -177,6 +177,22 @@ export function createChatMachinePresentation(props: ChatPanePlacementProps) {
       ],
     };
   });
+}
+
+export function createChatEnvironmentPlacement(
+  selectedSession: () => ChatPanePlacementProps["session"],
+  placementOverride: () => ChatPanePlacementProps | undefined,
+) {
+  const placement = merge(
+    () => ({ session: selectedSession() }),
+    () => placementOverride() ?? {},
+  );
+  const machine = createChatMachinePresentation(placement);
+  // Only a placed environment establishes another executor. execNode/deviceFolder
+  // alone cannot distinguish the Gateway host from a separate computer.
+  const host = () =>
+    machine()?.showPlacementMenu && machine()?.environmentId ? machine()?.machineName : undefined;
+  return { placement, machine, host };
 }
 
 export type ChatPanePlacementTrigger = {

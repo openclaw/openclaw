@@ -10,7 +10,11 @@ import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-deliv
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
 import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
-import { buildToolEffectReceipt, readToolEffectReceipt } from "./tool-effect-receipt.js";
+import {
+  buildToolEffectReceipt,
+  consumeToolReadReceipt,
+  readToolEffectReceipt,
+} from "./tool-effect-receipt.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
 import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
@@ -38,14 +42,11 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
   };
 }
 
-/** Build one attempt-scoped facts-in/state-out terminal observer for every harness. */
 export function createToolTerminalObserver(
   runId: string,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
-  // The catalog tool a failed dispatch ran; unset when the catalog resolved no target.
   let failedDispatchTarget: string | undefined;
-  // Inspections and their own errors may settle while a publication is still blocked.
   const unresolvedPublications = new Map<string, ToolErrorSummary>();
 
   return (observation) => {
@@ -70,16 +71,24 @@ export function createToolTerminalObserver(
         })
       : (observation.nativeMutation ??
         buildToolMutationState(observation.toolName, executedArguments));
-    const replaySafe = observation.replaySafe ?? mutation.replaySafe;
+    const readCompleted =
+      observation.toolCallId !== undefined &&
+      consumeToolReadReceipt(observation.result, {
+        runId,
+        toolName: observation.toolName,
+        toolCallId: observation.toolCallId,
+        arguments: executedArguments,
+      }) &&
+      executionStarted &&
+      observation.outcome === "success" &&
+      !mutation.mutatingAction;
+    const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
-    // Steering skips and handled message omissions neither fail nor recover earlier work.
     const preservesFailure =
       (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
       (observation.outcome !== "failure" &&
         observation.toolName === "message" &&
         projectPluginMessageDeliveryFact(observation.result)?.status === "suppressed");
-    // The dispatcher reports the catalog tool its argument reader resolved, so recovery keys
-    // on the target the dispatcher ran, not on its own reading of the arguments.
     const isDispatch = isToolCallDispatcherName(observation.toolName);
     const dispatchedTool = isDispatch ? asRecord(details?.tool) : undefined;
     const dispatchedToolId = dispatchedTool?.id;
@@ -111,7 +120,6 @@ export function createToolTerminalObserver(
         ? unwrapToolCallForDisplay({ name: observation.toolName, args: executedArguments }).name
         : undefined;
       const conflicted = executionStarted && receipt?.state === "conflict" ? requestId : undefined;
-      // A dispatch wraps the displayed target error. Keep the recovery message from its text.
       const conflictMessage =
         isDispatch && conflicted
           ? extractToolErrorMessage({ content: asRecord(targetResult)?.content })
@@ -144,13 +152,6 @@ export function createToolTerminalObserver(
     } else if (
       !preservesFailure &&
       lastToolError &&
-      // A call to a missing tool did nothing and has no name a retry could reuse, so the
-      // next successful executed call recovers it. A dispatch recovers by its catalog target;
-      // one the catalog did not resolve has no target to retry, so any later dispatch
-      // recovers it. A call to a tool the catalog declares replay-safe (read, web_fetch, ...)
-      // that ran and failed changed nothing, so any later successful executed call recovers
-      // it. Otherwise only the same tool recovers: a failed mutation, a call blocked before it
-      // ran, or a tool with no catalog read-only fact (browser, exec).
       (lastToolError.unknownTool
         ? executionStarted
         : isToolCallDispatcherName(lastToolError.toolName)

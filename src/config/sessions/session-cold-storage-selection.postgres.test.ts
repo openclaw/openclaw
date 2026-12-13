@@ -86,7 +86,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
           storage: "sqlite" as const,
           archive_blob: bytes,
         };
-        // Keep a valid embedded archive and the generation that owns it, as real archival does.
         expect([...decodeSessionColdRecords(bytes, archive)]).toHaveLength(rows.length + 1);
         executeSqliteQuerySync(
           writer.db,
@@ -150,13 +149,14 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
         writeSessionEntry(writer, referenceKey, { sessionId: "reference-window", updatedAt: 1 });
       }, options),
     );
-    const selected = admit(() => selectSessionColdBatch({ ...input, maxTranscripts: 2 }));
+    const selected = admit(() =>
+      selectSessionColdBatch({ ...input, maxTranscripts: 2, liveSessionKeys: [referenceKey] }),
+    );
     assert(selected.found);
     expect(selected.value.plans).toEqual([
       { databaseOptions: input.databaseOptions, sessionId: hotId, snapshot },
     ]);
 
-    // Once the embedded archive is externalized, only its inline header needs inspecting.
     admit(() =>
       runOpenClawAgentWriteTransaction((writer) => {
         const db = getNodeSqliteKysely<DB>(writer.db);

@@ -157,7 +157,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
     if (capabilities.usesPersistentPlaywright) {
       const mod = await getPwAiModule({ mode: "strict" });
       if (mod) {
-        const ssrfPolicy = getCdpControlPolicy();
+        const cdpPolicy = getCdpControlPolicy();
         const resolved = state().resolved;
         // Enumeration budget must reflect the work of listing all tabs, not the
         // CDP handshake. Prefer a caller-supplied deadline, fall back to the
@@ -168,11 +168,11 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
             ? options.timeoutMs
             : resolved.actionTimeoutMs;
         const timeoutMs = Math.max(enumerationBudgetMs, resolved.remoteCdpHandshakeTimeoutMs);
-        await assertCdpEndpointAllowed(profile.cdpUrl, ssrfPolicy);
+        await assertCdpEndpointAllowed(profile.cdpUrl, cdpPolicy);
         const pages = await mod.listPagesViaPlaywright({
           cdpUrl: profile.cdpUrl,
           ...(profile.engine ? { engine: profile.engine } : {}),
-          ssrfPolicy,
+          cdpPolicy,
           timeoutMs,
           ...(capabilities.requiresCompleteTargetEnumeration
             ? { requireCompleteTargetList: true }
@@ -185,7 +185,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
                 appendCdpPath(cdpHttpBase, "/json/list"),
                 Math.min(timeoutMs, resolved.remoteCdpTimeoutMs),
                 options?.signal ? { signal: options.signal } : undefined,
-                ssrfPolicy,
+                cdpPolicy,
               )
                 .then(
                   (targets) =>
@@ -467,7 +467,8 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       const createdViaCdp = await createTargetViaCdp({
         cdpUrl: profile.cdpUrl,
         url,
-        ssrfPolicy: cdpPolicy,
+        cdpPolicy,
+        ssrfPolicy: ssrfPolicyOpts.ssrfPolicy,
         waitForNavigationResult: true,
         ...(ssrfPolicyOpts.allowOperatorPages ? { allowOperatorPages: true } : {}),
         ...(cdpActionTimeouts ? { timeouts: cdpActionTimeouts } : {}),

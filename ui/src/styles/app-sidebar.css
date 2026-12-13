@@ -15,6 +15,11 @@
 /* Center the dots on New session above. The 36px hit target starts at the same
    edge as the 28px toolbar button; its extra width stays tappable. */
 .shell--mobile-nav .sidebar-recent-session {
+  &[draggable="true"] > .sidebar-recent-session__link {
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+
   &.session-row-host {
     --session-row-actions-reserve: var(--sidebar-session-menu-size);
   }

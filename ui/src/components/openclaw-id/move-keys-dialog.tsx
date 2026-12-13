@@ -192,7 +192,6 @@ export function showMoveKeysDialog(params: {
                   severity: "warning",
                   message: t("openclawId.moveKeysDone"),
                   description: t("openclawId.moveKeysFollowUpFailed", { command: result.nextStep }),
-                  detail: result.followUpError,
                 },
           );
           modal.finish(true);

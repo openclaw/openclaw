@@ -183,7 +183,7 @@ import { loadSettings } from "/src/app/settings.ts";
 import "/src/components/mcp-app-view.tsx";
 import { applicationContext } from "/src/app/context.ts";
 window.mcpConformanceApplicationContext = applicationContext;
-import { MCP_APP_MESSAGE_EVENT } from "/src/components/mcp-app-security.ts";
+import { MCP_APP_MESSAGE_EVENT } from "/src/components/mcp-app-pane-events.ts";
 import { mcpAppMessageText } from "/src/lib/mcp-app-message-content.ts";
 window.mcpConformanceConnect = async ({ gatewayUrl, authValue, sessionKey }) => {
   const gateway = createApplicationGateway(

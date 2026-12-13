@@ -133,8 +133,8 @@ async function captureChromeMcpTabOwnership(params: {
 export async function openChromeMcpTab(
   profileName: string,
   url: string,
-  profileOptions?: ChromeMcpProfileOptions,
-  options: ChromeMcpOpenOptions = {},
+  profileOptions: ChromeMcpProfileOptions | undefined,
+  options: ChromeMcpOpenOptions,
 ): Promise<BrowserOpenResult> {
   const targetUrl = url.trim() || "about:blank";
   return await withChromeMcpLease(profileName, profileOptions, options, async (operation) => {

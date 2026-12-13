@@ -26,6 +26,42 @@ export async function installExistingNativeDeviceSettings(page: Page): Promise<v
   }, createNativeDeviceSettingsSnapshot());
 }
 
+const nativeSearchProviderLabel = "Parallel Search (Free)";
+
+export function createNativeEmbedWebSearchStatus(providerLabel = nativeSearchProviderLabel) {
+  return {
+    enabled: true,
+    provider: null,
+    agentId: "main",
+    model: {
+      provider: "openai",
+      id: "gpt-5.6-luna",
+      runtime: "openclaw",
+      runtimeLabel: "OpenClaw",
+    },
+    route: {
+      kind: "managed",
+      provider: "parallel-free",
+      label: nativeSearchProviderLabel,
+      testable: true,
+    },
+    providers: [
+      {
+        id: "parallel-free",
+        pluginId: "parallel",
+        label: providerLabel,
+        hint: "Free hosted web search",
+        configured: true,
+        installed: true,
+        available: true,
+        requiresCredential: false,
+        credentialSource: "none",
+        configPath: [],
+      },
+    ],
+  } satisfies WebSearchStatusResult;
+}
+
 export function createNativeEmbedLayoutMethodResponses(): Record<string, unknown> {
   const timestamp = Date.UTC(2026, 8, 5, 12);
   const defaults = createControlUiDefaultResponses({});
@@ -63,37 +99,7 @@ export function createNativeEmbedLayoutMethodResponses(): Record<string, unknown
       ...defaults["channels.pairing.list"],
       commandOwnerConfigured: false,
     },
-    "webSearch.status": {
-      enabled: true,
-      provider: null,
-      agentId: "main",
-      model: {
-        provider: "openai",
-        id: "gpt-5.6-luna",
-        runtime: "openclaw",
-        runtimeLabel: "OpenClaw",
-      },
-      route: {
-        kind: "managed",
-        provider: "parallel-free",
-        label: "Parallel Search (Free)",
-        testable: true,
-      },
-      providers: [
-        {
-          id: "parallel-free",
-          pluginId: "parallel",
-          label: "Parallel Search (Free)",
-          hint: "Free hosted web search",
-          configured: true,
-          installed: true,
-          available: true,
-          requiresCredential: false,
-          credentialSource: "none",
-          configPath: [],
-        },
-      ],
-    } satisfies WebSearchStatusResult,
+    "webSearch.status": createNativeEmbedWebSearchStatus(),
     "agents.list": {
       agents: [
         { id: "main", identity: { name: "Example assistant" }, name: "Example assistant" },

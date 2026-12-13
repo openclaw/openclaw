@@ -98,7 +98,7 @@ export function isFailedClaudeResult(message: Record<string, unknown>): boolean 
 }
 
 /** Detect Claude's legacy tool protocol only when it occupies standalone assistant lines. */
-export function hasClaudeRawToolInvocation(text: string): boolean {
+function hasClaudeRawToolInvocation(text: string): boolean {
   if (!text.includes("<invoke") || !text.includes("<parameter")) {
     return false;
   }

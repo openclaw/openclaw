@@ -7,6 +7,7 @@ export function normalizeChatModelProviderId(provider: string): string {
   return isLegacyCodexProviderId(normalized) ? "openai" : normalized;
 }
 
+/** Serialize a raw model ID and its provider, not an already-qualified ref. */
 export function buildQualifiedChatModelValue(model: string, provider?: string | null): string {
   const trimmedModel = model.trim();
   if (!trimmedModel) {
@@ -16,10 +17,15 @@ export function buildQualifiedChatModelValue(model: string, provider?: string | 
   if (!trimmedProvider) {
     return trimmedModel;
   }
-  const providerPrefix = `${trimmedProvider.toLowerCase()}/`;
-  return trimmedModel.toLowerCase().startsWith(providerPrefix)
-    ? trimmedModel
-    : `${trimmedProvider}/${trimmedModel}`;
+  // OpenRouter expands bare native IDs (e.g. auto) through its manifest's prefixWhenBare.
+  if (
+    trimmedProvider.toLowerCase() === "openrouter" &&
+    trimmedModel.toLowerCase().startsWith("openrouter/") &&
+    !trimmedModel.includes("/", "openrouter/".length)
+  ) {
+    return trimmedModel;
+  }
+  return `${trimmedProvider}/${trimmedModel}`;
 }
 
 export function normalizeChatModelOverrideValue(
@@ -84,7 +90,6 @@ export function resolvePreferredServerChatModelValue(
       : buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   }
 
-  const qualifiedServerValue = buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   const normalizedModel = trimmedModel.toLowerCase();
   const normalizedProvider = normalizeChatModelProviderId(trimmedProvider);
   const serverProviderOwnsRawModelId = catalog.some(
@@ -95,16 +100,12 @@ export function resolvePreferredServerChatModelValue(
 
   // Session model/provider fields form one server-owned pair. Prefer the provider-qualified
   // route only when the catalog confirms that provider owns this raw nested model id.
-  if (serverProviderOwnsRawModelId && hasCatalogQualifiedValue(catalog, qualifiedServerValue)) {
-    return qualifiedServerValue;
+  if (serverProviderOwnsRawModelId) {
+    return buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   }
 
   if (hasCatalogQualifiedValue(catalog, trimmedModel)) {
     return trimmedModel;
-  }
-
-  if (hasCatalogQualifiedValue(catalog, qualifiedServerValue)) {
-    return qualifiedServerValue;
   }
 
   const matchedCatalogValue = resolveUniqueCatalogValueById(trimmedModel, catalog);

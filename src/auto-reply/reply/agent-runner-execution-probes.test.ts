@@ -160,8 +160,6 @@ describe("executeAgentTurn: primary probe routing", () => {
           getActiveSessionEntry: () => sessionEntry,
         },
       );
-      // Queued admission already owns selection; a later session preference is
-      // still live state, but must not replace the provider request being started.
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ provider: "anthropic", model, authProfileId: auth }),
       );

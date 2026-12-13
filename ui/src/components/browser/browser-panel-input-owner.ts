@@ -166,13 +166,14 @@ export class BrowserPanelInputOwner {
     if (this.host.mode !== "interact") {
       return;
     }
+    // Focusing the input can expand the mobile sheet and move the stage under the tap.
+    const point = this.remotePoint(event);
     // The empty input gives WebKit native Paste commands for the remote page.
     this.elements.input?.focus({ preventScroll: true });
     if (this.host.passkeyPending) {
       this.dismissPasskey();
       return;
     }
-    const point = this.remotePoint(event);
     if (!point) {
       return;
     }

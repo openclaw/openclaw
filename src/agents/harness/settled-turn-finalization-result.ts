@@ -33,10 +33,6 @@ function assistantContainsToolCall(
   );
 }
 
-/**
- * Validates the deliberately narrow finalizer result before core turns it into
- * a terminal reply. Capability and delivery fields cannot cross this contract.
- */
 export function assertSettledTurnFinalizationResult(
   result: AgentHarnessSettledTurnFinalizationResult,
 ): PreparedSettledTurnFinalizationResult {
@@ -85,10 +81,6 @@ export function assertSettledTurnFinalizationResult(
   return preparedResult;
 }
 
-/**
- * Projects a harness-owned full attempt engine into the narrow finalization
- * contract, rejecting canonical failure or capability evidence first.
- */
 export function projectSettledTurnFinalizationAttemptResult(
   result: AgentHarnessAttemptResult,
 ): AgentHarnessSettledTurnFinalizationResult {
@@ -98,7 +90,7 @@ export function projectSettledTurnFinalizationAttemptResult(
     terminal.kind !== "ok" ||
     (result.compactionCount ?? 0) > 0 ||
     result.promptTimeoutOutcome ||
-    result.preflightRecovery ||
+    result.requestBoundaryCompacted ||
     result.beforeAgentFinalizeRevisionReason ||
     result.codexAppServerFailure ||
     result.cloudCodeAssistFormatError

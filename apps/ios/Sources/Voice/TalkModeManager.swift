@@ -116,7 +116,6 @@ private final class TalkPushToTalkOnceOperation {
     }
 }
 
-// swiftlint:disable type_body_length file_length
 @MainActor
 @Observable
 final class TalkModeManager {
@@ -3035,7 +3034,9 @@ final class TalkModeManager {
     }
 
     private nonisolated static func matchesChatEvent(_ event: EventFrame, runId: String) -> Bool {
-        guard event.event == "chat", let payload = event.payload else { return false }
+        guard event.event == "chat", let payload = event.payload,
+              payload.dictionaryValue?["runId"]?.stringValue == runId
+        else { return false }
         let chatEvent = try? GatewayPayloadDecoding.decode(
             payload,
             as: OpenClawChatEventPayload.self)
@@ -4863,5 +4864,3 @@ private struct IncrementalPrefetchedAudio {
     let chunks: [Data]
     let outputFormat: String?
 }
-
-// swiftlint:enable type_body_length file_length

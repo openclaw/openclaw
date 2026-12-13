@@ -2,7 +2,6 @@ import {
   runServiceInspectionGuard,
   withServiceInspectionBudget,
 } from "./service-inspection-budget.js";
-/** Deadline- and custody-bound effective command queries for the systemd reader. */
 import {
   findServiceOwnershipRefusal,
   ServiceInspectionError,
@@ -86,7 +85,6 @@ export async function createSystemdCommandQuery(
           ? undefined
           : inspection?.assertReadCurrent) ?? inspection?.assertCurrent,
     });
-    // All manager D-Bus calls share one deadline so wedged reads reach local fallback promptly.
     const query = async (args: string[], signatures: string[]): Promise<unknown[] | null> => {
       if (managerPeer) {
         try {

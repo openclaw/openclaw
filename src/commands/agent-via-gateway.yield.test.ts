@@ -75,14 +75,8 @@ function chatFinal(runId: string, sessionKey: string, text: string) {
   };
 }
 
-/** What `agent.wait` reports for each follow-up run, by exact run id. */
 type RunOutcomes = Record<string, Record<string, unknown>>;
 
-/**
- * The agent connection streams `events`, answers the yielded turn, then streams `later`
- * once `armed` holds. The CLI must still be waiting at that point. `agent.wait` on the same
- * connection answers from `runs`.
- */
 function mockYieldedGatewayTurn(
   events: unknown[],
   runs: RunOutcomes,
@@ -111,7 +105,6 @@ function mockYieldedGatewayTurn(
     });
     if (later.length) {
       await vi.waitFor(armed);
-      // One zero-length timer turn: a zero deadline (the --timeout 0 bug) would fire first.
       await new Promise((resolve) => {
         setTimeout(resolve, 0);
       });
@@ -155,9 +148,9 @@ it("prints a yielded turn's acknowledgment, then the reply its subagents settle"
   const main = "agent:main:main";
   const request = mockYieldedGatewayTurn(
     [
-      // An earlier run in the session and the child's own end are not the follow-up.
       lifecycle("other-run", main, "start"),
       chatFinal("other-run", main, "unrelated"),
+      { event: "chat", payload: { runId: "other-run", sessionKey: main, state: "aborted" } },
       lifecycle("other-run", main, "end"),
       lifecycle("child-1", "agent:main:subagent:c1", "end"),
       lifecycle("settle-1", main, "start"),
@@ -167,7 +160,8 @@ it("prints a yielded turn's acknowledgment, then the reply its subagents settle"
       lifecycle("settle-2", main, "end"),
     ],
     {
-      // The first follow-up yields again; the second answers.
+      "turn-1": { status: "ok", yielded: true },
+      "other-run": { status: "error", stopReason: "rpc", endedAt: 2 },
       "settle-1": { runId: "settle-1", status: "ok", yielded: true },
       "settle-2": { runId: "settle-2", status: "ok", payloads: [{ text: "323" }] },
     },
@@ -175,7 +169,11 @@ it("prints a yielded turn's acknowledgment, then the reply its subagents settle"
 
   await runTo();
 
-  expect(request.mock.calls.map(([, params]) => params.runId)).toEqual(["settle-1", "settle-2"]);
+  expect(request.mock.calls.map(([, params]) => params.runId)).toEqual([
+    "turn-1",
+    "settle-1",
+    "settle-2",
+  ]);
   expect(vi.mocked(runtime.log).mock.calls).toEqual([
     ["Checking with a helper."],
     ["The helper says 17 × 19 = 323."],
@@ -186,7 +184,6 @@ it("prints a yielded turn's acknowledgment, then the reply its subagents settle"
 
 it.each([
   { label: "--timeout 0 disables the turn's timeout", timeout: "0" },
-  // The fixture's host timeoutSeconds (600) must not bound the wait either.
   { label: "--timeout is omitted", timeout: undefined },
 ])("waits without a deadline when $label", async ({ timeout }) => {
   const main = "agent:main:main";
@@ -232,7 +229,7 @@ it("says where a yielded turn's result goes when the connection drops during the
   expect(runtime.error).toHaveBeenCalledWith(
     "Stopped waiting for the subagents. Their result will still be added to session agent:main:main.",
   );
-  expect(process.exitCode).toBe(1);
+  expect(process.exitCode).toBe(75);
 });
 
 const followUpFailure = (message: string) => ({
@@ -240,6 +237,19 @@ const followUpFailure = (message: string) => ({
   runId: "turn-1",
   origin: "gateway",
   error: { type: "cli_error", message },
+});
+
+it("reports Stop of the yielding run even if it arrives before the yield response", async () => {
+  const sessionKey = "agent:main:main";
+  mockYieldedGatewayTurn(
+    [{ event: "chat", payload: { runId: yieldedTurn.runId, sessionKey, state: "aborted" } }],
+    { "turn-1": { status: "error", stopReason: "rpc", endedAt: 2 } },
+  );
+  await agentCliCommand({ message: "hi", sessionKey, json: true, timeout: "1" }, jsonRuntime);
+  const message = "The run in session agent:main:main was stopped. No follow-up reply will arrive.";
+  expect(jsonRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(followUpFailure(message), 2);
+  expect(jsonRuntime.error).toHaveBeenCalledExactlyOnceWith(message);
+  expect(process.exitCode).toBe(1);
 });
 
 it.each([
@@ -252,7 +262,6 @@ it.each([
     exitCode: 0,
   },
   {
-    // The Gateway does not hold the result (or predates the field): today's document, exit 0.
     label: "the turn's response alone when the follow-up's payloads cannot be read",
     phase: "end",
     run: { status: "ok", terminalReply: { disposition: "visible", text: "Done: 323." } },
@@ -283,7 +292,6 @@ it.each([
     [lifecycle("child-1", "agent:main:subagent:c1", "end")],
     { "settle-1": { runId: "settle-1", ...expected.run } },
     [lifecycle("settle-1", main, "start"), lifecycle("settle-1", main, expected.phase)],
-    // Nothing is written before the follow-up settles.
     () => expect(jsonRuntime.writeJson).not.toHaveBeenCalled(),
   );
 

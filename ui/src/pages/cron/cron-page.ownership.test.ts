@@ -76,9 +76,11 @@ it("lets a human owner edit their job but not another person's job", async () =>
   await page.settle();
   page.querySelector<HTMLButtonElement>('[data-test-id="cron-edit"]')!.click();
   await page.settle();
-  await waitForCronPage(() =>
-    expect(page.querySelector<HTMLInputElement>("#cron-name")?.matches(":disabled")).toBe(true),
-  );
+  await waitForCronPage(() => {
+    expect(page.querySelector(".cron-detail-title")?.textContent).toBe(other.name);
+    expect(page.querySelector("#cron-name")).toBeNull();
+    expect(page.querySelector("#cron-payload-text")?.matches(":disabled")).toBe(true);
+  });
   expect(page.querySelector('[data-chat-model-select="true"]')?.getAttribute("aria-disabled")).toBe(
     "true",
   );
@@ -88,4 +90,30 @@ it("lets a human owner edit their job but not another person's job", async () =>
   gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
   await page.settle();
   expect(await canRun(other)).toBe(true);
+});
+
+it("tells the Shared owner apart from a person with the same name", async () => {
+  const job = { ...scheduledJob("shared"), ownerProfileId: "gateway-owner" };
+  const request = cronRpc({
+    "cron.list": () => cronListResponse([job]),
+    "users.list": () => ({
+      profiles: [
+        { id: "alex", displayName: "Alex Morgan", emails: [], createdAt: 1, updatedAt: 1 },
+        { id: "gateway-owner", displayName: "Alex Morgan", emails: [], createdAt: 1, updatedAt: 1 },
+      ],
+    }),
+  });
+  const gateway = createGateway({ request } as unknown as GatewayBrowserClient, true);
+  gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
+  const page = createPage(createContext(gateway), { render: true });
+  mounted.push(page);
+  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+  page.selectJob(job);
+  await page.settle();
+  page.querySelector<HTMLButtonElement>('[data-test-id="cron-edit"]')!.click();
+  await waitForCronPage(() =>
+    expect(page.querySelector("#cron-owner-profile-id")?.textContent).toBe(
+      "Alex Morgan · Shared owner",
+    ),
+  );
 });

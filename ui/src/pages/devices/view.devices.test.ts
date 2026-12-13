@@ -13,6 +13,7 @@ import {
   renderDevicesInto,
   getDevicesSection as getSection,
   getDeviceSettingsRow as getSettingsRow,
+  openDeviceDisclosures,
 } from "../../test-helpers/devices-view.tsx";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 
@@ -249,6 +250,7 @@ describe("devices pending rendering", () => {
           pendingRequestId: "node-req-1",
           pendingDeclaredCaps: ["screen"],
           pendingDeclaredCommands: ["screen.snapshot"],
+          pendingDeclaredPermissions: { screenRecording: true, accessibility: true, camera: false },
         },
       ],
       onNodeApprove: (requestId) => approvals.push(requestId),
@@ -260,6 +262,8 @@ describe("devices pending rendering", () => {
     const row = getSettingsRow(section, "clawmac");
     expect(row.textContent).toContain("Screen");
     expect(row.textContent).toContain("screen.snapshot");
+    expect(row.textContent).toContain("Permissionsaccessibility, screenRecording");
+    expect(row.textContent).not.toContain("camera");
     findButton(row, "Approve").click();
     findButton(row, "Reject").click();
     expect(approvals).toEqual(["node-req-1"]);
@@ -751,9 +755,7 @@ describe("devices inventory rendering", () => {
     expect(buttons).not.toContain("Remove…");
     expect(buttons).toContain("Rotate");
     expect(section.textContent).toContain("Manage people on the Access page");
-    expect(section.querySelector("a")?.getAttribute("href")).toBe(
-      "/plugin?plugin=openclaw-id-access&id=access",
-    );
+    expect(section.querySelector("a")?.getAttribute("href")).toBe("/access");
   });
 
   it("keeps roles and scopes no token carries", () => {
@@ -857,4 +859,75 @@ describe("devices access gating", () => {
     expect(onNodeReject).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain("Command approvals");
   });
+});
+
+it("shows command stop recovery only in the expanded row, with steps for the reported client", () => {
+  const incapable = [
+    {
+      name: "CLI device",
+      clientId: "node-host",
+      instructions: /openclaw update.*openclaw node restart.*openclaw node run/u,
+      docs: "https://docs.openclaw.ai/install/updating/automatic-updates#headless-node-updates",
+    },
+    {
+      name: "Mac app device",
+      clientId: "openclaw-macos",
+      instructions: /Check for Updates.*Reopen/u,
+      docs: "https://docs.openclaw.ai/platforms/macos#updates",
+    },
+    {
+      name: "Unknown device",
+      clientId: undefined,
+      instructions: /Update OpenClaw on this device, then reconnect it/u,
+      docs: "https://docs.openclaw.ai/install/updating",
+    },
+  ];
+  const container = renderDevicesContainer(
+    {
+      nodes: [
+        ...incapable.map(({ name, clientId }) => ({
+          nodeId: name,
+          displayName: name,
+          clientId,
+          platform: "darwin",
+          connected: true,
+          paired: true,
+          sessionHost: true,
+          workerHost: { requesterProcessStop: false },
+        })),
+        {
+          nodeId: "new",
+          displayName: "New node",
+          connected: true,
+          paired: true,
+          sessionHost: true,
+          workerHost: { requesterProcessStop: true },
+        },
+      ],
+    },
+    false,
+  );
+  const inventory = getInventorySection(container);
+  const badge = "Can’t confirm command stops";
+  const detail =
+    "If someone loses access, this device can’t confirm that their background commands have stopped.";
+  for (const { name } of incapable) {
+    const row = getSettingsRow(inventory, name);
+    const warning = row.querySelector("summary .device-entry__alerts [title]");
+    expect(warning?.textContent).toContain(badge);
+    expect(warning?.getAttribute("title")).toBe(detail);
+    expect(row.querySelector(".device-entry__facts")).toBeNull();
+  }
+
+  openDeviceDisclosures(inventory);
+  for (const { name, instructions, docs } of incapable) {
+    const facts = getSettingsRow(inventory, name).querySelector(".device-entry__facts");
+    const warning = Array.from(facts?.querySelectorAll("dt") ?? []).find(
+      (label) => label.textContent === badge,
+    )?.nextElementSibling;
+    expect(warning?.textContent).toContain(detail);
+    expect(warning?.textContent).toMatch(instructions);
+    expect(warning?.querySelector("a")?.getAttribute("href")).toBe(docs);
+  }
+  expect(getSettingsRow(inventory, "New node").textContent).not.toContain(badge);
 });

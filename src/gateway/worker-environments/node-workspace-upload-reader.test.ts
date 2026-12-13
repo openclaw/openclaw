@@ -112,6 +112,55 @@ function observeUploadFile(onOpen: (handle: FileHandle) => void) {
 }
 
 describe("workspace upload byte stream", () => {
+  it.skipIf(process.platform === "win32")(
+    "contains path aliases in an uploaded manifest",
+    async () => {
+      const f = fixture();
+      const link = (entryPath: string, target: string) => ({
+        path: entryPath,
+        type: "symlink",
+        mode: 0o777,
+        target,
+      });
+      const current = JSON.stringify({
+        version: 1,
+        baseCommit: null,
+        entries: [
+          link("up0", "."),
+          link("up1", "up0/.."),
+          { path: "zz", type: "directory", mode: 0o700 },
+          link("zz/", "up1"),
+          {
+            path: "zz/proof.txt",
+            type: "file",
+            mode: 0o644,
+            size: file.length,
+            sha256: digest(file),
+          },
+        ],
+      });
+      const payload = Buffer.concat([
+        ...frame(Buffer.from(baseRaw)),
+        ...frame(Buffer.from(current)),
+        ...frame(file, 8),
+      ]);
+      await expect(f.upload([payload], payload.length)).rejects.toMatchObject({
+        reason: "manifest",
+      });
+      expect(await fs.readdir(f.temporaryRoot)).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")("preserves links to later-sorting files", async () => {
+    const f = fixture(undefined, [
+      { path: "first", type: "symlink", mode: 0o777, target: "result.bin" },
+      { path: "result.bin", type: "file", mode: 0o644, size: file.length, sha256: digest(file) },
+    ]);
+    const result = await f.upload([f.payload]);
+    expect(await fs.readlink(path.join(result.stagingRoot, "first"))).toBe("result.bin");
+    expect(await fs.readFile(path.join(result.stagingRoot, "first"))).toEqual(file);
+  });
+
   it("accepts a framed upload without a declared content length", async () => {
     const f = fixture();
     const result = await f.upload([f.payload], null);
@@ -141,7 +190,6 @@ describe("workspace upload byte stream", () => {
   it("uploads and applies a result larger than the former total byte limit", async () => {
     const local = temporary.make("workspace-large-upload-local-");
     const chunk = Buffer.alloc(1024 * 1024, 0x61);
-    // Exercise the upload size limit without generating a 540 MiB Git text patch.
     chunk[0] = 0;
     const chunks = Array.from({ length: 60 }, () => chunk);
     const fileBytes = chunks.length * chunk.length;
@@ -208,7 +256,6 @@ describe("workspace upload byte stream", () => {
               outcome === "decode outage" ? "overloaded" : "unavailable",
             );
       vi.spyOn(manifestWorker, "parseWorkspaceManifestPair").mockImplementationOnce(async () => {
-        // The failure is already settled when the reader observes the later abort.
         if (outcome !== "decode outage") {
           queueMicrotask(() => controller.abort(reason));
         }

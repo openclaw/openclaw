@@ -5,7 +5,6 @@ import { withSetupSecretEgress } from "openclaw/plugin-sdk/secret-egress-runtime
 import type { SecretRef } from "openclaw/plugin-sdk/secret-ref-runtime";
 import { runCrabboxProcess } from "./crabbox-process.js";
 import type { LeaseCommandContext } from "./crabbox-worker-command.js";
-import { runCrabboxCommand } from "./crabbox-worker-command.js";
 import { assertCrabboxLeaseId, parseCrabboxProfile } from "./crabbox-worker-profile.js";
 
 const UPSTREAM_PROXY_ENV = "CRABBOX_SETUP_PROXY";
@@ -17,14 +16,10 @@ function quote(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
-export async function assertCrabboxSetupEgressSupport(params: {
-  binary: string;
+export function assertCrabboxSetupEgressTarget(params: {
   target: string;
-  assertCurrent: () => void;
-  signal?: AbortSignal;
   projectPrepared?: boolean;
-}): Promise<void> {
-  params.assertCurrent();
+}): void {
   if (params.target !== "linux") {
     throw new Error("Setup secrets require a coordinator-owned Linux lease; select Linux");
   }
@@ -32,22 +27,6 @@ export async function assertCrabboxSetupEgressSupport(params: {
     throw new WorkerProviderError(
       "Protected repository setup requires a prepared Linux workspace; configure or select a machine class before retrying",
     );
-  }
-  const help = await runCrabboxCommand({
-    ...params,
-    action: "setup egress preflight",
-    args: ["egress", "run", "--help"],
-    timeoutMs: 30_000,
-  });
-  params.assertCurrent();
-  const output = `${help.stdout}\n${help.stderr}`;
-  if (
-    help.termination !== "exit" ||
-    help.code !== 0 ||
-    !/(?:^|\n)\s+-{1,2}allow-public-destinations(?:\s|$)/u.test(output) ||
-    !/(?:^|\n)\s+-{1,2}upstream-proxy-env(?:\s|$)/u.test(output)
-  ) {
-    throw new Error("Setup secrets require native egress; update Crabbox to 0.79.2 or newer");
   }
 }
 
@@ -64,11 +43,8 @@ export function createCrabboxSetupCommandRunner(params: {
     const binary = await params.resolveBinary(profile.binary, command.signal);
     const createScript = (env?: Record<string, string>) =>
       `set -eu\ncd -- ${quote(command.workspaceDir)}\nexport HOME=${quote(command.homeDir)}\nnode -e ${quote(command.createScript(env))}`;
-    await assertCrabboxSetupEgressSupport({
-      binary,
+    assertCrabboxSetupEgressTarget({
       target: profile.target,
-      assertCurrent: command.assertCurrent,
-      signal: command.signal,
     });
     return await runCrabboxSetupEgress({
       binary,

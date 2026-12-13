@@ -101,13 +101,13 @@ suite.define(() => {
           await context.setOffline(true);
           await expect
             .poll(() => page.locator(".login-gate__body").textContent(), { timeout: 20_000 })
-            .toContain("Connection interrupted. Retrying with the same code");
+            .toContain("Couldn’t check for approval. Retrying with the same code.");
           expect(await page.locator(".login-gate__command").textContent()).toContain(withdrawnCode);
           await capture(page, "after-mobile-reconnecting");
           await page.getByRole("button", { name: "Cancel", exact: true }).click();
           await expect
             .poll(() => page.locator(".login-gate__body").textContent())
-            .toContain("Could not confirm cancellation");
+            .toContain("Your pairing request might still be open or already approved.");
           expect(await page.locator(".login-gate__command").textContent()).toContain(withdrawnCode);
           await capture(page, "after-mobile-cancel-offline");
           await context.setOffline(false);
@@ -145,7 +145,7 @@ suite.define(() => {
         await page.getByRole("button", { name: "Cancel", exact: true }).click();
         await expect
           .poll(() => page.locator(".login-gate__body").textContent())
-          .toContain("This browser was already approved. Cancel did not revoke its access.");
+          .toContain("The pairing request was already approved, so Cancel didn’t remove access.");
         await capture(page, "after-desktop-approval-wins-cancel");
         await page.unroute("**/browser-pair/collect");
         await page.getByRole("button", { name: "Continue", exact: true }).click();

@@ -235,14 +235,8 @@ it.each([missingPath, "setup.txt"])("recovers a linked read of %s", async (path)
 it.each([
   ["read", "file contents", "BUG-TOOL-DID-NOT-FAIL"],
   ["read", "EACCES: permission denied", "The requested file could not be read: EACCES. READ-END"],
-  [
-    "dispatch_action",
-    JSON.stringify({
-      tool: { id: "read" },
-      result: { isError: true, content: [{ type: "text", text: readDiagnostic }] },
-    }),
-    "The requested file could not be read: ENOENT. READ-END",
-  ],
+  // dispatch_action returns the target's own output.
+  ["dispatch_action", readDiagnostic, "The requested file could not be read: ENOENT. READ-END"],
 ])("uses the latest %s receipt during recovery: %s", async (wireTool, output, expected) => {
   const server = await startMockServer();
   const retry = outputToolCall(

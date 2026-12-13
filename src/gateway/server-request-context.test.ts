@@ -1,7 +1,3 @@
-/**
- * Gateway request context construction tests.
- */
-
 import { writeFileSync } from "node:fs";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -295,6 +291,7 @@ describe("createGatewayRequestContext", () => {
         throw new Error("unused");
       }),
       list: vi.fn(() => []),
+      listClosedPermanent: vi.fn(() => []),
       listWorkerPortals: vi.fn(() => []),
       close: vi.fn(async () => {}),
       closeWorkerPortals: vi.fn(async () => {}),

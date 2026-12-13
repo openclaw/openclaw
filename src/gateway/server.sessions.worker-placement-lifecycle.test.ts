@@ -39,7 +39,6 @@ const { createSessionStoreDir, seedActiveMainSession } = setupGatewaySessionsHan
 
 const workerEnvironmentStartupStates: GatewayWorkerEnvironmentStartupState[] = [];
 
-// Track each worker environment owner so database teardown cannot retire it underneath the test.
 async function loadTrackedWorkerEnvironmentStartupState() {
   const startup = await loadGatewayWorkerEnvironmentStartupState();
   workerEnvironmentStartupStates.push(startup);

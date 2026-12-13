@@ -6,32 +6,50 @@ import {
   commitMemoryContent,
   hashMemoryContent,
   MemoryWriteConflictError,
+  readMemoryContent,
   resolveMemoryWritePath,
 } from "./short-term-promotion-memory-write.js";
 
 const openState = vi.hoisted(() => ({
   failInPlaceWriteAfterBytes: null as number | null,
   shortFirstRestoreWrite: false,
+  beforeInPlaceOpen: null as ((filePath: string) => Promise<void>) | null,
+  beforeRename: null as ((filePath: string) => Promise<void>) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const open: typeof actual.open = async (...args) => {
+    const inPlace =
+      args[1] === "r+" ||
+      (typeof args[1] === "number" && (args[1] & actual.constants.O_RDWR) !== 0);
+    if (inPlace && openState.beforeInPlaceOpen) {
+      const beforeOpen = openState.beforeInPlaceOpen;
+      openState.beforeInPlaceOpen = null;
+      await beforeOpen(String(args[0]));
+    }
     const handle = await actual.open(...(args as Parameters<typeof actual.open>));
     const partialBytes = openState.failInPlaceWriteAfterBytes;
-    if (args[1] !== "r+" || partialBytes === null) {
+    if (!inPlace || partialBytes === null) {
       return handle;
     }
     openState.failInPlaceWriteAfterBytes = null;
     let shortWriteArmed = openState.shortFirstRestoreWrite;
     openState.shortFirstRestoreWrite = false;
     const realWrite = handle.write.bind(handle);
+    let failNextWrite = true;
     const failingWriteFile = async (content: string) => {
+      failNextWrite = false;
       const partial = Buffer.from(content, "utf-8").subarray(0, partialBytes);
       await realWrite(partial, 0, partial.length, 0);
       throw Object.assign(new Error("EFBIG: file too large, write"), { code: "EFBIG" });
     };
     const write = async (buffer: Buffer, offset: number, length: number, position: number) => {
+      if (failNextWrite) {
+        failNextWrite = false;
+        await realWrite(buffer, offset, Math.min(length, partialBytes), position);
+        throw Object.assign(new Error("EFBIG: file too large, write"), { code: "EFBIG" });
+      }
       const cappedLength = shortWriteArmed && length > 1 ? Math.floor(length / 2) : length;
       shortWriteArmed = false;
       return await realWrite(buffer, offset, cappedLength, position);
@@ -42,7 +60,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     });
     return handle;
   };
-  return { ...actual, default: { ...actual, open }, open };
+  const rename: typeof actual.rename = async (from, to) => {
+    if (openState.beforeRename) {
+      const beforeRename = openState.beforeRename;
+      openState.beforeRename = null;
+      await beforeRename(String(to));
+    }
+    return await actual.rename(from, to);
+  };
+  return { ...actual, default: { ...actual, open, rename }, open, rename };
 });
 
 // Root ignores directory permissions, so a read-only parent cannot force the
@@ -54,6 +80,8 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   openState.failInPlaceWriteAfterBytes = null;
   openState.shortFirstRestoreWrite = false;
+  openState.beforeInPlaceOpen = null;
+  openState.beforeRename = null;
   while (cleanups.length > 0) {
     await cleanups.pop()?.();
   }
@@ -93,6 +121,63 @@ function commit(
     ...options,
   });
 }
+
+it.runIf(process.platform !== "win32")(
+  "does not read a link substituted after resolving local MEMORY.md",
+  async () => {
+    const memoryPath = await setupMemoryFile(original);
+    const workspaceDir = path.dirname(memoryPath);
+    const outside = path.join(workspaceDir, "..", "outside.md");
+    await fs.writeFile(outside, "outside contents");
+    const resolved = await resolveMemoryWritePath(memoryPath, workspaceDir);
+    await fs.unlink(memoryPath);
+    await fs.symlink(outside, memoryPath);
+
+    await expect(readMemoryContent(resolved, workspaceDir)).rejects.toThrow();
+    expect(await fs.readFile(outside, "utf8")).toBe("outside contents");
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "replaces the workspace entry without following a link swapped at atomic publication",
+  async () => {
+    const memoryPath = await setupMemoryFile(original);
+    const outside = path.join(path.dirname(memoryPath), "..", "outside.md");
+    await fs.writeFile(outside, original);
+    openState.beforeRename = async (target) => {
+      expect(target).toBe(memoryPath);
+      await fs.unlink(memoryPath);
+      await fs.symlink(outside, memoryPath);
+    };
+    const content = `${original}- replacement entry\n`;
+
+    await commit(memoryPath, content);
+    expect(await fs.readFile(outside, "utf8")).toBe(original);
+    expect((await fs.lstat(memoryPath)).isFile()).toBe(true);
+    expect(await fs.readFile(memoryPath, "utf8")).toBe(content);
+  },
+);
+
+it.runIf(process.platform !== "win32" && readOnlyParentRejectsWrites)(
+  "does not follow a link substituted before the in-place fallback opens",
+  async () => {
+    const memoryPath = await setupMemoryFile(original, true);
+    const directory = path.dirname(memoryPath);
+    const outside = path.join(directory, "..", "outside.md");
+    await fs.writeFile(outside, original);
+    openState.beforeInPlaceOpen = async (openedPath) => {
+      expect(openedPath).toBe(memoryPath);
+      await fs.chmod(directory, 0o755);
+      await fs.unlink(memoryPath);
+      await fs.symlink(outside, memoryPath);
+      await fs.chmod(directory, 0o555);
+    };
+
+    await expect(commit(memoryPath, `${original}- replacement entry\n`)).rejects.toThrow();
+    expect(await fs.readFile(outside, "utf8")).toBe(original);
+    expect(await fs.readlink(memoryPath)).toBe(outside);
+  },
+);
 
 it.each(["missing/MEMORY.md", ...(process.platform === "win32" ? [] : ["missing/../MEMORY.md"])])(
   "rejects a memory target whose missing suffix is %s",

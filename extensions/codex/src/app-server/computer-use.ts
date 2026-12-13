@@ -23,7 +23,10 @@ import {
   hasLegacyCodexComputerUseMcpPolicy,
   isLegacyCodexComputerUsePluginDisabled,
   resolveManagedCodexComputerUseConfig,
+  UNIFIED_COMPUTER_USE_PLUGIN,
 } from "./computer-use-unified.js";
+import { readCodexEffectiveConfig, type CodexConfigReadClient } from "./config-layer-policy.js";
+import { DEFAULT_CODEX_COMPUTER_USE_PLUGIN_NAME } from "./config-parsing.js";
 import {
   resolveCodexAppServerRuntimeOptions,
   resolveCodexComputerUseConfig,
@@ -34,15 +37,17 @@ import {
 import { resolveMacOSDesktopCodexBundledMarketplaceCandidates } from "./desktop-app-paths.js";
 import { isManagedCodexDesktopCommand } from "./managed-binary.js";
 import { findCodexMcpServerStatus } from "./mcp-server-status.js";
-import type {
-  CodexAppServerRequestResult,
-  CodexConfigReadResponse,
-  CodexListMcpServerStatusResponse,
-  CodexPluginDetail,
-  CodexPluginListResponse,
-  CodexPluginReadResponse,
-  CodexRequestObject,
-  JsonValue,
+import {
+  isJsonObject,
+  type CodexAppServerRequestResult,
+  type CodexConfigReadResponse,
+  type CodexListMcpServerStatusResponse,
+  type CodexPluginDetail,
+  type CodexPluginListResponse,
+  type CodexPluginReadResponse,
+  type CodexRequestObject,
+  type JsonObject,
+  type JsonValue,
 } from "./protocol.js";
 import { requestCodexAppServerClientJson } from "./request.js";
 import {
@@ -126,6 +131,16 @@ const COMPUTER_USE_MARKETPLACE_NAME_PRIORITY = [
   "openai-curated-remote",
   "local",
 ];
+// Remote installs never appear in config/read; Codex's remote marketplace names
+// (codex-rs/core-plugins/src/remote.rs:100-107 at rust-v0.174.0).
+const REMOTE_MARKETPLACE_NAMES = [
+  "openai-curated-remote",
+  "created-by-me-remote",
+  "workspace-directory",
+  "workspace-shared-with-me",
+  "workspace-shared-with-me-private",
+  "workspace-shared-with-me-unlisted",
+];
 /** Reads Computer Use readiness without installing or mutating app-server state. */
 export async function readCodexComputerUseStatus(
   params: CodexComputerUseSetupParams = {},
@@ -183,6 +198,51 @@ export async function ensureCodexComputerUse(
     throw new CodexComputerUseSetupError(status);
   }
   return status;
+}
+
+/**
+ * Thread config for a run whose tool policy denies `computer`: every installed
+ * Computer Use plugin (configured, legacy and unified, from any marketplace) is
+ * disabled. Sibling plugins that share an MCP server name, such as chrome-internal's
+ * node_repl, stay active because Codex registers servers only for active plugins.
+ * Codex applies `plugins.<id>.enabled` to remote installs too, but those come from
+ * its remote snapshot rather than config, so known marketplaces are always listed.
+ */
+export async function buildCodexComputerUseDeniedThreadConfig(
+  params: Pick<CodexComputerUseSetupParams, "pluginConfig" | "timeoutMs" | "signal"> & {
+    client: CodexConfigReadClient;
+    /** The thread's execution cwd, so project config layers are included. */
+    cwd: string;
+  },
+): Promise<JsonObject> {
+  const config = resolveComputerUseConfig(params);
+  const names = new Set([
+    config.pluginName,
+    DEFAULT_CODEX_COMPUTER_USE_PLUGIN_NAME,
+    UNIFIED_COMPUTER_USE_PLUGIN,
+  ]);
+  const marketplaces = new Set([
+    ...COMPUTER_USE_MARKETPLACE_NAME_PRIORITY,
+    ...REMOTE_MARKETPLACE_NAMES,
+    ...(config.marketplaceName ? [config.marketplaceName] : []),
+  ]);
+  // config/read at the thread cwd adds installs from custom marketplaces, including
+  // plugins a project `.codex/config.toml` enables, that no fixed name covers.
+  const read = await readCodexEffectiveConfig(params.client, params.cwd, {
+    timeoutMs: params.timeoutMs,
+    signal: params.signal,
+  });
+  const installed = isJsonObject(read.config.plugins) ? Object.keys(read.config.plugins) : [];
+  const pluginIds = new Set([
+    // Known marketplaces also cover an install that lands after this read.
+    ...[...names].flatMap((name) =>
+      [...marketplaces].map((marketplace) => `${name}@${marketplace}`),
+    ),
+    ...installed.filter((id) => names.has(id.slice(0, id.lastIndexOf("@")))),
+  ]);
+  return {
+    plugins: Object.fromEntries([...pluginIds].toSorted().map((id) => [id, { enabled: false }])),
+  };
 }
 
 export async function installCodexComputerUse(
@@ -842,4 +902,3 @@ function resolveComputerUseConfig(
     overrides,
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
