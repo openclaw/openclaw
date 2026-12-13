@@ -231,8 +231,26 @@ describe("Slack strict bot mentions", () => {
     test.message.bot_id = "OTHERBOT";
     test.message.user = "UOTHERBOT";
     test.message.text = "/new";
-    expect((await test.prepare())?.ctxPayload.MentionSource).toBe("command_bypass");
+    expect(await test.prepare()).not.toBeNull();
   });
+
+  it.each([false, true])(
+    "does not admit an unmentioned top-level bot command when room mentions are off (strict: %s)",
+    async (strict) => {
+      const test = botFixture({
+        allowBots: "mentions",
+        requireExplicitBotMention: strict,
+        requireMention: false,
+      });
+      test.message.bot_id = "OTHERBOT";
+      test.message.user = "UOTHERBOT";
+      delete test.message.thread_ts;
+      delete test.message.parent_user_id;
+      test.message.text = "/new";
+      expect(await test.prepare()).toBeNull();
+      test.expectDrop("bot-missing-mention");
+    },
+  );
 
   it.each(["reply_to_bot", "bot_thread_participant"])(
     "rejects untagged bots with %s while preserving explicit bots and human follow-ups",

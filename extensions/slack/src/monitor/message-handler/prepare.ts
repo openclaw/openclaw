@@ -789,9 +789,7 @@ export async function prepareSlackMessage(params: {
       },
       policy: {
         isGroup: isRoom,
-        requireMention:
-          shouldRequireMention ||
-          (isBotMessage && allowBotsMode === "mentions" && requireExplicitBotMention),
+        requireMention: shouldRequireMention,
         allowTextCommands,
         hasControlCommand: hasControlCommandInMessage,
         commandAuthorized,
@@ -910,9 +908,15 @@ export async function prepareSlackMessage(params: {
   const matchedImplicitMentionKinds = mentionDecision.matchedImplicitMentionKinds;
 
   if (isBotMessage && allowBotsMode === "mentions") {
+    // Strict bot activation must never add a command bypass. Preserve authorized
+    // commands that the existing implicit mention policy already admitted.
+    const isPreviouslyAdmittedCommand =
+      effectiveWasMentioned && allowTextCommands && hasControlCommandInMessage && commandAuthorized;
     const botMentioned =
       isDirectMessage ||
-      (requireExplicitBotMention ? wasMentioned : effectiveWasMentioned) ||
+      (requireExplicitBotMention
+        ? wasMentioned || isPreviouslyAdmittedCommand
+        : effectiveWasMentioned) ||
       shouldBypassMention;
     if (!botMentioned) {
       return drop("bot-missing-mention");
