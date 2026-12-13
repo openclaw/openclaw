@@ -94,6 +94,7 @@ async function exercise(hold) {
   calls.length = 0;
   assert.deepEqual(await call(), result);
   assert.deepEqual(calls, ["origin"]);
+  return { hold, ms, late: [] };
 }
 
 console.log({ load: loadavg() });
