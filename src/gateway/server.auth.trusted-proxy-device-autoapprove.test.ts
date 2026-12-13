@@ -37,6 +37,7 @@ import {
 } from "../infra/device-pairing.js";
 import { onInternalDiagnosticEvent } from "../infra/diagnostic-events.js";
 import { listSystemPresence } from "../infra/system-presence.js";
+import { rawDataToString } from "../infra/ws.js";
 import { resetLogger, setLoggerOverride } from "../logging.js";
 import { loggingState } from "../logging/state.js";
 import { resolveGatewayClientPlatformIdentity } from "../shared/gateway-client-platform.js";
@@ -1290,7 +1291,7 @@ test("publishes personal node presence only to its owner and admins", async () =
   const presenceFrames = (ws: WebSocket) => {
     const frames: unknown[] = [];
     ws.on("message", (data) => {
-      const frame = JSON.parse(String(data)) as { event?: string; payload?: unknown };
+      const frame = JSON.parse(rawDataToString(data)) as { event?: string; payload?: unknown };
       if (frame.event === "node.presence") {
         frames.push(frame.payload);
       }
@@ -1305,7 +1306,7 @@ test("publishes personal node presence only to its owner and admins", async () =
       deviceIdentityPath: path,
     });
     expect(connected.ok, JSON.stringify(connected)).toBe(true);
-    return connected.payload?.auth?.scopes;
+    return connected.payload;
   };
   const adminFirst = deviceIdentityPath("presence-admin-first");
   const adminFirstId = loadOrCreateDeviceIdentity({ path: adminFirst }).deviceId;
@@ -1335,7 +1336,7 @@ test("publishes personal node presence only to its owner and admins", async () =
             ...READ_WRITE,
             "operator.admin",
           ]),
-        ).toContain("operator.admin");
+        ).toMatchObject({ auth: { scopes: expect.arrayContaining(["operator.admin"]) } });
         const seen = {
           owner: presenceFrames(owner),
           other: presenceFrames(other),
