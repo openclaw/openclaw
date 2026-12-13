@@ -292,7 +292,8 @@ export function createWhatsAppInboundMessageDebouncer(options: {
               attachWhatsAppIngressLifecycle(message, {
                 ...admissionLifecycle,
                 admittedGroupHistory,
-                isReplay: deliveries.some((entry) => entry.turnAdoptionLifecycle?.isReplay),
+                // A mixed row contains live text and must participate in normal eviction.
+                isReplay: orderedEntries.every((entry) => entry.turnAdoptionLifecycle?.isReplay),
                 hasBufferedMentionEdit: replacements.size > 0,
                 saveGroupHistory: batchHistoryWriter(entries, replacements),
               }),

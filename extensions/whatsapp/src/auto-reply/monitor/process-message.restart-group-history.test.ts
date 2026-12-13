@@ -1049,40 +1049,51 @@ describe("WhatsApp queued followup group context across restart", () => {
     },
   );
 
-  it("allows live notes to replace history after a replay no longer mentions the bot", async () => {
-    const options = { groupHistoryLimit: 1 };
-    const cfg = makeGroupConfig(options);
-    const queue = createTestDurableInboundQueue();
-    const seen: Array<string[] | undefined> = [];
-    const first = await startMonitor(
-      { ...cfg, messages: { groupChat: { mentionPatterns: ["@helper"] } } },
-      queue,
-      deferTurns(seen),
-      options,
-    );
-    try {
-      await sendNote(first, "original", "Thursday", 1_700_000_060);
-      await sendNote(first, "question", "@helper Which day?", 1_700_000_061);
-      expect(seen).toEqual([["Thursday"]]);
-    } finally {
-      await first.listener.close();
-    }
-    const { recovered } = await restartAndRecover(cfg, queue, 0, {
-      ...options,
-      afterReplay: async (monitor) => {
-        await vi.waitFor(
-          async () => expect(await queue.listPending({ limit: "all" })).toEqual([]),
-          {
-            timeout: 5_000,
-          },
-        );
-        await waitForClaims(queue, 0);
-        await sendNote(monitor, "correction", "Friday", 1_700_000_062);
-        sendQuestion(monitor, "fresh", "@123 Which day?", 1_700_000_063);
-      },
-    });
-    expect(recovered[0]?.history).toEqual(["Friday"]);
-  });
+  it.each(["after", "during"])(
+    "allows live notes to replace history %s a replay that no longer mentions the bot",
+    async (timing) => {
+      const options = { groupHistoryLimit: 1 };
+      const cfg = makeGroupConfig(options);
+      const queue = createTestDurableInboundQueue();
+      const seen: Array<string[] | undefined> = [];
+      const first = await startMonitor(
+        { ...cfg, messages: { groupChat: { mentionPatterns: ["@helper"] } } },
+        queue,
+        deferTurns(seen),
+        options,
+      );
+      try {
+        await sendNote(first, "original", "Thursday", 1_700_000_060);
+        await sendNote(first, "question", "@helper Which day?", 1_700_000_061);
+        expect(seen).toEqual([["Thursday"]]);
+      } finally {
+        await first.listener.close();
+      }
+      const { recovered } = await restartAndRecover(cfg, queue, 0, {
+        ...options,
+        debounceMs: timing === "during" ? 1_000 : 0,
+        afterReplay: async (monitor) => {
+          if (timing === "during") {
+            await waitForClaims(queue, 1);
+            emitNote(monitor, "correction", "Friday", 1_700_000_062);
+            await waitForClaims(queue, 2);
+            await waitForInboundWorkDrained();
+          } else {
+            await vi.waitFor(
+              async () => expect(await queue.listPending({ limit: "all" })).toEqual([]),
+              { timeout: 5_000 },
+            );
+            await waitForClaims(queue, 0);
+            await sendNote(monitor, "correction", "Friday", 1_700_000_062);
+          }
+          sendQuestion(monitor, "fresh", "@123 Which day?", 1_700_000_063);
+        },
+      });
+      expect(recovered[0]?.history).toEqual([
+        timing === "during" ? "@helper Which day?\nFriday" : "Friday",
+      ]);
+    },
+  );
 
   it.each(["split", "sole", "independent", "same second"])(
     "keeps history for the next mention after a blocked %s replay",
