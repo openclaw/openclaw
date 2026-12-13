@@ -45,30 +45,39 @@ afterEach(async () => {
   await fs.rm(stateDir, { recursive: true, force: true });
 });
 
+async function prepareRun(ctx: MsgContext, opts: GetReplyOptions) {
+  const context = finalizeInboundContext(ctx);
+  const prepared = await prepareReplyRunContext(
+    baseParams({ ctx: context, sessionCtx: context, isNewSession: false, opts }),
+  );
+  if (prepared.kind !== "ready") {
+    throw new Error("Expected prepared reply context");
+  }
+  const envelope = prepared.buildPromptBodies({ prefixedBody: prepared.prefixedBodyBase });
+  const run = createQueueTestRun(
+    {
+      prompt: envelope.prefixedCommandBody,
+      currentInboundContext: envelope.currentInboundContext,
+    },
+    { sessionKey: ctx.SessionKey },
+  );
+  bindQueuedGroupHistory(run, envelope.pendingGroupHistory);
+  return run;
+}
+
+function promptFor(run: FollowupRun) {
+  return buildCurrentInboundPrompt({ context: run.currentInboundContext, prompt: run.prompt });
+}
+
 describe("WhatsApp ingress recovery into model input", () => {
   it("uses only the original sender's correction while a recovered question is queued again", async () => {
     let queued: FollowupRun | undefined;
     let key = "";
     try {
       await requeueWhatsAppQuestion(stateDir, async (ctx, opts, restart) => {
-        const context = finalizeInboundContext(ctx);
-        const prepared = await prepareReplyRunContext(
-          baseParams({ ctx: context, sessionCtx: context, isNewSession: false, opts }),
-        );
-        if (prepared.kind !== "ready") {
-          throw new Error("Expected prepared reply context");
-        }
-        const envelope = prepared.buildPromptBodies({ prefixedBody: prepared.prefixedBodyBase });
-        expect(envelope.currentInboundContext?.text).toContain("The delivery is Thursday.");
+        const run = await prepareRun(ctx, opts);
+        expect(run.currentInboundContext?.text).toContain("The delivery is Thursday.");
         key = ctx.SessionKey!;
-        const run = createQueueTestRun(
-          {
-            prompt: envelope.prefixedCommandBody,
-            currentInboundContext: envelope.currentInboundContext,
-          },
-          { sessionKey: key },
-        );
-        bindQueuedGroupHistory(run, envelope.pendingGroupHistory);
         if (!restart) {
           capturePendingGroupHistory(run);
           return;
@@ -88,14 +97,15 @@ describe("WhatsApp ingress recovery into model input", () => {
       const prompts: string[] = [];
       scheduleFollowupDrain(key, async (run) => {
         consumePendingGroupHistory(run);
-        prompts.push(
-          buildCurrentInboundPrompt({ context: run.currentInboundContext, prompt: run.prompt }),
-        );
+        prompts.push(promptFor(run));
       });
       await queued!.controllerInput!.settlement.promise;
       expect(prompts).toEqual([expect.stringContaining("The delivery is Friday.")]);
       expect(prompts[0]).toContain("Which day @123?");
-      expect(prompts[0]).not.toMatch(/Thursday|Saturday/);
+      expect(prompts[0]).toContain("Dock 7");
+      expect(prompts[0]).toContain("…[omitted]…");
+      expect(prompts[0]).toContain("Bring the receipt.");
+      expect(prompts[0]).not.toMatch(/Thursday|Saturday|Dock 6/);
     } finally {
       clearFollowupQueue(key, "reset");
     }
@@ -113,21 +123,9 @@ describe("WhatsApp ingress recovery into model input", () => {
       const restored = await runWhatsAppIngressRecoveryScenario(
         { stateDir, initialLimit, limit, onlyBob, withEdit },
         async (ctx, opts) => {
-          const context = finalizeInboundContext(ctx);
-          const prepared = await prepareReplyRunContext(
-            baseParams({ ctx: context, sessionCtx: context, isNewSession: false, opts }),
-          );
-          if (prepared.kind !== "ready") {
-            throw new Error("Expected prepared reply context");
-          }
-          const envelope = prepared.buildPromptBodies({ prefixedBody: prepared.prefixedBodyBase });
-          const run = createQueueTestRun({ prompt: envelope.prefixedCommandBody });
-          bindQueuedGroupHistory(run, envelope.pendingGroupHistory);
+          const run = await prepareRun(ctx, opts);
           capturePendingGroupHistory(run);
-          return buildCurrentInboundPrompt({
-            context: envelope.currentInboundContext,
-            prompt: envelope.prefixedCommandBody,
-          });
+          return promptFor(run);
         },
       );
       expect(restored.map(({ id }) => id)).toEqual(["first", "second"]);

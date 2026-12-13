@@ -157,8 +157,16 @@ export type ReasoningStreamPayload = Pick<
 
 type ProgressCallbackResult = boolean | void;
 
+type GroupHistoryPart = Pick<HistoryEntry, "body" | "structuredContext"> & { id?: string };
+
 export type GroupHistorySnapshot = {
-  entries: readonly { line: string; senderIds: readonly string[] }[];
+  entries: readonly {
+    senderIds: readonly string[];
+    sender: string;
+    timestamp?: number;
+    mediaType?: string;
+    parts: GroupHistoryPart[];
+  }[];
   truncated?: true;
 };
 
@@ -176,7 +184,8 @@ export type GetReplyOptions = {
     senders: WeakMap<HistoryEntry, readonly string[]>;
     includesSender: (senderIds: readonly string[]) => boolean;
     capture?: (snapshot: GroupHistorySnapshot) => Promise<void>;
-    restored?: GroupHistorySnapshot;
+    parts?: (entry: HistoryEntry) => readonly GroupHistoryPart[] | undefined;
+    restored?: { entries: HistoryEntry[]; truncated?: true };
   };
   providerReviewAcknowledgment?: import("../sessions/provider-review.js").ProviderReviewAcknowledgment;
   groupThreadReplyFormatter?: (

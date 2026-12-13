@@ -1,7 +1,7 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CurrentInboundPromptContext } from "../../agents/internal-runtime-context.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSessionGoalDisplayState } from "../../config/sessions/goals.js";
@@ -12,10 +12,11 @@ import { buildDeliveryFormatPrompt } from "../../infra/outbound/delivery-format-
 import { readUserProfileGitHubIdentity } from "../../state/user-profile-list.js";
 import type { EnvelopeFormatOptions } from "../envelope.js";
 import { formatAgentEnvelopeTimestamp } from "../envelope.js";
-import type { GetReplyOptions } from "../get-reply-options.types.js";
+import type { GetReplyOptions, GroupHistorySnapshot } from "../get-reply-options.types.js";
 import { getRequesterProfile } from "../requester-profile.js";
 import type { TemplateContext } from "../templating.js";
 import {
+  MAX_CONTEXT_JSON_STRING_CHARS,
   formatContextJson,
   formatContextJsonBlock,
   selectInboundHistoryContext,
@@ -185,6 +186,51 @@ function formatChatWindowTimestamp(
   envelope?: EnvelopeFormatOptions,
 ): string | undefined {
   return formatConversationTimestamp(value, envelope)?.replace(/^[A-Z][a-z]{2} /, "");
+}
+
+type HistoryPart = GroupHistorySnapshot["entries"][number]["parts"][number];
+
+function snapshotHistoryParts(parts: readonly HistoryPart[]): HistoryPart[] {
+  const bodies = parts.map(({ body }) => sanitizePromptBody(body) ?? "");
+  const length = bodies.reduce((sum, text) => sum + text.length + 1, -1);
+  const marker = "…[omitted]…";
+  const available = MAX_CONTEXT_JSON_STRING_CHARS - marker.length;
+  const head = Math.floor(available * 0.6);
+  const tail = length - (available - head);
+  let offset = 0;
+  let remaining = MAX_CONTEXT_JSON_STRING_CHARS;
+  return parts.flatMap(({ id, structuredContext }, i) => {
+    const text = bodies[i]!;
+    const start = offset;
+    offset += text.length + 1;
+    const body =
+      parts.length === 1 || length <= MAX_CONTEXT_JSON_STRING_CHARS
+        ? text
+        : truncateUtf16Safe(text, Math.max(0, head - start)) +
+          (start <= head && offset > head ? marker : "") +
+          sliceUtf16Safe(text, Math.max(0, tail - start));
+    const sanitized = sanitizeTranscriptText(body, "body") ?? "";
+    const bounded =
+      parts.length === 1
+        ? truncateBodyHeadTail(sanitized)
+        : truncateUtf16Safe(sanitized, remaining);
+    if (parts.length > 1 && !bounded && !structuredContext?.length) {
+      return [];
+    }
+    remaining -= bounded.length + 1;
+    return [
+      {
+        id: sanitizeTranscriptText(id) === id ? id : undefined,
+        body: bounded,
+        structuredContext: structuredContext?.map(({ label, type, source, payload }) => ({
+          label: sanitizeTranscriptText(label) ?? "",
+          type: sanitizeTranscriptText(type),
+          source: sanitizeTranscriptText(source),
+          payload: JSON.parse(formatContextJson(payload ?? null)) as unknown,
+        })),
+      },
+    ];
+  });
 }
 
 function formatChatWindowMessage(
@@ -573,18 +619,20 @@ export function buildInboundUserContext(
         }
       : undefined;
   let historyLines: string[] = [];
+  let history = boundedHistory;
   let restoredTruncated = false;
   const restored = !hasHistory ? pending?.restored : undefined;
   if (restored && pendingGroupHistory && pending && window !== undefined) {
-    const visible = restored.entries.filter(({ senderIds }) => pending.includesSender(senderIds));
-    const selected = window > 0 ? visible.slice(-window) : [];
+    const visible = restored.entries.filter(
+      (entry) => pending.senders.has(entry) && pending.includesSender(pending.senders.get(entry)!),
+    );
+    history = window > 0 ? visible.slice(-window) : [];
     restoredTruncated = window > 0 && (restored.truncated || visible.length > window);
-    pendingGroupHistory.own = selected;
     pendingGroupHistory.ownTruncated = restoredTruncated || undefined;
-    pendingGroupHistory.spare = Math.max(0, window - selected.length);
-    historyLines = selected.map(({ line }) => line);
-  } else if (boundedHistory.length > 0 && !chatWindowCoversHistory) {
-    historyLines = boundedHistory.flatMap((entry, index) => {
+    pendingGroupHistory.spare = Math.max(0, window - history.length);
+  }
+  if (history.length > 0 && !chatWindowCoversHistory) {
+    historyLines = history.flatMap((entry, index) => {
       const mediaTypes = [
         ...new Set(
           entry.media?.flatMap((media) => {
@@ -616,17 +664,27 @@ export function buildInboundUserContext(
         return line + " " + formatContextJson(context);
       };
       const line = formatLine(entry.body);
-      if (
-        line &&
-        pendingGroupHistory &&
-        pending &&
-        window &&
-        index >= boundedHistory.length - window
-      ) {
+      if (line && pendingGroupHistory && pending && window && index >= history.length - window) {
+        const senderIds = pending.senders.get(entry)!;
         pendingGroupHistory.own.push({
           line,
+          senderIds,
           ...(pending.retainQueuedRows && { editable: { entry, format: formatLine } }),
-          senderIds: pending.senders.get(entry)!,
+          snapshot: (readBody) => ({
+            senderIds,
+            sender: sanitizeTranscriptText(entry.sender) ?? "unknown sender",
+            timestamp: entry.timestamp,
+            mediaType: sanitizeTranscriptText(mediaTypes.join(", ")),
+            parts: snapshotHistoryParts(
+              pending.parts?.(entry) ?? [
+                {
+                  id: entry.messageId,
+                  body: readBody?.(entry) ?? entry.body,
+                  structuredContext: entry.structuredContext,
+                },
+              ],
+            ),
+          }),
         });
       }
       return line ? [line] : [];

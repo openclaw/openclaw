@@ -503,9 +503,9 @@ export async function processMessage(params: {
                       historyVisibility.authDir,
                       inbound.message.inboundHistory ?? [],
                       visibleRows,
+                      admittedGroupHistory,
                     ),
                     limit: historyLimit,
-                    restored: admittedGroupHistory,
                     capture: ingressHistory
                       ? (history) => {
                           const checkpoint = ingressHistory.capture(

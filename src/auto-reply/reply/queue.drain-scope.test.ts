@@ -33,34 +33,33 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
   const changes = new Map<string, string>();
-  let capturedHistory: GroupHistorySnapshot | undefined;
+  let captured: GroupHistorySnapshot | undefined;
   let notifyEdit: (() => void) | undefined;
-  const makeRequest = (
-    senderId: string,
-    bodies: string[],
-    limit: number,
-    restoredHistory?: GroupHistorySnapshot,
-  ) => {
-    const entries = bodies.map((captured) => ({
+  const makeRequest = (senderId: string, bodies: string[], limit: number, recovered = false) => {
+    const entries = bodies.map((original) => ({
       sender: "Room",
       get body() {
-        return changes.get(captured) ?? captured;
+        return changes.get(original) ?? original;
       },
     }));
     const { text, pendingGroupHistory } = buildInboundUserContext(
-      { ChatType: "group", ReplyToBody: "quote-" + senderId, InboundHistory: entries },
+      {
+        ChatType: "group",
+        ReplyToBody: "quote-" + senderId,
+        InboundHistory: recovered ? [] : entries,
+      },
       undefined,
       undefined,
       {
         owner,
         key,
-        rowCount: entries.length,
+        rowCount: recovered ? 0 : entries.length,
         senders: new WeakMap(entries.map((e) => [e, [e.body]])),
         limit,
-        restored: restoredHistory,
+        restored: recovered ? { entries, truncated: true } : undefined,
         includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
         capture: async (history) => {
-          capturedHistory = history;
+          captured = history;
         },
         ...((senderId === "Alice" || editable) && {
           retainQueuedRows: (_pending, _until, onEdit?: () => void) => {
@@ -91,10 +90,7 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
     return run;
   };
   const evicted = restored
-    ? makeRequest("Alice", [], 1, {
-        entries: [{ line: "Room: quiet", senderIds: ["quiet"] }],
-        truncated: true,
-      })
+    ? makeRequest("Alice", ["quiet"], 1, true)
     : makeRequest("Alice", ["too-old", "quiet", "hidden"], 3);
   const survivor = makeRequest("Bob", ["newest"], 2);
   const disposition = vi.fn();
@@ -140,14 +136,13 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
         ? /messages omitted[\s\S]*Room: changed A[\s\S]*Room: changed B/
         : /messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/,
     );
-    expect(capturedHistory?.entries.map(({ line }) => line).join("\n")).toMatch(
-      editable ? /Room: changed A[\s\S]*Room: changed B/ : /Room: quiet[\s\S]*Room: newest/,
-    );
-    expect(JSON.stringify(capturedHistory)).not.toMatch(
-      /too-old|hidden|quote-|ask-|preceding turn/,
-    );
-    expect(capturedHistory?.entries).toHaveLength(2);
-    expect(capturedHistory?.truncated).toBe(true);
+    expect(captured?.entries.map(({ sender, parts }) => [sender, parts[0]?.body])).toEqual([
+      ["Room", editable ? "changed A" : "quiet"],
+      ["Room", editable ? "changed B" : "newest"],
+    ]);
+    expect(JSON.stringify(captured)).not.toMatch(/too-old|hidden|quote-|ask-|preceding turn/);
+    expect(captured?.entries).toHaveLength(2);
+    expect(captured?.truncated).toBe(true);
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
     expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);

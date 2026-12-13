@@ -481,7 +481,9 @@ describe("processMessage inbound context", () => {
     using empty = snapshotGroupHistory(new Map(), "group", true);
     expect(empty?.entries).toEqual([]);
     const saved = {
-      entries: [{ line: "Alice: retained history", senderIds: ["+15550002222"] }],
+      entries: [
+        { sender: "Alice", parts: [{ body: "retained history" }], senderIds: ["+15550002222"] },
+      ],
     };
     for (const scenario of [
       { enabled: true, limit: 20, recovered: true },

@@ -12,6 +12,7 @@ import {
   identitiesOverlap,
   type WhatsAppReplyContext,
 } from "../../identity.js";
+import type { GroupHistorySnapshot } from "../../inbound/durable-receive.js";
 import type {
   AdmittedWebInboundMessage,
   WhatsAppGroupText,
@@ -41,6 +42,7 @@ export function groupHistoryScope(
   authDir: string | undefined,
   entries: HistoryEntry[],
   visible: ReturnType<typeof resolveVisibleWhatsAppGroupHistory>,
+  saved?: GroupHistorySnapshot,
 ) {
   const scope = JSON.stringify([key, authDir]);
   let owner = historyOwners.get(histories);
@@ -49,16 +51,38 @@ export function groupHistoryScope(
     historyOwners.set(histories, owner);
   }
   const { id, sources, windows } = owner;
-  const senders = new WeakMap(
-    entries.map((entry, i) => {
-      sources.set(entry, visible[i]!.entry);
-      return [entry, visible[i]!.senderIds] as const;
-    }),
-  );
+  const senders = new WeakMap<HistoryEntry, readonly string[]>();
+  function bind(entry: HistoryEntry, source: GroupHistoryEntry, senderIds: readonly string[]) {
+    sources.set(entry, source);
+    senders.set(entry, senderIds);
+    return entry;
+  }
+  entries.forEach((entry, i) => bind(entry, visible[i]!.entry, visible[i]!.senderIds));
+  const restored = saved?.entries.map(({ sender, timestamp, mediaType, parts, senderIds }) => {
+    const entry = {
+      sender,
+      timestamp,
+      messageId: parts.at(-1)?.id,
+      media: mediaType ? [{ contentType: mediaType }] : undefined,
+      ...joinGroupText(parts),
+    };
+    return bind(
+      entry,
+      {
+        ...entry,
+        batchedMessages: parts.map((part) => ({ ...part })),
+        senderJid: senderIds.find((value) => value.includes("@")),
+        senderE164: senderIds.find((value) => value.startsWith("+")),
+      },
+      senderIds,
+    );
+  });
   return {
     owner: id,
     key: scope,
     senders,
+    restored: restored && { entries: restored, truncated: saved?.truncated },
+    parts: (entry: HistoryEntry) => sources.get(entry)?.batchedMessages,
     retainQueuedRows(pending: PendingWindow, until: AbortSignal, onEdit?: () => void) {
       const active = windows.get(scope) ?? new Map<PendingWindow, (() => void) | undefined>();
       windows.set(scope, active);

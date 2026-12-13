@@ -47,7 +47,12 @@ export function bindReplyOperationQueueDisposition(
   };
 }
 
-type QuietGroupRow = GroupHistorySnapshot["entries"][number] & {
+type QuietGroupRow = {
+  line: string;
+  senderIds: readonly string[];
+  snapshot?: (
+    readBody?: (entry: HistoryEntry) => string,
+  ) => GroupHistorySnapshot["entries"][number];
   editable?: { entry: HistoryEntry; format: (body: string) => string | undefined };
 };
 export type QueuedGroupHistory = Pick<

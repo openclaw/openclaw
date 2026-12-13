@@ -35,6 +35,13 @@ const message = (
   message: content,
 });
 
+function createQueue(stateDir: string) {
+  return createChannelIngressQueueForTests<
+    Parameters<WhatsAppDurableInboundQueue["enqueue"]>[1],
+    WhatsAppIngressMetadata
+  >({ channelId: "whatsapp", accountId: "acct", stateDir });
+}
+
 export async function runWhatsAppIngressRecoveryScenario(
   options: {
     stateDir: string;
@@ -52,10 +59,7 @@ export async function runWhatsAppIngressRecoveryScenario(
   const restored: Array<{ id?: string; prompt: string }> = [];
   let recovering = false;
   const onError = vi.fn();
-  const queue = createChannelIngressQueueForTests<
-    Parameters<WhatsAppDurableInboundQueue["enqueue"]>[1],
-    WhatsAppIngressMetadata
-  >({ channelId: "whatsapp", accountId: "acct", stateDir: options.stateDir });
+  const queue = createQueue(options.stateDir);
   const debouncer = createWhatsAppInboundMessageDebouncer({
     resolveDebounceMs: () => 60_000,
     markRead: async () => {},
@@ -98,6 +102,7 @@ export async function runWhatsAppIngressRecoveryScenario(
                 entry,
                 senderIds: [entry.sender === "Alice" ? alice : bob],
               })),
+              admitted,
             ),
             limit: recovering ? options.limit : options.initialLimit,
             rowCount: entries.length,
@@ -110,7 +115,6 @@ export async function runWhatsAppIngressRecoveryScenario(
                 },
                 ids,
               ),
-            restored: admitted,
             capture: (snapshot) => checkpoint.capture(sessionKey, snapshot),
           },
         },
@@ -232,10 +236,7 @@ export async function requeueWhatsAppQuestion(
   stateDir: string,
   enqueue: (ctx: MsgContext, opts: GetReplyOptions, restart: boolean) => Promise<void>,
 ) {
-  const queue = createChannelIngressQueueForTests<
-    Parameters<WhatsAppDurableInboundQueue["enqueue"]>[1],
-    WhatsAppIngressMetadata
-  >({ channelId: "whatsapp", accountId: "default", stateDir });
+  const queue = createQueue(stateDir);
   const group = "123@g.us";
   const inbound = (id: string, body: string, sender = "111", isEdit = false) =>
     createTestWebInboundMessage({
@@ -282,6 +283,16 @@ export async function requeueWhatsAppQuestion(
       monitor.start();
       if (!restart) {
         await handler(inbound("note", "The delivery is Thursday."));
+        const receipt = `${"a".repeat(1_500)}omitted-middle${"z".repeat(1_000)} Bring the receipt.`;
+        const folded = inbound("receipt", `Dock 6\n${receipt}`);
+        folded.group = {
+          ...folded.group,
+          batchedMessages: [
+            { id: "dock", body: "Dock 6" },
+            { id: "receipt", body: receipt },
+          ],
+        };
+        await handler(folded);
         await monitor.admit({
           message: {
             key: { remoteJid: group, id: "ask" },
@@ -292,8 +303,14 @@ export async function requeueWhatsAppQuestion(
       }
       await monitor.waitForIdle();
       expect(onError).not.toHaveBeenCalled();
-      expect(await queue.listClaims()).toHaveLength(1);
+      const claims = await queue.listClaims();
+      expect(claims).toHaveLength(1);
+      const saved = Object.values(claims[0]!.metadata!.groupHistory!)[0]!.entries[1]!;
+      const text = saved.parts.map((part) => part.body).join("\n");
+      expect(text.length).toBeLessThanOrEqual(2_000);
+      expect(text).not.toContain("omitted-middle");
       if (restart) {
+        await handler(inbound("dock", "Dock 7", "111", true));
         await handler(inbound("note", "The delivery is Friday.", "111", true));
         await handler(inbound("note", "The delivery is Saturday.", "222", true));
       }

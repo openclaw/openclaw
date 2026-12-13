@@ -36,9 +36,9 @@ export type WhatsAppIngressAdmission = Omit<WhatsAppDurableInboundPayload, "mess
   message: WAMessage;
 };
 
-type GroupHistorySnapshot = NonNullable<
-  NonNullable<GetReplyOptions["pendingGroupHistory"]>["restored"]
->;
+export type GroupHistorySnapshot = Parameters<
+  NonNullable<NonNullable<GetReplyOptions["pendingGroupHistory"]>["capture"]>
+>[0];
 
 export type WhatsAppIngressMetadata = {
   groupHistory?: Record<string, GroupHistorySnapshot>;
