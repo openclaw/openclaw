@@ -31,6 +31,7 @@ export async function resolveDmAllowAuditState(params: {
     dmPolicy: params.dmPolicy,
   });
   const normalizeEntry = params.normalizeEntry ?? ((value: string) => value);
+  let groupWildcard = false;
   const expandGroups = () => {
     const { accessGroups, provider, classifyEntryAuthentication, nameMatchingEnabled } = params;
     if (accessGroups != null && !isPlainObject(accessGroups)) {
@@ -43,12 +44,12 @@ export async function resolveDmAllowAuditState(params: {
         expanded.push(entry);
         continue;
       }
-      const group = accessGroups?.[name];
-      if (!group) {
+      if (!Object.hasOwn(accessGroups ?? {}, name)) {
         continue;
       }
+      const group = accessGroups?.[name];
       const memberMap = isPlainObject(group) && group.type === "message.senders" && group.members;
-      if (!Object.hasOwn(accessGroups ?? {}, name) || !isPlainObject(memberMap)) {
+      if (!isPlainObject(memberMap)) {
         return configAllowFrom;
       }
       const lists = ["*", provider].map((key) => (key in memberMap ? memberMap[key] : []));
@@ -57,11 +58,13 @@ export async function resolveDmAllowAuditState(params: {
         return configAllowFrom;
       }
       const members = normalizeStringEntries(entries);
-      if (members.some((value) => value === "*" || normalizeEntry(value).trim() === "*")) {
+      const allBlank = entries.length > 0 && members.length === 0;
+      if (allBlank || members.some((raw) => raw !== "*" && normalizeEntry(raw).trim() === "*")) {
         return configAllowFrom;
       }
       expanded.push(members);
     }
+    groupWildcard = expanded.some((entry) => Array.isArray(entry) && entry.includes("*"));
     const minimum = minimumIdentifierAuthenticationFrom({
       mutableIdentifierMatching: nameMatchingEnabled ? "enabled" : "disabled",
     });
@@ -69,8 +72,11 @@ export async function resolveDmAllowAuditState(params: {
       typeof entry === "string"
         ? [entry]
         : entry.filter((value) => {
-            const authentication = classifyEntryAuthentication?.(value);
-            return !authentication || meetsIdentifierAuthentication(authentication, minimum);
+            if (value === "*" || !classifyEntryAuthentication) {
+              return true;
+            }
+            const authentication = classifyEntryAuthentication(value);
+            return authentication ? meetsIdentifierAuthentication(authentication, minimum) : false;
           }),
     );
   };
@@ -85,6 +91,7 @@ export async function resolveDmAllowAuditState(params: {
   const admittedPrincipals = Array.from(new Set([...normalizedCfg, ...normalizedStore]));
   return {
     hasWildcard,
+    groupWildcard,
     admittedPrincipals,
   };
 }

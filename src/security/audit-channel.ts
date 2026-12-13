@@ -245,7 +245,7 @@ export async function collectChannelSecurityFindingsCore(params: {
       classifyEntryAuthentication: input.classifyEntryAuthentication,
       nameMatchingEnabled: input.nameMatchingEnabled,
     });
-    const { hasWildcard } = auditState;
+    const { hasWildcard, groupWildcard, admittedPrincipals } = auditState;
 
     if (input.dmPolicy === "open") {
       const allowFromKey = `${input.allowFromPath}allowFrom`;
@@ -256,7 +256,7 @@ export async function collectChannelSecurityFindingsCore(params: {
         detail: `${policyPath}="open" allows anyone to DM the bot.`,
         remediation: `Use pairing/allowlist; if you really need open DMs, check that ${allowFromKey} includes "*".`,
       });
-      if (!hasWildcard) {
+      if (!hasWildcard && !groupWildcard) {
         findings.push({
           checkId: `channels.${input.provider}.dm.open_invalid`,
           severity: "warn",
@@ -276,7 +276,7 @@ export async function collectChannelSecurityFindingsCore(params: {
       return auditState;
     }
 
-    if (input.dmPolicy !== "open" && auditState.admittedPrincipals.length === 0) {
+    if (input.dmPolicy !== "open" && !groupWildcard && admittedPrincipals.length === 0) {
       findings.push({
         checkId: `channels.${input.provider}.dm.locked`,
         severity: "info",
@@ -409,9 +409,10 @@ export async function collectChannelSecurityFindingsCore(params: {
         });
         if (dmPolicy.policy !== "disabled") {
           const dmRouting = plugin.security.dmRouting;
+          const hasWildcard = auditState.hasWildcard || auditState.groupWildcard;
           const admittedPrincipals = uniqueStrings([
             ...auditState.admittedPrincipals,
-            ...(auditState.hasWildcard
+            ...(hasWildcard
               ? listExactDirectMessageBindingPeerIds({
                   cfg: params.cfg,
                   channel: plugin.id,
@@ -421,10 +422,7 @@ export async function collectChannelSecurityFindingsCore(params: {
           ]);
           // Missing ownership is an audit finding, not an execution request. Keep
           // checking bound principals and sibling accounts without inventing a route.
-          for (const principalId of [
-            ...admittedPrincipals,
-            ...(auditState.hasWildcard ? [undefined] : []),
-          ]) {
+          for (const principalId of [...admittedPrincipals, ...(hasWildcard ? [undefined] : [])]) {
             const principalContext = {
               cfg: params.cfg,
               accountId,
