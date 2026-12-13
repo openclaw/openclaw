@@ -61,6 +61,13 @@ export class GatewayStoredDeviceAuthUnavailableError extends Error {
   }
 }
 
+export class GatewayGrantCeilingUnavailableError extends Error {
+  constructor() {
+    super("stored device grant does not cover the requested scope ceiling");
+    this.name = "GatewayGrantCeilingUnavailableError";
+  }
+}
+
 export class GatewayLocalBackendSharedAuthUnavailableError extends Error {
   constructor(message: string) {
     super(message);

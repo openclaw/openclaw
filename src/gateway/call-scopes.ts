@@ -68,17 +68,12 @@ export async function fitScopesToStoredDeviceGrant(params: {
   scopes: OperatorScope[] | undefined;
   keepRequest: boolean;
   loadGrant: () => Promise<DeviceAuthEntry | null>;
-  /** gateway.remote.edgeAuth: the proxy authenticates, not the stored grant. */
   proxyAuthenticated?: boolean;
 }): Promise<OperatorScope[] | undefined> {
   const { opts, scopes } = params;
   if (!scopes) {
     return scopes;
   }
-  // A ceiling goes out whole only when the device connects by its stored grant
-  // and that grant covers it; otherwise the method's least-privilege scopes go
-  // out, as before the ceiling, so the call never files a scope upgrade and a
-  // shared-secret or proxy session never asks the Gateway to re-mint the token.
   if (opts.grantCeiling === true) {
     const grantedScopes =
       params.keepRequest || params.proxyAuthenticated

@@ -85,11 +85,14 @@ type ApprovePairingGatewayContext = {
   scopes?: OperatorScope[];
 };
 
-// The Gateway shows a non-admin device-token session only its own entries. Ask
-// for admin where the stored grant holds it, so an administrator's CLI sees other
-// devices and their pending requests; a narrower or missing grant keeps the
-// pairing-only request and never files a scope upgrade.
-const LIST_REQUEST = { scopes: [PAIRING_SCOPE, ADMIN_SCOPE], grantCeiling: true };
+const LIST_REQUEST = {
+  scopes: [PAIRING_SCOPE, ADMIN_SCOPE],
+  grantCeiling: true,
+  deviceTokenSession: true,
+};
+const INCOMPLETE_LIST_NOTICE =
+  "Could not load the full device list; showing this device's entries only. Rerun from a session that holds operator.admin to see every device.";
+type PairingListRead = { list: DevicePairingList; incomplete: boolean };
 const OPERATOR_ROLE = "operator";
 const OPERATOR_SCOPE_PREFIX = "operator.";
 
@@ -113,14 +116,60 @@ function redactLocalPairedDevice(device: InfraPairedDevice): PairedDevice {
   };
 }
 
+async function readGatewayPairingList(
+  opts: DevicesRpcOpts,
+  signal?: AbortSignal,
+): Promise<PairingListRead> {
+  const admitted: { method?: string; scopes?: readonly string[] } = {};
+  const list = parseDevicePairingList(
+    await callGatewayCli(
+      "device.pair.list",
+      opts,
+      {},
+      {
+        scopes: [PAIRING_SCOPE],
+        signal,
+        onHelloOk: (hello) => {
+          admitted.method = hello.auth?.method;
+          admitted.scopes = hello.auth?.scopes;
+        },
+      },
+    ),
+  );
+  if (admitted.method !== "device-token" || admitted.scopes?.includes(ADMIN_SCOPE)) {
+    return { list, incomplete: false };
+  }
+  try {
+    const granted: { scopes?: readonly string[] } = {};
+    const full = parseDevicePairingList(
+      await callGatewayCli(
+        "device.pair.list",
+        opts,
+        {},
+        {
+          ...LIST_REQUEST,
+          signal,
+          onHelloOk: (hello) => {
+            granted.scopes = hello.auth?.scopes;
+          },
+        },
+      ),
+    );
+    return { list: full, incomplete: !granted.scopes?.includes(ADMIN_SCOPE) };
+  } catch (error) {
+    signal?.throwIfAborted();
+    const grantLacksAdmin =
+      error instanceof Error && error.name === "GatewayGrantCeilingUnavailableError";
+    return { list, incomplete: !grantLacksAdmin };
+  }
+}
+
 async function listPairingWithFallback(
   opts: DevicesRpcOpts,
   signal?: AbortSignal,
-): Promise<DevicePairingList> {
+): Promise<PairingListRead> {
   try {
-    return parseDevicePairingList(
-      await callGatewayCli("device.pair.list", opts, {}, { ...LIST_REQUEST, signal }),
-    );
+    return await readGatewayPairingList(opts, signal);
   } catch (error) {
     signal?.throwIfAborted();
     const fallback = await resolveLocalPairingFallback(opts, error, signal);
@@ -138,7 +187,7 @@ async function listPairingWithFallback(
     if (opts.json !== true) {
       defaultRuntime.log(theme.warn(fallback.notice));
     }
-    return list;
+    return { list, incomplete: false };
   }
 }
 
@@ -521,9 +570,9 @@ function failDevicesCommand(json: boolean | undefined, ...lines: string[]): void
 }
 
 export async function runDevicesListCommand(opts: DevicesRpcOpts): Promise<void> {
-  let list: DevicePairingList | null;
+  let read: PairingListRead | null;
   try {
-    list = await readUnlessAborted((signal) => listPairingWithFallback(opts, signal));
+    read = await readUnlessAborted((signal) => listPairingWithFallback(opts, signal));
   } catch (error) {
     if (opts.json) {
       const payload = formatGatewayTransportErrorJson(error);
@@ -535,13 +584,17 @@ export async function runDevicesListCommand(opts: DevicesRpcOpts): Promise<void>
     }
     throw error;
   }
-  if (!list) {
+  if (!read) {
     return;
   }
+  const list = read.list;
   const pairedByDeviceId = indexPairedDevices(list.paired);
   if (opts.json) {
-    defaultRuntime.writeJson(list);
+    defaultRuntime.writeJson(read.incomplete ? { ...list, incomplete: true } : list);
     return;
+  }
+  if (read.incomplete) {
+    defaultRuntime.error(theme.warn(INCOMPLETE_LIST_NOTICE));
   }
   if (list.pending.length) {
     const tableWidth = getTerminalTableWidth();
@@ -720,10 +773,18 @@ export async function runDevicesApproveCommand(
   const usingImplicitSelection = !resolvedRequestId || Boolean(opts.latest);
   let selectedRequest: PendingDevice | null = null;
   if (usingImplicitSelection) {
-    pairingList = await readUnlessAborted((signal) => listPairingWithFallback(opts, signal));
-    if (!pairingList) {
+    const read = await readUnlessAborted((signal) => listPairingWithFallback(opts, signal));
+    if (!read) {
       return;
     }
+    if (read.incomplete) {
+      failDevicesCommand(
+        opts.json,
+        "Could not load the full device list, so the latest pending request is unknown. Use a session that holds operator.admin to review and approve it.",
+      );
+      return;
+    }
+    pairingList = read.list;
     selectedRequest = selectLatestPendingRequest(pairingList.pending);
     resolvedRequestId = selectedRequest?.requestId?.trim();
   }
@@ -788,7 +849,7 @@ export async function runDevicesApproveCommand(
   let result: Record<string, unknown> | null;
   let approvalContext: ApprovePairingGatewayContext;
   try {
-    const list = await listPairingWithFallback(opts);
+    const { list } = await listPairingWithFallback(opts);
     const request = findPendingRequestById(list.pending, resolvedRequestId);
     approvalContext = {
       originalRequest: request,

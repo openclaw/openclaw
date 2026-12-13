@@ -28,6 +28,7 @@ import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { VERSION } from "../version.js";
 import {
   GatewayCredentialsRequiredError,
+  GatewayGrantCeilingUnavailableError,
   GatewayLocalBackendSharedAuthUnavailableError,
   GatewayStoredDeviceAuthUnavailableError,
   loadStoredOperatorDeviceAuthToken,
@@ -568,6 +569,10 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       );
     }
   }
+  const deviceTokenCeiling = opts.grantCeiling === true && opts.deviceTokenSession === true;
+  if (deviceTokenCeiling && storedAuth === undefined) {
+    storedAuth = await loadStoredGrant();
+  }
   if (
     (resolvedAuth.mode === "token" || resolvedAuth.mode === "password") &&
     !token &&
@@ -585,10 +590,23 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   const requestScopes = await fitScopesToStoredDeviceGrant({
     opts,
     scopes,
-    keepRequest: explicitScopes || useStoredDeviceAuth || Boolean(token || password),
-    proxyAuthenticated: Boolean(edgeAuthHeaders),
-    loadGrant: async () => storedAuth ?? (await loadStoredGrant()),
+    keepRequest:
+      explicitScopes ||
+      useStoredDeviceAuth ||
+      (Boolean(token || password) && opts.deviceTokenSession !== true),
+    proxyAuthenticated: Boolean(edgeAuthHeaders) && opts.deviceTokenSession !== true,
+    loadGrant: async () =>
+      deviceTokenCeiling ? (storedAuth ?? null) : (storedAuth ?? (await loadStoredGrant())),
   });
+  if (deviceTokenCeiling && requestScopes !== scopes) {
+    throw new GatewayGrantCeilingUnavailableError();
+  }
+  const ceilingToken = deviceTokenCeiling && !token && !password ? storedAuth?.token : undefined;
+  if (deviceTokenCeiling && !token && !password && !ceilingToken) {
+    throw new GatewayStoredDeviceAuthUnavailableError(
+      "stored device grant has no token for the admin read",
+    );
+  }
   const effectiveScopes: OperatorScope[] | undefined =
     requestedStoredDeviceAuth && hasExplicitAuth && opts.requiredStoredDeviceAuthScopes
       ? opts.requiredStoredDeviceAuthScopes
@@ -665,7 +683,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     const client: GatewayClient = new GatewayClient({
       url,
       sshTunnel: bootstrap.sshTunnel,
-      token,
+      token: ceilingToken ?? token,
       password,
       edgeAuthHeaders,
       tlsFingerprint,
