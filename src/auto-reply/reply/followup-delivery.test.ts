@@ -141,6 +141,7 @@ describe("resolveFollowupDeliveryDecision", () => {
     turn.queued.originatingChannel = turn.queued.run.messageProvider = "whatsapp";
     turn.queued.originatingReplyToMode = "batched";
     turn.queued.messageId = "second-message";
+    turn.queued.messageIdChannel = "whatsapp";
     turn.queued.originatingReplyThreading = { implicitCurrentMessage: policy };
     const execution = createSettledExecution(text);
     const decision = await decide(
@@ -159,6 +160,7 @@ describe("resolveFollowupDeliveryDecision", () => {
     turn.queued.originatingChatType = "direct";
     turn.queued.originatingReplyToMode = "first";
     turn.queued.messageId = "1700000000.000002";
+    turn.queued.messageIdChannel = "slack";
     const failure = { text: "Run failed", isError: true };
     const execution = createSettledExecution();
     execution.outcome = { ...execution.outcome, status: "failed", terminalFailurePayload: failure };

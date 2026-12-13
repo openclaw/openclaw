@@ -210,11 +210,12 @@ export async function executePreparedReplyRun(
     },
     entry: preparedSessionState.sessionEntry,
   });
+  const ingressProvider = ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider;
   const messageProvider = resolveOriginMessageProvider({
     originatingChannel: replyRoute.channel,
     // Prefer Provider over Surface for fallback channel identity.
     // Surface can carry relayed metadata while Provider owns reply routing.
-    provider: ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider,
+    provider: ingressProvider,
   });
   const inputProvenance = ctx.InputProvenance ?? sessionCtx.InputProvenance;
   const personalProfileId = opts?.scheduledAutomation
@@ -456,6 +457,7 @@ export async function executePreparedReplyRun(
   const replyThreading = isBareSessionReset
     ? { ...sessionCtx.ReplyThreading, implicitCurrentMessage: "deny" as const }
     : sessionCtx.ReplyThreading;
+  const groupRoundMessageId = groupTurn && groupTurn.round > 1 ? groupTurn.messageId : undefined;
   const followupRun = {
     disableCollectBatching: Boolean(opts?.operatorAuthority?.participationCeiling),
     createChannelCronAuthority,
@@ -476,7 +478,7 @@ export async function executePreparedReplyRun(
     sourceTurnId: resolveReplySourceTurnId({
       sourceTurnId,
       admissionRunId: sourceMessageId,
-      ingressProvider: ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider,
+      ingressProvider,
     }),
     personalBootstrapEligible,
     providerFailureAudience: resolveProviderFailureAudience(command, messageProvider),
@@ -509,10 +511,9 @@ export async function executePreparedReplyRun(
     ...(opts?.onFollowupQueueDisposition
       ? { onQueueDisposition: opts.onFollowupQueueDisposition }
       : {}),
-    messageId:
-      groupTurn && groupTurn.round > 1
-        ? groupTurn.messageId
-        : (sessionCtx.MessageSidFull ?? sessionCtx.MessageSid),
+    messageId: groupRoundMessageId ?? sessionCtx.MessageSidFull ?? sessionCtx.MessageSid,
+    // The coordinator assigns its own message IDs for later rounds.
+    messageIdChannel: groupRoundMessageId ? null : (ingressProvider ?? null),
     summaryLine: baseBodyTrimmedRaw,
     ...(queuedToolsAllow !== undefined ? { toolsAllow: queuedToolsAllow } : {}),
     ...(opts?.disableTools !== undefined ? { disableTools: opts.disableTools } : {}),

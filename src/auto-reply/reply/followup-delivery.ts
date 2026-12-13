@@ -55,7 +55,7 @@ import {
 } from "./followup-delivery-payloads.js";
 import { createFollowupSpeechPreparer } from "./followup-delivery-tts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
-import { resolveOriginMessageProvider } from "./origin-routing.js";
+import { resolveFollowupReplyOrigin, resolveOriginMessageProvider } from "./origin-routing.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, resolveQueueSettings, type FollowupRun } from "./queue.js";
 import { resolveFollowupSourceMessageId } from "./queue/delivery-context.js";
@@ -560,12 +560,8 @@ export async function deliverFollowupDecision(params: {
     }
   };
   let deliveredCrossChannelOrigin = false;
-  const provider = resolveOriginMessageProvider({
-    provider: turn.queued.run.messageProvider,
-  });
-  const origin = resolveOriginMessageProvider({ originatingChannel });
-  const sameChannelOrigin = Boolean(origin && origin === provider);
-  const crossChannelOrigin = Boolean(origin && provider && origin !== provider);
+  const { sameChannelOrigin, crossChannelOrigin, transportCurrentMessageId } =
+    resolveFollowupReplyOrigin(turn.queued);
   const prepareSpeech = createFollowupSpeechPreparer({ turn, defaults, kind });
   // Queued sends follow the chat by key; a deleted chat drops them.
   const sessionGeneration: ChatRef | undefined =
@@ -645,7 +641,7 @@ export async function deliverFollowupDecision(params: {
         requesterSenderUsername: turn.queued.run.senderUsername,
         requesterSenderE164: turn.queued.run.senderE164,
         threadId: turn.queued.originatingThreadId,
-        currentMessageId,
+        currentMessageId: transportCurrentMessageId,
         implicitReply: answerReply,
         cfg: turn.config,
         mirror:

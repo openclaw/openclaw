@@ -124,6 +124,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   };
   /** Provider message ID, when available (for deduplication). */
   messageId?: string;
+  /** Inbound channel that issued messageId, independent of the reply destination. */
+  messageIdChannel?: string | null;
   summaryLine?: string;
   /** Turn-owned tool authority captured before queue ownership transfers. */
   toolsAllow?: string[];
