@@ -39,6 +39,7 @@ import {
   readToolAllowlistIntersection,
   toolPolicyRestrictsTools,
 } from "../agents/tool-policy.js";
+import { listsFixedToolSet } from "../agents/tool-search-config.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
 import { hasSessionControlAuthority } from "../agents/tools/sessions-operator-authority.js";
@@ -413,10 +414,8 @@ async function constructMcpLoopbackTools(
   params.assertCurrent();
   const permissionTools = scoped.permissionTools ?? scoped.tools;
   const allowedTools = resolveAllowedLoopbackHandles(permissionTools, toolsAllow, mode);
-  // A session's loopback lists one tool set; its grant refuses what it omits at call time.
-  // A sessionless grant, or a grant that allows nothing, keeps removing tools.
   const tools =
-    params.admittedRunContext && toolsAllow?.length
+    params.admittedRunContext && toolsAllow?.length && listsFixedToolSet(context.sessionKey)
       ? permissionTools.map((tool) => {
           const allowed = allowedTools.get(tool);
           if (allowed) {
