@@ -280,12 +280,16 @@ export function sweepSessionColdInTransaction(
 
 type ColdBatch = Extract<SessionColdMutationPlan, { kind: "cold-batch" }>;
 
-function readColdBatchProtection(database: Pick<OpenClawAgentDatabase, "db">, plan: ColdBatch) {
+function readColdBatchProtection(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  plan: ColdBatch,
+  assertCurrent?: () => void,
+) {
   const sessionIds = [
     ...plan.prepared.map((item) => item.plan.sessionId),
     ...plan.externalizations.map((item) => item.archive.session_id),
   ];
-  const protectionKeys = readSessionAdmissionProtectionKeys(database, sessionIds);
+  const protectionKeys = readSessionAdmissionProtectionKeys(database, sessionIds, assertCurrent);
   if ([...protectionKeys].some((key) => !plan.protectionKeys.includes(key))) {
     throw new Error("Transcript ownership changed; cold archival was canceled");
   }
@@ -295,15 +299,17 @@ function readColdBatchProtection(database: Pick<OpenClawAgentDatabase, "db">, pl
         plan.beforeMs,
         new Set(plan.liveSessionKeys),
         sessionIds,
+        assertCurrent,
       )
     : new Set<string>();
 }
 
-export function prepareColdBatchCommit(plan: ColdBatch) {
+export function prepareColdBatchCommit(plan: ColdBatch, assertCurrent?: () => void) {
   const revisions = new Map<string, string>();
   const { path } = plan.databaseOptions;
   for (const { archive, chunks } of [...plan.prepared, ...plan.externalizations]) {
     for (const file of chunks.length ? chunks : [archive]) {
+      assertCurrent?.();
       const filename = resolveSessionColdArchivePath(path, file.archive_name);
       revisions.set(filename, sessionColdFileRevision(filename));
       verifyPublishedSessionColdArchive(path, file);
@@ -315,7 +321,9 @@ export function prepareColdBatchCommit(plan: ColdBatch) {
       ? undefined
       : withOpenClawAgentDatabaseReadOnly(
           (database) =>
-            runSqliteReadSnapshotSync(database.db, () => readColdBatchProtection(database, plan)),
+            runSqliteReadSnapshotSync(database.db, () =>
+              readColdBatchProtection(database, plan, assertCurrent),
+            ),
           plan.databaseOptions,
         );
   return (database: OpenClawAgentDatabase) => {
@@ -324,7 +332,7 @@ export function prepareColdBatchCommit(plan: ColdBatch) {
       token !== undefined &&
       token === readSqliteDatabaseWriteTokenForPath(database.path)
         ? opened.value
-        : readColdBatchProtection(database, plan);
+        : readColdBatchProtection(database, plan, assertCurrent);
     for (const [filename, revision] of revisions) {
       if (sessionColdFileRevision(filename) !== revision) {
         throw new Error("Cold archive changed before publication; its SQLite copy was retained");
