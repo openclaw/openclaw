@@ -179,13 +179,19 @@ it.for([1, 2])(
     const maxHistoryChars = 64_000;
     await appendUser("z".repeat(maxHistoryChars) + "Earlier task");
     const opener = await append(openingRequest, images.slice(0, split));
+    const ending = "Final correction";
     const correctionText =
-      "Use these instead".padEnd(10_000, "x") +
-      "Use row 42.".padEnd(split === 1 ? 10_000 : maxHistoryChars - 10_000, "y") +
-      "Final correction";
+      "Use these instead".padEnd(split === 1 ? 10_000 : 70_000, "x") +
+      "Use row 42.".padEnd(10_000 - ending.length, "y") +
+      ending;
     await append(correctionText, images.slice(split), run.runId);
     const { target, binding } = await copyParent();
-    const check = async (order: string, expected: typeof images, retry = false) => {
+    const check = async (
+      order: string,
+      expected: typeof images,
+      retry = false,
+      budget = maxHistoryChars,
+    ) => {
       execute.mockClear();
       const history = await loadCliSessionPromptContext({
         ...context.params,
@@ -208,7 +214,7 @@ it.for([1, 2])(
           retryCaptions: history.retryCaptions,
           prompt: context.params.prompt,
           workspaceDir: dir,
-          maxHistoryChars,
+          maxHistoryChars: budget,
         }),
       );
       context.reusableCliSession = retry
@@ -222,7 +228,7 @@ it.for([1, 2])(
         ?.split("\n```")[0];
       assert(quoted);
       const captions: { content: string }[] = JSON.parse(quoted);
-      const correction = retry ? "Final correction" : "Use these instead";
+      const correction = retry ? ending : "Use these instead";
       if (retry) {
         expect(request.prompt, "earlier caption fits in full").toContain(openingRequest);
       } else {
@@ -230,6 +236,11 @@ it.for([1, 2])(
       }
       if (retry && split === 1) {
         expect(request.prompt, "full correction fits in transcript").toContain(correctionText);
+      } else if (budget > maxHistoryChars) {
+        expect(request.prompt, "oversized correction uses spare history").toContain(
+          correctionText.slice(-10_000) + "\n[Image message 2]",
+        );
+        expect(captions[1]?.content).toContain("Use these instead");
       } else {
         expect(captions[1]?.content).toContain(correction);
       }
@@ -264,6 +275,7 @@ it.for([1, 2])(
       await fs.unlink(images[1]!.path);
       await check("1, 3", [images[0]!, images[2]!]);
       await check("1, 3", [images[0]!, images[2]!], true);
+      await check("1, 3", [images[0]!, images[2]!], true, correctionText.length);
       await Promise.all([fs.unlink(images[0]!.path), fs.unlink(images[2]!.path)]);
       await check("none", []);
       await check("none", [], true);

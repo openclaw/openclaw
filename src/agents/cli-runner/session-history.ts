@@ -232,6 +232,7 @@ export async function prepareCliSessionHistoryInput(
   let freshForkImageContext: string | undefined;
   if (retryCaptions?.length) {
     const captions = retryCaptions.map(({ caption }) => caption);
+    let oversized: { index: number; fromEnd: number } | undefined;
     for (let i = captions.length - 1; i >= 0; i--) {
       const caption = captions[i]!;
       const message = retryCaptions[i]!.message;
@@ -242,10 +243,23 @@ export async function prepareCliSessionHistoryInput(
       const at = end - caption.reference.length;
       const size = tailRaw.length + caption.content.length + 1;
       if (size > tailBudget && size - at + truncationMarker.length + 1 > tailBudget) {
+        oversized ??= { index: i, fromEnd: tailRaw.length - at };
         continue;
       }
       tailRaw = tailRaw.slice(0, at) + caption.content + "\n" + tailRaw.slice(at);
       captions[i] = { ...caption, content: "" };
+    }
+    const remaining = tailBudget - tailRaw.length - "…\n".length;
+    if (oversized && remaining > 0) {
+      const { index, fromEnd } = oversized;
+      const caption = captions[index]!;
+      const suffix = sliceUtf16Safe(caption.content, -remaining);
+      const at = tailRaw.length - fromEnd;
+      tailRaw = tailRaw.slice(0, at) + "…" + suffix + "\n" + tailRaw.slice(at);
+      captions[index] = {
+        ...caption,
+        content: caption.content.slice(0, caption.content.length - suffix.length),
+      };
     }
     freshForkImageContext = renderFreshForkImages(
       markInboundContextLabel(
