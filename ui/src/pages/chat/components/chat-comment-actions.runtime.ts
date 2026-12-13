@@ -119,7 +119,7 @@ export function ChatCommentController(view: {
       deleteComment(attachment.id, detail.focusDelete);
     } else if (detail?.action === "edit" && event.target instanceof HTMLElement) {
       // Opening must not queue a transcript scroll that would dismiss the editor.
-      void editComment(attachment, visiblePin(attachment.id) ?? detail.anchor ?? event.target);
+      void editComment(attachment, detail.anchor ?? event.target);
     }
   };
 
@@ -168,7 +168,7 @@ export function ChatCommentController(view: {
     });
   }
 
-  async function editComment(attachment: CommentAttachment, anchor: HTMLElement) {
+  async function editComment(attachment: CommentAttachment, trigger: HTMLElement) {
     const signal = view.props.readSignal;
     if (!canChange(signal)) {
       return;
@@ -179,6 +179,7 @@ export function ChatCommentController(view: {
     editingId = attachment.id;
     const paneId = view.paneId;
     const sessionKey = view.sessionKey;
+    const anchor = visiblePin(attachment.id) ?? trigger;
     const restoreFocus = (target = anchor) => {
       if (target.isConnected && !target.hidden) {
         focusWithoutTooltip(target);
@@ -247,7 +248,7 @@ export function ChatCommentController(view: {
           },
           onCancel: () => {
             retireEditor();
-            restoreFocus();
+            restoreFocus(trigger);
           },
         },
         () =>

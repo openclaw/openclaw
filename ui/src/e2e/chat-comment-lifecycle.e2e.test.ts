@@ -402,6 +402,10 @@ suite.define(() => {
         await scrollChatThreadToTop(page);
         await button(ui.editor, "Cancel").click();
         await expectFocus(trigger);
+        await trigger.press("Space");
+        await button(preview, "Edit comment 1").click();
+        await input.press("Escape");
+        await expectFocus(trigger);
       },
     );
   });
