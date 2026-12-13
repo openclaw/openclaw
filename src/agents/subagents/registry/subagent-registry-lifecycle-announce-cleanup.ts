@@ -366,6 +366,7 @@ export const startSubagentAnnounceCleanupFlow = (
   const finalizeAnnounceCleanup = async (
     announceOutcome: SubagentAnnounceFlowOutcome,
     continuationElectionResolved = false,
+    durableBracketDecision = false,
   ) => {
     assertPersistenceCurrent();
     if (!context.isCleanupAttemptCurrent(entry, cleanupGeneration)) {
@@ -422,7 +423,7 @@ export const startSubagentAnnounceCleanupFlow = (
       }),
       cleanupGeneration,
       stateContext,
-      { continuationElectionResolved },
+      { continuationElectionResolved, durableBracketDecision },
     );
   };
 
@@ -558,6 +559,7 @@ export const startSubagentAnnounceCleanupFlow = (
   runCleanup(async (releasePreparation) => {
     assertCurrent();
     let continuationElectionResolved = false;
+    let durableBracketDecision = false;
     let announceOutcome: SubagentAnnounceFlowOutcome = hasUnresolvedContinuationElection(entry)
       ? "election_unresolved"
       : "undelivered";
@@ -623,8 +625,11 @@ export const startSubagentAnnounceCleanupFlow = (
                 draft.continuationElectionPending = true;
               });
             },
-            onContinuationElectionResolved: () => {
+            onContinuationElectionResolved: (info) => {
               continuationElectionResolved = true;
+              if (info?.durableBracketDecision) {
+                durableBracketDecision = true;
+              }
             },
             signal: deadline.signal,
             onAccepted: releasePreparation,
@@ -652,7 +657,11 @@ export const startSubagentAnnounceCleanupFlow = (
       }
     }
     assertPersistenceCurrent();
-    await finalizeAnnounceCleanup(announceOutcome, continuationElectionResolved);
+    await finalizeAnnounceCleanup(
+      announceOutcome,
+      continuationElectionResolved,
+      durableBracketDecision,
+    );
   });
   return true;
 };

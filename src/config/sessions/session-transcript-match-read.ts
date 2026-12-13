@@ -41,7 +41,9 @@ export function findTranscriptEventMatchingInDatabase(
   }
   const matchesVisibleFinal =
     match.kind === "visible-final"
-      ? createVisibleAssistantResultEventMatcher(match.runId)
+      ? createVisibleAssistantResultEventMatcher(match.runId, {
+          excludeMirrors: match.excludeMirrors,
+        })
       : undefined;
   const read = (projection?: CurrentTranscriptProjection) => {
     const matches = (event: TranscriptEvent) => {

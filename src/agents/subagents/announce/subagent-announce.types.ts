@@ -50,7 +50,7 @@ export type SubagentAnnounceFlowParams = Omit<
   /** Invoked immediately when a bracket election fails to commit, before any post-election work. */
   onContinuationElectionUnresolved?: () => void | Promise<void>;
   /** Invoked solely when coordinateSubagentContinuation resolves the election. */
-  onContinuationElectionResolved?: () => void;
+  onContinuationElectionResolved?: (info?: { durableBracketDecision?: boolean }) => void;
   /** Suppress requester delivery after coordination (e.g. already-delivered run verifying bracket custody). */
   suppressRequesterPost?: boolean;
   traceparent?: string;

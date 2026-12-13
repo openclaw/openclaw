@@ -1,8 +1,8 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
+import { isDeliveryMirrorAssistantMessage } from "../../../sessions/transcript-visible-record.js";
 import { resolveRawAssistantAnswerParts } from "../../../shared/assistant-answer-text.js";
-import { readTerminalSourceReplyDeliveryMirror } from "../../../shared/chat-message-content.js";
 import { truncateUtf16WithEllipsis } from "../../../shared/text-truncate.js";
 import {
   parseInlineDirectives,
@@ -187,12 +187,36 @@ async function readSubagentRunFinalMessageUsing(
             ...(metadata?.turnTainted === true ? { turnTainted: true as const } : {}),
           }
         : undefined;
-    if (
-      message?.display === true ||
-      isRecord(message?.openclawDeliveryMirror) ||
-      readTerminalSourceReplyDeliveryMirror(message)
-    ) {
-      return { answer: final(extractStoredAssistantText(message)) };
+    if (isDeliveryMirrorAssistantMessage(message)) {
+      // Delivery mirrors supply display text only, never continuationParts. Still look past
+      // the mirror for an earlier genuine raw assistant record so a newer mirror cannot hide
+      // a live continuation bracket for the same run.
+      const rawFound =
+        sessionId && (source || !isIncognitoSessionKey(sessionKey))
+          ? await deps.findTranscriptEvent(
+              { ...scope, sessionId },
+              { kind: "visible-final", runId, excludeMirrors: true },
+              undefined,
+              "subagent-final-answer",
+            )
+          : undefined;
+      assertCurrent?.();
+      const rawMessage = isRecord(rawFound?.event)
+        ? asOptionalObjectRecord(rawFound.event.message)
+        : undefined;
+      const rawAssistant =
+        rawMessage && !isDeliveryMirrorAssistantMessage(rawMessage)
+          ? {
+              content: typeof rawMessage.text === "string" ? rawMessage.text : rawMessage.content,
+              stopReason: rawMessage.stopReason,
+              phase: rawMessage.phase,
+            }
+          : undefined;
+      const rawParts = rawAssistant ? resolveRawAssistantAnswerParts(rawAssistant) : undefined;
+      return {
+        answer: final(extractStoredAssistantText(message)),
+        ...(rawParts?.length ? { continuationParts: rawParts } : {}),
+      };
     }
     const assistant = message && {
       content: typeof message.text === "string" ? message.text : message.content,

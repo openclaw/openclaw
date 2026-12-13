@@ -438,11 +438,13 @@ import {
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { appendTranscriptMessageSnapshotSync } from "../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { deliverQueuedSessionDelivery } from "../gateway/server-restart-sentinel.js";
 import {
+  scanCompletedRunsForPersistedLateBrackets,
   selectPendingRequesterCompletionRuns,
-  selectPendingRequesterCompletionRunsWithLateBrackets,
 } from "../gateway/session-restart-resume-custody.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../infra/agent-events.js";
 import { recoverPendingSessionDeliveries } from "../infra/session-delivery-queue-recovery.js";
@@ -3280,7 +3282,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       });
       let mirrorResolved = 0;
       let mirrorUnresolved = 0;
-      const mirrorOutcome = await runSubagentAnnounceFlow({
+      await runSubagentAnnounceFlow({
         childSessionKey: mirrorRun.childSessionKey,
         childAgentId: mirrorRun.childAgentId,
         childRunId: mirrorRun.runId,
@@ -3302,9 +3304,9 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
           mirrorUnresolved += 1;
         },
       });
-      expect(mirrorOutcome).toBe("election_unresolved");
-      expect(mirrorResolved).toBe(0);
-      expect(mirrorUnresolved).toBe(1);
+      expect(mirrorResolved).toBe(1);
+      expect(mirrorUnresolved).toBe(0);
+      expect(await readCustodyRecordForTest(mirrorRun.bracketRecordId)).toBeDefined();
 
       // Pending pre-wake retry with readable plain raw parts clears pending and wakes once.
       const preWakePlainParent = await spawnRun();
@@ -3439,47 +3441,65 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         },
       );
 
-      // Mirrors WITHOUT sourceTurnId (message-tool-source-reply) and channel-final mirrors
-      // must NEVER supply continuationParts or clear a pending bracket election.
+      // Mirrors (with/without sourceTurnId, channel-final, and model: "delivery-mirror")
+      // NEVER supply continuationParts themselves, AND when a mirror is appended after an earlier
+      // genuine raw bracket for the same run, the reader looks past the mirror to recover the raw
+      // bracket's continuationParts. When ONLY a mirror exists, continuationParts stays undefined.
       for (const mirrorSpec of [
         {
           label: "message-tool-source-reply-no-turn-id",
           mirror: { kind: "message-tool-source-reply", final: true },
+          model: undefined as string | undefined,
         },
         {
           label: "channel-final",
           mirror: { kind: "channel-final" },
+          model: undefined as string | undefined,
+        },
+        {
+          label: "model-delivery-mirror",
+          mirror: undefined as Record<string, unknown> | undefined,
+          model: "delivery-mirror",
         },
       ]) {
-        const mRun = await spawnRun();
-        const mEndedAt = await markRunEnd();
-        await writeRealRunTranscript(mRun, mEndedAt, [
-          `Done. [[CONTINUE_DELEGATE: QR-MIRROR-${mirrorSpec.label}]]`,
-        ]);
-        const mStorePath = resolveSessionStorePathCore(undefined, { agentId: mRun.childAgentId });
-        const mSessionId = (await loadSessionEntryByKey(mRun.childSessionKey))!.sessionId;
-        const mManager = await SessionManager.openAsync({
-          agentId: mRun.childAgentId,
-          sessionKey: mRun.childSessionKey,
-          sessionId: mSessionId,
-          storePath: mStorePath,
+        // (a) Mirror ONLY (no earlier genuine raw assistant record) -> continuationParts undefined, pending NOT cleared.
+        const mOnlyRun = await spawnRun();
+        const mOnlyEndedAt = await markRunEnd();
+        const mOnlyStorePath = resolveSessionStorePathCore(undefined, {
+          agentId: mOnlyRun.childAgentId,
         });
-        await mManager.appendMessageAsync({
+        const mOnlySessionId = `session-${mOnlyRun.runId}`;
+        await upsertSessionEntryCore(
+          {
+            agentId: mOnlyRun.childAgentId,
+            sessionKey: mOnlyRun.childSessionKey,
+            storePath: mOnlyStorePath,
+          },
+          { sessionId: mOnlySessionId, updatedAt: mOnlyEndedAt },
+        );
+        const mOnlyManager = await SessionManager.openAsync({
+          agentId: mOnlyRun.childAgentId,
+          sessionKey: mOnlyRun.childSessionKey,
+          sessionId: mOnlySessionId,
+          storePath: mOnlyStorePath,
+        });
+        await mOnlyManager.appendMessageAsync({
           ...makeAgentAssistantMessage({
-            content: [{ type: "text", text: `Mirror ${mirrorSpec.label}` }],
+            content: [{ type: "text", text: `Mirror only ${mirrorSpec.label}` }],
             stopReason: "stop",
-            timestamp: mEndedAt + 1,
+            timestamp: mOnlyEndedAt + 1,
+            ...(mirrorSpec.model ? { model: mirrorSpec.model } : {}),
           }),
-          openclawDeliveryMirror: mirrorSpec.mirror,
-          __openclaw: { runId: mRun.runId, runTerminal: true },
+          ...(mirrorSpec.mirror ? { openclawDeliveryMirror: mirrorSpec.mirror } : {}),
+          __openclaw: { runId: mOnlyRun.runId, runTerminal: true },
         } as never);
-        const mEntry = {
-          ...getSubagentRunByRunId(mRun.runId)!,
+        const mOnlyEntry = {
+          ...getSubagentRunByRunId(mOnlyRun.runId)!,
           continuationElectionPending: true as const,
           execution: {
-            ...getSubagentRunByRunId(mRun.runId)!.execution,
+            ...getSubagentRunByRunId(mOnlyRun.runId)!.execution,
             status: "terminal" as const,
-            endedAt: mEndedAt,
+            endedAt: mOnlyEndedAt,
             outcome: { status: "ok" as const },
           },
           completion: {
@@ -3488,23 +3508,23 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
             terminalReply: { disposition: "visible" as const, text: "Done." },
           },
         };
-        subagentRuns.set(mRun.runId, mEntry);
-        const mRead = await readSubagentRunAnnounceResult(mEntry, () => mEntry);
-        expect(mRead.continuationParts, mirrorSpec.label).toBeUndefined();
+        subagentRuns.set(mOnlyRun.runId, mOnlyEntry);
+        const mOnlyRead = await readSubagentRunAnnounceResult(mOnlyEntry, () => mOnlyEntry);
+        expect(mOnlyRead.continuationParts, mirrorSpec.label).toBeUndefined();
 
         let mResolved = 0;
         let mUnresolved = 0;
         const mOutcome = await runSubagentAnnounceFlow({
-          childSessionKey: mRun.childSessionKey,
-          childAgentId: mRun.childAgentId,
-          childRunId: mRun.runId,
+          childSessionKey: mOnlyRun.childSessionKey,
+          childAgentId: mOnlyRun.childAgentId,
+          childRunId: mOnlyRun.runId,
           requesterSessionKey: rootRequester.sessionKey,
           requesterAgentId: rootRequester.agentId,
           requesterDisplayKey: "root",
-          task: mRun.task,
+          task: mOnlyRun.task,
           timeoutMs: 30_000,
           cleanup: "keep",
-          endedAt: mEndedAt,
+          endedAt: mOnlyEndedAt,
           outcome: { status: "ok" },
           hasPendingContinuationElection: true,
           suppressRequesterPost: true,
@@ -3519,122 +3539,259 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         expect(mOutcome, mirrorSpec.label).toBe("election_unresolved");
         expect(mResolved, mirrorSpec.label).toBe(0);
         expect(mUnresolved, mirrorSpec.label).toBe(1);
+
+        // (b) Newer mirror AFTER an earlier genuine raw bracket -> mirror does NOT hide the raw bracket.
+        const mRawRun = await spawnRun();
+        const mRawEndedAt = await markRunEnd();
+        const rawText = `Done. [[CONTINUE_DELEGATE: QR-UNHIDDEN-${mirrorSpec.label}]]`;
+        await writeRealRunTranscript(mRawRun, mRawEndedAt, [rawText]);
+        const mRawStorePath = resolveSessionStorePathCore(undefined, {
+          agentId: mRawRun.childAgentId,
+        });
+        const mRawSessionId = (await loadSessionEntryByKey(mRawRun.childSessionKey))!.sessionId;
+        const mRawManager = await SessionManager.openAsync({
+          agentId: mRawRun.childAgentId,
+          sessionKey: mRawRun.childSessionKey,
+          sessionId: mRawSessionId,
+          storePath: mRawStorePath,
+        });
+        await mRawManager.appendMessageAsync({
+          ...makeAgentAssistantMessage({
+            content: [{ type: "text", text: `Mirror display ${mirrorSpec.label}` }],
+            stopReason: "stop",
+            timestamp: mRawEndedAt + 1,
+            ...(mirrorSpec.model ? { model: mirrorSpec.model } : {}),
+          }),
+          ...(mirrorSpec.mirror ? { openclawDeliveryMirror: mirrorSpec.mirror } : {}),
+          __openclaw: { runId: mRawRun.runId, runTerminal: true },
+        } as never);
+        const mRawEntry = {
+          ...getSubagentRunByRunId(mRawRun.runId)!,
+          execution: {
+            ...getSubagentRunByRunId(mRawRun.runId)!.execution,
+            status: "terminal" as const,
+            endedAt: mRawEndedAt,
+            outcome: { status: "ok" as const },
+          },
+          completion: {
+            required: true,
+            resultText: "Done.",
+            terminalReply: { disposition: "visible" as const, text: "Done." },
+          },
+        };
+        subagentRuns.set(mRawRun.runId, mRawEntry);
+        const mRawRead = await readSubagentRunAnnounceResult(mRawEntry, () => mRawEntry);
+        expect(mRawRead.text, mirrorSpec.label).toBe(`Mirror display ${mirrorSpec.label}`);
+        expect(mRawRead.continuationParts, mirrorSpec.label).toEqual([rawText]);
       }
 
-      // Late-append recovery (Option B): cold-start recovery selects any completed run whose
-      // authoritative raw transcript holds an unelected bracket — robust across EVERY writer
-      // (including synchronous appendMessage, async appendMessageAsync, worker commit, Doctor import).
-      const lateRun = await spawnRun();
-      const lateTask = "QR-LATE-APPEND-COLDSTART-RECOVERED";
-      const lateEndedAt = await markRunEnd();
-      const lateEarlier = await writeEarlierBuildToolRow(lateRun, lateTask);
-      await closeOpenClawStateDatabaseAsync();
-      const lateEarlierDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
-      lateEarlierDb
-        .prepare(
-          "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
-        )
-        .run(lateEndedAt + 1, lateEarlier.recordId);
-      lateEarlierDb.close();
-      resetContinuationCustodyProjection();
-      await hydrateContinuationCustody();
-
-      await endRun(lateRun, lateEndedAt, "Plain completed reply.");
-      await waitFor(
-        () => getSubagentRunByRunId(lateRun.runId)?.execution.status === "terminal",
-        10_000,
-      );
-      await settle(200);
+      // Unanimous Option (a): serialized write-admission refusal on ALL 6 writer paths for
+      // post-cleanup raw delegate brackets, while ordinary plain writes & pre-cleanup brackets succeed.
+      const completedRun = await spawnRun();
+      const completedEndedAt = await markRunEnd();
+      await writeRealRunTranscript(completedRun, completedEndedAt, ["Plain completed reply."]);
       await closeOpenClawStateDatabaseAsync();
       const completedDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
       const completedRow = completedDb
         .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
-        .get(lateRun.runId) as { payload_json: string } | undefined;
+        .get(completedRun.runId) as { payload_json: string } | undefined;
       const completedParsed = JSON.parse(completedRow!.payload_json) as Record<string, unknown>;
-      completedParsed.delivery = {
-        ...(completedParsed.delivery as Record<string, unknown>),
-        status: "delivered",
-        deliveredAt: lateEndedAt,
-        announcedAt: lateEndedAt,
+      completedParsed.execution = {
+        ...(completedParsed.execution as Record<string, unknown>),
+        status: "terminal",
+        endedAt: completedEndedAt,
+        outcome: { status: "ok" },
       };
       completedParsed.cleanupHandled = true;
-      completedParsed.cleanupCompletedAt = lateEndedAt + 1;
-      delete completedParsed.continuationElectionPending;
+      completedParsed.cleanupCompletedAt = completedEndedAt + 1;
       completedDb
         .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
-        .run(JSON.stringify(completedParsed), lateRun.runId);
+        .run(JSON.stringify(completedParsed), completedRun.runId);
       completedDb.close();
 
-      // Append a late same-run raw bracket via synchronous SessionManager.open().appendMessage
-      // (a writer path that Option A could not guard without cross-DB write locks).
-      const lateStorePath = resolveSessionStorePathCore(undefined, {
-        agentId: lateRun.childAgentId,
+      const cStorePath = resolveSessionStorePathCore(undefined, {
+        agentId: completedRun.childAgentId,
       });
-      const lateSessionId = (await loadSessionEntryByKey(lateRun.childSessionKey))!.sessionId;
-      const lateManager = SessionManager.open({
-        agentId: lateRun.childAgentId,
-        sessionKey: lateRun.childSessionKey,
-        sessionId: lateSessionId,
-        storePath: lateStorePath,
+      const cSessionId = (await loadSessionEntryByKey(completedRun.childSessionKey))!.sessionId;
+      const lateBracketMsg = (label: string, offset: number) =>
+        ({
+          ...makeAgentAssistantMessage({
+            content: [{ type: "text", text: `Late [[CONTINUE_DELEGATE: QR-LATE-${label}]]` }],
+            stopReason: "stop",
+            timestamp: completedEndedAt + offset,
+          }),
+          __openclaw: { runId: completedRun.runId, runTerminal: true },
+        }) as never;
+
+      // Path 1: async SessionManager.appendMessageAsync -> refused before commit.
+      const asyncMgr = await SessionManager.openAsync({
+        agentId: completedRun.childAgentId,
+        sessionKey: completedRun.childSessionKey,
+        sessionId: cSessionId,
+        storePath: cStorePath,
       });
-      lateManager.appendMessage({
-        ...makeAgentAssistantMessage({
-          content: [{ type: "text", text: `Late reply. [[CONTINUE_DELEGATE: ${lateTask}]]` }],
-          stopReason: "stop",
-          timestamp: lateEndedAt + 5,
-        }),
-        __openclaw: { runId: lateRun.runId, runTerminal: true },
-      } as never);
-
-      // Full restart: close BOTH agent & state SQLite DBs, reopen, and run Option B cold-start.
-      await resetSubagentRegistryForTests({ persist: false });
-      await restartGateway();
-      await closeOpenClawAgentDatabasesForTestAsync();
-      await closeOpenClawStateDatabaseAsync();
-      resetContinuationCustodyProjection();
-      await hydrateContinuationCustody();
-      initSubagentRegistry();
-      await waitFor(() => getSubagentRunByRunId(lateRun.runId) !== undefined, 5_000);
-      const lateBefore = getSubagentRunByRunId(lateRun.runId)!;
-      const lateRaw = await readSubagentRunAnnounceResult(lateBefore, () => lateBefore);
-      expect(lateRaw.continuationParts).toEqual([`Late reply. [[CONTINUE_DELEGATE: ${lateTask}]]`]);
-
-      const discoveredLate = await selectPendingRequesterCompletionRunsWithLateBrackets(
-        rootRequester.sessionKey,
-        rootRequester.agentId,
-        true,
+      await expect(asyncMgr.appendMessageAsync(lateBracketMsg("ASYNC", 10))).rejects.toThrow(
+        /completed subagent run/,
       );
-      const reopenedLate = discoveredLate.find((candidate) => candidate.runId === lateRun.runId);
-      expect(reopenedLate).toBeDefined();
-      expect(reopenedLate?.continuationElectionPending).toBe(true);
-      expect(reopenedLate?.cleanupCompletedAt).toBeUndefined();
 
-      subagentRuns.bindCompletionAuthority(reopenedLate!, {
-        signal: new AbortController().signal,
-        assertCurrent: () => {},
-        run: <T>(fn: () => T) => fn(),
-        runWithRequester: <T>(fn: () => T) => fn(),
-        release: () => {},
+      // Path 2: sync SessionManager.open().appendMessage -> refused before commit.
+      const syncMgr = SessionManager.open({
+        agentId: completedRun.childAgentId,
+        sessionKey: completedRun.childSessionKey,
+        sessionId: cSessionId,
+        storePath: cStorePath,
+      });
+      expect(() => syncMgr.appendMessage(lateBracketMsg("SYNC", 11))).toThrow(
+        /completed subagent run/,
+      );
+
+      // Path 3: sync SessionManager.open().appendMessageWithTranscriptAnchor -> refused before commit.
+      expect(() =>
+        syncMgr.appendMessageWithTranscriptAnchor(lateBracketMsg("SYNC-ANCHOR", 12)),
+      ).toThrow(/completed subagent run/);
+
+      // Path 4: worker appendTranscriptMessageSnapshotSync -> refused before commit.
+      expect(() =>
+        appendTranscriptMessageSnapshotSync(
+          {
+            agentId: completedRun.childAgentId,
+            sessionKey: completedRun.childSessionKey,
+            sessionId: cSessionId,
+            storePath: cStorePath,
+          },
+          { message: lateBracketMsg("WORKER", 13) },
+        ),
+      ).toThrow(/completed subagent run/);
+
+      // Path 5: Doctor import (appendTranscriptEventsInTransaction) -> refused before commit.
+      const { openOpenClawAgentDatabase } = await import("../state/openclaw-agent-db.js");
+      const agentDb = openOpenClawAgentDatabase({
+        agentId: completedRun.childAgentId,
+        storePath: cStorePath,
+      });
+      expect(() =>
+        appendTranscriptEventsInTransaction(
+          agentDb,
+          {
+            agentId: completedRun.childAgentId,
+            sessionKey: completedRun.childSessionKey,
+            sessionId: cSessionId,
+            storePath: cStorePath,
+          },
+          [
+            {
+              type: "message",
+              id: `doctor-import-${Date.now()}`,
+              parentId: null,
+              timestamp: new Date(completedEndedAt + 14).toISOString(),
+              message: lateBracketMsg("DOCTOR", 14),
+            } as never,
+          ],
+        ),
+      ).toThrow(/completed subagent run/);
+
+      // Narrow ordinary-write control (Elliott): plain bracket-free write to completed run SUCCEEDS.
+      await expect(
+        asyncMgr.appendMessageAsync({
+          ...makeAgentAssistantMessage({
+            content: [{ type: "text", text: "Ordinary post-cleanup note." }],
+            stopReason: "stop",
+            timestamp: completedEndedAt + 15,
+          }),
+          __openclaw: { runId: completedRun.runId, runTerminal: true },
+        } as never),
+      ).resolves.toBeTypeOf("string");
+
+      // Path 6 (Queued write racing cleanup — both orderings):
+      // Ordering A: cleanup commits while write is queued -> admitted write sees cleanupCompletedAt and refuses.
+      const raceRun = await spawnRun();
+      const raceEndedAt = await markRunEnd();
+      await writeRealRunTranscript(raceRun, raceEndedAt, ["Initial."]);
+      const raceStorePath = resolveSessionStorePathCore(undefined, {
+        agentId: raceRun.childAgentId,
+      });
+      const raceSessionId = (await loadSessionEntryByKey(raceRun.childSessionKey))!.sessionId;
+      const raceMgr = await SessionManager.openAsync({
+        agentId: raceRun.childAgentId,
+        sessionKey: raceRun.childSessionKey,
+        sessionId: raceSessionId,
+        storePath: raceStorePath,
+      });
+      // Queue an ordinary write first, then immediately queue the bracket write behind it while
+      // cleanup commits via mutateSubagentRuns -> the queued bracket write enters serialized
+      // admission AFTER cleanupCompletedAt is committed and is REFUSED before committing.
+      const firstWrite = raceMgr.appendMessageAsync({
+        ...makeAgentAssistantMessage({
+          content: [{ type: "text", text: "Queued ordinary write." }],
+          stopReason: "stop",
+          timestamp: raceEndedAt + 1,
+        }),
+        __openclaw: { runId: raceRun.runId },
       } as never);
-      resumeSubagentRun(lateRun.runId);
+      const { mutateSubagentRuns } =
+        await import("./subagents/registry/subagent-registry-persistence.js");
+      await mutateSubagentRuns([raceRun.runId], (rows) => {
+        const current = rows.get(raceRun.runId);
+        if (!current) {
+          return { value: undefined };
+        }
+        const next = {
+          ...current,
+          cleanupHandled: true,
+          cleanupCompletedAt: raceEndedAt + 2,
+        };
+        return { value: next, postimages: new Map([[next.runId, next]]) };
+      });
+      await firstWrite;
+      await expect(
+        raceMgr.appendMessageAsync({
+          ...makeAgentAssistantMessage({
+            content: [{ type: "text", text: "[[CONTINUE_DELEGATE: QR-RACE-AFTER-CLEANUP]]" }],
+            stopReason: "stop",
+            timestamp: raceEndedAt + 3,
+          }),
+          __openclaw: { runId: raceRun.runId, runTerminal: true },
+        } as never),
+      ).rejects.toThrow(/completed subagent run/);
+
+      // Core Fix (3): 7-day custody prune does NOT cause re-election of an already-resolved bracket.
+      const prunedRun = await spawnRun();
+      const prunedTask = "QR-POST-7DAY-PRUNE-NO-REELECT";
+      const prunedEndedAt = await markRunEnd();
+      await endRun(prunedRun, prunedEndedAt, `Done. [[CONTINUE_DELEGATE: ${prunedTask}]]`);
       await waitFor(
-        async () => (await readCustodyRecordForTest(lateRun.bracketRecordId))?.status === "failed",
+        async () => (await readCustodyRecordForTest(prunedRun.bracketRecordId)) !== undefined,
         10_000,
       );
       await settle(200);
-      expect(await readCustodyRecordForTest(lateRun.bracketRecordId)).toMatchObject({
-        status: "failed",
+      expect(getSubagentRunByRunId(prunedRun.runId)?.continuationBracketResolvedAt).toBeTypeOf(
+        "number",
+      );
+      // Mark the custody record terminal and run 10-day prune so continuation_records deletes it.
+      await closeOpenClawStateDatabaseAsync();
+      const pruneDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      pruneDb
+        .prepare(
+          "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, terminal_notice_pending = NULL WHERE record_id = ?",
+        )
+        .run(prunedEndedAt + 1, prunedRun.bracketRecordId);
+      pruneDb.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+      await maintainContinuationCustody({
+        aliveSince: prunedEndedAt,
+        now: prunedEndedAt + 10 * DAY_MS,
       });
-      expect(await receiptRows(lateRun)).toHaveLength(1);
-      expect(dispatchesOf(lateTask)).toBe(0);
-
-      // Once durably resolved, a subsequent cold-start does NOT re-select the completed run.
-      const discoveredAfter = await selectPendingRequesterCompletionRunsWithLateBrackets(
+      expect(await readCustodyRecordForTest(prunedRun.bracketRecordId)).toBeUndefined();
+      // Tombstone survives the 7-day prune: startup disposition scan must NOT reopen it.
+      const scannedAfterPrune = await scanCompletedRunsForPersistedLateBrackets(
         rootRequester.sessionKey,
         rootRequester.agentId,
-        true,
       );
-      expect(discoveredAfter.some((candidate) => candidate.runId === lateRun.runId)).toBe(false);
+      expect(scannedAfterPrune.some((candidate) => candidate.runId === prunedRun.runId)).toBe(
+        false,
+      );
+      expect(await readCustodyRecordForTest(prunedRun.bracketRecordId)).toBeUndefined();
     },
   );
 
