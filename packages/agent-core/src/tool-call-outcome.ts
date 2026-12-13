@@ -17,7 +17,12 @@ import {
   type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
-import { appendToolRepeatNote, type ToolRepeatVerdict } from "./tool-repeat-guard.js";
+import {
+  appendToolRepeatNote,
+  observeToolRepeatResult,
+  type ToolRepeatState,
+  type ToolRepeatVerdict,
+} from "./tool-repeat-guard.js";
 import type {
   AgentContext,
   AgentLoopConfig,
@@ -34,6 +39,8 @@ type ToolOutcomeContext = {
   isLocalError?: AgentCoreStreamRuntimeDeps["isLocalError"];
   signal: AbortSignal | undefined;
   repeatNotes?: readonly ToolRepeatVerdict[];
+  repeatState?: ToolRepeatState;
+  resolved?: ReadonlyMap<AgentToolCall, ResolvedToolCallOutcome>;
 };
 
 export type ResolvedToolCallOutcome =
@@ -196,7 +203,17 @@ export async function finalizeToolCallOutcome(
     }
   }
   const note = batch.repeatNotes?.find((entry) => entry.toolCallId === outcome.toolCall.id);
-  return note ? { ...outcome, result: appendToolRepeatNote(outcome.result, note) } : outcome;
+  const final = note ? { ...outcome, result: appendToolRepeatNote(outcome.result, note) } : outcome;
+  if (batch.repeatState) {
+    const resolution = batch.resolved?.get(final.toolCall);
+    observeToolRepeatResult(
+      batch.repeatState,
+      final.toolCall,
+      resolution?.kind === "resolved" ? resolution.tool : undefined,
+      final.result,
+    );
+  }
+  return final;
 }
 
 export type ImmediateToolCallOutcome = {

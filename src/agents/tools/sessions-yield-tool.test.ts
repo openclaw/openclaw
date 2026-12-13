@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { isInternalToolResultNoProgress } from "../../../packages/agent-core/src/internal-hooks.js";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { isToolResultError } from "../tool-result-error.js";
@@ -117,6 +118,23 @@ describe("sessions_yield tool", () => {
       expect(onYield).not.toHaveBeenCalled();
     },
   );
+
+  it("marks nothing_pending results as no progress for the repeat guard", async () => {
+    const { execute } = setup({ claimYield: () => false });
+    const plain = await execute();
+    expect(plain.details).toMatchObject({ status: "nothing_pending" });
+    expect(isInternalToolResultNoProgress(plain)).toBe(true);
+    const messageWait = await execute({ waitFor: "message" });
+    expect(messageWait.details).toMatchObject({ status: "nothing_pending" });
+    expect(isInternalToolResultNoProgress(messageWait)).toBe(true);
+  });
+
+  it("does not mark results that end or pause the turn", async () => {
+    const { execute } = setup({ claimYield: () => true });
+    const result = await execute();
+    expect(result.details).toMatchObject({ status: "yielded" });
+    expect(isInternalToolResultNoProgress(result)).toBe(false);
+  });
 
   it("reports children an earlier turn already waits for instead of the generic error", async () => {
     const pendingChildren = [

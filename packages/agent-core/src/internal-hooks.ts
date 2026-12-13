@@ -117,6 +117,7 @@ const toolResultContentSourceByValue = new WeakMap<
   object,
   ObservedToolResultContentSource | "clean"
 >();
+const toolResultNoProgressByValue = new WeakMap<object, true>();
 
 function copyInternalSlot<T>(slots: WeakMap<object, T>, source: object, target: object): void {
   const value = slots.get(source);
@@ -238,10 +239,22 @@ export function isKnownCleanToolResult(message: object): boolean {
   return toolResultContentSourceByValue.get(message) === "clean";
 }
 
+export function markInternalToolResultNoProgress<T extends object>(value: T): T {
+  toolResultNoProgressByValue.set(value, true);
+  return value;
+}
+
+export function isInternalToolResultNoProgress(value: unknown): boolean {
+  return (
+    typeof value === "object" && value !== null && toolResultNoProgressByValue.get(value) === true
+  );
+}
+
 export function copyInternalToolResultState<T extends object>(source: object, target: T): T {
   copyInternalSlot(toolResultAcknowledgementByValue, source, target);
   copyInternalSlot(toolResultProvenanceByValue, source, target);
   copyInternalSlot(toolResultContentSourceByValue, source, target);
+  copyInternalSlot(toolResultNoProgressByValue, source, target);
   return target;
 }
 

@@ -1,6 +1,6 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareDispatchArguments, readDispatchCall } from "./dispatch-call.js";
-import { copyInternalToolResultState } from "./internal-hooks.js";
+import { copyInternalToolResultState, isInternalToolResultNoProgress } from "./internal-hooks.js";
 import type { AgentTool, AgentToolCall, AgentToolResult, ToolRepeatable } from "./types.js";
 
 export const TOOL_REPEAT_LIMIT_CODE = "tool_repeat_limit";
@@ -8,7 +8,7 @@ export const TOOL_REPEAT_NOTE_AT = 3;
 export const TOOL_REPEAT_STOP_AT = 20;
 
 /** @internal Streak for one accepted user input, kept across Agent.continue() retries. */
-export type ToolRepeatState = { key?: string; count: number };
+export type ToolRepeatState = { key?: string; count: number; noProgressKey?: string };
 
 export type ToolRepeatVerdict = {
   kind: "note" | "stop";
@@ -24,6 +24,7 @@ export function createToolRepeatState(): ToolRepeatState {
 export function resetToolRepeatState(state: ToolRepeatState): void {
   state.key = undefined;
   state.count = 0;
+  state.noProgressKey = undefined;
 }
 
 function readArgument(args: unknown, name: string): unknown {
@@ -60,13 +61,13 @@ export function observeToolRepeat(
   toolCall: AgentToolCall,
   tool: AgentTool | undefined,
 ): ToolRepeatVerdict | undefined {
-  if (tool && isRepeatable(tool.repeatable, toolCall.arguments)) {
-    resetToolRepeatState(state);
-    return undefined;
-  }
   const key = tool
     ? `${toolCall.name}\0${stableStringify(toolCall.arguments ?? {})}`
     : `${toolCall.name}\0unknown`;
+  if (tool && state.noProgressKey !== key && isRepeatable(tool.repeatable, toolCall.arguments)) {
+    resetToolRepeatState(state);
+    return undefined;
+  }
   state.count = state.key === key ? state.count + 1 : 1;
   state.key = key;
   const kind =
@@ -78,6 +79,36 @@ export function observeToolRepeat(
   return kind
     ? { kind, toolCallId: toolCall.id, toolName: toolCall.name, count: state.count }
     : undefined;
+}
+
+/**
+ * Tracks repeatable-tool results that made no progress (e.g. sessions_yield with nothing
+ * pending). The first such result starts a streak; later identical calls are counted by
+ * observeToolRepeat instead of being exempted. Calls already counted before execution are
+ * not counted again here.
+ */
+export function observeToolRepeatResult(
+  state: ToolRepeatState,
+  toolCall: AgentToolCall,
+  tool: AgentTool | undefined,
+  result: AgentToolResult<unknown>,
+): void {
+  if (!tool || !isRepeatable(tool.repeatable, toolCall.arguments)) {
+    return;
+  }
+  const key = `${toolCall.name}\0${stableStringify(toolCall.arguments ?? {})}`;
+  if (!isInternalToolResultNoProgress(result)) {
+    if (state.noProgressKey === key) {
+      state.noProgressKey = undefined;
+    }
+    return;
+  }
+  if (state.noProgressKey === key) {
+    return;
+  }
+  state.key = key;
+  state.count = 1;
+  state.noProgressKey = key;
 }
 
 function toolLabel(toolName: string): string {

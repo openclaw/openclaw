@@ -1,5 +1,8 @@
 import { Type } from "typebox";
-import { attachInternalToolResultAcknowledgement } from "../../../packages/agent-core/src/internal-hooks.js";
+import {
+  attachInternalToolResultAcknowledgement,
+  markInternalToolResultNoProgress,
+} from "../../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { bindAgentToolExecutionLocation } from "../agent-tool-metadata.js";
 import type { UnsettledRequesterChild } from "../subagents/registry/subagent-registry-requester-yield.js";
@@ -192,13 +195,15 @@ export function createSessionsYieldTool(opts?: {
         return jsonResult({ status: "error", error: claim.error });
       }
       if (claim !== true && typeof claim !== "object") {
-        return jsonResult({
-          status: "nothing_pending",
-          message:
-            waitFor === "message"
-              ? `No active native task registered this message wait. ${NO_PENDING_CHILD_COMPLETION_MESSAGE}`
-              : NO_PENDING_CHILD_COMPLETION_MESSAGE,
-        });
+        return markInternalToolResultNoProgress(
+          jsonResult({
+            status: "nothing_pending",
+            message:
+              waitFor === "message"
+                ? `No active native task registered this message wait. ${NO_PENDING_CHILD_COMPLETION_MESSAGE}`
+                : NO_PENDING_CHILD_COMPLETION_MESSAGE,
+          }),
+        );
       }
       const messageWaitRegistered =
         typeof claim === "object" && "messageWaitRegistered" in claim

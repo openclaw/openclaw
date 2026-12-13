@@ -1,15 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { captureAgent, makeCall, makeTool } from "./agent-loop.test-support.js";
-import { setInternalToolRepeatPolicy, setInternalToolTurnCompletion } from "./internal-hooks.js";
+import {
+  markInternalToolResultNoProgress,
+  setInternalToolRepeatPolicy,
+  setInternalToolTurnCompletion,
+} from "./internal-hooks.js";
 import {
   TOOL_REPEAT_LIMIT_CODE,
   TOOL_REPEAT_NOTE_AT,
   TOOL_REPEAT_STOP_AT,
   createToolRepeatState,
   observeToolRepeat,
+  observeToolRepeatResult,
+  resetToolRepeatState,
   type ToolRepeatVerdict,
 } from "./tool-repeat-guard.js";
-import type { AgentTool, AgentToolCall } from "./types.js";
+import type { AgentTool, AgentToolCall, AgentToolResult } from "./types.js";
 
 function call(name: string, args: Record<string, unknown> = {}, id = name): AgentToolCall {
   return { type: "toolCall", id, name, arguments: args };
@@ -110,6 +116,98 @@ describe("observeToolRepeat", () => {
     expect(observeToolRepeat(state, call("read"), read)).toBeUndefined();
     expect(observeToolRepeat(state, call("process", { action: "kill" }), poll)).toBeUndefined();
     expect(state.count).toBe(1);
+  });
+});
+
+describe("no-progress repeatable results", () => {
+  const idle: AgentTool = { ...makeTool("sessions_yield"), repeatable: true };
+  const yieldCall = (args: Record<string, unknown> = { waitFor: "message" }, id = "y") =>
+    call("sessions_yield", args, id);
+  const noProgress = (): AgentToolResult<unknown> =>
+    markInternalToolResultNoProgress({
+      content: [{ type: "text", text: "nothing pending" }],
+      details: { status: "nothing_pending" },
+    });
+  const progressed = (): AgentToolResult<unknown> => ({
+    content: [{ type: "text", text: "yielded" }],
+    details: { status: "yielded" },
+  });
+
+  it("notes the third and stops the twentieth identical no-progress call", () => {
+    const state = createToolRepeatState();
+    const verdicts = Array.from({ length: TOOL_REPEAT_STOP_AT }, (_, index) => {
+      const toolCall = yieldCall({ waitFor: "message" }, `y${index}`);
+      const verdict = observeToolRepeat(state, toolCall, idle);
+      observeToolRepeatResult(state, toolCall, idle, noProgress());
+      return verdict;
+    });
+    expect(
+      verdicts.flatMap((verdict, index) => (verdict ? [[index + 1, verdict.kind]] : [])),
+    ).toEqual([
+      [TOOL_REPEAT_NOTE_AT, "note"],
+      [TOOL_REPEAT_STOP_AT, "stop"],
+    ]);
+  });
+
+  it("keeps the exemption while repeatable results make progress", () => {
+    const state = createToolRepeatState();
+    for (let index = 0; index < TOOL_REPEAT_STOP_AT + 5; index++) {
+      const toolCall = yieldCall({}, `y${index}`);
+      expect(observeToolRepeat(state, toolCall, idle)).toBeUndefined();
+      observeToolRepeatResult(state, toolCall, idle, progressed());
+    }
+    expect(state.count).toBe(0);
+  });
+
+  it("restores the exemption once the same call makes progress again", () => {
+    const state = createToolRepeatState();
+    const toolCall = yieldCall();
+    observeToolRepeat(state, toolCall, idle);
+    observeToolRepeatResult(state, toolCall, idle, noProgress());
+    observeToolRepeat(state, toolCall, idle);
+    expect(state.count).toBe(2);
+    observeToolRepeatResult(state, toolCall, idle, progressed());
+    expect(state.noProgressKey).toBeUndefined();
+    expect(observeToolRepeat(state, toolCall, idle)).toBeUndefined();
+    expect(state.count).toBe(0);
+  });
+
+  it("restarts the streak when the arguments change", () => {
+    const state = createToolRepeatState();
+    const first = yieldCall({ waitFor: "message" }, "a");
+    observeToolRepeat(state, first, idle);
+    observeToolRepeatResult(state, first, idle, noProgress());
+    observeToolRepeat(state, first, idle);
+    observeToolRepeatResult(state, first, idle, noProgress());
+    expect(state.count).toBe(2);
+    const other = yieldCall({}, "b");
+    expect(observeToolRepeat(state, other, idle)).toBeUndefined();
+    observeToolRepeatResult(state, other, idle, noProgress());
+    expect(state.count).toBe(1);
+    observeToolRepeat(state, other, idle);
+    observeToolRepeatResult(state, other, idle, noProgress());
+    expect(observeToolRepeat(state, other, idle)).toMatchObject({ kind: "note", count: 3 });
+  });
+
+  it("ignores results from tools that are not repeatable", () => {
+    const state = createToolRepeatState();
+    const read = makeTool("read");
+    const toolCall = call("read", { path: "a" });
+    observeToolRepeat(state, toolCall, read);
+    observeToolRepeatResult(state, toolCall, read, noProgress());
+    expect(state.count).toBe(1);
+    expect(state.noProgressKey).toBeUndefined();
+  });
+
+  it("clears the no-progress key on reset", () => {
+    const state = createToolRepeatState();
+    const toolCall = yieldCall();
+    observeToolRepeat(state, toolCall, idle);
+    observeToolRepeatResult(state, toolCall, idle, noProgress());
+    expect(state.noProgressKey).toBeDefined();
+    resetToolRepeatState(state);
+    expect(state.noProgressKey).toBeUndefined();
+    expect(observeToolRepeat(state, toolCall, idle)).toBeUndefined();
   });
 });
 
@@ -215,6 +313,44 @@ describe("agent loop repeat guard", () => {
 
     expect(executed).toHaveLength(TOOL_REPEAT_STOP_AT + 5);
     expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+  });
+
+  it("bounds a repeatable tool whose identical results make no progress", async () => {
+    const executed: string[] = [];
+    const idle: AgentTool = {
+      ...makeTool("idle", executed),
+      repeatable: true,
+      execute: async () => {
+        executed.push("idle");
+        return markInternalToolResultNoProgress({
+          content: [{ type: "text", text: "nothing pending" }],
+          details: { status: "nothing_pending" },
+        });
+      },
+    };
+    const { agent, requests } = captureAgent([idle], {}, [
+      ...turns(TOOL_REPEAT_STOP_AT, (index) => makeCall("idle", `idle-${index}`)),
+      answer,
+    ]);
+
+    await agent.prompt("start");
+
+    expect(executed).toHaveLength(TOOL_REPEAT_STOP_AT - 1);
+    expect(requests).toHaveLength(TOOL_REPEAT_STOP_AT);
+    const results = agent.state.messages.filter((message) => message.role === "toolResult");
+    expect(results[2]?.content.at(-1)).toMatchObject({
+      text: expect.stringContaining("same arguments 3 times in a row"),
+    });
+    expect(results.at(-1)).toMatchObject({
+      toolCallId: `idle-${TOOL_REPEAT_STOP_AT - 1}`,
+      isError: true,
+      details: { status: "blocked", deniedReason: TOOL_REPEAT_LIMIT_CODE },
+    });
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      stopReason: "error",
+      errorCode: TOOL_REPEAT_LIMIT_CODE,
+    });
   });
 
   it("is off when the host disables it", async () => {

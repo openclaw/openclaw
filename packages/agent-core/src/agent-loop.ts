@@ -481,6 +481,7 @@ async function executeToolCalls(
     isLocalError,
     toolPlan,
     waitForPrevious: scheduling?.waitForPrevious,
+    repeatState: config.toolRepeatGuard !== false ? toolRepeatState : undefined,
   };
   if (config.toolRepeatGuard !== false) {
     const stopped = await guardToolRepeatBatch(
@@ -525,6 +526,7 @@ export type ToolBatchContext = {
   resolved: Map<AgentToolCall, ResolvedToolCallOutcome>;
   repeatNotes?: ToolRepeatVerdict[];
   repeatBlocks?: Map<AgentToolCall, ToolRepeatVerdict>;
+  repeatState?: ToolRepeatState;
   onParallelStarted?: () => void;
   onTerminalLoop?: () => void;
   hasUnobservedAsyncToolResults: boolean;
