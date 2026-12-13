@@ -1000,7 +1000,9 @@ test.for([
     custody: { signal, assertCurrent: () => signal.throwIfAborted(), release() {} },
   });
   onTestFinished(() => owner.close());
-  if (mode === "plugin veto") onTestFinished(() => resetGlobalHookRunner());
+  if (mode === "plugin veto") {
+    onTestFinished(() => resetGlobalHookRunner());
+  }
   const release = path.join(state.workspaceDir, "release-retained-command-" + mode);
   const claimYield = (requesterTurnRunId: string) =>
     createRequesterYieldCallback({
@@ -1047,7 +1049,7 @@ test.for([
     if (mode === "media only") {
       await params.onBlockReply?.(
         setReplyPayloadMetadata(
-          { mediaUrl: "https://example.org/photo.png" },
+          { mediaUrls: ["https://example.org/photo.png"] },
           { blockSourceText: answer },
         ),
       );

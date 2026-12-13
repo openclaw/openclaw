@@ -3,7 +3,6 @@ import type {
   FollowupReplyPart,
   FollowupStreamedPart,
 } from "../../agents/subagents/completion/session-followup-completion.types.js";
-import type { ReplyPayloadSuppressedObserver } from "../../infra/outbound/deliver-hooks.js";
 import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
@@ -48,7 +47,7 @@ function createRetainedAnswer() {
       metadata?.precedingInputAnswer ||
       kind === "tool"
     ) {
-      return;
+      return undefined;
     }
     const { text, mediaUrls, hasText } = resolveSendableOutboundReplyParts(payload);
     let part: FollowupReplyPart | FollowupStreamedPart;
@@ -68,7 +67,10 @@ function createRetainedAnswer() {
       part.delivery = outcome;
     };
   }
-  const onReplyPayloadSuppressed: ReplyPayloadSuppressedObserver = (payload, { kind }) => {
+  const onReplyPayloadSuppressed = (
+    payload: ReplyPayload,
+    { kind }: { kind: RouteReplyParams["replyKind"] },
+  ) => {
     record(payload, kind)?.({ status: "rejected" });
   };
   return { finalParts, streamedParts, record, onReplyPayloadSuppressed };
@@ -138,7 +140,7 @@ export function createSessionEventReplyDelivery(params: {
   const retained = params.options.followupWake ? createRetainedAnswer() : undefined;
   const state: {
     delivered: boolean;
-    onReplyPayloadSuppressed?: ReplyPayloadSuppressedObserver;
+    onReplyPayloadSuppressed?: ReturnType<typeof createRetainedAnswer>["onReplyPayloadSuppressed"];
     finalParts?: readonly FollowupReplyPart[];
     streamedParts?: readonly FollowupStreamedPart[];
     deliveryAttempted: boolean;
