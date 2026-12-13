@@ -223,9 +223,7 @@ function ViewportContent(props: ControllerProps & BrowserEmptyProps & { emptyErr
             <ErrorDetails error={props.controller.errorText!.split("\n").slice(1).join("\n")} />
           }
           action={
-            !props.controller.errorRetry &&
-            props.controller.running === false &&
-            !props.controller.host.fixedTab ? (
+            props.controller.errorRetry === props.controller.startBrowserNow ? (
               <StartBrowserButton controller={props.controller} />
             ) : (
               <ErrorActions controller={props.controller} />
@@ -460,6 +458,9 @@ export function BrowserPanelChrome(
       !props.controller.host.fixedTab &&
       (!props.embedded || (!props.tabsInHeader && props.controller.tabs.length > 0)),
   );
+  async function closeTab(id: string) {
+    await props.controller.closeTab(id);
+  }
   function BrowserTabs() {
     const sourceTabs = createMemo(() => props.controller.tabs);
     const tabs = createMemo(() =>
@@ -483,7 +484,7 @@ export function BrowserPanelChrome(
         activeId={props.controller.activeTargetId}
         ariaControls={panelId}
         onSelect={(id) => void props.controller.selectTab(id)}
-        onClose={(id) => props.controller.closeTab(id)}
+        onClose={closeTab}
         onNew={() => props.controller.beginNewTab()}
         newLabel={t("browser.newTab")}
         newTabAction
@@ -564,8 +565,12 @@ export function BrowserPanelChrome(
         emptyError() ? null : (
           <div class="bp-note bp-note--error" role="alert">
             <div>{props.controller.errorText.split("\n")[0]}</div>
-            {props.controller.closeRecovery && (
-              <ErrorActions controller={props.controller} inline />
+            {props.controller.errorRetry === props.controller.startBrowserNow ? (
+              <StartBrowserButton controller={props.controller} />
+            ) : (
+              props.controller.closeRecovery && (
+                <ErrorActions controller={props.controller} inline />
+              )
             )}
             <ErrorDetails error={props.controller.errorText.split("\n").slice(1).join("\n")} />
           </div>

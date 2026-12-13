@@ -45,12 +45,12 @@ registerBrowserEnglish();
 
 export type { BrowserPanelHost } from "./browser-panel-operation-ownership.ts";
 
-type BrowserAction = { passive?: boolean; close?: { confirmed: boolean } };
+type TabClose = { confirmed: boolean };
 
 export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   let activeClient: GatewayBrowserClient | null = null;
-  let errorFromAction = false;
-  let pendingAction: BrowserAction | undefined;
+  let actionError: "other" | { offerStart: boolean } | null = null;
+  let pendingClose: TabClose | undefined;
   const operations = createBrowserPanelOperations(host);
   const pendingInput = new BrowserPanelPendingInput();
   const panel = {
@@ -84,7 +84,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     setState<Key extends keyof BrowserPanelState>(key: Key, value: BrowserPanelState[Key]): void {
       if (key === "errorText") {
         panel.errorRetry = null;
-        errorFromAction = false;
+        actionError = null;
       }
       if (Object.is(panel[key], value)) {
         return;
@@ -175,7 +175,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     get closeRecovery(): { offerStart: boolean } | null {
-      return typeof panel.errorRetry === "object" ? panel.errorRetry : null;
+      return typeof actionError === "object" ? actionError : null;
     },
 
     async retryEmptyError(): Promise<void> {
@@ -184,9 +184,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       const recovery = panel.closeRecovery;
       if (!recovery) {
-        errorFromAction = false;
+        actionError = null;
       }
-      if (typeof panel.errorRetry === "function") {
+      if (panel.errorRetry) {
         await panel.errorRetry();
         return;
       }
@@ -205,7 +205,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       const invocation = operations.beginSnapshot(client);
       const recovery = panel.closeRecovery;
-      if (!errorFromAction) {
+      if (!actionError) {
         panel.setState("errorText", null);
       }
       if (!native.activeTab && !stream.ownsView(panel.activeTargetId)) {
@@ -219,16 +219,16 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         const active =
           selected ?? snapshot.tabs.find((tab) => !tab.urlUnavailableReason) ?? snapshot.tabs[0];
         if (
-          recovery !== panel.closeRecovery ||
+          (panel.closeRecovery && recovery !== panel.closeRecovery) ||
+          (recovery && !snapshot.running) ||
           !operations.acceptSnapshot(invocation, panel.activeTargetId, active?.id ?? null)
         ) {
           return;
         }
-        if (recovery && snapshot.running) {
+        if (recovery && panel.closeRecovery === recovery) {
           panel.setState("errorText", null);
         }
-        const uncertain =
-          !snapshot.running && (recovery || pendingAction?.close?.confirmed === false);
+        const uncertain = !snapshot.running && pendingClose?.confirmed === false;
         panel.setState("running", uncertain ? null : snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
         if (active) {
@@ -261,7 +261,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("view", null);
         }
       } catch (error) {
-        if (invocation.isCurrent() && !recovery && !errorFromAction) {
+        if (invocation.isCurrent() && !recovery && !actionError) {
           panel.reportError(error);
         }
       } finally {
@@ -276,9 +276,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     async runAction(
       action: (client: BrowserRequestClient) => Promise<void>,
       refreshView = true,
-      options: BrowserAction = {},
+      {
+        passive,
+        close,
+        retry,
+      }: { passive?: boolean; close?: TabClose; retry?: () => Promise<void> } = {},
     ): Promise<boolean> {
-      const { passive, close } = options;
       const client = operations.captureClient();
       if (!client) {
         return false;
@@ -288,7 +291,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       try {
         if (!passive) {
           panel.setState("errorText", null);
-          pendingAction = options;
+          pendingClose = close;
         }
         await action(client);
         if (current() && refreshView) {
@@ -297,32 +300,29 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return current();
       } catch (error) {
         const ownsView = current();
-        if (passive ? errorFromAction : pendingAction !== options) {
-          return false;
-        }
-        if (
-          !ownsView &&
-          (close?.confirmed !== false || !operations.isLive(operations.epoch, client))
-        ) {
-          return false;
-        }
-        if (ownsView && isBrowserEvaluateDisabledError(error)) {
-          panel.setState("evaluateUnavailable", true);
-        }
         if (close && !close.confirmed) {
+          if (pendingClose !== close || !operations.isLive(operations.epoch, client)) {
+            return false;
+          }
           panel.setState("errorText", t("browser.errors.closeUnconfirmed"));
-          panel.setState("errorRetry", { offerStart: false });
+          actionError = { offerStart: false };
         } else {
-          panel.reportError(error);
+          if (!ownsView || (passive && actionError)) {
+            return false;
+          }
+          if (isBrowserEvaluateDisabledError(error)) {
+            panel.setState("evaluateUnavailable", true);
+          }
+          panel.reportError(error, retry);
+          actionError = passive ? null : "other";
         }
-        errorFromAction = !passive;
         if (ownsView && !operations.hasPendingCapture) {
           panel.setState("loading", false);
         }
         return false;
       } finally {
-        if (pendingAction === options) {
-          pendingAction = undefined;
+        if (close && pendingClose === close) {
+          pendingClose = undefined;
         }
       }
     },
@@ -336,18 +336,14 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       stream.resize();
     },
 
-    async startBrowserNow(): Promise<void> {
+    startBrowserNow: async (): Promise<void> => {
       if (host.fixedTab || !operations.captureClient()) {
         return;
       }
-      const epoch = operations.epoch;
       panel.setState("loading", true);
-      await panel.runAction(async (actionClient) => {
-        await startBrowser(actionClient);
-        if (operations.isLive(epoch, actionClient)) {
-          await panel.refreshAll();
-        }
-      }, false);
+      if (await panel.runAction(startBrowser, false, { retry: panel.startBrowserNow })) {
+        await panel.refreshAll();
+      }
     },
 
     async openUrl(url: string, options: { newTab: boolean; native?: boolean }): Promise<void> {
@@ -367,7 +363,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return;
       }
       const invocation = operations.beginMutation(client);
-      pendingAction = undefined;
+      pendingClose = undefined;
       panel.setState("loading", true);
       panel.setState("errorText", null);
       panel.setState("pendingNewTab", false);
@@ -404,8 +400,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           }
           panel.setState("view", null);
         }
-        const refreshed = await snapshots.refreshTabs(client, () => invocation.isCurrent());
-        if (refreshed !== "rejected" && invocation.isCurrent() && panel.activeTargetId) {
+        await snapshots.refreshTabs(client, () => invocation.isCurrent());
+        if (invocation.isCurrent() && panel.activeTargetId) {
           const targetId = panel.activeTargetId;
           await panel.refreshView(targetId, invocation.epoch);
           if (!options.newTab && invocation.isCurrent() && panel.view?.targetId === targetId) {
@@ -679,7 +675,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         void native.beginNewTab();
         return;
       }
-      pendingAction = undefined;
+      pendingClose = undefined;
       panel.setState("pendingNewTab", true);
       panel.setState("urlDraft", "");
       const epoch = operations.epoch;
@@ -753,8 +749,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   const snapshots = createBrowserPanelSnapshot(panel);
 
   function invalidateViewOperations({ passive = false } = {}): void {
-    if (!passive || !pendingAction?.close) {
-      pendingAction = undefined;
+    if (!passive) {
+      pendingClose = undefined;
     }
     download.cancel();
     stream.close();

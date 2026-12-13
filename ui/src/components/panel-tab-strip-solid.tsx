@@ -29,7 +29,7 @@ export type PanelTabStripProps<T extends SolidPanelTabStripTab> = {
   ariaControls: string | ((tab: T) => string);
   onSelect: (id: string, event: MouseEvent | KeyboardEvent) => void;
   focusOwner?: TabFocus;
-  onClose: (id: string) => void | Promise<boolean | void>;
+  onClose: (id: string) => void | Promise<void>;
   onNew: () => void;
   newLabel: string;
   newDisabled?: boolean;
