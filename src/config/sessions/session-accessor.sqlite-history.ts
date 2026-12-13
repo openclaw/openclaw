@@ -104,7 +104,7 @@ export async function findSessionTranscriptArchiveEventReadOnly(
     sessionKey: string;
   },
   runId: string,
-  readOptions?: { excludeMirrors?: boolean },
+  readOptions?: { excludeMirrors?: boolean; earliestRawBracket?: boolean },
 ): Promise<{ event: TranscriptEvent } | undefined> {
   const captured = {
     ...scope,
@@ -169,6 +169,7 @@ export async function findSessionTranscriptArchiveEventReadOnly(
             ...target,
             runId,
             ...(readOptions?.excludeMirrors ? { excludeMirrors: true } : {}),
+            ...(readOptions?.earliestRawBracket ? { earliestRawBracket: true } : {}),
             expectedIdentity,
           },
         ]);

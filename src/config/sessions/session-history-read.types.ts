@@ -113,6 +113,7 @@ export type SessionTranscriptEventMatch =
   | { kind: "custom-entry"; customType: string }
   | { kind: "canvas-widget"; docId: string }
   | { kind: "visible-final"; runId: string; excludeMirrors?: boolean }
+  | { kind: "earliest-raw-bracket"; runId: string }
   | {
       kind: "idempotency";
       key: string;
