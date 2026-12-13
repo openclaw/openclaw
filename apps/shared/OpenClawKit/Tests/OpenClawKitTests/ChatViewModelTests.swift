@@ -8434,8 +8434,12 @@ struct ChatViewModelTests {
         await MainActor.run { vm.selectComposerPermissionMode(.guarded) }
         await patchCalls.wait { $0 >= 1 }
         #expect(await patchCalls.current() == 1)
-        let send = await sendUserMessage(vm, text: "wait for restrictions")
+        let send = await MainActor.run {
+            vm.input = "wait for restrictions"
+            return vm.send(queueMode: nil) { Issue.record("An earlier send must not dismiss a newer draft") }
+        }
         try await Task.sleep(for: .milliseconds(50))
+        await MainActor.run { vm.input = "next draft" }
 
         #expect(await transport.sentRunIds().isEmpty)
         #expect(await transport.sessionSettingsTargets().map(\.sessionKey) == ["main"])
@@ -8444,6 +8448,7 @@ struct ChatViewModelTests {
 
         await releasePatch.open()
         await send?.value
+        #expect(await MainActor.run { vm.input } == "next draft")
         #expect(await MainActor.run { vm.composerPermissionMode } == .guarded)
         #expect(await transport.sentRunIds().count == 1)
         #expect(await transport.sentSettingsExpectations() == [
@@ -8487,7 +8492,7 @@ struct ChatViewModelTests {
         let send = await MainActor.run {
             vm.selectComposerPermissionMode(.guarded)
             vm.input = "do not send with full access"
-            return vm.send()
+            return vm.send(queueMode: nil) { Issue.record("A rejected settings change must not accept the draft") }
         }
         await patchStarted.wait()
         await send?.value
@@ -8499,7 +8504,10 @@ struct ChatViewModelTests {
         #expect(await transport.sentRunIds().isEmpty)
         #expect(await MainActor.run { vm.composerPermissionMode } == .full)
 
-        await vm.send()?.value
+        await confirmation("Retry accepts the same draft once") { accepted in
+            let retry = await vm.send(queueMode: nil) { accepted() }
+            await retry?.value
+        }
         #expect(await transport.sentRunIds().count == 1)
         #expect(await transport.sentSettingsExpectations() == [
             OpenClawChatSessionSettingsExpectation(

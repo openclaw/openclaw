@@ -1,3 +1,4 @@
+import { runOutsideRetiredAsyncWorkScope } from "../shared/async-work-scope.js";
 import type {
   ReplyOperation,
   SessionControllerSourceAdapter,
@@ -176,7 +177,7 @@ export async function withSessionTurn<T>(
     matches(reservation.mailbox.owner) &&
     ownsInput(reservation)
   ) {
-    return await invoke(reservation);
+    return await runOutsideRetiredAsyncWorkScope(() => invoke(reservation));
   }
   const input = params.controllerInput;
   if (input && !matches(input.mailbox.owner)) {
@@ -209,7 +210,9 @@ export async function withSessionTurn<T>(
           onSettled: params.onSettled,
           start: materialize,
         });
-    return await invoke(claim);
+    // A queued claim can start after its dispatcher's work scope retired; the mailbox owns it now.
+    const admitted = claim;
+    return await runOutsideRetiredAsyncWorkScope(() => invoke(admitted));
   } catch (error) {
     if (claim?.operation && !claim.operation.result) {
       claim.operation.fail("run_failed", error);
