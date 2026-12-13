@@ -27,6 +27,7 @@ type RolePolicy = NonNullable<AdmittedRunOperatorAuthority["rolePolicy"]>;
 
 const cfg = { agents: { defaults: { model: "fixture/a" } } };
 const permittedModel = { provider: "fixture", model: "a" };
+const exactModelPolicy = { nativeModelPolicySupport: "exact" } as const;
 const deniedModel = "operator role cannot use this model";
 const inactive = "no longer active";
 const policy = prepareOperatorModelPolicy({ cfg, policy: {}, manifestPlugins: [] });
@@ -73,7 +74,7 @@ function createAuthority(
 async function createHarness(
   mode: HarnessMode,
   restricted: boolean,
-  exact: boolean,
+  capabilities: Pick<AgentHarness, "nativeModelPolicySupport" | "conversationToolPolicySupport">,
   rolePolicy?: RolePolicy,
   scopes?: string[],
 ) {
@@ -103,7 +104,7 @@ async function createHarness(
       id: "fixture",
       label: "Fixture",
       supports: () => ({ supported: true }),
-      ...(exact ? { nativeModelPolicySupport: "exact" as const } : {}),
+      ...capabilities,
       runAttempt,
       finalizeSettledTurn,
     },
@@ -142,7 +143,12 @@ async function createHarness(
 it.each(["fresh", "native"] as const)(
   "rejects forbidden Access at the %s execution owner",
   async (mode) => {
-    const { execute, attempt, runAttempt } = await createHarness(mode, false, true, accessRole([]));
+    const { execute, attempt, runAttempt } = await createHarness(
+      mode,
+      false,
+      exactModelPolicy,
+      accessRole([]),
+    );
     attempt.cyberAccessProgram = "daybreak_blue";
     let submitted = false;
     runAttempt.mockImplementation(async (prepared) => {
@@ -169,7 +175,7 @@ it("admits the final native Standard choice without granting the saved Daybreak 
   const { execute, attempt, runAttempt } = await createHarness(
     "native",
     false,
-    true,
+    exactModelPolicy,
     accessRole([]),
   );
   attempt.cyberAccessProgram = "daybreak_blue";
@@ -205,7 +211,7 @@ it.each<{ exact: boolean; scope: string; grants: AccessGrants | undefined; requi
     const { execute, finalize, runAttempt, finalizeSettledTurn, attempt } = await createHarness(
       "native",
       false,
-      exact,
+      exact ? exactModelPolicy : {},
       accessRole(grants),
       [scope],
     );
@@ -301,21 +307,41 @@ it("stops explicit Access bindings with the source", () => {
 });
 
 type HarnessOperation = "execution" | "finalization";
-it.each([true, false])("prepares web search for a known native model (%s)", async (known) => {
-  const { execute, runAttempt, attempt, native } = await createHarness("native", false, true);
-  if (!native || native.auth !== "native") {
-    throw new Error("Expected native model ownership");
-  }
-  const modelRef = { provider: "native", model: "bound" };
-  native.modelRef = known ? modelRef : undefined;
-  attempt.config = { tools: { byProvider: { native: { deny: ["web_search"] } } } };
-  await execute();
-  expect(runAttempt.mock.calls[0]?.[0].preparedWebSearchPolicy).toEqual({
-    allowed: false,
-    persistentAllowed: false,
-    ...(known ? { modelRef, requesterFacts: [] } : {}),
-  });
-});
+it.each([
+  { known: true, toolPolicy: "exact" },
+  { known: true, toolPolicy: undefined },
+  { known: false, toolPolicy: undefined },
+] as const)(
+  "enforces native web search denial (bound model=$known, tool policy=$toolPolicy)",
+  async ({ known, toolPolicy }) => {
+    const { execute, runAttempt, attempt, native } = await createHarness("native", false, {
+      ...exactModelPolicy,
+      conversationToolPolicySupport: toolPolicy,
+    });
+    if (!native || native.auth !== "native") {
+      throw new Error("Expected native model ownership");
+    }
+    const modelRef = { provider: "native", model: "bound" };
+    native.modelRef = known ? modelRef : undefined;
+    attempt.config = { tools: { byProvider: { native: { deny: ["web_search"] } } } };
+    if (known && !toolPolicy) {
+      await expect(execute()).rejects.toThrow("cannot block `web_search`");
+      expect(runAttempt).not.toHaveBeenCalled();
+      return;
+    }
+    await execute();
+    expect(runAttempt).toHaveBeenCalledOnce();
+    const [handoff] = runAttempt.mock.calls[0]!;
+    if (known) {
+      expect(handoff.pluginHarnessToolPolicyRestricted).toBe(true);
+    }
+    expect(handoff.preparedWebSearchPolicy).toEqual({
+      allowed: false,
+      persistentAllowed: false,
+      ...(known ? { modelRef, requesterFacts: [] } : {}),
+    });
+  },
+);
 
 const admissionCases: Array<[HarnessOperation, HarnessMode, boolean, boolean]> = [
   ["execution", "fresh", true, false],
@@ -334,7 +360,7 @@ it.each(admissionCases)(
     const { execute, finalize, runAttempt, finalizeSettledTurn, state } = await createHarness(
       mode,
       restricted,
-      exact,
+      exact ? exactModelPolicy : {},
     );
     const unsupported = "cannot enforce your operator role's model policy";
     if (operation === "finalization") {
