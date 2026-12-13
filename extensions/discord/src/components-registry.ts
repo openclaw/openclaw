@@ -218,6 +218,10 @@ async function registerPersistentRegistryEntries<T extends { id: string }>(param
           { ttlMs: params.ttlMs },
         );
       } catch (error) {
+        projection.mayBePersisted = await store.lookup(projection.entry.id).then(
+          (entry) => entry !== undefined,
+          () => true,
+        );
         disablePersistentComponentRegistry(state, error);
       }
     }),

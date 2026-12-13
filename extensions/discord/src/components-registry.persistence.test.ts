@@ -164,6 +164,27 @@ it("awaits modal consumption and withholds delivery when persistence rejects", a
   }
 });
 
+it.each([false, true])(
+  "withholds a failed registration while durable state may survive (unreadable=%s)",
+  async (unreadable) => {
+    const modals = store<DiscordModalEntry>();
+    persistence().persistentModalStore = modals;
+    await modals.register("modal", { version: 1, entry: modal("modal") });
+    vi.spyOn(modals, "register").mockRejectedValue(new Error("registration unavailable"));
+    const lookup = vi.spyOn(modals, "lookup");
+    if (unreadable) {
+      lookup.mockRejectedValue(new Error("lookup unavailable"));
+    }
+    await register([], [modal("modal", { title: "replacement" })]);
+    expect(await resolveModal({ id: "modal" })).toBeNull();
+    lookup.mockRestore();
+    persistence().persistentRegistryDisabled = false;
+    persistence().persistentModalStore = modals;
+    expect(await resolveModal({ id: "modal" })).toMatchObject({ title: "modal" });
+    expect(await resolveModal({ id: "modal" })).toBeNull();
+  },
+);
+
 it("captures registration entries and message id before waiting for earlier persistence", async () => {
   const { components, modals } = persistentStores();
   const release = gate();

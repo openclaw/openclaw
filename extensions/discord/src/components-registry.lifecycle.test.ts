@@ -278,7 +278,7 @@ it.each([false, true])(
   },
 );
 
-it("keeps later memory-only registrations usable after a durable write fails", async () => {
+it("keeps confirmed memory-only registrations usable after a durable write fails", async () => {
   const f = await fixture();
   const a = f.instance();
   await a.run(() => register("seed"));
@@ -292,6 +292,8 @@ it("keeps later memory-only registrations usable after a durable write fails", a
   } finally {
     db.exec("DROP TRIGGER reject_discord_registry_insert");
   }
+  expect(await a.run(() => resolveModal({ id: "failed" }))).toMatchObject({ id: "failed" });
+  expect(await a.run(() => resolveModal({ id: "failed" }))).toBeNull();
   const ids = ["memory-only", "memory-sibling"];
   await a.run(() =>
     registerDiscordComponentEntries({
@@ -312,5 +314,6 @@ it("keeps later memory-only registrations usable after a durable write fails", a
   expect(await a.run(() => resolveComponent({ id: "memory-sibling" }))).toBeNull();
   await a.dispose();
   const b = f.instance();
+  expect(await b.run(() => resolveModal({ id: "failed" }))).toBeNull();
   expect(await b.run(() => readBoth("memory-only"))).toEqual([null, null]);
 });
