@@ -89,6 +89,18 @@ it.each([
     privateTurn: true,
   },
   { runtime: "ACP", label: "silent ACP completions", finalText: "NO_REPLY", privateTurn: false },
+  {
+    runtime: "CLI",
+    label: "heartbeat acknowledgements",
+    finalText: "HEARTBEAT_OK",
+    privateTurn: false,
+  },
+  {
+    runtime: "ACP",
+    label: "heartbeat acknowledgements",
+    finalText: "HEARTBEAT_OK",
+    privateTurn: false,
+  },
 ])("keeps $label out of unread activity", async ({ runtime, finalText, privateTurn }) => {
   const common = await createSession(privateTurn ? "Review the worker result" : "");
   const settled = Date.now() - 60_000;

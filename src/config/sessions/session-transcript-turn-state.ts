@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { isHeartbeatOkResponse } from "../../auto-reply/heartbeat-filter.js";
 import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
 import type {
   SessionLifecycleRevisionExpectation,
@@ -89,12 +90,17 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
     }
   }
   const hasAppendedMessage = params.appendedMessages.some((message) => message.appended);
-  const hasVisibleAppendedMessage = params.appendedMessages.some(
-    (append) =>
-      append.appended &&
-      asOptionalRecord(append.message)?.display !== false &&
-      !isSilentAssistantTranscriptMessage(append.message),
-  );
+  const hasVisibleAppendedMessage = params.appendedMessages.some((append) => {
+    if (!append.appended || asOptionalRecord(append.message)?.display === false) {
+      return false;
+    }
+    if (isSilentAssistantTranscriptMessage(append.message)) {
+      return false;
+    }
+    // Heartbeat acknowledgements are hidden from history projection; they must not
+    // make an already-read session point at a message the transcript cannot show.
+    return !isHeartbeatOkResponse(append.message as { role: string; content?: unknown });
+  });
   const acceptedMessage =
     hasAppendedMessage ||
     (params.expectedSessionState !== undefined &&
