@@ -55,7 +55,7 @@ function hasUnresolvedProfileCarrier(args: string[]): boolean {
 
 function unwrapGatewayCommandCarriers(args: string[], strict: boolean): string[] | null {
   let command = args;
-  do {
+  while (command.length > 0) {
     if (strict && hasUnresolvedProfileCarrier(command)) {
       return null;
     }
@@ -64,7 +64,10 @@ function unwrapGatewayCommandCarriers(args: string[], strict: boolean): string[]
       return command;
     }
     command = carried;
-  } while (strict);
+    if (!strict) {
+      break;
+    }
+  }
   return command;
 }
 
