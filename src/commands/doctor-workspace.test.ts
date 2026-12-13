@@ -55,9 +55,6 @@ describe("root memory repair", () => {
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-root-memory-"));
-    // Canonicalize like the shared temp-dir helpers do: on macOS tmpdir sits
-    // behind a symlink, and the publication failure tests intercept renames by
-    // comparing against the resolved destination the repair publishes to.
     tmpDir = await fs.realpath(tmpDir);
     canonicalPath = path.join(tmpDir, "MEMORY.md");
     legacyPath = path.join(tmpDir, "memory.md");
@@ -263,8 +260,6 @@ describe("root memory repair", () => {
       expect(note).toHaveBeenCalledTimes(1);
       const message = String(note.mock.calls[0]?.[0]);
       expect(message).toContain("Workspace memory repair could not be completed");
-      // A failed publication must not tear the only durable memory file, and no
-      // fallback may recreate it behind the caller's back.
       await expect(fs.readFile(canonicalPath, "utf8")).resolves.toBe("# Canonical\n");
       const repairDir = path.join(tmpDir, ".openclaw-repair", "root-memory");
       const archives = await fs.readdir(repairDir);
@@ -279,9 +274,6 @@ describe("root memory repair", () => {
     if (!(await seedMemory())) {
       return;
     }
-    // Configured workspace aliases are supported inputs: the repair must
-    // resolve the alias for atomic publication instead of failing on the
-    // symlinked parent, while still writing the same canonical file.
     const aliasDir = `${tmpDir}-alias`;
     await fs.symlink(tmpDir, aliasDir, process.platform === "win32" ? "junction" : "dir");
     try {
@@ -319,7 +311,6 @@ describe("root memory repair", () => {
     expect(canonical).toContain("# Canonical\n");
     expect(canonical).toContain("# Legacy\n");
     if (process.platform !== "win32") {
-      // Publication must never widen a private workspace.
       const { mode } = await fs.stat(tmpDir);
       expect(mode & 0o777).toBe(0o700);
       expect((await fs.stat(canonicalPath)).mode & 0o777).toBe(0o640);

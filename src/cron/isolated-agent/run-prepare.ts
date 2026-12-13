@@ -575,11 +575,9 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           provider === resolvedModelSelection.provider
             ? resolvedModelSelection.configuredProfileId
             : undefined;
-        // The job's own pin (`model@profile`, or an older explicit selection) outranks a
-        // configured default account, as `/model provider/model@profile` does in chat.
-        const payloadProfileId =
+        const jobProfileId =
           resolvedModelSelection.modelSource === "payload" ? selectedProfileId : undefined;
-        const legacyProfileId = payloadProfileId
+        const legacyProfileId = jobProfileId
           ? undefined
           : resolveCronLegacyPinnedProfileId(input.job, provider);
         const selectAuth = (configuredProfileId: string | undefined) =>
@@ -602,10 +600,9 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
               configuredProfileId,
             ),
           });
-        // A missing `model@profile` profile refuses once. A missing profile that an older release
         const authSelection = input.job.runtimeAuthority
           ? undefined
-          : await selectAuth(payloadProfileId ?? legacyProfileId ?? selectedProfileId).catch(
+          : await selectAuth(jobProfileId ?? legacyProfileId ?? selectedProfileId).catch(
               (error: unknown) => {
                 if (isMissingCronPinnedProfile(error, legacyProfileId)) {
                   logWarn(
@@ -613,7 +610,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
                   );
                   return selectAuth(selectedProfileId);
                 }
-                throw isMissingCronPinnedProfile(error, payloadProfileId)
+                throw isMissingCronPinnedProfile(error, jobProfileId)
                   ? refuseMissingCronPinnedAccount(error)
                   : error;
               },

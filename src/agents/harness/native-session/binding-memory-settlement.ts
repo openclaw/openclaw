@@ -12,7 +12,6 @@ import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-w
 import type { NativeSessionBindingRecord } from "./binding-leases.js";
 import type { NativeSessionDeletionParticipant } from "./deletion-participant.js";
 
-/** Memory's FIFO awaits the shared writer, including compensation before releasing the queue. */
 export function createNativeSessionBindingMemorySettlement(params: {
   plan: PluginStateNativeBindingPlan;
   context: OpenClawStateWorkerContext;

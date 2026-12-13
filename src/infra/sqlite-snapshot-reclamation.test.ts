@@ -45,7 +45,6 @@ function age(location: string, ms: number): void {
   fs.utimesSync(location, time, time);
 }
 
-/** A snapshot whose creator wrote a nested child copy, then exited without retiring it. */
 function strand(root: string, idleMs: number, hold?: "creator" | "reader") {
   const outer = createSqliteSnapshotStagingTokenSync(root);
   const child = createSqliteSnapshotStagingTokenSync(outer.directory);
@@ -111,7 +110,6 @@ describe.skipIf(process.platform === "win32")("abandoned SQLite snapshot reclama
     for (const { directory } of [...stranded, ownCopy]) {
       expect(fs.existsSync(directory)).toBe(false);
     }
-    // Namespaces stay; another installation may allocate into its own at any time.
     expect(fs.readdirSync(parent).toSorted()).toEqual(
       [path.basename(foreign), path.basename(own)].toSorted(),
     );
@@ -126,7 +124,6 @@ describe.skipIf(process.platform === "win32")("abandoned SQLite snapshot reclama
     fs.mkdirSync(tokenless, { mode: 0o700 });
     fs.writeFileSync(path.join(tokenless, "database.sqlite"), "unknown owner");
     age(tokenless, hours(25));
-    // An unreadable sibling is counted and skipped; it never fails the sweep.
     const unreadable = path.join(parent, `sqlite-${"ac549b06".repeat(3)}`);
     fs.mkdirSync(unreadable, { mode: 0o000 });
     try {
@@ -139,7 +136,6 @@ describe.skipIf(process.platform === "win32")("abandoned SQLite snapshot reclama
       creator.release();
       reader.release();
     }
-    // Once their holders exited a day ago, the same copies are reclaimed.
     age(creator.directory, hours(25));
     age(reader.directory, hours(25));
     expect(await sweep()).toMatchObject({ removed: 2, skipped: 2 });

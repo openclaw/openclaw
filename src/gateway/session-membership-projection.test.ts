@@ -94,7 +94,6 @@ function memberChange(identityId: string, present: boolean, storePath = target.f
 it.each([false, true])(
   "publishes after a delayed reader on Linux without statx only for the admitted file (replaced=%s)",
   async (replaced) => {
-    // Evaluate the real identity owner's process-stable Linux policy on every test host.
     vi.resetModules();
     {
       using _ = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
@@ -135,7 +134,6 @@ it.each([false, true])(
     projection.updateTargets([{ ...target, ...original, storePath: filename, filename }]);
     const prepared = projection.prepare();
     try {
-      // Hold the reader across the write/link retirement window that reclamation can open.
       admitted.exec("INSERT INTO payload VALUES ('retained')");
       admitted.close();
       const link = path.join(directory, "retained.sqlite");
@@ -198,7 +196,6 @@ it.each(["member revocation", "owner reassignment"] as const)(
     expect(projection.membership(target.storePath, sessionKey)).toEqual(
       change === "member revocation" ? [] : ["alice"],
     );
-    // The in-flight snapshot publishes; the revocation made during it reapplies over it.
     expect(readFacts).toHaveBeenCalledOnce();
     if (change === "member revocation") {
       expect(projection.ready(target.filename, sessionKey)).toBe(true);
@@ -225,7 +222,6 @@ it.each(["replace", "remove", "dispose"] as const)(
     }
     deferred.resolve(snapshot(target.identity, ["alice"]));
     await prepared;
-    // One prepare awaits one read pass; the replaced store reads on the next caller.
     await projection.prepare();
     expect(projection.membership(target.storePath, sessionKey)).toEqual(
       operation === "replace" ? ["bob"] : undefined,
@@ -299,7 +295,6 @@ it("accepts committed alias membership only for the admitted physical store", as
     using projection = membershipProjection([
       { agentId: "main", storePath: database.path, ...identity },
     ]);
-    // A stale locator binding cannot install another physical store's publication.
     using otherProjection = membershipProjection([
       { agentId: "main", storePath: database.path, ...otherIdentity },
     ]);
@@ -344,7 +339,6 @@ it.each(["key", "store"] as const)(
         : { all: true, scope: { storePath: target.filename }, factsInvalidated: true },
     );
     stale.resolve(initial);
-    // The in-flight pass settles; the uncertain change stays withheld for the next pass.
     await preparing;
     await expect(projection.prepare()).rejects.toThrow("reader unavailable");
     for (const storePath of [target.storePath, alias.storePath, target.filename]) {

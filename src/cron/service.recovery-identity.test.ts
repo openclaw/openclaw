@@ -145,7 +145,6 @@ it.each(["predecessor", "pending", "late"] as const)(
         triggerEval: { fired: true, stateChanged: true, state: { owner: "evaluation-2" } },
       });
       runOpenClawStateWriteTransaction(({ db }) => {
-        // Worker-generated history IDs cannot be controlled by a host UUID spy.
         const rank = db.prepare(
           "UPDATE task_runs SET task_id = ? WHERE runtime = 'cron' AND source_id = ? AND terminal_summary = ?",
         );

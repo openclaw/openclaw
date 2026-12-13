@@ -115,7 +115,6 @@ function readBatchToolSearchRequest(
   return { kind: "batch", searches };
 }
 
-/** Normalize scalar and batch shapes without dropping independent searches. */
 export function readToolSearchRequest(args: unknown, config: ToolSearchConfig): ToolSearchRequest {
   const params = asToolParamsRecord(args);
   const query = params.query;
@@ -146,7 +145,6 @@ export function readToolSearchRequest(args: unknown, config: ToolSearchConfig): 
     readBatchToolSearchEntry(value, index, config),
   );
   if (singleQuery !== undefined) {
-    // Even identical text is an independent search with its own limit and budget.
     const single = readToolSearchArgs(params, singleQuery, config);
     searches.unshift({ query: single.query.trim(), limit: single.limit });
   }

@@ -35,7 +35,6 @@ export function resolveLegacyHeartbeatSessionKey(
       defaultAgentId: cfg.agents?.defaults?.sessionStore?.agentId,
       env,
     });
-    // The literal global row belongs to the physical owner of a shared store.
     return {
       sessionKey:
         target.shared && target.agentId !== resolvedAgentId
@@ -79,7 +78,6 @@ export function resolveLegacyHeartbeatSessionKey(
       : undefined;
   };
 
-  // Never route heartbeats to subagent sessions, regardless of entry path.
   const forced = forcedSessionKey?.trim();
   if (forced && isSubagentSessionKey(forced)) {
     return selectSession(mainSessionKey);

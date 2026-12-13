@@ -28,10 +28,6 @@ function inferAudioAttachmentMime(attachment: DiscordAudioAttachment): string | 
   if (contentType?.startsWith("audio/")) {
     return contentType;
   }
-  // A waveform is the definitive native Discord voice-note marker and wins even
-  // against a conflicting MIME. Discord now sends duration_secs on ordinary
-  // video/image attachments, so a bare duration only implies audio when the
-  // declared type is not a definitive visual one.
   if (typeof normalizeOptionalString(attachment.waveform) === "string") {
     return "audio/ogg";
   }
@@ -72,7 +68,6 @@ export async function resolveDiscordPreflightAudioMentionContext(params: {
   const hasTypedText = Boolean(params.message.content?.trim());
   const needsPreflightTranscription =
     hasAudioAttachment &&
-    // Caption text suppresses preflight; media-only messages remain eligible.
     !hasTypedText &&
     (params.chatType === "direct" ||
       (params.shouldRequireMention && params.mentionRegexes.length > 0));

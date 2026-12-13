@@ -206,9 +206,7 @@ async function applyWorkerTranscriptCommit(params: {
         log.warn(
           `Worker transcript completed before cleanup failed: ${formatErrorMessage(cleanupError)}`,
         );
-      } catch {
-        // A diagnostic failure cannot erase the committed batch receipt.
-      }
+      } catch {}
     }
     if (!outcome.ok) {
       throw outcome.error;
@@ -233,8 +231,6 @@ async function publishWorkerTranscriptCommit(
       message.message.role === "assistant"
         ? params.assistantItemIds.get(readTranscriptMessageIdempotencyKey(message.message) ?? "")
         : undefined;
-    // Pending recovery can find a committed row whose original publication was lost.
-    // A recovered sequence certifies active-branch membership; abandoned rows stay silent.
     if (!message.appended && (!itemId || message.messageSeq === undefined)) {
       continue;
     }
@@ -273,7 +269,6 @@ export async function commitWorkerTranscript(
   });
   const assertOwned = captureOwnedTranscriptWriteAssertion(target);
   const assistantItemIds = new Map<string, string>();
-  // Correlation belongs to the commit receipt, never stored or provider-visible content.
   const messages = params.request.messages.map((message, index) => {
     const idempotencyKey = `worker-commit-${sha256Base64Url(
       [sessionId, params.request.runEpoch, params.request.seq, index].join("\0"),
@@ -349,8 +344,6 @@ export async function commitWorkerTranscript(
       recoverPersistedBatch: started.kind === "recover",
     });
   } catch (error) {
-    // A callback refusal has rolled back the agent transaction. Free only
-    // this invocation's fresh reservation; unknown commit outcomes must recover.
     if (started.kind === "claimed" && authorityFailure && authorityFailure.error === error) {
       await store.discardUncommitted(input);
     }
@@ -367,7 +360,6 @@ export async function commitWorkerTranscript(
     }
     return await complete({ ok: true, result: { entryIds, newLeafId } });
   } finally {
-    // Publication can replace the claim, and still runs if replay bookkeeping fails.
     await publishWorkerTranscriptCommit(applied, application);
   }
 }

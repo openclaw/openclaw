@@ -53,7 +53,6 @@ function assertAdmin(request: Request) {
   request.sessionMutationCommitGuard?.();
 }
 
-// Requests carry normalized ids; named account keys may keep their authored case.
 function hasXAccount(cfg: OpenClawConfig, accountId: string) {
   return (
     listXAccountIds(cfg).includes(accountId) || resolveXAccountKey(cfg, accountId) !== undefined
@@ -80,7 +79,6 @@ export function registerXAllowlistMethods(
     };
   },
 ) {
-  // Open on first use: plugin discovery and registration must not open state databases.
   let allowlist: ReturnType<typeof openXAllowlist> | undefined;
   const getAllowlist = () => (allowlist ??= openXAllowlist(api.runtime));
   const accountFor = (request: Request, cfg = request.context.getRuntimeConfig()) => {

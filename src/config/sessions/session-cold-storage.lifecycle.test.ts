@@ -978,7 +978,6 @@ describe("cold current transcript lifecycle", () => {
     sync.mockRejectedValueOnce(new Error("directory sync failed"));
     await expect(resetSessionStore(peer)).rejects.toThrow("directory sync failed");
     await expect(fs.stat(archivePath)).rejects.toMatchObject({ code: "ENOENT" });
-    // A power loss can restore an unflushed directory entry.
     await fs.writeFile(archivePath, bytes);
     await resetSessionStore(peer);
     sync.mockRestore();
@@ -1408,7 +1407,6 @@ describe("cold current transcript lifecycle", () => {
     expect(fixture.snapshot()).toEqual(before);
   });
 
-  // Message cuts and parent transcript forks restore before dispatching their mutation modes.
   it.each(actions.filter((action) => !["rewind", "branch switch", "parent fork"].includes(action)))(
     "refuses %s without changing state when its archive is missing",
     async (action) => {

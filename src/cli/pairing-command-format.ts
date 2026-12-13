@@ -3,7 +3,6 @@ import { formatCliCommand } from "./command-format.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 import { quoteCliArg } from "./quote-cli-arg.js";
 
-/** Format an exact-request approval hint; callers keep token/password flags in reminders. */
 export function formatPairingApproveCommand(
   group: "devices" | "nodes",
   requestId: string,
@@ -15,7 +14,6 @@ export function formatPairingApproveCommand(
     args.push("--url", url);
   }
   const timeout = normalizeOptionalString(opts.timeout);
-  // Both pairing commands default to a 10-second RPC timeout.
   if (timeout && timeout !== "10000") {
     args.push("--timeout", timeout);
   }

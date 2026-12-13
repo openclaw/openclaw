@@ -293,7 +293,6 @@ describe("Gateway startup SecretRef owner isolation", () => {
             const pluginStarted = createDeferred();
             accountStarted.set(accountId, pluginStarted.resolve);
             await accountAction("start", accountId);
-            // The RPC acknowledges handoff; traced startup invokes the plugin on a later turn.
             await pluginStarted.promise;
           }
           const healthyLifetime = startAccount.mock.calls[0]?.[0].abortSignal;

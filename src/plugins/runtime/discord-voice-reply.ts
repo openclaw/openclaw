@@ -8,7 +8,6 @@ import { normalizeAccountId } from "../../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../../routing/account-lookup.js";
 import { resolveModelOverridePolicy } from "../../tts/tts-settings.js";
 
-/** The batch voice caller joins these completed answers for one synthesis request. */
 export function resolveDiscordVoiceReply(
   result: AgentCommandDeliveryResult,
   cfg: OpenClawConfig,

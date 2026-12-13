@@ -95,7 +95,6 @@ function observeSourcePath(memo: SourceMemo, pathname: string, used: Set<string>
       memo.observations.set(
         observationKey,
         observeOwnedDirectory(directory, (filename, event) => {
-          // Content writes do not replace the prepared source identities.
           if (event === "change" && filename !== undefined) {
             return;
           }
@@ -108,8 +107,6 @@ function observeSourcePath(memo: SourceMemo, pathname: string, used: Set<string>
               ? filename.toLowerCase() === name.toLowerCase()
               : filename === name)
           ) {
-            // Notifications can arrive in bursts across turns. Validate once on the
-            // next read, not synchronously for every ancestor/recovery notification.
             memo.pathsNeedValidation = true;
           }
         }),
@@ -119,7 +116,6 @@ function observeSourcePath(memo: SourceMemo, pathname: string, used: Set<string>
   }
 }
 
-/** Retain discovery facts and watches; ordinary reads refresh invalidated facts in place. */
 export async function prepareGatewaySessionStoreReadSourcesAsync(
   params: SourcePreparationParams,
 ): Promise<{ request: GatewaySessionStoreSourceRequest | undefined }> {
@@ -143,7 +139,6 @@ export async function prepareGatewaySessionStoreReadSourcesAsync(
     };
     sourcePreparations.set(key, memo);
   }
-  // The same pending owner covers both path validation and a replacement preparation.
   if (!memo.refreshing && (memo.pathsNeedValidation || memo.dirty || memo.registry !== registry)) {
     const selected = memo;
     const previous = selected.prepared;
@@ -160,9 +155,7 @@ export async function prepareGatewaySessionStoreReadSourcesAsync(
           ) {
             return await previous;
           }
-        } catch {
-          // Changed physical paths require a new preparation under the same pending owner.
-        }
+        } catch {}
       }
       if (!selected.current) {
         throw storeChanged();
@@ -176,7 +169,6 @@ export async function prepareGatewaySessionStoreReadSourcesAsync(
         selected,
         (pathname) => observeSourcePath(selected, pathname, used),
       );
-      // Reuse common watches before dropping paths absent from the refreshed roster.
       for (const [observationKey, observation] of selected.observations) {
         if (!used.has(observationKey)) {
           observation.close();
@@ -247,7 +239,6 @@ async function prepareSourceRequest(
   });
   const registry = await registryRead.read(
     undefined,
-    // Writer opens renew a read row for the same observed file without changing discovery facts.
     (mutation, entries) =>
       mutation.kind === "upsert" &&
       mutation.sources.every(
@@ -295,7 +286,6 @@ async function prepareSourceRequest(
     observations = registered.observations;
     registered.candidates.forEach(capture);
   }
-  // Validate physical identities; later notifications only dirty the next read.
   memo.pathsNeedValidation = false;
   await memo.pathsCurrent();
   registry.assertCurrent();

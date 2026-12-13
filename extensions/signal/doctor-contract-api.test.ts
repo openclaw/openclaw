@@ -1,4 +1,3 @@
-// Signal tests cover doctor contract api plugin behavior.
 import { expectDefined } from "@openclaw/normalization-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { moveSingleAccountChannelSectionToDefaultAccount } from "openclaw/plugin-sdk/setup";
@@ -172,9 +171,6 @@ describe("signal normalizeCompatibilityConfig streaming aliases", () => {
       (signal.accounts as Record<string, Record<string, unknown>>).personal,
       "personal signal account",
     );
-    // Signal's account merge replaces the root streaming object wholesale, so
-    // the account object migration materializes must carry the inherited root
-    // settings or `doctor --fix` would silently drop them for this account.
     expect(personal.streaming).toEqual({
       chunkMode: "newline",
       block: { enabled: true, coalesce: { idleMs: 250 } },

@@ -242,11 +242,9 @@ describe("node exec events", () => {
       );
 
       await expect(emit("exec.finished", finishedPayload, connection)).resolves.toBeUndefined();
-      // Remove suppression on replay so filtering cannot hide unconsumed authorization.
       await expect(
         emit("exec.finished", { ...finishedPayload, suppressNotifyOnExit: false }, connection),
       ).resolves.toEqual(unmatchedEvent);
-      // The waiting caller owns the output until its invoke settles.
       expect(enqueue.mock.calls).toEqual([started]);
 
       if (settle === "result") {
@@ -609,7 +607,6 @@ describe("notifications changed events", () => {
   });
   it.each([
     ["removed", undefined, "agent:ops:main", "ops", "com.example.mail", "notification:notif"],
-    // Posted updates are keyed by hex node id and key, so the queue's lowercasing keeps them apart.
     [
       "posted",
       "node-key",
