@@ -12,6 +12,7 @@ import { respondNotFound } from "./control-ui-http-utils.js";
 import { resolveByteResponse, writeByteHeaders } from "./http-byte-range.js";
 import { applyHttpImageContentSecurityPolicy } from "./http-image-response.js";
 import {
+  DeviceFolderLiteralNameError,
   DeviceFolderOfflineError,
   resolveDeviceFolderWorkspaceAccess,
 } from "./server-methods/session-repository-workspace-access.js";
@@ -126,6 +127,10 @@ async function openDeviceFolderMedia(
         }
       } catch (fence) {
         throw fence instanceof DeviceFolderOfflineError ? offline() : unavailable();
+      }
+      if (error instanceof DeviceFolderLiteralNameError) {
+        // Retrying the same device cannot open the right file; keep the remedy visible.
+        throw new DeviceFolderMediaError("attachment-unavailable", error.message);
       }
       throw error instanceof DeviceFolderOfflineError ? offline() : unavailable();
     }

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { retainPreparedSessionSharingFacts } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { projectSessionSharingEntry } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { SessionEntryCurrentFacts } from "../../config/sessions/session-entry-current.types.js";
@@ -83,6 +84,15 @@ export class DeviceFolderOfflineError extends Error {
   }
 }
 
+/** The device opened another file than the literal @-prefixed selection; retrying cannot help. */
+export class DeviceFolderLiteralNameError extends Error {
+  constructor(name: string) {
+    super(
+      `The device opened a different file than ${name}. Update OpenClaw on the device, or rename the file without the leading @.`,
+    );
+  }
+}
+
 /**
  * An existing folder on a paired device is read only on that device, through the session's
  * own live placement. It has no stored copy and no Gateway path.
@@ -162,11 +172,17 @@ export async function resolveDeviceFolderWorkspaceAccess(
         },
         signal,
       });
-    // Device paths are literal selections; a leading @ is part of the name, not a reference.
-    const literalPath =
-      "path" in request && typeof request.path === "string" && request.path.startsWith("@")
-        ? request.path
+    // Device paths are literal selections; a top-level name's leading @ is part of the name,
+    // however the caller spelled the path. Resolve it with the device's own path rules.
+    const devicePaths = path.posix.isAbsolute(folder.path) ? path.posix : path.win32;
+    const selected =
+      "path" in request && typeof request.path === "string"
+        ? devicePaths
+            .relative(folder.path, devicePaths.resolve(folder.path, request.path))
+            .split(devicePaths.sep)
+            .join("/")
         : undefined;
+    const literalPath = selected?.startsWith("@") ? selected : undefined;
     if (!literalPath) {
       const result = await run(operation, request);
       if ("file" in result && result.file) {
@@ -179,9 +195,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
     // file's canonical path is the evidence; its echoed name is not.
     const assertOpened = (file: { missing?: boolean; workspacePath?: string } | undefined) => {
       if (file && !file.missing && file.workspacePath !== literalPath) {
-        throw new Error(
-          `The device opened a different file than ${literalPath}. Update OpenClaw on the device, or rename the file without the leading @.`,
-        );
+        throw new DeviceFolderLiteralNameError(literalPath);
       }
     };
     if (operation === "download" && !("offset" in request && request.offset !== undefined)) {

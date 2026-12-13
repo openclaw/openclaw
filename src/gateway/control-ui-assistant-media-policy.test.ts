@@ -438,7 +438,33 @@ function deviceContext(deviceRoot: string, online = { value: true }, folder = pr
     remoteWorkspaceDir: folder,
   } as const;
   const commands: string[] = [];
-  const hooks: { onCommand?: (command: { signal?: AbortSignal }) => Promise<void> } = {};
+  const hooks: {
+    onCommand?: (command: { signal?: AbortSignal }) => Promise<void>;
+    /** Behave like a device reader that drops a leading @ yet echoes the requested name. */
+    olderReader?: boolean;
+  } = {};
+  const inspect = async (input: string | undefined) => {
+    const parsed = input ? JSON.parse(input) : undefined;
+    if (!hooks.olderReader || !parsed?.path?.startsWith("./@")) {
+      return inspectSessionWorkspace(deviceRoot, input, () => {});
+    }
+    const output = JSON.parse(
+      await inspectSessionWorkspace(
+        deviceRoot,
+        JSON.stringify({ ...parsed, path: parsed.path.slice(3) }),
+        () => {},
+      ),
+    );
+    const requested = parsed.path.slice(2);
+    if (output.file) {
+      output.file.path = requested;
+      output.file.name = requested;
+    }
+    if (output.filename) {
+      output.filename = requested;
+    }
+    return JSON.stringify(output);
+  };
   return {
     commands,
     hooks,
@@ -463,7 +489,7 @@ function deviceContext(deviceRoot: string, online = { value: true }, folder = pr
             termination: "exit",
             code: 0,
             outputLimitExceeded: false,
-            stdout: await inspectSessionWorkspace(deviceRoot, command.input, () => {}),
+            stdout: await inspect(command.input),
           };
         },
       }),
@@ -552,6 +578,29 @@ it("reads the literal @-prefixed device file, not its unprefixed sibling", async
   );
   const ticket = await mediaTicket(source, { context });
   await expectBytes(source, { ticket, context }, PNG, "image/png");
+});
+
+it("refuses @-prefixed media an older device would resolve to its sibling", async () => {
+  entry.permissionMode = "full";
+  entry.deviceFolder = { deviceId: "paired-device", path: project };
+  const deviceRoot = path.join(temp, "device");
+  await image("@report.png", deviceRoot);
+  await image("report.png", deviceRoot, Buffer.concat([PNG, Buffer.from("sibling")]));
+  const context = deviceContext(deviceRoot);
+  context.hooks.olderReader = true;
+  const source = `${project}/@report.png`;
+  const { payload } = await expectMetadata(
+    source,
+    {
+      available: false,
+      code: "attachment-unavailable",
+      reason: expect.stringContaining("Update OpenClaw on the device"),
+    },
+    { context },
+  );
+  // Retrying the same device cannot help, so the response does not offer it.
+  expect(payload).not.toHaveProperty("retryable", true);
+  await expectWithheld(source, { bytes: true, context });
 });
 
 it("matches message-scoped device-folder media by the device's path rules", async () => {

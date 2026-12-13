@@ -761,7 +761,10 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
   // A listed @-prefixed name is literal, even beside its unprefixed sibling.
   writeFile("@report.txt", "literal at\n");
   writeFile("report.txt", "sibling\n");
-  expect((await files.ok("get", "@report.txt")).file.content).toBe("literal at\n");
+  // Every spelling of the same top-level selection stays literal.
+  for (const spelling of ["@report.txt", "./@report.txt", path.join(workspace, "@report.txt")]) {
+    expect((await files.ok("get", spelling)).file.content).toBe("literal at\n");
+  }
   const literal = await files.ok("download", "@report.txt", undefined, connection);
   expect(literal.filename).toBe("@report.txt");
   expect(Buffer.from((await connection.fetch(literal.url)).body as Uint8Array).toString()).toBe(
@@ -788,17 +791,15 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
     }
     return { ...result, stdout: JSON.stringify(output) };
   });
-  await expect(files.request("get", "@report.txt")).rejects.toThrow(
-    "Update OpenClaw on the device",
-  );
-  // Downloads may report the refusal as a rejection or an error response.
-  const refusedDownload = await files
-    .request("download", "@report.txt", undefined, connection)
-    .then(
+  for (const spelling of ["@report.txt", "./@report.txt", path.join(workspace, "@report.txt")]) {
+    await expect(files.request("get", spelling)).rejects.toThrow("Update OpenClaw on the device");
+    // Downloads may report the refusal as a rejection or an error response.
+    const refusedDownload = await files.request("download", spelling, undefined, connection).then(
       (result) => JSON.stringify(result),
       (error: unknown) => String(error),
     );
-  expect(refusedDownload).toContain("Update OpenClaw on the device");
+    expect(refusedDownload).toContain("Update OpenClaw on the device");
+  }
   run.mockImplementation(currentReader);
   const download = await files.ok("download", "notes.txt", undefined, connection);
   expect(download.filename).toBe("notes.txt");
