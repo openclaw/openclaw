@@ -25,7 +25,6 @@ import {
   type MenuHandle,
 } from "./solid/menu.tsx";
 
-/** Only resolved local worktree destinations are offered by the menu host. */
 export type SessionMenuWork = {
   worktreePath: string | null;
 };
@@ -283,7 +282,6 @@ function SessionMenuContent(
         if (actions.handleKeydown(event, view.appearance)) {
           return true;
         }
-        // Shared Menu owns child dismissal and clearing a nonempty search.
         if (
           [...(menu?.overlay.children ?? [])].some((child) => child.open) ||
           (event.target instanceof HTMLInputElement &&

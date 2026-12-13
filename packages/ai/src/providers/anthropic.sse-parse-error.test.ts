@@ -10,12 +10,8 @@ import type { Context, Model } from "../types.js";
 import { streamAnthropic } from "./anthropic.js";
 import { makeProviderModel } from "./provider-model.test-support.js";
 
-// Stands in for the payload class this path exposes: text the model emitted, which
-// reaches the SSE frame as ordinary assistant content.
 const SENTINEL = "MODEL_EMITTED_SENTINEL_a1b2c3";
 
-// A truncated frame. repairJson only escapes control characters inside string
-// literals, so an unterminated object still reaches JSON.parse as a SyntaxError.
 const MALFORMED_FRAME = `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"${SENTINEL}"`;
 
 const WELL_FORMED_FRAMES = [
@@ -74,8 +70,6 @@ async function withLoopback<T>(
   }
 }
 
-// Real loopback socket speaking Anthropic's event stream. Only the far end of the
-// socket is ours; the SDK, its SSE reader, and the provider stream are production code.
 async function streamAnthropicSseFrames(
   frames: readonly (readonly [string, string])[],
 ): Promise<{ stopReason: string; errorMessage?: string }> {
@@ -150,7 +144,6 @@ describe("Anthropic malformed SSE frames", () => {
           ),
         )) as ReturnType<typeof streamAnthropic>;
         for await (const event of stream) {
-          // The idle watchdog guards consumer waits between provider events.
           void event;
         }
         const result = await stream.result();

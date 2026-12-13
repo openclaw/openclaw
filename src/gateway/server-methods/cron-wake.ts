@@ -30,11 +30,6 @@ export const cronWakeHandler: GatewayRequestHandler = async (request) => {
   if (!assertValidParams(params, validateWakeParams, "wake", respond)) {
     return;
   }
-  // Caller-supplied sessionKey / agentId thread through to `cron.wake` so
-  // multi-session deployments wake the originating conversation lane
-  // instead of the heartbeat / main default. Empty strings are dropped
-  // (schema permits omission; presence with empty payload should not
-  // override the default).
   const p = params;
   const sessionKey = p.sessionKey?.trim() || undefined;
   const agentId = p.agentId?.trim() || undefined;
@@ -91,8 +86,6 @@ export const cronWakeHandler: GatewayRequestHandler = async (request) => {
     }
   }
   if (sessionKey && isSubagentSessionKey(sessionKey)) {
-    // Wake requests resume user-visible sessions only; subagent sessions are
-    // internal task execution targets and should not receive operator wakes.
     respondError(
       respond,
       ErrorCodes.INVALID_REQUEST,
@@ -101,7 +94,6 @@ export const cronWakeHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   const wakeConfig = context.getRuntimeConfig();
-  // Resolving a default wake agent can fail; role-free requests must retain their existing path.
   if (
     isNamedOperatorRoleEnforcementEnabled(wakeConfig) ||
     resolveOperatorRolePolicy(client, wakeConfig) !== undefined
@@ -124,8 +116,6 @@ export const cronWakeHandler: GatewayRequestHandler = async (request) => {
       return;
     }
   }
-  // Gateway becomes request-ready before scheduled services start; load the
-  // wake owner first so an early operator event cannot disappear on cold start.
   await context.cron.prepareWake?.();
   let releaseRequester: (() => void) | undefined;
   try {
@@ -155,7 +145,6 @@ export const cronWakeHandler: GatewayRequestHandler = async (request) => {
       ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
     });
     if (result.ok && releaseRequester) {
-      // Only a committed, explicitly attributed wake may outlive its submitting socket.
       acceptGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
     }
     respond(true, result, undefined);

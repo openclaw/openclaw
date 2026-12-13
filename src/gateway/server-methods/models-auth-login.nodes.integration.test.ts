@@ -10,7 +10,6 @@ import {
 const provider = "node-login-fixture";
 const token = "node-login-synthetic-gateway-token";
 
-// credentialOnly: false takes the app-guided setup activation branch instead of the login wizard.
 it.for([true, false])(
   "models.authLogin gives provider sign-in the Gateway node runtime (credentialOnly: %s)",
   async (credentialOnly) => {
@@ -79,7 +78,6 @@ it.for([true, false])(
     if (credentialOnly) {
       expect(wizard.status, wizard.error).toBe("done");
     }
-    // The handle reaches the Gateway's node.invoke owner, which rejects an absent node.
     expect(notes.map((note) => JSON.parse(note))).toEqual([
       { nodes: [], invoked: expect.stringMatching(/^node (not connected|pairing changed)/) },
     ]);

@@ -8,7 +8,6 @@ import { OPENAI_CODEX_RESPONSES_BASE_URL } from "./base-url.js";
 
 type OpenAIModelRoute = { api: string; baseUrl: string; runtimeIds: readonly string[] };
 
-/** Only authenticated remote rows may supply this private observation, never fallback seeds. */
 export function readOpenAIModelServiceTiers(
   rows: readonly unknown[],
   route: OpenAIModelRoute,
@@ -38,7 +37,6 @@ export function readOpenAIModelServiceTiers(
   });
 }
 
-/** Only explicit caller-specific metadata grants a program, never a model name or plan. */
 export function readOpenAIModelAccessPrograms(
   rows: readonly unknown[],
   route: OpenAIModelRoute,
@@ -68,10 +66,6 @@ export function readOpenAIModelAccessPrograms(
   });
 }
 
-/**
- * A successful account-scoped listing is authoritative even when every row is hidden; static
- * hints must not invent subscription access. Hidden rows stay listed: the account is entitled.
- */
 export function buildOpenAICodexReadyOutcome(rows: readonly unknown[]): ProviderCatalogOutcome {
   const modelServiceTiers = readOpenAIModelServiceTiers(rows, {
     api: "openai-chatgpt-responses",

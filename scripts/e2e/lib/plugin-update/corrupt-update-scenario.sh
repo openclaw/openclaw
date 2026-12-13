@@ -42,8 +42,8 @@ cat /tmp/openclaw-corrupt-plugin-update-method.json
 future_version="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).targetVersion' /tmp/openclaw-corrupt-plugin-update-method.json)"
 pack_fixture_plugin "$npm_pack_dir" /tmp/demo-corrupt-plugin.tgz demo-corrupt-plugin 0.0.1 demo.corrupt "Demo Corrupt Plugin"
 (
-  # Keep the fixture registry scoped to installation so the first update cannot recover the plugin.
-  # The parent retains the pack directory needed for post-core result evidence.
+
+
   trap - EXIT
   start_npm_fixture_registry "@openclaw/demo-corrupt-plugin" "0.0.1" /tmp/demo-corrupt-plugin.tgz "$npm_registry_dir"
 
@@ -54,7 +54,7 @@ pack_fixture_plugin "$npm_pack_dir" /tmp/demo-corrupt-plugin.tgz demo-corrupt-pl
   fi
   node "$entry" config set plugins.allow '["demo-corrupt-plugin"]' >/dev/null
   node "$entry" config set agents.defaults.model anthropic/claude-sonnet-4-6 >/dev/null
-  # Keep Doctor's route repair from re-enabling the unrelated Codex runtime.
+
   node "$entry" config set plugins.entries.codex.enabled false >/dev/null
   node scripts/e2e/lib/plugin-update/probe.mjs assert-corrupt-policy-preserved "$OPENCLAW_CONFIG_PATH" demo-corrupt-plugin
   node "$entry" plugins inspect demo-corrupt-plugin --runtime --json >/tmp/openclaw-corrupt-plugin-before.json
@@ -140,8 +140,8 @@ if [ "$(capture_corrupt_state)" != "$state_before_update" ]; then
 fi
 node scripts/e2e/lib/plugin-update/probe.mjs assert-corrupt-policy-preserved "$OPENCLAW_CONFIG_PATH" demo-corrupt-plugin
 
-# Reinstall the same explicit core artifact after the plugin registry becomes available.
-# The plugin must recover even though the installed core version is already current.
+
+
 mkdir "$npm_registry_dir/recovery"
 export OPENCLAW_NPM_REGISTRY_UPSTREAM="${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_URL:-https://registry.npmjs.org/}"
 start_npm_fixture_registry "@openclaw/demo-corrupt-plugin" "0.0.1" /tmp/demo-corrupt-plugin.tgz "$npm_registry_dir/recovery"

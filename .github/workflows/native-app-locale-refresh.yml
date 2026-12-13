@@ -85,6 +85,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve-base.outputs.sha }}
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            /.github/actions/create-generated-pr-tokens/action.yml
+            /.github/actions/publish-generated-pr/action.yml
+            /.github/actions/publish-generated-pr/policy.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
           submodules: false
 
@@ -195,6 +202,38 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve-base.outputs.sha }}
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/*/
+            /**/package.json
+            /.github/actions/
+            /apps/**/*.json
+            /apps/**/*.kt
+            /apps/**/*.kts
+            /apps/**/*.plist
+            /apps/**/*.swift
+            /apps/**/*.xml
+            /config/tsconfig/
+            /packages/
+            /patches/
+            /scripts/
+            /src/**/tsconfig.json
+            /src/compat/
+            /src/gateway/events.ts
+            /src/gateway/methods/
+            /src/gateway/operator-scopes.ts
+            /src/gateway/session-method-policy.ts
+            /src/infra/directory-walk.ts
+            /src/infra/format-time/
+            /src/plugins/manifest-control-ui.ts
+            /src/plugins/package-manifest.ts
+            /src/shared/
+            /src/state/*-schema.sql
+            /ui/tsconfig.json
+            /ui/src/pages/chat/chat-transcript-metadata.ts
+          sparse-checkout-cone-mode: false
           persist-credentials: false
           submodules: false
 
@@ -258,6 +297,7 @@ jobs:
         with:
           ref: ${{ needs.resolve-base.outputs.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
           submodules: false
 

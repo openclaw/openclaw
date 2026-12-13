@@ -28,7 +28,10 @@ vi.mock("../../daemon/service.js", async (importOriginal) => ({
 }));
 
 // mock-isolation: The service audit reads host unit files that this fixture does not provide.
-vi.mock("../../daemon/service-audit.js", () => ({
+vi.mock("../../daemon/service-audit.js", async (importOriginal) => ({
+  reportableDefinitionError: (
+    await importOriginal<typeof import("../../daemon/service-audit.js")>()
+  ).reportableDefinitionError,
   auditGatewayServiceConfig: async () => ({ ok: true, issues: [] }),
 }));
 
@@ -188,7 +191,6 @@ it.skipIf(process.platform !== "linux").each([
     setTestEnvValue("OPENCLAW_GATEWAY_PORT", String(CALLER_PORT));
     setTestEnvValue("OPENCLAW_GATEWAY_TOKEN", CALLER_TOKEN);
     mockSystemAccountHome();
-    // The reader exempts root, so pin a complete non-root account instead of the runner's own.
     vi.spyOn(os, "userInfo").mockReturnValue({
       username: "test-caller",
       uid: 2001,

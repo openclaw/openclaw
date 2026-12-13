@@ -1,11 +1,3 @@
-// Run with Node 26+ and the checkout's scripts/tsx.mjs preload. Arguments:
-// <checkout> <sample-label> <synthetic-fixture-directory>. Prepare the existing
-// focused Vitest worker artifacts first; their original absolute output paths
-// must resolve. No compiler, import setup, or fixture creation is timed.
-// Measures one cold real start-to-refused-spawn operation, including worker
-// startup and settlement. No helper or service is launched. Serial A/A and A/B
-// samples compare main-thread metadata calls and heartbeat; elapsed time, main
-// and process CPU, and V8 allocation expose the relocation cost independently.
 import assert from "node:assert/strict";
 import cp from "node:child_process";
 import fs from "node:fs";

@@ -103,6 +103,7 @@ actor OutboxTransportState {
     var healthy: Bool
     var advertisedMethods: Set<String>?
     var branchListingBehavior: BranchListingBehavior = .unsupportedTransport
+    var branchListGate: OutboxTestGate?
     var branchListCalls = 0
     var routeGeneration = 0
     var sendFails: Bool
@@ -355,6 +356,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         sessionKey _: String,
         agentID _: String?) async throws -> OpenClawChatSessionBranchesResponse
     {
+        await self.state.branchListGate?.wait()
         switch await self.state.recordBranchListing() {
         case .unsupportedTransport:
             throw NSError(
@@ -1483,6 +1485,90 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.sentMessages.isEmpty)
     }
 
+    @Test @MainActor func `confirmation during a failed branch lookup unblocks the remaining chat`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let now = Date().timeIntervalSince1970
+        let other = outboxTestCommand(id: "other", text: "Delivered", createdAt: now, sessionKey: "other")
+        try #require(await store.enqueueCommand(other))
+        let claimed = try #require(await store.claimNextCommand())
+        try #require(await store.markCommandAwaitingConfirmation(
+            id: claimed.id,
+            attemptVersion: claimed.attemptVersion) == .updated)
+        let queued = outboxTestCommand(id: "next", text: "Send now", createdAt: now)
+        try #require(await store.enqueueCommand(queued))
+        let gate = OutboxTestGate()
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = .legacyAdminScopeRejection
+            $0.branchListGate = gate
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [60000])
+        defer { model.detachTransport() }
+        model.allowOutboxReplayWithoutBranching(model.currentSessionSnapshot())
+        model.applyTransportHealth(true)
+        await gate.waitUntilStarted()
+        let confirmed = await store.confirmCommand(id: claimed.id, attemptVersion: claimed.attemptVersion)
+        await gate.release()
+        try #require(confirmed == .updated)
+        while model.outboxRetryTask == nil, await transport.state.sentMessages.isEmpty {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        await model.outboxFlushTask?.value
+        #expect(await transport.state.sentMessages == [queued.text])
+        #expect(await transport.state.branchListCalls == 1)
+        #expect(model.outboxRetryTask == nil)
+    }
+
+    @Test @MainActor func `reconnect backs off a failed branch lookup without consuming a send attempt`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let command = outboxTestCommand(id: "first", text: "Still queued", createdAt: Date().timeIntervalSince1970)
+        #expect(await store.enqueueCommand(command))
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = .legacyAdminScopeRejection
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [60000])
+        defer { model.detachTransport() }
+        model.applyTransportHealth(true)
+        while await transport.state.branchListCalls == 0 {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        while model.outboxRetryTask == nil, await transport.state.branchListCalls == 1 {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        let attempted = await transport.state.branchListCalls
+        model.applyTransportHealth(false)
+        #expect(attempted == 1)
+        #expect(await transport.state.sentMessages.isEmpty)
+        let pending = try #require(await store.loadCommands().first)
+        #expect(pending.id == command.id)
+        #expect(pending.status == .queued)
+        #expect(pending.retryCount == 0)
+        #expect(pending.attemptVersion == command.attemptVersion)
+
+        await transport.state.update { $0.branchListingBehavior = .unsupportedTransport }
+        model.applyTransportHealth(true)
+        while await transport.state.sentMessages.isEmpty {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        await model.outboxFlushTask?.value
+        #expect(await transport.state.sentMessages == [command.text])
+    }
+
     @Test func `released 2026.7.x gateway without branch listing dispatches queued send without polling branches`()
         async throws
     {
@@ -1776,6 +1862,40 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.sentSessionKeys == ["agent:alpha:main"])
         #expect(await transport.state.sentAgentIDs == ["alpha"])
         #expect(await transport.state.sentThinkingLevels == ["max"])
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func `a previous session list failure cannot disconnect a healthy chat`(switchChats: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let oldList = DeleteGate()
+        let newHistory = OutboxTestGate()
+        await transport.state.update {
+            $0.sessionListGate = oldList
+            $0.sessionListFails = true
+            $0.historyGate = newHistory
+        }
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        vm.applyTransportHealth(true, refreshSessionsOnReconnect: false)
+        let request = Task { await vm.fetchSessions(limit: 50, sessionSnapshot: vm.currentSessionSnapshot()) }
+        await transport.state.sessionListStarted.wait()
+
+        if switchChats {
+            vm.switchSession(to: "agent:main:next")
+            await newHistory.waitUntilStarted()
+        } else {
+            vm.applyTransportHealth(false)
+        }
+        vm.applyTransportHealth(true, refreshSessionsOnReconnect: false)
+        #expect(vm.healthOK && !vm.hasCurrentSessionMetadata)
+        await oldList.open()
+        await request.value
+        #expect(vm.healthOK)
+
+        vm.detachTransport()
+        if switchChats { await newHistory.release() }
     }
 
     @Test func `reconnect retries metadata after a transient session list failure`() async throws {

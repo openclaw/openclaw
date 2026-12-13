@@ -641,7 +641,6 @@ describe("operator role policy", () => {
         ).toMatchObject({ code: "FORBIDDEN" });
         sql.expectIdle();
 
-        // Model a committed owner deletion, including the same publication used by profile writers.
         runOpenClawStateWriteTransaction(({ db }) => {
           db.prepare("DELETE FROM user_profiles WHERE id = ?").run(profile.id);
           publishUserProfileAuthorityChange(db, profile.id);

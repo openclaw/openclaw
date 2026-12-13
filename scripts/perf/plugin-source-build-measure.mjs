@@ -1,11 +1,3 @@
-// Node 26.12+: --expose-gc --import <repo>/scripts/tsx.mjs <this script>
-// --repo <pinned checkout> --fixture <new synthetic subdirectory> --label A --samples 5
-// First invocation adds --create. Alternate base/base controls and base/candidate runs.
-// Acceptance: compiler mutations become zero; investigate >20% timing/CPU/allocation
-// regression against A/A spread. Includes preparation cost; unrelated Team-scale rows
-// and files beside this fixture are not scanned. Wrap each process with /usr/bin/time -l
-// for child CPU; Node metrics cover its process/threads and main-isolate V8 allocation.
-// --audit-fs records filesystem work separately from uninstrumented timing proof.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

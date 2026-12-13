@@ -19,7 +19,6 @@ import {
 const STARTUP_TIMEOUT_MS = 10_000;
 const CLEANUP_TIMEOUT_MS = 2_000;
 
-/** Owns native PTY I/O and inherited exec resource policy outside the Gateway. */
 export async function spawnNodeTerminalPty(
   params: TerminalPtySpawnParams,
   beforeSpawn?: () => void,
@@ -112,7 +111,6 @@ export async function spawnNodeTerminalPty(
       }
     }
   };
-  // The broker queues IPC. Check authority when the final launch frame is written.
   const authorizeLaunch: SpawnInitiation = (launch) => {
     beforeSpawn?.();
     return initiateSpawn
@@ -174,7 +172,6 @@ export async function spawnNodeTerminalPty(
       if (helperExit) {
         return;
       }
-      // Broker loss closes the transport without an exit receipt; its owner retains the tree cleanup.
       void broker
         .waitForCleanup()
         .catch((error: unknown) => {
@@ -188,7 +185,6 @@ export async function spawnNodeTerminalPty(
         });
     });
   }
-  // The version-matched PTY helper is the sole writer on this private IPC channel.
   child.on("message", (message: TerminalPtyEvent) => {
     if (message.type === "boot" || message.type === "prepared") {
       try {
@@ -203,7 +199,6 @@ export async function spawnNodeTerminalPty(
           if (!initiateSpawn && !prepareCurrent) {
             throw new Error("Terminal launch authority is unavailable");
           }
-          // Accepted preparation retains caller resources even if the helper closes first.
           const launch = async () => {
             await prepareCurrent?.();
             if (!startupError) {
@@ -244,8 +239,6 @@ export async function spawnNodeTerminalPty(
     if (ptyPid === undefined) {
       stdout.resume();
     }
-    // Node can omit ChildProcess.close after a host-side IPC disconnect. Join
-    // process exit, final IPC delivery, and output EOF without dropping tail bytes.
     finish();
   });
   let pid: number;
@@ -296,7 +289,6 @@ export async function spawnNodeTerminalPty(
     },
     kill: (signal) => {
       send({ type: "kill", signal });
-      // A paused pipe must drain so process cleanup can reach the close event.
       stdout.resume();
     },
   };

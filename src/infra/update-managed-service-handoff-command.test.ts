@@ -1,4 +1,3 @@
-// Managed-service handoff command tests cover immutable update target serialization.
 import { symlinkSync, unlinkSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -58,10 +57,8 @@ vi.mock("./tmp-openclaw-dir.js", async (importOriginal) => ({
 }));
 
 beforeEach(async () => {
-  // Source Workers share this process's FD table; deep TSX cache writes can exhaust it.
   vi.stubEnv("TSX_DISABLE_CACHE", "1");
   vi.mocked(findSystemdGatewayInstallation).mockResolvedValue({ kind: "none" });
-  // Helpers in one fixture share a coordinator without touching the operator's database.
   const coordinatorDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-handoff-coordinator-")),
   );
@@ -277,7 +274,6 @@ describe("managed service update handoff command", () => {
       const settled = vi.fn();
       const observed = barrier?.then(settled, settled);
       const child = await spawned.promise;
-      // Model the helper's completion receipt independently of its exit code.
       if (receipt) {
         child.stdout.write("system-update-settled\n");
       }

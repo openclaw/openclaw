@@ -7,7 +7,6 @@ const TRUSTED_INSTALLER = "s-1-5-80-956008885-3418522649-1831038044-1853292631-2
 const TRUSTED_OWNERS = new Set(["s-1-5-18", "s-1-5-32-544"]);
 const WRITE_RIGHTS = 0x500d0156;
 const KNOWN_RIGHTS = 0xf01f01ff;
-// Read/execute plus adding children; executable parents exclude WD and AD.
 const SAFE_DIRECTORY_RIGHTS = 0xa01200af;
 
 function trustedWindowsPlanPathFailure(
@@ -44,7 +43,6 @@ function trustedWindowsPlanPathFailure(
   const safeRights = options.allowChildCreation
     ? SAFE_DIRECTORY_RIGHTS
     : SAFE_DIRECTORY_RIGHTS & ~0x6;
-  // Preserve the inspector's coarse write gate and the rights its summary represented.
   if (
     options.directory &&
     grants.every((ace) => {
@@ -139,7 +137,6 @@ async function assertTrustedPathChain(
       throw new Error(`${failure}: ${currentPath}`);
     }
   }
-  // Recheck from the trusted root toward the target after the full chain is known.
   for (const entry of entries.toReversed()) {
     const current = await fs.lstat(entry.path);
     if (
@@ -177,7 +174,6 @@ async function assertTrustedPath(
       throw new Error(`script interpreter may not use env indirection: ${resolvedPath}`);
     }
     const resolvedInterpreter = await assertTrustedPath(interpreter, validatedScripts);
-    // The kernel launches the literal shebang path, so aliases cannot use an unverified link.
     if (resolvedInterpreter !== interpreter) {
       throw new Error(`script interpreter path must be fully resolved: ${interpreter}`);
     }

@@ -1,6 +1,3 @@
-// Frozen published worker-response parser from v2026.9.4, commit 3a9d69db306cd7f081e06254cb89c4bcc14a7107.
-// src/infra/update-repair-protocol.ts, blob 32a2e9e3a086b767cef11bfb199b959082619078.
-// Keep this upgrade reader independent of the candidate protocol.
 import { z } from "zod";
 
 const updateRepairValidationSchema = z.object({

@@ -246,7 +246,6 @@ it.each(admissionScenarios)(
       let queuedRun: ReturnType<typeof createQueueTestRun> | undefined;
       try {
         const params = {
-          // Exercise the ordinary dashboard alias without an explicit agentId.
           sessionKey: scenario === "dashboard" ? "main" : sessionKey,
           message: "Keep this user turn in its session",
           idempotencyKey: runId,
@@ -286,7 +285,6 @@ it.each(admissionScenarios)(
         const runStarted = options.replyOptions?.onAgentRunStart;
         const capability = options.replyOptions?.skillLibraryAuthoring;
         assert(owned && prepared && runStarted && capability);
-        // Initial resolution needs detached entries; later admission must not clone unrelated rows.
         expect.soft(unrelatedCloneCount()).toBeLessThanOrEqual(1);
         const admittedContext = await namespaceRun.admit("embedded");
         capability.bind(admittedContext);
@@ -321,7 +319,6 @@ it.each(admissionScenarios)(
           });
           expect(result.ok).toBe(true);
         } else {
-          // Replacement scenarios control preparation independently of creation.
           await upsertSessionEntryCore(scope, preparedEntry);
         }
         const committed = loadExactSessionEntryReadOnly(scope);
@@ -404,12 +401,10 @@ it.each(admissionScenarios)(
             releaseSessionControllerClaim(claim);
           });
           expect(admission.activeRunAbort.controller.signal.aborted).toBe(false);
-          // The finished runtime still owns its source until the held dispatch settles.
           expect(rpcSourceTesting.get(runId)).toBe(original);
         } else {
           rotateAgentEventLifecycleGeneration();
         }
-        // No await after closure: release must fence even before its promise settles.
         expect(() => prepared({ ...binding, sessionId: "late-session" })).toThrow();
         if (dashboardRead) {
           expect(dashboardRead.assertCurrent).toThrow();
@@ -638,7 +633,6 @@ it.each(
         const scope = { agentId: "main", sessionKey, sessionId };
         const profile = ensureProfileForEmail("reaction-member@example.test");
         const owner = ensureProfileForEmail("reaction-owner@example.test");
-        // Membership is necessary even in the positive/credential cases: no admin or owner bypass.
         await upsertSessionEntryCore(scope, {
           sessionId,
           updatedAt: 1,
@@ -779,7 +773,6 @@ it.each(
             {
               followupRun,
               sessionCtx: { Provider: "webchat" },
-              // Deliberately offer the original read admission. It must not transfer to this run.
               opts: {
                 dashboardReadAdmission: initial.options.replyOptions?.dashboardReadAdmission,
               },
@@ -838,7 +831,6 @@ it.each(
           }
           const messageId = prompt.getAdmissionReceipt()?.entryId;
           assert(messageId, "Consumed prompt did not commit");
-          // Existing human rows use the same durable store before any agent reaction.
           await setSessionReactionAsync(scope, {
             messageId,
             emoji: "👍",
@@ -850,7 +842,6 @@ it.each(
           expect(before[messageId]).toEqual([
             { emoji: "👍", count: 1, identities: [{ id: profile.id, label: "Human" }] },
           ]);
-          // A disconnected transport is not a revoked credential.
           connection.abort();
           readUserTurnPromptReactionSource(prompt)?.assertCurrent();
           let commitRequests = 0;

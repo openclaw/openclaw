@@ -4,14 +4,12 @@ export function isSessionRuntimePinned(runtime: GatewaySessionRow["agentRuntime"
   return runtime?.source === "session-key" || runtime?.source === "session";
 }
 
-/** The Gateway's own (implicit) routing is not a user choice; a new session must not pin it. */
 export function selectableRuntimeId(
   runtime: ModelCatalogEntry["agentRuntime"] | undefined,
 ): string | undefined {
   return runtime && runtime.source !== "implicit" ? runtime.id : undefined;
 }
 
-/** Runtime capabilities are a complete projection; missing fields must not inherit another harness. */
 export function resolveModelRuntimeEntry(
   entry: ModelCatalogEntry | undefined,
   agentRuntime: string | null | undefined,

@@ -20,7 +20,6 @@ export function countSlackTextUtf8Bytes(value: string): number {
   return Buffer.byteLength(value, "utf8");
 }
 
-/** Truncate Slack text without splitting a code point or exceeding a UTF-8 byte limit. */
 export function truncateSlackTextByUtf8Bytes(value: string, maxBytes: number): string {
   const trimmed = value.trim();
   if (maxBytes <= 0) {

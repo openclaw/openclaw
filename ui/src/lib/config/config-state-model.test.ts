@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigSchemaResponse, ConfigSnapshot } from "../../api/types.ts";
 import { canReloadControlUiDocument } from "../../app/document-reload-guard.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -18,6 +17,11 @@ import {
 } from "./config-test-harness.ts";
 import { createRuntimeConfigCapability } from "./runtime-config-capability.ts";
 
+function connectedConfig(request: Parameters<typeof createTestGatewayClient>[0]) {
+  const { gateway, publish } = createGatewayHarness(createTestGatewayClient(request));
+  return { runtimeConfig: createRuntimeConfigCapability(gateway), publish };
+}
+
 describe("config state model", () => {
   it("settles foreground loading when its background successor fails first", async () => {
     const initial = deferred<ConfigSnapshot>();
@@ -26,8 +30,7 @@ describe("config state model", () => {
       .fn()
       .mockReturnValueOnce(initial.promise)
       .mockReturnValueOnce(latest.promise);
-    const { gateway } = createGatewayHarness(createTestGatewayClient(request));
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
+    const { runtimeConfig } = connectedConfig(request);
     try {
       const initialLoad = runtimeConfig.ensureLoaded();
       const refresh = runtimeConfig.refresh({ background: true });
@@ -49,9 +52,7 @@ describe("config state model", () => {
   });
   it("requires a current config read after replacing the connection client", async () => {
     const server = createConfigServerMock();
-    const client = createTestGatewayClient(server.request);
-    const { gateway, publish } = createGatewayHarness(client);
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
+    const { runtimeConfig, publish } = connectedConfig(server.request);
     try {
       await runtimeConfig.ensureLoaded();
       expect(currentConfigObject(runtimeConfig.state)).toEqual({ count: 1 });
@@ -83,9 +84,7 @@ describe("config state model", () => {
   it("retains a paused draft until explicit refresh after a reconnect read failure", async () => {
     vi.useFakeTimers();
     const server = createConfigServerMock();
-    const client = createTestGatewayClient(server.request);
-    const { gateway, publish } = createGatewayHarness(client);
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
+    const { runtimeConfig, publish } = connectedConfig(server.request);
     try {
       await runtimeConfig.ensureLoaded();
       runtimeConfig.patchForm(["count"], 2);
@@ -109,9 +108,7 @@ describe("config state model", () => {
   });
   it("protects dirty raw and form drafts from document reload until saved or discarded", async () => {
     const server = createConfigServerMock();
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      server.request as GatewayBrowserClient["request"],
-    );
+    const { runtimeConfig } = createConfigCapabilityHarness(server.request);
     try {
       await runtimeConfig.ensureLoaded();
       expect(canReloadControlUiDocument()).toBe(true);
@@ -145,12 +142,9 @@ describe("config state model", () => {
       }
       return pending.promise;
     });
-    const client = { request } as unknown as GatewayBrowserClient;
-    const { gateway, publish } = createGatewayHarness(client);
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
+    const { runtimeConfig, publish } = createConfigCapabilityHarness(request);
     const staleConfigLoad = runtimeConfig.ensureLoaded();
     const staleSchemaLoad = runtimeConfig.ensureSchemaLoaded();
-    // Exercise in-flight RPC retirement after the cold editor module activates.
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
     publish(false);
     publish(true);

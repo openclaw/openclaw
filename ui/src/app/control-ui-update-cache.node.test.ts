@@ -115,7 +115,6 @@ it("keeps updated imports cache-stable without reusing changed immutable assets"
   const extraction = await fixture({ cssCodeSplit: false });
   const runtime = await fixture({ runtimeEdition: 2 });
   const rooted = await fixture({ base: "/control/" });
-  // Deep-linked documents must resolve the same aliases as imports inside /assets/.
   for (const [alias, target] of Object.entries(rooted.imports)) {
     expect(alias).toMatch(/^\/control\/assets\//u);
     expect(target).toMatch(/^\/control\/assets\//u);
@@ -139,7 +138,6 @@ it("keeps updated imports cache-stable without reusing changed immutable assets"
   );
   expect(runtime.connection.fileName).not.toBe(original.connection.fileName);
 
-  // A collision would poison the immutable browser cache even when a reload works.
   const builds = [original, leaf, css, expanded, extraction, runtime];
   for (const before of builds) {
     for (const after of builds) {
@@ -154,7 +152,6 @@ it("keeps updated imports cache-stable without reusing changed immutable assets"
 });
 
 it("builds hoisted installs that nest one package version under several dependents", async () => {
-  // Hoisted linking copies one version under each dependent; Vite bundles each copy.
   const root = tempDirs.make("control-ui-update-cache-hoisted-");
   const files: Record<string, string> = {
     "index.html": '<script type="module" src="./entry.js"></script>',

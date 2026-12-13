@@ -194,7 +194,6 @@ it.each([
           });
           let captures = 0;
           const clone = globalThis.structuredClone;
-          // A spy would retain every clone argument and reproduce the leak in the test itself.
           globalThis.structuredClone = (value, options) => {
             if (value && typeof value === "object" && Object.hasOwn(value, "agents")) {
               captures++;

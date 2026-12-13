@@ -83,7 +83,6 @@ async function attemptNodePairing(
 
 async function approveNodeIdentity(params: { identityPath: string; caps: string[] }) {
   const identity = loadOrCreateDeviceIdentity({ path: params.identityPath });
-  // Pair the reconnect's exact key before approving its node surface.
   const devicePairing = await requestDevice(identity);
   await approveDevicePairing(devicePairing.request.requestId, { callerScopes: [] });
   const request = await requestNodePairing({

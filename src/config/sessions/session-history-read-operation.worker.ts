@@ -6,7 +6,6 @@ import type { SessionHistoryReadOperationRequest } from "./session-history-read-
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type { SessionTranscriptWorkerValues } from "./session-transcript-worker.types.js";
 
-/** Load dependencies before the owner enters its synchronous, admitted read scope. */
 export function prepareSessionHistoryReadOperation<
   Request extends SessionHistoryReadOperationRequest,
 >(

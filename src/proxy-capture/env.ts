@@ -7,8 +7,6 @@ import { resolveStateDir } from "../config/paths.js";
 import { normalizeHostname } from "../infra/net/hostname.js";
 import { loadProxyline } from "../infra/net/proxyline-runtime.js";
 
-// Debug proxy CA files live under OpenClaw state. Capture data lives in the
-// shared global state database.
 function resolveDebugProxyRootDir(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveStateDir(env), "debug-proxy");
 }
@@ -17,8 +15,6 @@ function resolveDebugProxyCertDir(env: NodeJS.ProcessEnv = process.env): string 
   return path.join(resolveDebugProxyRootDir(env), "certs");
 }
 
-// Environment contract for debug proxy capture. These vars are passed to child
-// processes and provider transports so capture sessions share one store/proxy.
 const OPENCLAW_DEBUG_PROXY_ENABLED = "OPENCLAW_DEBUG_PROXY_ENABLED";
 const OPENCLAW_DEBUG_PROXY_URL = "OPENCLAW_DEBUG_PROXY_URL";
 const OPENCLAW_DEBUG_PROXY_CERT_DIR = "OPENCLAW_DEBUG_PROXY_CERT_DIR";
@@ -32,7 +28,6 @@ export function readDebugProxyChildEndpoint(env: NodeJS.ProcessEnv = process.env
   return endpoint?.username === DEBUG_PROXY_CHILD_CAPTURE_USERNAME ? endpoint : undefined;
 }
 
-/** Recover the provider routing env hidden by the wrapper's loopback listener. */
 export function readDebugProxyChildUpstreamEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv | undefined {
@@ -56,11 +51,8 @@ export function readDebugProxyChildUpstreamEnv(
     if (!isListener(value)) {
       return value;
     }
-    // A fixed listener port can also appear in the inherited environment.
     return isListener(original) ? undefined : original;
   };
-  // The private handoff is [HTTP_PROXY, HTTPS_PROXY]. Missing or malformed
-  // data must not make the capture listener an upstream proxy.
   let originalHttp: string | undefined;
   let originalHttps: string | undefined;
   try {
@@ -74,13 +66,10 @@ export function readDebugProxyChildUpstreamEnv(
       originalHttp = upstream[0];
       originalHttps = upstream[1];
     }
-  } catch {
-    // Keep the defaults: restore() will strip the listener without a replacement.
-  }
+  } catch {}
   return {
     HTTP_PROXY: restore(env.HTTP_PROXY, originalHttp),
     HTTPS_PROXY: restore(env.HTTPS_PROXY, originalHttps),
-    // On Windows, lowercase lookups may also see the uppercase wrapper URL.
     http_proxy: restore(env.http_proxy, originalHttp),
     https_proxy: restore(env.https_proxy, originalHttps),
     NO_PROXY: env.NO_PROXY,
@@ -113,13 +102,10 @@ export function resolveDebugProxySettings(
   const enabled = isTruthy(env[OPENCLAW_DEBUG_PROXY_ENABLED]);
   const explicitSessionId = env[OPENCLAW_DEBUG_PROXY_SESSION_ID]?.trim() || undefined;
   const childEndpoint = readDebugProxyChildEndpoint(env);
-  // Local implicit sessions stay stable within one process so repeated callers
-  // write to the same capture session until an explicit id overrides it.
   const sessionId = explicitSessionId ?? (cachedImplicitSessionId ??= randomUUID());
   return {
     enabled,
     required: isTruthy(env[OPENCLAW_DEBUG_PROXY_REQUIRE]),
-    // Child credentials belong only to the private capture endpoint, never stored facts or proxies.
     proxyUrl: childEndpoint?.origin ?? (env[OPENCLAW_DEBUG_PROXY_URL]?.trim() || undefined),
     dbPath: path.join(resolveDebugProxyRootDir(env), "capture.sqlite"),
     blobDir: path.join(resolveDebugProxyRootDir(env), "blobs"),
@@ -132,8 +118,6 @@ export function resolveDebugProxySettings(
 export function resolveEnabledDebugProxySettings(
   resolved?: DebugProxySettings,
 ): DebugProxySettings | undefined {
-  // Disabled transport capture must not discover filesystem paths on every frame.
-  // Explicit settings retain their lifecycle; ambient callers observe current env.
   if (!(resolved?.enabled ?? isTruthy(process.env[OPENCLAW_DEBUG_PROXY_ENABLED]))) {
     return undefined;
   }
@@ -148,8 +132,6 @@ export function applyDebugProxyEnv(
     certDir?: string;
   },
 ): NodeJS.ProcessEnv {
-  // Child process env forces proxy capture and standard proxy variables while
-  // preserving unrelated environment values.
   return {
     ...env,
     [OPENCLAW_DEBUG_PROXY_ENABLED]: "1",
@@ -183,8 +165,6 @@ export function createDebugProxyWebSocketAgent(settings: DebugProxySettings): Ag
   }) as Agent | undefined;
 }
 
-// Configured URLs win over ambient capture settings; callers use this when a
-// channel/provider already exposes an explicit proxy option.
 export function resolveEffectiveDebugProxyUrl(configuredProxyUrl?: string): string | undefined {
   const explicit = configuredProxyUrl?.trim();
   if (explicit) {

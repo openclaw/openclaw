@@ -459,7 +459,6 @@ it("reads committed live startup metadata without space for a database snapshot"
     ).rejects.toBeInstanceOf(SqliteSchemaVersionError);
   } finally {
     if (writer.connected) {
-      // Child-owned disconnect preserves Node's process-and-pipes close event.
       writer.send("close");
     }
     const [code] = await closed;
@@ -592,7 +591,6 @@ it("keeps captured async policy and inventory in pinned roots after a concurrent
   const reading = withPluginInstallRoots(resolvePluginInstallRoots(env), inspect);
   try {
     await Promise.race([captured.promise, reading]);
-    // This writer runs outside the suspended inspection's async context.
     writeConfigMachineState("plugins.bundledDiscovery", "allowlist", { env });
     writeConfigMachineState(
       "plugins.installedIndex",
@@ -607,7 +605,6 @@ it("keeps captured async policy and inventory in pinned roots after a concurrent
       diagnostics: [{ level: "warn", message: "captured ledger" }],
     });
     expect(bundledDiscovery.readBundledDiscoveryModeMemoized(env)).toBe("allowlist");
-    // An escaped descendant cannot replace its closed snapshot with live policy.
     writeConfigMachineState("plugins.bundledDiscovery", "compat", { env });
     afterCleanup.resolve();
     await expect(descendant).rejects.toThrow(StateDatabaseReadAdmissionInvalidatedError);

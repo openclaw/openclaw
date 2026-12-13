@@ -373,7 +373,6 @@ describe("TTS runtime native voice-note routing", () => {
       reason: "transcoder-failed",
       detail: "exit-1",
     });
-    // The original mp3 still satisfies the channel's voice-memo formats.
     await expectVoiceMemo("mp3");
   });
 

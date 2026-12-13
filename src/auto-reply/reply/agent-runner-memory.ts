@@ -73,7 +73,6 @@ const memoryFlushPreparationLoader = createLazyImportLoader(
   () => import("./memory-flush-prepare.js"),
 );
 
-/** Runs pre-compaction memory flush when transcript state warrants it. */
 export async function runMemoryFlushIfNeeded(
   params: MemoryFlushRunParams,
 ): Promise<MemoryFlushResult> {
@@ -96,8 +95,6 @@ export async function runMemoryFlushIfNeeded(
   const isCli =
     followupUsesCliRuntime(runtimeParams, runtimeId) ||
     followupOwnsNativeCompaction(runtimeParams, runtimeId);
-  // Only a native provider's flush can persist without a writable workspace, so other
-  // resolvers are never called for a session whose workspace cannot be written.
   const canAttemptFlush = (memoryFlushWritable || isMemoryFlushPlanNativeProviderOwned()) && !isCli;
   if (!canAttemptFlush) {
     return { sessionEntry: entry, outcome: "skipped" };
@@ -133,7 +130,6 @@ export async function runMemoryFlushIfNeeded(
   );
   const persistedPromptTokens = resolveFreshSessionTotalTokens(entry);
 
-  // The soft margin belongs only to early flushing, leaving room before blocking compaction.
   const flushThreshold = Math.max(
     0,
     resolveCompactionThreshold({
@@ -257,7 +253,6 @@ export async function runMemoryFlushIfNeeded(
   });
   const flushedCompactionCount = entry?.compactionCount ?? 0;
   let visibleErrorPayloads: ReplyPayload[] = [];
-  // Only the bounded phase belongs to the parent turn; maintenance content stays private.
   const parentRunId = params.opts?.runId;
   if (parentRunId) {
     emitAgentRunStatusEvent({
@@ -267,8 +262,6 @@ export async function runMemoryFlushIfNeeded(
     });
   }
   const stopHeartbeat = startFollowupRunPreAdoptionHeartbeat(params.followupRun, abortSignal);
-  // Only runnable maintenance owns a run context. The matching finally is
-  // the sole cleanup path so setup, execution, and persistence exits cannot orphan it.
   try {
     if (params.sessionKey) {
       registerAgentRunContext(flushRunId, {
@@ -349,7 +342,7 @@ export async function runMemoryFlushIfNeeded(
           model,
           runId: flushRunId,
           promptCacheKey: params.opts?.promptCacheKey,
-          allowTransientCooldownProbe: runOptions.allowTransientCooldownProbe,
+          cooldownProbe: runOptions,
         });
         const runtime = await embeddedAgentRuntimeLoader.load();
         const result = await runtime.runEmbeddedAgent({
@@ -413,7 +406,6 @@ export async function runMemoryFlushIfNeeded(
     });
     deferredLifecycle.signal.throwIfAborted();
     if (visibleErrorPayloads.length > 0) {
-      // Do not stamp memory-flush success for a resolved run that returned an error.
       throw buildVisibleMemoryFlushFailure(visibleErrorPayloads);
     }
     if (
@@ -431,7 +423,6 @@ export async function runMemoryFlushIfNeeded(
       memoryFlushLog.debug(error.message);
       return { sessionEntry: entry, outcome: "skipped" };
     }
-    // A stalled flush is an ordinary, counted flush failure; the reply continues without it.
     return await recordFailure(stallGuard?.stall ?? error);
   } finally {
     stallGuard?.stop();
