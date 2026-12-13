@@ -318,7 +318,10 @@ export function createServiceChildStart(
     argv0: params.argv0,
     cwd: params.cwd,
     env: toStringEnv(params.env ?? process.env),
-    stdinMode: params.stdinMode,
+    stdinMode:
+      params.onInputSubmitted && params.input && !params.terminateOnHostLoss
+        ? "inherit"
+        : params.stdinMode,
     secretFd: params.secretInput?.fd,
     terminateOnHostLoss: params.terminateOnHostLoss,
     controlFd: preparation.controlFd,

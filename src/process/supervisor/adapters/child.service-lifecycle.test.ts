@@ -87,9 +87,14 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
     },
   );
 
-  it.runIf(transport === "native" && !process.versions.bun).for([false, true])(
-    "settles a scheduled pipe write only after possible delivery (partial=%s)",
-    async (partial, { signal, onTestFinished }) => {
+  it.runIf(transport === "native" && !process.versions.bun).for([
+    { relay: false, partial: false },
+    { relay: false, partial: true },
+    { relay: true, partial: false },
+    { relay: true, partial: true },
+  ])(
+    "settles a scheduled pipe write only after possible delivery (relay=$relay, partial=$partial)",
+    async ({ relay, partial }, { signal, onTestFinished }) => {
       const marker = path.join(tempDirs.make("cli-input-"), "pid");
       const onInputSubmitted = vi.fn();
       const supervisor = createProcessSupervisor();
@@ -103,7 +108,8 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
           "fixture",
           marker,
         ],
-        exactEnv: true,
+        exactEnv: !relay,
+        env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
         input: "x".repeat(1024 * 1024),
         prepareInput: partial
           ? undefined
