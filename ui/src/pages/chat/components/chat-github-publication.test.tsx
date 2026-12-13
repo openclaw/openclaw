@@ -101,6 +101,7 @@ it("offers the available account when the recorded publisher is gone", () => {
       publish,
       result: failed,
       source: "personal",
+      account: "alice-tools",
       options: {
         shared: null,
         personal: {
@@ -125,6 +126,7 @@ it("names a different shared account instead of offering Retry", () => {
   const view = render(
     publication({
       result: failed,
+      account: "new-bot",
       options: {
         shared: { ...shared, accountId: 9, login: "new-bot" },
         personal: null,
@@ -276,4 +278,60 @@ it("holds an unconfirmed My GitHub Retry until the workspace is ready", () => {
   );
   view.button()!.click();
   expect(retry).toHaveBeenCalledOnce();
+});
+
+it("names the captured account when the offer changed since it was picked", () => {
+  const view = render(
+    publication({
+      source: "personal",
+      account: "alice-tools",
+      options: {
+        shared,
+        personal: {
+          state: "connected",
+          generation: "4b0f1a3e-2f75-4b51-9a65-1d3f0c8e9b21",
+          account: { accountId: 3, login: "bob-tools" },
+          accessExpiresAtMs: null,
+          refreshState: "available",
+          pending: null,
+        },
+        pendingPersonal: null,
+        latestShared: null,
+      },
+    }),
+  );
+  expect(view.button()?.textContent).toBe("Publish as @alice-tools");
+  expect(
+    view.container.querySelector(".chat-pr__actions-trigger")?.getAttribute("aria-label"),
+  ).toContain("@alice-tools");
+});
+
+it("explains a disabled confirmation without dropping its checkpoint", () => {
+  const view = render(
+    publication({
+      personalReady: false,
+      source: "personal",
+      account: "alice-tools",
+      result: {
+        requestId: "request-1",
+        publisher: { source: "personal", accountId: 2, login: "alice-tools" },
+        status: "needs_confirmation",
+        message: "Review the original publication.",
+      },
+      confirmation: {
+        account: { accountId: 2, login: "alice-tools" },
+        generation: "bdca439a-e787-4f9f-b5f3-a878c662cc76",
+        requestDigest: "a".repeat(64),
+        pushRepository: "alice/demo",
+        repository: "team/demo",
+        branch: "feature/one",
+        baseBranch: "main",
+        sourceHeadCommit: "1234567".padEnd(40, "0"),
+        workspaceTree: "3".repeat(40),
+      },
+    }),
+  );
+  expect(view.button()?.disabled).toBe(true);
+  expect(view.status()?.textContent).toContain("@alice-tools · 1234567 · 3333333");
+  expect(view.status()?.textContent).toContain("Wait for work to finish");
 });

@@ -59,7 +59,10 @@ function primaryAction(view: GitHubPublicationView, publishLabel: string | undef
   if (!source || (source === "personal" && !view.personalReady)) {
     return shared || personal ? { label: publishLabel ?? t("chat.pullRequests.publishPr") } : null;
   }
-  const login = (source === "personal" ? personal?.account.login : shared?.login) ?? "";
+  // The account the click sends, as captured; naming it when the offer moved on is never a
+  // silent substitution.
+  const login = view.account ?? "";
+  const stale = login !== (source === "personal" ? personal?.account.login : shared?.login);
   const publishAs = t("githubPublication.publishAs", { account: login });
   if (result?.status === "failed") {
     // A different or unavailable original publisher is replaced by the account named here.
@@ -71,15 +74,32 @@ function primaryAction(view: GitHubPublicationView, publishLabel: string | undef
   }
   return {
     label:
-      source === "personal" && !shared
+      stale || (source === "personal" && !shared)
         ? publishAs
         : (publishLabel ?? t("chat.pullRequests.publishPr")),
     run: view.publish,
   };
 }
 
+/** The checkpoint being confirmed, plus why Confirm is disabled when the workspace is not ready. */
+function confirmationText(view: GitHubPublicationView) {
+  const { confirmation } = view;
+  const detail = confirmation
+    ? `${t("githubPublication.statusConfirm")} · ${t("githubPublication.target", {
+        repository: confirmation.repository,
+        base: confirmation.baseBranch,
+      })} · ${t("githubPublication.pushTarget", {
+        repository: confirmation.pushRepository,
+        branch: confirmation.branch,
+      })} · @${confirmation.account.login} · ${confirmation.sourceHeadCommit.slice(0, 7)} · ${confirmation.workspaceTree.slice(0, 7)}`
+    : t("githubPublication.statusConfirm");
+  return view.canPublishPersonal && !view.personalReady
+    ? `${detail} ${t("githubPublication.personalWorkspace")}`
+    : detail;
+}
+
 function statusLine(view: GitHubPublicationView) {
-  const { result, error, options, confirmation } = view;
+  const { result, error, options } = view;
   const { shared, personal } = publicationChoices(view);
   const blocked = view.unconfirmed && view.source === "personal" && !view.personalReady;
   if (error && blocked) {
@@ -112,15 +132,7 @@ function statusLine(view: GitHubPublicationView) {
       // whole line stays readable.
       return {
         full: true,
-        text: confirmation
-          ? `${t("githubPublication.statusConfirm")} · ${t("githubPublication.target", {
-              repository: confirmation.repository,
-              base: confirmation.baseBranch,
-            })} · ${t("githubPublication.pushTarget", {
-              repository: confirmation.pushRepository,
-              branch: confirmation.branch,
-            })} · @${confirmation.account.login} · ${confirmation.sourceHeadCommit.slice(0, 7)} · ${confirmation.workspaceTree.slice(0, 7)}`
-          : t("githubPublication.statusConfirm"),
+        text: confirmationText(view),
       };
     case undefined:
       break;
@@ -201,9 +213,7 @@ export function GitHubPublication(props: {
             id={`github-publication-${id}`}
             class="chat-pr__accounts"
             panelClass="chat-pr__accounts-panel"
-            label={`${t("githubPublication.account")}: @${
-              accounts().find((choice) => choice.source === props.publication.source)?.login ?? ""
-            }`}
+            label={`${t("githubPublication.account")}: @${props.publication.account ?? ""}`}
             placement="bottom-end"
             disabled={props.publication.busy !== null || props.publication.error !== null}
             triggerClass="chat-pr__actions-trigger"

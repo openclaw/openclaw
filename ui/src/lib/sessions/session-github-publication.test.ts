@@ -619,7 +619,10 @@ it("sends the account the viewer picked, even after My GitHub changes before the
   changed = true;
   harness.emitEvent(publicationEvent);
   await vi.waitFor(() => expect(calls("options")).toHaveLength(2));
-  (await settled()).publish();
+  const stale = await settled();
+  // The control names the captured account it will send, never the changed offer.
+  expect(stale.account).toBe(account.login);
+  stale.publish();
   await settled();
   expect(sentPublishes(calls)[0]?.selection).toEqual({ source: "personal", generation, account });
 });
@@ -768,4 +771,95 @@ it("keeps the known shared receipt behind a My GitHub outcome recovered by resen
   harness.emitEvent(publicationEvent);
   await vi.waitFor(() => expect(calls("options")).toHaveLength(3));
   expect((await settled()).result).toEqual(personal);
+});
+
+it("keeps a recovered shared publish ahead of a stale My GitHub failure on later reads", async () => {
+  const stalePersonal = {
+    result: {
+      ...failed,
+      requestId: "request-stale",
+      publisher: { source: "personal" as const, ...account },
+      code: "identity_changed" as const,
+    },
+    confirmation: null,
+  };
+  const confirmation = {
+    account,
+    generation,
+    requestDigest: "a".repeat(64),
+    pushRepository: "alice/demo",
+    repository: "team/demo",
+    branch: "feature/one",
+    baseBranch: "main",
+    sourceHeadCommit: "1".repeat(40),
+    workspaceTree: "3".repeat(40),
+  };
+  let attempt = 0;
+  const { binding, settled, harness, calls } = setup({
+    "sessions.github.options": () => ({
+      ...options,
+      pendingPersonal: stalePersonal,
+      latestShared: attempt ? { result: published, confirmation } : null,
+    }),
+    "sessions.github.publish": () => {
+      attempt += 1;
+      throw new Error("connection lost");
+    },
+  });
+  expect((await settled()).result).toEqual(stalePersonal.result);
+  binding.view()!.select("shared");
+  binding.view()!.publish();
+  await vi.waitFor(async () => expect((await settled()).error).toContain("connection lost"));
+  binding.view()!.refresh();
+  const recovered = await settled();
+  expect(recovered.result).toEqual(published);
+  // Result and confirmation come from the same receipt.
+  expect(recovered.confirmation).toEqual(confirmation);
+  harness.emitEvent(publicationEvent);
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(3));
+  expect((await settled()).result).toEqual(published);
+});
+
+it("keeps a hidden My GitHub failure hidden when the Gateway reports it again", async () => {
+  const stalePersonal = {
+    result: {
+      ...failed,
+      requestId: "request-hidden",
+      publisher: { source: "personal" as const, ...account },
+    },
+    confirmation: null,
+  };
+  const { binding, settled, harness, calls } = setup({
+    "sessions.github.options": () => ({ ...options, pendingPersonal: stalePersonal }),
+  });
+  expect((await settled()).result).toEqual(stalePersonal.result);
+  binding.view()!.dismiss();
+  harness.emitEvent(publicationEvent);
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(2));
+  expect((await settled()).result).toBeNull();
+});
+
+it("reads a pending receipt's status as a read, not as publishing", async () => {
+  const requested = {
+    requestId: "request-9",
+    publisher: { source: "personal" as const, ...account },
+    status: "requested" as const,
+  };
+  let release: ((value: unknown) => void) | undefined;
+  const { binding, settled } = setup({
+    "sessions.github.options": () => ({
+      ...options,
+      pendingPersonal: { result: requested, confirmation: null },
+    }),
+    "sessions.github.status": () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  });
+  expect((await settled()).result).toEqual(requested);
+  binding.view()!.refresh();
+  await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+  expect(binding.view()?.busy).toBe("loading");
+  release!({ result: requested, confirmation: null });
+  await settled();
 });

@@ -37,6 +37,7 @@ export const publication = fixture<GitHubPublicationView>(() => ({
     latestShared: null,
   },
   source: "shared",
+  account: "system-bot",
   result: null,
   confirmation: null,
   error: null,

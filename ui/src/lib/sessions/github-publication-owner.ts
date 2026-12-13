@@ -28,6 +28,8 @@ export type GitHubPublicationView = GitHubPublicationScope & {
   busy: "loading" | "publishing" | null;
   options: SessionGitHubOptionsResult | null;
   source: GitHubPublicationSource | null;
+  /** The login a publish sends now: the held or picked account as captured, else the offer. */
+  account: string | null;
   result: SessionGitHubPublicationResult | null;
   confirmation: SessionGitHubStatusResult["confirmation"];
   error: string | null;
@@ -118,8 +120,8 @@ export type GitHubPublicationContext = {
    */
   kept: () => KeptPublication | null;
   keep: (kept: KeptPublication | null) => void;
-  /** The receipt the viewer hid; it stays hidden when the Gateway reports it again. */
-  dismissed: () => string | null;
+  /** Receipts the viewer hid; they stay hidden when the Gateway reports them again. */
+  dismissed: () => readonly string[];
   dismiss: (requestId: string) => void;
 };
 
@@ -188,7 +190,8 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     });
 
   function refresh() {
-    void run(publicationPending(state.result) ? "publishing" : "loading", "read", async () => {
+    // A status read is a read, even while the receipt it reads is publishing.
+    void run("loading", "read", async () => {
       if (publicationPending(state.result)) {
         return await readStatus(state.result!.requestId);
       }
@@ -201,18 +204,24 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
           ? { ...target, idempotencyKey: pending.key }
           : target,
       );
-      const latest =
-        options.latestShared?.result.requestId === dismissed() ? null : options.latestShared;
-      // The pending My GitHub receipt is not keyed, so it may be another request; a held My GitHub
-      // publish settles only by resending its own key.
-      const pendingPersonal =
-        pending?.selection.source === "personal" ? null : options.pendingPersonal;
       // The keyed shared read returns only the lost invocation's receipt; finding it settles
-      // custody and, like its direct response, replaces an earlier My GitHub outcome.
+      // custody and, like its direct response, replaces an earlier My GitHub outcome, including a
+      // pending one the Gateway now reports as finished (for example, identity changed).
       if (pending?.selection.source === "shared" && options.latestShared) {
         release(pending.key);
         keep(null);
+        const stalePersonal = options.pendingPersonal?.result;
+        if (stalePersonal && !publicationPending(stalePersonal)) {
+          context.dismiss(stalePersonal.requestId);
+        }
       }
+      const hidden = (receipt: SessionGitHubStatusResult | null | undefined) =>
+        receipt && !dismissed().includes(receipt.result.requestId) ? receipt : null;
+      const latest = hidden(options.latestShared);
+      // The pending My GitHub receipt is not keyed, so it may be another request; a held My GitHub
+      // publish settles only by resending its own key.
+      const pendingPersonal =
+        pending?.selection.source === "personal" ? null : hidden(options.pendingPersonal);
       // Only this browser saw a finished My GitHub publication, possibly from a pane that has
       // since closed. It outranks the shared receipt it superseded until it is hidden; a different
       // shared receipt is newer work, from here or another client, and replaces it.
@@ -220,13 +229,11 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       if (known && latest && latest.result.requestId !== known.over) {
         keep(null);
       }
-      const personal = kept()?.result ?? null;
-      return {
-        options,
-        result: pendingPersonal?.result ?? personal ?? latest?.result ?? null,
-        confirmation:
-          pendingPersonal?.confirmation ?? (personal ? null : latest?.confirmation) ?? null,
-      };
+      const personal = kept()?.result;
+      // The result and its confirmation always come from the same receipt.
+      const shown =
+        pendingPersonal ?? (personal ? { result: personal, confirmation: null } : latest);
+      return { options, result: shown?.result ?? null, confirmation: shown?.confirmation ?? null };
     });
   }
 
@@ -319,21 +326,24 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       return undefined;
     }
     const { shared, personal } = publicationChoices({ ...facts, options: state.options });
-    // The recorded publisher wins only while it is still available to this viewer.
+    // A held or picked account is shown as captured, even if the offer changed since; otherwise
+    // the recorded publisher wins only while it is still available to this viewer.
+    const captured = held()?.selection ?? state.choice;
     const source =
-      held()?.selection.source ??
-      [
-        state.choice?.source,
-        recordedSource(state.result),
-        "shared" as const,
-        "personal" as const,
-      ].find((choice) => (choice === "shared" && shared) || (choice === "personal" && personal)) ??
+      captured?.source ??
+      [recordedSource(state.result), "shared" as const, "personal" as const].find(
+        (choice) => (choice === "shared" && shared) || (choice === "personal" && personal),
+      ) ??
       null;
     return {
       ...facts,
       busy: state.busy,
       options: state.options,
       source,
+      account: (() => {
+        const sent = captured ?? (source ? offered(facts, source) : null);
+        return (sent?.source === "personal" ? sent.account.login : sent?.expected?.login) ?? null;
+      })(),
       result: state.result,
       confirmation: state.confirmation,
       error: state.error,
