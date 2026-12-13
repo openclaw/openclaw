@@ -180,7 +180,9 @@ it.skipIf(process.platform === "win32").each([
     );
     await hold.reached;
     await transport.sendInbound({ ...inbound, text: FOLLOWUP });
-    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 3_000);
+    });
     hold.release();
     await transport.waitForCondition(
       async () =>
@@ -190,7 +192,9 @@ it.skipIf(process.platform === "win32").each([
       120_000,
       25,
     );
-    await new Promise((resolve) => setTimeout(resolve, 10_000));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 10_000);
+    });
     const requests = await fetchOkJson<QaMockRequestSnapshot[]>(
       `${mock.baseUrl}/debug/requests?after=${cursor}`,
     );
