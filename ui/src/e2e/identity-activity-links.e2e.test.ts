@@ -178,9 +178,41 @@ suite.define(() => {
       );
       expect(await period.evaluate((node) => node === document.activeElement)).toBe(true);
       expect(await adaSession.count()).toBe(0);
-      await gateway.resolveDeferred("sessions.list");
+      const sessions = [
+        ...associatedSessions,
+        ...Array.from({ length: 32 }, (_, index) => ({
+          ...associatedSessions[0],
+          key: `agent:main:history-${index}`,
+          label: `Project ${index}`,
+        })),
+      ];
+      const history = {
+        ...sessionList,
+        involvingProfileId: adaId,
+        sessions,
+        count: sessions.length,
+        totalCount: sessions.length,
+      };
+      await gateway.resolveDeferred("sessions.list", history);
       await expectVisible(adaSession);
       expect(await header.evaluate((node) => node.isConnected)).toBe(true);
+      const feed = activityPage.locator(".activity-profile");
+      await feed.evaluate((element) => {
+        element.scrollTop = 1200;
+      });
+      const offset = () => feed.evaluate((element) => element.scrollTop);
+      await expect.poll(offset).toBe(1200);
+      await gateway.deferNext("sessions.list", { ...recent, activeMinutes: 30 * 1440 });
+      await page.goBack();
+      await waitForActivity(page, adaPath);
+      await feed.locator(".activity-feed__loading").waitFor();
+      expect(await offset()).toBe(1200);
+      await gateway.resolveDeferred("sessions.list", history);
+      await expectVisible(adaSession);
+      expect(await offset()).toBe(1200);
+      await page.goForward();
+      await waitForActivity(page, adaPath, "?time=90d");
+      await expectVisible(adaSession);
       await activityPage.getByRole("searchbox").fill("Ada");
       const filterSearch = "?time=90d&q=Ada";
       await waitForActivity(page, adaPath, filterSearch);
