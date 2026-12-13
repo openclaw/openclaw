@@ -439,17 +439,24 @@ export function createSessionActivity(notify: () => void) {
     notify();
     const current = () => pendingRequest === pending;
     const { includePeople: _people, activeMinutes: _window, ...activeRequest } = request;
-    void Promise.all([
-      requestSessionListParams(client, request, current, { signal: pending.controller.signal }),
-      requestSessionListParams(client, { ...activeRequest, activeOnly: true }, current, {
-        signal: pending.controller.signal,
-      }).catch((error: unknown) => {
-        if (isAccessDenied(error)) {
-          throw error;
+    void requestSessionListParams(client, request, current, { signal: pending.controller.signal })
+      .then(async (result) => {
+        if (!result?.hasMore || !current()) {
+          return [result, undefined] as const;
         }
-        return undefined;
-      }),
-    ])
+        const active = await requestSessionListParams(
+          client,
+          { ...activeRequest, activeOnly: true },
+          current,
+          { signal: pending.controller.signal },
+        ).catch((error: unknown) => {
+          if (isAccessDenied(error)) {
+            throw error;
+          }
+          return undefined;
+        });
+        return [result, active] as const;
+      })
       .then(([result, active]) => {
         if (result && current()) {
           runningLimit =

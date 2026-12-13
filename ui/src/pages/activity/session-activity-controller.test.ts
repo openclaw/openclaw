@@ -488,14 +488,14 @@ it("shows running work that ranks behind the history window", async () => {
 it("keeps Recent when only the running read fails, and closes on denied access", async () => {
   const filters = { personId: null, time: "7d" as const, query: "" };
   routeRunningReads(client, request, () => Promise.reject(new Error("timeout")));
-  request.mockResolvedValueOnce(sessionActivityListing([active]));
+  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: true }));
   await controller.load(client, filters);
   expect(controller.result?.sessions).toEqual([active]);
   expect(controller.error).toBeUndefined();
   routeRunningReads(client, request, () =>
     Promise.reject(new GatewayRequestError({ code: "FORBIDDEN", message: "Activity denied" })),
   );
-  request.mockResolvedValueOnce(sessionActivityListing([active]));
+  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: true }));
   await controller.load(client, filters, "retry");
   expect(controller.result).toBeUndefined();
   expect(controller.denied).toBe(true);
@@ -506,7 +506,19 @@ it("reports a running list that the Gateway truncated", async () => {
   routeRunningReads(client, request, () =>
     Promise.resolve(sessionActivityListing([active], { hasMore: true, totalCount: 101 })),
   );
-  request.mockResolvedValueOnce(sessionActivityListing([]));
+  request.mockResolvedValueOnce(sessionActivityListing([], { hasMore: true }));
   await controller.load(client, filters);
   expect(controller.runningLimit).toEqual({ total: 101 });
+});
+
+it("reads running work separately only when the history window is cut off", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const running = vi.fn(() => Promise.resolve(sessionActivityListing([])));
+  routeRunningReads(client, request, running);
+  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: false }));
+  await controller.load(client, filters);
+  expect(running).not.toHaveBeenCalled();
+  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: true }));
+  await controller.load(client, filters, "retry");
+  expect(running).toHaveBeenCalledTimes(1);
 });
