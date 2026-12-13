@@ -30,11 +30,10 @@ export const imessageSetupWizard = createIMessageSetupWizardProxy(
   async () => (await import("./setup-surface.js")).imessageSetupWizard,
 );
 
-// Owner and sender entries must compare in the form ingress uses (lowercased emails, E.164 phones).
 function formatIMessageAllowFromEntries(allowFrom: Array<string | number>): string[] {
-  return normalizeStringifiedEntries(allowFrom).flatMap((entry) => {
-    const normalized = entry === "*" ? "*" : normalizeIMessageHandle(entry);
-    return normalized ? [normalized] : [];
+  return normalizeStringifiedEntries(allowFrom).map((entry) => {
+    const normalized = normalizeIMessageHandle(entry);
+    return normalized && normalized !== "*" ? normalized : entry;
   });
 }
 
