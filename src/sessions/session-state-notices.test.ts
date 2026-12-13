@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { SessionEventOutcome } from "../auto-reply/reply/session-event-contract.js";
@@ -7,6 +8,10 @@ import type {
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-handoff.js";
 import type { SystemEvent } from "../infra/system-events.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import {
   decodeSessionStateNoticeContextKey,
@@ -15,6 +20,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   ownerKey: Symbol("session-state-notices-fixture"),
+  nextId: 0,
   pending: [] as SystemEvent[],
   capture: vi.fn<typeof captureSessionEventTargetForHost>(async () => ({
     sessionId: "original",
@@ -46,7 +52,7 @@ vi.mock("../infra/system-event-ownership.js", () => ({ isSystemEventStoreCurrent
 // mock-isolation: Keep pending occurrences local so these timer cases cannot drain shared queues.
 vi.mock("../infra/system-events.js", () => ({
   enqueueSystemEventEntry: (text: string, options: Partial<SystemEvent>) => {
-    const occurrence: SystemEvent = { text, ...options, id: String(mocks.pending.length), ts: 1 };
+    const occurrence: SystemEvent = { text, ...options, id: String(mocks.nextId++), ts: 1 };
     mocks.pending.push(occurrence);
     return occurrence;
   },
@@ -197,4 +203,47 @@ it("does not adopt a notice consumed during coalescing", async () => {
   await vi.advanceTimersByTimeAsync(19_999);
   expect(mocks.enqueue).not.toHaveBeenCalled();
   expect(mocks.acknowledge).not.toHaveBeenCalled();
+});
+
+it("carries unconsumed Gateway resolvers across coalescing while isolating request ALS", async () => {
+  const requestAls = new AsyncLocalStorage<string>();
+  const [gatewayA, gatewayB] = [() => undefined, () => undefined];
+  const observed: unknown[][] = [];
+  const enqueueWith = (resolveGatewayContext?: () => undefined) =>
+    requestAls.run("caller-request", () =>
+      resolveGatewayContext
+        ? withPluginRuntimeGatewayRequestScope(
+            { isWebchatConnect: () => false, resolveGatewayContext, pluginId: "caller-plugin" },
+            () => enqueue("agent:main:watched"),
+          )
+        : enqueue("agent:main:watched"),
+    );
+  mocks.enqueue.mockImplementation((_text, options) => {
+    const scope = getPluginRuntimeGatewayRequestScope();
+    expect(scope?.pluginId).toBeUndefined();
+    expect(requestAls.getStore()).toBeUndefined();
+    observed.push([Boolean(scope), scope?.resolveGatewayContext, options.occurrences?.length]);
+    return receipt("notice-turn");
+  });
+  for (const [first, second, consumeFirst] of [
+    [undefined, gatewayA, false],
+    [undefined, gatewayA, true],
+    [gatewayA, undefined, true],
+    [gatewayA, gatewayB, false],
+  ] as const) {
+    enqueueWith(first);
+    await vi.advanceTimersByTimeAsync(1_000);
+    if (consumeFirst) {
+      mocks.pending.length = 0;
+    }
+    enqueueWith(second);
+    await vi.advanceTimersByTimeAsync(20_000);
+  }
+  expect(observed).toEqual([
+    [true, gatewayA, 2],
+    [true, gatewayA, 1],
+    [false, undefined, 1],
+    [true, gatewayA, 1],
+    [true, gatewayB, 1],
+  ]);
 });
