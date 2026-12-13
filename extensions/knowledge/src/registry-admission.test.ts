@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { PluginJsonValue, PluginWorkAccessPolicy } from "openclaw/plugin-sdk/plugin-entry";
 import {
   hasSqliteWorkerOutcomeUnknown,
   type SqliteWorkerStore,
@@ -291,13 +292,28 @@ it("retains a failed publication baseline until lost access can be stopped", asy
     expect(() => retained.assertCurrent()).not.toThrow();
     expect(host.workAccess.instance.quiesce()).toBe(true);
     expect(settled).toBe(false);
-    await expect(
-      stores.registry.grant([sessionKey, "none", grantsRevision(before.grants)], () => {}),
-    ).rejects.toThrow(/reloaded or disabled/);
+    const committed = await stores.registry.grant(
+      [sessionKey, "none", grantsRevision(before.grants)],
+      () => {},
+    );
+    expect(committed.grants).toEqual({});
+    await expect(stores.grantStop(committed)).resolves.toEqual({ status: "unconfirmed" });
     expect.soft(stores.registry.current).toBe(before);
     expect.soft(stores.registry.failure).toBeDefined();
     expect.soft(() => retained.assertCurrent()).toThrow();
     expect.soft(() => stores.grants()).toThrow();
+    await expect(stores.ensure()).rejects.toThrow(/reloaded or disabled/);
+    await stores.registry.close();
+    const database = new DatabaseSync(path.join(host.stateRoot, "registry.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      expect(
+        database.prepare("SELECT value FROM meta WHERE key='conversation_grants'").get(),
+      ).toBeUndefined();
+    } finally {
+      database.close();
+    }
     host.workAccess.instance.resume();
     const reconciled = await stores.registry.load();
     expect(reconciled.grants).toEqual({});
@@ -369,9 +385,10 @@ it("stops independent work after a committed grant revocation rolls back replace
     expect(host.workAccess.instance.quiesce()).toBe(true);
     commit.resolve();
     const [result] = await outcome;
-    if (result?.status === "rejected") {
-      expect(String(result.reason)).toMatch(/reloaded or disabled/);
-    }
+    expect(result).toMatchObject({
+      status: "fulfilled",
+      value: { outcome: "applied" },
+    });
     const database = new DatabaseSync(path.join(host.stateRoot, "registry.sqlite"), {
       readOnly: true,
     });
@@ -392,3 +409,67 @@ it("stops independent work after a committed grant revocation rolls back replace
     await outcome;
   }
 });
+
+it.each(["throw", "reject"] as const)(
+  "preserves a committed grant result when Stop %ss",
+  async (failure) => {
+    const host = await storeFixture(tempDirs.make("knowledge-registry-stop-rejection-"));
+    let failStop = false;
+    host.api.registerWorkAccessPolicy = <Facts extends PluginJsonValue>(
+      policy: PluginWorkAccessPolicy<Facts>,
+    ) =>
+      host.workAccess.register<Facts>({
+        ...policy,
+        bindLifetime(lifetime) {
+          policy.bindLifetime({
+            ...lifetime,
+            stopLostAccess: (...args) => {
+              if (failStop) {
+                const error = new Error("Stop transport failed");
+                if (failure === "throw") {
+                  throw error;
+                }
+                return Promise.reject(error);
+              }
+              return lifetime.stopLostAccess(...args);
+            },
+          });
+        },
+      });
+    const stores = new Stores(host.api, parsePolicy(undefined), () => {});
+    afterTest(() => stores.stop());
+    const sessionKey = "agent:main:group:revoked";
+    await stores.ensure();
+    await stores.registry.grant([sessionKey, "read-write", stores.grants().revision], () => {});
+    const before = stores.registry.current;
+    const expectedRevision = stores.grants().revision;
+    failStop = true;
+    const result = await host.workAccess.run(() =>
+      createStoreOperations(stores).stores_grant(
+        { sessionKey, access: "none", expectedRevision },
+        operatorContext(host.api, ["operator.admin"]),
+      ),
+    );
+    expect(result).toMatchObject({
+      outcome: "applied",
+      message: "Access removed. Stopping previously started work is unconfirmed.",
+    });
+    if (failure === "throw") {
+      expect(result.snapshot).toBeUndefined();
+      expect(stores.registry.current).toBe(before);
+      expect(stores.registry.failure).toBeDefined();
+      expect(() => stores.grants()).toThrow("Stop transport failed");
+      await expect(stores.ensure()).rejects.toThrow("Stop transport failed");
+    } else {
+      expect(result.snapshot?.grants.entries).toEqual([]);
+      expect(stores.registry.failure).toBeUndefined();
+      expect(stores.grants().section).toEqual({});
+      await expect(stores.grantStop(stores.registry.current!)).resolves.toEqual({
+        status: "unconfirmed",
+      });
+    }
+    await stores.registry.close();
+    failStop = false;
+    expect((await stores.registry.load()).grants).toEqual({});
+  },
+);

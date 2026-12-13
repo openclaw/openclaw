@@ -110,13 +110,20 @@ export class Stores {
           const grant = coveringGrant(section, facts.sessionKey);
           return grant === "read-write" || (grant === "read" && facts.access === "read");
         };
-        this.grantStops.set(
-          after,
-          this.access.stopLostAccess(
-            (facts) => satisfies(before.grants, facts) && !satisfies(after.grants, facts),
-            "access-reduced",
-          ),
-        );
+        try {
+          this.grantStops.set(
+            after,
+            this.access
+              .stopLostAccess(
+                (facts) => satisfies(before.grants, facts) && !satisfies(after.grants, facts),
+                "access-reduced",
+              )
+              .catch(() => ({ status: "unconfirmed" as const })),
+          );
+        } catch (error) {
+          this.grantStops.set(after, Promise.resolve({ status: "unconfirmed" }));
+          throw error;
+        }
       },
     );
   }

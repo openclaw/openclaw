@@ -54,12 +54,16 @@ export class RegistryClient {
     ));
   }
 
-  private install<T>(result: { value: T; snapshot?: RegistrySnapshot }): T {
+  private install<T>(result: { value: T; snapshot?: RegistrySnapshot }, committed = false): T {
     if (result.snapshot) {
       try {
         this.publish?.(this.current, result.snapshot);
       } catch (error) {
-        throw this.fail(error);
+        const failure = this.fail(error);
+        if (committed) {
+          return result.value;
+        }
+        throw failure;
       }
       this.current = result.snapshot;
       this.failure = undefined;
@@ -123,7 +127,7 @@ export class RegistryClient {
       return await this.run((worker) =>
         runSqliteWorkerStoreWrite(
           worker,
-          async (scope) => this.install(await scope.execute({ type: "grant", input: args })),
+          async (scope) => this.install(await scope.execute({ type: "grant", input: args }), true),
           assertCurrent,
           [path.join(this.stateRoot(), "registry.sqlite")],
           { beforeCommit },
