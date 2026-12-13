@@ -96,7 +96,11 @@ function makeHandler(cfg: Parameters<typeof createWebOnMessageHandler>[0]["cfg"]
   return createWebOnMessageHandler({
     ...createMonitorContext(),
     buildContext: buildChannelInboundEventContext,
-    cfg: { channels: { whatsapp: {} }, ...cfg },
+    cfg: {
+      channels: { whatsapp: {} },
+      ...cfg,
+      messages: { ackReaction: "👀", ackReactionScope: "all", ...cfg.messages },
+    },
     groupHistoryLimit: 20,
   });
 }
@@ -213,6 +217,7 @@ describe("createWebOnMessageHandler audio preflight", () => {
 
       await handler(makeMsg());
 
+      expect(transcribeFirstAudioMock).toHaveBeenCalledTimes(1);
       expect(transcribeFirstAudioMock.mock.calls[0]![0].ctx).toEqual({
         media: [
           {
