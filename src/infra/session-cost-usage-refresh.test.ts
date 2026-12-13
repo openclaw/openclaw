@@ -508,6 +508,85 @@ test("lets a report waiting on refresh bypass the fleet permit queue", async ({
   await Promise.all(owners.map((owner) => owner.drain()));
 });
 
+test.for(["timeout", "cancel", "overlap"] as const)(
+  "returns publication to fleet admission when a report leaves (%s)",
+  async (phase, { signal, usage: { agentId, storePath, newScope, refresh, request, event, read } }) => {
+    const root = path.resolve(storePath, "../../..");
+    const sessions = Array.from({ length: 51 }, (_, i) => ({
+      sessionFile: path.join(storePath, `batch-${i}.jsonl`),
+    }));
+    const last = sessions.at(-1)!.sessionFile;
+    await Promise.all(
+      sessions.map(({ sessionFile }) => fs.writeFile(sessionFile, usageLine("usage"))),
+    );
+    const actual = await vi.importActual<typeof import("./session-cost-usage-aggregation.js")>(
+      "./session-cost-usage-aggregation.js",
+    );
+    const first = event();
+    const firstPublished = event();
+    const blocker = event();
+    const batches: string[][] = [];
+    refresh.mockImplementation(async (params) => {
+      if (params.agentId !== agentId) {
+        await blocker.promise;
+        return "refreshed";
+      }
+      const selected = params.sessionFiles ?? [];
+      batches.push(selected);
+      if (batches.length === 1) {
+        await first.promise;
+      }
+      const result = await actual.refreshCostUsageCacheForAgent(params);
+      if (batches.length === 1) {
+        firstPublished.resolve();
+      }
+      return result;
+    });
+    for (const peer of ["usage-held-a", "usage-held-b"]) {
+      request(
+        { agentId: peer, storePath: path.join(root, "agents", peer, "sessions", "sessions.json") },
+        newScope(),
+      );
+    }
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+
+    request({ sessionFiles: sessions.map(({ sessionFile }) => sessionFile) }, newScope());
+    const reader = newScope();
+    const report = reader.track(() =>
+      loadSessions({
+        config,
+        agentId,
+        sessions,
+        requestRefresh: false,
+        maxPublicationWaitMs: phase === "timeout" ? 100 : Infinity,
+      }),
+    );
+    const outcome = Promise.allSettled([report]);
+    const firstFiles = sessions.slice(0, 50).map(({ sessionFile }) => sessionFile);
+    await vi.waitFor(() => expect(batches[0]).toEqual(firstFiles), { interval: 1 });
+    const sibling = phase === "overlap" ? read(last) : undefined;
+    if (phase === "timeout") {
+      await vi.advanceTimersByTimeAsync(100);
+      expect((await outcome)[0]?.status).toBe("fulfilled");
+    } else {
+      const reason = new Error("report closed");
+      reader.beginClose(reason);
+      expect((await outcome)[0]).toMatchObject({ status: "rejected", reason });
+    }
+    first.resolve();
+    await withinTest(firstPublished.promise, signal);
+    // The first admission warmed this agent's deletion check. Let the next batch's timer fire.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(batches.length).toBe(sibling ? 2 : 1);
+    blocker.resolve();
+    if (sibling) {
+      expect((await sibling).summaries[0]).toMatchObject({ totalTokens: 10, totalCost: 1 });
+    }
+    await vi.waitFor(() => expect(batches[1]).toEqual([last]), { interval: 1 });
+    expect((await read(last)).summaries[0]).toMatchObject({ totalTokens: 10, totalCost: 1 });
+  },
+);
+
 it("returns marked stale session costs when another direct refresh stays busy", async () => {
   await withRefreshFixture(
     async ({ agentId, files: [sessionFile], refresh, scope }) => {

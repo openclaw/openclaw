@@ -57,6 +57,8 @@ const USAGE_COST_MEMORY_RETRY_MS = 5 * 60_000;
 const USAGE_REPORT_REFRESH_WAIT_MS = 10_000;
 const logger = createSubsystemLogger("usage-cost-cache");
 
+type UsageCostPublication = Deferred & { readers: number };
+
 type UsageCostRefreshState = {
   agentId: string;
   config?: OpenClawConfig;
@@ -72,7 +74,8 @@ type UsageCostRefreshState = {
   pendingForkRecount?: string[];
   storePath: string;
   dirtySessionFiles: Set<string>;
-  readingSessionFiles: Map<string, Deferred>;
+  readingSessionFiles: Map<string, UsageCostPublication>;
+  waitingSessionFiles: Set<string>;
   runningSessionFiles: Set<string> | "all";
   agentBusy: boolean;
   idleAt: number;
@@ -157,7 +160,11 @@ async function flushPendingUsageCostRefresh(
   const recordLoss = (files: string[]) => {
     record(sessionFiles ? files.filter((file) => sessionFiles.includes(file)) : files);
   };
-  const pending: Promise<void>[] = [];
+  const pending: Array<{
+    state: UsageCostRefreshState;
+    file: string;
+    completion: UsageCostPublication;
+  }> = [];
   for (const refreshes of usageCostRefreshes.values()) {
     const state = refreshes.get(key);
     if (!state) {
@@ -175,13 +182,15 @@ async function flushPendingUsageCostRefresh(
       }
       let completion = state.readingSessionFiles.get(file);
       if (!completion) {
-        completion = createDeferredCore();
+        completion = { ...createDeferredCore(), readers: 0 };
         state.readingSessionFiles.set(file, completion);
       }
       if (state.pendingSessionFiles.has(file)) {
         state.pendingSessionFiles.set(file, null);
       }
-      pending.push(completion.promise);
+      completion.readers++;
+      state.waitingSessionFiles.add(file);
+      pending.push({ state, file, completion });
     }
     if (pending.length > before) {
       state.lossReaders.add(recordLoss);
@@ -197,7 +206,7 @@ async function flushPendingUsageCostRefresh(
   signal?.addEventListener("abort", stopWaiting, { once: true });
   try {
     await Promise.race([
-      Promise.all(pending),
+      Promise.all(pending.map(({ completion }) => completion.promise)),
       waitForUsageCostRefresh(waiting.signal, maxPublicationWaitMs),
     ]);
     signal?.throwIfAborted();
@@ -207,6 +216,12 @@ async function flushPendingUsageCostRefresh(
     }
     signal?.removeEventListener("abort", stopWaiting);
     stopWaiting();
+    for (const { state, file, completion } of pending) {
+      completion.readers--;
+      if (completion.readers === 0 && state.readingSessionFiles.get(file) === completion) {
+        state.waitingSessionFiles.delete(file);
+      }
+    }
   }
 }
 
@@ -661,6 +676,7 @@ function enqueueUsageCostCacheRefresh(params: UsageCostRefreshRequest): boolean 
     dirtySessionFiles: new Set(),
     readingSessionFiles: new Map(),
     lossReaders: new Set(),
+    waitingSessionFiles: new Set(),
     runningSessionFiles: new Set(),
     agentBusy: false,
     idleAt: monotonicNow(),
@@ -809,7 +825,9 @@ async function runQueuedUsageCostRefresh(
           return;
         }
         if (hasWork()) {
-          const priorityFiles = [...state.readingSessionFiles.keys()];
+          const priorityFiles = state.waitingSessionFiles.size
+            ? [...state.waitingSessionFiles]
+            : [...state.readingSessionFiles.keys()];
           const fullRefreshRequested = state.fullRefreshRequested && priorityFiles.length === 0;
           partialBatch = !fullRefreshRequested;
           if (fullRefreshRequested) {
@@ -921,6 +939,7 @@ async function runQueuedUsageCostRefresh(
               state.dirtySessionFiles.delete(file);
               state.readingSessionFiles.get(file)?.resolve();
               state.readingSessionFiles.delete(file);
+              state.waitingSessionFiles.delete(file);
             }
           }
           state.runningSessionFiles = new Set();

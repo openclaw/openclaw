@@ -4,7 +4,7 @@ import { createPermitPool } from "../shared/permit-pool.js";
 const usageCostRefreshPermits = createPermitPool(2);
 
 type UsageCostRefreshAdmissionState = {
-  readingSessionFiles: { size: number };
+  waitingSessionFiles: { size: number };
   resume?: () => void;
 };
 
@@ -18,11 +18,11 @@ export async function acquireUsageCostRefreshPermit(
   signal: AbortSignal | undefined,
 ): Promise<UsageCostRefreshAdmission> {
   let releasePermit: (() => void) | null = null;
-  if (state.readingSessionFiles.size === 0) {
+  if (state.waitingSessionFiles.size === 0) {
     const permitWait = new AbortController();
     const abortForScope = () => permitWait.abort(signal?.reason);
     const resumeForRead = () => {
-      if (state.readingSessionFiles.size > 0) {
+      if (state.waitingSessionFiles.size > 0) {
         permitWait.abort();
       }
     };
@@ -41,8 +41,8 @@ export async function acquireUsageCostRefreshPermit(
     releasePermit?.();
     return { kind: "aborted" };
   }
-  // A report waiting on this refresh may pass the fleet-wide queue once.
-  if (!releasePermit && state.readingSessionFiles.size === 0) {
+  // Only a report still waiting for publication can bypass the fleet queue.
+  if (!releasePermit && state.waitingSessionFiles.size === 0) {
     return { kind: "retry" };
   }
   return { kind: "ready", releasePermit };
