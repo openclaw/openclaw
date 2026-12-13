@@ -20,7 +20,10 @@ import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
 import type { UserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.types.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  type OpenClawTestState,
+  withOpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { dispatchReplyFromConfig } from "./dispatch-from-config.js";
 import { claimInboundDedupe, resetInboundDedupe } from "./inbound-dedupe.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
@@ -35,6 +38,30 @@ async function cancel(...recorders: (Recorder | undefined)[]) {
     await recorder?.waitForPendingInputSettlement?.();
   }
 }
+async function configureRestart(state: OpenClawTestState) {
+  const cfg = {
+    agents: {
+      ownership: "explicit" as const,
+      entries: { main: {} },
+      defaults: { workspace: state.workspaceDir },
+    },
+    plugins: { enabled: false },
+  };
+  await state.writeConfig(cfg);
+  setRuntimeConfigSnapshot(cfg);
+  onTestFinished(() => clearRuntimeConfigSnapshot());
+  return cfg;
+}
+
+function dispatchRetriedInput(
+  recorder: Recorder,
+  params: Parameters<typeof dispatchReplyFromConfig>[0],
+) {
+  return recorder.withPendingInput?.(() =>
+    dispatchReplyFromConfig({ ...params, replyOptions: { userTurnTranscriptRecorder: recorder } }),
+  );
+}
+
 async function seedSource(
   target: Omit<UserTurnTranscriptTarget, "sessionEntry">,
   runId: string,
@@ -53,17 +80,7 @@ async function seedSource(
 
 it("dispatches an explicitly retried input despite its prior inbound dedupe receipt", async () => {
   await withOpenClawTestState({ label: "pending-input-live-retry" }, async (state) => {
-    const cfg = {
-      agents: {
-        ownership: "explicit" as const,
-        entries: { main: {} },
-        defaults: { workspace: state.workspaceDir },
-      },
-      plugins: { enabled: false },
-    };
-    await state.writeConfig(cfg);
-    setRuntimeConfigSnapshot(cfg);
-    onTestFinished(() => clearRuntimeConfigSnapshot());
+    const cfg = await configureRestart(state);
     const sessionKey = "agent:main:pending-restart";
     const sessionId = "pending-restart-session";
     const runId = "pending-restart-input";
@@ -108,15 +125,7 @@ it("dispatches an explicitly retried input despite its prior inbound dedupe rece
         await recorder.persistApproved();
         return { text: "Input delivered" };
       });
-      await recorder.withPendingInput?.(() =>
-        dispatchReplyFromConfig({
-          ctx,
-          cfg,
-          dispatcher,
-          replyOptions: { userTurnTranscriptRecorder: recorder },
-          replyResolver,
-        }),
-      );
+      await dispatchRetriedInput(recorder, { ctx, cfg, dispatcher, replyResolver });
       expect(replyResolver).toHaveBeenCalledOnce();
       expect((await listSessionPendingInputs(target)).items).toEqual([]);
       const transcript = await loadTranscriptEvents(target);
@@ -260,17 +269,7 @@ it.each([
 
 it("answers a queued channel message that Gateway restart replay could not restore (#203464)", async () => {
   await withOpenClawTestState({ label: "pending-input-channel-restart" }, async (state) => {
-    const cfg = {
-      agents: {
-        ownership: "explicit" as const,
-        entries: { main: {} },
-        defaults: { workspace: state.workspaceDir },
-      },
-      plugins: { enabled: false },
-    };
-    await state.writeConfig(cfg);
-    setRuntimeConfigSnapshot(cfg);
-    onTestFinished(() => clearRuntimeConfigSnapshot());
+    const cfg = await configureRestart(state);
     const sessionKey = "agent:main:discord:channel:restart";
     const target = {
       agentId: "main",
@@ -346,15 +345,7 @@ it("answers a queued channel message that Gateway restart replay could not resto
         await recorder.persistApproved();
         return { text: "Answered after restart" };
       });
-      await recorder.withPendingInput?.(() =>
-        dispatchReplyFromConfig({
-          ctx,
-          cfg,
-          dispatcher,
-          replyOptions: { userTurnTranscriptRecorder: recorder },
-          replyResolver,
-        }),
-      );
+      await dispatchRetriedInput(recorder, { ctx, cfg, dispatcher, replyResolver });
       expect(replyResolver).toHaveBeenCalledOnce();
       expect((await listSessionPendingInputs(target)).items).toEqual([]);
       const userMessages = (await loadTranscriptEvents(target)).filter((event) => {
