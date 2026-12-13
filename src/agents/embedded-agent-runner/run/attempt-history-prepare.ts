@@ -403,6 +403,7 @@ export async function prepareEmbeddedAttemptHistory(
           attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
           resolveMaxActiveTranscriptBytes(attempt.config),
         ),
+        maxSerializedBytes: resolveMaxActiveTranscriptBytes(attempt.config),
         pointer: () => {
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its
           // source's policy builds (deferred ones included), as its source's turns rendered it.

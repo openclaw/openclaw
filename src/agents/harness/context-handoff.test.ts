@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { boundContextEngineAssembly } from "../../context-engine/bounded-context.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
   handoffMaxBytes,
@@ -236,7 +237,9 @@ it("keeps a fallback turn whole on later turns when the user steered after a too
     userTurn("PENDING: audit the logs"),
     reply(A, "reading", "call-1"),
     toolResult("call-1", "log line ".repeat(1_000)),
-    userTurn("STEER: only errors"),
+    Object.assign(userTurn("STEER: only errors"), {
+      __openclaw: { steerTargetRunId: "run-a" },
+    }),
   ];
   const fallback = viewOf([...history, ...pending], B, history.length)!;
   expect(fallback.messages.slice(-4)).toEqual(pending);
@@ -244,6 +247,61 @@ it("keeps a fallback turn whole on later turns when the user steered after a too
   const sticky = viewOf(next, B, next.length - 1)!;
   expect(sticky.messages.slice(0, fallback.messages.length)).toEqual(fallback.messages);
   expect(sticky.messages.slice(fallback.messages.length)).toEqual(next.slice(-2));
+});
+
+it("opens a new turn for an unsteered request that follows a completed tool batch", () => {
+  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  // A's run ended on a tool batch (a yield with its wake already pending); B gets a new request.
+  const ended = [
+    userTurn("inspect the build"),
+    reply(A, "reading", "call-1"),
+    toolResult("call-1", "build log ".repeat(1_000)),
+  ];
+  const request = userTurn("NEW: summarize the failures");
+  const first = viewOf([...history, ...ended, request], B, history.length + ended.length)!;
+  expect(first.messages.at(-1)).toEqual(request);
+  const next = [...history, ...ended, request, reply(B, "two failures"), userTurn("thanks")];
+  const sticky = viewOf(next, B, next.length - 1)!;
+  expect(sticky.messages.slice(0, first.messages.length)).toEqual(first.messages);
+  expect(sticky.messages.slice(first.messages.length)).toEqual(next.slice(-2));
+});
+
+it("fits the final transcript byte limit, so its later cut keeps the pointer and pins", () => {
+  // Signatures and usage spend no model-facing bytes but count in the serialized limit.
+  const heavy = (index: number) =>
+    Object.assign(reply(A, `answer ${index} ${"a".repeat(1_000)}`), {
+      usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 }, note: "u".repeat(3_000) },
+    });
+  const history = [
+    userTurn("GOAL: ship the handoff"),
+    ...Array.from({ length: 30 }, (_, index) => [
+      userTurn(`question ${index}`),
+      heavy(index),
+    ]).flat(),
+  ];
+  const limit = 20_000;
+  const view = (maxSerializedBytes?: number) =>
+    selectSwitchView({
+      messages: [...history, userTurn("pending")],
+      pendingStart: history.length,
+      route: B,
+      maxBytes: limit,
+      maxSerializedBytes,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+    })!;
+  const laterCut = (messages: AgentMessage[]) =>
+    boundContextEngineAssembly({ messages: messages.slice(0, -1), estimatedTokens: 0 }, limit)
+      .messages;
+  // Without the serialized budget the later cut drops the pointer and the goal.
+  const unbounded = view().messages;
+  expect(laterCut(unbounded)[0]).not.toEqual(unbounded[0]);
+  const bounded = view(limit).messages;
+  expect(JSON.stringify(bounded[0])).toContain("[OpenClaw context handoff]");
+  expect(JSON.stringify(bounded[1])).toContain("GOAL: ship the handoff");
+  expect(laterCut(bounded)).toEqual(bounded.slice(0, -1));
 });
 
 it("never splits a tool call from its result", () => {

@@ -43,6 +43,7 @@ import {
   normalizeInputProvenance,
   SESSION_FORK_SOURCE_TOOL,
 } from "../sessions/input-provenance.js";
+import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import {
   createOperationalRunInstanceRef,
@@ -140,12 +141,6 @@ type SessionForkTurn = {
   requester?: SessionForkRequester;
   model?: { provider: string; model: string };
 };
-
-/** Steering joins a running turn; the turn's requester is its initiating input. */
-export function isSteeredTurnInput(message: object): boolean {
-  const meta = asOptionalRecord(Reflect.get(message, "__openclaw"));
-  return typeof meta?.steerTargetRunId === "string";
-}
 
 /**
  * Facts of the turn a fork reads through: the requester its initiating user message recorded and

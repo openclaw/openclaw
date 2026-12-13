@@ -11,6 +11,7 @@ import {
   readRuntimePromptMediaFacts,
 } from "../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
+import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
 import { log } from "../embedded-agent-runner/logger.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import {
@@ -43,6 +44,8 @@ export type HandoffItem<T> = {
   value: T;
   role: string;
   bytes: number;
+  /** Serialized size, as the final transcript byte limit measures it. */
+  serializedBytes?: number;
   /** Messages in this unit, for the pointer's counts; 1 when omitted. */
   count?: number;
   /** Lookup ids of its messages, oldest first. */
@@ -176,6 +179,11 @@ function previousHandoffModel(messages: readonly AgentMessage[]): string | undef
   return undefined;
 }
 
+/** One history message as the final transcript byte limit counts it, separator included. */
+function serializedMessageBytes(message: AgentMessage): number {
+  return Buffer.byteLength(JSON.stringify(message), "utf8") + 1;
+}
+
 // Room for the role and separators each replayed message adds.
 const RENDERED_MESSAGE_OVERHEAD_BYTES = 128;
 
@@ -273,6 +281,11 @@ export function selectHandoff<T>(input: {
   summary?: HandoffItem<T>;
   /** `handoffMaxBytes`. */
   maxBytes: number;
+  /**
+   * The final transcript byte limit and the serialized size of a rendered pointer: the view
+   * then fits the later cut, which would otherwise drop its pointer and pins.
+   */
+  serialized?: { maxBytes: number; pointerBytes: (text: string) => number };
   pointer: HandoffPointer;
 }): { values: T[]; pointer?: string; omitted: number } {
   const { items, summary, pointer } = input;
@@ -288,18 +301,32 @@ export function selectHandoff<T>(input: {
       pointerBytes(renderPointer(pointer, 0, total, ids, Boolean(summary))),
       pointerBytes(renderPointer(pointer, total, total, [], false)),
     ) + String(total).length;
-  const fitsPointer = total > 0 && widest([]) <= input.maxBytes;
-  const idLimit =
-    fitsPointer && widest(allIds.slice(-MAX_POINTER_IDS)) <= input.maxBytes ? MAX_POINTER_IDS : 0;
-  let bytes = fitsPointer ? input.maxBytes - widest(idLimit ? allIds.slice(-idLimit) : []) : -1;
-  const take = (size: number) => {
-    if (size > bytes) {
+  const { serialized } = input;
+  const widestSerialized = (ids: readonly string[]) =>
+    serialized
+      ? Math.max(
+          serialized.pointerBytes(renderPointer(pointer, 0, total, ids, Boolean(summary))),
+          serialized.pointerBytes(renderPointer(pointer, total, total, [], false)),
+        ) + String(total).length
+      : 0;
+  const fits = (ids: readonly string[]) =>
+    widest(ids) <= input.maxBytes && (!serialized || widestSerialized(ids) <= serialized.maxBytes);
+  const fitsPointer = total > 0 && fits([]);
+  const idLimit = fitsPointer && fits(allIds.slice(-MAX_POINTER_IDS)) ? MAX_POINTER_IDS : 0;
+  const pointerIds = idLimit ? allIds.slice(-idLimit) : [];
+  let bytes = fitsPointer ? input.maxBytes - widest(pointerIds) : -1;
+  let serialBytes =
+    fitsPointer && serialized ? serialized.maxBytes - widestSerialized(pointerIds) : Infinity;
+  const take = (item: HandoffItem<T>) => {
+    const serialSize = serialized ? (item.serializedBytes ?? 0) : 0;
+    if (item.bytes > bytes || serialSize > serialBytes) {
       return false;
     }
-    bytes -= size;
+    bytes -= item.bytes;
+    serialBytes -= serialSize;
     return true;
   };
-  const keepSummary = summary !== undefined && take(summary.bytes);
+  const keepSummary = summary !== undefined && take(summary);
   const selected = new Set<number>();
   const pins = [
     items.findIndex((item) => item.role === "user"),
@@ -307,13 +334,13 @@ export function selectHandoff<T>(input: {
     items.findLastIndex((item) => item.role === "assistant"),
   ];
   for (const index of pins) {
-    if (index >= 0 && !selected.has(index) && take(items[index]!.bytes)) {
+    if (index >= 0 && !selected.has(index) && take(items[index]!)) {
       selected.add(index);
     }
   }
   for (let index = items.length - 1; index >= 0; index--) {
     if (!selected.has(index)) {
-      if (!take(items[index]!.bytes)) {
+      if (!take(items[index]!)) {
         break;
       }
       selected.add(index);
@@ -429,6 +456,8 @@ export function selectSwitchView(params: {
   /** `provider/model` of this request. */
   route: string;
   maxBytes: number;
+  /** `maxActiveTranscriptBytes`: the later cut measures the history serialized. */
+  maxSerializedBytes?: number;
   /** Send time of this request when this route has not answered in the current run. */
   now: number;
   /** This route's prompt-cache lifetime as of the given history, or undefined for none. */
@@ -471,14 +500,12 @@ export function selectSwitchView(params: {
   const turns: ReplayTurn[] = [];
   for (let index = first; index < pendingStart; index++) {
     const message = messages[index]!;
-    // Steering arrives between a tool result and the next request, inside the running turn,
-    // so a user row right after a tool result continues that turn.
-    const previous = messages[index - 1]?.role;
+    // Steering recorded into a running turn continues it; any other user row opens a turn.
     const opens =
       !turns.length ||
       (message.role === "user" &&
-        previous !== "user" &&
-        previous !== "toolResult" &&
+        messages[index - 1]?.role !== "user" &&
+        !isSteeredTurnInput(message) &&
         !insidePair(index));
     if (opens) {
       turns.push({ start: index, end: index, route: turns.at(-1)?.route, bytes: 0 });
@@ -554,6 +581,11 @@ export function selectSwitchView(params: {
   // A ready idle summary is newer than any compaction summary at the start of the history.
   const { historyTool, ...pointerFacts } = params.pointer();
   const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
+  const pointerMessage = (text: string): AgentMessage => ({
+    role: "user",
+    content: [{ type: "text", text }],
+    timestamp: typeof timestamp === "number" ? timestamp : 0,
+  });
   const select = (
     checkpoint: { summary: string; firstKeptEntryId: string; tokensBefore: number } | undefined,
   ) => {
@@ -584,6 +616,7 @@ export function selectSwitchView(params: {
       ) {
         group.value.push(stubbed);
         group.bytes += replayMessageBytes(stubbed);
+        group.serializedBytes = (group.serializedBytes ?? 0) + serializedMessageBytes(stubbed);
         group.count = (group.count ?? 1) + 1;
         group.ids = id ? [...(group.ids ?? []), id] : group.ids;
         continue;
@@ -592,6 +625,7 @@ export function selectSwitchView(params: {
         value: [stubbed],
         role: message.role,
         bytes: replayMessageBytes(stubbed),
+        serializedBytes: serializedMessageBytes(stubbed),
         ids: id ? [id] : [],
       });
     }
@@ -610,11 +644,21 @@ export function selectSwitchView(params: {
       value: [summaryMessage],
       role: "compactionSummary",
       bytes: replayMessageBytes(summaryMessage),
+      serializedBytes: serializedMessageBytes(summaryMessage),
     };
     const selection = selectHandoff({
       items,
       summary,
       maxBytes,
+      ...(params.maxSerializedBytes !== undefined
+        ? {
+            serialized: {
+              // The later cut's array brackets.
+              maxBytes: params.maxSerializedBytes - 2,
+              pointerBytes: (text: string) => serializedMessageBytes(pointerMessage(text)),
+            },
+          }
+        : {}),
       pointer: {
         ...pointerFacts,
         historyTool,
@@ -631,15 +675,7 @@ export function selectSwitchView(params: {
   const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
   return {
     messages: [
-      ...(selection.pointer
-        ? [
-            {
-              role: "user" as const,
-              content: [{ type: "text" as const, text: selection.pointer }],
-              timestamp: typeof timestamp === "number" ? timestamp : 0,
-            },
-          ]
-        : []),
+      ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
       ...selection.values.flat(),
       ...messages.slice(historyEnd),
     ],

@@ -15,6 +15,7 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/help
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { freezeTranscriptSnapshot } from "../../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import { boundContextEngineAssembly } from "../../../context-engine/bounded-context.js";
 import * as engineRegistry from "../../../context-engine/registry.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import {
@@ -341,6 +342,48 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
   expect(await run({ sessionForkRequest: { cachedReply: true } })).toHaveLength(81);
   expect(await run({})).toHaveLength(81);
   heldGet.mockRestore();
+});
+
+it("sends a switch view that the configured transcript byte limit's later cut keeps whole", async () => {
+  const fixture = createFixture();
+  const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+  fixture.messages.splice(0, fixture.messages.length, {
+    role: "user",
+    content: "GOAL: ship the handoff",
+    timestamp: 1,
+  });
+  for (let turn = 0; turn < 40; turn++) {
+    const assistant = createAssistantOutput(previous);
+    // Signatures spend no model-facing bytes but count in the serialized limit.
+    assistant.content = [
+      { type: "thinking", thinking: "t", thinkingSignature: "s".repeat(3_000) },
+      { type: "text", text: `answer ${turn} ${"a".repeat(1_000)}` },
+    ];
+    fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
+  }
+  const limit = 24_000;
+  Object.assign(fixture.input.attempt, {
+    config: {
+      ...fixture.input.attempt.config,
+      agents: { defaults: { compaction: { maxActiveTranscriptBytes: limit } } },
+    },
+  });
+  Object.assign(fixture.input.prepared.sessionRuntime, {
+    sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+  });
+  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+    capabilityToolNames: new Set(["sessions_history"]),
+    replayAllowedToolNames: new Set(["sessions_history"]),
+  });
+  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  const sent = fixture.agent.state.messages;
+  expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
+  expect(JSON.stringify(sent[1])).toContain("GOAL: ship the handoff");
+  // The legacy engine's later cut applies the same limit to the history before the pending turn.
+  const history = sent.slice(0, -1);
+  expect(
+    boundContextEngineAssembly({ messages: history, estimatedTokens: 0 }, limit).messages,
+  ).toEqual(history);
 });
 
 it("names each parallel tool result's own entry in its switch-view stub", async () => {

@@ -40,6 +40,7 @@ import {
 } from "../sessions/input-provenance.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
@@ -72,7 +73,6 @@ import {
 import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
 import {
-  isSteeredTurnInput,
   prepareSessionFork,
   readSessionForkPin,
   readSessionForkTurn,
