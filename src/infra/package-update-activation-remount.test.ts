@@ -270,7 +270,6 @@ test.each(["settle", "archive-interrupted", "journal-mode"] as const)(
     const liveTree = legacyPackageFingerprint(f.packageRoot);
     const previousTree = legacyPackageFingerprint(path.join(f.anchor, "previous"));
     const liveBytes = bytes(f.packageRoot, "package.json");
-    // Verification reads the link, which may advance its atime (Linux relatime).
     const launcherState = () => {
       const { dev, ino, mode, nlink, uid, gid, size, mtimeNs, ctimeNs } = fs.lstatSync(f.launcher, {
         bigint: true,
@@ -362,7 +361,6 @@ test("settles a remounted publication after brew cleanup pruned its launcher cop
     "candidate",
     true,
   );
-  // Homebrew's prefix prune: unlink dangling symlinks, then remove empty directories.
   const prune = (directory: string): boolean => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const file = path.join(directory, entry.name);
@@ -400,10 +398,8 @@ test.each(["before-commit", "before-archive"] as const)(
       });
     };
     if (scenario === "before-commit") {
-      // Reassign after the full-tree verification, at the launcher sync before the close.
       afterLauncherSync(f.launcher, reassign);
     } else {
-      // Reassign after the durable close, immediately before evidence archival.
       const open = journalModule.openPackageActivationSettlementJournal;
       vi.spyOn(journalModule, "openPackageActivationSettlementJournal").mockImplementation(
         (anchor) => {
