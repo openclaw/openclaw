@@ -278,7 +278,11 @@ export function resolveStartupRestartMarker(
     return { orphanedRun, marker, reason: skip };
   }
   const currentRunId = selected.lifecycleRunId ?? selected.lastRunId;
-  if (admitted?.sourceRunId && currentRunId && admitted.sourceRunId !== currentRunId) {
+  if (
+    admitted?.sourceRunId &&
+    currentRunId &&
+    !restartResumeMarkerMatchesRun(admitted, currentRunId)
+  ) {
     return { orphanedRun, marker, reason: "marker-run-superseded" };
   }
   if (selected.status === "interrupted" && selected.mainRestartRecovery) {
