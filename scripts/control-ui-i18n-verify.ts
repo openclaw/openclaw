@@ -216,9 +216,6 @@ async function buildCatalogFallbackBaseline(
     for (const [index, entry] of CONTROL_UI_LOCALE_ENTRIES.entries()) {
       const memoryPath = path.join(I18N_ASSETS_DIR, `${entry.locale}.tm.jsonl`);
       if (!existsSync(memoryPath)) {
-        // A newly registered source-only locale has no memory until its own refresh
-        // worker creates it; sibling workers must not block that bootstrap. The
-        // aggregate sync and check still require every locale's memory.
         if (options.allowCatalogDrift) {
           continue;
         }
@@ -226,10 +223,8 @@ async function buildCatalogFallbackBaseline(
       }
       const memory = loadControlUiTranslationMemory(memoryPath);
       prepared ??= prepareControlUiCatalogSource(sourceFlat);
-      // Match the source + translation-memory materialization served by the runtime Vite module.
       const localeMap = materializePreparedControlUiLocaleCatalog(prepared, memory);
       if (index === CONTROL_UI_LOCALE_ENTRIES.length - 1) {
-        // Analysis retains locale flats, but no longer needs the prepared hashes.
         prepared = undefined;
       }
       const localeFlat = flattenControlUiCatalog(localeMap, entry.locale);
@@ -319,8 +314,6 @@ export async function verifyControlUiPluginCatalogs(repoRoot = ROOT) {
         throw new Error(`${plugin.id}: unsupported locale ${locale}`);
       }
       const flat = flattenControlUiCatalog(translations, `${plugin.id}:${locale}`);
-      // An object at an English leaf suppresses the runtime's English fallback.
-      // Historical child keys may remain only when they cannot mask current copy.
       for (const key of sourceFlat.keys()) {
         let value: unknown = translations;
         for (const part of key.split(".")) {
@@ -331,8 +324,6 @@ export async function verifyControlUiPluginCatalogs(repoRoot = ROOT) {
         }
       }
       unusedTranslations += [...flat.keys()].filter((key) => !sourceFlat.has(key)).length;
-      // Plugin catalogs are authored inputs, not generated core catalogs. Validate
-      // current keys in source order without deleting retained historical translations.
       localeFlats.set(
         locale,
         new Map(
@@ -436,7 +427,6 @@ async function main() {
     checkOnly: command === "verify",
     write: command === "baseline",
   });
-  // Foreign catalogs are repaired by the post-merge locale workflow.
   await verifyControlUiSourceCatalogShape();
   for (const summary of await verifyControlUiPluginCatalogs()) {
     process.stdout.write(

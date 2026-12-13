@@ -1,4 +1,3 @@
-/** Real cron.list WebSocket previews over isolated synthetic session routes. */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -39,7 +38,6 @@ const warmSamples = Number(values["warm-samples"]);
 assert.ok(Number.isSafeInteger(sessions) && sessions > 0 && sessions <= 200);
 assert.ok(Number.isSafeInteger(warmSamples) && warmSamples >= 5);
 const output = path.resolve(values.out);
-// A workload owns its state directory; never adopt an existing Gateway fixture.
 mkdirSync(output);
 const fixture = path.join(output, "fixture");
 const workspace = path.join(fixture, "workspace");
@@ -181,7 +179,6 @@ try {
       },
     },
   };
-  // Disabled agentTurn creation still captures a valid configured inference route.
   applyMockOpenAiModelConfig(config, { mockPort: address.port, modelRef: "openai/gpt-4.1" });
   const configPath = writeGatewayBenchConfig(fixture, config, {
     agentList: [{ id: "main", workspace }],
@@ -295,7 +292,6 @@ try {
   setPhase("setup-shutdown");
   const setupStopped = await stop(setup);
   assert.notEqual(setupStopped.signal, "SIGKILL", "Setup required forced cleanup");
-  // cron.add prepares previews. A new process makes the first measured list cold.
   await startGateway("measured");
   async function list(name: string, previews: boolean) {
     setPhase(name);
