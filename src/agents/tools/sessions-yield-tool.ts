@@ -1,15 +1,28 @@
 import { Type } from "typebox";
 import { attachInternalToolResultAcknowledgement } from "../../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
+import { splitMediaFromOutput } from "../../media/parse.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import type { InputProvenance } from "../../sessions/input-provenance.js";
+import { bindAgentToolAvailability } from "../agent-tool-availability.js";
 import { bindAgentToolExecutionLocation } from "../agent-tool-metadata.js";
+import { isToolWrappedWithBeforeToolCallHook } from "../before-tool-call-metadata.js";
+import { isSyntheticSourceReplyTurn } from "../reply-completion.js";
 import type { UnsettledRequesterChild } from "../subagents/registry/subagent-registry-requester-yield.js";
 import { normalizeToolPolicyName } from "../tool-policy-shared.js";
-import { readToolResultDetails, readToolResultStatus } from "../tool-result-error.js";
+import {
+  isToolResultError,
+  readToolResultDetails,
+  readToolResultStatus,
+} from "../tool-result-error.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, readToolStringParam } from "./common.js";
 
 const NO_PENDING_CHILD_COMPLETION_MESSAGE =
   "Nothing is pending that can resume this session: no child completion, background command with a completion notifier, or registered wake source. This call did not end or pause your turn. Reply to the user now. If work is unfinished, continue it or start the work you intended to wait for before yielding.";
+
+const ACKNOWLEDGMENT_NOT_DELIVERED_ERROR =
+  "The acknowledgment could not be sent, so this turn did not yield and its child sessions are not claimed. Send the update with the message tool, then call sessions_yield again without an acknowledgment.";
 
 const WAIT_FOR_NOT_APPLIED_NOTE =
   'waitFor: "message" was not applied: this turn yielded for its own pending child completions or background commands, which resume this session. Omit waitFor when yielding for them.';
@@ -36,7 +49,15 @@ export type SessionsYieldClaimResult =
       exitedExecs: readonly { text: string; details: object; acknowledge: () => void }[];
     }
   | { error: string };
-export type SessionsYieldIntent = { waitFor?: "message"; acknowledgment?: string };
+export type SessionsYieldIntent = {
+  waitFor?: "message";
+  acknowledgment?: string;
+  /**
+   * Sends the acknowledgment once the claim has reserved this turn's children and before it
+   * commits them. When it throws, no child is claimed.
+   */
+  beforeClaim?: () => Promise<void>;
+};
 export type SessionsYieldCallback = (
   message: string,
   acknowledgment?: string,
@@ -50,6 +71,21 @@ export type SessionsYieldCallback = (
     execWakeArmed?: true;
   },
 ) => Promise<void> | void;
+
+/**
+ * The turn's waiting reply carries text only, and only on a turn that owes its sender a reply.
+ * An acknowledgment with an attachment, or one from an internal turn such as a settle wake,
+ * is sent with the message tool instead.
+ */
+function needsMessageToolAcknowledgment(
+  acknowledgment: string,
+  inputProvenance: InputProvenance | undefined,
+): boolean {
+  return (
+    isSyntheticSourceReplyTurn({ inputProvenance }) ||
+    (splitMediaFromOutput(acknowledgment).mediaUrls?.length ?? 0) > 0
+  );
+}
 
 /** Only an active child with an armed wake resumes this session after the turn ends. */
 function hasResumingPendingChild(children: readonly unknown[]): boolean {
@@ -141,7 +177,10 @@ export function createSessionsYieldTool(opts?: {
     intent?: SessionsYieldIntent,
   ) => SessionsYieldClaimResult | Promise<SessionsYieldClaimResult>;
   onYield?: SessionsYieldCallback;
+  inputProvenance?: InputProvenance;
 }): AnyAgentTool {
+  // This turn's callable, hook-wrapped core message tool, bound when the tool list is final.
+  let messageTool: AnyAgentTool | undefined;
   const tool: AnyAgentTool = {
     label: "Yield",
     name: "sessions_yield",
@@ -155,7 +194,7 @@ export function createSessionsYieldTool(opts?: {
     description:
       'End this turn only to await registered child completions or wake-armed background commands (their exit resumes this session). If nothing can resume you, reply to the user now; this tool will keep your turn open. Return completed work normally. Does not message other sessions. Omit waitFor when yielding for your own children. Set waitFor:"message" only for an active subagent task waiting for its requester, not a new human conversation in a kept child session. For background tools, follow their continuation instructions. Automation turns end here; the scheduler delivers child output under the job delivery policy. Collector runs require explicit collection instead.',
     parameters: SessionsYieldToolSchema,
-    execute: async (_toolCallId, args) => {
+    execute: async (toolCallId, args, signal) => {
       const params = args as Record<string, unknown>;
       const message = readToolStringParam(params, "message") || "Turn yielded.";
       const acknowledgment = readToolStringParam(params, "acknowledgment") || undefined;
@@ -176,9 +215,48 @@ export function createSessionsYieldTool(opts?: {
             "Earlier async tool results from this response arrive with this result. Use them, then yield again only if external work still requires waiting.",
         });
       }
-      const claim = await opts.claimYield?.(
-        waitFor ? { waitFor, ...(acknowledgment ? { acknowledgment } : {}) } : undefined,
-      );
+      // Sent inside the claim: a failed send leaves the children unclaimed and the turn open.
+      const sender =
+        acknowledgment &&
+        !waitFor &&
+        needsMessageToolAcknowledgment(acknowledgment, opts.inputProvenance)
+          ? messageTool
+          : undefined;
+      let acknowledgmentDelivered = false;
+      let acknowledgmentFailed = false;
+      const beforeClaim = sender
+        ? async () => {
+            try {
+              const sent = await sender.execute(
+                `${toolCallId}:acknowledgment`,
+                { action: "send", message: acknowledgment, final: false },
+                signal,
+              );
+              if (isToolResultError(sent) || readToolResultDetails(sent)?.gated === true) {
+                throw new Error("Yield acknowledgment was not sent");
+              }
+            } catch (error) {
+              acknowledgmentFailed = true;
+              throw error;
+            }
+            acknowledgmentDelivered = true;
+          }
+        : undefined;
+      let claim: SessionsYieldClaimResult | undefined;
+      try {
+        claim = await opts.claimYield?.(
+          waitFor
+            ? { waitFor, ...(acknowledgment ? { acknowledgment } : {}) }
+            : beforeClaim
+              ? { beforeClaim }
+              : undefined,
+        );
+      } catch (error) {
+        if (!acknowledgmentFailed || signal?.aborted) {
+          throw error;
+        }
+        return jsonResult({ status: "error", error: ACKNOWLEDGMENT_NOT_DELIVERED_ERROR });
+      }
       if (typeof claim === "object" && "pendingChildren" in claim) {
         if (acknowledgment && hasResumingPendingChild(claim.pendingChildren)) {
           // Keep the existing wake owner; only end this turn with its waiting reply.
@@ -233,12 +311,14 @@ export function createSessionsYieldTool(opts?: {
       const requesterExecWake = typeof claim === "object" && "execWakeArmed" in claim;
       // Both claims arm background commands whose exit resumes this session.
       const execWakeArmed = resumesInPlace || requesterExecWake;
+      // A sent acknowledgment is already in the conversation; do not repeat it as waiting text.
+      const waitingText = acknowledgmentDelivered ? undefined : acknowledgment;
       await (execWakeArmed
-        ? opts.onYield(message, acknowledgment, messageWaitRegistered, {
+        ? opts.onYield(message, waitingText, messageWaitRegistered, {
             ...(resumesInPlace ? { resumesInPlace: true as const } : {}),
             execWakeArmed: true,
           })
-        : opts.onYield(message, acknowledgment, messageWaitRegistered));
+        : opts.onYield(message, waitingText, messageWaitRegistered));
       return jsonResult({
         status: "yielded",
         ...(acknowledgment ? { acknowledgment } : {}),
@@ -259,6 +339,18 @@ export function createSessionsYieldTool(opts?: {
       kind: "gateway",
       unavailableReason: "this run has no yield owner",
     });
+    return tool;
   }
-  return tool;
+  return bindAgentToolAvailability(tool, {
+    prepare: (_tool, callableTools) => {
+      const candidate = callableTools.get("message") as AnyAgentTool | undefined;
+      // Only the core tool carries this run's message policy and before_tool_call hooks.
+      messageTool =
+        candidate?.execute &&
+        !getPluginToolMeta(candidate) &&
+        isToolWrappedWithBeforeToolCallHook(candidate)
+          ? candidate
+          : undefined;
+    },
+  });
 }

@@ -371,6 +371,13 @@ The native subagent registry retains the completion obligation and wakes the
 requester through its accepted completion path; progress text is not proof that
 a child finished or that its result was delivered.
 
+The waiting reply carries text only, and only a turn that owes its sender a
+reply sends one. When the run can call the message tool, an acknowledgment with
+an attachment (`MEDIA:`), or one written by an internal turn such as a settle
+wake, is sent with the message tool instead, before the yield claims its
+children. If that send fails, `sessions_yield` returns an error, claims nothing,
+and the turn stays active.
+
 A later turn can supply an explicit waiting acknowledgment while an earlier
 turn's active child completion is already armed. The acknowledgment ends only
 the current turn; it does not claim the child again or rearm its completion.

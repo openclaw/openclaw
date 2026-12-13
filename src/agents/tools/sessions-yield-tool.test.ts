@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
+import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
+import { wrapToolWithBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
+import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { isToolResultError } from "../tool-result-error.js";
+import { jsonResult, type AnyAgentTool } from "./common.js";
 import {
   createSessionsYieldTool,
   isResumingAlreadyPendingSessionsYieldResult,
@@ -210,6 +214,111 @@ describe("sessions_yield tool", () => {
       status: "yielded",
     });
     expect(paused.onYield).toHaveBeenCalledWith("Turn yielded.", undefined, true);
+  });
+
+  describe("with the run's message tool", () => {
+    const acknowledgment =
+      "Draft attached; the review is still running.\nMEDIA:./reports/draft.pdf";
+
+    function setupWithMessageTool(
+      send: () => unknown,
+      options: Parameters<typeof createSessionsYieldTool>[0] = {},
+    ) {
+      const order: string[] = [];
+      const sent = vi.fn(async (_toolCallId: string, _args: unknown) => {
+        order.push("send");
+        return send();
+      });
+      const messageTool = wrapToolWithBeforeToolCallHook({
+        ...createStubTool("message"),
+        execute: sent,
+      } as AnyAgentTool);
+      let claimed = false;
+      const claimYield = vi.fn(async (intent?: { beforeClaim?: () => Promise<void> }) => {
+        order.push("reserve");
+        await intent?.beforeClaim?.();
+        claimed = true;
+        order.push("claim");
+        return true;
+      });
+      const yielded = setup({ claimYield, ...options });
+      finalizeAgentToolAvailability([yielded.tool, messageTool]);
+      return { ...yielded, sent, order, claimYield, wasClaimed: () => claimed };
+    }
+
+    it("sends the acknowledgment and its attachment before claiming the children", async () => {
+      const { execute, onYield, sent, order, wasClaimed } = setupWithMessageTool(() =>
+        jsonResult({ ok: true }),
+      );
+      const result = await execute({ message: "private", acknowledgment });
+
+      expect(result.details).toEqual({ status: "yielded", acknowledgment });
+      expect(sent.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+        ["call-1:acknowledgment", { action: "send", message: acknowledgment, final: false }],
+      ]);
+      expect(order).toEqual(["reserve", "send", "claim"]);
+      expect(wasClaimed()).toBe(true);
+      // The sent message is the acknowledgment; the turn does not repeat it as waiting text.
+      expect(onYield).toHaveBeenCalledExactlyOnceWith("private", undefined, undefined);
+    });
+
+    it.each([
+      ["returns an error", () => jsonResult({ status: "error", error: "upload failed" })],
+      [
+        "throws",
+        () => {
+          throw new Error("channel unavailable");
+        },
+      ],
+    ])("keeps the turn and leaves the children unclaimed when the send %s", async (_, send) => {
+      const { execute, onYield, wasClaimed } = setupWithMessageTool(send);
+      const result = await execute({ acknowledgment });
+
+      expect(result.details).toEqual({
+        status: "error",
+        error: expect.stringContaining("its child sessions are not claimed"),
+      });
+      expect(wasClaimed()).toBe(false);
+      expect(onYield).not.toHaveBeenCalled();
+    });
+
+    it("sends an internal turn's acknowledgment, which has no waiting reply", async () => {
+      const text = "Two reviews are still running.";
+      const { execute, onYield, sent, wasClaimed } = setupWithMessageTool(
+        () => jsonResult({ ok: true }),
+        { inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" } },
+      );
+      const result = await execute({ acknowledgment: text });
+
+      expect(result.details).toEqual({ status: "yielded", acknowledgment: text });
+      expect(sent.mock.calls.map((call) => call[1])).toEqual([
+        { action: "send", message: text, final: false },
+      ]);
+      expect(wasClaimed()).toBe(true);
+      expect(onYield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", undefined, undefined);
+    });
+
+    it("keeps a user turn's text acknowledgment as its waiting reply", async () => {
+      const text = "Two reviews are still running.";
+      const { execute, onYield, sent, claimYield } = setupWithMessageTool(() =>
+        jsonResult({ ok: true }),
+      );
+      await execute({ acknowledgment: text });
+
+      expect(sent).not.toHaveBeenCalled();
+      expect(claimYield).toHaveBeenCalledExactlyOnceWith(undefined);
+      expect(onYield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", text, undefined);
+    });
+
+    it("keeps the waiting text when the message tool cannot run its hooks", async () => {
+      const claimYield = vi.fn(() => true);
+      const { tool, onYield } = setup({ claimYield });
+      finalizeAgentToolAvailability([tool, createStubTool("message") as AnyAgentTool]);
+      await tool.execute("call-1", { acknowledgment });
+
+      expect(claimYield).toHaveBeenCalledExactlyOnceWith(undefined);
+      expect(onYield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", acknowledgment, undefined);
+    });
   });
 
   it("passes explicit message intent to its owner without treating private text as intent", async () => {

@@ -129,6 +129,7 @@ export function createRequesterYieldCallback(params: {
           requesterSessionKey: params.requesterSessionKey as string,
           requesterAgentId: params.requesterAgentId,
           requesterTurnRunId: params.requesterTurnRunId as string,
+          beforeClaim: intent?.beforeClaim,
         });
       registryClaimed =
         (await (withCronAuthority ? withCronAuthority(markYielded) : markYielded())) > 0;

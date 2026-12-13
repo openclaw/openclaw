@@ -209,6 +209,63 @@ describe("markRequesterTurnYieldedInRuns", () => {
       subagentRuns.clear();
     }
   });
+
+  const markWithAcknowledgment = (
+    runs: Map<string, SubagentRunRecord>,
+    beforeClaim: () => Promise<void>,
+    beforeWrite?: (...runIds: string[]) => void,
+  ) =>
+    markRequesterTurnYieldedInRuns({
+      preparedAuthority: null,
+      requesterSessionKey: REQUESTER,
+      requesterTurnRunId: REQUESTER_TURN,
+      runs,
+      transfer: createRequesterInitialTransferFixture(runs, beforeWrite),
+      beforeClaim,
+    });
+
+  it("sends the acknowledgment before it claims the turn's children", async () => {
+    const runs = runMap(runningRun("child-a"), runningRun("child-b"));
+    for (const entry of runs.values()) {
+      entry.requesterTurnRunId = REQUESTER_TURN;
+    }
+    const order: string[] = [];
+    const claimed = await markWithAcknowledgment(
+      runs,
+      async () => {
+        order.push("acknowledgment");
+        expect([...runs.values()].some((entry) => entry.requesterTurnYielded)).toBe(false);
+      },
+      (...runIds) => order.push(`claim ${runIds.join(",")}`),
+    );
+
+    expect(claimed).toBe(2);
+    expect(order).toEqual(["acknowledgment", "claim child-a,child-b"]);
+    expect([...runs.values()].map((entry) => entry.requesterTurnYielded)).toEqual([true, true]);
+  });
+
+  it("leaves every child unclaimed when the acknowledgment cannot be sent", async () => {
+    const runs = runMap(runningRun("child-a"), runningRun("child-b"));
+    for (const entry of runs.values()) {
+      entry.requesterTurnRunId = REQUESTER_TURN;
+    }
+    const before = structuredClone([...runs.values()]);
+    const beforeWrite = vi.fn();
+
+    await expect(
+      markWithAcknowledgment(
+        runs,
+        async () => {
+          throw new Error("acknowledgment send failed");
+        },
+        beforeWrite,
+      ),
+    ).rejects.toThrow("acknowledgment send failed");
+
+    expect(beforeWrite).not.toHaveBeenCalled();
+    expect([...runs.values()]).toEqual(before);
+    expect(loadSubagentRegistryFromSqlite().get("child-a")?.requesterTurnYielded).toBeUndefined();
+  });
 });
 
 describe("adoptSubagentRunForRequesterTurnInRuns", () => {
