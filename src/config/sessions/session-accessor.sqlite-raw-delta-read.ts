@@ -28,7 +28,6 @@ import {
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
 
-/** Read inside the caller's validated projection snapshot on its exact connection. */
 export function readTranscriptRawDeltaFromProjection(
   projection: CurrentTranscriptProjection,
   limits: SessionTranscriptRawDeltaLimits = {},
@@ -53,7 +52,6 @@ export function readTranscriptRawDeltaFromProjection(
   );
 }
 
-/** The caller owns this synchronous snapshot and any already-captured frontier. */
 export function readRawDeltaInTransaction(
   database: import("../../infra/sql-connection.js").EngineConnection,
   scope: ResolvedTranscriptReadScope,
@@ -124,7 +122,6 @@ export function readRawDeltaInTransaction(
       ])
       .$if(beforeEventSeq !== undefined, (query) => query.where("seq", "<", beforeEventSeq!))
       .orderBy("seq", "asc");
-    // Grow bulk reads to preserve full-page throughput while bounding an early byte rejection.
     for (let batchSize = 32; lastSeq < maxSeq; batchSize *= 2) {
       const limit = Math.min(batchSize, maxEvents + 1 - selectedCount);
       const metadata = executeSqliteQuerySync(

@@ -19,8 +19,6 @@ import { markControlPlaneUpdateRestartSentinelFailureBestEffort } from "./update
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 import { withUpdateCommandTerminalResult } from "./update-command-terminal.js";
 
-// The finalizer, environment restoration, notice policy, and both SQLite stores
-// stay real. Plugin convergence and service work have already completed.
 vi.mock("./update-command-convergence.js", () => ({
   convergeUpdatePlugins: async (params: { result: unknown }) => ({
     resultWithPostUpdate: params.result,
@@ -102,7 +100,6 @@ it.each(["cli", "api"] as const)(
           ),
         );
         expect(process.env.OPENCLAW_STATE_DIR).toBe(callerEnv.OPENCLAW_STATE_DIR);
-        // The terminal owner has not published yet; the outer scope is already restored.
         expect(await readRestartSentinelReadOnly(serviceEnv)).toBeNull();
       });
     });

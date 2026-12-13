@@ -1,4 +1,3 @@
-// Prompt rendering modes shared across system-prompt builders and config.
 export type PromptMode = "full" | "minimal" | "none";
 export type SilentReplyPromptMode = "generic" | "none";
 
@@ -23,6 +22,5 @@ export type SystemPromptRuntimeInfo = {
   repoRoot?: string;
   activeNode?: string;
   activeNodeIdentity?: "requester" | "unknown";
-  /** Blind spawned child: the prompt omits its model, agent/session identity and workspace path. */
   blind?: boolean;
 };

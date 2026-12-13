@@ -1,18 +1,3 @@
-/**
- * Measure the real sessions.patch response owner, not Gateway throughput:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-patch-response-measure.ts \
- *   --source src/gateway/session-utils-model.ts --mode timing --iterations 3000 --samples 5
- * Repeat with --mode allocation and alternate baseline/candidate process order.
- * Run --shape catalog-control separately, with the same --warmup for both revisions;
- * a preceding metadata workload would warm thinking resolution only on the baseline.
- * A baseline source copy must remain beside its original module so imports resolve.
- * Timing is untraced; allocation sampling includes objects collected during the run.
- * Compare outputSha256 before costs: it hashes complete results for 32 evenly spaced
- * fixture rows outside measurement, including ordinary, ACP, and locked runtimes.
- * Both shapes use 10k frozen synthetic entries carrying 40 plugin metadata fields.
- * The catalog-present control retains thinking/context projection. No provider is
- * contacted; test state is isolated beneath this checkout's .local and cleaned up.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";

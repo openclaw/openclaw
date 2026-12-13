@@ -3,7 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-/** A process-backed engine contract with a SIGTERM-ignoring builder and slow removal. */
 export function installSandboxBuilderEngineFixture(
   root: string,
   removalMs: number,
@@ -112,7 +111,6 @@ event('completed')
         }
         if (active.size) {
           for (const event of active.values()) {
-            // These PIDs came from this fixture's still-running removal commands.
             process.kill(event.pid, "SIGKILL");
             fs.appendFileSync(calls, JSON.stringify({ ...event, phase: "interrupted" }) + "\n");
           }

@@ -56,7 +56,6 @@ function sweeperFixture() {
 
 function schedulerFixture() {
   const scheduler = new GatewayScheduler();
-  // Scheduled work owns this context intentionally, independently of the host wake.
   const owner = context.run({ authority: "pending-job" }, () => {
     const retained = context.getStore();
     assert.ok(retained);

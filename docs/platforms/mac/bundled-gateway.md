@@ -23,7 +23,7 @@ This page covers local hosting, updates, recovery, and runtime details.
 
 <a id="automatic-setup" />
 
-On a fresh setup, choose **Use this Mac** on the welcome screen. The app
+On a fresh setup, leave **On this Mac** selected and choose **Next**. The app
 prepares its runtime, starts the Gateway, and continues to AI setup.
 
 - **Getting things ready** shows each step. If a step fails, the error stays on

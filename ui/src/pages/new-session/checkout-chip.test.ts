@@ -298,7 +298,6 @@ describe("Checkout chip state", () => {
 
   it.each([12, 200])("stops at eight priority matches among %i branches", async (size) => {
     let visits = 0;
-    // The input is already in the Gateway's default/current/recent order.
     const names = [
       "prehit-rare",
       "current",
@@ -355,6 +354,19 @@ describe("Checkout chip state", () => {
     keydown(branch, "Enter");
     afterHide(container);
     expect(params.onConfirm).toHaveBeenCalledOnce();
+  });
+
+  it("describes a disabled new worktree without calling the Git checkout invalid", async () => {
+    const { container } = mountCheckout(
+      checkoutFixture({ worktree: false, worktreeAvailable: false }),
+    );
+    await waitForOpen(container);
+
+    const worktree = container.querySelector<HTMLButtonElement>('[data-value="worktree"]');
+    expect(worktree?.disabled).toBe(true);
+    expect(worktree?.getAttribute("aria-description")).toBe(
+      "A new worktree isn’t available for this workspace.",
+    );
   });
 
   it("preserves editable fields through repository discovery failure and retry", async () => {

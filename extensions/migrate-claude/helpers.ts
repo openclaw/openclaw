@@ -50,7 +50,6 @@ export async function readJsonObject(
   if (!opened) {
     return {};
   }
-  // Encoding errors must not become an optional JSON parse fallback.
   const content = decodeUtf8Input(
     opened.buffer,
     `Claude configuration file ${filePath} (re-save or re-encode it as UTF-8, then rerun the migration)`,

@@ -342,7 +342,6 @@ async function runMaintenanceDrift(
       },
       onLifecycleCommitted: committed,
     });
-    // Keep providers registered through settlement; each case asserts the original outcome.
     await Promise.allSettled([operation]);
     expect(committed).toHaveBeenCalledTimes(drift.commits ? 1 : 0);
     if (drift.removalOnly) {
@@ -587,7 +586,7 @@ for (const identityKind of [
       });
       await expect(operation).rejects.toBeInstanceOf(SqliteSessionMutationConflictError);
       await expect(operation).rejects.toThrow(
-        "SQLite session state changed while preparing session maintenance",
+        "Session state changed while preparing session maintenance",
       );
       expect([f.read(), f.read(f.siblingKey), f.read(f.createdKey)]).toEqual(before);
     } finally {

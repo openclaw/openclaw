@@ -291,7 +291,6 @@ describe("node worker supervisor recovery", () => {
             const signal = vi.spyOn(process, "kill");
             try {
               const current = requireNodeWorkerProcessIdentity(process.pid);
-              // Service worker admission while waiting for the fixture's journal write lock.
               runOpenClawStateWriteTransaction(
                 ({ db }) => {
                   if (operation === "owner-replaced") {
@@ -337,7 +336,6 @@ describe("node worker supervisor recovery", () => {
 
           process.kill(anchor.pid, "SIGCONT");
           await waitForIdentityDeath(anchor);
-          // Anchor exit can precede group extinction; recovery publishes capacity after both.
           await racePromiseWithAbortSignal(capacity.released, testSignal);
           expect(inspectOwnedNodeWorkerTree(anchor)).toBe("dead");
           const terminalState = operation === "cancel-running" ? "cancelled" : "interrupted";
@@ -418,8 +416,6 @@ describe("node worker supervisor recovery", () => {
                 await waitForIdentityDeath(anchor);
                 return;
               }
-              // Close releases the supervisor's observation, not the anchor's cleanup.
-              // Join its real retirement; loading the lineage writer can precede TERM grace.
               expect(await waitForOwnedNodeWorkerTreeDeath(anchor)).toBe("dead");
               expect(await launchStore(env).get(input.launchId)).toMatchObject({
                 state: "running",
@@ -461,7 +457,6 @@ describe("node worker supervisor recovery", () => {
       const capacity = observeCapacity({ bundleRoot, env, capacity: 1 });
       const replacement = capacity.supervisor;
       try {
-        // Freeze the old observer before losing its anchor so it cannot settle this row.
         process.kill(owner.pid!, "SIGSTOP");
         process.kill(-anchor.pid, "SIGKILL");
         owner.kill("SIGKILL");
@@ -789,7 +784,6 @@ describe("node worker supervisor recovery", () => {
           grandchildReady.reject(error);
         }
       };
-      // The launch receipt confirms dispatch; the child creates its descendants afterward.
       const readinessWatcher = fs.watch(workspaceDir, inspectGrandchild);
       readinessWatcher.once("error", grandchildReady.reject);
       let owner: ChildProcess;

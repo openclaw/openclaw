@@ -1,6 +1,5 @@
 import { streamFragmentError } from "../transports/transport-utils.js";
 
-// Bound retained frame bytes before allocation; completed frames release the budget.
 const OPENAI_CHATGPT_RESPONSES_SSE_FRAME_MAX_BYTES = 16 * 1024 * 1024;
 
 export class CodexProtocolError extends Error {
@@ -32,7 +31,6 @@ export async function* parseOpenAIChatGptResponsesSse(
   try {
     while (true) {
       const { done, value } = await reader.read();
-      // EOF also dispatches a final frame without a blank-line delimiter.
       for (let index = 0; index < (value?.length ?? 0) + (done ? 1 : 0); index++) {
         const byte = value?.[index];
         if (byte !== undefined) {
@@ -78,7 +76,6 @@ export async function* parseOpenAIChatGptResponsesSse(
         } catch (cause) {
           throw streamFragmentError(cause, CodexProtocolError);
         }
-        // Keep suspension outside the parse catch so consumer failures stay consumer-owned.
         yield event;
       }
       if (done) {
@@ -89,7 +86,6 @@ export async function* parseOpenAIChatGptResponsesSse(
     cancelReason = error;
     throw error;
   } finally {
-    // Upstream cancellation may never settle; cleanup cannot gate the primary outcome.
     void reader.cancel(cancelReason).catch(() => undefined);
     try {
       reader.releaseLock();

@@ -1,8 +1,3 @@
-/**
- * Measure managed sandbox mount preparation on synthetic workspace roots.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sandbox-mount-preparation-measure.ts --owner .
- * Alternate baseline/candidate after A/A controls. Counts are JS calls, not syscalls.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { loadavg } from "node:os";

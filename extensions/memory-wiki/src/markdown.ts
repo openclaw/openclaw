@@ -138,8 +138,6 @@ export function parseWikiMarkdown(content: string): ParsedWikiMarkdown {
   const frontmatter = match[1]!;
   const parsed = asNullableRecord(YAML.parse(frontmatter) as unknown);
   if (!parsed) {
-    // Every writer spreads this value back into YAML. Reject non-mapping roots
-    // so an edit cannot silently replace scalar or sequence frontmatter.
     throw new TypeError("Wiki frontmatter must be a YAML mapping");
   }
   return {
@@ -152,7 +150,6 @@ export function parseWikiMarkdown(content: string): ParsedWikiMarkdown {
 export function renderWikiMarkdown(params: {
   frontmatter: Record<string, unknown>;
   body: string;
-  /** Current page text; ordinary mappings preserve untouched source, other graphs render values. */
   original?: string;
 }): string {
   const frontmatter = renderWikiFrontmatter(params.frontmatter, params.original);
@@ -334,12 +331,10 @@ function findNotesHumanBlock(
   const bodyOffset = producerMarkdown
     ? (page.match(FRONTMATTER_PATTERN)?.[0].length ?? 0)
     : afterSourceContentFence(page);
-  // Code examples belong to the transcript/producer, never to the local Notes slot.
   const searchable = maskMarkdownCode(page.slice(bodyOffset), true);
   const start = searchable.indexOf(HUMAN_START_MARKER);
   const endMarker = searchable.lastIndexOf(HUMAN_END_MARKER);
   if (start === -1 && endMarker < 0) {
-    // Raw producer documents can have their own unmarked Notes heading.
     if (producerMarkdown) {
       return null;
     }
@@ -467,18 +462,14 @@ export function formatWikiLink(params: {
   const linkTarget = params.sourceRelativeTo
     ? path.posix.relative(path.posix.dirname(params.sourceRelativeTo), params.relativePath)
     : params.relativePath;
-  // Angle brackets keep spaces and parentheses inside the link destination.
   const destination = /[\s()<>]/.test(linkTarget)
     ? `<${linkTarget.replace(/[<>]/g, "\\$&")}>`
     : linkTarget;
-  // Titles are metadata: Markdown, entities, and HTML must not change their displayed text.
   const label = escapeWikiTitle(params.title);
   return `[${label}](${destination})`;
 }
 
 export function escapeWikiTitle(title: string): string {
-  // Headings also need literal trailing hashes. Keep ordinary separators unchanged
-  // so generated-source recognition still identifies copied imported pages.
   return title.replace(/[\\[\]`*_~<&#]/g, "\\$&");
 }
 
@@ -500,7 +491,6 @@ export function scanWikiPageSummary(params: {
   absolutePath: string;
   relativePath: string;
   raw: string;
-  /** Query readers do not need the compiler/lint link graph. */
   includeLinks?: boolean;
 }): WikiPageSummaryScanResult {
   const kind = inferWikiPageKind(params.relativePath);
@@ -511,8 +501,6 @@ export function scanWikiPageSummary(params: {
   try {
     parsed = parseWikiMarkdown(params.raw);
   } catch (error) {
-    // Vault scans exclude malformed pages from derived state, while direct parse callers
-    // stay strict so write paths cannot replace unparsed metadata with empty fields.
     return {
       status: "invalid-frontmatter",
       error: {
@@ -601,12 +589,6 @@ class WikiPageNotUtf8Error extends Error {
   }
 }
 
-/**
- * Decode vault page bytes for a whole-file rewrite. Compile and lint re-emit
- * the full page from decoded text, so replacement-decodable bytes would be
- * persisted back as U+FFFD over human content the update never touched (same
- * rule as the edit/apply_patch tools, see src/agents/utf8-file.ts).
- */
 export function decodeWikiPageUtf8(bytes: Buffer, displayPath: string): string {
   if (!isUtf8(bytes)) {
     throw new WikiPageNotUtf8Error(displayPath);

@@ -1,16 +1,3 @@
-/**
- * OAuth-denied MCP startup owner probe, using real loopback HTTP and native state.
- * Run separately on pinned base/candidate sources, timing then allocation:
- * node --import ./scripts/tsx.mjs scripts/perf/mcp-oauth-startup.ts \
- *   --output .local/mcp-oauth-base [--root <source-root>] [--allocation]
- * Defaults: 3,000 native acquisitions with distinct capability contexts, 40
- * enabled plugin metadata records and one OAuth server. --sessions shortens smoke
- * runs; --port defaults to loopback 45037. Each acquisition runs real transport,
- * OAuth and cleanup owners. These are startup-owner costs, NOT Gateway throughput
- * or latency under a 10-minute load campaign.
- * Acceptance: one initial 401 and warning, no repeated startup while credentials
- * are unchanged, denied native acquisition with a sign-in log, lower CPU/allocation.
- */
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";

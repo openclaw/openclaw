@@ -17,12 +17,10 @@ export async function prepareControlUiBootstrapPreferences(
         "ui.railShortcuts",
       ]).catch(() => undefined)
     : undefined;
-  // The display seed is the public projection config.get serves read-scope clients.
   const display =
     config && authorizeOperatorScopesForMethod("config.get", viewer.operatorScopes).allowed
       ? projectPublicConfig(config)
       : undefined;
-  // A failed optional seed leaves the connected preference reader responsible for recovery.
   const preferences = await preferencesRead;
   return {
     ...(profileId ? { profileId } : {}),

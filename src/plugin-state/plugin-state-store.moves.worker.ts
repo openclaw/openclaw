@@ -21,7 +21,6 @@ export type PluginStateMoveEntriesParams = {
   entries: PluginStateMoveEntries["entries"];
 };
 
-/** The worker owns the transaction; no payload decoding or plugin callback occurs here. */
 export function movePluginStateEntries(
   store: PluginStateDatabase,
   params: PluginStateMoveEntriesParams,
@@ -73,7 +72,6 @@ export function movePluginStateEntries(
     return true;
   });
   let moved = 0;
-  // Bound returned postimages; retained values can be one MiB each.
   for (let offset = 0; offset < entries.length; offset += 64) {
     const batch = entries.slice(offset, offset + 64);
     const keys = batch.map((entry) => entry.sourceKey);

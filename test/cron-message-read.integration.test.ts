@@ -126,6 +126,10 @@ const PROTOCOL_CHILD = String.raw`
 import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+if (process.argv.length === 3 && (process.argv[2] === "--version" || process.argv[2] === "-v")) {
+  process.stdout.write("2.1.299 (Claude Code)\n");
+  process.exit(0);
+}
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const argument = (name) => process.argv[process.argv.indexOf(name) + 1];
 const configPath = argument("--mcp-config");

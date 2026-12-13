@@ -30,7 +30,6 @@ export function executePendingDeliveryFailure(
           { operationLabel: `mutate owned ${OUTBOUND_DELIVERY_QUEUE_NAME} delivery platform send` },
         )
       : failPendingDeliveryInDatabase(writeOptions.database, params, input.prepared);
-  // Derive cleanup only after native settlement, including guarded stale-payload no-ops.
   const spoolPaths =
     result.status === "failed" && input.retainSpoolArtifacts !== true
       ? collectEntrySpoolPaths(preparedOutboundPayloads(entry.preparedBatch), input.stateDir)

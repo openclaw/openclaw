@@ -19,12 +19,16 @@ import {
 import { holdPipeForTransfer } from "./pipe.js";
 import { fitsBrokerSocketPath } from "./socket-directory.js";
 
-/** Execa retains its reader; the Gateway receives a separate native output socket. */
 async function createExecaOutput(): Promise<{ receiver: Socket; transform: Transform }> {
   let directory = await mkdtemp(path.join(tmpdir(), "oc-spawn-"));
   if (!fitsBrokerSocketPath(directory, "out")) {
     await rm(directory, { recursive: true, force: true });
-    directory = await mkdtemp("/tmp/oc-spawn-");
+    directory = await mkdtemp("/tmp/oc-spawn-").catch((error: unknown) => {
+      throw new Error(
+        `TMPDIR ${tmpdir()} is too long for a command socket path, and the /tmp fallback failed: ${String(error)}. Set TMPDIR to a shorter directory.`,
+        { cause: error },
+      );
+    });
   }
   const server = createServer({ pauseOnConnect: true });
   let writer: Socket | undefined;
@@ -41,7 +45,6 @@ async function createExecaOutput(): Promise<{ receiver: Socket; transform: Trans
     const destination = writer;
     const transform = new Transform({
       transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback) {
-        // The callback gates execa's reader too, unlike a second .pipe() consumer.
         destination.write(chunk, (error) => callback(error, chunk));
       },
       flush(callback: TransformCallback) {
@@ -65,7 +68,6 @@ async function createExecaOutput(): Promise<{ receiver: Socket; transform: Trans
     throw error;
   } finally {
     server.close();
-    // Connected sockets retain their endpoints after the private rendezvous is removed.
     await rm(directory, { recursive: true, force: true });
   }
 }
@@ -88,7 +90,6 @@ export type BrokerExecaProcess = {
   outputDrained: (fd: number, error?: Error) => void;
 };
 
-/** Spawn only after preparing bounded output paths, before the command can produce bytes. */
 export async function startBrokerExeca(
   argv: string[],
   options: BrokerExecaOptions,
@@ -120,7 +121,6 @@ export async function startBrokerExeca(
         : {}),
       cancelSignal: controller.signal,
     };
-    // Execa separates its text and binary option contracts at the encoding discriminant.
     const start = () =>
       encoding === undefined || encoding === "utf8" || encoding === "utf16le"
         ? execa(argv[0]!, argv.slice(1), { ...spawnOptions, encoding })
@@ -132,11 +132,9 @@ export async function startBrokerExeca(
     } catch (error) {
       throw await adoptAbandonedSpawnError(error);
     } finally {
-      // The child has its own fd. Do not yield before capturing its identity and streams.
       void input?.close().catch(() => {});
     }
     const child = subprocess.nodeChildProcess;
-    // Capture before returning across an await: libuv may reap a short-lived leader.
     const groupStartedAt =
       child.pid &&
       process.platform !== "win32" &&
@@ -154,7 +152,6 @@ export async function startBrokerExeca(
       if (!(stream instanceof Socket)) {
         return null;
       }
-      // Execa resumes unbuffered output on the next immediate; pin transfer ownership now.
       if (fd > 0) {
         holdPipeForTransfer(stream);
       }
@@ -176,7 +173,6 @@ export async function startBrokerExeca(
       .then(
         (value) => serializeResult(value, executionTimedOut),
         (error: unknown) => {
-          // Execa's promise rejects with the same result fields when reject:true.
           if (error instanceof Error && "failed" in error && error.failed === true) {
             // SAFETY: This rejection comes directly from execa, whose failed errors carry its result fields.
             return serializeResult(error as Awaited<typeof subprocess>, executionTimedOut);
@@ -188,7 +184,6 @@ export async function startBrokerExeca(
         clearDeadline();
         child.removeListener("exit", clearDeadline);
       });
-    // Result delivery is attached by the broker after handing off every descriptor.
     void result.catch(() => {});
     return {
       child,
@@ -216,7 +211,6 @@ export async function startBrokerExeca(
           child.stdin?.end();
           return;
         }
-        // Transferring the native handle leaves execa's original stream awaiting close.
         child.stdio[fd]?.destroy(error);
       },
     };
@@ -229,9 +223,6 @@ export async function startBrokerExeca(
   }
 }
 
-// Node returns a child without stdio when spawn hits EMFILE or ENFILE and emits that error on the
-// next tick. Execa reads the missing stdio first and throws, so the child it abandons has no error
-// listener and its spawn error would end this worker. Claim that error for the caller instead.
 async function adoptAbandonedSpawnError(thrown: unknown): Promise<unknown> {
   if (!(thrown instanceof TypeError)) {
     return thrown;
@@ -255,7 +246,6 @@ async function adoptAbandonedSpawnError(thrown: unknown): Promise<unknown> {
           return;
         }
       }
-      // Anything else keeps the default fatal handling once this listener is gone.
       settle(thrown);
       process.nextTick(() => {
         throw error;

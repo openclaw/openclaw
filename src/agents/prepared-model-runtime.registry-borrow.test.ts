@@ -1,5 +1,5 @@
 import { createToolLoadContext } from "../plugins/tools.test-support.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { AsyncLocalStorage } from "node:async_hooks";

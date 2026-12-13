@@ -77,7 +77,6 @@ it("settles ordinary replies without an additional wrapper crossing the decode b
         { fail: unexpected, finish, dispatch() {} },
       );
       expect(finish).toHaveBeenCalledExactlyOnceWith(job, undefined, value, undefined);
-      // Completion may return nothing or the decoded value itself, without an additional wrapper.
       const observed = decode.mock.results.at(-1)?.value;
       const delivered = finish.mock.calls[0]?.[2];
       expect(observed === undefined || Object.is(observed, delivered)).toBe(true);

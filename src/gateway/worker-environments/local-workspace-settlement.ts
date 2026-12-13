@@ -3,7 +3,6 @@ import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { withSettledLocalWorkspace } from "./local-workspace-projection.js";
 
-/** Sandbox recreate recovers through the existing canonical projection owner, including after a controller crash. */
 export async function withSettledLocalWorkspaceProjectionPath<T>(
   params: {
     projectionPath: string;
