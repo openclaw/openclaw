@@ -113,34 +113,38 @@ it.each(["model_per_project", "model_per_project_itpm", "model_per_project_otpm"
   },
 );
 
-it.each(["model_per_organization", "organization"])(
-  "keeps the full LiteLLM %s retry window on a self-managed provider",
-  async (scope) => {
-    vi.useFakeTimers();
-    try {
-      await withSnapshot(async () => {
-        const managed = model("litellm");
-        const options = { apiKey: `sk-${scope}`, maxRetryDelayMs: 100 };
-        createProviderRateLimitRequest(managed, options).observe?.(
-          rateLimited(
-            `429 Rate limit exceeded for ${scope}: test-org:test-model. Limit type: requests.`,
-            120_000,
-          ),
-        );
+it.each([
+  "model_per_organization",
+  "organization",
+  "team",
+  "model_per_team",
+  "model_per_team_otpm",
+  "api_key",
+])("keeps the full LiteLLM %s retry window on a self-managed provider", async (scope) => {
+  vi.useFakeTimers();
+  try {
+    await withSnapshot(async () => {
+      const managed = model("litellm");
+      const options = { apiKey: `sk-${scope}`, maxRetryDelayMs: 100 };
+      createProviderRateLimitRequest(managed, options).observe?.(
+        rateLimited(
+          `429 Rate limit exceeded for ${scope}: test-owner:test-model. Limit type: requests.`,
+          120_000,
+        ),
+      );
 
-        await vi.advanceTimersByTimeAsync(75_000);
-        // Still inside the advertised 120 s window: the request must be refused locally, not admitted.
-        const refused = expect(
-          createProviderRateLimitRequest(managed, options).wait(),
-        ).rejects.toMatchObject({ reason: "rate_limit" });
-        await vi.advanceTimersByTimeAsync(250);
-        await refused;
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  },
-);
+      await vi.advanceTimersByTimeAsync(75_000);
+      // Still inside the advertised 120 s window: the request must be refused locally, not admitted.
+      const refused = expect(
+        createProviderRateLimitRequest(managed, options).wait(),
+      ).rejects.toMatchObject({ reason: "rate_limit" });
+      await vi.advanceTimersByTimeAsync(250);
+      await refused;
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("keeps the shared gate for providers without an availability declaration", async () => {
   await withSnapshot(async () => {
