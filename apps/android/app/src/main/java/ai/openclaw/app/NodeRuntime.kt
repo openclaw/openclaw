@@ -3793,6 +3793,8 @@ class NodeRuntime internal constructor(
 
   fun setTalkModeEnabled(value: Boolean): Unit = setVoiceCaptureMode(if (value) VoiceCaptureMode.TalkMode else VoiceCaptureMode.Off, userEndedTalk = !value)
 
+  internal fun startTalkAfterPermission(sessionKey: String): Unit = setVoiceCaptureMode(VoiceCaptureMode.TalkMode, expectedTalkSession = sessionKey)
+
   fun setTalkMicrophoneMuted(value: Boolean): Unit = talkMode.setMicrophoneMuted(value)
 
   private suspend fun handleTalkPttStart(): InvokeResult =
@@ -4250,9 +4252,12 @@ class NodeRuntime internal constructor(
     mode: VoiceCaptureMode,
     persistManualMic: Boolean = true,
     userEndedTalk: Boolean = false,
+    expectedTalkSession: String? = null,
   ) {
     // Microphone handoff can suspend while the user switches chats.
     val talkSessionKey = if (mode == VoiceCaptureMode.TalkMode) chat.selectedTalkSessionKey() else null
+    if (talkSessionKey.equals("unknown", true) || talkSessionKey.equals("global", true)) return
+    if (expectedTalkSession != null && expectedTalkSession != talkSessionKey) return
     var startAfterSuppression: VoiceCaptureMode? = null
     var ownershipEpoch = 0L
     val suppressionUpdate =

@@ -992,17 +992,25 @@ class TalkModeManager internal constructor(
   ) {
     val activeSession = activeSessionKey
     if (sessionKey != null && sessionKey != activeSession) {
-      val routing = session.sessionRouting ?: return
       val parts = activeSession.split(":", limit = 3)
       if (parts.size != 3 || parts[0] != "agent") return
-      if (parts[2] != "main" && parts[2] != routing.mainKey) return
       if (agentId != null && agentId != parts[1]) return
-      // A shared global key alone cannot identify the speaker of unrelated replies.
-      if (routing.mainSessionKey == "global") {
-        if (sessionKey != "global" || (agentId == null && runId != pendingRunId)) return
-      } else {
-        val mainKey = routing.mainKey ?: return
-        if (sessionKey != "agent:${parts[1]}:$mainKey") return
+      val routing = session.sessionRouting
+      val suffix = parts[2]
+      val mainAlias = suffix == "main" || suffix == routing?.mainKey
+      when {
+        mainAlias && routing?.mainSessionKey == "global" -> {
+          if (sessionKey != "global" || runId != pendingRunId) return
+        }
+
+        mainAlias && routing?.mainKey != null -> {
+          if (sessionKey != "agent:${parts[1]}:${routing.mainKey}") return
+        }
+
+        // Only ordinary names fold unconditionally. Structured keys can contain opaque peer IDs.
+        ':' in suffix || runId != pendingRunId || sessionKey != activeSession.lowercase() -> {
+          return
+        }
       }
     }
 
@@ -2579,6 +2587,11 @@ class TalkModeManager internal constructor(
         return
       }
       val startedAt = System.currentTimeMillis().toDouble() / 1000.0
+      // Outside global storage, chat.send redirects the literal global address to main.
+      if (activeSessionKey.equals("global", true) && session.sessionRouting?.mainSessionKey != "global") {
+        setTurnFailure(nativeText("Chat error"))
+        return
+      }
       val ack = sendChat(transcript)
       val runId = ack.runId ?: throw IllegalStateException("chat.send returned no run id")
       if (ack.isTerminalFailure) {

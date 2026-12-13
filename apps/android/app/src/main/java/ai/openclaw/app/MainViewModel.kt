@@ -1254,6 +1254,10 @@ class MainViewModel internal constructor(
     pendingTalkSetupMessageMutable.update { if (it === message) null else it }
   }
 
+  internal fun selectedTalkSessionKey(): String = ensureRuntime().chat.selectedTalkSessionKey()
+
+  internal fun startTalkAfterPermission(sessionKey: String): Unit = ensureRuntime().startTalkAfterPermission(sessionKey)
+
   fun setTalkModeEnabled(enabled: Boolean): Unit = ensureRuntime().setTalkModeEnabled(enabled)
 
   fun setTalkMicrophoneMuted(muted: Boolean): Unit = ensureRuntime().setTalkMicrophoneMuted(muted)

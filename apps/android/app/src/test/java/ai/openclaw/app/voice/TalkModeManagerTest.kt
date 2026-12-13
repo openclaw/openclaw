@@ -588,6 +588,19 @@ class TalkModeManagerTest {
     }
 
   @Test
+  fun nativeReplyMatchesCanonicalKeyForPendingRunOnly() {
+    val manager = createManager()
+    manager.setMainSessionKey("agent:scout:Custom")
+    val final = CompletableDeferred<Boolean>()
+    setPrivateField(manager, "pendingRunId", "mine")
+    setPrivateField(manager, "pendingFinal", final)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:writer:custom","runId":"mine","state":"final"}""")
+    assertFalse(final.isCompleted)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:scout:custom","runId":"mine","state":"final"}""")
+    assertTrue(final.isCompleted)
+  }
+
+  @Test
   fun mainRepliesAcceptOnlyTheSelectedAgentsConfiguredAlias() {
     val manager = createManager()
     val session = readPrivateField(manager, "session") as GatewaySession
@@ -632,7 +645,7 @@ class TalkModeManagerTest {
     deliver("mine", null)
     assertTrue(final.isCompleted)
     deliver("other", "scout")
-    assertEquals(1L, playbackGeneration(manager).get())
+    assertEquals(0L, playbackGeneration(manager).get())
   }
 
   @Test
@@ -1155,6 +1168,21 @@ class TalkModeManagerTest {
         },
       )
     }.toString()
+
+  @Test
+  fun literalGlobalNeverRedirectsNativeSpeechToMain() =
+    runBlocking {
+      withNativeTalk { proof, sends ->
+        proof.manager.setMainSessionKey("global")
+        val session = readPrivateField(proof.manager, "session") as GatewaySession
+        setPrivateField(session, "sessionRouting", GatewaySessionRouting("agent:main:main", "main"))
+        currentRecognizer().triggerOnResults(recognitionResults("Stay in this chat"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { proof.manager.failureNotice.value != null || sends.isNotEmpty() }
+        assertTrue(sends.isEmpty())
+        assertEquals("Chat error", checkNotNull(proof.manager.failureNotice.value).text)
+      }
+    }
 
   @Test
   fun nativeTalkSendsRecognizedPhraseAfterSilenceAndRestartsAfterReply() =
