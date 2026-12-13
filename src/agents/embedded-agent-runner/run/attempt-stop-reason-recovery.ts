@@ -81,7 +81,6 @@ function wrapStreamHandleUnhandledStopReason(
   stream[Symbol.asyncIterator] = function () {
     const iterator = originalAsyncIterator();
     let emittedSyntheticTerminal = false;
-    // Reuse continuations for the stream instead of suspending an async function per chunk.
     const observe = (result: Awaited<ReturnType<typeof iterator.next>>) => {
       try {
         if (!result.done && result.value.type === "error") {
@@ -94,7 +93,6 @@ function wrapStreamHandleUnhandledStopReason(
     };
     const recover = (err: unknown) => {
       const normalizedMessage = normalizeUnhandledStopReasonError(err);
-      // Emit one synthetic terminal for a provider failure before its terminal event.
       emittedSyntheticTerminal = true;
       return {
         done: false as const,
@@ -114,7 +112,6 @@ function wrapStreamHandleUnhandledStopReason(
         try {
           return Promise.resolve(streamIterator.next()).then(observe, recover);
         } catch (err) {
-          // Mark the terminal before a second read; reject if recovery itself throws.
           return new Promise((resolve) => {
             resolve(recover(err));
           });
@@ -126,11 +123,6 @@ function wrapStreamHandleUnhandledStopReason(
   return stream;
 }
 
-/**
- * Wraps provider streams so raw "Unhandled stop reason" failures are rewritten
- * into stable error messages. Recovery covers synchronous creation failures,
- * async stream creation failures, iterator errors, and `result()` errors.
- */
 export function wrapStreamFnHandleSensitiveStopReason(baseFn: StreamFn): StreamFn {
   return (model, context, options) => {
     try {
