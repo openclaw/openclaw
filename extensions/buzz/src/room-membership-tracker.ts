@@ -57,7 +57,7 @@ export async function createBuzzRoomMembershipTracker(params: {
   onRoomMetadataChanged?: (channelId: string) => Promise<void>;
   signal: AbortSignal;
 }) {
-  type ExpectedMembership = { present: boolean; createdAt: number };
+  type ExpectedMembership = { present: boolean; createdAt: number; restored: boolean };
   type RefreshState = {
     generation: number;
     lastAttemptedGeneration: number;
@@ -226,6 +226,20 @@ export async function createBuzzRoomMembershipTracker(params: {
     if (state.generation !== state.lastAttemptedGeneration) {
       return;
     }
+    const pending = pendingMemberships.get(channelId);
+    const denied = deniedMembers.get(channelId);
+    if (
+      pending &&
+      !pending.has(params.botPublicKey) &&
+      [...pending].every(([key, change]) => change.restored && denied?.has(key))
+    ) {
+      params.onHistoryError?.(
+        new Error(
+          `Buzz room ${channelId} still has unconfirmed membership changes after restoration`,
+        ),
+      );
+      return;
+    }
     blockedRooms.add(channelId);
     throw new Error(`Could not refresh Buzz room membership for ${channelId}`);
   };
@@ -288,7 +302,7 @@ export async function createBuzzRoomMembershipTracker(params: {
         return undefined;
       }
     }
-    const expected = { present, createdAt: event.created_at };
+    const expected = { present, createdAt: event.created_at, restored: historical };
     if (restoring) {
       restoring.changes.set(change.targetPublicKey, expected);
       restoring.generation += 1;
@@ -323,13 +337,13 @@ export async function createBuzzRoomMembershipTracker(params: {
     }
     const { restoring } = room;
     if (restoring && isBuzzInboundMessageKind(event.kind)) {
+      if (restoring.phase !== "replaying") {
+        restoring.until = Math.max(restoring.until ?? event.created_at, event.created_at);
+        return;
+      }
       const change = restoring.changes.get(event.pubkey);
       if (change && (!change.present || event.created_at < change.createdAt)) {
         rememberEvent(event.id);
-        return;
-      }
-      if (restoring.phase !== "replaying") {
-        restoring.until = Math.max(restoring.until ?? event.created_at, event.created_at);
         return;
       }
     }
@@ -341,7 +355,15 @@ export async function createBuzzRoomMembershipTracker(params: {
         isNewerBuzzRevision(membership, memberships.get(membership.roomId))
       ) {
         try {
-          replaceMembership(membership);
+          if (
+            (!restoring || restoring.phase === "replaying") &&
+            !refreshes.has(room) &&
+            pendingMemberships.has(room.channelId)
+          ) {
+            reconcileMembership(membership);
+          } else {
+            replaceMembership(membership);
+          }
         } catch (error) {
           reportSystemEventError(error);
         }
@@ -748,6 +770,9 @@ export async function createBuzzRoomMembershipTracker(params: {
         changes: new Map(pendingMemberships.get(channelId)),
         generation: 0,
       };
+      for (const change of restoring.changes.values()) {
+        change.restored = true;
+      }
       room.restoring = restoring;
       await subscribeRoom(room);
       while (!signal.aborted) {

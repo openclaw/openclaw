@@ -387,10 +387,12 @@ it.each(["before", "after"] as const)(
   },
 );
 
-it("replays a confirmed rejoin while another removal is still pending", async () => {
+it("replays a confirmed rejoin and stays connected when another removal outlasts retries", async () => {
   const { roomId, senderPublicKey, relayPublicKey: peer } = fixture;
   const { createdAt } = skipped;
-  const bus = await startBus();
+  const incomplete = vi.fn<(error: Error) => void>();
+  publishBotRole(skipped.roomId, "bot", createdAt + 1);
+  const bus = await startBus({ onHistoryError: incomplete });
   publishArchive(roomId);
   await bus.refreshDirectory();
   fixture.sendMessage("before removal", createdAt + 1);
@@ -402,7 +404,20 @@ it("replays a confirmed rejoin while another removal is still pending", async ()
 
   const snapshot = await restoreToReconciliation(bus);
   expect(bus.directory.isMember(roomId, peer)).toBe(false);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   snapshot.release();
+  await bus.refreshDirectory();
+  for (const delay of [100, 500, 1500, 3000]) {
+    const retry = fixture.pauseNextMembershipQuery();
+    await vi.advanceTimersByTimeAsync(delay);
+    await retry.started;
+    retry.release();
+    await bus.refreshDirectory();
+  }
+  vi.useRealTimers();
+  expect(incomplete).toHaveBeenCalledOnce();
+  expect(incomplete.mock.calls[0]?.[0].message).toContain(roomId);
+  await bus.sendText({ channelId: skipped.roomId, text: "healthy after retries" });
   await vi.waitFor(() => expect(messages).toEqual(["after rejoin"]));
   expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(true);
   expect(bus.directory.isMember(roomId, peer)).toBe(false);
@@ -460,9 +475,17 @@ it.each(["before history", "during reconciliation", "after reconciliation"] as c
     await bus.refreshDirectory();
     query.release();
 
+    const expected = ["confirmed rejoin after archive"];
     if (phase === "before history") {
       rejoin();
+      const history = fixture.pauseNextRoomHistory();
       await restoreDirectoryRoom(bus, roomId);
+      await history.started;
+      fixture.sendUnchecked(fixture.sendMessage("live before history", skipped.createdAt + 4));
+      await bus.sendText({ channelId: healthy, text: "before stored rejoin" });
+      expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+      history.release();
+      expected.push("live before history");
     } else {
       const snapshot = await restoreToReconciliation(bus);
       if (phase === "after reconciliation") {
@@ -470,7 +493,7 @@ it.each(["before history", "during reconciliation", "after reconciliation"] as c
         await bus.refreshDirectory();
       }
       expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
-      fixture.sendMessage("removed before rejoin");
+      fixture.sendMessage("removed before rejoin", skipped.createdAt + 2);
       await bus.refreshDirectory();
       rejoin();
       snapshot.release();
@@ -478,10 +501,9 @@ it.each(["before history", "during reconciliation", "after reconciliation"] as c
     await vi.waitFor(() => expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(true), {
       timeout: 6000,
     });
-    fixture.sendMessage("confirmed rejoin after archive");
-    await vi.waitFor(() => expect(messages).toContain("confirmed rejoin after archive"));
+    fixture.sendMessage("confirmed rejoin after archive", skipped.createdAt + 5);
+    await vi.waitFor(() => expect(messages.toSorted()).toEqual(expected));
     await bus.sendText({ channelId: healthy, text: "healthy after rejoin" });
-    expect(messages).toEqual(["confirmed rejoin after archive"]);
     expect(fixture.authenticatedSessions()).toBe(1);
     expect(fatal).toEqual([]);
   },
