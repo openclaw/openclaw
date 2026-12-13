@@ -471,7 +471,6 @@ async function summarizeIdleSession(params: {
     ),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
       let started = false;
-      let late = false;
       const outcome = await runSessionFork(
         {
           config: cfg,
@@ -488,7 +487,6 @@ async function summarizeIdleSession(params: {
           abortSignal: requestSignal,
           assertCallerCurrent: () => {
             if (!started && Date.now() > expiresAt - EGRESS_MARGIN_MS) {
-              late = true;
               throw new Error("Prompt cache idle summary reached the cache expiry before sending.");
             }
           },
@@ -496,7 +494,7 @@ async function summarizeIdleSession(params: {
             started ||= phase === "model_call_started";
           },
         },
-        async (settled) => (settled.ok || !late ? settled : { ...settled, cancelled: true }),
+        async (settled) => settled,
       );
       if (!outcome.ok) {
         failure ??= outcome;
@@ -668,7 +666,8 @@ async function processCandidate(
   if (now < dueAt) {
     return dueAt;
   }
-  if (now > expiresAt - EGRESS_MARGIN_MS) {
+  const summarize = series.pings >= IDLE_COMPACTION_PINGS ? series.compaction : undefined;
+  if (now > (summarize ? dueAt + leadMs / 2 : expiresAt - EGRESS_MARGIN_MS)) {
     log.debug(`Keep-warm lapsed for ${candidate.sessionKey}: the cache may already be cold`);
     return undefined;
   }
@@ -681,7 +680,6 @@ async function processCandidate(
   if (!source) {
     return undefined;
   }
-  const summarize = series.pings >= IDLE_COMPACTION_PINGS ? series.compaction : undefined;
   using preparation = summarize ? state.held.prepare(key, target, source.storePath) : undefined;
   const turn = await readSessionForkTurn(source, signal);
   const { model } = resolveSessionForkModel({
