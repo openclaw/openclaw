@@ -88,7 +88,9 @@
   while in-flight requests finish; the final dispatch boundary re-checks
   retirement for DM and group actions alike. A token still configured
   (unchanged reloads, manual stops) keeps its limiter. The CLI lifecycle
-  hooks release in the mutating process as well.
+  hooks release in the mutating process as well. The account scheduler, not
+  Bottleneck, owns rolling 60-second group budgets of 20 new messages and 20
+  other calls, counted from when each call settles.
 - Do not silently retry failed topic sends without topic metadata. A
   wrong-surface success is worse than a loud Telegram error.
 - DM topics and forum topics are distinct. `direct_messages_topic_id` and
