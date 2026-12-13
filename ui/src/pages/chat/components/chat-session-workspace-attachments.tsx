@@ -6,7 +6,6 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
-import { imageHasTitle } from "./chat-image-presentation.ts";
 import { MessageAttachmentAction } from "./chat-message-attachments-solid.tsx";
 import { MessageImageAction } from "./chat-message-images-solid.tsx";
 import type { MessageMediaAction } from "./chat-message-media-actions.ts";
@@ -21,7 +20,7 @@ import type {
   TranscriptAttachmentEntry,
   TranscriptAttachments,
 } from "./chat-sidebar-content-types.ts";
-import { transcriptAttachmentMatches } from "./chat-transcript-attachments.ts";
+import { transcriptAttachmentMatches, transcriptImageName } from "./chat-transcript-attachments.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
@@ -170,7 +169,24 @@ export function TranscriptAttachmentRow(props: {
     const grid = () => !mobile() && props.view === "grid";
     const parts = createMemo(() => splitWorkspaceFilename(props.entry.label));
     // Untitled transcript images carry only the generic fallback title; the tile speaks for itself.
-    const captioned = () => props.entry.kind !== "image" || imageHasTitle(props.entry.image);
+    const captioned = () =>
+      props.entry.kind !== "image" || transcriptImageName(props.entry.image) !== undefined;
+    const position = () => {
+      const occurrence = props.entry.occurrence;
+      return occurrence
+        ? t("chat.workspaceFiles.occurrence", {
+            index: String(occurrence.index),
+            count: String(occurrence.count),
+          })
+        : undefined;
+    };
+    // Repeated names stay exact; their transcript position tells rows and actions apart.
+    const name = () => {
+      const label = position();
+      return label
+        ? t("chat.workspaceFiles.occurrenceName", { name: props.entry.label, position: label })
+        : props.entry.label;
+    };
     return (
       <div
         role="listitem"
@@ -195,8 +211,8 @@ export function TranscriptAttachmentRow(props: {
           ref={(element) => childProps.action().observeElement?.(element)}
           onFocus={() => childProps.action().onFocus?.()}
           onClick={() => (childProps.action().onOpen ?? childProps.action().onFocus)?.()}
-          title={props.entry.label}
-          aria-label={props.entry.label}
+          title={name()}
+          aria-label={name()}
           aria-busy={childProps.action().pending ? "true" : "false"}
           aria-disabled={
             !childProps.action().onOpen && !childProps.action().onFocus ? "true" : undefined
@@ -251,7 +267,21 @@ export function TranscriptAttachmentRow(props: {
                   >
                     {(renderName) => renderName()(props.entry.label)}
                   </Show>
+                  <Show when={!mobile() && position()}>
+                    {(label) => (
+                      <span class="workspace-desktop__location" aria-hidden="true">
+                        {label()}
+                      </span>
+                    )}
+                  </Show>
                 </span>
+                <Show when={mobile() && position()}>
+                  {(label) => (
+                    <span class="chat-workspace-mobile__meta" aria-hidden="true">
+                      {label()}
+                    </span>
+                  )}
+                </Show>
                 <Show when={mobile()}>
                   <Icon name="chevronRight" class="chat-workspace-mobile__chevron" />
                 </Show>
@@ -278,8 +308,8 @@ export function TranscriptAttachmentRow(props: {
                 : "workspace-desktop__actions workspace-desktop__action",
               { "chat-image-actions": grid() },
             ]}
-            title={t("chat.attachments.showInChatFor", { name: props.entry.label })}
-            aria-label={t("chat.attachments.showInChatFor", { name: props.entry.label })}
+            title={t("chat.attachments.showInChatFor", { name: name() })}
+            aria-label={t("chat.attachments.showInChatFor", { name: name() })}
             onClick={() => props.entry.onShowMessage?.()}
           >
             <Icon name="messageSquare" />
@@ -291,7 +321,7 @@ export function TranscriptAttachmentRow(props: {
         <Show when={childProps.action().onFindWorkspaceFile}>
           <button
             type="button"
-            aria-label={t("chat.attachments.findInFilesFor", { name: props.entry.label })}
+            aria-label={t("chat.attachments.findInFilesFor", { name: name() })}
             onClick={() => childProps.action().onFindWorkspaceFile?.()}
           >
             {t("chat.attachments.findInFiles")}
@@ -303,7 +333,11 @@ export function TranscriptAttachmentRow(props: {
           </button>
         </Show>
         <Show when={childProps.action().onRetry}>
-          <button type="button" onClick={() => childProps.action().onRetry?.()}>
+          <button
+            type="button"
+            aria-label={t("chat.attachments.retryFor", { action: t("common.retry"), name: name() })}
+            onClick={() => childProps.action().onRetry?.()}
+          >
             {t("common.retry")}
           </button>
         </Show>
