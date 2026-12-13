@@ -842,9 +842,14 @@ it.each([
   },
 );
 
-it.each(["legacy", "none"] as const)(
-  "declares a same-model view repack at the transcript limit to the prompt-cache observer (%s engine)",
-  async (engine) => {
+it.each([
+  { engine: "legacy", earlier: 16 },
+  { engine: "none", earlier: 16 },
+  { engine: "legacy", earlier: 3 },
+  { engine: "none", earlier: 3 },
+] as const)(
+  "declares a same-model view repack at the transcript limit to the prompt-cache observer ($engine engine, $earlier earlier turns)",
+  async ({ engine, earlier }) => {
     vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
     clearPromptCacheObservations("parent-session");
     const limit = 24_000;
@@ -872,7 +877,9 @@ it.each(["legacy", "none"] as const)(
         messages: convertToLlm(messages),
       });
     const transcript: AgentMessage[] = [ask("goal", "GOAL: ship the handoff", 1)];
-    for (let turn = 0; turn < 16; turn++) {
+    // Sixteen earlier turns get a bounded view at once; three are replayed whole until this
+    // model's own turns reach the limit.
+    for (let turn = 0; turn < earlier; turn++) {
       transcript.push(
         ask(`q-${turn}`, `question ${turn}`, 2 + turn),
         answer(other, `answer ${turn} ${"a".repeat(1_000)}`),
@@ -880,20 +887,25 @@ it.each(["legacy", "none"] as const)(
     }
     let sent: AgentMessage[] = [];
     let repacks = 0;
+    const bounded: boolean[] = [];
     try {
       for (let turn = 0; turn < 12; turn++) {
         transcript.push(ask(`next-${turn}`, `Next ${turn}`, 100 + turn));
         const previous = sent;
         sent = await prepareSanitizedTurn(engine, transcript, undefined, limit);
-        expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
+        bounded.push(JSON.stringify(sent[0]).includes("[OpenClaw context handoff]"));
         if (turn > 0 && JSON.stringify(sent[0]) !== JSON.stringify(previous[0])) {
           repacks++;
         }
         // The first overflow moves the boundary once and is declared; append-only turns pass.
         expect(() => observe(sent)).not.toThrow();
-        transcript.push(answer(current, `reply ${turn} ${"r".repeat(1_500)}`));
+        transcript.push(answer(current, `reply ${turn} ${"r".repeat(2_000)}`));
       }
       expect(repacks).toBeGreaterThan(0);
+      // The first request is bounded only when the earlier history outgrew the cap; either way
+      // the conversation ends bounded.
+      expect(bounded[0]).toBe(earlier > 3);
+      expect(bounded.at(-1)).toBe(true);
       // Append-only requests stay checked: an undeclared rewrite of an earlier message fails.
       const rewritten = sent.map((message, index) =>
         index === 1 ? Object.assign({ ...message }, { content: "edited" }) : message,

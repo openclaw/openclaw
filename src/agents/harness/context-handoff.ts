@@ -502,7 +502,8 @@ export function selectSwitchView(params: {
       messages: AgentMessage[];
       omitted: number;
       switched: boolean;
-      /** This request moved the view's boundary past what the previous request sent. */
+      /** This request changed the history the previous request on this route sent: it was
+       * whole, or the view's boundary moved. */
       advanced: boolean;
     }
   | undefined {
@@ -628,13 +629,15 @@ export function selectSwitchView(params: {
     serializedBefore[to]! - serializedBefore[from]!;
   // A route that has read this context from its start, or a small history, replays it whole
   // while the transcript limit, if set, keeps it whole too.
-  if (
-    (anchor === 0 ||
-      bytesBetween(0, anchor) + (hasSummary ? replayMessageBytes(messages[0]!) : 0) <= maxBytes) &&
-    (limit === undefined || serializedBetween(0, pendingStart) + 2 <= limit)
-  ) {
+  const fitsCap =
+    anchor === 0 ||
+    bytesBetween(0, anchor) + (hasSummary ? replayMessageBytes(messages[0]!) : 0) <= maxBytes;
+  const fitsLimit = (end: number) => limit === undefined || serializedBetween(0, end) + 2 <= limit;
+  if (fitsCap && fitsLimit(pendingStart)) {
     return undefined;
   }
+  // The previous request on this route (its admitted turn is the last turn here) replayed whole.
+  const previousWhole = fitsCap && turns.length > 0 && fitsLimit(turns.at(-1)!.start);
   // A ready idle summary is newer than any compaction summary at the start of the history.
   const { historyTool, ...pointerFacts } = params.pointer();
   const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
@@ -758,6 +761,6 @@ export function selectSwitchView(params: {
     messages: [...prefix, ...messages.slice(end)],
     omitted,
     switched: current === runs.length,
-    advanced,
+    advanced: advanced || previousWhole,
   };
 }
