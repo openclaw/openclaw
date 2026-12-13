@@ -1,9 +1,3 @@
-/**
- * POSIX shell words as pnpm writes them into launcher shims. Paths in a shim can be
- * spelled through any quoting form (`"$basedir/x"`, `"$basedir"/'x'`, `'a'\''b'`, ...),
- * so relocation reads each word's value, rewrites the value, and writes the word back.
- */
-
 type Piece =
   | { kind: "literal"; text: string }
   | { kind: "variable"; name: string }
@@ -15,11 +9,9 @@ const OPERATOR = new Set([";", "|", "&", "(", ")", "<", ">"]);
 const SPECIAL_PARAMETER = /^[@*#?$!0-9-]$/u;
 const NAME_START = /^[A-Za-z_]$/u;
 const NAME_CHAR = /^[A-Za-z0-9_]$/u;
-// Placeholders for expansions while a word's value is rewritten as text.
 const MARK = "\u0000";
 
 function scanBalanced(line: string, index: number, open: string, close: string): number {
-  // `index` points at the opening character; returns the index after its match.
   let depth = 0;
   for (let i = index; i < line.length; i++) {
     const char = line[i];
@@ -40,7 +32,6 @@ function scanBalanced(line: string, index: number, open: string, close: string):
   return -1;
 }
 
-/** Parse the words of one line; undefined when its quoting cannot be read safely. */
 function parseShellWords(line: string): ShellWord[] | undefined {
   const words: ShellWord[] = [];
   let i = 0;
@@ -53,7 +44,6 @@ function parseShellWords(line: string): ShellWord[] | undefined {
     }
   };
   const readExpansion = (pieces: Piece[]): boolean => {
-    // `line[i]` is `$`.
     const next = line[i + 1] ?? "";
     if (next === "(") {
       const end = scanBalanced(line, i + 1, "(", ")");
@@ -167,7 +157,6 @@ function parseShellWords(line: string): ShellWord[] | undefined {
 
 const SAFE = /^[A-Za-z0-9_./:=,@+%-]$/u;
 
-/** Spell literal text as one shell word fragment that the shell reads back unchanged. */
 function encodeLiteral(text: string): string {
   let out = "";
   let quoted = "";
@@ -220,15 +209,9 @@ function encodeTemplate(template: string, pieces: Piece[]): string {
 }
 
 export type ShellWordValue = {
-  /** The word's value with each expansion as a `$name` placeholder. */
   value: string;
 };
 
-/**
- * Rewrite every word of a shell launcher by value. `rewrite` returns the new value
- * (placeholders preserved) or undefined to leave the word byte-for-byte unchanged.
- * Comment lines keep their literal text and pass through `rewriteComment`.
- */
 export function rewriteShellLauncher(
   content: string,
   rewrite: (word: ShellWordValue) => string | undefined,
@@ -250,7 +233,6 @@ export function rewriteShellLauncher(
         if (template === undefined) {
           continue;
         }
-        // Expose `$name` placeholders to the caller and map them back afterwards.
         const names = word.pieces.map((piece) => (piece.kind === "variable" ? piece.name : ""));
         const value = template.replace(
           new RegExp(`${MARK}(\\d+)${MARK}`, "gu"),
@@ -277,7 +259,6 @@ export function rewriteShellLauncher(
     .join("\n");
 }
 
-/** Values of the words in a shell launcher, for inspection without rewriting. */
 export function readShellLauncherWords(content: string): ShellWordValue[] {
   const values: ShellWordValue[] = [];
   rewriteShellLauncher(content, (word) => {
@@ -287,18 +268,15 @@ export function readShellLauncherWords(content: string): ShellWordValue[] {
   return values;
 }
 
-/** Split a word value that starts with an expansion into the expansion and the rest. */
 export function splitLeadingExpansion(value: string): { name: string; rest: string } | undefined {
   const match = new RegExp(`^${MARK}\\$([^${MARK}]*)${MARK}`, "u").exec(value);
   return match ? { name: match[1]!, rest: value.slice(match[0].length) } : undefined;
 }
 
-/** Rebuild a word value from a leading expansion and the rest. */
 export function joinLeadingExpansion(name: string, rest: string): string {
   return `${MARK}$${name}${MARK}${rest}`;
 }
 
-/** True when a word value has an expansion after its leading one. */
 export function hasInnerExpansion(rest: string): boolean {
   return rest.includes(MARK);
 }

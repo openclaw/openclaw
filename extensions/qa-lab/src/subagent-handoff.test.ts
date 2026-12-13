@@ -54,7 +54,6 @@ async function runHandoff({
     __openclaw: { id: "report", runId: "requester-run" },
     content: `Delegated task:\n- Check the fixture.\nResult:\n- ${result}\nEvidence:\n- ${evidence}`,
   };
-  // The task label matches the usual answer even when the delivered result differs.
   const secondResult = hasFault("answer only in second child");
   const delivered =
     secondResult || hasFault("answer only in task") ? "A different result" : childReply;
@@ -199,7 +198,6 @@ it("does not credit rejected spawns without an accepted child", async () => {
   await expect(runHandoff({ rejectedSpawnReads: Infinity })).rejects.toThrow();
 });
 
-// The yielded requester sees the child's own characters, so a faithful quote matches.
 it.each([
   ["qa-sidecar", "qa-sidecar"],
   ["Verified 2 < 3.\nEvidence:\nCheck passed.", "Verified 2 < 3.\nEvidence:\nCheck passed."],

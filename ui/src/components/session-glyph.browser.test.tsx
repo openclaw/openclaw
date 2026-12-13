@@ -137,7 +137,6 @@ describe.skipIf(!hasBrowserLayout)("sidebar glyph geometry", () => {
         expect(bounds("[data-title]").x).toBe(idleTitle.x);
         expect(bounds("a").height).toBe(idleRow.height);
         const ringElement = query(".session-glyph__ring");
-        // Exercise a nonzero rotation: the visible circle does not grow with its square box.
         for (const animation of ringElement.getAnimations()) {
           animation.pause();
           animation.currentTime = 200;

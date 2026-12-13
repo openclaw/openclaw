@@ -132,9 +132,6 @@ async function resolveChannelPermissionSubject(rest: RequestClient, channel: API
   return channel;
 }
 
-/**
- * Fetch guild-level permissions for a user. This does not include channel-specific overwrites.
- */
 export async function fetchMemberGuildPermissionsDiscord(
   guildId: string,
   userId: string,
@@ -151,7 +148,6 @@ export async function fetchMemberGuildPermissionsDiscord(
     }
     return resolveMemberGuildPermissionBits({ guildId, roles: rolesById(guild), member });
   } catch {
-    // Not a guild member, guild not found, or API failure.
     return null;
   }
 }
@@ -233,7 +229,6 @@ export async function canViewDiscordGuildChannel(
   );
 }
 
-/** Fresh facts for one fork qualification; callers must not retain them for creation. */
 export async function fetchThreadForkPermissionsDiscord(
   guildId: string,
   source: APIThreadChannel,
@@ -251,8 +246,6 @@ export async function fetchThreadForkPermissionsDiscord(
   opts.signal?.throwIfAborted();
   const bot = await getGuildMember(rest, guildId, botId);
   opts.signal?.throwIfAborted();
-  // Thread visibility and history inherit the same parent overwrites; private
-  // membership remains a separate check, shared with ordinary channel visibility.
   const requesterPermissions =
     guild.owner_id === userId
       ? ALL_PERMISSIONS
@@ -281,10 +274,6 @@ export async function fetchThreadForkPermissionsDiscord(
   };
 }
 
-/**
- * Returns true when the user has ADMINISTRATOR or any required permission bit
- * after applying channel/category overwrites.
- */
 export async function hasAnyChannelPermissionDiscord(
   guildId: string,
   channelId: string,
@@ -373,9 +362,6 @@ export async function canManageGuildRoleDiscord(
   }
 }
 
-/**
- * Returns true when the user has ADMINISTRATOR or the required permission bits.
- */
 async function hasGuildPermissionsDiscord(
   guildId: string,
   userId: string,
@@ -391,9 +377,6 @@ async function hasGuildPermissionsDiscord(
   );
 }
 
-/**
- * Returns true when the user has ADMINISTRATOR or any required permission bit.
- */
 export async function hasAnyGuildPermissionDiscord(
   guildId: string,
   userId: string,
@@ -403,9 +386,6 @@ export async function hasAnyGuildPermissionDiscord(
   return await hasGuildPermissionsDiscord(guildId, userId, requiredPermissions, "some", opts);
 }
 
-/**
- * Returns true when the user has ADMINISTRATOR or all required permission bits.
- */
 export async function hasAllGuildPermissionsDiscord(
   guildId: string,
   userId: string,

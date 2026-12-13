@@ -53,8 +53,6 @@ import {
 export type CodexSystemPromptReport = NonNullable<EmbeddedRunAttemptResult["systemPromptReport"]>;
 type CodexToolReportEntry = CodexSystemPromptReport["tools"]["entries"][number];
 
-// Projected schema identities survive report refreshes; do not reserialize the
-// entire deferred catalog when workspace references or local egress change.
 const deferredSchemaChars = new WeakMap<object, number | null>();
 
 function measureDeferredSchemaChars(
@@ -163,7 +161,6 @@ export function buildCodexSystemPromptReport(params: {
   skillsPrompt: string;
   tools: CodexDynamicToolSpec[];
   sourceTools?: readonly AnyAgentTool[];
-  /** What Codex recorded after the turn; absent before the first turn or off-host. */
   nativeModelContext?: CodexNativeModelContext;
   instructionSources?: CodexEphemeralThreadPolicy["instructionSources"];
   remoteWorkspace?: { localWorkspaceRoot: string; remoteWorkspaceRoot: string };
@@ -189,8 +186,6 @@ export function buildCodexSystemPromptReport(params: {
   const skillsPrompt = params.skillsPrompt.trim();
   const bootstrapMaxChars = params.attempt.config?.agents?.defaults?.bootstrapMaxChars;
   const bootstrapTotalMaxChars = params.attempt.config?.agents?.defaults?.bootstrapTotalMaxChars;
-  // Codex sends its base instructions and native AGENTS.md fragment beside OpenClaw's
-  // developer instructions, so the reported system prompt covers all three.
   const baseInstructionsChars = params.nativeModelContext?.baseInstructions?.length ?? 0;
   const agentsMdChars = renderedCodexAgentsMdChars(params.nativeModelContext?.agentsMd);
   const nonProjectContextChars = params.developerInstructions.length + baseInstructionsChars;
@@ -231,7 +226,6 @@ export function buildCodexSystemPromptReport(params: {
   };
 }
 
-/** Codex renders AGENTS.md as one user fragment (codex-rs/core/src/context/user_instructions.rs). */
 function renderedCodexAgentsMdChars(agentsMd: CodexAgentsMdSnapshot | undefined): number {
   if (agentsMd?.text == null) {
     return 0;
@@ -253,8 +247,6 @@ function buildCodexSkillReportEntries(
   }));
 }
 
-// Each Codex definition retains only its latest JSON schema revision. The JSON
-// already needed for schemaChars detects nested edits without a freezing contract.
 const toolReportSchemaHashes = new WeakMap<
   CodexDynamicToolFunctionSpec,
   { json: string; hash: string }
@@ -269,9 +261,7 @@ function buildCodexToolReportEntry(
   let schemaJson: string | undefined;
   try {
     schemaJson = JSON.stringify(schema);
-  } catch {
-    // Preserve reporting for schemas whose raw JSON serialization fails.
-  }
+  } catch {}
   const cached = toolReportSchemaHashes.get(tool);
   const schemaHash =
     schemaJson !== undefined && cached?.json === schemaJson ? cached.hash : stableJsonHash(schema);
@@ -499,12 +489,6 @@ export function buildCodexOpenClawPromptContext(params: {
   ].join("\n");
 }
 
-/**
- * Renders the watched-sessions block for the Codex per-turn runtime context.
- * Codex builds its own instruction layers, so the embedded prompt's Watched
- * Sessions section must be re-surfaced here or Codex-backed main sessions
- * keep refusing cross-session questions.
- */
 export async function prepareCodexWatchedSessionsContext(params: {
   attempt: CodexRunAttemptParams;
   dynamicTools: readonly CodexDynamicToolSpec[];
@@ -526,7 +510,6 @@ export async function prepareCodexWatchedSessionsContext(params: {
   });
 }
 
-/** The catalog arrives rendered (with compacted paths), so entries are matched by name. */
 function withoutGatewayOnlySkillLocations(
   prompt: string,
   skills: readonly { name: string; source: string; filePath: string }[],
@@ -574,8 +557,6 @@ export function renderCodexSkillsInstructions(params: {
   const search = names.has("skills_search");
   const read = names.has("skills_read");
   const trimmed = params.skillsPrompt?.trim();
-  // skills_read resolves by name, so locations go and Gateway-only paths need no note;
-  // skills_search matches descriptions on demand, so they go too.
   const prompt = !trimmed
     ? trimmed
     : read
@@ -602,10 +583,6 @@ export function renderCodexSkillsInstructions(params: {
   ].join("\n");
 }
 
-/**
- * Prepends OpenClaw context while preserving leading delivery metadata as
- * routing guidance instead of user request text.
- */
 export function prependCodexOpenClawPromptContext(
   prompt: string,
   context: string | undefined,
@@ -630,10 +607,6 @@ export function prependCodexOpenClawPromptContext(
   return [context?.trim(), deliverySection, promptSection].filter(Boolean).join("\n\n");
 }
 
-/**
- * Maps the surviving user-request portion of an input range after delivery
- * metadata has been relocated before the request.
- */
 export function resolveCodexDeliveryHintPreservedInputRange(params: {
   prompt: string;
   promptInputRange: { start: number; end: number } | undefined;
@@ -657,8 +630,6 @@ export function resolveCodexDeliveryHintPreservedInputRange(params: {
   const decoratedPromptSuffixStart = decoratedPrompt.length - promptWithoutDeliveryHint.length;
   const requestHeader = "Current user request:\n";
   const requestHeaderStart = decoratedPromptSuffixStart - requestHeader.length;
-  // Delivery metadata moves outside the request, so retain the remaining input
-  // span rather than treating the original, now non-contiguous range as valid.
   return {
     start:
       inputStart === promptWithoutDeliveryHintStart &&
@@ -678,8 +649,6 @@ function splitLeadingCodexDeliveryHint(prompt: string): {
   if (!matchedHint) {
     return { prompt };
   }
-  // Delivery hints are runtime routing metadata; split them before wrapping the
-  // user prompt so Codex does not treat delivery policy as the request itself.
   const remainder = trimmedStart
     .slice(matchedHint.length)
     .replace(/^\s*\n/, "")

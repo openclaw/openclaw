@@ -20,7 +20,6 @@ function normalizeRole(node: ChromeMcpSnapshotNode): string {
   return node.role?.trim().toLowerCase() || "generic";
 }
 
-/** Build ARIA nodes while preserving whether a traversal ceiling omitted input. */
 export function flattenChromeMcpSnapshotToAriaResult(
   root: ChromeMcpSnapshotNode,
   limit = 500,

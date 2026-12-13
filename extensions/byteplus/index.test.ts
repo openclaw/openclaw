@@ -1,4 +1,3 @@
-// Byteplus tests cover index plugin behavior.
 import { expectDefined } from "@openclaw/normalization-core";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { describe, expect, it } from "vitest";

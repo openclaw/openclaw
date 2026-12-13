@@ -191,7 +191,6 @@ describe("openrouter provider hooks", () => {
     const ids = models.map((model) => model.id);
     expect(ids).toEqual(expect.arrayContaining(["moonshotai/kimi-k2.6", "moonshotai/kimi-k2.5"]));
     expect(ids).not.toContain("auto");
-    // Matches the live catalog, so a pinned thinking level survives a cold Gateway start.
     expect(models.find((model) => model.id === "openrouter/auto")?.reasoning).toBe(true);
   });
 
@@ -373,11 +372,6 @@ describe("openrouter provider hooks", () => {
     });
   });
 
-  // OpenRouter proxies Mistral, which requires the
-  // strict9 tool_call_id mode the direct `mistral` provider already applies.
-  // Without strict9, replayed assistant turns fail with HTTP 400
-  // `invalid_function_call` 3280. Other OpenRouter-routed models (Gemini,
-  // OpenAI, Anthropic, etc.) must keep the existing passthrough policy.
   describe("OpenRouter Mistral tool_call_id strict9 (#58012)", () => {
     it.each([
       ["unprefixed Mistral", "mistral-large-latest"],

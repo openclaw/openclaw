@@ -240,7 +240,6 @@ it.each([undefined, "PNPM_CONFIG_STORE_DIR", "npm_config_store_dir"])(
   },
 );
 
-// Build test/fixtures/sandbox-home/Dockerfile and opt in with its image tag.
 it.runIf(process.env.OPENCLAW_TEST_SANDBOX_HOME_IMAGE)(
   "installs offline with an absent image HOME and read-only root",
   async () => {

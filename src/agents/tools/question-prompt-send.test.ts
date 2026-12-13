@@ -1,7 +1,3 @@
-/**
- * Gateway loopback question-prompt sender: construct only when a channel can
- * receive the prompt, and fail closed when durable delivery did not land.
- */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 

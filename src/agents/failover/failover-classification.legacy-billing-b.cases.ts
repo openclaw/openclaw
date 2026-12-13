@@ -3,7 +3,6 @@ import {
   legacyFailoverCorpusRows,
 } from "./failover-classification.corpus.test-support.js";
 
-// Distinct real inputs preserved from matcher-specific suites retired by refactor-02.
 export const legacyBillingBCases = legacyFailoverCorpusRows("legacy-billing-b", billingSource, [
   [3, "classifyFailoverReason", "HTTP 422: No response body", null],
   [

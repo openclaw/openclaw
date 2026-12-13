@@ -84,7 +84,6 @@ it("preserves the observed registry's golden exposition across cold and warm scr
       record(name as PrometheusMetricName, scalarHelp, labels, index + 1);
     }
   }
-  // Captured from the pre-optimization owner benchmark: 4,628 series / 60,154 rows.
   for (let scrape = 0; scrape < 2; scrape++) {
     const rendered = store.render();
     expect(createHash("sha256").update(rendered).digest("hex")).toBe(
@@ -130,7 +129,6 @@ it("caches headers and series independently across interleaved scrapes and updat
   expect(numbers).toHaveBeenCalledTimes(1);
   expect(format).not.toHaveBeenCalled();
 
-  // A newly admitted series can sort ahead of the previous header owner.
   first.counter(runs, "Earlier runs.\n", { worker: "a" });
   expectLines(first.render().toString(), `# HELP ${runs} Earlier runs.\\n`);
   expect(format).toHaveBeenCalledTimes(1);
@@ -243,7 +241,6 @@ it("exports a new plugin counter label set at 0 and leaves existing series untou
   for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
     store.plugin(jobs, { outcome: "invalid" }, invalid);
   }
-  // Core counters still skip 0, so an unknown model cost never renders as a measured $0.
   store.counter(runs, "Runs.", {}, 0);
   const first = store.render().toString();
   expect(samples(first, "openclaw_")).toEqual([
@@ -354,7 +351,6 @@ it("renders exact UTF-8 exposition bytes, including help, all sample kinds, and 
   expect(updated).toEqual(Buffer.from(updatedExpected));
   expect(first).toEqual(Buffer.from(expected));
 
-  // Allow assembling the response and writing the dirty histogram's prefixes once.
   const histogramRows = updatedExpected.slice(updatedExpected.indexOf(`${duration}_bucket`));
   expect(copiedBytes).toBeLessThanOrEqual(updated.length + Buffer.byteLength(histogramRows));
 });
@@ -363,7 +359,6 @@ it("does not retain unrelated pool slabs between scrapes while series stay live"
   const store = createPrometheusMetricStore();
   const churn = "x".repeat(Buffer.poolSize / 2 - 8);
   const markSeries = (index: number) => {
-    // Start beyond the previous pool, which may contain unrelated live buffers.
     Buffer.from(churn);
     Buffer.from(churn);
     Buffer.from(churn);
@@ -374,7 +369,6 @@ it("does not retain unrelated pool slabs between scrapes while series stay live"
     return [new WeakRef(before.buffer), new WeakRef(after.buffer)];
   };
   const references = Array.from({ length: 32 }, (_, index) => markSeries(index)).flat();
-  // Move Node's current pool past all marked slabs before checking store retention.
   for (let index = 0; index < 3; index++) {
     Buffer.from(churn);
   }

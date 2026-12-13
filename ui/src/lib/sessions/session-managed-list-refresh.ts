@@ -94,7 +94,6 @@ export function publishManagedList(
   }
 }
 
-/** Own admitted reads and their successors; selection and membership consume their own receipts. */
 export function createSessionManagedListRefresh(
   host: SessionListRefreshHost,
   {
@@ -178,7 +177,6 @@ export function createSessionManagedListRefresh(
     ) {
       entry.coordinator.schedule();
     }
-    // Server window receipts remain separate from locally filtered/decorated rows.
     const appending = Boolean(next.append && requestParams.offset && previous);
     const receivedKeys = new Set(appending ? entry.receivedKeys : []);
     for (const row of response.sessions) {
@@ -252,7 +250,6 @@ export function createSessionManagedListRefresh(
       const response = window?.result ?? null;
       read.expiry = window?.expiry;
       if (readIsCurrent(read) && (read.managed || hasDemand())) {
-        // Settled reads are no longer joinable from synchronous publication listeners.
         entry.reads.delete(read);
         if (read.managed && !managedIsCurrent(read)) {
           publishManagedList(entry, { ...entry.snapshot, loading: false }, () =>
@@ -326,7 +323,6 @@ export function createSessionManagedListRefresh(
         }
         consumer.completion.resolve(attempt);
       }
-      // Both concrete demand sources advance here, after this attempt's consumers settle.
       const managed = read.managed;
       if (managed) {
         const queued = entry.queued;
@@ -376,8 +372,6 @@ export function createSessionManagedListRefresh(
           limit: refresh?.append ? entry.query.limit : entry.retainedLimit,
           ...(refresh?.append && refresh.offset !== undefined ? { offset: refresh.offset } : {}),
         };
-    // Join only the same shape and freshness interval: a later mutation cannot
-    // reconcile its membership or caller outcome from a pre-invalidation read.
     const key = sessionListRequestKey(params);
     let read = [...entry.reads].find(
       (candidate) =>
