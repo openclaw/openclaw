@@ -222,10 +222,11 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
   const manager = SessionManager.inMemory(dir);
   const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
   const saved = await saveMediaBuffer(png, "image/png");
-  const append = (text: string, id: string) => {
+  const append = (text: string, id: string, senderName?: string) => {
     const message = {
       ...makeUserMessage(text, 1),
       __openclaw: {
+        senderName,
         media: [{ kind: "image", url: `media://inbound/${id}` }],
         mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
       },
@@ -337,7 +338,7 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
     expect(inspect.mock.lastCall?.[0]).toMatchObject({ images: fresh?.forkInputImages });
     expect(modelRequest.mock.lastCall?.[0]).toMatchObject({ requestKind: "side_question" });
   }
-  await append("Design for Ada", (await saveMediaBuffer(png, "image/png")).id);
+  await append("Design for Ada", (await saveMediaBuffer(png, "image/png")).id, "Morgan");
   modelRequest.mockImplementationOnce(({ payload }: { payload: CliModelRequestPayload }) => ({
     payload: {
       ...payload,
@@ -352,6 +353,7 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
     "caption-only edit keeps the selected PNG",
   ).toEqual([png.toString("base64")]);
   expect(edited?.prompt).toContain("Design for [redacted]");
+  expect(edited?.prompt, "selected screenshot retains its sender").toContain('"name":"Morgan"');
   expect(edited?.promptContext?.prependContext).not.toContain("Design for Ada");
   expect(edited?.promptContext?.appendContext).toContain("Attached screenshots in order: 1.");
   modelRequest.mockImplementationOnce(({ payload }: { payload: CliModelRequestPayload }) => ({

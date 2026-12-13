@@ -949,17 +949,12 @@ export async function loadCliSessionPromptContext(
   for (const selected of iterateSessionContextEntries(entries)) {
     const { entry } = selected;
     if (entry.type === "message") {
-      const timestamp = Date.parse(entry.timestamp);
-      const content = forkOpening && handoff?.entries.get(entry);
-      if (content) {
-        historyMessages.push({ role: "user" as const, content, timestamp });
-        continue;
-      }
-      entry.message.timestamp = timestamp;
+      entry.message.timestamp = Date.parse(entry.timestamp);
     }
     const message = projectSessionContextMessage(selected);
     if (message) {
-      historyMessages.push(message);
+      const content = forkOpening && entry.type === "message" && handoff?.entries.get(entry);
+      historyMessages.push(content && message.role === "user" ? { ...message, content } : message);
     }
   }
   // Reference notes remain bounded recovery context, independent of the resume cursor.
