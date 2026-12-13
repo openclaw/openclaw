@@ -261,6 +261,7 @@ async function resolvePersistentRegistryEntry<T extends { id: string }>(params: 
   openStore: (state: DiscordRegistryPersistenceState) => DiscordRegistryStore<T> | undefined;
 }): Promise<T | null> {
   const state = getDiscordComponentRegistryPersistenceState();
+  state.persistentRegistryDisabled = false;
   const store = params.openStore(state);
   if (!store) {
     return null;

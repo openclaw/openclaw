@@ -478,14 +478,17 @@ export function createPluginStateRuntimeStores(
     openKeyedStoreV2: <T>(
       options: OpenAsyncKeyedStoreOptions,
       authority?: PluginStateActionAuthority,
-    ) =>
-      createAsyncKeyedStore<T>(
+    ) => {
+      assertRuntimeCurrent();
+      authority?.assertCurrent();
+      return createAsyncKeyedStore<T>(
         prepareKeyedStoreOptions(pluginId, options),
         authority?.assertCurrent,
         authority?.sessionEntryCurrent,
         captureModuleSource?.(),
         assertRuntimeCurrent,
-      ),
+      );
+    },
     openSyncKeyedStore: <T>(options: OpenKeyedStoreOptions) => {
       warnPluginSdkDeprecation({
         pluginId,

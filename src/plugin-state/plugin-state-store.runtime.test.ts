@@ -473,6 +473,36 @@ describe("plugin-state-store.runtime", () => {
 
   const keyedOptions = { namespace: "runtime", maxEntries: 10 };
   const blobOptions = { ...keyedOptions, maxBytesPerEntry: 1024, maxBytesPerNamespace: 4096 };
+  it("does not reserve namespace options for refused V2 opens", async ({ state: _state }) => {
+    const previous = setup("refused-v2-open");
+    const actionOptions = { namespace: "action", maxEntries: 1 };
+    expect(() =>
+      previous.runtime.openKeyedStoreV2(actionOptions, {
+        assertCurrent() {
+          throw new Error("Action expired");
+        },
+      }),
+    ).toThrow("Action expired");
+    const admitted = previous.runtime.openKeyedStoreV2<string>({
+      ...actionOptions,
+      maxEntries: 10,
+    });
+    await admitted.register("key", "active");
+    expect(await admitted.lookup("key")).toBe("active");
+    markPluginRegistryRetired(previous.registry.registry);
+    const retiredOptions = { namespace: "retired", maxEntries: 1 };
+    expect(() => previous.runtime.openKeyedStoreV2(retiredOptions)).toThrow(
+      /runtime is no longer active/u,
+    );
+    const successor = setup(previous.record.id);
+    const current = successor.runtime.openKeyedStoreV2<string>({
+      ...retiredOptions,
+      maxEntries: 10,
+    });
+    await current.register("key", "successor");
+    expect(await current.lookup("key")).toBe("successor");
+  });
+
   it.for(["keyed", "v2", "retained", "blob", "native"] as const)(
     "settles transaction-admitted %s writes across managed replacement",
     async (kind, { state: _state }) => {

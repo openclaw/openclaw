@@ -297,7 +297,6 @@ it("keeps confirmed memory-only registrations usable after a durable write fails
     db.exec("DROP TRIGGER reject_discord_registry_insert");
   }
   expect(await a.run(() => resolveModal({ id: "failed" }))).toMatchObject({ id: "failed" });
-  expect(await a.run(() => resolveModal({ id: "failed" }))).toBeNull();
   const ids = ["memory-only", "memory-sibling"];
   await a.run(() =>
     registerDiscordComponentEntries({
@@ -310,6 +309,7 @@ it("keeps confirmed memory-only registrations usable after a durable write fails
       modals: [modal("memory-only")],
     }),
   );
+  expect(await a.run(() => resolveModal({ id: "failed" }))).toBeNull();
   expect(await a.run(() => resolveModal({ id: "memory-only" }))).toMatchObject({
     id: "memory-only",
   });
@@ -321,6 +321,44 @@ it("keeps confirmed memory-only registrations usable after a durable write fails
   const b = f.instance();
   expect(await b.run(() => resolveModal({ id: "failed" }))).toBeNull();
   expect(await b.run(() => readBoth("memory-only"))).toEqual([null, null]);
+});
+
+it("recovers later live actions after a transient persistence failure", async () => {
+  const f = await fixture();
+  const a = f.instance();
+  await a.run(() =>
+    registerDiscordComponentEntries({
+      entries: [button("other-component")],
+      modals: [modal("failed"), modal("other-modal")],
+    }),
+  );
+  const { db } = openOpenClawStateDatabase({ env: f.state.env });
+  db.exec(`CREATE TRIGGER reject_one_discord_modal_delete
+    BEFORE DELETE ON plugin_state_entries
+    WHEN OLD.plugin_id = 'discord' AND OLD.namespace = 'discord.modals'
+      AND OLD.entry_key = 'failed'
+    BEGIN SELECT RAISE(ABORT, 'modal delete unavailable'); END`);
+  try {
+    expect(await a.run(() => resolveModal({ id: "failed" }))).toBeNull();
+  } finally {
+    db.exec("DROP TRIGGER reject_one_discord_modal_delete");
+  }
+  expect(await a.run(() => resolveComponent({ id: "other-component" }))).toMatchObject({
+    id: "other-component",
+  });
+  expect(await a.run(() => resolveModal({ id: "other-modal" }))).toMatchObject({
+    id: "other-modal",
+  });
+  expect(await a.run(() => resolveModal({ id: "failed" }))).toMatchObject({ id: "failed" });
+  expect(await a.run(() => resolveComponent({ id: "other-component" }))).toBeNull();
+  expect(await a.run(() => resolveModal({ id: "other-modal" }))).toBeNull();
+  expect(await a.run(() => resolveModal({ id: "failed" }))).toBeNull();
+  await a.dispose();
+  clearProjection();
+  const b = f.instance();
+  expect(await b.run(() => resolveComponent({ id: "other-component" }))).toBeNull();
+  expect(await b.run(() => resolveModal({ id: "other-modal" }))).toBeNull();
+  expect(await b.run(() => resolveModal({ id: "failed" }))).toBeNull();
 });
 
 it("delivers live callbacks once after their SQLite backups are evicted", async () => {
