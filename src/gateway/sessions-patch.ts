@@ -728,6 +728,7 @@ function* projectSessionPatchSteps(
     delete next.contextTokens;
     delete next.contextTokensSource;
     delete next.contextBudgetStatus;
+    delete next.promptCacheExpiresAt;
     next.liveModelSwitchPending = true;
   }
 

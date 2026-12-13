@@ -1,6 +1,7 @@
 import { EditorView } from "@codemirror/view";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { canReloadControlUiDocument } from "../../../app/document-reload-guard.ts";
 import { readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
@@ -10,10 +11,6 @@ import "../../../styles.css";
 import "../../../styles/chat.ts";
 import "../../../styles/chat/side-panel.css";
 import "./chat-detail-panel.tsx";
-
-// CodeMirror needs Chromium; importing vitest/browser throws in the jsdom project.
-const browserMode = "__vitest_browser__" in globalThis;
-let userEvent: (typeof import("vitest/browser"))["userEvent"];
 
 function file(content: string, overrides: Partial<FileSidebarContent> = {}): FileSidebarContent {
   return { kind: "file", path: "notes.txt", name: "notes.txt", content, ...overrides };
@@ -29,12 +26,6 @@ function editableFile(
     ...overrides,
   });
 }
-
-beforeAll(async () => {
-  if (browserMode) {
-    ({ userEvent } = await import("vitest/browser"));
-  }
-});
 
 type DetailPanel = HTMLElement & {
   content: FileSidebarContent;
@@ -119,7 +110,6 @@ async function expectAccessibleEditor(editor: HTMLElement, readonly: boolean) {
 }
 
 async function desktopViewport() {
-  const { page } = await import("vitest/browser");
   const { innerWidth, innerHeight } = window;
   onTestFinished(() => page.viewport(innerWidth, innerHeight));
   await page.viewport(1200, 800);
@@ -139,7 +129,7 @@ afterEach(() => {
   }
 });
 
-describe.runIf(browserMode)("chat file editor", () => {
+describe("chat file editor", () => {
   it.each(["desktop", "mobile"] as const)(
     "preserves generic-text SVG reading and editing in %s",
     async (presentation) => {

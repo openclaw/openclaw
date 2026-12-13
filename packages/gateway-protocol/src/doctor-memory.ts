@@ -1,4 +1,3 @@
-/** Browser-safe wire values returned by doctor.memory.status. */
 export type DoctorMemoryEmbeddingRuntimePayload = {
   engine: "llama.cpp";
   state: "ready" | "failed";

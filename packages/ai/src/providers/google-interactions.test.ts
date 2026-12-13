@@ -96,7 +96,6 @@ describe("google-interactions provider", () => {
       cost: { input: 10, output: 20, cacheRead: 5, cacheWrite: 5 },
       headers: { "X-Goog-Api-Key": "model-key", "x-GOOG-user-project": "model-project" },
     };
-    // The Google wrapper passes perUserQuota through the simple options bag.
     const options = {
       apiKey: "plan-token",
       perUserQuota: true,
@@ -165,6 +164,38 @@ describe("google-interactions provider", () => {
     }).result();
     expect(result.errorMessage).toContain("HTTP 429: burst limit");
     expect(result.errorMessage).toContain("Retry-After: 60 seconds");
+    expect(result.retryAfterMs).toBe(60_000);
+  });
+
+  it("reads only a bounded prefix of an oversized error body", async () => {
+    const payload = new Uint8Array(1024 * 1024).fill(0x61);
+    let pulled = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= payload.length) {
+          controller.close();
+          return;
+        }
+        const end = Math.min(pulled + 1024, payload.length);
+        controller.enqueue(payload.subarray(pulled, end));
+        pulled = end;
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body, { status: 429, headers: { "Retry-After": "60" } })),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(pulled).toBeLessThan(64 * 1024);
+    expect(cancelled).toBe(true);
+    expect(result.errorMessage).toContain("HTTP 429: aaa");
     expect(result.retryAfterMs).toBe(60_000);
   });
 
@@ -589,7 +620,6 @@ describe("google-interactions provider", () => {
     let cancelCalled = false;
     const encoder = new TextEncoder();
 
-    // ReadableStream that delivers a text delta and [DONE], then hangs forever unless cancelled
     const stream = makeStallingStream(
       [
         encoder.encode(
@@ -1036,7 +1066,6 @@ describe("google-interactions provider", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  // Google documents completed, requires_action and incomplete; anything else is not a finished turn.
   it.each(["requires_continuation", "in_progress", "a_future_status"])(
     "never reports a turn that ended with status %s as complete",
     async (status) => {

@@ -752,6 +752,34 @@ describe("openai image generation provider", () => {
     expect(logInfoMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["https://myresource.openai.azure.com/v1", "configured-key", "api-key", "configured-key"],
+    ["https://api.openai.com/v1", "configured-key", "authorization", "Bearer environment-key"],
+    ["https://myresource.openai.azure.com/v1", undefined, "api-key", "environment-key"],
+    ["https://myresource.openai.azure.com/v1", "", "api-key", "environment-key"],
+  ] as const)(
+    "selects image credentials for %s with apiKey %s",
+    async (baseUrl, apiKey, header, expected) => {
+      vi.stubEnv("OPENAI_API_KEY", "environment-key");
+      const store = createCodexApiKeyAuthStore();
+      const realAuth = await vi.importActual<
+        typeof import("openclaw/plugin-sdk/provider-auth-runtime")
+      >("openclaw/plugin-sdk/provider-auth-runtime");
+      resolveApiKeyForProviderMock.mockImplementation((params) =>
+        realAuth.resolveApiKeyForProvider({ ...params, provider: "openai", store }),
+      );
+      await generateOpenAIImage("Endpoint credentials", {
+        cfg: openAIImageConfig({
+          baseUrl,
+          apiKey,
+          auth: apiKey === undefined ? "api-key" : undefined,
+        }),
+        authStore: store,
+      });
+      expect(jsonRequestCall().headers?.get(header)).toBe(expected);
+    },
+  );
+
   it.each(["https://openai-compatible.example.test/v1", "https://api.openai.com/v1?proxy=1"])(
     "does not send subscription credentials to %s",
     async (baseUrl) => {

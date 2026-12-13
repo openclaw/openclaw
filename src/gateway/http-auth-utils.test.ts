@@ -493,9 +493,13 @@ describe("Control UI session owner reads", () => {
     visibility,
   });
 
-  async function authorizeSessionRead(cfg: OpenClawConfig, email: string) {
+  async function authorizeSessionRead(
+    cfg: OpenClawConfig,
+    email: string,
+    method: GatewayAuthResult["method"] = "trusted-proxy",
+  ) {
     setRuntimeConfigSnapshot(cfg);
-    authorize.mockResolvedValueOnce({ ok: true, method: "trusted-proxy", user: email });
+    authorize.mockResolvedValueOnce({ ok: true, method, user: email });
     const response = makeMockHttpResponse();
     const result = await authorizeControlUiSessionOwnerReadRequestOrReply({
       req,
@@ -541,14 +545,14 @@ describe("Control UI session owner reads", () => {
   );
 
   it(
-    "keeps the unfiltered view for admin scope",
+    "keeps the unfiltered view for shared-secret admin scope",
     inState(async () => {
       const cfg: OpenClawConfig = { gateway: { roles: rolesWithIsolation } };
       const other = await ensureCanonicalUserProfileForEmail("other@example.test");
       const operator = await ensureCanonicalUserProfileForEmail("admin@example.test");
       await setCanonicalUserProfileRole(operator.id, "admin");
       invalidateOperatorRolePolicy(operator.id);
-      const admin = await authorizeSessionRead(cfg, "admin@example.test");
+      const admin = await authorizeSessionRead(cfg, "admin@example.test", "token");
       assert(admin.result, "Expected the admin-role profile to be admitted");
       expect(admin.result.operatorScopes).toContain("operator.admin");
       expect(admin.result.canReadSession("agent:main:draft", sessionBy(other.id, "draft"))).toBe(

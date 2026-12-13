@@ -753,11 +753,12 @@ entries become objects with stable IDs. Obsolete `commandText` and unrecognized
 source labels remain in the backup; current command-use metadata, socket
 credentials, and the row's update timestamp are preserved.
 
-Runtime readers require the current policy format and report `openclaw doctor --fix`
-guidance for a legacy row without replacing it. The update-time Doctor pass
-runs the same migration. Repeating Doctor leaves the normalized row and its IDs
-unchanged. Published SDK and operator input normalization remain available at
-the input boundary.
+Runtime readers refuse legacy policy and tell you to run `openclaw doctor --fix`.
+`openclaw update` runs the same migration. Repeating Doctor leaves the normalized
+row and its IDs unchanged.
+
+Use `agents.main` in policies you submit. The Gateway, node host, and local CLI
+reject writes that include `agents.default`.
 
 ## Template provenance schema
 

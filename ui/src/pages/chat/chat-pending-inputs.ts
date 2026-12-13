@@ -8,6 +8,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { t } from "../../i18n/index.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
@@ -280,10 +281,12 @@ export async function mutateChatPendingInput(
     view.error = undefined;
     chatRunPresentation(state).publish();
   }
+  let actionLoaded = false;
   try {
     const { executePendingInputAction } = await retryControlUiImport(
       () => import("./chat-pending-inputs.runtime.ts"),
     );
+    actionLoaded = true;
     if (current()) {
       await executePendingInputAction(
         { state, view, client, sessionId, current, connectionIsCurrent },
@@ -299,7 +302,10 @@ export async function mutateChatPendingInput(
       // still reaches the next model turn. Refresh so its row shows current state.
       void requestPendingInputPage(state, view.before, "refresh");
     } else {
-      view.error = formatUiError(error);
+      view.error =
+        !actionLoaded && action.kind === "steer-queued"
+          ? t("chat.pendingInputs.steerLoadFailed")
+          : formatUiError(error);
     }
   } finally {
     if (getChatPendingInputs(state) === view) {

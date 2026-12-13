@@ -1,4 +1,3 @@
-/** Durable external-conversation delivery independent from local model sessions. */
 import crypto from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -46,8 +45,6 @@ function buildConversationDeliveryIntentId(
   operationId: string,
   roomHandoff?: true,
 ): string {
-  // Operation ids are agent-scoped, while the delivery queue is process-global.
-  // Bind both owners so equal tool-call ids cannot suppress another agent's send.
   const digest = crypto
     .createHash("sha256")
     .update(
@@ -100,10 +97,6 @@ export function resultFromExistingOperation(
   };
 }
 
-/**
- * Sends one external message after a durable operation and queue intent exist.
- * A retry with the same operation id observes prior state instead of re-sending.
- */
 export async function sendGatewayConversationMessage(params: {
   scope: PreparedConversationRegistryScope & { roomHandoff?: true };
   context: ConversationDeliveryContext;
@@ -159,8 +152,6 @@ export async function sendGatewayConversationMessage(params: {
         ...(params.conversation.threadId ? { threadId: params.conversation.threadId } : {}),
         idempotencyKey: params.operationId,
       },
-      // The registry binding is host-derived authority, not caller input. Keep it
-      // outside `params` so explicit-account validation cannot reject a valid binding.
       defaultAccountId: params.conversation.accountId,
       agentId: params.context.agentId,
       sessionKey: params.context.sourceSessionKey,
@@ -206,20 +197,16 @@ export async function sendGatewayConversationMessage(params: {
               readMessageIdFromActionResult(action),
             )
           : undefined;
-    // Queue settlement may already own a terminal outcome that the transition preserves.
     const completed = operation ? resultFromExistingOperation(operation) : undefined;
     if (completed) {
       return completed;
     }
     throw new Error(`Conversation delivery was not confirmed (${deliveryStatus ?? "unknown"})`);
   } catch (error) {
-    // Queue settlement may have committed before the sender observed an error.
     const persisted = resultFromExistingOperation(await readAuthoritativeOperation());
     if (persisted) {
       return persisted;
     }
-    // Required queue delivery cannot cross platform I/O before custody commits.
-    // Pre-queue errors remain retryable; recorded custody owns stable-id dedupe.
     throw error;
   }
 }

@@ -26,6 +26,7 @@ import {
   respondMissingCronJobId,
 } from "./cron-job-access.js";
 import { respondCronJobConfigRevisionConflict } from "./cron-revision-error.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, GatewayRequestHandlerOptions } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
@@ -85,8 +86,10 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
   validateCronBindParams,
   async (options) => {
     const { params, respond, context, client, signal } = options;
-    const { sessionMutationCommitGuard, hasCurrentClientAuthority } = options;
-    sessionMutationCommitGuard?.();
+    const { hasCurrentClientAuthority } = options;
+    const { assertCurrent: sessionMutationCommitGuard } =
+      readGatewayRequestMutationAuthority(options);
+    sessionMutationCommitGuard();
     const jobId = resolveCronJobId(params);
     if (!jobId) {
       respondMissingCronJobId(respond, "cron.bind");
@@ -163,12 +166,8 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
       return;
     }
     const expectedConfigRevision = resolveCronJobConfigRevision(job);
-    const commitGuard = resolveCronMutationCommitGuard(client, context, undefined, {
-      sessionMutationCommitGuard: () => {
-        sessionMutationCommitGuard?.();
-        creator.assertCurrent();
-      },
-      hasCurrentClientAuthority,
+    const commitGuard = resolveCronMutationCommitGuard(options, undefined, {
+      assertCurrent: creator.assertCurrent,
     });
     let bound: Awaited<ReturnType<typeof context.cron.updateWithPrecondition>>;
     try {

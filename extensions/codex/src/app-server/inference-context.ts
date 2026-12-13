@@ -343,7 +343,12 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         if (registration.denyToolCalls) {
           preparedBody = { ...preparedBody, tool_choice: "none" };
         }
-        const { maxTokens, temperature } = registration.streamParams ?? {};
+        const { maxTokens } = registration.streamParams ?? {};
+        const { reasoning } = preparedBody;
+        const temperature =
+          !isJsonObject(reasoning) || reasoning.effort === "none"
+            ? registration.streamParams?.temperature
+            : undefined;
         if (maxTokens !== undefined || temperature !== undefined) {
           preparedBody = {
             ...preparedBody,

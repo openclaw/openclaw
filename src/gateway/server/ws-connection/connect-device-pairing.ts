@@ -27,7 +27,10 @@ import {
 import { roleScopesAllow } from "../../../shared/operator-scope-compat.js";
 import { isBrowserCopilotClient } from "../../../utils/message-channel.js";
 import { pruneSupersededSilentPairingsAfterApproval } from "../../device-pairing-prune.js";
-import { retireDeviceTokenClients } from "../../device-token-client-lifecycle.js";
+import {
+  retireDeviceTokenClients,
+  retireSupersededDeviceTokenClients,
+} from "../../device-token-client-lifecycle.js";
 import { normalizeNodeHostCompatibilityMetadata } from "../../node-legacy-protocol-filter.js";
 import { isScopelessNodePairingRequest } from "../../node-pairing-auto-approve.js";
 import { recordDeviceTokenPeer } from "../../openclaw-id/device-token-binding.js";
@@ -192,6 +195,7 @@ export async function authorizeGatewayConnectDevice(
     return undefined;
   }
   let hasServerApprovedDeviceTokenBaseline = false;
+  let pairedDeviceForTokens: Awaited<ReturnType<typeof getPairedDevice>> = null;
   let pairedClientId: string | undefined;
   let pairedBrowserOrigin: string | undefined;
   // Canonicalize protocol-v3 desktop aliases before pairing persistence and comparison.
@@ -401,6 +405,8 @@ export async function authorizeGatewayConnectDevice(
             approvedVia: plan.operatorApprovalKind,
             autoApproveNewDeviceScopes: operatorApprovalScopes,
             isApprovalCurrent: isConnectAuthorizationCurrent,
+            onTokensRetired: (tokens) =>
+              retireSupersededDeviceTokenClients(context.handler.clients, tokens),
           });
         } else if (plan.bootstrapApprovalProfile) {
           approved = await approveBootstrapDevicePairing(
@@ -428,6 +434,8 @@ export async function authorizeGatewayConnectDevice(
             // trusted-CIDR approvals cross hosts and must never be
             // auto-pruned, so they carry their own provenance.
             approvedVia: plan.localApproval,
+            onTokensRetired: (tokens) =>
+              retireSupersededDeviceTokenClients(context.handler.clients, tokens),
             isApprovalCurrent: ({ pending, existing }) => {
               const currentConfig = getRuntimeConfigSnapshot();
               if (
@@ -641,6 +649,7 @@ export async function authorizeGatewayConnectDevice(
         return false;
       }
       cancelPairingWait();
+      pairedDeviceForTokens = livePaired;
       pairedClientId = livePaired?.clientId;
       pairedBrowserOrigin = livePaired?.browserOrigin;
       return true;
@@ -650,6 +659,9 @@ export async function authorizeGatewayConnectDevice(
     const paired = await getPairedDevice(device.id);
     context.recordAttachTiming?.("deviceLookupMs", lookupStartedAt);
     const isPaired = paired?.publicKey === devicePublicKey;
+    if (isPaired) {
+      pairedDeviceForTokens = paired;
+    }
     if (paired && !isPaired && state.remoteIngressPrincipal) {
       failPairingHandshake({
         message:
@@ -727,6 +739,7 @@ export async function authorizeGatewayConnectDevice(
     context,
     { ...state, scopes, handoffBootstrapProfile },
     hasServerApprovedDeviceTokenBaseline,
+    pairedDeviceForTokens,
   );
   const tokens =
     role === "operator"

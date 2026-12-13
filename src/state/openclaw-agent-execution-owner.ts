@@ -38,6 +38,7 @@ import {
   closeDrainedAgentCheckpointWorker,
   drainAgentDatabaseResources,
   discardAgentShutdownCheckpoint,
+  hasOpenClawAgentDatabaseAsyncResources,
   trackAgentShutdownCheckpoint,
   registerOpenClawAgentDatabaseAsyncResource,
 } from "./openclaw-agent-db-resources.js";
@@ -510,8 +511,13 @@ export function createAgentDatabaseExecution(
     await closeIdle(cleanupSignal.aborted).catch(reportCleanupFailure);
   };
   async function closeIdle(shutdownRelease = false) {
-    // Shutdown drains retained idle owners after readers; active borrowers still join close.
-    if (getGatewayShutdownCleanupSignal().aborted && executionState.idle.has(owner)) {
+    if (
+      getGatewayShutdownCleanupSignal().aborted &&
+      (executionState.idle.has(owner) ||
+        [...aliases.keys()].some((alias) =>
+          hasOpenClawAgentDatabaseAsyncResources({ path: alias }, { beforeIdleWriter: true }),
+        ))
+    ) {
       return;
     }
     await closeNative(undefined, shutdownRelease);

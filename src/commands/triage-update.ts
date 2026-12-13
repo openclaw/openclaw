@@ -438,13 +438,6 @@ export function sanitizeTriageUpdateFailure(
   return sanitized;
 }
 
-export async function readTriageUpdateFailure(
-  inputPath: string,
-  redaction: SupportRedactionContext,
-): Promise<TriageUpdateFailure> {
-  return (await readTriageUpdateArtifact(inputPath, redaction)).failure;
-}
-
 export async function readTriageUpdateArtifact(
   inputPath: string,
   redaction: SupportRedactionContext,

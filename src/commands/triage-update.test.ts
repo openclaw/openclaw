@@ -7,7 +7,6 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import {
   readTriageUpdateArtifact,
-  readTriageUpdateFailure,
   sanitizeTriageUpdateFailure,
   updateFailureSchema,
   writeTriageUpdateFailure,
@@ -35,7 +34,7 @@ describe("update failure triage diagnostics", () => {
     return {
       outputPath,
       raw: await fs.readFile(outputPath, "utf8"),
-      failure: await readTriageUpdateFailure(outputPath, { env, stateDir }),
+      failure: (await readTriageUpdateArtifact(outputPath, { env, stateDir })).failure,
     };
   };
   const writePlugins = (plugins: Plugins) =>
@@ -80,7 +79,7 @@ describe("update failure triage diagnostics", () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-triage-fifo-"));
     const inputPath = path.join(directory, "failure.fifo");
     execFileSync("mkfifo", [inputPath]);
-    const reading = readTriageUpdateFailure(inputPath, { env, stateDir });
+    const reading = readTriageUpdateArtifact(inputPath, { env, stateDir });
     onTestFinished(async () => {
       // Release a regressed blocking open after the deadline so cleanup can finish.
       const release = await fs.open(inputPath, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
@@ -102,9 +101,8 @@ describe("update failure triage diagnostics", () => {
       const linkPath = path.join(home, "failure-link.json");
       await fs.writeFile(inputPath, JSON.stringify({ error: "synthetic update failure" }));
       await fs.symlink(inputPath, linkPath);
-      await expect(readTriageUpdateFailure(linkPath, { env, stateDir })).resolves.toEqual({
-        error: "synthetic update failure",
-      });
+      const { failure } = await readTriageUpdateArtifact(linkPath, { env, stateDir });
+      expect(failure).toEqual({ error: "synthetic update failure" });
     },
   );
 
@@ -429,6 +427,6 @@ describe("update failure triage diagnostics", () => {
     const inputPath = path.join(home, "failure.json");
     await fs.writeFile(inputPath, input);
 
-    await expect(readTriageUpdateFailure(inputPath, { env: {}, stateDir })).rejects.toThrow(error);
+    await expect(readTriageUpdateArtifact(inputPath, { env: {}, stateDir })).rejects.toThrow(error);
   });
 });

@@ -23,7 +23,10 @@ import {
   expectFiles,
   writeFiles,
 } from "./openshell-fs.test-support.js";
-import { createOpenShellBackendSandboxConfig } from "./openshell.test-support.js";
+import {
+  createOpenShellBackendSandboxConfig,
+  trustedOpenShellRuntimeOutput,
+} from "./openshell.test-support.js";
 
 beforeAll(installOpenShellBackendMocks);
 afterAll(uninstallOpenShellBackendMocks);
@@ -51,6 +54,7 @@ async function createBackend(
     ...config
   } = params;
   const factory = createFactory({
+    config: {},
     pluginConfig: resolveOpenShellPluginConfig(config),
   });
   const backend = await factory({
@@ -160,7 +164,11 @@ async function createAdoptedRemoteBackend(probeStdout = "1\n", skillsWorkspaceDi
   });
 }
 
-const cliResult = (stdout = "", stderr = "", code = 0) => ({ stdout, stderr, code });
+const cliResult = (stdout = trustedOpenShellRuntimeOutput(), stderr = "", code = 0) => ({
+  stdout,
+  stderr,
+  code,
+});
 const sshResult = (stdout = "") => ({
   stdout: Buffer.from(stdout),
   stderr: Buffer.alloc(0),

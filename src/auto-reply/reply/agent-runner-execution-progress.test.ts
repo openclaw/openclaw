@@ -320,6 +320,55 @@ describe("executeAgentTurn: lifecycle progress", () => {
     }
   });
 
+  it("keeps an answer preview behind tool notices waiting to enter delivery", async () => {
+    const firstNotice = "First tool notice";
+    const secondNotice = "Second tool notice";
+    const answerPreview = "Answer preview";
+    const firstNoticeWaiting = Promise.withResolvers<void>();
+    const releaseFirstNotice = Promise.withResolvers<void>();
+    const visible: string[] = [];
+    let visibleWhileNoticeWasWaiting: string[] | undefined;
+    const typingSignals = createMockTypingSignaler();
+    vi.mocked(typingSignals.signalTextDelta).mockImplementation(async (text) => {
+      if (text === firstNotice) {
+        firstNoticeWaiting.resolve();
+        await releaseFirstNotice.promise;
+      }
+    });
+
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      const onToolResult = expectDefined(params.onToolResult, "tool result callback");
+      const onPartialReply = expectDefined(params.onPartialReply, "partial reply callback");
+      const notices = [onToolResult({ text: firstNotice }), onToolResult({ text: secondNotice })];
+      await firstNoticeWaiting.promise;
+      const preview = onPartialReply({ text: answerPreview });
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      visibleWhileNoticeWasWaiting = [...visible];
+      releaseFirstNotice.resolve();
+      await Promise.all([...notices, preview]);
+      return finalResult();
+    });
+
+    const result = await executeTestTurn({
+      typingSignals,
+      opts: {
+        preserveProgressCallbackStartOrder: true,
+        onToolResult: ({ text }) => {
+          visible.push(text ?? "");
+        },
+        onPartialReply: ({ text }) => {
+          visible.push(text ?? "");
+        },
+      },
+    });
+
+    expect(result.kind).toBe("success");
+    expect(visibleWhileNoticeWasWaiting).toEqual([]);
+    expect(visible).toEqual([firstNotice, secondNotice, answerPreview]);
+  });
+
   it("starts typing when a presentation callback throws inline", async () => {
     state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
       await expect(params.onPartialReply?.({ text: "before failure" })).rejects.toThrow(

@@ -390,6 +390,14 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
     if (authorityRefused || error instanceof DoctorUnreadableStateDatabaseError) {
       throw error;
     }
+    const { GatewayServiceUpdateOwnershipError } =
+      await import("../cli/update-cli/update-command-service-plan.js");
+    const taskSuspensionDenied =
+      error instanceof GatewayServiceUpdateOwnershipError &&
+      error.failureFacts.some(
+        (fact) =>
+          fact.check === "managed-service" && fact.code === "windows-task-elevation-required",
+      );
     const newerSchema = findStartupMaintenanceRequiredError(error)?.kind === "newer-schema";
     const legacyLock =
       error instanceof GatewayLockError &&
@@ -404,7 +412,9 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
       error instanceof DoctorMaintenanceRefusalError
         ? error
         : new DoctorMaintenanceRefusalError(
-            `Doctor could not enter maintenance. ${updateHint}${error instanceof GatewayLockError ? formatGatewayLockFailure(error) : String(error)}${newerSchema || legacyLock || hasGatewayServiceStopUnsafeError(error) ? "" : ` Stop the Gateway service and other OpenClaw processes using this state, then run ${formatCliCommand("openclaw doctor --fix", env)} from an independent shell.`}`,
+            taskSuspensionDenied
+              ? `Doctor could not enter maintenance. Windows Task Scheduler denied access while suspending Gateway task autostart. Config migration has not started. Rerun ${formatCliCommand("openclaw doctor --fix", env)} from an elevated terminal (Run as administrator), keeping the same account, installation, profile, and state/config paths.`
+              : `Doctor could not enter maintenance. ${updateHint}${error instanceof GatewayLockError ? formatGatewayLockFailure(error) : String(error)}${newerSchema || legacyLock || hasGatewayServiceStopUnsafeError(error) ? "" : ` Stop the Gateway service and other OpenClaw processes using this state, then run ${formatCliCommand("openclaw doctor --fix", env)} from an independent shell.`}`,
             classifyDoctorMaintenanceRefusal(error),
             {
               cause: error,
@@ -624,11 +634,15 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
                           expectedService: inspection,
                           retainNativeIdentity: true,
                           timeoutMs: remainingServiceInspectionMs(),
-                          assertCurrent: () => assertServiceCurrent?.(),
+                          assertCurrent: () => {
+                            assertCallerCurrent?.();
+                            assertServiceCurrent?.();
+                          },
                           assertDeadline,
                           warn,
                           onStopped: (before) => {
                             stopped = before;
+                            assertServiceCurrent = assertStopCustody;
                             // Reported when the native stop completes; preparation kept serving.
                             stoppedAtMs ??= Date.now();
                           },
@@ -637,6 +651,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
                       stopped = await (state.resources
                         ? state.resources.run(stopService)
                         : stopService());
+                      assertServiceCurrent = assertUpdateAdmissionCurrent;
                       assertDoctorMaintenanceInspection(stopped, env);
                       if (stopped.serviceUpdateVerdict?.kind === "unavailable") {
                         warn(stopped.serviceUpdateVerdict.message);

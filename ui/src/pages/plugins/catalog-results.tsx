@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import {
   createMemo,
+  createSignal,
   Errored,
   For,
   latest,
@@ -11,6 +12,7 @@ import {
   Show,
 } from "solid-js";
 import { comparePluginCatalogEntries } from "../../../../packages/plugin-package-contract/src/catalog-order.js";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import {
   CatalogDiscoveryChip,
   CatalogDiscoveryChips,
@@ -24,10 +26,12 @@ import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import type { PageReadResult } from "../../lib/page-request.ts";
-import type {
-  PluginCatalogItem,
-  PluginDiscoveryEntry,
-  PluginInstallRequest,
+import {
+  loadPluginDiscoveryDetail,
+  type PluginDiscoveryDetailResult,
+  type PluginCatalogItem,
+  type PluginDiscoveryEntry,
+  type PluginInstallRequest,
 } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { observeIntersection } from "../../lib/reactive/observers.ts";
@@ -54,7 +58,7 @@ import {
   PLUGIN_PREVIEW_SIZE,
 } from "./plugin-overview-previews.ts";
 import { renderPluginRowMessage, type PluginRowMessage } from "./plugin-row-message.tsx";
-import type { PluginMutationAction } from "./plugins-page-model.ts";
+import { dictationInstall, type PluginMutationAction } from "./plugins-page-model.ts";
 import { PluginArtTile, resolvePluginCatalogIconUrl } from "./presentation.tsx";
 
 export type PluginCatalogResultsProps = PluginDiscoveryState & {
@@ -79,7 +83,8 @@ export type PluginCatalogResultsProps = PluginDiscoveryState & {
   onCategoryChange: (category: string | null) => void;
   onQueryChange: (query: string) => void;
   onOpenEntry: (id: string) => void;
-  onInstall: (id: string) => void;
+  client?: GatewayBrowserClient | null;
+  onInstall: (id: string, disclosed?: PluginDiscoveryDetailResult) => void;
   onRetryInstall: (id: string) => void;
   /** Present only while this operator can sign plugin accounts in. */
   onSignIn?: (pluginId: string, serverName: string) => void;
@@ -187,8 +192,49 @@ function CatalogCard(props: {
     retry()?.kind !== "reload" &&
     progress()?.operation !== "reload";
   const busy = () => Boolean(props.state.busy?.[`install:${props.plugin.id}`]);
+  // A slow disclosure must not suspend the catalog or enable an undisclosed install.
+  const voiceRead = createMemo(() => {
+    const client = props.state.client;
+    if (
+      !client ||
+      props.plugin.local.action !== "install" ||
+      !props.plugin.catalog.categories.includes("voice")
+    ) {
+      return undefined;
+    }
+    const id = props.plugin.id;
+    const [detail, setDetail] = createSignal<PluginDiscoveryDetailResult>();
+    onSettled(() => {
+      const controller = new AbortController();
+      const stop = observeIntersection(
+        [card],
+        ([entry]) => {
+          if (!entry?.isIntersecting) {
+            return;
+          }
+          stop();
+          void loadPluginDiscoveryDetail(client, id, controller.signal).then(
+            (result) => {
+              if (!controller.signal.aborted && result.plugin.id === id) {
+                setDetail(result);
+              }
+            },
+            () => undefined,
+          );
+        },
+        { root: card.closest(".content"), rootMargin: "400px 0px" },
+      );
+      return () => {
+        stop();
+        controller.abort();
+      };
+    });
+    return detail;
+  });
+  const voiceDetail = () => voiceRead()?.();
   const canInstall = () =>
     props.state.canInstall &&
+    (!voiceRead() || Boolean(voiceDetail())) &&
     !busy() &&
     (Boolean(retry()) ||
       (props.plugin.local.action === "install" &&
@@ -258,12 +304,13 @@ function CatalogCard(props: {
                 title={props.state.installTitle}
                 disabled={!canInstall()}
                 progress={progress()}
-                onInstall={() => props.state.onInstall(props.plugin.id)}
+                onInstall={() => props.state.onInstall(props.plugin.id, voiceDetail())}
                 onRetry={() => props.state.onRetryInstall(props.plugin.id)}
               />
             )}
           </div>
         </div>
+        {!installed() && dictationInstall(voiceDetail())?.notice}
         {!retry() &&
           renderPluginRowMessage(props.state.messages?.[`install:${props.plugin.id}`], {
             busy: busy(),

@@ -3,6 +3,7 @@ import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coerc
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
+import { resolveVendorModelFacts } from "../agents/bundled-model-identity-facts.js";
 import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
 import { asBoolean } from "../utils/boolean.js";
@@ -221,12 +222,6 @@ function findLiveModelTemplate(
   return bestScore >= 4 ? best : undefined;
 }
 
-function inferLiveModelReasoning(modelId: string): boolean {
-  return /(?:^|[/_:.-])(?:reason(?:er|ing)?|thinking|deepseek-r1|o[134](?:-mini)?|gpt-5)(?:$|[/_:.-])/i.test(
-    modelId,
-  );
-}
-
 function readLiveModelContextWindow(
   records: readonly (Record<string, unknown> | undefined)[],
 ): number | undefined {
@@ -389,7 +384,7 @@ function buildOpenAICompatibleLiveModel(
       listedThinking ??
       (featureNames.some((feature) => /reason|think/.test(feature)) ||
         template?.reasoning === true ||
-        (metadataPolicy !== "account" && inferLiveModelReasoning(id))));
+        (metadataPolicy !== "account" && resolveVendorModelFacts({ id })?.reasoning === true)));
   const hasListedImage = inputModalities.length ? inputModalities.includes("image") : listedImage;
   const input: ModelDefinitionConfig["input"] =
     hasListedImage === true && listedImage !== false

@@ -1,4 +1,3 @@
-// Outbound delivery queue contracts shared by storage and failure lifecycle owners.
 import type { CommandOwnerAssertion } from "../../auto-reply/command-owner-authority.js";
 import type { SessionWriterDeliveryAuthority } from "../../auto-reply/reply-payload.js";
 import type { ReplyDispatchKind } from "../../auto-reply/reply/reply-dispatcher.types.js";
@@ -25,7 +24,6 @@ import type { OutboundSessionContext } from "./session-context.js";
 
 export const FINAL_TEXT_RECOVERY_MAX_ATTEMPTS = 2;
 
-/** Serializable owner callback for a durable queue entry. */
 export type DurableDeliveryCompletion =
   | {
       kind: "conversation";
@@ -33,14 +31,11 @@ export type DurableDeliveryCompletion =
       agentId: string;
       operationId: string;
       storePath?: string;
-      /** Present on Gateway-owned conversation intents created with route authorization. */
       routeFingerprint?: string;
     }
   | {
       kind: "pending-final";
-      /** Null means an owner was admitted without recoverable authority; fail closed. */
       commandOwnerReference?: CommandOwnerAssertion["recoveryReference"];
-      /** Older queue records retain the canonical locator's original owner selection. */
       agentId?: string;
       deliveryId: string;
       intentId: string;
@@ -50,7 +45,6 @@ export type DurableDeliveryCompletion =
       sessionWriterDeliveryAuthority?: SessionWriterDeliveryAuthority;
     }
   | {
-      /** A plugin's session notice; recovery replays it only while that plugin is loaded. */
       kind: "plugin-notice";
       pluginId: string;
     };
@@ -76,7 +70,7 @@ export type QueuedReplyPayloadSendingHook = {
   context: PluginHookReplyPayloadSendingContext;
 };
 
-export type QueuedDeliveryPayload = {
+export type QueuedDeliveryPayload = Pick<DeliveryQueueEntryState, "cronRunReceipt"> & {
   sessionGeneration?: ChatRef;
   transcriptProvenance?: BackgroundSessionResultProvenance;
   channel: string;
@@ -85,7 +79,6 @@ export type QueuedDeliveryPayload = {
   queuePolicy?: "required" | "best_effort";
   requireUnknownSendReconciliation?: boolean;
   retryAmbiguousFinalText?: true;
-  /** Current failed attempt had a typed transport error and no accepted message. */
   ambiguousTransportError?: true;
   requiresProducerClaim?: boolean;
   preparedBatch?: PreparedOutboundBatch;
@@ -99,7 +92,6 @@ export type QueuedDeliveryPayload = {
   gifPlayback?: boolean;
   forceDocument?: boolean;
   silent?: boolean;
-  /** Retained persisted metadata; never used for delivery, hooks, or transcript ownership. */
   mirror?: {
     sessionKey: string;
     agentId?: string;

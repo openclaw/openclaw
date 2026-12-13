@@ -43,7 +43,6 @@ function normalizeCronRunTimestamps(record: CronRunRecord): CronRunRecord {
   let startedAt = record.startedAt;
   let endedAt = record.endedAt;
   let lastEventAt = record.lastEventAt;
-  // Retain the old lifecycle floor and synthesize terminal times before recovery or pruning.
   for (const candidate of [startedAt, lastEventAt, endedAt]) {
     if (candidate !== undefined && candidate < createdAt) {
       createdAt = candidate;
@@ -80,7 +79,6 @@ type CronRunHistoryRow = Pick<
 > &
   Partial<Pick<DB["task_runs"], "cleanup_after" | "error" | "terminal_summary">>;
 
-/** Decode the selected run facts without adding a retention marker to passive history rows. */
 export function decodeCronRunHistoryRow(row: CronRunHistoryRow): CronRunRecord {
   return normalizeCronRunTimestamps({
     id: row.task_id,
@@ -102,21 +100,14 @@ export function decodeCronRunHistoryRow(row: CronRunHistoryRow): CronRunRecord {
   });
 }
 
-/** Detail members the maintenance planner reads: `storeKey` groups rows, `kind` partitions retention. */
 const CRON_RUN_PLANNING_DETAIL_KEYS = ["storeKey", "kind"];
 
-/** Reads only Cron facts from the admitted released table, without restoring Tasks. */
 export function readCronRunRecordsInDatabase(
   db: EngineConnection,
   jobId?: string,
   runId?: string,
   options?: {
-    /**
-     * Read only the facts maintenance plans on: identities, lifecycle, and the `storeKey`/`kind`
-     * detail members that group and partition retention. Payloads stay in SQLite.
-     */
     planningOnly?: boolean;
-    /** Restrict the read to these task ids. */
     taskIds?: readonly string[];
   },
 ): CronRunRecord[] {
@@ -140,15 +131,9 @@ export function readCronRunRecordsInDatabase(
       "notify_policy",
       "terminal_outcome",
       "error",
+      planningOnly ? sql<string | null>`NULL`.as("terminal_summary") : "terminal_summary",
       planningOnly
-        ? /* kysely-allow-raw: Planning never reads the summary; keep the decoded row shape. */ sql<
-            string | null
-          >`NULL`.as("terminal_summary")
-        : "terminal_summary",
-      planningOnly
-        ? /* kysely-allow-raw: Portable CASE bounds large JSON before it crosses the driver. */ sql<
-            string | null
-          >`CASE WHEN ${jsonValid(db, eb.ref("detail_json"))}
+        ? sql<string | null>`CASE WHEN ${jsonValid(db, eb.ref("detail_json"))}
             THEN ${jsonPickObject(db, eb.ref("detail_json"), CRON_RUN_PLANNING_DETAIL_KEYS)} END`.as(
             "detail_json",
           )
@@ -167,7 +152,6 @@ export function readCronRunRecordsInDatabase(
     select = select.where("task_id", "in", [...options.taskIds]);
   }
   return executeSqliteQuerySync(db, select).rows.map((row) => {
-    // These released columns remain part of row admission even when Cron does not expose them.
     validateRetainedEnum(row.scope_kind, ["session", "system"], "scope kind");
     if (row.terminal_outcome !== null && row.terminal_outcome !== "") {
       validateRetainedEnum(row.terminal_outcome, ["succeeded", "blocked"], "terminal outcome");
@@ -200,7 +184,6 @@ export function readCronRunRecordsInDatabase(
   });
 }
 
-/** Caller owns the exact transaction. History never authorizes execution or receipt adoption. */
 export function recordCronRunInDatabase(db: EngineConnection, input: CronRunHistoryWrite): void {
   const existing = readCronRunRecordsInDatabase(db, input.jobId, input.runId).find(
     (row) =>
@@ -208,8 +191,6 @@ export function recordCronRunInDatabase(db: EngineConnection, input: CronRunHist
       (cronRunRecordStoreKey(row) === input.storeKey ||
         (row.detail === undefined && row.runId === `cron:${input.jobId}:${input.startedAt}`)),
   );
-  // Late incompatible outcomes cannot replace a terminal result. The same outcome may
-  // gain its public manual-run ID and post-commit delivery facts on the final event.
   if (
     existing?.endedAt !== undefined &&
     existing.status !== "lost" &&
@@ -265,7 +246,6 @@ export function recordCronRunInDatabase(db: EngineConnection, input: CronRunHist
   publishCronRunHistoryChange(db);
 }
 
-/** Queue rejection is durable even if the host never receives the commit result. */
 export function recordSkippedCronRequestInDatabase(
   db: EngineConnection,
   input: {
@@ -321,7 +301,6 @@ function cronRunHistoryExpiry(row: CronRunRecord): number {
       : row.cleanupAfter;
 }
 
-/** Same seven-day/lost-day and separate history/quiet-count bounds as released cron rows. */
 function collectExpiredCronRunIds(records: readonly CronRunRecord[], now: number): Set<string> {
   const expired = new Set<string>();
   const partitions = new Map<string, CronRunRecord[]>();
@@ -333,7 +312,6 @@ function collectExpiredCronRunIds(records: readonly CronRunRecord[], now: number
     if (now >= expiry) {
       expired.add(row.id);
     }
-    // Released rows without a job identity retain only their time-based expiry.
     if (row.status === "lost" || !row.jobId) {
       continue;
     }
@@ -364,11 +342,9 @@ function pruneCronRunHistoryInDatabase(
     const batch = ids.slice(offset, offset + 500);
     executeSqliteQuerySync(
       db,
-      // Canonical task_delivery_state.task_id uses ON DELETE CASCADE on this admitted handle.
       query(db).deleteFrom("task_runs").where("runtime", "=", "cron").where("task_id", "in", batch),
     );
     if (schema.executionOwnerLifecycleBindings) {
-      // Released Cron rows used task identities; receipt and retired-feature bindings are separate.
       executeSqliteQuerySync(
         db,
         query(db)
@@ -381,7 +357,6 @@ function pruneCronRunHistoryInDatabase(
   return ids.length;
 }
 
-/** Plan synchronous maintenance on the serialized writer before opening a write transaction. */
 export function planCronRunHistoryMaintenance(
   records: readonly CronRunRecord[],
   now: number,
@@ -406,7 +381,6 @@ export function planCronRunHistoryMaintenance(
     if ((!active && !recoverableLost) || protectedJobIds.has(row.jobId?.trim() ?? "")) {
       continue;
     }
-    // SQL supplies the former creation/id order. Unscoped rows match only other unscoped rows.
     const candidate = row.jobId?.trim() && row.runId?.trim() ? firstByRun.get(key(row)) : undefined;
     const recovery =
       candidate && ["succeeded", "failed", "timed_out", "cancelled"].includes(candidate.status)
@@ -443,7 +417,6 @@ export function planCronRunHistoryMaintenance(
     reconciliations.push(next);
   }
   const reconciledIds = new Set(reconciliations.map((row) => row.id));
-  // Newly lost rows retain their first lost observation until the next sweep.
   const pruneCandidates = records.filter((row) => !reconciledIds.has(row.id));
   const expired = collectExpiredCronRunIds(pruneCandidates, now);
   let nextSweepAtMs = Infinity;

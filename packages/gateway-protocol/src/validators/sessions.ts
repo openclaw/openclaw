@@ -3,7 +3,6 @@ import * as Checks from "../compiled/protocol.generated/validators-sessions.js";
 import { createProtocolValidator } from "../protocol-validator.js";
 import * as S from "../schema-modules.js";
 
-// Check relationships between fields; the schema owns their individual types.
 function checkSessionListOptions(data: unknown) {
   const params = asNullableRecord(data);
   if (params?.subagentView !== undefined && params.spawnedBy === undefined) {

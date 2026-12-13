@@ -15,7 +15,7 @@ import {
   appendGitHubPublicationMessage,
   type createGitHubPublicationCommandRunner,
 } from "./github-publication-git-transport.js";
-import type { GitHubPublicationRequesterPolicyV2 } from "./github-publication-requester.js";
+import type { GitHubPublicationRequesterV2 } from "./github-publication-requester.js";
 
 type BranchHistory = {
   cwd: string;
@@ -184,7 +184,7 @@ export async function prepareGitHubPublicationContent(params: {
 
 /** Shared attribution names the retained participant, never the session creator or API writer. */
 export function publicationParticipantDisplayName(
-  requester?: GitHubPublicationRequesterPolicyV2,
+  requester?: GitHubPublicationRequesterV2,
 ): string | undefined {
   const ceiling = requester?.snapshot.participation?.ceiling;
   return ceiling
