@@ -14,11 +14,15 @@ import {
 import { hasErrnoCode } from "../infra/errno.js";
 import { normalizeExecutableToken } from "../infra/exec-wrapper-tokens.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
+import { resolveGitReleaseEntrypointForLauncher } from "../infra/git-release-paths.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
-import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
+import {
+  hasPosixShellStartupBeforeInlineCommand,
+  POSIX_SHELL_WRAPPERS,
+} from "../infra/shell-wrapper-resolution.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { parseCmdSetAssignment } from "./cmd-set.js";
@@ -80,6 +84,9 @@ function resolveGatewayCommandArgv(
     return null;
   }
   if (POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
+    if (rejectShellSyntax && hasPosixShellStartupBeforeInlineCommand(args)) {
+      return null;
+    }
     const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
       allowCombinedC: true,
     });
@@ -133,8 +140,9 @@ export function hasGatewaySubcommandArg(programArguments: string[]): boolean {
   return classifyGatewayCommand(programArguments) === "run";
 }
 
-function readSystemdExecStartCommands(contents: string): string[][] {
+function readSystemdExecutionDefinition(contents: string) {
   const commands: string[][] = [];
+  let hasEnvironmentFiles = false;
   let section = "";
   for (const line of splitSystemdLogicalLines(contents)) {
     const trimmed = line.trim();
@@ -146,21 +154,22 @@ function readSystemdExecStartCommands(contents: string): string[][] {
       continue;
     }
     const assignment = trimmed.indexOf("=");
-    if (
-      section !== "[Service]" ||
-      assignment <= 0 ||
-      trimmed.slice(0, assignment).trim() !== "ExecStart"
-    ) {
+    if (section !== "[Service]" || assignment <= 0) {
       continue;
     }
+    const directive = trimmed.slice(0, assignment).trim();
     const value = trimmed.slice(assignment + 1).trim();
-    if (!value) {
-      commands.length = 0;
-    } else {
-      commands.push(parseSystemdExecStart(value));
+    if (directive === "EnvironmentFile") {
+      hasEnvironmentFiles = Boolean(value);
+    } else if (directive === "ExecStart") {
+      if (!value) {
+        commands.length = 0;
+      } else {
+        commands.push(parseSystemdExecStart(value));
+      }
     }
   }
-  return commands;
+  return { commands, hasEnvironmentFiles };
 }
 
 export function detectMarkerLineWithGateway(contents: string): Marker | null {
@@ -200,19 +209,22 @@ export function hasGatewayServiceMarker(value: unknown): boolean {
   );
 }
 
-export function detectDefaultSystemdGatewayServiceMarker(contents: string): Marker | null {
+export function detectDefaultSystemdGatewayServiceMarker(
+  contents: string,
+  options: { allowEnvironmentFiles?: boolean } = {},
+): Marker | null {
   const environment = parseSystemdInlineEnvironment(contents);
-  const commands = readSystemdExecStartCommands(contents);
+  const { commands, hasEnvironmentFiles } = readSystemdExecutionDefinition(contents);
+  if (hasEnvironmentFiles && !options.allowEnvironmentFiles) {
+    return null;
+  }
   const markers = commands.map(detectGatewayCommandMarker);
-  const marker = hasGatewayServiceMarker(environment)
-    ? "openclaw"
-    : markers.length > 0 && markers.every((value) => value !== null)
-      ? markers[0]!
-      : null;
+  const marker =
+    markers.length > 0 && markers.every((value) => value !== null) ? markers[0]! : null;
   if (!marker) {
     return null;
   }
-  return (commands.length > 0 ? commands : [[]]).every((programArguments) => {
+  return commands.every((programArguments) => {
     const profile = resolveGatewayCommandProfile({ programArguments, environment });
     return profile.kind === "resolved" && profile.profile === "default";
   })
@@ -289,7 +301,17 @@ export function detectGatewayCommandMarker(programArguments: string[]): Marker |
   if (classifyOpenClawArgv(args, { command: "gateway" }).kind === "openclaw") {
     return "openclaw";
   }
-  const entry = normalizeLowercaseStringOrEmpty(args[entryIndex]);
+  const entrypoint = args[entryIndex]!;
+  const resident = resolveGitReleaseEntrypointForLauncher(entrypoint);
+  if (
+    resident &&
+    classifyOpenClawArgv(["node", resident, ...args.slice(entryIndex + 1)], {
+      command: "gateway",
+    }).kind === "openclaw"
+  ) {
+    return "openclaw";
+  }
+  const entry = normalizeLowercaseStringOrEmpty(entrypoint);
   const direct = /(?:^|\/)(openclaw|clawdbot)(?:\.mjs)?$/.exec(entry);
   const packaged =
     /(?:^|\/)(openclaw|clawdbot)\/(?:dist\/(?:entry|index)\.m?js|src\/(?:entry|index)\.ts|scripts\/run-node\.mjs)$/.exec(

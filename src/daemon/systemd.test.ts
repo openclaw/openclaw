@@ -103,6 +103,16 @@ function gatewayUnit(...directives: string[]) {
   return ["[Service]", "ExecStart=/usr/bin/openclaw gateway run", ...directives];
 }
 
+function legacyCleanupUnit(...directives: string[]): string {
+  return legacyGatewayUnit(
+    "2026.6.35",
+    ...(directives.some((line) => line.startsWith("ExecStart="))
+      ? []
+      : ["ExecStart=/usr/bin/clawdbot gateway"]),
+    ...directives,
+  );
+}
+
 function mockMissingBase() {
   return vi
     .spyOn(fs, "readFile")
@@ -1690,7 +1700,7 @@ describe("systemd service install and uninstall", () => {
   it("preserves a pending legacy launcher change before current-unit reload", async () => {
     const { env, unitPath } = await fixture("user");
     const legacy = path.join(path.dirname(unitPath), "clawdbot-gateway.service");
-    const definition = legacyGatewayUnit("2026.6.35");
+    const definition = legacyCleanupUnit();
     await writeUnit(unitPath, "[Service]\n");
     await writeUnit(legacy, definition);
     let reloadPending = true;
@@ -2009,25 +2019,88 @@ describe("isSystemUnitActiveAndEnabled", () => {
 });
 
 describe("uninstallLegacySystemdUnits", () => {
-  it.each(["argv", "environment", "shell", "env-split", "nested-shell"])(
-    "preserves an effective named profile from %s",
-    async (source) => {
-      const env = { HOME: tempDirs.make("openclaw-profile-legacy-") };
-      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
-      const definition = legacyGatewayUnit("2026.6.35");
-      await writeUnit(unitPath, definition);
-      vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
-        programArguments:
-          source === "argv"
-            ? ["/usr/bin/openclaw", "--profile", "work", "gateway", "run"]
-            : source === "shell"
-              ? ["/bin/sh", "-c", "OPENCLAW_PROFILE=work exec /usr/bin/openclaw gateway run"]
-              : source === "env-split"
-                ? [
-                    "/usr/bin/env",
-                    "-S",
-                    "NODE_ENV=production OPENCLAW_PROFILE=work /usr/bin/openclaw gateway run",
-                  ]
+  it("removes a verified resident Gateway launcher", async () => {
+    const env = { HOME: tempDirs.make("openclaw-resident-legacy-") };
+    const prefix = path.join(env.HOME, "git-install");
+    const launcher = path.join(prefix, "openclaw-launcher.mjs");
+    const entry = path.join(prefix, "openclaw/dist/index.js");
+    await writeUnit(entry, "");
+    await writeUnit(
+      path.join(prefix, "openclaw/package.json"),
+      JSON.stringify({ name: "openclaw" }),
+    );
+    await writeUnit(launcher, "");
+    const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+    const definition = legacyCleanupUnit(`ExecStart=${process.execPath} ${launcher} gateway run`);
+    await writeUnit(unitPath, definition);
+    vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+      programArguments: [process.execPath, launcher, "gateway", "run"],
+      sourcePath: unitPath,
+    });
+    execFileMock.mockResolvedValue(nativeExit());
+
+    await expect(
+      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+    ).resolves.toHaveLength(1);
+    await expectFiles({ [unitPath]: null });
+  });
+
+  it("preserves a node command with retained Gateway markers", async () => {
+    const env = { HOME: tempDirs.make("openclaw-marked-node-legacy-") };
+    const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+    const definition = legacyCleanupUnit("ExecStart=/usr/bin/openclaw node run");
+    await writeUnit(unitPath, definition);
+    await writeUnit(`${unitPath}.bak`, definition);
+    versionFixture.useLegacyStateResponse = true;
+    const inspect = vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart");
+    execFileMock.mockImplementation(async (_command, args) =>
+      nativeExit(
+        args.includes("GetUnit")
+          ? JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/node_2eservice"] })
+          : args.includes("--property=LoadState,ActiveState,MainPID,Job")
+            ? "LoadState=loaded\nActiveState=active\nMainPID=123\nJob=\n"
+            : "",
+      ),
+    );
+
+    await expect(
+      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+    ).rejects.toThrow("retry uninstall before deleting Gateway data");
+    await expectFiles({ [unitPath]: definition, [`${unitPath}.bak`]: definition });
+    expect(inspect).not.toHaveBeenCalled();
+    expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
+  });
+
+  it.each([
+    "argv",
+    "environment",
+    "environment-file",
+    "shell",
+    "env-split",
+    "nested-shell",
+    "login-shell",
+  ])("preserves an effective named profile from %s", async (source) => {
+    const env = { HOME: tempDirs.make("openclaw-profile-legacy-") };
+    const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+    const definition =
+      source === "environment-file"
+        ? legacyCleanupUnit("EnvironmentFile=/home/test/profile.env")
+        : legacyCleanupUnit();
+    await writeUnit(unitPath, definition);
+    vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+      programArguments:
+        source === "argv"
+          ? ["/usr/bin/openclaw", "--profile", "work", "gateway", "run"]
+          : source === "shell"
+            ? ["/bin/sh", "-c", "OPENCLAW_PROFILE=work exec /usr/bin/openclaw gateway run"]
+            : source === "env-split"
+              ? [
+                  "/usr/bin/env",
+                  "-S",
+                  "NODE_ENV=production OPENCLAW_PROFILE=work /usr/bin/openclaw gateway run",
+                ]
+              : source === "login-shell"
+                ? ["/bin/bash", "-lc", "exec /usr/bin/openclaw gateway run"]
                 : source === "nested-shell"
                   ? [
                       "/bin/sh",
@@ -2035,26 +2108,28 @@ describe("uninstallLegacySystemdUnits", () => {
                       "/bin/sh -c 'OPENCLAW_PROFILE=work exec /usr/bin/openclaw gateway run'",
                     ]
                   : ["/usr/bin/openclaw", "gateway", "run"],
-        environment: {
-          OPENCLAW_SERVICE_MARKER: "openclaw",
-          OPENCLAW_SERVICE_KIND: "gateway",
-          ...(source === "environment" ? { OPENCLAW_PROFILE: "work" } : {}),
-        },
-        sourcePath: unitPath,
-      });
-      execFileMock.mockResolvedValue(nativeExit());
+      environment: {
+        OPENCLAW_SERVICE_MARKER: "openclaw",
+        OPENCLAW_SERVICE_KIND: "gateway",
+        ...(source === "environment" || source === "environment-file"
+          ? { OPENCLAW_PROFILE: "work" }
+          : {}),
+      },
+      sourcePath: unitPath,
+    });
+    execFileMock.mockResolvedValue(nativeExit());
 
-      await expect(
-        uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
-      ).rejects.toThrow("retry uninstall before deleting Gateway data");
-      await expectFiles({ [unitPath]: definition });
-      expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
-    },
-  );
+    await expect(
+      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+    ).rejects.toThrow("retry uninstall before deleting Gateway data");
+    await expectFiles({ [unitPath]: definition });
+    expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
+  });
 
   it.each([
     ["argv", "[Service]\nExecStart=/usr/bin/clawdbot --profile work gateway run\n"],
-    ["environment", legacyGatewayUnit("2026.6.35", "Environment=OPENCLAW_PROFILE=work")],
+    ["environment", legacyCleanupUnit("Environment=OPENCLAW_PROFILE=work")],
+    ["environment-file", legacyCleanupUnit("EnvironmentFile=/home/test/profile.env")],
     [
       "shell",
       legacyGatewayUnit(
@@ -2078,7 +2153,7 @@ describe("uninstallLegacySystemdUnits", () => {
   it.each(["", ".bak"])("does not skip managerless legacy artifacts: %s", async (suffix) => {
     const env = { HOME: tempDirs.make("openclaw-managerless-legacy-") };
     const unitPath = path.join(env.HOME, `.config/systemd/user/clawdbot-gateway.service${suffix}`);
-    await writeUnit(unitPath, legacyGatewayUnit("2026.6.35"));
+    await writeUnit(unitPath, legacyCleanupUnit());
     const lstat = fs.lstat.bind(fs);
     vi.spyOn(fs, "lstat").mockImplementation(async (pathname, options) => {
       if (pathLikeToString(pathname) === unitPath) {
@@ -2175,7 +2250,7 @@ describe("uninstallLegacySystemdUnits", () => {
   it("keeps owned definitions when disable succeeds but stop fails", async () => {
     const env = { HOME: tempDirs.make("openclaw-stop-failed-legacy-") };
     const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
-    const definition = legacyGatewayUnit("2026.6.35");
+    const definition = legacyCleanupUnit();
     await writeUnit(unitPath, definition);
     await writeUnit(`${unitPath}.bak`, definition);
     vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
@@ -2198,6 +2273,7 @@ describe("uninstallLegacySystemdUnits", () => {
     "ExecStart=/usr/bin/clawdbot gateway\nExecStart=\nExecStart=/usr/bin/sleep infinity",
     "ExecStart=/bin/sh -c 'openclaw gateway run & exec /usr/local/bin/bridge'",
     "ExecStart=/usr/bin/clawdbot gateway status",
+    "ExecStart=/bin/bash -lc 'exec /usr/bin/openclaw gateway run'",
   ])("preserves an unowned definition and orphan backup: %s", async (command) => {
     const env = { HOME: tempDirs.make("openclaw-unowned-command-") };
     const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
@@ -2254,7 +2330,7 @@ describe("uninstallLegacySystemdUnits", () => {
     async (kind) => {
       const env = { HOME: tempDirs.make("openclaw-effective-legacy-") };
       const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
-      const definition = legacyGatewayUnit("2026.6.35");
+      const definition = legacyCleanupUnit();
       const backup = "[Service]\nExecStart=/usr/bin/sleep infinity\n";
       await writeUnit(unitPath, definition);
       await writeUnit(`${unitPath}.bak`, backup);
@@ -2289,7 +2365,7 @@ describe("uninstallLegacySystemdUnits", () => {
       const env = { HOME: tempDirs.make("openclaw-foreign-unit-") };
       const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
       const definition = "[Service]\nExecStart=/usr/bin/sleep infinity\n";
-      const backup = present ? legacyGatewayUnit("2026.6.35") : definition;
+      const backup = present ? legacyCleanupUnit() : definition;
       if (present) {
         await writeUnit(unitPath, definition);
       }
@@ -2343,7 +2419,7 @@ describe("uninstallLegacySystemdUnits", () => {
     async (manager) => {
       const env = { HOME: tempDirs.make("openclaw-loaded-foreign-") };
       const backupPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service.bak");
-      const backup = legacyGatewayUnit("2026.6.35");
+      const backup = legacyCleanupUnit();
       await writeUnit(backupPath, backup);
       execFileMock.mockImplementation(async (_command, args) => {
         if (manager === "unavailable") {
@@ -2380,7 +2456,7 @@ describe("uninstallLegacySystemdUnits", () => {
       "user",
       "clawdbot-gateway.service.bak",
     );
-    await writeUnit(backupPath, legacyGatewayUnit("2026.6.35"), 0o600);
+    await writeUnit(backupPath, legacyCleanupUnit(), 0o600);
     execFileMock.mockImplementation(async (_command, args) =>
       nativeExit(
         args.includes("--property=LoadState,ActiveState,MainPID,Job")

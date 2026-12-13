@@ -13,20 +13,18 @@ export function resolveServiceCommandProfile(
   command: Pick<GatewayServiceCommandConfig, "programArguments" | "environment">,
   platform: NodeJS.Platform,
 ): ServiceCommandProfile {
-  let parsed: ReturnType<typeof parseCliProfileArgs>;
-  if (command.programArguments.length === 0) {
-    parsed = { ok: true, profile: null, argv: [] };
-  } else {
-    const { position } = resolveRuntimeScriptPosition(command.programArguments);
-    if (typeof position !== "number" && position.kind !== "not-runtime") {
-      return { kind: "unavailable" };
-    }
-    const entryIndex = typeof position === "number" ? position : 0;
-    if (!command.programArguments[entryIndex]?.trim()) {
-      return { kind: "unavailable" };
-    }
-    parsed = parseCliProfileArgs(["node", ...command.programArguments.slice(entryIndex)]);
+  if (!command.programArguments[0]?.trim()) {
+    return { kind: "unavailable" };
   }
+  const { position } = resolveRuntimeScriptPosition(command.programArguments);
+  if (typeof position !== "number" && position.kind !== "not-runtime") {
+    return { kind: "unavailable" };
+  }
+  const entryIndex = typeof position === "number" ? position : 0;
+  if (!command.programArguments[entryIndex]?.trim()) {
+    return { kind: "unavailable" };
+  }
+  const parsed = parseCliProfileArgs(["node", ...command.programArguments.slice(entryIndex)]);
   const saved = normalizeOptionalString(
     resolveEnvironmentValue(command.environment, "OPENCLAW_PROFILE", platform),
   );
@@ -50,9 +48,7 @@ export function resolveServiceCommandProfile(
 export function resolveWindowsServiceCommandProfile(
   command: Pick<GatewayServiceCommandConfig, "programArguments" | "environment">,
 ): ServiceCommandProfile {
-  return command.programArguments[0]?.trim()
-    ? resolveServiceCommandProfile(command, "win32")
-    : { kind: "unavailable" };
+  return resolveServiceCommandProfile(command, "win32");
 }
 
 function projectWindowsServiceEnv(

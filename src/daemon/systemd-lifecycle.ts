@@ -5,7 +5,6 @@ import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
 import {
   detectGatewayCommandMarker,
   detectDefaultSystemdGatewayServiceMarker,
-  hasGatewayServiceMarker,
   resolveGatewayCommandProfile,
 } from "./inspect-markers.js";
 import { formatLine } from "./output.js";
@@ -182,7 +181,12 @@ async function findLegacySystemdUnits(
       present: definition !== undefined,
       backupOnly,
       owned:
-        definition !== undefined && Boolean(detectDefaultSystemdGatewayServiceMarker(definition)),
+        definition !== undefined &&
+        Boolean(
+          detectDefaultSystemdGatewayServiceMarker(definition, {
+            allowEnvironmentFiles: !backupOnly,
+          }),
+        ),
     });
   }
   return results;
@@ -297,10 +301,7 @@ export async function uninstallLegacySystemdUnits({
         systemdReadTarget: { scope: "user", unitName, unitPath: unit.unitPath },
       },
     );
-    const effectiveOwned =
-      command &&
-      (hasGatewayServiceMarker(command.environment) ||
-        Boolean(detectGatewayCommandMarker(command.programArguments)));
+    const effectiveOwned = command && Boolean(detectGatewayCommandMarker(command.programArguments));
 
     const profile = command ? resolveGatewayCommandProfile(command) : undefined;
     if (
