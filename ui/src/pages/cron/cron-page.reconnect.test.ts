@@ -12,7 +12,7 @@ import {
   waitForCronPage,
 } from "./cron-page.test-support.tsx";
 import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
-import { createCronViewJob } from "./view.test-support.ts";
+import { createCronViewJob, cronRunsResponse } from "./view.test-support.ts";
 import "./cron-page.tsx";
 
 afterEach(() => {
@@ -26,13 +26,13 @@ it("retains the editor draft, filters and loaded jobs through reconnect while fe
   const stale = createDeferred<ReturnType<typeof cronListResponse>>();
   const fresh = createDeferred<ReturnType<typeof cronListResponse>>();
   const save = createDeferred<CronJob>();
-  let lists = 0;
+  const list = vi
+    .fn(() => fresh.promise)
+    .mockReturnValueOnce(Promise.resolve(cronListResponse([job])))
+    .mockReturnValueOnce(stale.promise);
   const client = createTestGatewayClient(
     cronRpc({
-      "cron.list": () => {
-        lists += 1;
-        return lists === 1 ? cronListResponse([job]) : lists === 2 ? stale.promise : fresh.promise;
-      },
+      "cron.list": list,
       "cron.get": () => job,
       "cron.update": () => save.promise,
     }),
@@ -43,7 +43,7 @@ it("retains the editor draft, filters and loaded jobs through reconnect while fe
   page.patchForm({ name: "Unsaved name", payloadText: "Unsaved prompt" });
   page.cron.cronJobsQuery = "saved";
   gateway.emitRetiredEvent({ type: "event", event: "cron.inventory.changed", payload: {} });
-  await waitForCronPage(() => expect(lists).toBe(2));
+  await waitForCronPage(() => expect(list).toHaveBeenCalledTimes(2));
   gateway.emitSnapshot({ phase: "reconnecting", hello: null });
   await page.settle();
   expect(page.cron.cronEditingJob?.id).toBe("saved");
@@ -52,7 +52,7 @@ it("retains the editor draft, filters and loaded jobs through reconnect while fe
   expect(page.cron.cronJobsQuery).toBe("saved");
   expect(page.cron.cronJobs).toHaveLength(1);
   gateway.emitSnapshot({ phase: "connected", hello: operatorHello(["operator.admin"]) });
-  await waitForCronPage(() => expect(lists).toBe(3));
+  await waitForCronPage(() => expect(list).toHaveBeenCalledTimes(3));
   stale.resolve(cronListResponse([]));
   await page.settle();
   expect(page.cron.cronJobs).toHaveLength(1);
@@ -60,7 +60,7 @@ it("retains the editor draft, filters and loaded jobs through reconnect while fe
   await page.settle();
   expect(page.cron.cronForm.name).toBe("Unsaved name");
   page.submitForm();
-  expect(page.cron.cronBusy).toBe(true);
+  expect(page.cron.cronMutations.size).toBe(1);
   gateway.emitSnapshot({ phase: "reconnecting" });
   gateway.emitSnapshot({ phase: "connected" });
   save.resolve({ ...job, name: "Saved by an old request" });
@@ -85,25 +85,20 @@ it.each([
   const linked = createCronViewJob("linked", { name: "Linked automation" });
   const other = createCronViewJob("other", { name: "Other automation" });
   let refreshed = false;
-  const runRequests: unknown[] = [];
+  const runs = vi.fn((_params?: unknown) =>
+    cronRunsResponse([
+      { ts: 1, jobId: linked.id, action: "finished", runId: "target", summary: "Linked run" },
+    ]),
+  );
   const client = createTestGatewayClient(
     cronRpc({
       "cron.list": () => cronListResponse([linked, other]),
       "cron.get": (params) => {
         const id = (params as { id: string }).id;
         const job = id === linked.id ? linked : other;
-        return refreshed ? { ...job, name: `Fresh ${job.name}` } : job;
+        return refreshed ? { ...job, name: `Fresh ${job.name}`, configRevision: "refreshed" } : job;
       },
-      "cron.runs": (params) => {
-        runRequests.push(params);
-        return {
-          entries: [
-            { ts: 1, jobId: linked.id, action: "finished", runId: "target", summary: "Linked run" },
-          ],
-          total: 1,
-          hasMore: false,
-        };
-      },
+      "cron.runs": runs,
     }),
   );
   const { gateway, context, page } = mountCronPage(client);
@@ -122,13 +117,12 @@ it.each([
     await waitForCronPage(() =>
       expect(page.querySelector(".cron-run-entry--highlighted")).toBeNull(),
     );
-    expect(runRequests.at(-1)).toMatchObject({ id: linked.id, runId: undefined });
+    expect(runs.mock.lastCall?.[0]).toMatchObject({ id: linked.id, runId: undefined });
   } else if (intent === "close" || intent === "another job") {
     page.closePanel();
     await page.settle();
     expected = null;
     if (intent === "another job") {
-      // The automation opens on its history.
       await openJob(page, other.id);
       await page.settle();
       expected = other;
@@ -167,11 +161,11 @@ it.each([
     expect(page.cron.cronJobsSnapshotRevision).not.toBeNull();
     expect(page.cron.cronEditingJob?.id ?? null).toBe(expected?.id ?? null);
     expect(page.querySelector(".cron-detail-title")?.textContent ?? null).toBe(
-      expected ? expected.name : null,
+      expected ? `Fresh ${expected.name}` : null,
     );
   });
   if (expected) {
-    expect(runRequests.at(-1)).toMatchObject({
+    expect(runs.mock.lastCall?.[0]).toMatchObject({
       id: expected.id,
       runId: intent === "keep" ? "target" : undefined,
     });
@@ -179,6 +173,7 @@ it.each([
   expect(page.querySelector(".cron-run-entry--highlighted")?.textContent ?? null).toEqual(
     intent === "keep" ? expect.stringContaining("Linked run") : null,
   );
-  // The original link remains in the URL even after a newer local selection.
-  expect(page.routeSearch).toBe("?job=linked&run=target");
+  expect(page.routeSearch).toBe(
+    intent === "show all runs" ? "?job=linked" : "?job=linked&run=target",
+  );
 });

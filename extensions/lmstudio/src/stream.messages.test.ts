@@ -435,7 +435,11 @@ it.each(["openai-completions", "anthropic-messages"] as const)(
             reasoning: "off",
             responseFormat,
           },
-          { ...model, api },
+          {
+            ...model,
+            api,
+            baseUrl: api === "anthropic-messages" ? new URL(model.baseUrl).origin : model.baseUrl,
+          },
         );
         expect(await stream.result()).toMatchObject({
           stopReason: "stop",
@@ -457,10 +461,34 @@ it.each(["openai-completions", "anthropic-messages"] as const)(
   },
 );
 
+it("keeps Messages for a bare schema when the model disables native schemas", async () => {
+  await withTransport(async ({ call, model, requests }) => {
+    const stream = await call(
+      undefined,
+      { responseFormat: responseFormat.json_schema.schema },
+      {
+        ...model,
+        api: "anthropic-messages",
+        compat: { supportsJsonSchemaResponseFormat: false },
+      },
+    );
+    expect((await stream.result()).stopReason).toBe("stop");
+    expect(requests.map((request) => request.path)).toEqual(["/v1/messages"]);
+    expect(requests[0]?.body).not.toHaveProperty("response_format");
+  });
+});
+
 it("selects Completions for configured extra_body.response_format before dispatch", async () => {
   await withTransport(
-    async ({ call, requests }) => {
-      const stream = await call(undefined, { reasoning: "off" });
+    async ({ call, model, requests }) => {
+      const stream = await call(
+        undefined,
+        { reasoning: "off" },
+        {
+          ...model,
+          compat: { supportsJsonSchemaResponseFormat: false },
+        },
+      );
       await stream.result();
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({
@@ -586,5 +614,39 @@ it("cancels the shared Messages stream after a text delta", async () => {
       );
     },
     "off",
+  );
+});
+
+it("counts LM Studio cache reads inside input_tokens once", async () => {
+  const usage = { input_tokens: 2114, cache_read_input_tokens: 2048 };
+  await withTransport(
+    async ({ call }) => {
+      const result = await (await call()).result();
+      expect(result.usage).toMatchObject({
+        input: 66,
+        output: 3,
+        cacheRead: 2048,
+        totalTokens: 2117,
+        contextUsage: { state: "available", promptTokens: 2114, totalTokens: 2117 },
+      });
+    },
+    (response) =>
+      response.end(
+        sse([
+          {
+            ...messageStart(),
+            message: { ...messageStart().message, usage: { ...usage, output_tokens: 0 } },
+          },
+          { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+          { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+          { type: "content_block_stop", index: 0 },
+          {
+            type: "message_delta",
+            delta: { stop_reason: "end_turn" },
+            usage: { ...usage, output_tokens: 3 },
+          },
+          { type: "message_stop" },
+        ]),
+      ),
   );
 });

@@ -95,6 +95,14 @@ it.each([
   [{ currentChannelProvider: "telegram", currentChannelId: "channel:agent:main:main" }, false],
   [{ currentChannelProvider: "telegram", currentMessagingTarget: "123" }, true],
   [{ currentChannelProvider: "webchat", agentSessionKey: "agent:main:telegram:direct:123" }, true],
+  [
+    {
+      currentChannelProvider: "webchat",
+      currentChannelId: "agent:main:telegram:group:-100123",
+      agentSessionKey: "agent:main:telegram:group:-100123",
+    },
+    false,
+  ],
 ] as const)("reports source routing for %o", (context, expected) => {
   expect(hasMessageToolSourceConversation(context)).toBe(expected);
 });
@@ -612,8 +620,6 @@ describe("channel-owned message tool fields", () => {
   });
 
   it("gates plugin fields by the allowlisted actions", () => {
-    // Narrowing to channel-move keeps the layout params its handler reads and
-    // drops fragments for actions the allowlist removed.
     const layout = owned(
       "discord",
       ["send", "channel-move", "emoji-upload"],

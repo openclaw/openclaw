@@ -16,7 +16,6 @@ import type {
   HealthRepairEffect,
 } from "./health-checks.js";
 
-/** Repairs that only describe effects; the contribution's own run performs them. */
 const legacyOwnedRepairs = new WeakSet<object>();
 
 export function legacyOwnedRepair(
@@ -33,12 +32,6 @@ export function legacyOwnedRepair(
   return repair;
 }
 
-/**
- * Read-only: `runDoctorHealthRepairs` repairs a check only after its detect reports a
- * finding, so a run over these checks has work exactly when a check it can repair has one.
- * Checks without a repair, or whose repair only describes another owner's work, cannot write,
- * and a dry run writes nothing.
- */
 export async function checkDoctorHealthRepairsPending(
   context: HealthRepairContext,
   checks: readonly DoctorHealthCheck[],
@@ -67,10 +60,10 @@ type DoctorContributionOptions = {
   required?: true;
   updateWork?: DoctorHealthContribution["updateWork"];
   pending?: DoctorHealthContribution["pending"];
+  placement?: DoctorHealthContribution["placement"];
   run?: DoctorHealthContribution["run"];
 };
 
-/** Runs one core check's detect and repair; it has work exactly when that repair would run. */
 export function coreHealthContribution(
   checkId: string,
 ): Pick<DoctorHealthContribution, "run" | "pending"> {
@@ -112,6 +105,9 @@ export function createDoctorHealthContribution(
     });
   }
   const healthCheckIds = params.healthCheckIds ?? healthChecks.map((check) => check.id);
+  if (params.placement !== undefined && params.pending !== "diagnostic-only") {
+    throw new Error(`doctor contribution ${id} runs after the restart but is not diagnostic-only`);
+  }
   if (params.run === undefined && healthChecks.length === 0) {
     throw new Error(`doctor contribution ${id} must define run or healthChecks`);
   }
@@ -129,6 +125,7 @@ export function createDoctorHealthContribution(
     ...(params.required ? { required: true as const } : {}),
     ...(params.updateWork ? { updateWork: params.updateWork } : {}),
     ...(pending ? { pending } : {}),
+    ...(params.placement ? { placement: params.placement } : {}),
     run:
       params.run ??
       (async (ctx) => {
@@ -143,7 +140,6 @@ export function createDoctorHealthContribution(
         });
         ctx.cfg = result.config;
         renderStructuredHealthFindings(ctx, dryRun ? result.findings : result.remainingFindings);
-        // Repaired findings are absent from both the summary and updater warnings.
         recordDoctorHealthWarnings(
           ctx,
           dryRun ? result.findings : result.remainingFindings,
@@ -163,6 +159,27 @@ export function createDoctorHealthContribution(
           }
         }
       }),
+  };
+}
+
+export function createDoctorReportContribution(
+  id: string,
+  label: string,
+  options: Pick<DoctorContributionOptions, "updateWork" | "healthChecks" | "healthCheckIds">,
+  during: NonNullable<DoctorHealthContribution["backgroundReport"]>["during"] | undefined,
+  prepare: NonNullable<DoctorHealthContribution["backgroundReport"]>["prepare"],
+): DoctorHealthContribution {
+  return {
+    ...createDoctorHealthContribution(id, label, {
+      ...options,
+      pending: "diagnostic-only",
+      placement: "after-restart",
+      run: async (ctx) => {
+        const report = await prepare(ctx);
+        await report();
+      },
+    }),
+    ...(during ? { backgroundReport: { during, prepare } } : {}),
   };
 }
 
@@ -229,7 +246,6 @@ export function showDoctorHealthSummary(
   const findings = ctx.healthFindings?.splice(0) ?? [];
   const log = createSubsystemLogger("doctor");
   for (const finding of findings) {
-    // Debug console lines do not automatically print structured metadata.
     log.debug("Doctor finding", { ...finding, consoleMessage: JSON.stringify(finding) });
   }
   const selected = findings.filter(
@@ -257,7 +273,6 @@ export function showDoctorHealthSummary(
   }
 }
 
-/** Preserve priority order in the updater receipt independently of summary rendering. */
 export function collectDoctorHealthResultWarnings(params: {
   healthContext?: Pick<DoctorHealthFlowContext, "updateWarnings" | "updateBudget">;
   startupWarnings?: readonly string[];
@@ -279,7 +294,6 @@ export function collectDoctorHealthResultWarnings(params: {
   ]);
 }
 
-/** Startup repairs may report before the full health context exists. */
 export function createDoctorHealthFindingBuffer(runtime: DoctorHealthFlowContext["runtime"]) {
   const buffer: Pick<DoctorHealthFlowContext, "runtime" | "healthFindings" | "updateWarnings"> & {
     healthFindings: HealthFinding[];

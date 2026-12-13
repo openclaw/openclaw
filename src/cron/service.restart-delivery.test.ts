@@ -7,7 +7,6 @@ import {
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { createFollowupRunner } from "../auto-reply/reply/followup-runner.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
-import { createMockTypingController } from "../auto-reply/reply/test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   readLatestSessionTranscriptReport,
@@ -48,7 +47,7 @@ import {
 
 const transports = vi.hoisted(() => ({
   deliverOutboundPayloads:
-    vi.fn<typeof import("../infra/outbound/deliver.js").deliverOutboundPayloads>(),
+    vi.fn<typeof import("../infra/outbound/deliver.js").deliverOutboundPayloadsInternal>(),
 }));
 
 vi.mock("./isolated-agent/delivery-target.js", () => ({
@@ -88,14 +87,15 @@ it.for([
     const acknowledgment = createDeferred();
     const received: string[] = [];
     const receive = async (text: string) => {
-      received.push(text);
+      received.push(text.replace(/^\[[^\]]+\]\n/, ""));
       if (interrupted !== "before-delivery" && received.length === 1) {
         reachedInterruption.resolve();
         await acknowledgment.promise;
       }
     };
-    transports.deliverOutboundPayloads.mockImplementation(async ({ payloads }) => {
+    transports.deliverOutboundPayloads.mockImplementation(async ({ payloads, onDeliveryBatch }) => {
       await receive(payloads.map((payload) => payload.text).join("\n"));
+      onDeliveryBatch?.(true);
       return [{ channel: "telegram", messageId: `completion-${received.length}` }];
     });
     vi.stubGlobal(
@@ -120,7 +120,6 @@ it.for([
       if (interrupted === "before-delivery" && executionCount === 1) {
         reachedInterruption.resolve();
         await acknowledgment.promise;
-        // The retired invocation exits only for fixture cleanup; it never sends.
         return { status: "skipped" };
       }
       if (mode === "announce") {
@@ -221,7 +220,6 @@ it.for([
       expect(receipt).toBeDefined();
       expect((await first.cron.readJob(job.id))?.state.runningReceiptId).toBe(receipt?.receiptId);
       if (interrupted === "legacy-unknown") {
-        // Schema-19 migration preserves uncertainty for already-running receipts.
         openOpenClawStateDatabase()
           .db.prepare(
             "UPDATE cron_run_receipts SET delivery_attempt_state = 'unknown' WHERE receipt_id = ?",
@@ -368,7 +366,6 @@ it("records a retired cron follow-up without replay", () =>
     clearCronJobActive(job.id, marker);
 
     await createFollowupRunner({
-      typing: createMockTypingController(),
       typingMode: "never",
       defaultModel: "gpt-test",
     })(queued);

@@ -60,7 +60,6 @@ const policySource = {
 } as const;
 const installStamps = new WeakMap<TemplatePackageReceipt, string>();
 
-// Native source and dependency scans can repeat the same warning before commit.
 function policyWarningDigest(warnings: InstallPolicyWarningDetails[]): string | undefined {
   return warnings.length
     ? digestTemplateValue(
@@ -82,7 +81,6 @@ export class BundledTemplatePluginInstallError extends Error {
   }
 }
 
-/** Inspect with the same native archive owner that will install the reviewed bytes. */
 export async function preflightBundledTemplatePlugin(params: {
   dependency: TemplateBundledDependency;
   rootDir: string;

@@ -1,14 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { LegacyConfigRule } from "../../config/legacy.shared.js";
+import { createPluginDoctorConfigContractsFixture } from "../../plugins/doctor-contract-registry.test-fixtures.js";
 
 const {
   loadBundledChannelDoctorContractApiMock,
   getBootstrapChannelPluginMock,
-  listPluginDoctorLegacyConfigRulesMock,
+  legacyConfigRulesMock,
 } = vi.hoisted(() => ({
   loadBundledChannelDoctorContractApiMock: vi.fn(),
   getBootstrapChannelPluginMock: vi.fn(),
-  listPluginDoctorLegacyConfigRulesMock: vi.fn((): LegacyConfigRule[] => []),
+  legacyConfigRulesMock: vi.fn((): LegacyConfigRule[] => []),
 }));
 
 vi.mock("./doctor-contract-api.js", () => ({
@@ -19,10 +20,6 @@ vi.mock("./bootstrap-registry.js", () => ({
   getBootstrapChannelPlugin: getBootstrapChannelPluginMock,
 }));
 
-vi.mock("../../plugins/doctor-contract-registry.js", () => ({
-  listPluginDoctorLegacyConfigRules: listPluginDoctorLegacyConfigRulesMock,
-}));
-
 import { collectChannelLegacyConfigRules } from "./legacy-config.js";
 
 const legacyRule = (channel: string, leaf?: string): LegacyConfigRule => ({
@@ -30,13 +27,16 @@ const legacyRule = (channel: string, leaf?: string): LegacyConfigRule => ({
   message: `legacy ${channel === "custom-chat" ? "custom" : channel} rule`,
 });
 const configuredChannels = { channels: { discord: {}, telegram: {} } };
+const contracts = createPluginDoctorConfigContractsFixture({
+  legacyConfigRules: legacyConfigRulesMock,
+});
 
 describe("collectChannelLegacyConfigRules", () => {
   beforeEach(() => {
     loadBundledChannelDoctorContractApiMock.mockReset();
     getBootstrapChannelPluginMock.mockReset();
-    listPluginDoctorLegacyConfigRulesMock.mockReset();
-    listPluginDoctorLegacyConfigRulesMock.mockReturnValue([]);
+    legacyConfigRulesMock.mockReset();
+    legacyConfigRulesMock.mockReturnValue([]);
   });
 
   it("falls back to bootstrap rules and only scans unresolved channels", () => {
@@ -49,16 +49,13 @@ describe("collectChannelLegacyConfigRules", () => {
           }
         : undefined,
     );
-    listPluginDoctorLegacyConfigRulesMock.mockReturnValue([legacyRule("custom-chat", "legacy")]);
+    legacyConfigRulesMock.mockReturnValue([legacyRule("custom-chat", "legacy")]);
 
     const config = { channels: { slack: {}, "custom-chat": {} } };
-    const rules = collectChannelLegacyConfigRules(config);
+    const rules = collectChannelLegacyConfigRules(contracts, config);
 
     expect(rules).toEqual([legacyRule("slack", "legacy"), legacyRule("custom-chat", "legacy")]);
-    expect(listPluginDoctorLegacyConfigRulesMock).toHaveBeenCalledWith({
-      config,
-      pluginIds: ["custom-chat"],
-    });
+    expect(legacyConfigRulesMock).toHaveBeenCalledWith(["custom-chat"]);
   });
 
   it("does not rescan registry when a bundled bootstrap plugin has no legacy rules", () => {
@@ -66,10 +63,10 @@ describe("collectChannelLegacyConfigRules", () => {
       channelId === "imessage" ? { doctor: {} } : undefined,
     );
 
-    const rules = collectChannelLegacyConfigRules({ channels: { imessage: {} } });
+    const rules = collectChannelLegacyConfigRules(contracts, { channels: { imessage: {} } });
 
     expect(rules).toStrictEqual([]);
-    expect(listPluginDoctorLegacyConfigRulesMock).not.toHaveBeenCalled();
+    expect(legacyConfigRulesMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -84,7 +81,7 @@ describe("collectChannelLegacyConfigRules", () => {
       legacyConfigRules: [legacyRule(channelId)],
     }));
 
-    const rules = collectChannelLegacyConfigRules(configuredChannels, touched, excluded);
+    const rules = collectChannelLegacyConfigRules(contracts, configuredChannels, touched, excluded);
 
     expect(rules).toEqual([legacyRule("discord")]);
     expect(loadBundledChannelDoctorContractApiMock).toHaveBeenCalledTimes(1);

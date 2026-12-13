@@ -11,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/sqlite-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { DREAMING_MEMORY_BACKUP_NAMESPACE } from "./dreaming-state.js";
+import { scrubMemoryContent } from "./memory-forget-content.js";
 import {
   memoryForgetHarness,
   memoryOrigin,
@@ -35,6 +36,66 @@ vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
       );
     },
   };
+});
+
+describe("memory forget line ending properties", () => {
+  const quotation = "User: remove only this quotation.";
+  const header = "# Notes  ";
+  const survivor = "Keep café 🦊\rlone carriage return  ";
+  const endings = [
+    { name: "LF", bytes: "\n" },
+    { name: "CRLF", bytes: "\r\n" },
+  ];
+  const cases = ["first", "middle"].flatMap((position) =>
+    endings.flatMap((first) =>
+      endings.flatMap((second) =>
+        [{ name: "none", bytes: "" }, ...endings].map((ending) => {
+          const selected = `- Candidate: ${quotation}`;
+          const tail = survivor + ending.bytes;
+          return {
+            position,
+            first: first.name,
+            second: second.name,
+            ending: ending.name,
+            content:
+              position === "first"
+                ? selected + first.bytes + header + second.bytes + tail
+                : header + first.bytes + selected + second.bytes + tail,
+            retained: header + (position === "first" ? second.bytes : first.bytes) + tail,
+          };
+        }),
+      ),
+    ),
+  );
+  const scrub = (content: string, snippet: string) =>
+    scrubMemoryContent({
+      content,
+      entryKeys: new Set(),
+      sessionIds: new Set(),
+      corpusSnippets: new Set([snippet]),
+      agentId: "main",
+    });
+
+  it.each(cases)("keeps unmatched bytes: $position/$first/$second/$ending", ({ content }) => {
+    expect(scrub(content, "not present in these records")).toEqual({
+      content,
+      removedEntries: 0,
+      removedLines: 0,
+    });
+  });
+
+  it.each(cases)(
+    "removes only selected bytes: $position/$first/$second/$ending",
+    ({ content, retained }) => {
+      const result = scrub(content, quotation);
+      expect(result).toEqual({ content: retained, removedEntries: 0, removedLines: 1 });
+      expect(scrub(result.content, quotation)).toEqual({
+        content: retained,
+        removedEntries: 0,
+        removedLines: 0,
+      });
+    },
+  );
 });
 
 describe("memory forget", () => {
@@ -84,7 +145,6 @@ describe("memory forget", () => {
       source: "memory",
       text: "Keep this memory.\0🚀",
     });
-    // Six slots: all/iterate calibration, rows, UTF-8 bytes, tasks, completed replies.
     const counters = new Int32Array(new SharedArrayBuffer(6 * Int32Array.BYTES_PER_ELEMENT));
     const runtime = await import("./memory/manager-cpu-worker-runtime.js");
     const plan = runtime.runMemoryForgetIndexPlan;
@@ -107,7 +167,6 @@ describe("memory forget", () => {
       );
     });
     try {
-      // Warm the worker, then measure only preview and apply.
       for (let pass = 0; pass < 2; pass++) {
         await forget("target", true);
       }
@@ -203,8 +262,6 @@ describe("memory forget", () => {
     await fs.writeFile(memoryPath, originalContent);
     await h.archive("archived");
 
-    // Exercise both the old direct write and the replacement temp write so this
-    // regression fails against the original boundary for the observed data loss.
     const writeFile = fs.writeFile.bind(fs);
     const directWriteFault = vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
       if (args[0] === memoryPath) {
@@ -233,7 +290,6 @@ describe("memory forget", () => {
     }
     expect(await readText(memoryPath)).toBe(originalContent);
 
-    // A retry with the fault cleared still completes the purge.
     const report = await forget("archived");
     expect(report.entryKeys).toEqual(["archived-entry"]);
     expect(await readText(memoryPath)).not.toContain("Archived secret");
@@ -324,7 +380,6 @@ describe("memory forget", () => {
     const report = await forget("target");
     expect(report).toEqual({ ...preview, dryRun: false });
     expect(await readText(memoryPath)).toBe(retainedMemory);
-    // The scrub publishes new bytes but must not lift MEMORY.md quarantine.
     await expect(
       readMemoryArtifactProvenance({ workspaceDir: h.workspaceDir, relativePath: "MEMORY.md" }),
     ).resolves.toMatchObject({ originClass: "untrusted" });

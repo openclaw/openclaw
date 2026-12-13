@@ -2,6 +2,7 @@ import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-li
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
+import { getFollowupForCohort } from "../completion/session-followup-completion.js";
 import { mutateRequesterCompletionBatch } from "../completion/subagent-completion-admission.store.js";
 import type {
   RequesterWakeCommittedWrite,
@@ -11,13 +12,13 @@ import { captureSubagentControllerInputRetirement } from "./subagent-controller-
 import { resolveRequesterDeliveryOutcome } from "./subagent-delivery-state.js";
 import type { SubagentLifecycleWakeContext } from "./subagent-registry-lifecycle-context.js";
 import { assertSubagentRegistryWriteSourceCurrent } from "./subagent-registry-persistence.js";
+import { hasRequesterWakeForRun, listSubagentRunsForRequester } from "./subagent-registry-read.js";
 import type { RequesterSettleWakeState, SubagentRunRecord } from "./subagent-registry.types.js";
 import { sameRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 export type RequesterWakeMutationReceipt = { committed?: RequesterWakeCommittedWrite };
 
-/** A retired peer releases only its own obligation; acknowledged retirements remain reconcilable. */
 export function isRetainedRequesterSettleWakeMember(
   context: SubagentLifecycleWakeContext,
   entry: SubagentRunRecord,
@@ -37,7 +38,6 @@ export function isRetainedRequesterSettleWakeMember(
   );
 }
 
-/** A recorded visible final can finish bookkeeping after its Gateway owner closes. */
 export function assertRequesterSettleWakeBatchCurrent(
   context: SubagentLifecycleWakeContext,
   batch: readonly SubagentRunRecord[],
@@ -62,7 +62,6 @@ export function assertRequesterSettleWakeBatchCurrent(
   }
 }
 
-/** Storage records dispatch and terminal facts; the controller owns when work runs. */
 export async function mutateRequesterSettleWakeBatch(
   context: SubagentLifecycleWakeContext,
   batch: readonly SubagentRunRecord[],
@@ -78,7 +77,6 @@ export async function mutateRequesterSettleWakeBatch(
     operation.outcome.requesterVisibleFinalDelivered === true;
   const assertCurrent = () => {
     assertSubagentRegistryWriteSourceCurrent(stateContext);
-    // An acknowledged write must reconcile its own postimages rather than replaying it.
     if (!receipt.committed) {
       assertRequesterSettleWakeBatchCurrent(context, batch, rearmGeneration, visibleFinalDelivered);
     }
@@ -104,8 +102,6 @@ export async function mutateRequesterSettleWakeBatch(
   return result.applied === true && result.publication === "published";
 }
 
-// Observed outcomes belong to the run owner, not the transient evaluation. Weak keys release
-// retired owners; the scope keeps a later yield generation from consuming an older receipt.
 export const pendingRequesterSettlements = new WeakMap<
   object,
   {
@@ -137,7 +133,32 @@ export function hasPendingRequesterSettlement(
   );
 }
 
-/** Retain the observed outcome until its commit and requester lifecycle effect settle. */
+export async function settleLastRequesterWake(
+  batch: readonly SubagentRunRecord[],
+  wake: RequesterSettleWakeState | undefined,
+  error: string,
+): Promise<string | undefined> {
+  const requester = batch[0];
+  const runId = wake?.requesterRunId;
+  if (
+    !requester ||
+    !wake?.requesterYieldBatch ||
+    !runId ||
+    listSubagentRunsForRequester(requester.requesterSessionKey, {
+      requesterAgentId: requester.requesterAgentId,
+      requesterStorePath: requester.requesterStorePath ?? null,
+    }).some((child) => hasRequesterWakeForRun(child, runId))
+  ) {
+    return undefined;
+  }
+  const completion = getFollowupForCohort(batch);
+  if (completion?.ownsExecution(runId)) {
+    await completion.settle(runId, { status: "error", error });
+    completion.finishExecution(runId);
+  }
+  return runId;
+}
+
 export function createRequesterWakeSettlement(params: {
   context: SubagentLifecycleWakeContext;
   scope: string;
@@ -161,7 +182,6 @@ export function createRequesterWakeSettlement(params: {
     release,
   } = params;
   let outcome = observedOutcome;
-  // Retry bookkeeping with the observed outcome, never by replaying delivery or inventing failure.
   const receipt: RequesterWakeMutationReceipt = {};
   const retireInputs = batch.map(captureSubagentControllerInputRetirement);
   const settlement = {
@@ -175,7 +195,6 @@ export function createRequesterWakeSettlement(params: {
           pendingRequesterSettlements.get(getSubagentRunRuntimeKey(member)) === settlement &&
           isRetainedRequesterSettleWakeMember(context, member, rearmGeneration, receipt),
       );
-      // A quiet decision needs its whole cohort; a recorded outcome stays with surviving peers.
       const settlesMembers =
         members.length > 0 &&
         (outcome !== undefined ||
@@ -202,17 +221,14 @@ export function createRequesterWakeSettlement(params: {
       }
       if (settlesMembers) {
         const requester = batch[0];
-        // A yielded request whose wake never ran ends as an ordinary run; the children's
-        // status is already in its history.
-        const runId = admittedWake?.requesterRunId;
-        if (
-          !admittedWake?.pauseNotice &&
-          admittedWake?.requesterYieldBatch &&
-          requester?.completionRequesterSessionId &&
-          runId &&
-          outcome?.delivered !== true
-        ) {
-          // A newer turn, reset, or Stop cannot inherit this batch's terminal.
+        const runId = admittedWake?.pauseNotice
+          ? undefined
+          : await settleLastRequesterWake(
+              batch,
+              admittedWake,
+              outcome?.error ?? "Requester continuation failed before execution.",
+            );
+        if (runId && requester?.completionRequesterSessionId && outcome?.delivered !== true) {
           await persistGatewaySessionLifecycleEvent({
             sessionKey: requester.requesterSessionKey,
             agentId: requester.requesterAgentId,

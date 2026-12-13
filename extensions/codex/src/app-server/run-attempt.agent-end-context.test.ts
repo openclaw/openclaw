@@ -56,7 +56,6 @@ describe("runCodexAppServerAttempt agent-end context", () => {
       setCodexTestModelSupportsTools(params, true);
       setCodexTestToolFactory(params, () => [createRuntimeDynamicTool("skill_workshop")]);
 
-      // Protocol events drive these cases; host load must not spend the execution budget.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const run = runCodexAppServerAttempt(params);
       try {
@@ -160,7 +159,6 @@ describe("runCodexAppServerAttempt agent-end context", () => {
     const run = runCodexAppServerAttempt(params);
     try {
       await run.waitForTurnAccepted();
-      // A resumed thread can complete without per-response notifications.
       await harness.notify({
         method: "turn/completed",
         params: {

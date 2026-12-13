@@ -1,10 +1,38 @@
 import { aroundEach, vi } from "vitest";
 import type { SystemdServiceReadBinding } from "../daemon/service-types.js";
 import * as tmpOpenClawDir from "../infra/tmp-openclaw-dir.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import * as timers from "../utils/sleep.js";
 
 type DoctorMaintenance = NonNullable<
   Awaited<ReturnType<typeof import("./doctor-maintenance.js").beginDoctorMaintenance>>
 >;
+
+export function mockDoctorMaintenancePollClock(startMs = 0) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+  let elapsedMs = startMs;
+  vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
+
+  const sleep = timers.sleep;
+  let nextPoll = createDeferredCore<number>();
+  vi.spyOn(timers, "sleep").mockImplementation((ms, signal) => {
+    const waiting = sleep(ms, signal);
+    nextPoll.resolve(ms);
+    return waiting;
+  });
+
+  return async (result: Promise<unknown>, ms = elapsedMs) => {
+    const finished = result.then(() => undefined);
+    const delay = await Promise.race([nextPoll.promise, finished]);
+    if (delay === undefined) {
+      return;
+    }
+    nextPoll = createDeferredCore<number>();
+    elapsedMs = ms;
+    await vi.advanceTimersByTimeAsync(delay);
+    await Promise.race([nextPoll.promise, finished]);
+  };
+}
 
 export function createDoctorMaintenanceFixture(overrides: Partial<DoctorMaintenance> = {}) {
   return {
@@ -23,7 +51,6 @@ export function createDoctorMaintenanceFixture(overrides: Partial<DoctorMaintena
   } satisfies DoctorMaintenance;
 }
 
-/** Synthetic services keep native lifecycle locks in their owned fixture root. */
 export function useDoctorMaintenanceRuntimeDirectory(createDirectory: () => string) {
   aroundEach((runTest) => {
     const directory = createDirectory();
@@ -72,7 +99,6 @@ export function stoppedSystemdBinding(onPassiveRead: () => void): SystemdService
         }
       } else if (args[0] === "get-property") {
         const assertRead = inspection?.assertReadCurrent ?? inspection?.assertCurrent;
-        // The native peer checks custody around each individual property read.
         return args.slice(4).map((name) => {
           assertRead?.();
           onPassiveRead();

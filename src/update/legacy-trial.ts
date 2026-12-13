@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { sendUpdateResultTelemetry } from "../infra/update-result-telemetry.js";
@@ -50,7 +51,6 @@ async function matchesSelectedRelease(root: string, target: string, prefix: stri
   );
 }
 
-/** Called only inside the candidate daemon command's already-admitted executor grant. */
 export async function prepareLegacyTrialRun(
   runId: string,
   root: string,
@@ -106,7 +106,6 @@ export async function captureLegacyTrial(
   return trial;
 }
 
-/** Core readiness ends only the legacy trial this Gateway actually runs, without opening history. */
 export async function disarmLegacyTrial(
   root: string | null,
   buildId: string | null,
@@ -131,10 +130,7 @@ export async function disarmLegacyTrial(
   return receipt;
 }
 
-export async function recoverLegacyTrialRun(
-  receipt: LegacyTrialReceipt,
-  onCompleted: (runId: string) => void,
-): Promise<boolean> {
+export async function recoverLegacyTrialRun(receipt: LegacyTrialReceipt): Promise<boolean> {
   const context = captureOpenClawStateWorkerContext();
   const result = await persistInterruptedUpdateObservationAsync(context, {
     legacyReady: receipt,
@@ -153,8 +149,8 @@ export async function recoverLegacyTrialRun(
   if (result?.updateResult) {
     void sendUpdateResultTelemetry(result.updateResult, { env: context.environment });
   }
-  if (result?.run) {
-    onCompleted(result.run.runId);
+  if (result?.run && !result.retry) {
+    wakeUpdateRunWatcher(result.run.runId);
   }
   return result !== undefined && !result.retry;
 }

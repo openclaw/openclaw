@@ -18,7 +18,7 @@ it.each([false, true])(
 
     // This entry owns both global source counting and the shrink-only budget check.
     expect(commands).toContainEqual(
-      expect.objectContaining({ args: ["check:max-lines-ratchet", "--base", "HEAD"] }),
+      expect.objectContaining({ args: ["check:env-var-count", "--base", "HEAD"] }),
     );
     const lintCommands = commands.filter(
       (command) => command.args[0] === "lint:core" || command.args[0] === "scripts/run-oxlint.mjs",

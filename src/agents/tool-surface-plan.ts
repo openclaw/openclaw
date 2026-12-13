@@ -1,32 +1,28 @@
-import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { getActiveAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
-import {
-  applyCodeModeCatalog,
-  isCodeModeEngagedForModel,
-  resolveCodeModeConfig,
-} from "./code-mode.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
+import { applyCodeModeCatalog } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
-import { normalizeToolPolicyName, readToolAllowlistIntersection } from "./tool-policy-shared.js";
+import type { AgentRuntimePlan } from "./runtime-plan/types.js";
 import type { ToolSearchConfig } from "./tool-search-protocol.js";
-import {
-  applyToolSchemaDirectoryCatalog,
-  applyToolSearchCatalog,
-  resolveToolSearchConfig,
-} from "./tool-search.js";
+import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
+import type { AnyAgentTool } from "./tools/common.js";
 
 export type AgentToolSurfacePlanParams = {
+  runtimePlan?: Pick<AgentRuntimePlan, "modelProfile">;
   config?: OpenClawConfig;
   agentId?: string;
   sessionKey?: string;
   forceDirectMessageTool: boolean;
-  model?: { api?: string; compat?: unknown; toolSearchMode?: "tools" | false };
+  model?: { id?: string; api?: string; compat?: unknown; toolSearchMode?: "tools" | false };
   modelProvider?: string;
   modelId?: string;
   codeModeOverride?: boolean | "auto";
   disableToolSearch?: true;
+  memoryFlushDispatcher?: "tool-search" | "code-mode";
   toolsEnabled: boolean;
   disableTools?: boolean;
   isRawModelRun: boolean;
@@ -34,30 +30,13 @@ export type AgentToolSurfacePlanParams = {
   trigger?: EmbeddedRunTrigger;
 };
 
-export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) {
-  const restrictions = params.toolsAllow
-    ? (readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow])
-    : [];
-  // Private completion replies have one message capability. Ordinary forced
-  // delivery keeps message direct while other tools can still use discovery.
-  const completionPrivateMessageOnly =
-    params.forceDirectMessageTool &&
-    restrictions.some(
-      (allow) => allow.length === 1 && normalizeToolPolicyName(allow[0] ?? "") === "message",
-    );
-  const codeModeConfig = resolveCodeModeConfig(
-    params.config,
-    params.agentId,
-    params.modelProvider && params.modelId
-      ? { provider: params.modelProvider, modelId: params.modelId }
-      : undefined,
-  );
-  codeModeConfig.enabled = params.codeModeOverride ?? codeModeConfig.enabled;
-  // Select before overlay cloning; cloning source config first loses snapshot identity and can
-  // reintroduce unresolved SecretRefs into plugin tool factories.
+export function selectAgentToolSurfaceRuntimeConfig(
+  params: AgentToolSurfacePlanParams,
+  privateMessageOnly: boolean,
+) {
   const runtimeConfig = selectLiveRuntimeConfig(params.config);
   const selectedToolConfig: OpenClawConfig | undefined =
-    completionPrivateMessageOnly ||
+    privateMessageOnly ||
     runtimeConfig?.tools?.toolSearch !== undefined ||
     (params.model?.toolSearchMode !== "tools" &&
       !isLocalModelLeanEnabled({ ...params, config: runtimeConfig }))
@@ -69,57 +48,66 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
             toolSearch: { enabled: true, mode: "tools", searchDefaultLimit: 5, maxSearchLimit: 10 },
           },
         };
-  // Apply restrictions after snapshot selection so config rebinding cannot
-  // restore discovery for direct-tool or persistence-only turns.
-  const isMemoryFlushRun = params.trigger === "memory";
-  const toolSearchRuntimeConfig =
-    params.disableToolSearch || isMemoryFlushRun
-      ? {
-          ...selectedToolConfig,
-          tools: { ...selectedToolConfig?.tools, toolSearch: false as const },
-        }
-      : selectedToolConfig;
-  const toolSearchConfig = resolveToolSearchConfig(toolSearchRuntimeConfig);
-  const toolsAvailable =
-    params.toolsEnabled &&
-    !isMemoryFlushRun &&
-    getActiveAgentRingZeroTools().length === 0 &&
-    params.disableTools !== true &&
-    !params.isRawModelRun &&
-    restrictions.every((allow) => allow.length > 0) &&
-    !completionPrivateMessageOnly;
-  const codeModeControlsEnabled =
-    toolsAvailable && isCodeModeEngagedForModel(codeModeConfig, params.model);
-  const toolSearchControlsEnabled =
-    toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
-  return {
-    codeModeConfig,
-    codeModeControlsEnabled,
-    toolSearchControlsEnabled,
-    toolSearchConfig,
-    toolSearchRuntimeConfig,
-  };
+  return { runtimeConfig, selectedToolConfig };
 }
 
-/** Only resolved presentation facts cross a placement boundary; runtime config stays on its owner. */
-export function prepareAgentToolSurfacePresentation(
-  params: AgentToolSurfacePlanParams,
-): AgentToolSurfacePresentation {
-  const plan = resolveAgentToolSurfacePlan(params);
-  return {
-    codeMode: { ...plan.codeModeConfig, enabled: plan.codeModeControlsEnabled },
-    toolSearch: { ...plan.toolSearchConfig, enabled: plan.toolSearchControlsEnabled },
-    toolSearchDirectoryLean: isLocalModelLeanEnabled(params),
-    forceDirectMessageTool: params.forceDirectMessageTool,
-  };
+const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 13_000;
+const log = createSubsystemLogger("agents/tool-surface");
+let lastOverBudgetWarning: string | undefined;
+
+function selectAlwaysLoadedPluginToolNames(tools: readonly AnyAgentTool[]): string[] {
+  const requests = new Map<string, { name: string; bytes: number; rank: number }[]>();
+  for (const tool of tools) {
+    const meta = getPluginToolMeta(tool);
+    if (meta?.alwaysLoadedRank !== undefined) {
+      const { name, description, parameters } = tool;
+      const bytes = Buffer.byteLength(JSON.stringify({ name, description, parameters }));
+      const request = { name, bytes, rank: meta.alwaysLoadedRank };
+      requests.set(meta.pluginId, [...(requests.get(meta.pluginId) ?? []), request]);
+    }
+  }
+  const queues = [...requests]
+    .map(([pluginId, queue]) => ({
+      pluginId,
+      queue: queue.toSorted((a, b) => a.rank - b.rank),
+      bytes: queue.reduce((sum, request) => sum + request.bytes, 0),
+    }))
+    .toSorted((a, b) => a.bytes - b.bytes || (a.pluginId < b.pluginId ? -1 : 1));
+  const loaded: string[] = [];
+  const skipped: { name: string; bytes: number }[] = [];
+  let remaining = PLUGIN_ALWAYS_LOADED_TOOL_BYTES;
+  for (const [index, { queue }] of queues.entries()) {
+    let share = remaining / (queues.length - index);
+    for (const request of queue) {
+      if (request.bytes <= share) {
+        share -= request.bytes;
+        remaining -= request.bytes;
+        loaded.push(request.name);
+      } else {
+        skipped.push(request);
+      }
+    }
+  }
+  const deferred: string[] = [];
+  for (const request of skipped) {
+    if (request.bytes <= remaining) {
+      remaining -= request.bytes;
+      loaded.push(request.name);
+    } else {
+      deferred.push(request.name);
+    }
+  }
+  const warning = deferred.join(", ");
+  if (warning && warning !== lastOverBudgetWarning) {
+    lastOverBudgetWarning = warning;
+    log.warn(`Plugin tools over the always-loaded budget stay deferred and searchable: ${warning}`);
+  }
+  return loaded;
 }
 
 type CodeModeCatalogParams = Parameters<typeof applyCodeModeCatalog>[0];
 type ApplyAgentToolSurfaceCatalogParams = Omit<CodeModeCatalogParams, "directToolNames"> & {
   model?: AgentToolSurfacePlanParams["model"];
-  /** Required key (may be undefined for a config-less run): the tool-search
-   * branches resolve their mode from this, so omitting it would silently
-   * downgrade the run to schema defaults. */
   toolSearchRuntimeConfig: OpenClawConfig | undefined;
   codeModeControlsEnabled: boolean;
   toolSearchConfig: ToolSearchConfig;
@@ -132,25 +120,34 @@ export function applyAgentToolSurfaceCatalog({
   model,
   ...catalogParams
 }: ApplyAgentToolSurfaceCatalogParams) {
-  // Reply delivery changes per turn; keep an authorized message tool visible
-  // throughout the conversation instead of changing the provider's tool prefix.
   const applyCatalog = codeModeControlsEnabled
     ? applyCodeModeCatalog
     : toolSearchConfig.mode === "directory"
       ? applyToolSchemaDirectoryCatalog
       : applyToolSearchCatalog;
-  const directToolNames = ["message", "progress_card"];
+  const directToolNames = codeModeControlsEnabled ? ["message"] : ["message", "progress_card"];
+  if (!codeModeControlsEnabled && catalogParams.config?.tools?.toolSearch === undefined) {
+    if (
+      catalogParams.tools.some(
+        (tool) => tool.name === "web_search" && isAgentToolExecutionAvailable(tool),
+      )
+    ) {
+      directToolNames.push("web_search");
+    }
+    if (model?.api === "ollama" && model.toolSearchMode === "tools") {
+      directToolNames.push("web_fetch", "memory_search", "memory_get");
+    }
+  }
   if (
-    !codeModeControlsEnabled &&
-    catalogParams.config?.tools?.toolSearch === undefined &&
-    model?.api === "ollama" &&
-    model.toolSearchMode === "tools"
+    codeModeControlsEnabled ||
+    (toolSearchConfig.enabled && !toolSearchConfig.include && !toolSearchConfig.exclude)
   ) {
-    directToolNames.push("web_search", "web_fetch", "memory_search", "memory_get");
+    directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
   }
   return applyCatalog({
     ...catalogParams,
     config: codeModeControlsEnabled ? catalogParams.config : toolSearchRuntimeConfig,
+    toolSearchConfig,
     directToolNames,
   });
 }

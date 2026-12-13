@@ -4,13 +4,11 @@ import {
   splitSystemPromptCacheBoundary,
 } from "@openclaw/ai/internal/shared";
 import { getPublishedRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
-import { isCompactionReplayCheckpoint } from "@openclaw/ai/transports";
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { ContextEnginePromptCacheObservationChange as PromptCacheChange } from "../../context-engine/types.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import type { Message } from "../../llm/types.js";
-import type { AgentMessage } from "../runtime/index.js";
 import type { NormalizedUsage } from "../usage.js";
 import { log } from "./logger.js";
 import {
@@ -25,12 +23,13 @@ import {
 import {
   describeHistoryChange,
   fingerprintMessage,
+  sameHistoryFingerprint,
   type PromptHistoryFingerprint,
 } from "./prompt-cache-history.js";
 import { describeProviderPrefix } from "./prompt-cache-provider-prefix.js";
 import type { ProviderPromptState } from "./provider-prompt-state.js";
 
-type PromptHistoryRewriteReason = "compaction" | "pruning" | "runtimeContextCarrier";
+type PromptHistoryRewriteReason = "compaction" | "pruning";
 type PromptCacheIdentity = { sessionId: string; promptCacheKey?: string; sessionKey?: string };
 
 export type { PromptCacheChange };
@@ -50,7 +49,6 @@ type PromptCacheSnapshot = {
   transport?: string;
   systemPromptDigest: string;
   systemPromptSections?: PromptSectionDigests;
-  /** Digest of the volatile suffix below the cache boundary; undefined when the prompt has none. */
   systemPromptSuffixDigest?: string;
   systemPromptSuffixSections?: PromptSectionDigests;
   toolDigest: string;
@@ -63,43 +61,30 @@ type PromptCacheTracker = {
   sessionKey?: string;
   history: PromptHistoryFingerprint[];
   historyBytes: number;
-  runtimeContextCarrierPositions: number[];
-  removedRuntimeContextKeys?: Set<string>;
   declaredRewrites?: Set<PromptHistoryRewriteReason>;
   snapshot: PromptCacheSnapshot;
   lastCacheRead: number | null;
-  /** Missing usage must not bind an older hit to a new request fingerprint. */
   lastCacheReadSnapshot?: PromptCacheSnapshot;
   lastProviderPrompt?: ProviderPromptState["lastAttempt"];
+  requestCacheKeyPresent?: boolean;
   requestedAt: number;
   pendingChanges: PromptCacheChange[] | null;
   unmeasuredChanges?: PromptCacheChange[] | null;
-  /** The session tool pin changed the tool block on purpose before the next request. */
   toolPinChanged?: boolean;
-  /** The session system-prompt series rebuilt at an allowed point before the next request. */
   systemPromptRebuilt?: boolean;
 };
 
-// Private, bounded before-images allow fact parsing to stay off the ordinary request path.
-// Weak keys follow the existing snapshot lifecycle (current + last measured, max 512 trackers).
-// Never attach text to the snapshots delivered to tracing/context-engine consumers.
 const promptFactSources = new WeakMap<PromptCacheSnapshot, string>();
 const toolFactSources = new WeakMap<
   readonly PromptCacheToolSnapshot[],
   Map<PromptCacheToolSnapshot, string>
 >();
-// Conversion precedes observation, including the first request. Weak keys carry only
-// removed-carrier identities to that exact request without retaining its payload.
-// Null records a conversion with no removals; absence cannot explain a history edit.
-const runtimeContextRemovals = new WeakMap<readonly Message[], readonly string[] | null>();
 const MAX_PROMPT_FACT_SOURCE_CHARS = 32_768;
 const MAX_TOOL_FACT_SOURCE_CHARS = 16_384;
 const trackers = new Map<string, PromptCacheTracker>();
-// Budget UTF-16 diagnostic strings plus container overhead, not conversation payloads.
 const MAX_HISTORY_BYTES = 16 * 1024 * 1024;
 let retainedHistoryBytes = 0;
 
-/** Retired session IDs cannot reuse their cross-turn diagnostic baselines. */
 export function clearPromptCacheObservations(sessionId?: string): void {
   if (sessionId === undefined) {
     trackers.clear();
@@ -115,7 +100,21 @@ export function clearPromptCacheObservations(sessionId?: string): void {
 }
 registerSessionResourceCleanup(clearPromptCacheObservations);
 
-// Unpublished provider declarations retain their existing identity contract.
+export function readLastPromptCacheKeyFact(sessionKey: string) {
+  const chat = sessionKey.trim();
+  let last: PromptCacheTracker | undefined;
+  for (const tracker of trackers.values()) {
+    if (tracker.sessionKey === chat) {
+      last = tracker;
+    }
+  }
+  if (last?.requestCacheKeyPresent === undefined) {
+    return undefined;
+  }
+  const { provider, modelId, modelApi } = last.snapshot;
+  return { provider, modelId, modelApi, cacheKeyPresent: last.requestCacheKeyPresent };
+}
+
 const toolSchemaFingerprints = new WeakMap<object, string>();
 const MAX_TRACKERS = 512;
 const historyRewriteWarnings = createDedupeCache({ ttlMs: 0, maxSize: MAX_TRACKERS });
@@ -125,7 +124,6 @@ const MIN_CACHE_BREAK_TOKEN_DROP = 1_000;
 const MAX_STABLE_CACHE_READ_RATIO = 0.95;
 
 function buildTrackerKey(params: PromptCacheIdentity): string {
-  // Background reviews share provider affinity, but never diagnostic request ownership.
   return JSON.stringify([
     params.sessionId,
     params.promptCacheKey?.trim() || params.sessionKey?.trim() || params.sessionId,
@@ -156,9 +154,6 @@ function diffSnapshots(
       });
     }
   }
-  // OpenAI Responses routes send the suffix inline in `instructions`, so a
-  // suffix change re-caches from that point; Anthropic-style checkpoints lose
-  // the later conversation checkpoint. Track it separately from the prefix.
   for (const [code, detail] of [
     ["systemPrompt", "system prompt digest changed"],
     ["systemPromptSuffix", "system prompt suffix digest changed"],
@@ -229,11 +224,23 @@ export function collectPromptCacheTools(
   return sorted;
 }
 
-// Every session pins its tool block and system prompt on every route. Within one session the
-// bytes before the newest message change only at an allowed rebuild point: a model, transport or
-// retention change, a declared system-prompt rebuild (compaction, reset, route switch) or a
-// declared tool-pin extension. Tests assert this (OPENCLAW_PROMPT_CACHE_ASSERT=1, the test-suite
-// default); production warns once per session and component.
+function findHistoryRewrite(
+  previous: PromptCacheTracker,
+  history: PromptHistoryFingerprint[],
+  divergence: number,
+): PromptCacheChange | undefined {
+  for (let index = divergence; index < previous.history.length; index++) {
+    const before = previous.history[index]!;
+    const after = history[index];
+    if (!after || !sameHistoryFingerprint(before, after)) {
+      return {
+        code: "historyRewrite",
+        detail: `message ${index} (${after?.role ?? before.role}) differs from the previous request; history must be append-only; ${describeHistoryChange(before, after)}`,
+      };
+    }
+  }
+  return undefined;
+}
 
 export function beginPromptCacheObservation(
   params: PromptCacheIdentity & {
@@ -246,28 +253,11 @@ export function beginPromptCacheObservation(
     systemPrompt: string;
     tools: readonly PromptCacheToolSnapshot[];
     messages: readonly Message[];
-    /** Turn attribution for diagnostics, such as the trigger and input provenance. */
     turn?: string;
   },
 ) {
   const key = buildTrackerKey(params);
   const previous = trackers.get(key);
-  const removedRuntimeContextKeys = runtimeContextRemovals.get(params.messages);
-  const runtimeContextCarrierPositions = params.messages.flatMap((message, index) =>
-    message.role === "user" && message.runtimeContextCarrier ? [index] : [],
-  );
-  if (
-    previous &&
-    removedRuntimeContextKeys !== undefined &&
-    (removedRuntimeContextKeys?.some(
-      (removedKey) => !previous.removedRuntimeContextKeys?.has(removedKey),
-    ) ||
-      previous.runtimeContextCarrierPositions.some(
-        (position, index) => runtimeContextCarrierPositions[index] !== position,
-      ))
-  ) {
-    (previous.declaredRewrites ??= new Set()).add("runtimeContextCarrier");
-  }
   const requestedAt = Date.now();
   const tools = sortPromptCacheToolsByName(params.tools);
   const descriptions = toolFactSources.get(params.tools);
@@ -315,8 +305,6 @@ export function beginPromptCacheObservation(
       previous && previous.snapshot.systemPromptSuffixDigest === systemPromptSuffixDigest
         ? promptFactSources.get(previous.snapshot)
         : undefined;
-    // Detach the bounded suffix from a potentially much larger stable-prefix string.
-    // UTF-16 preserves exact code units, including unpaired surrogates.
     promptFactSources.set(snapshot, retained ?? Buffer.from(suffix, "utf16le").toString("utf16le"));
   }
   let history = previous?.history ?? [];
@@ -326,7 +314,6 @@ export function beginPromptCacheObservation(
     historyBytes +=
       256 + 2 * (fingerprint.packed.length + fingerprint.layout.length + fingerprint.role.length);
     if (fingerprint !== history[index]) {
-      // Copy before changing the baseline used by divergence diagnostics.
       history = history === previous?.history ? history.slice() : history;
       history[index] = fingerprint;
     }
@@ -335,7 +322,6 @@ export function beginPromptCacheObservation(
     history = history.slice(0, params.messages.length);
   }
   if (history !== previous?.history) {
-    // Worker transfer copies layout strings; unchanged histories already share them.
     const layouts = new Map<string, string>();
     for (const fingerprint of history) {
       const shared = layouts.get(fingerprint.layout);
@@ -346,8 +332,6 @@ export function beginPromptCacheObservation(
       }
     }
   }
-  // Enforcement compares only this request with the previous one; carried changes stay
-  // attribution evidence for a later measured cache drop.
   const immediate = (previous && diffSnapshots(previous.snapshot, snapshot)) || [];
   const changes = previous
     ? [
@@ -361,22 +345,6 @@ export function beginPromptCacheObservation(
   for (const code of previous?.declaredRewrites ?? []) {
     changes.push({ code, detail: `${code} changed provider history` });
   }
-  // Server-side compaction returns its checkpoint on a new reply. From the next request on, the
-  // transport sends that checkpoint in place of the history it summarized: a compaction rebuild.
-  if (
-    previous &&
-    params.messages
-      .slice(previous.history.length)
-      .some(
-        (message) =>
-          message.role === "assistant" && isCompactionReplayCheckpoint(message.providerReplay),
-      )
-  ) {
-    changes.push({
-      code: "compaction",
-      detail: "provider compaction checkpoint replaced earlier history",
-    });
-  }
   const restarted = immediate.some(
     ({ code }) => code === "model" || code === "transport" || code === "cacheRetention",
   );
@@ -384,12 +352,9 @@ export function beginPromptCacheObservation(
     ? previous.history.findIndex((message, index) => message !== history[index])
     : -1;
   const violation =
-    divergence < 0 || restarted || previous?.declaredRewrites?.size
-      ? undefined
-      : {
-          code: "historyRewrite" as const,
-          detail: `message ${divergence} (${history[divergence]?.role ?? previous!.history[divergence]!.role}) differs from the previous request; history must be append-only; ${describeHistoryChange(previous!.history[divergence]!, history[divergence])}`,
-        };
+    previous && divergence >= 0 && !restarted && !previous.declaredRewrites?.size
+      ? findHistoryRewrite(previous, history, divergence)
+      : undefined;
   if (violation) {
     changes.push(violation);
   }
@@ -399,11 +364,6 @@ export function beginPromptCacheObservation(
     sessionKey: params.sessionKey?.trim(),
     history,
     historyBytes,
-    // Projection facts follow this exact baseline through attempt teardown and eviction.
-    runtimeContextCarrierPositions,
-    removedRuntimeContextKeys: removedRuntimeContextKeys
-      ? new Set(removedRuntimeContextKeys)
-      : previous?.removedRuntimeContextKeys,
     snapshot,
     lastCacheRead: previous?.lastCacheRead ?? null,
     lastCacheReadSnapshot: previous?.lastCacheReadSnapshot,
@@ -458,7 +418,6 @@ export function beginPromptCacheObservation(
   };
 }
 
-/** Session projections are shared; each cache-affinity baseline consumes a declaration once. */
 function markSessionTrackers(
   params: PromptCacheIdentity,
   mark: (tracker: PromptCacheTracker) => void,
@@ -481,24 +440,12 @@ export function declarePromptHistoryRewrite(
   });
 }
 
-/** Capture projection facts even before the first observation baseline exists. */
-export function recordRuntimeContextProjection(
-  removed: readonly AgentMessage[] | undefined,
-  converted: readonly Message[],
-): void {
-  runtimeContextRemovals.set(
-    converted,
-    removed?.map((message, index) => `${index}:${message.timestamp}`) ?? null,
-  );
-}
-
 export function declarePromptToolPin(params: PromptCacheIdentity): void {
   markSessionTrackers(params, (tracker) => {
     tracker.toolPinChanged = true;
   });
 }
 
-/** The session system-prompt series rebuilt at an allowed point; its next request may differ. */
 export function declarePromptSystemPromptRebuild(params: PromptCacheIdentity): void {
   markSessionTrackers(params, (tracker) => {
     tracker.systemPromptRebuilt = true;
@@ -583,12 +530,12 @@ export function completePromptCacheObservation(
   if (!tracker) {
     return null;
   }
+  tracker.requestCacheKeyPresent = params.providerPrompt?.wire?.cacheKeyPresent;
   const changes = tracker.pendingChanges;
   tracker.pendingChanges = null;
 
   const cacheRead = params.usage?.cacheRead;
   if (params.usage?.cacheTelemetry?.state === "unavailable" || cacheRead === undefined) {
-    // Keep cause evidence paired with the last measured cache hit, not a usage-less request.
     tracker.unmeasuredChanges = changes;
     return null;
   }

@@ -243,12 +243,13 @@ export function rewriteStandaloneImports({
           node.source.type === "Identifier"
             ? (bindings ??= createStandaloneLexicalBindings(ast)).constantString(node.source)
             : undefined;
+        // Property narrowing ends at the thunk, so restate that the specifier is a string.
         const witness =
-          specifier === undefined
-            ? contents.slice(node.start, node.end)
-            : contents.slice(node.start, node.source.start) +
-              JSON.stringify(specifier) +
-              contents.slice(node.source.end, node.end);
+          contents.slice(node.start, node.source.start) +
+          (specifier === undefined
+            ? `(${contents.slice(node.source.start, node.source.end)}) as string`
+            : JSON.stringify(specifier)) +
+          contents.slice(node.source.end, node.end);
         edits.push([
           node.end - 1,
           node.end - 1,

@@ -6,13 +6,19 @@ import { createIntersectionObserver, createResizeObserver } from "../lib/reactiv
 import { sharedPluginsProjection } from "../lib/reactive/shared-application-projections.ts";
 import { ContentPresentation } from "../lib/solid/presentation.ts";
 import { CustomPluginUiDisabled } from "./control-ui-disabled.solid.tsx";
-import { PluginContribution } from "./control-ui-view.solid.tsx";
+import { PluginView } from "./control-ui-view.solid.tsx";
 
 const NativeTemplateReview = lazy(() => import("../pages/templates/creator-inline-review.tsx"), {
   export: "TemplateCreatorInlineReview",
 });
 
-/** Rows own only a small placeholder offscreen, never a parked plugin/component cache. */
+function summaryFallback(summary: string) {
+  return (target: HTMLElement) => {
+    const text = target.appendChild(document.createTextNode(summary));
+    return () => text.remove();
+  };
+}
+
 export function PluginInlineView(props: {
   block: PluginInlineViewBlock;
   sessionKey: string;
@@ -24,12 +30,10 @@ export function PluginInlineView(props: {
   const [near, setNear] = createSignal(false);
   const [height, setHeight] = createSignal(160);
   const contentPresented = useContext(ContentPresentation);
-  // Retained rows can hide and resume without changing their prepared props.
   const active = () => near() && props.presented !== false && contentPresented();
   let root!: HTMLDivElement;
   createIntersectionObserver(
     () => [root],
-    // Scrolling can queue offscreen and onscreen entries in one native delivery.
     (entries) => setNear(entries.at(-1)?.isIntersecting === true),
     { rootMargin: "400px 0px" },
   );
@@ -59,6 +63,7 @@ export function PluginInlineView(props: {
   const notice = () => (
     <div class="card" role="status">
       <strong>{runtime?.read().inlineViewLabel(key()) ?? props.block.viewId}</strong>
+      <p>{props.block.summary}</p>
       <p class="muted">
         {t(status() === "loading" ? "pluginUi.inlineLoading" : "pluginUi.inlineUnavailable")}
       </p>
@@ -68,6 +73,8 @@ export function PluginInlineView(props: {
   return (
     <div
       class="chat-plugin-inline-view"
+      role="group"
+      aria-label={props.block.summary}
       data-plugin-inline-view={props.block.toolCallId}
       ref={(element) => {
         root = element;
@@ -79,7 +86,8 @@ export function PluginInlineView(props: {
           when={nativeTemplate() && app}
           fallback={
             <Show when={status() === "ok"} fallback={notice()}>
-              <PluginContribution
+              <PluginView
+                mountDefaultView={summaryFallback(props.block.summary)}
                 kind="inlineViews"
                 contributionKey={key()}
                 props={{
@@ -89,7 +97,6 @@ export function PluginInlineView(props: {
                   sessionKey: props.sessionKey,
                   agentId: props.agentId,
                 }}
-                fallback={notice}
               />
             </Show>
           }

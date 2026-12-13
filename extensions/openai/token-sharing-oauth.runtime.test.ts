@@ -93,6 +93,7 @@ function context(overrides: Partial<ProviderAuthContext> = {}): ProviderAuthCont
     signal: callbackOwner.signal,
     prompter: {
       note: vi.fn(async () => undefined),
+      text: vi.fn(() => new Promise<string>(() => {})),
       select: vi.fn(async ({ initialValue }: { initialValue: string }) => initialValue),
     },
     existingProfiles: [
@@ -109,7 +110,6 @@ function context(overrides: Partial<ProviderAuthContext> = {}): ProviderAuthCont
       for (const id of callbackClientIds) {
         callback.searchParams.append("client_id", id);
       }
-      // SSH forwards commonly target IPv4 even when localhost resolves to IPv6 first.
       callback.hostname = "127.0.0.1";
       callbackResponse = fetch(callback);
       void callbackResponse.catch((error: unknown) => callbackOwner.abort(error));
@@ -189,6 +189,41 @@ afterEach(async () => {
 });
 
 describe("ChatGPT token-sharing authorization", () => {
+  it("completes local sign-in with a pasted redirect and no loopback request", async () => {
+    const ctx = context({
+      openUrl: async (url) => {
+        authorization = new URL(url);
+      },
+    });
+    ctx.prompter.text = vi.fn(async () => {
+      const callback = new URL(authorization.searchParams.get("redirect_uri")!);
+      callback.searchParams.set("state", authorization.searchParams.get("state")!);
+      callback.searchParams.set("code", "pasted-code");
+      return callback.href;
+    });
+    const result = await loginTokenSharing(ctx);
+    expect(result.profiles).toHaveLength(1);
+    expect(result.profiles[0]?.credential).toMatchObject({
+      access: "opaque-test-access",
+      authFlow: TOKEN_SHARING_AUTH_FLOW,
+    });
+    expect(ctx.prompter.text).toHaveBeenCalledOnce();
+    expect(callbackResponse).toBeUndefined();
+    expect(exchangeForm().get("code")).toBe("pasted-code");
+  });
+
+  it("aborts the open paste prompt when the local listener completes", async () => {
+    const ctx = context();
+    let promptSignal: AbortSignal | undefined;
+    ctx.prompter.text = vi.fn(({ signal }) => {
+      promptSignal = signal;
+      return new Promise<string>(() => {});
+    });
+    await expectConnected(await loginTokenSharing(ctx));
+    expect(ctx.prompter.text).toHaveBeenCalledOnce();
+    expect(promptSignal?.aborted).toBe(true);
+  });
+
   it.each([
     { name: "delayed response", exp: 1_800_003_600, ttl: 3600, expected: 1_800_003_600_000 },
     { name: "shorter relative lifetime", exp: 1_800_003_600, ttl: 60, expected: 1_800_000_720_000 },
@@ -229,7 +264,6 @@ describe("ChatGPT token-sharing authorization", () => {
     };
     ctx.prompter.openUrl = ctx.openUrl;
     ctx.prompter.note = vi.fn(async (message) => {
-      // WizardSession attaches a queued external URL to the next emitted step.
       expect(pendingUrl).toBeDefined();
       expect(message).not.toContain(pendingUrl!);
       const { port } = new URL(new URL(pendingUrl!).searchParams.get("redirect_uri")!);
@@ -240,7 +274,6 @@ describe("ChatGPT token-sharing authorization", () => {
   });
 
   it("signs in on a free callback port while another app holds 8080", async () => {
-    // The sign-in once fixed its callback to 8080. An already busy 8080 is the same case.
     const occupant = createServer((_request, response) => response.end("other app"));
     await new Promise<void>((resolve) => {
       occupant.once("error", () => resolve());
@@ -505,7 +538,6 @@ describe("ChatGPT token-sharing authorization", () => {
         ...(replacement ? { refresh_token: replacement } : {}),
         ...(scope === undefined ? {} : { scope }),
       });
-      // Existing SIWC profiles may retain the verified token without its email metadata.
       const refreshed = await refreshTokenSharingCredential({ ...credential, email: undefined });
       expect(Object.fromEntries(request.mock.calls[0]![0].init.body)).toEqual({
         grant_type: "refresh_token",

@@ -8,9 +8,9 @@ import {
   projectAgentToolActivity,
 } from "../../../../src/infra/agent-activity-events.js";
 import { jsonUtf8Bytes } from "../../../../src/infra/json-utf8-bytes.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
-import type { ChatHistoryResponse, ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import type { ChatHistoryDeltaResult, ChatHistoryResult } from "./chat-history-snapshot.ts";
 import {
   activeHistory,
   createState,
@@ -26,6 +26,7 @@ import {
   type TestState,
 } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { makeRequestMock } from "./chat-host.test-support.ts";
 import {
   admitChatSubmission,
   readChatSessionProjectionScope,
@@ -577,6 +578,71 @@ it("preserves independent unkeyed preamble occurrences through steer then histor
 });
 
 it.each([
+  { seq: 6, eventSeq: 30, visible: 1 },
+  { seq: 8, eventSeq: 32, visible: 2 },
+  { seq: 1, eventSeq: 32, visible: 2 },
+])(
+  "retires only live text covered by history (source $seq, connection $eventSeq)",
+  async ({ seq, eventSeq, visible }) => {
+    const runId = "active-run";
+    const saved = message("assistant", "Same answer.", { id: "saved", seq: 2, runId });
+    const result = activeSnapshot(runId, "", [saved]);
+    result.inFlightRun!.textThroughEventSeq = 31;
+    const { state, response, request } = delayed(result);
+    request
+      .mockReturnValueOnce(response.promise)
+      .mockRejectedValue(new Error("History is offline"));
+    state.chatRunId = runId;
+    const loading = loadChatHistory(state);
+    emit(
+      state,
+      runId,
+      { state: "delta", seq, replace: true, message: message("assistant", "Same answer.") },
+      eventSeq,
+    );
+    response.resolve(result);
+    await loading;
+    expect(state.chatMessages).toEqual([saved]);
+    expect(renderedText(state)).toEqual(Array.from({ length: visible }, () => "Same answer."));
+    assistant(state, runId, "New reply.", { seq: 9, replace: true });
+    expect(renderedText(state)).toEqual(["Same answer.", "New reply."]);
+  },
+);
+
+it("preserves a replacement execution whose first delta arrives after history returns", async () => {
+  const runId = "reused-source";
+  const text = "Same answer.";
+  const result = activeSnapshot(runId, "", [
+    message("assistant", text, { id: "saved", seq: 2, runId }),
+  ]);
+  result.inFlightRun!.textThroughEventSeq = 31;
+  const { state, response } = delayed(result);
+  state.chatRunId = runId;
+  const preparing = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const progress = await import("./chat-history-progress.ts");
+  const restore = progress.prepareHistoryStream;
+  using held = vi.spyOn(progress, "prepareHistoryStream");
+  held.mockImplementationOnce(async (...args) => {
+    preparing.resolve();
+    await resume.promise;
+    return restore(...args);
+  });
+  const pending = loadChatHistory(state);
+  response.resolve(result);
+  await preparing.promise;
+  emit(
+    state,
+    runId,
+    { state: "delta", seq: 1, replace: true, message: message("assistant", text) },
+    32,
+  );
+  resume.resolve();
+  await pending;
+  expect(renderedText(state)).toEqual([text, text]);
+});
+
+it.each([
   ["missed replacement", "", "Saved.", "New.", true],
   ["shorter replacement", "Same.\n\nSame.", "Same.\n\nSame.", "Same.", true],
   ["ordered live baseline", "Buffered. And live.", undefined, "Buffered.", false],
@@ -653,28 +719,45 @@ it("retains newer live startup progress through delayed history", async () => {
 });
 
 describe("chat history run ownership recovery", () => {
-  it("retires a stale run from a fresh idle delta after another run completed", async () => {
-    const initial = activeHistory("run-missed-terminal");
-    initial.sessionInfo!.sessionId = "same-session";
-    initial.deltaCursor = "before-completion";
-    const sessionInfo = {
-      ...initial.sessionInfo!,
-      hasActiveRun: false,
-      activeRunIds: [],
-      lastRunId: "run-completed-later",
-      status: "done" as const,
+  function idleHistory(lastRunId: string, sessionId = "same-session"): ChatHistoryResult {
+    return {
+      messages: [],
+      sessionInfo: {
+        key: "main",
+        kind: "direct",
+        updatedAt: 1,
+        sessionId,
+        hasActiveRun: false,
+        activeRunIds: [],
+        lastRunId,
+        status: "done",
+      },
     };
-    const completed: ChatHistoryResponse = {
+  }
+
+  async function loadMissedTerminal(next: ChatHistoryResult) {
+    const initial = activeSnapshot("run-missed-terminal", "The old response.");
+    initial.sessionInfo!.sessionId = "same-session";
+    initial.deltaCursor = "before";
+    const delta: ChatHistoryDeltaResult = {
+      ...next,
       kind: "delta",
       messages: [],
-      sessionInfo,
-      deltaCursor: "after-completion",
+      deltaCursor: "after",
     };
-    const request = vi.fn().mockResolvedValueOnce(initial).mockResolvedValueOnce(completed);
+    const request = makeRequestMock({
+      "chat.history": delta,
+      "chat.abort": { aborted: false },
+    }).mockResolvedValueOnce(initial);
     const state = createState(initial);
-    state.client = { request } as unknown as GatewayBrowserClient;
+    state.client = createTestGatewayClient(request);
     await loadChatHistory(state);
     expect(state.chatRunId).toBe("run-missed-terminal");
+    return { state, request };
+  }
+
+  it("retires a stale run from a fresh idle delta after another run completed", async () => {
+    const { state } = await loadMissedTerminal(idleHistory("run-completed-later"));
     state.chatMessage = "An unsent draft";
 
     await loadChatHistory(state);
@@ -689,41 +772,16 @@ describe("chat history run ownership recovery", () => {
   });
 
   it("recovers stale Stop ownership from a fresh delta without aborting the replacement run", async () => {
-    const initial = activeHistory("run-missed-terminal");
-    initial.sessionInfo!.sessionId = "same-session";
-    initial.inFlightRun!.text = "The old response.";
-    initial.deltaCursor = "before-replacement";
-    const replacement = activeHistory("run-current");
+    const replacement = activeSnapshot("run-current", "The current response.");
     replacement.sessionInfo!.sessionId = "same-session";
     replacement.sessionInfo!.lastRunId = "run-current";
-    replacement.inFlightRun!.text = "The current response.";
-    const recovered: ChatHistoryResponse = {
-      ...replacement,
-      kind: "delta",
-      messages: [],
-      sessionInfo: replacement.sessionInfo!,
-      deltaCursor: "after-replacement",
-    };
-    let response: ChatHistoryResponse = initial;
-    const request = vi.fn((method: string) => {
-      if (method === "chat.abort") {
-        return Promise.resolve({ aborted: false });
-      }
-      if (method === "chat.history") {
-        return Promise.resolve(response);
-      }
-      throw new Error(`Unexpected method: ${method}`);
-    });
+    const { state, request } = await loadMissedTerminal(replacement);
     const abortCalls = () => request.mock.calls.filter(([method]) => method.endsWith(".abort"));
-    const state = Object.assign(createState(initial), {
+    Object.assign(state, {
       refreshCurrentChat: async () => {
         await loadChatHistory(state);
       },
     });
-    state.client = { request } as unknown as GatewayBrowserClient;
-    await loadChatHistory(state);
-    expect(state.chatRunId).toBe("run-missed-terminal");
-    response = recovered;
 
     await handleAbortChat(state, { preserveDraft: true });
 
@@ -750,22 +808,11 @@ describe("chat history run ownership recovery", () => {
     "pending send",
     "late consumer",
   ])("retains local ownership across %s during idle history", async (change) => {
-    const history = activeHistory("run-history");
-    history.sessionInfo!.sessionId = "same-session";
-    delete history.inFlightRun;
-    Object.assign(history.sessionInfo!, {
-      hasActiveRun: false,
-      activeRunIds: [],
-      lastRunId: "run-history",
-      status: "done",
-    });
-    if (change === "replacement session") {
-      history.sessionInfo!.sessionId = "different-session";
-    }
+    const snapshotOnly = change === "replacement session";
+    const history = idleHistory("run-history", snapshotOnly ? "different-session" : "same-session");
     const { state, request, response: pending } = delayed(history);
     state.currentSessionId = "same-session";
     adoptStartedChatRun(state, "run-owned", 1);
-    const snapshotOnly = change === "replacement session";
     if (snapshotOnly) {
       state.chatStream = "Still locally owned.";
     }
@@ -838,7 +885,6 @@ it("reconciles cached identical steers by send identity after reload", async () 
         __openclaw: { ...receipt["__openclaw"], steerTargetRunId: runId },
       },
     });
-    // Each receipt replaces one cached steer; identical text never collapses or duplicates them.
     expect(renderedText(state)).toEqual(["Keep going", "Keep going"]);
     expect(state.chatMessages.slice(0, index + 1)).toMatchObject(receipts.slice(0, index + 1));
   }

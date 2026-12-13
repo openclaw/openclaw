@@ -133,8 +133,6 @@ async function prepareSetupInferenceOptions(agentId?: string) {
       modelRef: utilitySetting.modelRef,
       manifestPlugins: pluginMetadataSnapshot,
     });
-    // Bind candidates and repair actions to execution identity; keep the authored
-    // alias and auth-profile suffix unchanged in the source configuration.
     if (selection) {
       utilityModel = `${selection.provider}/${selection.modelId}`;
     }
@@ -182,7 +180,6 @@ async function prepareSetupInferenceOptions(agentId?: string) {
       catalogs: nativeSessionCatalogs,
     }),
     workspace,
-    // Declining discovery must not turn an already configured install into fresh setup.
     setupComplete,
   };
   return {
@@ -195,10 +192,6 @@ async function prepareSetupInferenceOptions(agentId?: string) {
   };
 }
 
-/**
- * Known setup choices from config and manifests, never machine or credential probes.
- * Clients show these while discovery runs; install suggestions need a scan, so none are offered.
- */
 export async function listManualSetupInferenceDetection(
   agentId?: string,
 ): Promise<SetupInferenceDetection> {
@@ -217,6 +210,72 @@ export async function listManualSetupInferenceDetection(
   };
 }
 
+async function listSavedSetupInferenceCandidates(
+  params: Pick<
+    Awaited<ReturnType<typeof prepareSetupInferenceOptions>>,
+    "cfg" | "targetAgentId" | "authChoices"
+  > & { workspace: string; signal?: AbortSignal; persistedSetupOnly?: boolean },
+): Promise<SetupInferenceCandidate[]> {
+  const { cfg, targetAgentId: agentId, authChoices: choices, workspace, signal } = params;
+  const providerParams = { cfg, agentId, choices, workspace, signal };
+  const loadMethod = params.persistedSetupOnly
+    ? undefined
+    : (await import("./setup-provider-method.js")).withSetupProviderAuthMethod;
+  const agentDir = resolveAgentDir(cfg, agentId);
+  const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
+  const candidates: SetupInferenceCandidate[] = [];
+  for (const [profileId, credential] of Object.entries(store.profiles)) {
+    signal?.throwIfAborted();
+    const saved = credential.setup;
+    const choice = findSetupCredentialChoice(choices, credential);
+    let modelRef = saved?.modelRef;
+    if (!modelRef && choice && loadMethod) {
+      const loaded = await loadMethod({ ...providerParams, choice }, ({ method }) => ({
+        modelRef: method.starterModel,
+      }));
+      signal?.throwIfAborted();
+      if (!("error" in loaded)) {
+        modelRef = loaded.modelRef;
+      }
+    }
+    if (!modelRef) {
+      continue;
+    }
+    candidates.push({
+      kind: toSavedAuthSetupKind(profileId),
+      ...(choice?.modelTarget ? { modelTarget: choice.modelTarget } : {}),
+      modelRef,
+      brandId: choice?.providerId ?? credential.provider,
+      label: `Saved ${choice?.choiceLabel ?? credential.provider} sign-in`,
+      detail: credential.setup?.replacement
+        ? "Saved but inactive. Test this sign-in again, then choose whether to activate it."
+        : "Verify this saved sign-in to use it. No new sign-in is needed.",
+      recommended: false,
+      credentials: true,
+      ...(choice?.icon ? { icon: choice.icon } : {}),
+      ...(choice?.website ? { website: choice.website } : {}),
+    });
+  }
+  return candidates;
+}
+
+export async function listSavedSetupInferenceRetryCandidates(
+  agentId?: string,
+): Promise<SetupInferenceCandidate[]> {
+  const prepared = await prepareSetupInferenceOptions(agentId);
+  const saved = await listSavedSetupInferenceCandidates({
+    ...prepared,
+    workspace: prepared.manual.workspace,
+    persistedSetupOnly: true,
+  });
+  return saved.filter((candidate) => {
+    const ref = parseProviderModelRef(candidate.modelRef);
+    return (
+      ref !== null && !prepared.detectionRequiredProviders.has(normalizeProviderId(ref.provider))
+    );
+  });
+}
+
 export async function detectSetupInference(agentId?: string): Promise<SetupInferenceDetection> {
   const prepared = await prepareSetupInferenceOptions(agentId);
   let partial: SetupInferenceDetection = {
@@ -226,8 +285,6 @@ export async function detectSetupInference(agentId?: string): Promise<SetupInfer
     recommendedInstalls: listRecommendedToolInstalls(),
   };
   const controller = new AbortController();
-  // Preserve the shipped 30s discovery allowance.
-  // This bounds asynchronous discovery; synchronous plugin loading shares the event loop.
   const timeoutMs = 30_000;
   return await raceWithTimeout(
     () =>
@@ -247,8 +304,6 @@ export async function detectSetupInference(agentId?: string): Promise<SetupInfer
           return ref !== null && detectionRequiredProviders.has(normalizeProviderId(ref.provider));
         };
         const idleProviders: SetupInferenceUnavailableCandidate[] = [];
-        // Provider services, saved sign-ins, and CLI version probes are independent.
-        // Overlap them so cold detection waits for the slowest probe instead of their sum.
         const appGuided = (async (): Promise<SetupInferenceCandidate[]> => {
           const metadataSnapshot = pluginMetadataSnapshot;
           const discoveryChoices = authChoices.filter(
@@ -278,7 +333,6 @@ export async function detectSetupInference(agentId?: string): Promise<SetupInfer
                 const candidate = await method.appGuidedSetup.detect({ ...context, signal });
                 signal.throwIfAborted();
                 if (!candidate) {
-                  // A running service with no eligible model is not "no AI access".
                   if (await method.appGuidedSetup.detectAvailability?.({ ...context, signal })) {
                     idleProviders.push({
                       id: choice.choiceId,
@@ -331,55 +385,13 @@ export async function detectSetupInference(agentId?: string): Promise<SetupInfer
           recommendedInstalls: listRecommendedToolInstalls(),
         };
         const local = Promise.all([
-          (async (): Promise<SetupInferenceCandidate[]> => {
-            const params = {
-              cfg,
-              agentId: targetAgentId,
-              workspace,
-              choices: authChoices,
-              signal,
-            };
-            const { withSetupProviderAuthMethod } = await import("./setup-provider-method.js");
-            const agentDir = resolveAgentDir(params.cfg, params.agentId);
-            const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
-            const candidates: SetupInferenceCandidate[] = [];
-            for (const [profileId, credential] of Object.entries(store.profiles)) {
-              params.signal.throwIfAborted();
-              const saved = credential.setup;
-              const choice = findSetupCredentialChoice(params.choices, credential);
-              let modelRef = saved?.modelRef;
-              if (!modelRef && choice) {
-                const loaded = await withSetupProviderAuthMethod(
-                  { ...params, choice },
-                  ({ method }) => ({
-                    modelRef: method.starterModel,
-                  }),
-                );
-                params.signal.throwIfAborted();
-                if (!("error" in loaded)) {
-                  modelRef = loaded.modelRef;
-                }
-              }
-              if (!modelRef) {
-                continue;
-              }
-              candidates.push({
-                kind: toSavedAuthSetupKind(profileId),
-                ...(choice?.modelTarget ? { modelTarget: choice.modelTarget } : {}),
-                modelRef,
-                brandId: choice?.providerId ?? credential.provider,
-                label: `Saved ${choice?.choiceLabel ?? credential.provider} sign-in`,
-                detail: credential.setup?.replacement
-                  ? "Saved but inactive. Test this sign-in again, then choose whether to activate it."
-                  : "Verify this saved sign-in to use it. No new sign-in is needed.",
-                recommended: false,
-                credentials: true,
-                ...(choice?.icon ? { icon: choice.icon } : {}),
-                ...(choice?.website ? { website: choice.website } : {}),
-              });
-            }
-            return candidates;
-          })().then((saved) => {
+          listSavedSetupInferenceCandidates({
+            cfg,
+            targetAgentId,
+            authChoices,
+            workspace,
+            signal,
+          }).then((saved) => {
             signal.throwIfAborted();
             partial = {
               ...initialDetection,
@@ -394,7 +406,6 @@ export async function detectSetupInference(agentId?: string): Promise<SetupInfer
             return await detectInferenceBackends({ config: cfg, agentId: targetAgentId });
           })(),
         ]);
-        // Wait for local probes, but fail as soon as provider discovery fails.
         const [savedCandidates, detected] = await Promise.race([
           local,
           appGuided.then(() => local),
@@ -467,7 +478,6 @@ export async function detectSetupInference(agentId?: string): Promise<SetupInfer
           setupComplete: Boolean(configuredModel),
         };
       })().catch((error: unknown) => {
-        // Probes run concurrently; one failure ends the detection, so stop its siblings.
         controller.abort(error);
         throw toErrorObject(error, "Setup inference discovery failed");
       }),

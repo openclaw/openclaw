@@ -26,10 +26,7 @@ import * as updateInstallStatus from "../../infra/update-install-status.js";
 import { createRetainedUpdateRecovery } from "../../infra/update-retained-recovery.test-support.js";
 import * as updateRunLedger from "../../infra/update-run-ledger.js";
 import { createUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
-import {
-  loadUpdateRecovery,
-  UpdateRecoveryRequiredError,
-} from "../../infra/update-run-recovery.js";
+import { loadUpdateRecovery } from "../../infra/update-run-recovery.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
@@ -133,7 +130,6 @@ it.each([
           JSON.stringify({ update: { channel }, database: { engine: "sqlite" } }),
         );
       }
-      // An earlier run gives the service profile its state database, so it is not fresh.
       const { runId: previousRunId } = createUpdateRun({ trigger: "cli" }, { env: serviceEnv });
       updateRunLedger.finishUpdateRun(previousRunId, { status: "succeeded" }, { env: serviceEnv });
       await closeStateDatabaseForTest();
@@ -157,8 +153,6 @@ it.each([
         `[Service]\nExecStart=${serviceNode} ${root}/dist/entry.js gateway\n`,
       );
     }
-    // POSIX cold recovery reads create and remove their schema-custody directory.
-    // Only its parent's mtime is incidental; keep every identity and file byte.
     const snapshot = () =>
       snapshotUpdateFixtureTree(home).map((entry) =>
         pending && process.platform !== "win32" && entry[0] === path.relative(home, serviceState)
@@ -216,7 +210,6 @@ it.each([
     if (scenario === "native-rejection") {
       bus.mockRejectedValue(nativeFailure);
     }
-    // Keep the real command reader with independently verified native runtime facts.
     const service = createMockGatewayService({
       isLoaded: async () => true,
       readRuntime: async () => ({ status: "running", systemd: { managerUid: 2001 } }),
@@ -232,7 +225,6 @@ it.each([
       expect(getUpdateRun(run.runId, { env: run.env })?.status).toBe("running");
     };
     if (runsCommand) {
-      // Distinct slots expose caller-state leakage before any release is prepared.
       for (const [state, selectedRoot] of [
         [callerState, foreignRoot],
         [serviceState, root],
@@ -283,7 +275,9 @@ it.each([
         expect(snapshotUpdateFixtureTree(callerState)).toEqual(callerBefore);
         expect(
           JSON.parse(fs.readFileSync(serviceOverrides.OPENCLAW_CONFIG_PATH, "utf8")),
-        ).toMatchObject({ update: { channel: "beta" } });
+        ).toMatchObject({
+          update: { channel: scenario === "owned-command-channel" ? "stable" : "beta" },
+        });
         expect(fs.readdirSync(path.join(serviceState, "git-install", "releases"))).toEqual([]);
       } finally {
         process.exitCode = exitCode;
@@ -291,26 +285,27 @@ it.each([
       expect(
         fs.existsSync(resolveOpenClawStateSqlitePath({ ...process.env, ...callerOverrides })),
       ).toBe(false);
-    } else if (scenario === "owned" || scenario === "stale-install" || scenario === "absent") {
+    } else if (
+      scenario === "owned" ||
+      scenario === "owned-pending" ||
+      scenario === "stale-install" ||
+      scenario === "absent"
+    ) {
       const usesServiceState = scenario !== "absent";
       await expectAdmitted(usesServiceState);
       expect(fs.existsSync(path.join(usesServiceState ? callerState : serviceState, "state"))).toBe(
         false,
       );
-    } else if (scenario === "owned-pending" || scenario === "root-probe-error") {
+      if (pending) {
+        expect(loadUpdateRecovery(pending.runId, { env: serviceEnv })).toEqual(pending);
+        expect(fs.existsSync(path.join(serviceState, "tmp"))).toBe(false);
+      }
+    } else if (scenario === "root-probe-error") {
       const admission = resolveUpdateCommandAdmissionEnv({ opts: {}, root }).then((env) =>
         admitUpdateCommandRun({ opts: {}, root, env }),
       );
-      if (pending) {
-        await expect(admission).rejects.toBeInstanceOf(UpdateRecoveryRequiredError);
-        expect(loadUpdateRecovery(pending.runId, { env: serviceEnv })).toEqual(pending);
-      } else {
-        await expect(admission).rejects.toBe(rootFailure);
-      }
+      await expect(admission).rejects.toBe(rootFailure);
       await closeStateDatabaseForTest();
-      if (pending) {
-        expect(fs.existsSync(path.join(serviceState, "tmp"))).toBe(false);
-      }
       expect(snapshot()).toEqual(before);
     } else {
       expect(await servicePlan.resolveManagedServicePackageUpdatePlan({ root })).toEqual({
@@ -393,9 +388,7 @@ it.each([
 ] as const)(
   "preserves service admission authority ($platform, $outcome)",
   async ({ platform, outcome }) => {
-    // Keep the host runtime intact so its SQLite transport matches its workers.
     const serviceNode = getNodeRuntimeFixture().execPath;
-    // Platform simulation cannot host native reconciliation workers.
     vi.spyOn(updateRunLedger, "reconcileAbandonedUpdateRunsAsync").mockResolvedValue([]);
     const { home, callerState, serviceState, serviceOverrides } = admissionHome(
       "update-service-admission-",

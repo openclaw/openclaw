@@ -25,10 +25,7 @@ import { clearSessionStoreCacheForTest } from "../../config/sessions/store-write
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  McpLoopbackToolCache,
-  resolveMcpLoopbackScopedTools,
-} from "../../gateway/mcp-http.runtime.js";
+import { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -60,8 +57,10 @@ import { FailoverError } from "../failover-error.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../media-generation-activity.test-support.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
+import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
 import {
   createSubagentAnnounceConfig,
   createCompletionHandoff,
@@ -533,8 +532,6 @@ describe("CLI attempt execution", () => {
     workspaceDir = tmpDir,
     text = "old reply",
   ) {
-    // Claude stores resumable sessions under a workspace-derived project dir,
-    // so stale-session tests must create the same on-disk shape.
     const projectsDir = resolveClaudeCliProjectDirForWorkspace({
       workspaceDir,
       homeDir,
@@ -650,6 +647,18 @@ describe("CLI attempt execution", () => {
             thinkingCatalog: [],
             immutableThinkLevel: "off",
             effectiveTurnThinkLevel: "off",
+            preparedModelProfile: prepareCandidateModelProfile({
+              provider: "claude-cli",
+              modelId: "sonnet",
+              runtime: resolveEffectiveAgentRuntime({
+                cfg,
+                provider: "claude-cli",
+                modelId: "sonnet",
+                agentId: prepared.sessionAgentId,
+                sessionKey: params.sessionKey,
+                sessionEntry: params.sessionEntry,
+              }),
+            }),
             sessionFile: path.join(tmpDir, "session.jsonl"),
           };
     const selectedPrepared = {
@@ -985,7 +994,6 @@ describe("CLI attempt execution", () => {
     let uninstallReplacement: (() => void) | undefined;
     runCliAgentMock
       .mockImplementationOnce(async (runParams: RunCliAgentParams) => {
-        // Replace the placement owner after effects, without aborting the turn.
         uninstallReplacement = installSessionPlacementAdmissionProvider({ ...provider });
         expect(runParams.abortSignal?.aborted).toBe(false);
         return cliResult;
@@ -1170,7 +1178,6 @@ describe("CLI attempt execution", () => {
     let retryAllowed: boolean | undefined;
     runCliAgentMock.mockImplementationOnce(async (runArgs: RunCliAgentParams) => {
       const retry = cliRetry(runArgs, cliSessionId);
-      // The real session read yields after the initial media check.
       registerGeneratedMediaTaskActivity("tool:image_generate:retry-read", sessionKey);
       retryAllowed = await retry;
       throw abortError;
@@ -1220,7 +1227,7 @@ describe("CLI attempt execution", () => {
     },
   );
 
-  it("preserves a restored fork marker before a successor after catalog cancellation", async () => {
+  it("preserves the pending fork before a successor after catalog cancellation", async () => {
     const sessionKey = "agent:main:direct:cli-fork-before-successor-failure";
     const cliSessionId = "recovery-source-session";
     const { sessionStore, runCli } = await createBoundSession(sessionKey, cliSessionId, {
@@ -1237,10 +1244,9 @@ describe("CLI attempt execution", () => {
     const controller = new AbortController();
     runCliAgentMock.mockImplementationOnce(async (runArgs: RunCliAgentParams) => {
       expect(await expectDefined(runArgs.claimCliSessionFork, "fork claim")()).toBe(true);
-      expect(claudeBinding(readSessionStore()[sessionKey])?.forkNextResume).toBeUndefined();
+      expect(claudeBinding(readSessionStore()[sessionKey])?.forkNextResume).toBe(true);
       controller.abort(recoveryError);
       expect(runArgs.abortSignal?.aborted).toBe(true);
-      await runArgs.restoreCliSessionFork?.();
       throw recoveryError;
     });
 
@@ -1346,7 +1352,6 @@ describe("CLI attempt execution", () => {
     await runCli();
 
     expect(runCliAgentMock).toHaveBeenCalledTimes(1);
-    // Clear stale continuity without losing the candidate needed by transcript reseeding.
     expectMockArgFields(runCliAgentMock, {
       cliSessionId: "phantom-claude-session",
       cliSessionBinding: {
@@ -1364,7 +1369,6 @@ describe("CLI attempt execution", () => {
   it("keeps the bound claude-cli session id as the reuse candidate when the native transcript is missing (so reseed can recover)", async () => {
     const sessionKey = "agent:main:direct:claude-missing-transcript-reseed";
     const cliSessionId = "cli-sid-abc";
-    // A live child keeps both continuity and its candidate despite a missing transcript.
     const homeDir = path.join(tmpDir, "home-missing-transcript");
     const projectsDir = resolveClaudeCliProjectDirForWorkspace({
       workspaceDir: tmpDir,
@@ -1874,9 +1878,6 @@ describe("CLI attempt execution", () => {
         messageChannel: "telegram",
       });
 
-      // The command loop is a second fallback entry point; its CLI grant must
-      // carry the same gate as the auto-reply candidate or the loopback surface
-      // resolves to full.
       const grantContext = buildCliMcpGrantContext({
         run: firstRunCliAgentArg() as unknown as Parameters<
           typeof buildCliMcpGrantContext
@@ -1888,6 +1889,35 @@ describe("CLI attempt execution", () => {
         modelId: "claude-opus-4-7",
       });
       expect(grantContext.delegationCapability).toBe(expected);
+    },
+  );
+
+  it.each(["embedded", "cli"] as const)(
+    "keeps the producing turn policy key on %s continuations into main",
+    async (backend) => {
+      const sessionKey = "agent:main:main";
+      const runtimePolicySessionKey = "agent:main:telegram:default:direct:2222";
+      for (const sourceTool of ["sessions_send", "subagent_announce"]) {
+        const opts = {
+          message: "continue",
+          runtimePolicySessionKey,
+          inputProvenance: { kind: "inter_session" as const, sourceTool },
+        };
+        if (backend === "embedded") {
+          const run = await runOpenClawEmbeddedAttemptForTest({ sessionKey, opts });
+          expect(run.sessionKey).toBe(sessionKey);
+          expect(run.sandboxSessionKey).toBe(runtimePolicySessionKey);
+        } else {
+          const { runCli } = await createCliSession(sessionKey);
+          runCliAgentMock.mockResolvedValueOnce(makeCliResult("continued"));
+          await runCli({ opts });
+          expectMockArgFields(
+            runCliAgentMock,
+            { sessionKey, runtimePolicySessionKey },
+            runCliAgentMock.mock.calls.length - 1,
+          );
+        }
+      }
     },
   );
 
@@ -2201,7 +2231,7 @@ describe("CLI attempt execution", () => {
     },
   );
 
-  it.each(["direct", "cached", "awaiting cache"])(
+  it.each(["direct", "awaiting"])(
     "preserves inherited denies and rechecks lineage for a %s lookup",
     async (mode) => {
       const { context, childSessionKey, childEntry } = await runTrustedClaudeCompletionForTest({
@@ -2212,19 +2242,14 @@ describe("CLI attempt execution", () => {
         runEmbeddedAgentMock,
       });
       const cfg = { session: { store: storePath } };
-      const cache = new McpLoopbackToolCache();
-      const resolve = () =>
-        mode === "direct"
-          ? resolveMcpLoopbackScopedTools({ cfg, context })
-          : cache.resolve({ cfg, context, grantToken: "completion-grant" });
+      const resolve = () => resolveMcpLoopbackScopedTools({ cfg, context });
       const first = await resolve();
       expect(first.tools.map((tool) => tool.name)).toEqual(["read"]);
       const replacement = {
         ...childEntry,
         spawnedBy: "agent:main:direct:another-requester",
       };
-      // The awaiting lookup must observe revocation after yielding, even on a cache hit.
-      const pending = mode === "awaiting cache" ? resolve() : undefined;
+      const pending = mode === "awaiting" ? resolve() : undefined;
       if (pending) {
         replaceSessionEntrySync({ sessionKey: childSessionKey, storePath }, replacement);
       } else {
@@ -2237,5 +2262,3 @@ describe("CLI attempt execution", () => {
     },
   );
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

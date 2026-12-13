@@ -54,8 +54,6 @@ function summarizeChannelAccounts(accounts: ChannelAccountSnapshot[]) {
         : false;
     const hasRuntimeStatus =
       typeof account.connected === "boolean" || typeof account.running === "boolean";
-    // A successful probe proves API reachability, not a live transport. Preserve it only
-    // as a fallback for passive channels that do not publish runtime status.
     const isConnected =
       account.connected === true || account.running === true || (!hasRuntimeStatus && probeOk);
     if (isConnected) {
@@ -197,6 +195,7 @@ export function AgentChannels(
             ];
             return (
               <SettingsRow
+                info
                 title={entry().label}
                 description={metaParts().join(" · ")}
                 control={

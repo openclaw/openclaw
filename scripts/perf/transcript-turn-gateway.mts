@@ -1,6 +1,10 @@
 // Build qaRuntime first. Synthetic localhost chat.send proof; never operator state.
 // node --import ./scripts/tsx.mjs scripts/perf/transcript-turn-gateway.mts --root <new-dir>
 // Warm census: --entry src/entry.ts --sync-fs --turns 7 --settle-ms 30000 --steady-ms 60000 --windows 5.
+// Directory regression: --exec --sync-fs --directory-census --require-no-sync-directories --turns 4.
+// Warm Chat Completions: --warm-followup --entry src/entry.ts --root <new-dir>. Run this same
+// driver from each built checkout (Node and repo dependencies only). Compare carrier UTF-8 bytes,
+// not tokens or cache hits. The fixture uses a non-UTC timezone; it never strips user timestamps.
 // Run --timings separately: CPU and V8 allocation counters exclude census overhead.
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -39,6 +43,12 @@ const { values } = parseArgs({
     connection: { type: "string" },
     prefix: { type: "string", default: "turn_gateway" },
     "sync-fs": { type: "boolean", default: false },
+    "directory-census": { type: "boolean", default: false },
+    "require-no-sync-directories": { type: "boolean", default: false },
+    "global-session": { type: "boolean", default: false },
+    exec: { type: "boolean", default: false },
+    "warm-followup": { type: "boolean", default: false },
+    "workspace-write": { type: "boolean", default: false },
     "state-fixture": { type: "string" },
     turns: { type: "string", default: "3" },
     live: { type: "boolean", default: false },
@@ -57,6 +67,32 @@ const { values } = parseArgs({
 assert(values.root, "--root must name a new synthetic directory");
 assert(values.engine === "sqlite" || values.engine === "postgres");
 assert(values.engine !== "postgres" || values.connection, "PostgreSQL needs --connection");
+const warmFollowup = values["warm-followup"];
+if (warmFollowup) {
+  assert(
+    !values.live &&
+      !values["state-fixture"] &&
+      values.engine === "sqlite" &&
+      !values.exec &&
+      !values["workspace-write"] &&
+      !values["sync-fs"],
+    "Warm follow-up requires a fresh isolated loopback fixture",
+  );
+}
+const workspaceWrite = values["workspace-write"];
+assert(!values.exec || !workspaceWrite, "Select one synthetic tool");
+assert(
+  !(values.exec || workspaceWrite) || !values.live,
+  "Synthetic tools require a loopback model",
+);
+assert(!values["directory-census"] || values["sync-fs"]);
+assert(
+  !values["require-no-sync-directories"] ||
+    (values["directory-census"] &&
+      !values.timings &&
+      !Number(values["steady-ms"]) &&
+      Number(values.turns) > 1),
+);
 const root = path.resolve(values.root);
 mkdirSync(root);
 const fixture = values["state-fixture"] && path.resolve(values["state-fixture"]);
@@ -90,12 +126,43 @@ const tracePreload = new URL(
 ).href;
 const config: OpenClawConfig = {
   ...structuredClone(BASE_GATEWAY_BENCH_CONFIG),
-  tools: { codeMode: false },
-  agents: { defaults: { skipBootstrap: true } },
+  tools: {
+    codeMode: false,
+    ...(workspaceWrite || warmFollowup ? { fs: { workspaceOnly: true } } : {}),
+  },
+  agents: {
+    defaults: {
+      skipBootstrap: true,
+      ...(warmFollowup ? { userTimezone: "America/Los_Angeles" } : {}),
+    },
+  },
   cron: { enabled: false },
-  session: { maintenance: { mode: "warn", maxDiskBytes: false } },
+  session: {
+    ...(values["global-session"] ? { scope: "global" } : {}),
+    maintenance: { mode: "warn", maxDiskBytes: false },
+  },
 };
-applyMockOpenAiModelConfig(config, { mockPort, modelRef: "openai/gpt-4.1" });
+applyMockOpenAiModelConfig(config, {
+  mockPort,
+  modelRef: warmFollowup ? "fixture/gpt-4.1" : "openai/gpt-4.1",
+});
+if (values.exec || workspaceWrite || warmFollowup) {
+  const provider = config.models!.providers!.openai!;
+  provider.api = "openai-completions";
+  for (const model of provider.models) {
+    model.api = "openai-completions";
+  }
+  if (warmFollowup) {
+    config.models = { mode: "replace", providers: { fixture: provider } };
+  }
+}
+if (values.exec) {
+  config.tools!.exec = {
+    host: values.sandbox ? "sandbox" : "gateway",
+    security: "full",
+    ask: "off",
+  };
+}
 if (values.live) {
   assert(process.env.OPENAI_API_KEY, "Live proof requires a task-scoped OpenAI key");
   config.models!.providers!.openai!.baseUrl = "https://api.openai.com/v1";
@@ -109,13 +176,15 @@ if (values.sandbox) {
     docker: { image: "node:26.12.1-bookworm-slim", network: "none" },
   };
 }
-config.plugins = {
-  ...config.plugins,
-  entries: {
-    ...config.plugins?.entries,
-    "memory-core": { config: { dreaming: { enabled: false } } },
-  },
-};
+config.plugins = warmFollowup
+  ? { enabled: false }
+  : {
+      ...config.plugins,
+      entries: {
+        ...config.plugins?.entries,
+        "memory-core": { config: { dreaming: { enabled: false } } },
+      },
+    };
 if (values.engine === "postgres") {
   config.database = {
     engine: "postgres",
@@ -132,7 +201,11 @@ const trace = path.join(root, "statements.jsonl");
 writeFileSync(trace, "");
 const cacheRoot = mkdtempSync(path.join(tmpdir(), "openclaw-turn-gateway-cache-"));
 const env = createGatewayBenchEnv(root, configPath, {
+  startupTrace: !warmFollowup,
   caseEnv: {
+    ...(warmFollowup
+      ? { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1", OPENCLAW_SKIP_PROVIDERS: "1" }
+      : {}),
     XDG_CACHE_HOME: cacheRoot,
     OPENAI_API_KEY: values.live ? process.env.OPENAI_API_KEY! : "synthetic-localhost-fixture",
     ...(fixture ? { OPENCLAW_STATE_DIR: fixture } : {}),
@@ -202,7 +275,11 @@ for (const [signal, code] of [
 const turns: Array<{ turn: number; start: number; end: number; elapsedMs: number }> = [];
 const filesystem: unknown[] = [];
 let history: Array<{ role: string; text: string }> = [];
-try {
+let receipt:
+  | { sessionKey: string; runId: string; start: number; firstAssistantDeltaMs?: number }
+  | undefined;
+let warmWire: Awaited<ReturnType<typeof measureWarmFollowups>> | undefined;
+async function run() {
   const validation = spawnSync(process.execPath, [...entryArgs, "config", "validate", "--json"], {
     env,
     encoding: "utf8",
@@ -239,7 +316,7 @@ try {
     [
       ...(values.profile ? ["--cpu-prof", `--cpu-prof-dir=${root}`] : []),
       ...entryArgs.slice(0, -1),
-      ...(sourceEntry ? ["--import", tracePreload] : []),
+      ...(sourceEntry && !warmFollowup ? ["--import", tracePreload] : []),
       entryArgs.at(-1)!,
       "gateway",
       "run",
@@ -258,14 +335,36 @@ try {
         ? {
             OPENCLAW_SYNC_FS_PROBE_PORT: String(probePort),
             OPENCLAW_SYNC_FS_PROBE_MODE: values.timings ? "timing" : "trace",
+            ...(values["directory-census"] ? { OPENCLAW_SYNC_FS_DIRECTORY_CENSUS: "1" } : {}),
           }
-        : { OPENCLAW_TURN_TRACE: trace }),
-      NODE_OPTIONS: `--enable-source-maps${sourceEntry ? "" : ` --import=${tracePreload}`}`,
+        : warmFollowup
+          ? {}
+          : { OPENCLAW_TURN_TRACE: trace }),
+      NODE_OPTIONS: `--enable-source-maps${sourceEntry || warmFollowup ? "" : ` --import=${tracePreload}`}`,
     },
     "gateway",
   );
   await ready(port, "/readyz");
-  const connected = createGatewayWsClient({ url: `ws://127.0.0.1:${port}` });
+  const connected = createGatewayWsClient({
+    url: `ws://127.0.0.1:${port}`,
+    onEvent(event) {
+      const p = event.payload;
+      if (
+        receipt &&
+        event.event === "chat" &&
+        isRecord(p) &&
+        p.state === "delta" &&
+        p.sessionKey === receipt.sessionKey &&
+        p.runId === receipt.runId &&
+        isRecord(p.message) &&
+        p.message.role === "assistant" &&
+        typeof p.deltaText === "string" &&
+        p.deltaText.trim()
+      ) {
+        receipt.firstAssistantDeltaMs ??= performance.now() - receipt.start;
+      }
+    },
+  });
   client = connected;
   await connected.waitOpen();
   const rpc = async (method: string, params: unknown) => {
@@ -281,7 +380,13 @@ try {
     scopes: ["operator.read", "operator.write", "operator.admin"],
     caps: [],
   });
-  const sessionKey = `agent:main:transcript-turn-proof-${path.basename(root)}`;
+  const sessionKey = values["global-session"]
+    ? "global"
+    : `agent:main:transcript-turn-proof-${path.basename(root)}`;
+  if (warmFollowup) {
+    warmWire = await measureWarmFollowups("agent:main:warm-followup-proof", rpc);
+    return;
+  }
   if (steadyMs) {
     await rpc("sessions.create", { key: sessionKey, agentId: "main" });
   }
@@ -307,7 +412,14 @@ try {
       ? `Turn ${windowTurn}: I just created ${liveFile} in the workspace. Use the read tool to inspect this new file and reply with its exact contents.`
       : `Synthetic prompt ${windowTurn}.`;
     const answer = `Synthetic answer ${windowTurn}.`;
-    writeFileSync(control, JSON.stringify({ text: answer }));
+    const execMarker = `SYNTHETIC_EXEC_${windowTurn}`;
+    const writeFile = `fixture-${windowTurn}.txt`;
+    const toolCall = values.exec
+      ? { name: "exec", arguments: { command: `printf '%s\\n' ${execMarker}` } }
+      : workspaceWrite
+        ? { name: "write", arguments: { path: writeFile, content: execMarker } }
+        : undefined;
+    writeFileSync(control, JSON.stringify({ text: answer, toolCall }));
     if (probePort && (!steadyMs || windowTurn === 2)) {
       const probe = new URL(`http://127.0.0.1:${probePort}/start`);
       probe.searchParams.set("delayMs", String(turn > 1 ? delayMs : 0));
@@ -332,7 +444,10 @@ try {
     assert(isRecord(started) && started.status === "started" && typeof started.runId === "string");
     const settled = await rpc("agent.wait", { runId: started.runId, timeoutMs: 100_000 });
     const end = performance.timeOrigin + performance.now();
-    assert(isRecord(settled) && settled.status === "ok");
+    assert(
+      isRecord(settled) && settled.status === "ok",
+      `Turn ${turn} returned agent.wait status ${isRecord(settled) ? String(settled.status) : "missing"}`,
+    );
     if (probePort && !steadyMs) {
       filesystem.push({
         turn,
@@ -367,6 +482,20 @@ try {
       );
       assert.equal(history.at(-1)?.role, "assistant");
       assert(history.at(-1)?.text.trim(), "The live turn must produce a final answer");
+    } else if (values.exec || workspaceWrite) {
+      assert(
+        history
+          .slice(previousHistoryLength)
+          .some(
+            (item) =>
+              item.role === "toolResult" && (workspaceWrite || item.text.includes(execMarker)),
+          ),
+        "Each synthetic tool turn must return a tool result",
+      );
+      if (workspaceWrite) {
+        assert.equal(readFileSync(path.join(workspace, writeFile), "utf8"), execMarker);
+      }
+      assert.deepEqual(history.at(-1), { role: "assistant", text: answer });
     } else {
       assert.deepEqual(history, expected);
     }
@@ -395,6 +524,31 @@ try {
       }
     }
   }
+  if (values["require-no-sync-directories"]) {
+    const warmSamples = filesystem.filter(
+      (sample) => isRecord(sample) && typeof sample.turn === "number" && sample.turn > 1,
+    );
+    assert.equal(warmSamples.length, turnCount - 1);
+    for (const sample of warmSamples) {
+      assert(isRecord(sample) && typeof sample.turn === "number" && Array.isArray(sample.records));
+      assert.equal(sample.sawAgentTurn, true, `Warm turn ${sample.turn} was not observed`);
+      const offenders = sample.records.filter(
+        (record: unknown) =>
+          isRecord(record) &&
+          typeof record.directoryCount === "number" &&
+          typeof record.task === "string" &&
+          record.task.startsWith("reply.run_agent_turn"),
+      );
+      assert.equal(
+        offenders.length,
+        0,
+        `Warm turn ${sample.turn} touched directories synchronously inside reply.run_agent_turn. See evidence.json for call counts and stacks.`,
+      );
+    }
+  }
+}
+try {
+  await run();
 } catch (error) {
   failure = error;
 } finally {
@@ -442,9 +596,12 @@ try {
     };
   });
   const evidence = {
-    scope: steadyMs
-      ? "warm fixed windows: chat.send through agent.wait, history and list reads, plus background work"
-      : "wall-window SQL from chat.send through agent.wait; history reads excluded; background work may overlap",
+    ...(warmWire ? { warmWire } : {}),
+    scope: warmFollowup
+      ? "synthetic Chat Completions carrier bytes and WS first-visible delta, no inference"
+      : steadyMs
+        ? "warm fixed windows: chat.send through agent.wait, history and list reads, plus background work"
+        : "wall-window SQL from chat.send through agent.wait; history reads excluded; background work may overlap",
     workload: { entry: values.entry, steadyMs, windows, steadyTurns, settleMs },
     engine: values.engine,
     runtime: process.version,
@@ -470,4 +627,177 @@ try {
 }
 if (failure) {
   throw failure instanceof Error ? failure : new Error("Gateway proof failed", { cause: failure });
+}
+
+async function measureWarmFollowups(
+  sessionKey: string,
+  rpc: (method: string, params: unknown) => Promise<unknown>,
+) {
+  const phases = ["initial", "follow-up", "stop", "after-stop", "tool", "after-tool"] as const;
+  const payload = "Synthetic reading: violet.";
+  writeFileSync(path.join(workspace, "reading.txt"), payload);
+  await rpc("sessions.subscribe", {});
+  await rpc("sessions.messages.subscribe", { key: sessionKey });
+  const firstVisibleMs: Array<number | null> = [];
+  for (const [i, phase] of phases.entries()) {
+    const stop = phase === "stop";
+    const answer = `Synthetic answer ${i}.`;
+    writeFileSync(
+      control,
+      JSON.stringify({
+        text: answer,
+        hold: stop,
+        ...(phase === "tool"
+          ? { toolCall: { name: "read", arguments: { path: "reading.txt" } } }
+          : {}),
+      }),
+    );
+    const runId = randomUUID();
+    receipt = { sessionKey, runId, start: performance.now() };
+    const sent = await rpc("chat.send", {
+      sessionKey,
+      message: `Synthetic input: ${phase}.`,
+      idempotencyKey: runId,
+      deliver: false,
+      queueMode: "followup",
+      originatingChannel: "webchat",
+      originatingTo: sessionKey,
+      originatingAccountId: "default",
+    });
+    assert(isRecord(sent) && sent.runId === runId && sent.status === "started");
+    if (stop) {
+      // Selection means the mock read the whole request; hold prevents any SSE before cancellation.
+      const deadline = performance.now() + 30_000;
+      while (
+        (await (await probeFetch(`http://127.0.0.1:${mockPort}/health`)).json()).requests.selections
+          .global !==
+        i + 1
+      ) {
+        assert(performance.now() < deadline, "Held request never reached the loopback provider");
+        await delay(20);
+      }
+      const aborted = await rpc("chat.abort", { sessionKey, runId });
+      assert(
+        isRecord(aborted) &&
+          aborted.aborted === true &&
+          Array.isArray(aborted.runIds) &&
+          aborted.runIds.includes(runId),
+      );
+    }
+    const settled = await rpc("agent.wait", { runId, timeoutMs: 100_000 });
+    assert(isRecord(settled));
+    if (stop) {
+      assert(
+        settled.status === "error" &&
+          settled.stopReason === "rpc" &&
+          receipt.firstAssistantDeltaMs === undefined,
+      );
+      firstVisibleMs.push(null);
+    } else {
+      assert(
+        settled.status === "ok" &&
+          isRecord(settled.terminalReply) &&
+          settled.terminalReply.text === answer,
+        `Unexpected terminal answer for ${phase}`,
+      );
+      // agent.wait may settle before the subscriber socket drains the matching delta.
+      const deadline = performance.now() + 5_000;
+      while (receipt.firstAssistantDeltaMs === undefined) {
+        assert(performance.now() < deadline, "Missing visible assistant delta");
+        await delay(10);
+      }
+      firstVisibleMs.push(receipt.firstAssistantDeltaMs);
+    }
+    // A terminal agent.wait can precede reply-owner release. A warm follow-up is a new turn, not steering.
+    const idleDeadline = performance.now() + 10_000;
+    for (;;) {
+      const page = await rpc("chat.history", { sessionKey, limit: 1 });
+      assert(isRecord(page) && isRecord(page.sessionInfo));
+      if (page.sessionInfo.hasActiveRun === false) {
+        break;
+      }
+      assert(performance.now() < idleDeadline, "Previous chat turn still active");
+      await delay(20);
+    }
+    receipt = undefined;
+  }
+  const bodies = readFileSync(path.join(root, "provider-requests.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .flatMap((line) => {
+      const row = JSON.parse(line);
+      if (row.method !== "POST") {
+        return [];
+      }
+      assert(
+        row.path === "/v1/chat/completions" && typeof row.body === "string",
+        "Unexpected route or truncated mock capture",
+      );
+      const messages: unknown = JSON.parse(row.body).messages;
+      assert(Array.isArray(messages));
+      return [messages];
+    });
+  assert.equal(
+    bodies.length,
+    phases.length + 1,
+    "Expected one request per turn plus the read continuation",
+  );
+  const tool = phases.indexOf("tool");
+  const continuation = bodies[tool + 1]!;
+  assert.deepEqual(continuation.slice(0, bodies[tool]!.length), bodies[tool]);
+  assert(
+    continuation
+      .slice(bodies[tool]!.length)
+      .some(
+        (m) =>
+          isRecord(m) &&
+          m.role === "tool" &&
+          typeof m.content === "string" &&
+          m.content.includes(payload),
+      ),
+    "Missing real read result",
+  );
+  return phases.map((phase, i) => {
+    const messages = bodies[i + Number(i > tool)]!;
+    if (phase === "after-stop") {
+      assert(
+        messages.some(
+          (m) =>
+            isRecord(m) &&
+            m.role === "user" &&
+            typeof m.content === "string" &&
+            m.content.endsWith("Synthetic input: stop."),
+        ),
+        "Stopped user input was lost",
+      );
+    }
+    const carriers = messages.flatMap((m) =>
+      isRecord(m) &&
+      typeof m.content === "string" &&
+      m.content.startsWith("OpenClaw runtime context:\n")
+        ? [m.content]
+        : [],
+    );
+    assert.equal(carriers.length, i + 1, "Missing retained instruction carrier");
+    if (phase === "after-tool") {
+      assert(
+        carriers.at(-1)!.includes("### Conversation Behavior"),
+        "Post-tool guidance must be full",
+      );
+    }
+    const fullCarriers = carriers.filter((c) => c.includes("### Conversation Behavior")).length;
+    const renewals = carriers.filter((c) => c.includes("For this turn only, reapply")).length;
+    assert(
+      fullCarriers > 0 && fullCarriers + renewals === carriers.length,
+      "Missing full instruction anchor or unknown carrier",
+    );
+    return {
+      phase,
+      newestCarrierBytes: Buffer.byteLength(carriers.at(-1)!),
+      fullCarriers,
+      renewals,
+      providerCalls: phase === "tool" ? 2 : 1,
+      firstVisibleMs: firstVisibleMs[i],
+    };
+  });
 }

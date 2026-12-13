@@ -7,7 +7,7 @@ export class GatewayTestClientCleanupError extends AggregateError {}
 export async function acquireGatewayTestClient(
   options: Omit<GatewayClientOptions, "onConnectError">,
   wait: {
-    timeoutMs: number;
+    timeoutMs?: number;
     timeoutMessage: string;
     closeMessage: string;
     unrefTimeout?: boolean;
@@ -16,6 +16,9 @@ export async function acquireGatewayTestClient(
   },
 ): Promise<GatewayClient> {
   const signal = wait.signal;
+  if (!signal && wait.timeoutMs === undefined) {
+    throw new Error("Gateway client acquisition requires a deadline or signal");
+  }
   signal?.throwIfAborted();
   return await new Promise<GatewayClient>((resolve, reject) => {
     let state: "pending" | "failed" | "handed-off" = "pending";
@@ -73,12 +76,12 @@ export async function acquireGatewayTestClient(
         options.onClose?.(code, reason, info);
       },
     });
-    const timer = setTimeout(
-      () => settle({ error: new Error(wait.timeoutMessage) }),
-      wait.timeoutMs,
-    );
+    const timer =
+      wait.timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => settle({ error: new Error(wait.timeoutMessage) }), wait.timeoutMs);
     if (wait.unrefTimeout) {
-      timer.unref();
+      timer?.unref();
     }
     signal?.addEventListener("abort", onAbort, { once: true });
     try {

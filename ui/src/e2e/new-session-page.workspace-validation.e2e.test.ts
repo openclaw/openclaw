@@ -134,7 +134,6 @@ async function chooseCustomFolder(page: Page, gateway: MockGateway) {
 async function disconnectGateway(page: Page, gateway: MockGateway) {
   await pauseVirtualClock(page);
   await gateway.setOnline(false);
-  // Show the offline status after its grace window and start the first retry socket.
   await page.clock.fastForward(2_000);
   await waitForControlUiGatewayReconnecting(page);
 }
@@ -147,7 +146,6 @@ async function reconnectForBranchRediscovery(page: Page, gateway: MockGateway) {
 }
 
 async function resumeGateway(page: Page, gateway: MockGateway) {
-  // Disconnect advanced the retry; taking the mock online opens its waiting socket.
   await gateway.setOnline(true);
   await page.clock.resume();
   await waitForControlUiGatewayReady(page);
@@ -267,6 +265,10 @@ suite.define(() => {
             branches: [
               { kind: "local", name: "main" },
               { kind: "local", name: "release/next" },
+              ...Array.from({ length: 198 }, (_, index) => ({
+                kind: index < 98 ? "local" : "remote",
+                name: (index < 98 ? "release/" : "origin/release/") + index,
+              })),
             ],
           },
           "sessions.create": { key: sessionKey, runStarted: true, runId: "picker-inputs-run" },
@@ -278,7 +280,9 @@ suite.define(() => {
       await worktreeOption(page).click();
 
       const baseRef = checkoutBaseRefInput(checkout);
-      await baseRef.focus();
+      const reads = await requestCount(gateway, "worktrees.branches");
+      await baseRef.fill("release");
+      await expect.poll(() => checkout.locator("[data-worktree-suggestion]").count()).toBe(8);
       await checkout.locator('[data-worktree-suggestion="release/next"]').click();
       await expectInput(baseRef, "release/next");
       await baseRef.fill("");
@@ -326,9 +330,14 @@ suite.define(() => {
         .poll(() => page.evaluate(() => document.activeElement?.className))
         .toContain("new-session-page__message");
 
+      expect(await requestCount(gateway, "worktrees.branches")).toBe(reads);
       await messageInput(page).fill("verify the picker inputs");
       await startButton(page).click();
-      await gateway.waitForRequest("sessions.create");
+      expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+        worktree: true,
+        worktreeBaseRef: "release/next",
+        worktreeName: "picker-inputs",
+      });
       await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(sessionKey));
 
       await page.goto(`${suite.server.baseUrl}new`);
@@ -616,8 +625,6 @@ suite.define(() => {
       await whereTrigger.click();
       await whereSelect.getByRole("button", { name: "Old device" }).click();
 
-      // Keep an old-client browser request in flight. Replacement must close
-      // its menu and prevent its eventual completion from reviving old state.
       await gateway.deferNext("fs.listDir");
       await projectTrigger.click();
       await projectSelect.getByRole("button", { name: "Browse folders" }).click();
@@ -639,7 +646,6 @@ suite.define(() => {
       await replaceGatewayClient(page);
 
       await expect.poll(() => gateway.getSocketCount()).toBe(socketsBefore + 1);
-      await expectRequests(gateway, "environments.list", environmentsBefore + 1);
       await expect
         .poll(async () =>
           (await gateway.getRequests("worktrees.branches"))
@@ -678,6 +684,13 @@ suite.define(() => {
       });
       await expectOpen(projectSelect, false);
       await expectInput(message, "preserve this replacement draft");
+
+      const discovery = (await gateway.getRequests("environments.list"))
+        .slice(environmentsBefore)
+        .map((request) => request.params);
+      expect(discovery).toHaveLength(2);
+      expect(discovery).toContainEqual({ projection: "profiles" });
+      expect(discovery).toContainEqual(expect.objectContaining({ includeProfiles: false }));
     });
   });
 
@@ -707,7 +720,6 @@ suite.define(() => {
           await gateway.waitForRequest("sessions.create");
           if (hydration === "during chat preparation") {
             await gateway.resolveDeferred("sessions.create");
-            // The provisional route cannot adopt selection while its preview module is blocked.
             await expect
               .poll(() =>
                 evaluateControlUiContext(page, (context) => context.gateway.snapshot.sessionKey),
@@ -774,7 +786,6 @@ suite.define(() => {
           await waitForControlUiGatewayReady(page);
         } else {
           await disconnectGateway(page, gateway);
-          // Transport loss keeps the submitted display while execution waits for reconnection.
           expect(await page.getByText(submittedMessage, { exact: true }).isVisible()).toBe(true);
           await expect
             .poll(() => page.locator(".chat-working-indicator").textContent())
@@ -847,8 +858,6 @@ suite.define(() => {
           await expectInput(messageInput(page), "do not duplicate this task");
           expect(await startButton(page).isDisabled()).toBe(true);
         } else {
-          // A different principal gets a fresh draft, not the previous owner's
-          // private text or frozen startup controller (including its error).
           await expectInput(messageInput(page), "");
           expect(await warning.isVisible()).toBe(false);
           expect(

@@ -5,7 +5,7 @@ import { assertNoSymlinkParents } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
 import { CRON_JOB_SCRATCH_MAX_BYTES } from "../cron/scratch-contract.js";
-import { FsSafeError, root as fsSafeRoot } from "../infra/fs-safe.js";
+import { FsSafeError, root as fsSafeRoot, type ReadResult } from "../infra/fs-safe.js";
 import { resolveFilesystemPath } from "../infra/home-dir.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { inspectTemplateBundledPlugin } from "./bundled-plugin-metadata.js";
@@ -390,22 +390,19 @@ export async function readTemplateManifestFile(path: string): Promise<TemplateRe
     ].flatMap((entry) => (entry ? [entry.source] : [])),
   );
 
-  const workspaceSources: TemplateWorkspaceSourceSnapshot[] = [];
+  const checkWorkspaceParents = (sourcePath: string) =>
+    assertNoSymlinkParents({
+      rootDir: resolvedSource.packageRoot,
+      targetPath: resolve(resolvedSource.packageRoot, sourcePath),
+      allowMissing: false,
+      messagePrefix: "Workspace source",
+    });
+  const sourceOptions = { hardlinks: "reject", symlinks: "reject" } as const;
   let workspaceByteLength = 0;
-  // Check the aggregate before reading contents without retaining a handle per source.
   for (const sourcePath of declaredSources) {
     try {
-      await assertNoSymlinkParents({
-        rootDir: resolvedSource.packageRoot,
-        targetPath: resolve(resolvedSource.packageRoot, sourcePath),
-        allowMissing: false,
-        messagePrefix: "Workspace source",
-      });
-      const opened = await sourceRoot.open(sourcePath, {
-        hardlinks: "reject",
-        symlinks: "reject",
-      });
-      await opened[Symbol.asyncDispose]();
+      await checkWorkspaceParents(sourcePath);
+      await using opened = await sourceRoot.open(sourcePath, sourceOptions);
       if (opened.stat.size > MAX_MANAGED_FILE_BYTES) {
         throw new FsSafeError(
           "too-large",
@@ -426,20 +423,15 @@ export async function readTemplateManifestFile(path: string): Promise<TemplateRe
     );
   }
 
+  const workspaceSources: TemplateWorkspaceSourceSnapshot[] = [];
   let readWorkspaceByteLength = 0;
   for (const sourcePath of declaredSources) {
-    let read: Awaited<ReturnType<typeof sourceRoot.read>>;
+    let read: ReadResult;
     try {
-      await assertNoSymlinkParents({
-        rootDir: resolvedSource.packageRoot,
-        targetPath: resolve(resolvedSource.packageRoot, sourcePath),
-        allowMissing: false,
-        messagePrefix: "Workspace source",
-      });
+      await checkWorkspaceParents(sourcePath);
       read = await sourceRoot.read(sourcePath, {
-        hardlinks: "reject",
+        ...sourceOptions,
         maxBytes: MAX_MANAGED_FILE_BYTES,
-        symlinks: "reject",
       });
     } catch (error) {
       return { ok: false, diagnostics: [workspaceSourceDiagnostic(error, sourcePath)] };
@@ -453,9 +445,7 @@ export async function readTemplateManifestFile(path: string): Promise<TemplateRe
         "$.workspace",
       );
     }
-    const digest = digestTemplateBytes(bytes);
     if (heartbeatSources.has(sourcePath)) {
-      // Add imports HEARTBEAT.md as cron scratch, which has its own size and encoding contract.
       const label = `HEARTBEAT.md source ${JSON.stringify(sourcePath)}`;
       if (bytes.byteLength > CRON_JOB_SCRATCH_MAX_BYTES) {
         return fileFailure(
@@ -474,6 +464,7 @@ export async function readTemplateManifestFile(path: string): Promise<TemplateRe
         );
       }
     }
+    const digest = digestTemplateBytes(bytes);
     add(`workspace:${sourcePath}`, bytes);
     workspaceSources.push({
       sourcePath,

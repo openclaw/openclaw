@@ -1,29 +1,39 @@
+import { isAndroidBrowserPlatform } from "../lib/browser-platform.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { isMobileNavLayout } from "./mobile-nav-layout.ts";
 
 const EDGE_SWIPE_START_PX = 32;
+const ANDROID_CHAT_EDGE_PX = 80;
 const MIN_OPEN_DISTANCE_PX = 44;
 const OPEN_RATIO = 0.15;
 const LOCK_DISTANCE_PX = 7;
 const DIRECTION_RATIO = 1.25;
-// Controls that use horizontal drags themselves. Links and buttons are absent
-// on purpose: a drag past the tap slop never activates them.
 const HORIZONTAL_DRAG_CONTROLS =
   "input, textarea, select, [role='slider'], [contenteditable]:not([contenteditable='false'])";
 
-// A rightward swipe reveals content to a scroller's left. A table or code
-// block resting at that edge cannot use the swipe, so it opens the drawer.
-function scrollsWithRightwardSwipe(target: Element): boolean {
-  if (!(target instanceof HTMLElement) || target.scrollWidth <= target.clientWidth + 1) {
+function ownsHorizontalDrag(target: Element, extendedEdge: boolean): boolean {
+  if (target.matches(HORIZONTAL_DRAG_CONTROLS)) {
+    return true;
+  }
+  if (
+    extendedEdge &&
+    target.matches("canvas, video, audio, pre, table, openclaw-canvas-widget-view")
+  ) {
+    return true;
+  }
+  const overflows = target instanceof HTMLElement && target.scrollWidth > target.clientWidth + 1;
+  if (!extendedEdge && !overflows) {
     return false;
   }
   const style = getComputedStyle(target);
-  if (style.overflowX !== "auto" && style.overflowX !== "scroll") {
+  if (extendedEdge && style.touchAction === "none") {
+    return true;
+  }
+  if (!overflows || (style.overflowX !== "auto" && style.overflowX !== "scroll")) {
     return false;
   }
-  // RTL scrollers rest at scrollLeft 0 and scroll left through negative offsets.
   const leftEdge = style.direction === "rtl" ? target.clientWidth - target.scrollWidth : 0;
-  return target.scrollLeft > leftEdge + 1;
+  return extendedEdge || target.scrollLeft > leftEdge + 1;
 }
 
 type Swipe = {
@@ -81,8 +91,6 @@ export class NavDrawerSwipeOwner {
   private openAfterSwipe(deltaX: number): void {
     const width = this.host.navDrawerElement?.getBoundingClientRect().width ?? 0;
     if (deltaX >= Math.max(MIN_OPEN_DISTANCE_PX, width * OPEN_RATIO)) {
-      // Commit once intent is clear; a held gesture must not leave clipped
-      // navigation text and a non-interactive scrim sitting over the chat.
       this.reset();
       this.requestOpen();
     }
@@ -104,18 +112,24 @@ export class NavDrawerSwipeOwner {
       (target): target is HTMLElement =>
         target instanceof HTMLElement && target.classList.contains("content"),
     );
-    // The reachable content edge includes the shell’s device safe-area inset.
-    // Leave gestures farther inside to content such as canvas orbit controls.
-    if (!content || touch.clientX > content.getBoundingClientRect().left + EDGE_SWIPE_START_PX) {
+    if (!content) {
+      return;
+    }
+    const offset = touch.clientX - content.getBoundingClientRect().left;
+    const extendedEdge = offset > EDGE_SWIPE_START_PX;
+    if (
+      extendedEdge &&
+      (offset > ANDROID_CHAT_EDGE_PX ||
+        !isAndroidBrowserPlatform() ||
+        !path.some(
+          (target) => target instanceof Element && target.classList.contains("chat-thread"),
+        ))
+    ) {
       return;
     }
     const blocked = path
       .slice(0, path.indexOf(content))
-      .some(
-        (target) =>
-          target instanceof Element &&
-          (target.matches(HORIZONTAL_DRAG_CONTROLS) || scrollsWithRightwardSwipe(target)),
-      );
+      .some((target) => target instanceof Element && ownsHorizontalDrag(target, extendedEdge));
     if (blocked) {
       return;
     }

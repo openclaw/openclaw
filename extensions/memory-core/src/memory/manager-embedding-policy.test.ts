@@ -1,4 +1,3 @@
-// Memory Core tests cover manager embedding policy plugin behavior.
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -12,7 +11,6 @@ function expectDelayBetween(delayMs: number | undefined, min: number, max: numbe
   expect(delayMs).toBeLessThanOrEqual(max);
 }
 
-/** Exercise classification and terminal settlement through the actual retry loop. */
 async function expectRetryAttempts(
   message: string,
   expectedCalls: number,
@@ -116,13 +114,18 @@ describe("memory embedding policy", () => {
   });
 
   it("retries transient rate limit and 5xx errors", async () => {
+    const failure = Object.assign(new Error("openai embeddings failed: 429 rate limit"), {
+      status: 429,
+    });
     const run = vi.fn(async () => {
       const call = run.mock.calls.length;
       if (call === 1) {
-        throw new Error("openai embeddings failed: 429 rate limit");
+        throw failure;
       }
       if (call === 2) {
-        throw new Error("openai embeddings failed: 502 Bad Gateway (cloudflare)");
+        failure.message = "openai embeddings failed: 502 Bad Gateway (cloudflare)";
+        failure.status = 502;
+        throw failure;
       }
       return "ok";
     });
@@ -274,7 +277,6 @@ describe("memory embedding policy", () => {
     const controller = new AbortController();
     const run = vi.fn(async () => {
       controller.abort(new Error("memory_search timed out after 15s"));
-      // "timed out" matches the retryable transport pattern; abort must still win.
       throw new Error("memory embeddings query timed out after 60s");
     });
     const waitForRetry = vi.fn(async () => {});
@@ -335,7 +337,6 @@ describe("memory embedding policy", () => {
     message: string;
     expectedCalls: number;
   }> = [
-    // Network/service failures retry; batch watchdog timeouts go straight to splitting.
     {
       label: "fetch failed transport error",
       message: "TypeError: fetch failed | other side closed",
@@ -352,7 +353,6 @@ describe("memory embedding policy", () => {
       expectedCalls: 1,
     },
     { label: "5xx service error", message: "HTTP 503: service unavailable", expectedCalls: 3 },
-    // Permanent errors never retry.
     {
       label: "worker terminated by user",
       message: "worker terminated by user",
@@ -388,7 +388,6 @@ describe("memory embedding policy", () => {
       message: "431 request_headers_too_large",
       expectedCalls: 1,
     },
-    // Rate-limit errors retry up to the long 5-attempt budget.
     {
       label: "HTTP 429 rate limit (index)",
       profile: "index",
@@ -501,11 +500,8 @@ describe("memory embedding policy", () => {
       "Embeddings API input limit exceeded: max 10, got 33. Request id: fixture-000597000",
       "embeddings max input length is 16",
       'HTTP 400: {"error":{"message":"<400> InternalError.Algo.InvalidParameter: Value error, batch size is invalid, it should not be larger than 10.: input.contents","type":"InvalidParameter","code":"InvalidParameter"}}',
-      // Zhipu embedding-3 caps `input` at 64 items under its generic 1214 code.
       'openai-compatible embeddings failed: HTTP 400: {"error":{"code":"1214","message":"input array max 64"}}',
-      // Zhipu embedding-3 rejects batches over 64 items with a Chinese message (#136261).
       'HTTP 400: {"error":{"code":"1214","message":"input数组最大不得超过64条"}}',
-      // Mistral rejects the aggregate token count of a batch and asks for more batches (#183556).
       'openai-compatible embeddings failed: HTTP 400: {"object":"error","message":"Too many tokens overall, split into more batches.","type":"invalid_request_prompt","code":"3210"}',
     ]) {
       expect(await probeBatchSplits(message)).toBe(true);
@@ -513,18 +509,15 @@ describe("memory embedding policy", () => {
 
     for (const message of [
       "embedding input exceeds maximum token length 4096",
-      // A single input over the per-input token limit cannot be helped by splitting.
       "Too many tokens in input, max 8192 per input",
       "Too many tokens per day",
       "embeddings max input length is unknown",
       "Embeddings API input limit exceeded",
       'HTTP 400: {"code":"InvalidParameter","param":"input","message":"input must be a string"}',
-      // A batch-size complaint without an explicit numeric cap is not splittable.
       "batch size is invalid",
       "batch size is invalid, it should not be larger than unknown; request id 12345",
       "batch size is invalid, it should not be smaller than 20",
       "input size is invalid, it should not be larger than 20",
-      // Code 1214 alone, an item index, or a bare limit phrase without a number stay terminal.
       'HTTP 400: {"error":{"code":"1214","message":"input array element 3 must be a string"}}',
       'HTTP 400: {"error":{"code":"1214","message":"input array exceeds the maximum length"}}',
       "input array item max length 64",

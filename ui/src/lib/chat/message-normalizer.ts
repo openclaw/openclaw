@@ -24,6 +24,7 @@ import { splitMediaOutput } from "../../../../src/media/parse-output.js";
 import { readClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
 import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
 import { readTemplatePluginInstallNotice } from "../../../../src/shared/template-install-notice.js";
+import { readWidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import { getMediaFileExtension, labelForMediaPath } from "../media-file-extension.ts";
 import { AutomationCreationCardBlock } from "./automation-creation-card.ts";
 import type { NormalizedMessage, MessageContentItem, MessageImageSource } from "./chat-types.ts";
@@ -139,9 +140,6 @@ function readMessageDelivery(value: unknown): MessageDelivery | undefined {
   };
 }
 
-// Session creation records its agent-written opening as inter-session
-// provenance; the transcript sender stays an opaque id without an identity.
-/** Identifies the agent that wrote a session's opening message. */
 function resolveAgentOpeningSender(message: Record<string, unknown>): SenderIdentity | null {
   const provenance = asOptionalRecord(message.provenance);
   const sourceTool = provenance?.sourceTool;
@@ -216,7 +214,6 @@ export function isToolResultMessage(message: unknown): boolean {
 }
 
 export function isStandaloneToolMessageForDisplay(message: unknown): boolean {
-  // Tool classification needs envelope fields, not parsed content or media.
   const m = asOptionalRecord(message);
   const role = typeof m?.role === "string" ? normalizeRoleForGrouping(m.role) : "unknown";
   return role === "tool" || hasToolMessageEnvelope(m);
@@ -225,12 +222,24 @@ export function isStandaloneToolMessageForDisplay(message: unknown): boolean {
 export function readCanvasContentPreview(content: unknown): CanvasPreview | null {
   const item = asOptionalRecord(content);
   const preview = item?.type === "canvas" ? asOptionalRecord(item.preview) : undefined;
-  if (
-    !preview ||
-    preview.kind !== "canvas" ||
-    preview.surface === "tool_card" ||
-    preview.render !== "url"
-  ) {
+  if (!preview || preview.kind !== "canvas" || preview.surface === "tool_card") {
+    return null;
+  }
+  if (preview.render === "input") {
+    const input = readWidgetInputPreview(preview.input);
+    const viewId = readStringField(preview, "viewId");
+    return input && viewId?.startsWith("input:")
+      ? {
+          kind: "canvas",
+          surface: "assistant_message",
+          render: "input",
+          viewId,
+          title: input.title,
+          input,
+        }
+      : null;
+  }
+  if (preview.render !== "url") {
     return null;
   }
   const result: CanvasPreview = { kind: "canvas", surface: "assistant_message", render: "url" };
@@ -239,6 +248,10 @@ export function readCanvasContentPreview(content: unknown): CanvasPreview | null
     if (value !== undefined) {
       result[key] = value;
     }
+  }
+  const inputViewId = readStringField(preview, "inputViewId");
+  if (inputViewId?.startsWith("input:")) {
+    result.inputViewId = inputViewId;
   }
   const preferredHeight = asFiniteNumber(preview.preferredHeight);
   if (preferredHeight !== undefined) {
@@ -419,8 +432,6 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   const contentItems = Array.isArray(contentRaw) ? contentRaw : null;
   const isAssistantMessage = role === "assistant";
   const delivery = isAssistantMessage ? readMessageDelivery(m.openclawDelivery) : undefined;
-  // History's structured blocks retain sandbox and dashboard metadata that
-  // an assistant shortcode cannot carry. Keep that representation when both exist.
   const projectedCanvasPreviews = (contentItems ?? []).flatMap((value) => {
     const preview = readCanvasContentPreview(value);
     return preview ? [preview] : [];
@@ -435,7 +446,6 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
     }
     audioAsVoice = delivery?.audioAsVoice === true;
     const extracted = extractCanvasShortcodes(text);
-    // Leave Markdown images to the renderer; only lift explicit MEDIA directives here.
     const parsed = splitMediaOutput(extracted.text, { extractAudioDirectives: false });
     const parts: MessageContentItem[] = [];
     const segments = parsed.segments ?? [{ type: "text" as const, text: parsed.text }];
@@ -631,8 +641,6 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
       : {}),
     ...(replyTarget ? { replyTarget } : {}),
   };
-  // Retained and live messages are immutable snapshots. Missing timestamps
-  // still resolve against the current clock on each call.
   if (original && asFiniteNumber(m.timestamp) !== undefined) {
     getMessageDerivations(original).normalized = normalized;
   }

@@ -178,7 +178,6 @@ describe("Playwright download capture cancellation", () => {
             await (deadline ? vi.advanceTimersByTimeAsync(0) : nextTurn());
             expect(f.saveAs).not.toHaveBeenCalled();
           } else {
-            // Capture rejection precedes staging cleanup; join that exact writer.
             await withinTest(writeSettled.promise, signal);
             await expect(fs.access(partialPath)).rejects.toMatchObject({ code: "ENOENT" });
             await expect(fs.access(outputPath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -191,7 +190,6 @@ describe("Playwright download capture cancellation", () => {
         }
         release.resolve();
         await f.outcome;
-        // Teardown joins admitted writes even after the test signal aborts.
         if (write.mock.calls.length > 0) {
           await writeSettled.promise;
         }

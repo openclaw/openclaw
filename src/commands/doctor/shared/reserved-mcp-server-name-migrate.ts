@@ -9,7 +9,6 @@ function resolveMcpServers(raw: unknown, nodeHost: boolean): Record<string, unkn
   return asOptionalRecord(asOptionalRecord(owner?.mcp)?.servers);
 }
 
-/** Drop reserved MCP server names before canonical config validation runs. */
 export function migrateReservedMcpServerNames(
   cfg: OpenClawConfig,
   sourceRaw: unknown = cfg,

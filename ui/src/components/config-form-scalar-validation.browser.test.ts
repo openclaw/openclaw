@@ -1,4 +1,3 @@
-// Control UI tests cover the visible reason for an invalid scalar config value.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "../styles.css";
 import { renderNumberInputFixture } from "../test-helpers/config-form-fixtures.tsx";

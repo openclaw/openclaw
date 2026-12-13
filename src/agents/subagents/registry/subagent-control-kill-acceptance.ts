@@ -6,14 +6,9 @@ import {
 } from "../../../sessions/session-controller.lifecycle.js";
 import type { captureSubagentCommands } from "./subagent-control-commands.js";
 
-/**
- * One native Stop retains acceptance and its cleanup observations. The caller's authority
- * was checked once before the kill claim; an accepted Stop finishes without re-checking it.
- */
 export function createSubagentKillAcceptance(params: {
   stopAcceptance: { accepted: boolean };
   assertNativeCurrent: () => void;
-  ownsSessionIncarnation: () => boolean;
   isKillOwnerCurrent: () => boolean;
   commands?: ReturnType<typeof captureSubagentCommands>;
 }) {
@@ -29,7 +24,7 @@ export function createSubagentKillAcceptance(params: {
       }
       try {
         params.assertNativeCurrent();
-        if (!params.ownsSessionIncarnation() || !params.isKillOwnerCurrent()) {
+        if (!params.isKillOwnerCurrent()) {
           throw new Error("Subagent accepted cancellation lost its native owner.", {
             cause: error,
           });
@@ -41,22 +36,15 @@ export function createSubagentKillAcceptance(params: {
           { cause: nativeError },
         );
       }
-      // Preparation can fail after an abort observer revokes the requester. Keep
-      // that failure while the accepted native claim finishes its own settlement.
       acceptedPreparationFailure = { error };
     }
   };
   const accept = (accepted: boolean) => {
     params.stopAcceptance.accepted ||= accepted;
-    if (
-      accepted &&
-      params.commands?.owners.length &&
-      params.ownsSessionIncarnation() &&
-      params.isKillOwnerCurrent()
-    ) {
+    if (accepted && params.commands?.owners.length && params.isKillOwnerCurrent()) {
       params.commands.cancel(() => {
         params.assertNativeCurrent();
-        if (!params.ownsSessionIncarnation() || !params.isKillOwnerCurrent()) {
+        if (!params.isKillOwnerCurrent()) {
           throw new Error("Subagent command cancellation lost its native owner.");
         }
       });
@@ -71,8 +59,6 @@ export function createSubagentKillAcceptance(params: {
     }
     let released: boolean;
     try {
-      // Signaling can revoke the caller synchronously. Its failed fresh-command
-      // guard cannot abandon the admission release already owned by this Stop.
       released = await waitForSessionControllerSettlement(
         release,
         SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
@@ -131,7 +117,6 @@ export function createSubagentKillAcceptance(params: {
       },
     );
     if (!options.settleCommands) {
-      // The bulk traversal retains and observes this plan across every exit.
       return await cancellation;
     }
     return await cancellation.then(

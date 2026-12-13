@@ -102,7 +102,7 @@ export type OpenClawTestInstance = {
   ) => Promise<OpenClawTestInstanceCommandResult>;
   startGateway: () => Promise<void>;
   /** Crash only the command; retain descendant custody until stop/cleanup. */
-  crashGateway: () => Promise<void>;
+  crashGateway: (exitSignal?: AbortSignal) => Promise<void>;
   stopGateway: () => Promise<void>;
   logs: () => string;
   /** Bounded owner/readiness/listener facts for a failure after startup. */
@@ -120,10 +120,20 @@ type ReadinessProbe = {
   startupStatus?: "starting" | "started" | "draining";
   failing?: string[];
   omittedFailing?: number;
-  /** Responder's reported server uptime; binds the answer to a process started after spawn. */
+  /** Responder uptime, used to reject listeners older than the spawned child. */
   uptimeMs?: number;
-  error?: "timeout" | "child-exit" | "fetch-failed" | "invalid-json" | "body-failed" | "aborted";
+  error?:
+    | "timeout"
+    | "child-exit"
+    | "fetch-failed"
+    | "invalid-json"
+    | "body-failed"
+    | "foreign-responder"
+    | "aborted";
 };
+
+// Allow a small difference between the child's uptime clock and the parent spawn observation.
+const GATEWAY_READINESS_UPTIME_SKEW_MS = 1_000;
 
 export type GatewayReadinessDiagnostic = {
   probe: "GET /readyz";
@@ -356,9 +366,11 @@ async function waitForGatewayReady(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
   record?: (diagnostic: GatewayReadinessDiagnostic) => void,
+  spawnedAtMs?: number,
 ) {
   const finishPhase = beginUiE2ePhase("gateway-readiness");
   const startedAt = Date.now();
+  const childSpawnedAt = spawnedAtMs ?? startedAt;
   const probes: GatewayReadinessDiagnostic["probes"] = [];
   let outcome: GatewayReadinessDiagnostic["outcome"] = "timeout";
   let attempts = 0;
@@ -456,6 +468,13 @@ async function waitForGatewayReady(
                 });
                 probe.omittedFailing = Math.max(0, readiness.failing.length - 8);
               }
+            }
+            if (
+              probe.uptimeMs !== undefined &&
+              probe.uptimeMs > Date.now() - childSpawnedAt + GATEWAY_READINESS_UPTIME_SKEW_MS
+            ) {
+              probe.error = "foreign-responder";
+              return false;
             }
             const agentDatabases =
               isRecord(readiness) && Array.isArray(readiness.agentDatabases)
@@ -557,7 +576,8 @@ async function waitForGatewayReady(
           outcome !== "ready" &&
           (!lastProbe.error ||
             lastProbe.error === "invalid-json" ||
-            lastProbe.error === "body-failed")
+            lastProbe.error === "body-failed" ||
+            lastProbe.error === "foreign-responder")
         ) {
           const { attempt, phase, elapsedMs, status, ready, endpoint, startupStatus, error } =
             lastProbe;
@@ -1098,6 +1118,7 @@ export async function createOpenClawTestInstance(
               fetch,
               signal,
               (diagnostic) => readiness.push(diagnostic),
+              owner.spawnedAtMs,
             );
             signal?.throwIfAborted();
             owner.ready = true;
@@ -1182,9 +1203,10 @@ export async function createOpenClawTestInstance(
         }
       });
     },
-    crashGateway: () =>
+    crashGateway: (exitSignal = signal) =>
       enqueue("crash", async () => {
         signal?.throwIfAborted();
+        exitSignal?.throwIfAborted();
         const target = child;
         if (
           !acceptingWork ||
@@ -1197,7 +1219,7 @@ export async function createOpenClawTestInstance(
         target.ready = false;
         // The adapter exposes the command PID, not its relay/anchor. Do not use
         // target.process.kill(), whose adapter implementation cancels the entire tree.
-        const exited = once(target.process, "exit");
+        const exited = once(target.process, "exit", { signal: exitSignal });
         process.kill(target.process.pid, "SIGKILL");
         await exited;
         crashedChildren.add(target);

@@ -135,6 +135,7 @@ type WikiToolMemoryContext = {
   conversationRecall?: OpenClawPluginToolContext["conversationRecall"];
   signal?: AbortSignal;
   memoryContext?: MemoryCallerContext;
+  refreshSources?: () => void;
 };
 
 export function createWikiStatusTool(
@@ -189,13 +190,13 @@ export function createWikiSearchTool(
       try {
         return await racePromiseWithAbortSignal(
           async () => {
-            // Import and publication share the service lifetime. A search deadline
-            // must not leave committed imports without their compiled snapshot.
-            await syncMemoryWikiImportedSources({
-              config,
-              appConfig,
-              signal: memoryContext.signal ?? signal,
-            });
+            if (!memoryContext.refreshSources) {
+              await syncMemoryWikiImportedSources({
+                config,
+                appConfig,
+                signal: memoryContext.signal ?? signal,
+              });
+            }
             signal.throwIfAborted();
             const results = await searchMemoryWiki({
               config,
@@ -210,7 +211,7 @@ export function createWikiSearchTool(
               ...(params.backend ? { searchBackend: params.backend } : {}),
               ...(params.corpus ? { searchCorpus: params.corpus } : {}),
               ...(params.mode ? { mode: params.mode } : {}),
-            });
+            }).finally(() => memoryContext.refreshSources?.());
             signal.throwIfAborted();
             return textResult(renderWikiSearchResults(results), { results });
           },

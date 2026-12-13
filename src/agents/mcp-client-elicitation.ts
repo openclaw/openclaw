@@ -27,14 +27,9 @@ const urlPresenters = resolveGlobalSingleton(
   Symbol.for("openclaw.mcpElicitationUrlPresenter"),
   () => new AsyncLocalStorage<(url: string) => void>(),
 );
-/**
- * Agent turns show URL requests as the reply's Connect card. The card reaches the user
- * only after the tool call returns, so the request is answered `cancel` at once.
- */
 export function runWithMcpUrlPresenter<T>(present: (url: string) => void, run: () => T): T {
   return urlPresenters.run(present, run);
 }
-/** Capture the current tool caller for harness-native, out-of-band requests. */
 export function captureMcpClientElicitation() {
   const handler = handlers.getStore();
   if (!handler) {
@@ -47,7 +42,6 @@ export function captureMcpClientElicitation() {
   };
 }
 
-/** Transport adapter only: the shared structured-input compiler owns form semantics. */
 export function createMcpClientElicitationHandler(params: {
   sessionKey: string;
   agentId?: string;
@@ -120,6 +114,13 @@ export function createMcpClientElicitationHandler(params: {
             });
       if (input.kind === "unsupported") {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, input.message);
+      }
+      const [first] = !rich && input.plan.kind === "form" ? input.plan.fields : [];
+      if (first && input.plan.kind === "form" && typeof value.message === "string") {
+        first.question = {
+          ...first.question,
+          question: `${input.plan.intro}\n\n${first.question.question}`,
+        };
       }
       const presentUrl = urlPresenters.getStore();
       if (input.plan.kind === "url" && input.plan.question.url && presentUrl) {

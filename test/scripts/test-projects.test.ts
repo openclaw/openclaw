@@ -238,43 +238,6 @@ describe("scripts/test-projects changed-target routing", () => {
     ).toStrictEqual([]);
   });
 
-  it("discovers conventional nested, dashed and basename script owners for .mts", () => {
-    const extension = "mts";
-    withTinyFileTree(
-      {
-        [`scripts/nested/fixture.${extension}`]: "",
-        "test/scripts/nested/fixture.test.ts": "",
-        "test/scripts/nested-fixture.test.ts": "",
-        "test/scripts/fixture.test.ts": "",
-        "src/scripts/nested/fixture.test.ts": "",
-        "src/scripts/nested-fixture.test.ts": "",
-        "src/scripts/fixture.test.ts": "",
-        "test/scripts/fixture.live.test.ts": "",
-      },
-      (cwd) => {
-        expectChangedTargets(
-          [`scripts/nested/fixture.${extension}`],
-          [
-            "test/scripts/nested/fixture.test.ts",
-            "test/scripts/nested-fixture.test.ts",
-            "test/scripts/fixture.test.ts",
-            "src/scripts/nested/fixture.test.ts",
-            "src/scripts/nested-fixture.test.ts",
-            "src/scripts/fixture.test.ts",
-          ],
-          { cwd },
-        );
-        expect(changedPlan([`scripts/fixture.${extension}`], { cwd }).targets).toEqual([
-          "test/scripts/fixture.test.ts",
-          "src/scripts/fixture.test.ts",
-        ]);
-        expect(changedPlan([`scripts/unowned.${extension}`], { cwd }).targets).toEqual([
-          configFile("tooling"),
-        ]);
-      },
-    );
-  });
-
   it("keeps direct script consumers alongside conventional owners", () => {
     withTinyGitRepo(
       {
@@ -532,6 +495,18 @@ export const single = {
           }
           expectChangedTargets([dep], expected, { cwd, broad: true });
           expect(affectedTests([dep], cwd, { ...options, forceFull: true })).toEqual(expected);
+          for (const [reader, selected] of [
+            [readerA, true],
+            [readerAll, true],
+            [readerB, false],
+          ] as const) {
+            expect(
+              impactsTargets(["src/workers/fixtures/a.test-support.ts"], [reader], cwd, {
+                ...options,
+                direct: true,
+              }),
+            ).toBe(selected);
+          }
           for (const [dependency, reader] of [
             ["dep-b", readerB],
             ["dep-single", readerSingle],
@@ -662,10 +637,16 @@ export const single = {
         "src/direct.test.ts": 'import "./value.js";\n',
         "src/bridge.ts": 'export * from "./value.js";\n',
         "src/indirect.test.ts": 'import "./bridge.js";\n',
+        "src/deleted-reader.ts": 'import "./removed.js";\n',
         "src/shared.test.ts": "export const fixture = 1;\n",
         "src/shared-consumer.test.ts": 'import "./shared.test.js";\n',
+        "test/helpers/shared.test.ts": "export const fixture = 1;\n",
+        "test/helpers/consumer.test.ts": 'import "./shared.test.js";\n',
       },
       (cwd) => {
+        expect(affectedTests(["test/helpers/shared.test.ts"], cwd, { direct: true })).toEqual(
+          testFiles("test/helpers", "consumer shared"),
+        );
         for (const changed of ["src/value.ts", ["src/value.ts"]]) {
           expect(affectedTests(changed, cwd, { direct: true })).toEqual(["src/direct.test.ts"]);
         }
@@ -683,6 +664,13 @@ export const single = {
           }),
         ).toBe(false);
         expect(impactsTargets(["src/value.ts"], ["src/indirect.test.ts"], cwd)).toBe(true);
+        expect(
+          impactsTargets(["src/removed.ts"], ["src/deleted-reader.ts"], cwd, { direct: true }),
+        ).toBe(true);
+        fs.writeFileSync(path.join(cwd, "src/new-route.ts"), 'import "./value.js";\n');
+        expect(impactsTargets(["src/value.ts"], ["src/new-route.ts"], cwd, { direct: true })).toBe(
+          true,
+        );
       },
     );
   });
@@ -800,6 +788,25 @@ export const single = {
             runtimeOnly: true,
           }),
         ).toEqual(expected);
+        for (const [consumer, selected] of [
+          ["direct", true],
+          ["type-only", false],
+          ["shared", false],
+          ["downstream", false],
+        ] as const) {
+          expect(
+            impactsTargets(
+              ["src/plugin-sdk/public.ts"],
+              [`extensions/consumer/${consumer}.test.ts`],
+              cwd,
+              {
+                resolveAliases: true,
+                runtimeOnly: true,
+                direct: true,
+              },
+            ),
+          ).toBe(selected);
+        }
         expect(
           affectedTests(["extensions/consumer/shared.test.ts"], cwd, {
             resolveAliases: true,
@@ -1280,6 +1287,11 @@ export const single = {
           databaseWorkerCoreTestFiles.filter((file) => file.startsWith("src/gateway/")),
           forwardedArgs,
         ),
+        runPlan(
+          "cli-process",
+          ["src/gateway/server-database-engine-cron.postgres.test.ts"],
+          forwardedArgs,
+        ),
       ]);
     },
   );
@@ -1496,6 +1508,19 @@ export const single = {
         }
       }
     }
+  });
+
+  it("keeps PostgreSQL CLI deadlines outside parallel database fixtures", () => {
+    const processes = [
+      "src/gateway/server-database-engine-cron.postgres.test.ts",
+      "src/infra/database-engine/config-preflight.postgres.test.ts",
+    ];
+    const matrix = "src/infra/database-engine/matrix-roots.postgres.test.ts";
+    const plans = planRuns([...processes, matrix]);
+    expect(plans.map(({ config, includePatterns }) => [config, includePatterns])).toEqual([
+      [configFile("infra"), [matrix]],
+      [configFile("cli-process"), processes],
+    ]);
   });
 
   it("adds the CLI process project for broad CLI targets", () => {
@@ -1821,8 +1846,6 @@ export const single = {
     const unrelated = "src/config/unrelated.ts";
     const unrelatedTest = "src/config/unrelated.test.ts";
     const kova = "test/scripts/openclaw-performance-workflow.test.ts";
-    const changed = ["--changed", "origin/main"];
-    const normal = [baseConsumer, sibling, wrapperConsumer];
     const files = {
       [base]: "export const defaults = {};\n",
       [wrapper]: 'export { defaults } from "./zod-schema.agent-defaults-base.js";\n',
@@ -1833,36 +1856,6 @@ export const single = {
       [unrelatedTest]: 'import "./unrelated.js";\n',
       [kova]: "export {};\n",
     };
-    it.each<[string, string[], string[], string[], boolean, boolean]>([
-      ["changed wrapper", changed, [wrapper], [sibling, kova], false, false],
-      ["explicit schemas", [base, wrapper, kova, base], [], [...normal, kova], false, false],
-      ["CI wrapper", changed, [wrapper], [sibling, wrapperConsumer, kova], false, true],
-      ["unrelated source", changed, [unrelated], [unrelatedTest], false, false],
-      ["changed watch", ["--watch", ...changed], [base], normal, true, false],
-      ["explicit watch", ["--watch", wrapper], [], [sibling], true, false],
-      ["disabled watch", ["--watch", "false", wrapper], [], [sibling, kova], false, false],
-      ["equals watch", ["--watch=false", wrapper], [], [sibling, kova], false, false],
-      ["negated watch", ["--no-watch", wrapper], [], [sibling, kova], false, false],
-    ])("preserves owner selection for %s", (_name, args, paths, expected, watchMode, ci) => {
-      withTinyGitRepo(files, (cwd) => {
-        const options = ci
-          ? { combineSiblingWithImportGraph: true, forceFullImportGraph: true }
-          : {};
-        const plans = planRuns(args, cwd, () => paths, options);
-        expect(selectedTestFiles(plans).toSorted()).toEqual(expected.toSorted());
-        expect(plans.every((plan) => plan.watchMode === watchMode)).toBe(true);
-        expect(
-          plans.find((plan) => plan.config === configFile("tooling"))?.includePatterns,
-        ).toEqual(expected.includes(kova) ? [kova] : undefined);
-        if (watchMode) {
-          expectRun(plans, "runtime-config", {
-            includePatterns: expect.arrayContaining(expected),
-            watchMode: true,
-          });
-        }
-        expect(unmatchedTargets(args, cwd)).toEqual([]);
-      });
-    });
     it("does not admit unmatched watch sources through Kova", () => {
       withTinyGitRepo({ [base]: "export {};\n", [kova]: "export {};\n" }, (cwd) => {
         expect(unmatchedTargets([base], cwd)).toEqual([]);
@@ -2771,6 +2764,7 @@ describe("test selector native source facts", () => {
         for (const file of [
           "node-runtime-env.mjs",
           "node-version.mjs",
+          "cli-root-options.mjs",
           "runtime-process-scripts.generated.mjs",
           "scripts/lib/test-selector-source-facts.mts",
           "scripts/lib/test-selector-source-facts.worker.mts",

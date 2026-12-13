@@ -17,10 +17,8 @@ import {
 } from "../plugins/plugin-lifecycle-lease.js";
 import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import {
-  getPluginRuntimeGenerationRegistry,
-  withPluginRuntimeGenerationScope,
-} from "../plugins/runtime/generation-scope.js";
+import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import * as audit from "./audit.js";
 import {
   createChatEngine,
@@ -239,7 +237,6 @@ describe("SystemAgentChatEngine runtime", () => {
 
     expect(storageStep.sensitive).not.toBe(true);
 
-    // Choosing plaintext storage generates the secret and writes the config; no secret is typed.
     const done = await engine.handle("1");
 
     expect(done.text).toContain("Done — gateway settings saved.");
@@ -274,8 +271,6 @@ describe("SystemAgentChatEngine runtime", () => {
     useTempStateDir();
     const baseConfig = useGatewayConfig();
     const { fixture: configFixture, verifiedInference } = await useVerifiedConfig(baseConfig);
-    // The route flips between the final turn's entry gate and the
-    // persistent-apply recheck; only the apply boundary can catch it.
     let baseReadsRemaining = Number.POSITIVE_INFINITY;
     mocks.readConfigFileSnapshot.mockImplementation(async () => {
       if (baseReadsRemaining === 0) {

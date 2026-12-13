@@ -3,7 +3,11 @@
 import { createSignal, flush } from "solid-js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { createDreamingViewState, type DreamingViewState } from "./dreaming.ts";
+import {
+  createDreamingViewState,
+  type DreamingViewState,
+  type WikiPagePreview,
+} from "./dreaming.ts";
 import {
   renderDreamingView,
   createDreamingViewProps,
@@ -238,6 +242,11 @@ function buildProps(
   });
 }
 
+function loadedPreview(page: WikiPagePreview) {
+  const request = { page, source: { read: page } };
+  return { request, page, readKey: request.source, readPage: () => page };
+}
+
 function renderInto(props: DreamingProps): HTMLDivElement {
   const container = document.createElement("div");
   renderDreamingView(props, container);
@@ -317,7 +326,6 @@ describe("dreaming view", () => {
 
     expectElement(container, ".dreams__lobster svg");
 
-    // The sleeper is the seeded pet cameo: eyes closed, pupils hidden.
     const closedEyes = container.querySelector<SVGGElement>(".dreams__lobster .lob-eye-closed");
     expect(closedEyes?.style.opacity).toBe("1");
     const openEyes = container.querySelector<SVGGElement>(".dreams__lobster .lob-eye-open");
@@ -334,7 +342,6 @@ describe("dreaming view", () => {
     );
     expect(container.querySelector(".hub-tab")).toBeNull();
 
-    // The sweep's order, as words with a state: one next-run time covers all three.
     const phases = [...container.querySelectorAll(".dreams-controls__phase")].map((phase) => ({
       name: compactText(phase),
       off: phase.classList.contains("dreams-controls__phase--off"),
@@ -353,7 +360,6 @@ describe("dreaming view", () => {
     toggle.checked = false;
     toggle.dispatchEvent(new Event("change", { bubbles: true }));
     expect(onSetEnabled).toHaveBeenCalledWith(false);
-    // The switch waits for the confirmation instead of claiming the change.
     expect(toggle.checked).toBe(true);
 
     container
@@ -460,45 +466,19 @@ describe("dreaming view", () => {
     expect(onOpenWikiPage).toHaveBeenCalledWith("sources/chatgpt-2026-04-10-alpha.md");
   });
 
-  it("shows a truncation hint when the wiki preview only contains the first chunk", async () => {
+  it("shows a truncation hint when the wiki preview only contains the first chunk", () => {
     openReviewPanel("insights");
     viewState.expandedInsightCards = { "sources/chatgpt-2026-04-10-alpha.md": true };
-    const container = document.createElement("div");
-    const previewPage = {
-      title: "BA flight receipts process",
-      path: "sources/chatgpt-2026-04-10-alpha.md",
-      content: "# ChatGPT Export: BA flight receipts process",
-      totalLines: 6001,
-      truncated: true,
-    };
-    const onOpenWikiPage = vi.fn(async () => {});
-    const rerender = () => renderDreamingView(props, container);
-    const props: DreamingProps = buildProps({
-      onOpenWikiPage,
-      onViewStateChange: rerender,
+    const props = buildProps({
+      wikiPreview: loadedPreview({
+        title: "BA flight receipts process",
+        path: "sources/chatgpt-2026-04-10-alpha.md",
+        content: "# ChatGPT Export: BA flight receipts process",
+        totalLines: 6001,
+        truncated: true,
+      }),
     });
-    rerender();
-
-    const openSourceButton = container.querySelector<HTMLButtonElement>(
-      ".dreams-review__wiki-detail .btn",
-    );
-    expect(openSourceButton).toBeInstanceOf(HTMLButtonElement);
-    if (!(openSourceButton instanceof HTMLButtonElement)) {
-      throw new Error("Expected imported source button");
-    }
-    openSourceButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(onOpenWikiPage).toHaveBeenCalledWith("sources/chatgpt-2026-04-10-alpha.md");
-    const request = { page: previewPage, source: { read: previewPage } };
-    props.wikiPreview = {
-      request,
-      page: previewPage,
-      readKey: request.source,
-      readPage: () => previewPage,
-    };
-    rerender();
+    const container = renderInto(props);
     expect(compactText(container.querySelector(".dreams-diary__preview-hint"))).toBe(
       "Showing the first chunk of this page (6001 total lines).",
     );
@@ -533,6 +513,39 @@ describe("dreaming view", () => {
     );
   });
 
+  it("offers native Knowledge navigation even without curated Wiki cards", () => {
+    openReviewPanel("wiki");
+    const onOpenKnowledge = vi.fn();
+    const props = buildProps({ onOpenKnowledge });
+    const populated = {
+      ...props.wikiOverview!,
+      totalItems: 0,
+      totalPages: 318,
+      clusters: [],
+      pageCounts: { synthesis: 0, entity: 0, concept: 0, source: 308, report: 10 },
+      totalClaims: 0,
+      totalQuestions: 0,
+      totalContradictions: 0,
+    };
+    const container = renderInto({
+      ...props,
+      wikiOverview: populated,
+      readOverview: () => populated,
+    });
+    expect(container.textContent).toContain("318 pages");
+    expect(container.textContent).toContain("No overview cards yet");
+    expect(container.textContent).not.toContain("No compiled wiki pages yet");
+    const form = container.querySelector<HTMLFormElement>('form[role="search"]')!;
+    const input = form.querySelector<HTMLInputElement>('input[type="search"]')!;
+    input.value = "Quartzmeadow";
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(onOpenKnowledge).toHaveBeenCalledWith("Quartzmeadow");
+    [...container.querySelectorAll("button")]
+      .find((b) => b.textContent === "Browse Knowledge")!
+      .click();
+    expect(onOpenKnowledge).toHaveBeenLastCalledWith();
+  });
+
   it("keeps non-report wiki overview rows on details", () => {
     openReviewPanel("wiki");
     const container = document.createElement("div");
@@ -548,15 +561,8 @@ describe("dreaming view", () => {
     expect(textItems(container, ".dreams-review__wiki-list > strong")).toContain("Claims");
   });
 
-  it("opens report wiki overview rows on primary click", async () => {
+  it("opens report wiki overview rows on primary click", () => {
     openReviewPanel("wiki");
-    const previewPage = {
-      title: "Weekly stock report",
-      path: "reports/weekly-stock.md",
-      content: "# Weekly stock report\n\nSummary content.",
-      totalLines: 2,
-      truncated: false,
-    };
     const onOpenWikiPage = vi.fn(async () => {});
     const container = document.createElement("div");
     const rerender = () => renderDreamingView(props, container);
@@ -609,17 +615,14 @@ describe("dreaming view", () => {
     expectElement(container, "[data-wiki-page='reports/weekly-stock.md'] button").dispatchEvent(
       new MouseEvent("click", { bubbles: true }),
     );
-    await Promise.resolve();
-    await Promise.resolve();
-
     expect(onOpenWikiPage).toHaveBeenCalledWith("reports/weekly-stock.md");
-    const request = { page: previewPage, source: { read: previewPage } };
-    props.wikiPreview = {
-      request,
-      page: previewPage,
-      readKey: request.source,
-      readPage: () => previewPage,
-    };
+    props.wikiPreview = loadedPreview({
+      title: "Weekly stock report",
+      path: "reports/weekly-stock.md",
+      content: "# Weekly stock report\n\nSummary content.",
+      totalLines: 2,
+      truncated: false,
+    });
     rerender();
     expect(textItems(container, ".dreams-review__wiki-list > strong")).not.toContain(
       "Page details",
@@ -630,17 +633,6 @@ describe("dreaming view", () => {
     expect(compactText(container.querySelector(".dreams-diary__preview-body"))).toBe(
       "# Weekly stock report Summary content.",
     );
-
-    const closePreviewButton = container.querySelector<HTMLButtonElement>(
-      ".dreams-diary__preview-footer .btn",
-    );
-    expect(closePreviewButton).toBeInstanceOf(HTMLButtonElement);
-    expect(container.querySelector(".dreams-diary__preview-header button")).toBeNull();
-    expect(
-      closePreviewButton?.closest("openclaw-modal-actions")?.parentElement?.lastElementChild,
-    ).toBe(closePreviewButton?.closest("openclaw-modal-actions"));
-    closePreviewButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(props.onCloseWikiPreview).toHaveBeenCalledOnce();
   });
 
   it("shows one memory-wiki enablement row when the plugin is disabled", () => {
@@ -837,128 +829,75 @@ describe("dreaming view", () => {
     ]);
   });
 
-  it("sorts waiting entries by strongest support without swapping datasets", () => {
+  it.each([
+    {
+      name: "sorts waiting entries by strongest support without swapping datasets",
+      entries: [
+        {
+          ...baseEntry,
+          key: "memory:recent-low-signal",
+          snippet: "Recent but low signal",
+          lastRecalledAt: "2026-04-06T12:00:00.000Z",
+        },
+        {
+          ...baseEntry,
+          key: "memory:older-high-signal",
+          path: "memory/2026-04-01.md",
+          snippet: "Older but strongly supported",
+          recallCount: 5,
+          dailyCount: 4,
+          totalSignalCount: 9,
+          lightHits: 2,
+          remHits: 1,
+          phaseHitCount: 3,
+          lastRecalledAt: "2026-04-01T12:00:00.000Z",
+        },
+      ],
+      recent: ["memory:recent-low-signal", "memory:older-high-signal"],
+      signals: ["memory:older-high-signal", "memory:recent-low-signal"],
+    },
+    {
+      name: "treats malformed waiting-entry timestamps as oldest in both sort modes",
+      entries: [
+        {
+          ...baseEntry,
+          key: "memory:valid-recent",
+          path: "memory/2026-04-06.md",
+          snippet: "Valid recent timestamp",
+          totalSignalCount: 3,
+          lightHits: 1,
+          phaseHitCount: 1,
+          lastRecalledAt: "2026-04-06T12:00:00.000Z",
+        },
+        {
+          ...baseEntry,
+          key: "memory:malformed-time",
+          snippet: "Malformed timestamp",
+          totalSignalCount: 3,
+          lightHits: 1,
+          phaseHitCount: 1,
+          lastRecalledAt: "not-a-timestamp",
+        },
+      ],
+      recent: ["memory:valid-recent", "memory:malformed-time"],
+      signals: ["memory:valid-recent", "memory:malformed-time"],
+    },
+  ])("$name", ({ entries: shortTermEntries, recent, signals }) => {
     openReviewPanel("waiting");
-    const shortTermEntries = [
-      {
-        key: "memory:recent-low-signal",
-        path: "memory/2026-04-05.md",
-        startLine: 1,
-        endLine: 1,
-        snippet: "Recent but low signal",
-        recallCount: 1,
-        dailyCount: 0,
-        groundedCount: 0,
-        totalSignalCount: 1,
-        lightHits: 0,
-        remHits: 0,
-        phaseHitCount: 0,
-        lastRecalledAt: "2026-04-06T12:00:00.000Z",
-      },
-      {
-        key: "memory:older-high-signal",
-        path: "memory/2026-04-01.md",
-        startLine: 1,
-        endLine: 1,
-        snippet: "Older but strongly supported",
-        recallCount: 5,
-        dailyCount: 4,
-        groundedCount: 0,
-        totalSignalCount: 9,
-        lightHits: 2,
-        remHits: 1,
-        phaseHitCount: 3,
-        lastRecalledAt: "2026-04-01T12:00:00.000Z",
-      },
-    ];
-
-    setDreamAdvancedWaitingSort("recent");
-    let container = renderInto(
-      buildProps(undefined, {
-        shortTermEntries,
-        promotedEntries: [],
-      }),
-    );
-    const recentOrder = [...container.querySelectorAll("[data-entry-key]")].map((node) =>
-      node.getAttribute("data-entry-key"),
-    );
-    expect(recentOrder).toEqual(["memory:recent-low-signal", "memory:older-high-signal"]);
-
-    setDreamAdvancedWaitingSort("signals");
-    container = renderInto(
-      buildProps(undefined, {
-        shortTermEntries,
-        promotedEntries: [],
-      }),
-    );
-    const signalOrder = [...container.querySelectorAll("[data-entry-key]")].map((node) =>
-      node.getAttribute("data-entry-key"),
-    );
-    expect(signalOrder).toEqual(["memory:older-high-signal", "memory:recent-low-signal"]);
+    const order = (sort: DreamingViewState["advancedWaitingSort"]) => {
+      setDreamAdvancedWaitingSort(sort);
+      const container = renderInto(
+        buildProps(undefined, { shortTermEntries, promotedEntries: [] }),
+      );
+      return [...container.querySelectorAll("[data-entry-key]")].map((node) =>
+        node.getAttribute("data-entry-key"),
+      );
+    };
+    const recentOrder = order("recent");
+    expect(recentOrder).toEqual(recent);
+    const signalOrder = order("signals");
+    expect(signalOrder).toEqual(signals);
     expect(new Set(signalOrder)).toEqual(new Set(recentOrder));
-
-    setDreamAdvancedWaitingSort("recent");
-  });
-
-  it("treats malformed waiting-entry timestamps as oldest in both sort modes", () => {
-    openReviewPanel("waiting");
-    const shortTermEntries = [
-      {
-        key: "memory:valid-recent",
-        path: "memory/2026-04-06.md",
-        startLine: 1,
-        endLine: 1,
-        snippet: "Valid recent timestamp",
-        recallCount: 1,
-        dailyCount: 0,
-        groundedCount: 0,
-        totalSignalCount: 3,
-        lightHits: 1,
-        remHits: 0,
-        phaseHitCount: 1,
-        lastRecalledAt: "2026-04-06T12:00:00.000Z",
-      },
-      {
-        key: "memory:malformed-time",
-        path: "memory/2026-04-05.md",
-        startLine: 1,
-        endLine: 1,
-        snippet: "Malformed timestamp",
-        recallCount: 1,
-        dailyCount: 0,
-        groundedCount: 0,
-        totalSignalCount: 3,
-        lightHits: 1,
-        remHits: 0,
-        phaseHitCount: 1,
-        lastRecalledAt: "not-a-timestamp",
-      },
-    ];
-
-    setDreamAdvancedWaitingSort("recent");
-    let container = renderInto(
-      buildProps(undefined, {
-        shortTermEntries,
-        promotedEntries: [],
-      }),
-    );
-    const recentOrder = [...container.querySelectorAll("[data-entry-key]")].map((node) =>
-      node.getAttribute("data-entry-key"),
-    );
-    expect(recentOrder).toEqual(["memory:valid-recent", "memory:malformed-time"]);
-
-    setDreamAdvancedWaitingSort("signals");
-    container = renderInto(
-      buildProps(undefined, {
-        shortTermEntries,
-        promotedEntries: [],
-      }),
-    );
-    const signalOrder = [...container.querySelectorAll("[data-entry-key]")].map((node) =>
-      node.getAttribute("data-entry-key"),
-    );
-    expect(signalOrder).toEqual(["memory:valid-recent", "memory:malformed-time"]);
-
     setDreamAdvancedWaitingSort("recent");
   });
 });

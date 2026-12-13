@@ -145,7 +145,6 @@ function migrateRetiredMemoryQmd(raw: Record<string, unknown>, changes: string[]
     const targetScope = isAgentDefaults ? raw : scope;
     const targetPath = isAgentDefaults ? "memory.search" : `${scopePath}.memory.search`;
     if (isAgentDefaults && agentSearch) {
-      // Agent defaults have no memory owner; global memory.search owns their policy.
       removed = deleteRetiredPath(scope, ["memory", "search", "qmd"]) || removed;
       mergeMissing(ensureRecord(ensureRecord(raw, "memory"), "search"), agentSearch);
       delete scope.memory;

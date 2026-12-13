@@ -1,10 +1,8 @@
 // QA Lab product proof for the session-owned managed-worktree lifecycle.
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { createQaLiveLaneGateway } from "../../../../extensions/qa-lab/runtime-api.js";
 import type { SessionsDeleteResult } from "../../../../packages/gateway-protocol/src/index.js";
@@ -14,8 +12,7 @@ import type {
 } from "../../../../src/agents/worktrees/types.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
-
-const execFileAsync = promisify(execFile);
+import { git, initializeRepository } from "./managed-worktrees-product-proof-fixture.js";
 
 type SessionWorktree = { id: string; branch: string; repoRoot: string };
 type SessionCreateResult = {
@@ -45,26 +42,6 @@ afterEach(async () => {
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-
-async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf8" });
-  return stdout.trimEnd();
-}
-
-async function initializeRepository(root: string): Promise<{ baseCommit: string; repo: string }> {
-  const repo = path.join(root, "source");
-  await fs.mkdir(repo, { recursive: true });
-  await git(repo, "init", "-b", "main");
-  await git(repo, "config", "user.name", "OpenClaw Test");
-  await git(repo, "config", "user.email", "openclaw-test@example.invalid");
-  await fs.writeFile(path.join(repo, "README.md"), "base\n");
-  await git(repo, "add", "README.md");
-  await git(repo, "commit", "-m", "initialize session worktree fixture");
-  return {
-    baseCommit: await git(repo, "rev-parse", "HEAD"),
-    repo: await fs.realpath(repo),
-  };
-}
 
 async function createSessionWorktree(params: {
   name: string;
@@ -100,7 +77,10 @@ describe("managed worktrees session-owner product proof", () => {
     async () => {
       const canonicalTmp = await fs.realpath(os.tmpdir());
       const fixtureRoot = tempDirs.make("openclaw-managed-worktree-session-", canonicalTmp);
-      const { baseCommit, repo } = await initializeRepository(fixtureRoot);
+      const { baseCommit, repo } = await initializeRepository(fixtureRoot, undefined, {
+        stagePath: "README.md",
+        commitMessage: "initialize session worktree fixture",
+      });
       gatewayOwner = createQaLiveLaneGateway();
       harness = await gatewayOwner.start({
         repoRoot: process.cwd(),
@@ -213,7 +193,7 @@ describe("managed worktrees session-owner product proof", () => {
       expect(cleanDeleted.deleted).toBe(true);
       expect(cleanDeleted).not.toHaveProperty("worktreePreserved");
       await expect(fs.access(clean.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
-      const cleanSnapshotRef = `refs/openclaw/snapshots/${clean.worktree.id}`;
+      const cleanSnapshotRef = `refs/openclaw/snapshots/clean-v1/${clean.worktree.id}`;
       await expect(git(repo, "show-ref", "--verify", cleanSnapshotRef)).resolves.toContain(
         cleanSnapshotRef,
       );

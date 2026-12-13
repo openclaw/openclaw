@@ -4,7 +4,6 @@ import {
 } from "../../auto-reply/reply/message-injection-authority.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
-import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import { hasPromptImageInput } from "../../media/prompt-image-input.js";
 import type {
@@ -17,24 +16,22 @@ import type {
   ReplyBackendQueueMessageOptions,
   ReplyBackendQueueMessageResult,
 } from "../../sessions/session-controller.contracts.js";
+import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { loadCliPromptImages } from "./helpers.js";
 import { cliBackendLog } from "./log.js";
 import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
 import type { PreparedCliRunContext } from "./types.js";
 
-/** One host adapter owns final input admission and accepted transcript custody. */
 export function createSteeredCliMessageInjection(params: {
   getInjection: () => CliBackendMessageInjection | undefined;
   signal: AbortSignal;
-  /** Owning run: its working directory, media roots, and before_model_request gate. */
   context: {
     params: Pick<PreparedCliRunContext["params"], "cwd" | "workspaceDir" | "config" | "agentId">;
     backendResolved: Pick<PreparedCliRunContext["backendResolved"], "id">;
     beforeModelRequest?: PreparedCliRunContext["beforeModelRequest"];
   };
-  /** Native owns the steered input; tool tracking starts a new input's reply state. */
-  onInputSubmitted?: () => void;
+  onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
   const queueMessage = async (
@@ -54,15 +51,11 @@ export function createSteeredCliMessageInjection(params: {
     const recorder = options?.userTurnTranscriptRecorder;
     try {
       const message = await recorder?.resolveMessage();
-      // Same hydration as the turn's first prompt; admission already required acceptsImages.
       const images = hasPromptImageInput(options)
         ? await loadCliPromptImages({
             prompt: text,
             workspaceDir: params.context.params.workspaceDir,
-            localRoots: getAgentScopedMediaLocalRoots(
-              params.context.params.config ?? {},
-              params.context.params.agentId,
-            ),
+            agentId: params.context.params.agentId,
             config: params.context.params.config,
             images: options?.images,
             imageOrder: options?.imageOrder,
@@ -81,7 +74,6 @@ export function createSteeredCliMessageInjection(params: {
             ),
           }
         : undefined;
-      // Steered input reaches the model without a new turn; gate it like the turn prompt.
       if (gate) {
         const request = await gate(
           toCliModelRequestPayload(steeredText, promptContext),
@@ -96,14 +88,14 @@ export function createSteeredCliMessageInjection(params: {
           let submitted = false;
           try {
             await withMessageInjectionAdmission(prepareCurrent, () => {
-              // The same worker-backed admission owns source checks and native stdin.
               assertInjectionCurrent();
               submit();
               submitted = true;
-              params.onInputSubmitted?.();
+              params.onInputSubmitted?.(
+                options?.isInboundUserMessage || options?.isInboundUserReply ? recorder : undefined,
+              );
             });
           } catch (cause) {
-            // Outer source cleanup can fail after native owns input, just like admission cleanup.
             if (submitted) {
               throw new MessageInjectionAcceptedUnconfirmedError({ cause });
             }
@@ -123,8 +115,6 @@ export function createSteeredCliMessageInjection(params: {
       if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
         const persisted = await recorder.persistApproved({ cwd });
         if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
-          // Native owns the input, but an absent receipt does not prove write rejection.
-          // Suppress outer fallback persistence without canceling independent active work.
           recorder.markBlocked();
           result = {
             transcriptCommit: "unconfirmed",
@@ -148,8 +138,6 @@ export function createSteeredCliMessageInjection(params: {
       failure = toErrorObject(error, "CLI steering failed.");
     }
     try {
-      // This receipt is terminal even when persistence failed; the registry retains
-      // accepted-input disposition without replaying or canceling an unconfirmed turn.
       options?.onQueueSettled?.();
     } catch (error) {
       failure ??= toErrorObject(error, "CLI steering completion observer failed.");
@@ -158,7 +146,6 @@ export function createSteeredCliMessageInjection(params: {
       if (!accepted) {
         throw failure;
       }
-      // Completion observers can throw too. Never downgrade native acceptance to rejection.
       const errorMessage = `steered CLI user turn was not settled: ${formatErrorMessage(failure)}`;
       cliBackendLog.warn(errorMessage);
       return { transcriptCommit: "unconfirmed", errorMessage };

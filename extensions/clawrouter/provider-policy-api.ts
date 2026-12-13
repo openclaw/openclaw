@@ -11,10 +11,6 @@ import {
 
 export const CLAWROUTER_ROUTE_METADATA_KEY = "clawrouterRoute";
 
-/**
- * Routed ids are `<vendor>/<upstream>`; the upstream reports its own id without the vendor
- * namespace. Any other response id, or a different vendor, is a real reroute.
- */
 export function isResponseModelEquivalent(params: ProviderResponseModelEquivalenceContext) {
   if (params.provider.trim().toLowerCase() !== "clawrouter") {
     return false;
@@ -24,7 +20,6 @@ export function isResponseModelEquivalent(params: ProviderResponseModelEquivalen
   return upstream.length > 0 && params.responseModelId === upstream;
 }
 
-/** Catalog support and per-key admission apply only to the exact resolved route. */
 export function resolveNativeWebSearch(ctx: ProviderNativeWebSearchPolicyContext): boolean {
   const searchProvider = ctx.config?.tools?.web?.search?.provider?.trim().toLowerCase();
   const route = asOptionalRecord(ctx.modelParams?.[CLAWROUTER_ROUTE_METADATA_KEY]);
@@ -39,7 +34,6 @@ export function resolveNativeWebSearch(ctx: ProviderNativeWebSearchPolicyContext
   );
 }
 
-// Catalog tier facts belong to the exact selected route, never a model-name guess.
 export function resolveClawRouterServiceTiers(
   model: Pick<ProviderRuntimeModel, "api" | "baseUrl" | "params">,
 ): string[] | undefined {
@@ -50,6 +44,9 @@ export function resolveClawRouterServiceTiers(
     route.baseUrl !== model.baseUrl
   ) {
     return undefined;
+  }
+  if (Array.isArray(route.permittedServiceTiers)) {
+    return normalizeTrimmedStringList(route.permittedServiceTiers);
   }
   const tiers = normalizeTrimmedStringList(route.serviceTiers);
   return tiers.length > 0 ? tiers : undefined;

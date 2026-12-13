@@ -1,16 +1,16 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import { prepareHistoryStream as prepareLiveHistoryStream } from "./chat-history-live-stream.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatLiveTools } from "./chat-live-tools.ts";
 import { isChatRunStartupPhase, reconcileChatRunStartup } from "./chat-run-startup.ts";
-import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
+import type { ChatState } from "./chat-state-contract.ts";
 import { knownStreamCausalInterval } from "./stream-causal-boundary.ts";
 import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-identity.ts";
 import { bindTextBeforeRootTool } from "./tool-stream-preamble.ts";
 import { acceptsToolStreamSession } from "./tool-stream-status.ts";
 
-/** A native call is the witness for its preceding text, even when a later reply repeats it. */
 function reconcileNativeToolPreambles(
   state: ChatState,
   runId: string,
@@ -23,7 +23,6 @@ function reconcileNativeToolPreambles(
   }
   const messages = state.chatMessages;
   const interval = knownStreamCausalInterval(messages, runId);
-  // A page can start mid-turn. Only an accepted root call can identify its native text there.
   if (!interval && !starts?.size) {
     return;
   }
@@ -77,7 +76,6 @@ function reconcileNativeToolPreambles(
     if (owner !== runId || !native) {
       return true;
     }
-    // One native occurrence can replace only one matching independent commentary item.
     return itemId
       ? native !== text.trim() || !imported.delete(toolCallId)
       : !durable || !durable.startsWith(text);
@@ -98,69 +96,65 @@ function reconcileNativeToolPreambles(
   state.chatStreamSegments = retained;
 }
 
-/** Restore ordered progress only after the caller has accepted the history read and its run. */
-export async function prepareCheckpointReplay(run: NonNullable<ChatHistoryResult["inFlightRun"]>) {
+export async function prepareHistoryStream(
+  run: NonNullable<ChatHistoryResult["inFlightRun"]>,
+  messages: ChatHistoryResult["messages"],
+) {
   const events = run.events?.filter((event) => event.runId === run.runId);
   const tools = events?.length ? await loadChatLiveTools() : undefined;
-  return (
-    state: ChatHistoryHost,
-    runId: string,
-    text: string,
-    markObservedActivity: (hasStartup: boolean) => boolean,
-    usesSnapshotText: boolean,
-  ) => {
-    const startup = run.events?.findLast(
-      (event) => event.runId === runId && event.stream === "run_status",
-    );
-    const phase = startup?.data.phase;
-    if (phase === "waiting_for_model" || !markObservedActivity(Boolean(startup))) {
-      if (startup && isChatRunStartupPhase(phase)) {
-        reconcileChatRunStartup(state, {
-          state: "status",
-          runId,
-          phase,
-          ...(phase === "waiting_for_model"
-            ? {
-                waitReason:
-                  startup.data.reason === "slot" ? ("slot" as const) : ("response" as const),
-              }
-            : {}),
-          seq: startup.seq,
-        });
+  return prepareLiveHistoryStream(
+    run,
+    messages,
+    (state, runId, text, markObservedActivity, usesSnapshotText) => {
+      const startup = run.events?.findLast(
+        (event) => event.runId === runId && event.stream === "run_status",
+      );
+      const phase = startup?.data.phase;
+      if (phase === "waiting_for_model" || !markObservedActivity(Boolean(startup))) {
+        if (startup && isChatRunStartupPhase(phase)) {
+          reconcileChatRunStartup(state, {
+            state: "status",
+            runId,
+            phase,
+            ...(phase === "waiting_for_model"
+              ? {
+                  waitReason:
+                    startup.data.reason === "slot" ? ("slot" as const) : ("response" as const),
+                }
+              : {}),
+            seq: startup.seq,
+          });
+        }
       }
-    }
-    if (state.chatRunId !== run.runId) {
-      return;
-    }
-    // Live owners enforce event ordering. Only native start receipts can match imported prose.
-    let starts: Map<string, number> | undefined;
-    for (const event of events ?? []) {
-      tools?.handleAgentEvent(state, event, "history");
-      const { stream, data } = event;
-      if (
-        stream === "tool" &&
-        data.phase === "start" &&
-        !data.parentToolCallId &&
-        typeof data.toolCallId === "string" &&
-        acceptsToolStreamSession(state, event)
-      ) {
-        (starts ??= new Map()).set(
-          data.toolCallId,
-          typeof data.bufferEnd === "number" ? data.bufferEnd : 0,
-        );
-        // A previously admitted start can still own a span in the newly adopted snapshot.
-        if (usesSnapshotText && typeof data.bufferEnd === "number") {
-          const entry = state.toolStreamById.get(buildToolStreamIdentity(runId, data.toolCallId));
-          if (entry && !entry.parentToolCallId) {
-            bindTextBeforeRootTool(state, entry, data.bufferEnd);
+      if (state.chatRunId !== run.runId) {
+        return;
+      }
+      let starts: Map<string, number> | undefined;
+      for (const event of events ?? []) {
+        tools?.handleAgentEvent(state, event, "history");
+        const { stream, data } = event;
+        if (
+          stream === "tool" &&
+          data.phase === "start" &&
+          !data.parentToolCallId &&
+          typeof data.toolCallId === "string" &&
+          acceptsToolStreamSession(state, event)
+        ) {
+          (starts ??= new Map()).set(
+            data.toolCallId,
+            typeof data.bufferEnd === "number" ? data.bufferEnd : 0,
+          );
+          if (usesSnapshotText && typeof data.bufferEnd === "number") {
+            const entry = state.toolStreamById.get(buildToolStreamIdentity(runId, data.toolCallId));
+            if (entry && !entry.parentToolCallId) {
+              bindTextBeforeRootTool(state, entry, data.bufferEnd);
+            }
           }
         }
       }
-    }
-    // Older gateways can omit the event list; an explicitly empty or status-only list proves no start.
-    if (starts || !events) {
-      // A saved span applies to the snapshot buffer, never to a newer live occurrence.
-      reconcileNativeToolPreambles(state, run.runId, usesSnapshotText ? text : "", starts);
-    }
-  };
+      if (starts || !events) {
+        reconcileNativeToolPreambles(state, run.runId, usesSnapshotText ? text : "", starts);
+      }
+    },
+  );
 }

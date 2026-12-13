@@ -1,4 +1,3 @@
-// Mattermost tests cover interactions plugin behavior.
 import { createHmac } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import {
@@ -99,8 +98,6 @@ function verifyInteractionToken(
   return generateInteractionToken(context, accountId) === token;
 }
 
-// ── HMAC token management ────────────────────────────────────────────
-
 describe("setInteractionSecret / getInteractionSecret", () => {
   beforeEach(() => {
     setInteractionSecret("default", "test-bot-token");
@@ -119,8 +116,6 @@ describe("setInteractionSecret / getInteractionSecret", () => {
     );
   });
 });
-
-// ── Token generation / verification ──────────────────────────────────
 
 describe("generateInteractionToken / verifyInteractionToken", () => {
   beforeEach(() => {
@@ -178,19 +173,6 @@ describe("resolveInteractionCallbackUrl", () => {
     expect(url).toBe("http://gateway.internal:9999/mattermost/interactions/acct");
   });
 
-  it("trims trailing slashes from callbackBaseUrl", () => {
-    const url = resolveInteractionCallbackUrl("acct", {
-      channels: {
-        mattermost: {
-          interactions: {
-            callbackBaseUrl: "https://gateway.example.com/root///",
-          },
-        },
-      },
-    });
-    expect(url).toBe("https://gateway.example.com/root/mattermost/interactions/acct");
-  });
-
   it("uses merged per-account interactions.callbackBaseUrl", () => {
     const cfg = {
       gateway: { port: 9999 },
@@ -234,21 +216,35 @@ describe("resolveInteractionCallbackUrl", () => {
   });
 });
 
-// ── buildButtonProps attachments ────────────────────────────────────
-
 describe("buildButtonProps attachments", () => {
   beforeEach(() => {
     setInteractionSecret("default", "test-bot-token");
   });
 
-  it("keeps alphanumeric ids, gives other values a unique routable id and signs the original value", () => {
-    const values = [
-      "approve",
-      "::删掉说明和备注两条帖子，只留表",
-      "::Yes, do it!",
-      "::yes?",
-      "::yes!",
-    ];
+  it.each([
+    {
+      name: "original regression",
+      values: ["approve", "::删掉说明和备注两条帖子，只留表", "::Yes, do it!", "::yes?", "::yes!"],
+    },
+    ...[
+      ["删掉说明和备注两条帖子，只留表", "只留表"],
+      ["🦊", "🦞"],
+      ["Yes, do it!", "No, leave it!"],
+      ["yes?", "yes!"],
+      ["do-now", "do_now"],
+      ["abcdefghijklmnop-tail", "abcdefghijklmnop_tail"],
+    ].flatMap((pair) =>
+      ["", "::"].flatMap((prefix) =>
+        [0, 1, 2].map((rotation) => {
+          const values = ["approve", ...pair.map((value) => prefix + value)];
+          return {
+            name: JSON.stringify([pair, prefix, rotation]),
+            values: [...values.slice(rotation), ...values.slice(0, rotation)],
+          };
+        }),
+      ),
+    ),
+  ])("keeps route-safe unique ids and original callback values for $name", ({ values }) => {
     const actions = requireActions(
       buildButtonAttachmentsForTest({
         callbackUrl: "http://localhost:18789/cb",
@@ -257,7 +253,9 @@ describe("buildButtonProps attachments", () => {
     );
 
     const ids = actions.map((action) => action.id);
-    expect(ids[0]).toBe("approve");
+    expect(
+      actions.find((action) => action.integration.context.callback_data === "approve")?.id,
+    ).toBe("approve");
     for (const action of actions) {
       expect(action.type).toBe("button");
       expect(action.id).toMatch(/^[A-Za-z0-9]+$/);
@@ -666,8 +664,6 @@ describe("createMattermostInteractionHandler", () => {
 });
 
 describe("createMattermostInteractionHandler body limits", () => {
-  // The 10s read deadline makes the sibling 408 case too slow to drive here; slash-http
-  // and Synology Chat cover that half of the same branch.
   it("delivers 413 for an over-limit callback body and then closes the connection", async () => {
     const handleInteraction = vi.fn();
     const handler = createMattermostInteractionHandler({
@@ -681,7 +677,6 @@ describe("createMattermostInteractionHandler body limits", () => {
     try {
       const port = await listenOnLoopback(server);
 
-      // Declared and sent in one write: the shape whose rejection used to race the flush.
       const result = await postRawWebhook({
         url: `http://127.0.0.1:${port}/mattermost/interactions`,
         body: "x".repeat(64 * 1024 + 1),

@@ -38,6 +38,14 @@ export const restartEnv = {
   OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
 };
 
+// A restarted Gateway must own its state directory so offline maintenance cannot claim it.
+export const restartResumeEnv = {
+  ...restartEnv,
+  VITEST: undefined,
+  NODE_ENV: undefined,
+  OPENCLAW_NO_RESPAWN: "1",
+};
+
 export function connectRestartClient(
   instance: OpenClawTestInstance,
   options: Omit<GatewayClientOptions, "url" | "token" | "onConnectError"> = {},

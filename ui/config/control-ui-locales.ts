@@ -17,6 +17,7 @@ import {
   RTL_LOCALES,
   SUPPORTED_LOCALES,
 } from "../../src/shared/control-ui-locale.ts";
+import { CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES } from "./control-ui-chat-locale-preloads.ts";
 
 const localeModulePrefix = "virtual:openclaw-control-ui-locale/";
 const localeConfigHintsModulePrefix = "virtual:openclaw-control-ui-locale-config-hints/";
@@ -29,7 +30,6 @@ export const controlUiLocaleErrorNamespaces: readonly string[] = [
   "notificationErrors",
   "nativeDeviceEditError",
 ];
-// Vitest rewrites new URL(relative, import.meta.url) to browser self.location.
 const i18nAssetsDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../src/i18n/.i18n",
@@ -43,8 +43,6 @@ async function loadCurrentSourceCatalog(aliases: Alias[]): Promise<{
   startupKeys: Set<string>;
   watchFiles: Set<string>;
 }> {
-  // Each runner owns a fresh source graph without Node-only loader hooks.
-  // Resolved aliases keep workspace sources in the graph, not installed package outputs.
   const { module, dependencies } = await runnerImport<
     typeof import("../../scripts/lib/control-ui-i18n-catalog.ts")
   >(sourceCatalogPath, {
@@ -54,7 +52,6 @@ async function loadCurrentSourceCatalog(aliases: Alias[]): Promise<{
   return {
     catalog: module.loadControlUiSourceCatalog(),
     startupKeys: new Set(flattenTranslations(module.loadControlUiStartupCatalog()).keys()),
-    // Vite reports transitive files separately from the entry that also needs watching.
     watchFiles: new Set([sourceCatalogPath, ...dependencies]),
   };
 }
@@ -89,8 +86,6 @@ async function loadControlUiLocaleCatalogPartition(
   startupKeys: ReadonlySet<string>,
   memoryPath: string,
 ): Promise<ControlUiLocaleCatalogPartition> {
-  // Source PRs omit generated memory until the post-merge refresh runs.
-  // Existing empty or malformed memory stays fatal below so drift cannot hide.
   if (!existsSync(memoryPath)) {
     return partitionControlUiLocaleCatalog(sourceCatalog, startupKeys);
   }
@@ -124,9 +119,14 @@ function parseResolvedLocaleModuleId(id: string): { locale: string; namespace?: 
     : null;
 }
 
-function namespaceSource(partition: ControlUiLocaleCatalogPartition, namespace: string) {
+function namespaceSource(
+  partition: ControlUiLocaleCatalogPartition,
+  namespace: string,
+  named = false,
+) {
   const siblings = namespace === "runtimeErrors" ? controlUiLocaleErrorNamespaces.slice(1) : [];
-  return `export default ${JSON.stringify(partition.namespaces[namespace] ?? {})};\n${siblings
+  const declaration = named ? `const ${namespace} =` : "default";
+  return `export ${declaration} ${JSON.stringify(partition.namespaces[namespace] ?? {})};\n${siblings
     .map((name) => `export const ${name} = ${JSON.stringify(partition.namespaces[name] ?? {})};`)
     .join("\n")}`;
 }
@@ -134,8 +134,6 @@ function namespaceSource(partition: ControlUiLocaleCatalogPartition, namespace: 
 export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin {
   let sourceAliases: Alias[] = [];
   let building = false;
-  // Both modules must share one materialization. Replacing the cache object
-  // fences resolved and rejected work from an invalidated build generation.
   const createCatalogCache = () => ({
     sourceCatalogLoad: null as ReturnType<typeof loadCurrentSourceCatalog> | null,
     partitionLoads: new Map<string, Promise<ControlUiLocaleCatalogPartition>>(),
@@ -150,30 +148,13 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
     transformIndexHtml: {
       order: "post",
       handler(_html, context) {
-        // Direction cannot wait for the translated catalog: the critical frame paints first.
-        // A private tuple keeps the inline policy within the document's size budget.
         const policy = JSON.stringify([
           SUPPORTED_LOCALES,
           LOCALE_MATCH_RULES,
           RTL_LOCALES,
           DEFAULT_LOCALE,
         ]).replaceAll("<", "\\u003c");
-        // Namespace data shares a content generation, so parallel hints need only
-        // the base chunk hash and one namespace hash per locale.
-        const namespaces = [
-          "runtimeErrors",
-          "filePreview",
-          "mcpApp",
-          "worktrees",
-          "newSession",
-          "sessionsView",
-          "mcpServers",
-          "mcpPage",
-          "profilePage",
-          "connection",
-          "attention",
-          "chat",
-        ];
+        const namespaces = CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES;
         const files = Object.values(context.bundle ?? {}).map((output) => output.fileName);
         const hashes: Record<string, string> = {};
         for (const locale of locales) {
@@ -204,7 +185,6 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
             tag: "script",
             attrs: { "data-cfasync": "false" },
             injectTo: "head-prepend",
-            // Finish parsing the critical graph's hints before admitting locale data.
             children: `(()=>{const [supported,rules,rtl,fallback]=${policy};let saved;try{saved=localStorage.getItem("openclaw.i18n.locale")}catch{}const language=(navigator.language||"").toLowerCase();const locale=supported.includes(saved)?saved:(rules.find(([pattern])=>new RegExp(pattern).test(language))?.[1]||fallback);document.documentElement.dir=rtl.includes(locale)?"rtl":"ltr";${hints ? `document.addEventListener("readystatechange",()=>{${hints}},{once:true});` : ""}})();`,
           },
         ];
@@ -241,7 +221,6 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
           const activeCache = catalogCache;
           activeCache.sourceCatalogLoad ??= loadCurrentSourceCatalog(sourceAliases).catch(
             (error: unknown) => {
-              // A later request can retry a corrected source without a watched-file change.
               activeCache.sourceCatalogLoad = null;
               throw error;
             },
@@ -262,8 +241,6 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
             this.addWatchFile(watchFile);
             buildInputs?.add(watchFile);
           }
-          // Vite turns watched files into imports during dev transforms. A source-only
-          // locale has no memory file yet, so importing that path would fail.
           if (existsSync(memoryPath)) {
             this.addWatchFile(memoryPath);
             buildInputs?.add(memoryPath);
@@ -314,24 +291,60 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
                   !shareErrorImport || !controlUiLocaleErrorNamespaces.slice(1).includes(namespace),
               )
               .map((namespace) => [namespace, namespaceSource(partition, namespace)] as const);
-            // These assets are final JavaScript bytes, with no bundler rewrites.
-            // Hash the complete named set to keep every URL immutable together.
             const hash = createHash("sha256")
               .update(JSON.stringify(sources))
               .digest("base64url")
               .slice(0, 8);
+            const groups: Array<Array<readonly [string, string]>> = [];
+            let small: Array<readonly [string, string]> = [];
+            let smallBytes = 0;
             for (const [namespace, source] of sources) {
-              const name =
-                namespace === "runtimeErrors"
+              if (
+                CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.includes(namespace) ||
+                controlUiLocaleErrorNamespaces.includes(namespace) ||
+                Buffer.byteLength(source) > 3 * 1024
+              ) {
+                groups.push([[namespace, source]]);
+                continue;
+              }
+              const namedSource = namespaceSource(partition, namespace, true);
+              const bytes = Buffer.byteLength(namedSource);
+              if (smallBytes + bytes > 8 * 1024) {
+                groups.push(small);
+                small = [];
+                smallBytes = 0;
+              }
+              small.push([namespace, namedSource]);
+              smallBytes += bytes;
+            }
+            if (small.length > 0) {
+              groups.push(small);
+            }
+            for (const group of groups) {
+              const namespace = group[0]![0];
+              const grouped = group.length > 1;
+              const source = grouped
+                ? group.map((entry) => entry[1]).join("")
+                : namespaceSource(partition, namespace);
+              const groupHash = grouped
+                ? createHash("sha256").update(source).digest("base64url").slice(0, 8)
+                : hash;
+              const name = grouped
+                ? `locale-namespace-${request.locale}-group`
+                : namespace === "runtimeErrors"
                   ? `locale-errors-${request.locale}`
                   : `locale-namespace-${request.locale}-${namespace}`;
               const ref = this.emitFile({
                 type: "asset",
-                fileName: `assets/${name}-${hash}.js`,
+                fileName: `assets/${name}-${groupHash}.js`,
                 source,
               });
-              namespaceImports[namespace] =
-                `import(/* @vite-ignore */ import.meta.ROLLUP_FILE_URL_${ref})`;
+              for (const [member] of group) {
+                const load = `loadLocaleAsset(import.meta.ROLLUP_FILE_URL_${ref})`;
+                namespaceImports[member] = grouped
+                  ? `${load}.then((catalog) => ({ default: catalog.${member} }))`
+                  : load;
+              }
             }
           }
           const sharedErrorImport = shareErrorImport
@@ -348,13 +361,15 @@ const loadRuntimeErrors = () => getOrCreatePromise(pendingErrors, "errors", () =
           ].map(([namespace, specifier]) => {
             const load = namespaceImports[namespace!] ?? `import(${JSON.stringify(specifier)})`;
             if (shareErrorImport && controlUiLocaleErrorNamespaces.includes(namespace!)) {
-              // Share the import itself: extra facade imports can wait behind boot work
-              // even after the browser has finished downloading their shared asset.
               return `${JSON.stringify(namespace)}: ${namespace === "runtimeErrors" ? "loadRuntimeErrors" : `() => loadRuntimeErrors().then((catalog) => ({ default: catalog.${namespace} }))`}`;
             }
             return `${JSON.stringify(namespace)}: () => ${load}`;
           });
+          const assetLoader = building
+            ? "const loadLocaleAsset = (url) => import(/* @vite-ignore */ url);"
+            : "";
           return `import { createLazyLocaleCatalog } from ${JSON.stringify(path.join(repoRoot, "ui/src/i18n/lib/lazy-catalog.ts"))};
+${assetLoader}
 ${sharedErrorImport}
 export default createLazyLocaleCatalog(${JSON.stringify(partition.base)}, {${loaders.join(",")}});`;
         }

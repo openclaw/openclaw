@@ -4,7 +4,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect } from "vitest";
 import { packControlUiLocaleArtifact } from "../../scripts/control-ui-locale-artifacts.ts";
+import { parseControlUiTranslationMemory } from "../../scripts/lib/control-ui-i18n-catalog-values.ts";
 import { CONTROL_UI_LOCALE_ENTRIES } from "../../scripts/lib/control-ui-i18n-config.ts";
+import { serializeControlUiTranslationMemory } from "../../scripts/lib/control-ui-i18n-sync-plan.ts";
 import { collectRuntimeImportClosure } from "../../scripts/lib/runtime-import-closure.mts";
 import { createTempDirTracker } from "../helpers/temp-dir.js";
 import {
@@ -31,6 +33,7 @@ type Context = Parameters<typeof evaluateWorkflowExpression>[1];
 type JobResult = { result: "success" | "failure" | "skipped"; outputs: Record<string, string> };
 export type ProviderRequest = { ids: string[]; proof: Record<string, string> };
 export type FinalizerScenario = {
+  eventName?: "push" | "schedule";
   repository?: string;
   ref?: string;
   fullRefresh?: boolean;
@@ -49,8 +52,7 @@ function put(root: string, file: string, text: string) {
 const read = (file: string) => fs.readFileSync(file, "utf8");
 const lines = (text: string) => text.trim().split("\n");
 const memoryPath = (locale: string) => path.join(assets, locale + ".tm.jsonl");
-type Memory = { segment_id: string; translated: string; text: string };
-const parseMemory = (text: string): Memory[] => lines(text).map((line) => JSON.parse(line));
+const parseMemory = (text: string) => [...parseControlUiTranslationMemory(text).values()];
 function mapValues<T, V>(values: Record<string, T>, map: (value: T) => V) {
   return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, map(value)]));
 }
@@ -218,7 +220,7 @@ export const readControlUiSourceCatalog = () =>
         return revision;
       };
       const context: Context = {
-        eventName: "workflow_dispatch",
+        eventName: scenario.eventName ?? "workflow_dispatch",
         repository: scenario.repository ?? "openclaw/openclaw",
         ref: scenario.ref ?? "refs/heads/main",
         runAttempt: 1,
@@ -310,6 +312,37 @@ export const readControlUiSourceCatalog = () =>
         }
         return true;
       };
+      const runPublisher = (step: WorkflowStep) => {
+        const inputs = mapValues(step.with ?? {}, interpolate);
+        const action = readWorkflow(".github/actions/publish-generated-pr/action.yml");
+        const publication: WorkflowStep = action.runs.steps.find(
+          (candidate: WorkflowStep) => candidate.name === "Publish generated pull request",
+        );
+        const publicationContext: Context = {
+          ...context,
+          inputs: {
+            ...mapValues<{ default?: unknown }, unknown>(action.inputs, (input) => input.default),
+            ...inputs,
+          },
+          steps: tokenStep({
+            "contents-token": "contents-token",
+            "pull-request-token": "test-token",
+          }),
+        };
+        const publicationEnv = Object.fromEntries(
+          Object.entries(publication.env ?? {}).filter(([key]) => key !== "PUBLISH_ACTION_PATH"),
+        );
+        const run = shell(publication.run!, {
+          ...baseEnv,
+          ...mapValues(publicationEnv, (value) =>
+            String(evaluateWorkflowExpression(value, publicationContext)),
+          ),
+          CI_GIT_OWNER: at(".github/actions/git-owner/owner.py"),
+          PUBLISH_ACTION_PATH: at(".github/actions/publish-generated-pr"),
+        });
+        trace.push({ step: step.name!, status: run.status ?? 1 });
+        return run;
+      };
       const result = () => ({
         fresh,
         later,
@@ -347,11 +380,10 @@ export const readControlUiSourceCatalog = () =>
         verbatimSymlinks: true,
       });
       const svFile = at(memoryPath("sv"));
-      const canonicalSv = lines(read(svFile)).filter(
-        (line) =>
-          scenario.fullRefresh || !JSON.parse(line).segment_id.startsWith("localeWorkflowProof."),
+      const canonicalSv = parseMemory(read(svFile)).filter(
+        (row) => scenario.fullRefresh || !row.segment_id.startsWith("localeWorkflowProof."),
       );
-      fs.writeFileSync(svFile, canonicalSv.join("\n") + "\n");
+      fs.writeFileSync(svFile, serializeControlUiTranslationMemory(canonicalSv));
       commit(root, "canonical source before workers");
       runGit(root, ["push", "--quiet", "origin", "main"]);
       const resolved = execute(workflow.jobs["resolve-base"].steps[0]);
@@ -359,12 +391,14 @@ export const readControlUiSourceCatalog = () =>
       if (!resolved || !gate("publisher-preflight")) {
         return result();
       }
-      // App-token issuance and GitHub repository settings are external services.
-      context.steps = tokenStep({ "pull-request-token": "test-token" });
       const preflight: WorkflowStep = workflow.jobs["publisher-preflight"].steps.find(
-        (step: WorkflowStep) => step.run,
+        (step: WorkflowStep) => step.uses === "./.github/actions/publish-generated-pr",
       );
-      const ready = execute(preflight);
+      const admission = runPublisher(preflight);
+      const ready = admission.status === 0;
+      if (!ready) {
+        failure = admission.stdout + admission.stderr;
+      }
       states["publisher-preflight"] = jobResult(ready);
       if (!gate("refresh")) {
         gate("finalize");
@@ -408,9 +442,15 @@ export const readControlUiSourceCatalog = () =>
         const kept = parseMemory(packed.memories[0].content).find(
           (entry) => entry.segment_id === "localeWorkflowProof.keep",
         );
-        fs.appendFileSync(
+        if (!kept) {
+          throw new Error("Missing worker translation for the canonical correction");
+        }
+        fs.writeFileSync(
           svFile,
-          JSON.stringify({ ...kept, translated: "Canonical correction" }) + "\n",
+          serializeControlUiTranslationMemory([
+            ...canonicalSv,
+            { ...kept, translated: "Canonical correction" },
+          ]),
         );
       }
       fresh = commit(root, "main advances while workers finish");
@@ -469,34 +509,7 @@ export const readControlUiSourceCatalog = () =>
           if (scenario.advanceAfterCatchup) {
             later = advanceMain("Latest locale proof", "Later locale proof");
           }
-          const inputs = mapValues(step.with ?? {}, interpolate);
-          const action = readWorkflow(".github/actions/publish-generated-pr/action.yml");
-          const publication: WorkflowStep = action.runs.steps.find(
-            (candidate: WorkflowStep) => candidate.name === "Publish generated pull request",
-          );
-          const publicationContext: Context = {
-            ...context,
-            inputs: {
-              ...mapValues<{ default?: unknown }, unknown>(action.inputs, (input) => input.default),
-              ...inputs,
-            },
-            steps: tokenStep({
-              "contents-token": "contents-token",
-              "pull-request-token": "test-token",
-            }),
-          };
-          const publicationEnv = Object.fromEntries(
-            Object.entries(publication.env ?? {}).filter(([key]) => key !== "PUBLISH_ACTION_PATH"),
-          );
-          const run = shell(publication.run!, {
-            ...baseEnv,
-            ...mapValues(publicationEnv, (value) =>
-              String(evaluateWorkflowExpression(value, publicationContext)),
-            ),
-            CI_GIT_OWNER: at(".github/actions/git-owner/owner.py"),
-            PUBLISH_ACTION_PATH: at(".github/actions/publish-generated-pr"),
-          });
-          trace.push({ step: step.name!, status: run.status ?? 1 });
+          const run = runPublisher(step);
           expect(run.status, run.stdout + run.stderr).toBe(0);
         } else {
           throw new Error("Unhandled finalizer step: " + step.name);

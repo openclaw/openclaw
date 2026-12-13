@@ -24,7 +24,7 @@ afterEach(async () => {
   await state?.cleanup();
 });
 
-async function contentFixture(agentId: string, primary = "main-vision", global = false) {
+async function contentFixture(agentId: string, primary: string, global = false) {
   const testState = await createOpenClawTestState({
     label: global ? "agent-content-owner" : "agent-content-offload",
   });
@@ -230,7 +230,6 @@ it.each([
     parentReadable: false,
   },
 ])("admits image input $name", async ({ parentReadable }) => {
-  // The agent default cannot read images; the parent's pick can.
   const fixture = await contentFixture("main", "text-only");
   const parentKey = "agent:main:dashboard:inherit-parent";
   const requestedSessionKey = "agent:main:dashboard:inherit-child";

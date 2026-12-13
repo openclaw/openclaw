@@ -8,8 +8,10 @@ import {
   listSkillFiles,
 } from "openclaw/plugin-sdk/skill-authoring-runtime";
 import {
+  listWorkshopChanges,
   readWorkshopActivity,
   recordWorkshopChange,
+  WORKSHOP_CHANGES_MAX_LIMIT,
   type WorkshopActor,
   type WorkshopChange,
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
@@ -20,6 +22,7 @@ import {
   type SkillPaths,
   type WorkshopChangeAction,
 } from "./skill-versions.js";
+import { WorkshopWriteError } from "./workshop-write-error.js";
 
 export type WorkshopMutationContext = {
   config: OpenClawConfig;
@@ -27,7 +30,7 @@ export type WorkshopMutationContext = {
   actor: WorkshopActor;
   sessionKey?: string;
   runId?: string;
-  /** Throws once the caller lost write authority; checked under the skill locks before any write. */
+  undoReviewChange?: { runId: string; id: string };
   assertLive?: () => void;
 };
 
@@ -44,8 +47,6 @@ async function hasRecentSkillChange(
     return recorded > cutoffMs;
   }
 
-  // Older stores may already have evicted the successful removal from the public feed.
-  // Its before-image alone also exists for a revoked edit; require an actual missing file.
   const recentRemovals = (await listVersions(paths.versionsDir)).filter(
     (version) => version.createdAtMs > cutoffMs && version.action === "remove_file",
   );
@@ -63,12 +64,30 @@ async function hasRecentSkillChange(
   return false;
 }
 
-/** Sorted acquisition keeps overlapping multi-skill mutations from deadlocking. */
 async function withSkillLocks<T>(keys: readonly string[], run: () => Promise<T>): Promise<T> {
   const [first, ...rest] = [...new Set(keys)].toSorted((a, b) => a.localeCompare(b));
   return first === undefined
     ? await run()
     : await skillLocks.enqueue(first, () => withSkillLocks(rest, run));
+}
+
+export function firstReviewChangeForCurrentSkill(
+  feed: readonly WorkshopChange[],
+  name: string,
+  reviewChangeIds: ReadonlySet<string>,
+): WorkshopChange | undefined {
+  let first: WorkshopChange | undefined;
+  for (const row of feed) {
+    if (row.skillName !== name) {
+      continue;
+    }
+    if (row.actor === "review" && reviewChangeIds.has(row.id)) {
+      first = row;
+    } else if (row.action === "create") {
+      break;
+    }
+  }
+  return first;
 }
 
 export type ApplySkillMutation = (
@@ -86,20 +105,30 @@ export function prepareSkillMutation(
   const lockKeys = [paths.skillDir, ...alsoLock.map((other) => other.skillDir)];
   const commit = async (): Promise<WorkshopChange> => {
     ctx.assertLive?.();
+    const undo = ctx.undoReviewChange;
+    if (undo) {
+      const limit = WORKSHOP_CHANGES_MAX_LIMIT;
+      const [reviewChanges, feed] = await Promise.all([
+        listWorkshopChanges(ctx.agentId, { runId: undo.runId, limit }),
+        listWorkshopChanges(ctx.agentId, { limit }),
+      ]);
+      const reviewChangeIds = new Set(reviewChanges.map((change) => change.id));
+      if (firstReviewChangeForCurrentSkill(feed, name, reviewChangeIds)?.id !== undo.id) {
+        throw new WorkshopWriteError(
+          `Cannot undo the review change to "${name}": its history changed. Refresh the Workshop and try again.`,
+        );
+      }
+    }
     let change: WorkshopChange | undefined;
-    // The host refreshes discovery, then the change is recorded, then skill_changed observers hear.
     await commitSkillChange({
       config: ctx.config,
       agentId: ctx.agentId,
       skillName: name,
       apply: async () => {
-        // Checked at lock time to skip needless work, and again right before each file effect.
         const applied = await apply({ ...paths, assertLive: () => ctx.assertLive?.() });
         await pruneVersions(paths.versionsDir);
         return applied;
       },
-      // The change log is written after discovery refresh, so a failed record never leaves a
-      // committed skill undiscovered.
       beforeDispatch: async ({ summary, versionId }) => {
         change = {
           id: randomUUID(),

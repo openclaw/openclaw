@@ -113,10 +113,8 @@ it.each([
     vi.spyOn(process.hrtime, "bigint").mockImplementation(() => now);
     const wait = vi.spyOn(Atomics, "wait").mockImplementation((_array, _index, _value, timeout) => {
       expect(() => competitor.exec("BEGIN IMMEDIATE")).toThrow("database is locked");
-      // Advance only the admission clock; SQL and rollback use the real connections.
       now += 1_000_000_000n;
       if (timeout === undefined) {
-        // The pre-fix unbounded waiter accepts this late grant and commits instead of rolling back.
         admission.service();
       }
       return "timed-out";
@@ -193,7 +191,6 @@ it.each(["fake timers", "thread origin"] as const)(
     let now = process.hrtime.bigint();
     const aheadOfRealClockMs = Number(now / 1_000_000n) + 60_000;
     if (clock === "thread origin") {
-      // Bun's per-thread origin puts a later worker behind its host.
       vi.spyOn(process.hrtime, "bigint").mockImplementation(() => now);
     }
     const { admission, admit, request } = admissionFixture();

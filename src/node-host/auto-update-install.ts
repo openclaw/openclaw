@@ -16,7 +16,7 @@ import {
   withInstallWorkspace,
 } from "../infra/install-source-utils.js";
 import { resolveNpmIntegrityDriftWithDefaultMessage } from "../infra/npm-integrity.js";
-import { isExactSemverVersion, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
+import { isExactRegistryVersion, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import { collectPackageDistContentInventoryErrors } from "../infra/package-dist-inventory.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
 import { lstatIfExists } from "../infra/path-existence.js";
@@ -49,19 +49,17 @@ export type PreparedNodeRuntimeUpdate = {
   warnings?: string[];
 };
 
-/** Install only into an immutable private generation; activation belongs to the node launcher. */
 export async function prepareNodeRuntimeUpdate(params: {
   targetVersion: string;
   stateDir: string;
   signal?: AbortSignal;
 }): Promise<PreparedNodeRuntimeUpdate> {
   const version = params.targetVersion.trim();
-  if (!isExactSemverVersion(version) || /[\\/]/u.test(version)) {
+  if (!isExactRegistryVersion(version)) {
     throw new Error("Node auto-update requires an exact published OpenClaw version.");
   }
   params.signal?.throwIfAborted();
   const spec = `openclaw@${version}`;
-  // Native Bun staging cannot relocate Windows binary launchers yet.
   const manager = process.versions.bun && process.platform !== "win32" ? "bun" : "npm";
   const registryTarget = resolveUpdateRegistryTarget();
   const registryManifest =
@@ -136,7 +134,6 @@ export async function prepareNodeRuntimeUpdate(params: {
       assertCurrent();
       const retained = (await lstatIfExists(packageRoot, "ENOENT")) !== undefined;
       if (retained) {
-        // Never reinstall over a retained generation: the launcher may still be running it.
         try {
           const errors = [
             ...(await collectInstalledGlobalPackageErrors({
@@ -179,7 +176,6 @@ export async function prepareNodeRuntimeUpdate(params: {
             if (!/^sha512-[A-Za-z0-9+/]{86}==$/u.test(integrity)) {
               throw new Error("Package archive requires supported sha512 integrity.");
             }
-            // Reject redirects so a same-origin URL cannot send the download elsewhere.
             response = await fetch(url.toString(), { signal, redirect: "error" });
             if (!response.ok || !response.body) {
               throw new Error(`Package archive download failed: HTTP ${response.status}`);
@@ -241,7 +237,6 @@ export async function prepareNodeRuntimeUpdate(params: {
         const env = await createGlobalInstallEnv(
           {
             ...process.env,
-            // Lifecycle work must not select an operator's live state or config.
             OPENCLAW_STATE_DIR: path.join(workspace, "state"),
             OPENCLAW_CONFIG_PATH: path.join(workspace, "openclaw.json"),
             ...(manager === "bun"
@@ -282,8 +277,6 @@ export async function prepareNodeRuntimeUpdate(params: {
         }
         assertCurrent();
         if (manager === "bun") {
-          // Native staging copies an existing Bun global project (a manifest
-          // plus node_modules) and probes from it; this generation starts empty.
           await fs.mkdir(layout.globalRoot, { recursive: true });
           await fs.mkdir(layout.binDir, { recursive: true });
           await fs
@@ -348,8 +341,6 @@ export async function prepareNodeRuntimeUpdate(params: {
   if (!("invalidRuntime" in initial)) {
     return initial;
   }
-  // A crash can leave partial bytes at the canonical generation. Retry once in a
-  // new generation without guessing whether the old one is still in use.
   try {
     const replacement = await prepareGeneration(`${runtimeRoot}-${randomUUID()}`);
     if ("invalidRuntime" in replacement) {

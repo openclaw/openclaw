@@ -8,7 +8,6 @@ export function ChatSessionSharingError(props: {
   pending?: boolean;
   children: (message: string) => JSX.Element;
 }) {
-  // Keep the promise inside a receipt: a bare Promise used as Show's condition is awaited.
   const attempt = createMemo(() => props.completion && { result: props.completion });
   return (
     <Show

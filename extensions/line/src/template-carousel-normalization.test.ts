@@ -1,4 +1,3 @@
-// Line tests cover provider-valid carousel normalization and fallback behavior.
 import { describe, expect, it } from "vitest";
 import { buildTemplateMessageFromPayload } from "./template-messages.js";
 import type { LineTemplateMessagePayload } from "./types.js";

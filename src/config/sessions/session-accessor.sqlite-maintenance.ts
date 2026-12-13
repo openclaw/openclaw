@@ -3,6 +3,7 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import { captureSessionMaintenanceMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import type { captureRuntimeWorkerGenerationContext } from "../../infra/runtime-worker-generation.js";
 import { getChildLogger } from "../../logging/logger.js";
+import { emitMaintenanceWorktreeArchive } from "../../sessions/session-lifecycle-events.js";
 import {
   resolveOpenClawAgentSqlitePath,
   type OpenClawAgentDatabase,
@@ -10,6 +11,7 @@ import {
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
 import type { captureOpenClawDatabaseMaintenanceResource } from "../../state/openclaw-state-db-async-lifecycle.js";
+import { resolveStateDir } from "../state-dir.js";
 import { withSqliteTranscriptArchiveSession } from "./session-accessor.sqlite-archive-session.js";
 import { publishSessionStateArchives } from "./session-accessor.sqlite-archive-store.js";
 import type { SessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
@@ -64,11 +66,7 @@ import {
   type ResolvedSessionMaintenanceConfigInput,
 } from "./store-maintenance.js";
 
-// Live-entry pruning owner. Produces plans inside writes; finalizes archives afterward.
-
 const SESSION_TRANSCRIPT_BYTE_QUERY_BATCH = MAX_SESSION_MAINTENANCE_BATCH_ENTRIES;
-// One full maintenance batch is the bulk-deletion boundary. Smaller routine
-// cleanups must not pay the measured synchronous full-database analysis cost.
 const SESSION_PLANNER_ANALYSIS_MIN_DELETED_ENTRIES = MAX_SESSION_MAINTENANCE_BATCH_ENTRIES;
 const plannerMaintenanceByStore = new Map<string, Promise<void>>();
 
@@ -147,7 +145,6 @@ export async function readSessionEntryMaintenanceAgeAfterWriterRelease(
   return result;
 }
 
-/** Coalesce bounded planner-statistics refreshes behind the per-store writer lane. */
 export async function refreshSqliteSessionPlannerStatisticsBestEffort(
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path">,
   deletedEntries: number,
@@ -161,7 +158,6 @@ export async function refreshSqliteSessionPlannerStatisticsBestEffort(
   if (deletedEntries < SESSION_PLANNER_ANALYSIS_MIN_DELETED_ENTRIES || !isCurrent()) {
     return;
   }
-  // Private stores have no persistent planner statistics or pages to maintain.
   if (
     captureSessionActorStorageOwner(
       { ...scope, storePath: scope.path },
@@ -219,7 +215,6 @@ async function readSessionTranscriptJsonlBytes(
   const options = resolveSessionReclamationDatabaseOptions(toDatabaseOptions(scope));
   for (let offset = 0; offset < sessionIds.length; offset += SESSION_TRANSCRIPT_BYTE_QUERY_BATCH) {
     const batch = sessionIds.slice(offset, offset + SESSION_TRANSCRIPT_BYTE_QUERY_BATCH);
-    // Give queued writers a turn between bounded read-only sizing batches.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -322,9 +317,8 @@ function captureMaintenanceMcpRetirement(entries: SessionEntryMaintenancePlan["e
   };
 }
 
-/** Finalizes maintenance after its caller releases the per-store writer lane. */
 export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
-  scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path">,
+  scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path" | "ownerStorePath">,
   plans: readonly SessionEntryMaintenancePlan[],
   options: {
     deletedEntriesBeforeMaintenance?: number;
@@ -336,6 +330,13 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
     ) => Promise<SessionLifecycleArchivedTranscript[]>;
   } = {},
 ): Promise<SessionEntryMaintenanceResult> {
+  if (plans.some((plan) => plan.archivedEntries.some((entry) => entry.hasWorktree))) {
+    await emitMaintenanceWorktreeArchive(resolveStateDir(scope.env), {
+      agentId: scope.agentId,
+      selector: scope.ownerStorePath,
+      databasePath: resolveOpenClawAgentSqlitePath(toDatabaseOptions(scope)),
+    });
+  }
   const isCurrent = options.isCurrent ?? (() => true);
   const committedCounts = {
     archived: plans.reduce((count, plan) => count + plan.archived, 0),
@@ -529,7 +530,6 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
       const materializedPlans = await withSqliteTranscriptArchiveSession(
         {
           ...toDatabaseOptions(scope),
-          // Native planning can resolve a caller's symlink to its physical database path.
           path: batch.stateDeletePlans[0]?.databasePath ?? scope.path,
         },
         () => materializeSessionStateDeletePlans(batch.stateDeletePlans),
@@ -588,7 +588,6 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
       warn("SQLite session maintenance cleanup failed", error, batch.stateDeletePlans);
       break;
     } finally {
-      // A postcommit companion may reject after the writer has already removed the last owner.
       await mcp
         ?.drain()
         .catch((error: unknown) => warn("Session MCP retirement failed", error, []));
