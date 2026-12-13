@@ -38,6 +38,7 @@ import {
   createChatSendReplyFinalizationAuthority,
   type ChatSendReplyFinalizationParams,
 } from "./chat-send-delivery-authority.js";
+import { settleCommittedAssistantMedia } from "./chat-transcript-media-enrichment.js";
 import {
   assistantTranscriptScope,
   publishAssistantTranscriptRewrite,
@@ -147,6 +148,7 @@ export function createChatSendLateReplyFinalizer(
         isCurrent,
         session: { ...session, clientRunId: runId },
         suppressFinal: completion.kind === "failed" || completion.kind === "aborted",
+        committedRunId: runtimeRunId,
         publishMessage: (message, deliveryAuthorized, releaseAuthority) => {
           publicationStarted = true;
           if (completion.kind === "progress") {
@@ -266,6 +268,7 @@ async function finalizeChatSendAgentReplyPayloads(
       releaseAuthority: () => void,
     ) => boolean;
     isCurrent?: () => boolean;
+    committedRunId?: string;
   },
 ): Promise<ChatSendAgentReplyFinalization> {
   const { context, emitFirstAssistantServerTiming, session } = params;
@@ -451,6 +454,49 @@ async function finalizeChatSendAgentReplyPayloads(
           scope: sourceReplyScope,
           rewritten,
         });
+      }
+    }
+    if (sourceReplyScope && params.committedRunId) {
+      for (const [replyIndex, payload] of agentRunReplyPayloads.entries()) {
+        const state = sourceReplyContentStates[replyIndex];
+        const source = getReplyPayloadMetadata(payload)?.assistantTranscriptSource;
+        if (
+          !state ||
+          state.backedManagedOutgoingContent ||
+          !source?.committedMessageId ||
+          source.expectedLifecycleRevision === undefined ||
+          !hasAssistantDisplayMediaContent(state.persistedContent)
+        ) {
+          continue;
+        }
+        const settled = await settleCommittedAssistantMedia({
+          messageId: source.committedMessageId,
+          runId: params.committedRunId,
+          content: state.persistedContent,
+          mediaUrls: [
+            ...(payload.mediaUrls ?? []),
+            ...(payload.mediaUrl && !payload.mediaUrls?.includes(payload.mediaUrl)
+              ? [payload.mediaUrl]
+              : []),
+          ],
+          expectedLifecycleRevision: source.expectedLifecycleRevision,
+          scope: sourceReplyScope,
+          assertCurrent: mediaScope.assertCurrent,
+          abortSignal: params.abortSignal,
+          attachBlocks: state.hasManagedOutgoingContent ? state.persistedContent : undefined,
+        }).catch((error: unknown) => {
+          context.logGateway.warn(
+            `webchat queued assistant media rewrite failed: ${formatErrorMessage(error)}`,
+          );
+          return null;
+        });
+        if (settled) {
+          state.backedManagedOutgoingContent = true;
+        } else {
+          context.logGateway.warn(
+            "webchat queued assistant media rewrite skipped: committed occurrence unavailable",
+          );
+        }
       }
     }
     const sourceReplyContent = sourceReplyContentStates.flatMap((state) => {

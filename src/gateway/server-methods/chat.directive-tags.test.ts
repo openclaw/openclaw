@@ -3112,6 +3112,79 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     writeSavedPng,
   });
 
+  it.each(["current", "stale-revision", "other-run", "cancelled"] as const)(
+    "settles queued committed reply media on the committed message only while it is current (%s)",
+    async (variant) => {
+      await withTranscriptFixtureState(
+        "openclaw-chat-send-queued-committed-",
+        async (fixtureDir) => {
+          const mediaUrl = writeSavedPng(fixtureDir, "render.png");
+          const runId = "queued-followup-run";
+          const text = "Here are both renders.";
+          mockState.sessionEntry = { lifecycleRevision: "revision-a" };
+          await seedSqliteSessionEntry(mockState.sessionEntry);
+          const committed = await appendTranscriptMessage(transcriptScope(), {
+            idempotencyLookup: "scan",
+            now: 1,
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: `${text}\nMEDIA:${mediaUrl}` }],
+              api: "openai-responses",
+              provider: "openclaw",
+              model: "worker",
+              usage: createZeroUsageFixture(),
+              stopReason: "stop",
+              timestamp: 1,
+              __openclaw: { runId: variant === "other-run" ? "replaced-run" : runId },
+            },
+          });
+          const payload = setReplyPayloadMetadata(
+            { text, mediaUrl, mediaUrls: [mediaUrl], trustedLocalMedia: true },
+            {
+              assistantTranscriptSource: {
+                committedMessageId: committed.messageId,
+                expectedLifecycleRevision:
+                  variant === "stale-revision" ? "revision-old" : "revision-a",
+              },
+            },
+          );
+          const context = createChatContext();
+          const finalize = createChatSendLateReplyFinalizer({
+            context,
+            accountId: undefined,
+            terminalEntry: undefined,
+            session: {
+              cfg: readChatDirectiveConfig(mockState),
+              agentId: "main",
+              sessionKey: "agent:main:main",
+              backingSessionId: mockState.sessionId,
+              clientRunId: "queued-source",
+              sessionLoadOptions: { agentId: "main" },
+            },
+          });
+          await finalize({
+            runId,
+            clientRunId: "queued-source",
+            payloads: [payload],
+            completion: { kind: "completed" },
+            isCurrent: () => variant !== "cancelled",
+          });
+          const messages = await readActiveAssistantTranscriptMessages();
+          expect(messages).toHaveLength(1);
+          const settled = variant === "current";
+          expect(JSON.stringify(messages[0]?.content).includes('"image"')).toBe(settled);
+          expect(JSON.stringify(messages[0])).toContain(text);
+          if (settled) {
+            expect(JSON.stringify(messages[0]?.content)).not.toContain("MEDIA:");
+            const broadcast = lastBroadcastPayload(context);
+            expect(broadcast?.state).toBe("final");
+            expect(JSON.stringify(broadcast?.message)).not.toContain("MEDIA:");
+          }
+        },
+      );
+    },
+  );
+
   it("does not broadcast an error terminal after an internal-ui source reply final", async () => {
     await createTranscriptFixture("openclaw-chat-send-agent-source-reply-error-");
     const sourceReply = createMainSourceReply({

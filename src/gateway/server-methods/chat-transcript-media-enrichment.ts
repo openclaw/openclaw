@@ -4,12 +4,14 @@ import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/
 import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import type { SessionLifecycleRevisionExpectation } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
+import { attachManagedOutgoingMediaToMessage } from "../managed-image-attachments.js";
 import type {
   AssistantDisplayContentBlock,
   AssistantDisplayMediaBySource,
 } from "./chat-assistant-content.js";
 import {
   buildAssistantDisplayRewrite,
+  publishAssistantTranscriptRewrite,
   type ResolvedAssistantTranscriptScope,
 } from "./chat-transcript-persistence.js";
 
@@ -59,4 +61,24 @@ export async function rewriteAssistantTranscriptMessageById(params: {
     },
   );
   return rewritten ? { generation: rewritten.generation, messageId: params.messageId } : null;
+}
+
+export async function settleCommittedAssistantMedia(
+  params: Parameters<typeof rewriteAssistantTranscriptMessageById>[0] & {
+    attachBlocks?: AssistantDisplayContentBlock[];
+  },
+): Promise<{ generation: string; messageId: string } | null> {
+  const { attachBlocks, ...rewrite } = params;
+  const rewritten = await rewriteAssistantTranscriptMessageById(rewrite);
+  if (!rewritten) {
+    return null;
+  }
+  if (attachBlocks?.length) {
+    await attachManagedOutgoingMediaToMessage({
+      messageId: rewritten.messageId,
+      blocks: attachBlocks,
+    });
+  }
+  await publishAssistantTranscriptRewrite({ scope: params.scope, rewritten: [rewritten] });
+  return rewritten;
 }

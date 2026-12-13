@@ -476,7 +476,10 @@ export async function finalizeWorkerTurnResult(
       });
   if (!workerFailure && parsedReply.mediaUrls?.length) {
     setReplyPayloadMetadata(reply, {
-      assistantTranscriptSource: { committedMessageId: terminal.id },
+      assistantTranscriptSource: {
+        committedMessageId: terminal.id,
+        expectedLifecycleRevision: transcriptTarget.expectedLifecycleRevision ?? null,
+      },
     });
   }
   const aborted = params.signal.aborted;

@@ -63,7 +63,7 @@ import { resolveChatReplyDeliveryFromAnchors } from "./chat-send-reply-delivery.
 import { retainCommittedChatReplyMedia } from "./chat-send-reply-finalization.js";
 import { createChatReplySessionReader, type ChatReplySession } from "./chat-send-reply-session.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
-import { rewriteAssistantTranscriptMessageById } from "./chat-transcript-media-enrichment.js";
+import { settleCommittedAssistantMedia } from "./chat-transcript-media-enrichment.js";
 import {
   assistantTranscriptScope,
   publishAssistantTranscriptRewrite,
@@ -449,7 +449,7 @@ export function createChatSendReplyDispatch(params: {
           return;
         }
       } else if (assistantTranscriptMessageId && transcriptScope && !ttsSupplementMarker) {
-        const exactRewrite = await rewriteAssistantTranscriptMessageById({
+        const exactRewrite = await settleCommittedAssistantMedia({
           messageId: assistantTranscriptMessageId,
           runId: agentRunId,
           content: persistedContentForAppend,
@@ -460,6 +460,7 @@ export function createChatSendReplyDispatch(params: {
           scope: transcriptScope,
           assertCurrent: mediaScope.assertCurrent,
           abortSignal: params.abortSignal,
+          attachBlocks: assistantContent,
         });
         if (!exactRewrite) {
           logGateway.warn(
@@ -470,7 +471,8 @@ export function createChatSendReplyDispatch(params: {
         if (assistantTranscriptRewriteState) {
           assistantTranscriptRewriteState.generation = exactRewrite.generation;
         }
-        rewritten = exactRewrite;
+        finalizedAgentMediaTranscriptKeys.add(finalizationKey);
+        return;
       } else if (assistantMessageIndex !== undefined && transcriptScope) {
         if (assistantTranscriptRewriteState?.sessionId !== sessionId) {
           return;

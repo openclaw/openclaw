@@ -256,6 +256,7 @@ describe("cloud turn media boundary", () => {
     });
     expect(getReplyPayloadMetadata(result.payloads![0]!)?.assistantTranscriptSource).toEqual({
       committedMessageId: terminal!.id,
+      expectedLifecycleRevision: expect.toBeOneOf([expect.any(String), null]),
     });
   });
 
