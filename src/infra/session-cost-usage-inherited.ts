@@ -50,6 +50,7 @@ export function claimUsageBillingPaths<T>(params: {
   claim: (leafId: string | null, order: number) => T;
   maskSuperseded: () => boolean;
   markInherited: (leafId: string) => void;
+  markInheritedCopies: () => void;
 }): { active: T; flat: boolean } {
   const active = params.claim(params.leafId, 0);
   let order = 1;
@@ -58,10 +59,41 @@ export function claimUsageBillingPaths<T>(params: {
   }
   const hasSelected = params.maskSuperseded();
   const flat = !params.hasLeafControl && !hasSelected;
+  let inherited = false;
   for (const id of params.inherited) {
     params.markInherited(id);
+    inherited = true;
+  }
+  // A rewrite copy of inherited history re-records a turn the source counted.
+  if (inherited) {
+    params.markInheritedCopies();
   }
   return { active, flat };
+}
+
+/** Adds every rewrite copy of an inherited record, including copies of copies. */
+function addInheritedCopies<T extends Record<string, unknown>>(
+  records: readonly T[],
+  inherited: Set<T>,
+): void {
+  const ids = new Set<string>();
+  for (const record of inherited) {
+    const id = readNonBlankString(record.id);
+    if (id) {
+      ids.add(id);
+    }
+  }
+  // A copy follows the record it supersedes in transcript order.
+  for (const record of records) {
+    const supersedes = readNonBlankString(record.supersedesEntryId);
+    if (supersedes && ids.has(supersedes)) {
+      inherited.add(record);
+      const id = readNonBlankString(record.id);
+      if (id) {
+        ids.add(id);
+      }
+    }
+  }
 }
 
 function selectBilledTranscriptPaths<T extends Record<string, unknown>>(
@@ -119,6 +151,9 @@ function selectBilledTranscriptPaths<T extends Record<string, unknown>>(
       for (const node of selectSessionTranscriptTreePathNodes(tree, leafId)) {
         inherited.add(node.entry);
       }
+    },
+    markInheritedCopies() {
+      addInheritedCopies(records, inherited);
     },
   });
   const billed = flat ? [...records] : selected;
@@ -185,5 +220,9 @@ export function dropInheritedTranscriptEvents<T extends Record<string, unknown>>
       inherited.add(node.entry);
     }
   }
-  return inherited.size > 0 ? selected.filter((record) => !inherited.has(record)) : selected;
+  if (inherited.size === 0) {
+    return selected;
+  }
+  addInheritedCopies(records, inherited);
+  return selected.filter((record) => !inherited.has(record));
 }

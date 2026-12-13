@@ -303,6 +303,23 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
             checkProgress?.();
             inherit.run(key(id), 1);
           },
+          markInheritedCopies() {
+            checkProgress?.();
+            // sqlite-allow-raw: private scratch index for the supersession walk.
+            database.exec(
+              "CREATE INDEX copies ON records(supersedes) WHERE supersedes IS NOT NULL",
+            );
+            prepare(`
+              WITH RECURSIVE copied(id) AS (
+                SELECT n.id FROM reachable f JOIN nodes n USING (seq) WHERE f.inherited = 1
+                UNION
+                SELECT n.id FROM copied c JOIN records r ON r.supersedes = c.id
+                JOIN nodes n ON n.seq = r.seq
+              )
+              UPDATE reachable SET inherited = 1
+              WHERE inherited = 0 AND seq IN (SELECT n.seq FROM copied JOIN nodes n USING (id))
+            `).run();
+          },
         }),
       );
       let timing: UsageRollupTiming | undefined;
