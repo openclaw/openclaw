@@ -214,9 +214,7 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
 
   protected getIndexConcurrency = () => 1;
 
-  protected override listSessionCorpusEntries(
-    targets?: Pick<MemorySyncParams, "sessions" | "archiveFiles">,
-  ) {
+  override listSessionCorpusEntries(targets?: Pick<MemorySyncParams, "sessions" | "archiveFiles">) {
     return super.listSessionCorpusEntries(targets).then(async (entries) => {
       this.corpusListCalls += 1;
       const callback = this.afterNextCorpusList;

@@ -88,6 +88,7 @@ function resolveSessionTranscriptCorpusScope(
 async function readSessionTranscriptCorpusArtifacts(
   scope: SessionTranscriptCorpusScope,
   options: SessionTranscriptCorpusOptions,
+  archiveFiles?: ReadonlySet<string>,
 ): Promise<SessionTranscriptCorpusArtifact[]> {
   const artifactDirs = new Map<string, string>();
   for (const dir of scope.artifactDirs) {
@@ -106,6 +107,9 @@ async function readSessionTranscriptCorpusArtifacts(
       throw error;
     }
     for (const artifactPath of sessionTranscriptArtifactPaths(dir, entries)) {
+      if (archiveFiles && !archiveFiles.has(path.resolve(artifactPath))) {
+        continue;
+      }
       const comparablePath = await normalizeRealComparablePathAsync(artifactPath);
       if (seen.has(comparablePath)) {
         continue;
@@ -129,10 +133,15 @@ async function readSessionTranscriptCorpusArtifacts(
 
 export async function listSessionTranscriptCorpusEntriesForAgent(
   agentId: string,
-  options: SessionTranscriptCorpusOptions = {},
+  options: SessionTranscriptCorpusOptions & { archiveFiles?: readonly string[] } = {},
 ): Promise<SessionTranscriptCorpusEntry[]> {
-  const { config, ...capturedOptions } = options;
+  const { config, archiveFiles, ...capturedOptions } = options;
   const scope = resolveSessionTranscriptCorpusScope(agentId, config ?? getRuntimeConfig());
-  const prepareArtifacts = () => readSessionTranscriptCorpusArtifacts(scope, capturedOptions);
+  const prepareArtifacts = () =>
+    readSessionTranscriptCorpusArtifacts(
+      scope,
+      capturedOptions,
+      archiveFiles && new Set(archiveFiles.map((file) => path.resolve(file))),
+    );
   return readSessionTranscriptCorpusInWorker(scope, capturedOptions, prepareArtifacts);
 }

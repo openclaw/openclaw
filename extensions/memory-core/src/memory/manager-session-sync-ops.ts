@@ -10,6 +10,7 @@ import {
 import {
   streamSessionEntries,
   listSessionTranscriptCorpusEntriesForAgent,
+  parseUsageCountedSessionIdFromFileName,
   sessionPathForFile,
   sessionPathForSessionIdentity,
   statSessionEntrySync,
@@ -41,6 +42,9 @@ const SESSION_QUIET_PERIOD_MS = 30_000;
 const SESSION_MAX_DEFERRAL_MS = 5 * 60_000;
 const SESSION_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000];
 const SESSION_INSPECTION_BATCH_SIZE = 32;
+const ARCHIVE_LIST_BATCH_SIZE = 256;
+const MAX_PENDING_ARCHIVES = 4 * ARCHIVE_LIST_BATCH_SIZE;
+const ARCHIVE_LIST_RETRY_MS = 250;
 const log = createSubsystemLogger("memory");
 
 type MemorySessionTranscriptUpdate = Parameters<
@@ -85,10 +89,11 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   }
 
   protected async listSessionCorpusEntries(
-    targets?: Pick<MemorySyncParams, "sessions" | "archiveFiles">,
+    targets?: Pick<MemorySyncParams, "sessions" | "archiveFiles"> & { notifiedArchivesOnly?: true },
   ): Promise<SessionTranscriptCorpusEntry[]> {
     let entries = await listSessionTranscriptCorpusEntriesForAgent(this.agentId, {
       config: this.cfg,
+      ...(targets?.notifiedArchivesOnly ? { archiveFiles: targets.archiveFiles } : {}),
       includeContentRevision: false,
       readOnly: this.database.readOnly,
     });
@@ -160,8 +165,12 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         this.scheduleSessionIndexPass();
       });
     });
-    const pendingFiles = new Set<string>();
+    let pendingFiles = new Set<string>();
     let flushing = false;
+    let stopped = false;
+    let retried = false;
+    let retryTimer: NodeJS.Timeout | undefined;
+    const inactive = () => stopped || this.closing || this.closed;
     const reportFailure = (err: unknown) => {
       log.warn(`memory session corpus update failed: ${String(err)}`);
     };
@@ -169,18 +178,54 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       flushing = true;
       try {
         await Promise.resolve();
-        while (pendingFiles.size && !this.closing && !this.closed) {
-          const files = Array.from(pendingFiles);
-          pendingFiles.clear();
-          await this.scheduleCorpusSessionFilesDirty(files).catch(reportFailure);
+        while (pendingFiles.size && !inactive()) {
+          const files: string[] = [];
+          for (const file of pendingFiles) {
+            files.push(file);
+            pendingFiles.delete(file);
+            if (files.length === ARCHIVE_LIST_BATCH_SIZE) {
+              break;
+            }
+          }
+          try {
+            const dirty = await this.findDirtyCorpusSessionFiles(files);
+            if (!inactive() && dirty.length) {
+              this.scheduleSessionDirty(dirty);
+            }
+            retried = false;
+          } catch (err) {
+            if (inactive()) {
+              return;
+            }
+            if (retried) {
+              reportFailure(err);
+              retried = false;
+              continue;
+            }
+            retried = true;
+            pendingFiles = new Set([...files, ...pendingFiles]);
+            retryTimer = setTimeout(
+              () => void retryFlush().catch(reportFailure),
+              ARCHIVE_LIST_RETRY_MS,
+            );
+            retryTimer.unref();
+            return;
+          }
         }
       } finally {
         flushing = false;
       }
     };
+    const startFlush = () => this.withManagerOperation(flush).catch(reportFailure);
+    const retryFlush = async () => {
+      retryTimer = undefined;
+      if (!inactive()) {
+        await this.runInBackgroundContext(startFlush);
+      }
+    };
     const unsubscribeTranscripts = onInternalSessionTranscriptUpdate((update) => {
-      this.runInBackgroundContext(() => {
-        if (this.closing || this.closed) {
+      void this.runInBackgroundContext(() => {
+        if (inactive()) {
           return;
         }
         const target = this.resolveSessionTranscriptUpdateSyncTarget(update);
@@ -188,37 +233,43 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
           this.scheduleSessionDirty(target);
           return;
         }
-        if (update.sessionFile) {
-          pendingFiles.add(path.resolve(update.sessionFile));
-          if (!flushing) {
-            void this.runInBackgroundContext(() => this.withManagerOperation(flush)).catch(
-              reportFailure,
-            );
-          }
+        if (
+          !update.sessionFile ||
+          !parseUsageCountedSessionIdFromFileName(path.basename(update.sessionFile))
+        ) {
+          return;
         }
+        retried = false;
+        const file = path.resolve(update.sessionFile);
+        if (pendingFiles.size < MAX_PENDING_ARCHIVES) {
+          pendingFiles.add(file);
+        }
+        return !flushing && !retryTimer ? startFlush() : undefined;
       });
     });
     this.sessionUnsubscribe = () => {
+      stopped = true;
+      clearTimeout(retryTimer);
+      pendingFiles.clear();
       unsubscribeActivity();
       unsubscribeTranscripts();
-      pendingFiles.clear();
     };
   }
 
-  private async scheduleCorpusSessionFilesDirty(archiveFiles: string[]): Promise<void> {
-    const entries = await this.listSessionCorpusEntries({ archiveFiles });
-    const knownFiles = new Set(
-      entries
-        .filter((entry) => entry.transcriptSource !== "sqlite")
-        .map((entry) => path.resolve(entry.sessionFile)),
-    );
-    for (const entry of this.reindexProgress?.corpusEntries ?? []) {
-      knownFiles.add(entry.sessionFile);
+  private async findDirtyCorpusSessionFiles(archiveFiles: string[]): Promise<string[]> {
+    const entries = await this.listSessionCorpusEntries({
+      archiveFiles,
+      notifiedArchivesOnly: true,
+    });
+    const missing = new Set(archiveFiles);
+    for (const corpus of [entries, this.reindexProgress?.corpusEntries ?? []]) {
+      for (const entry of corpus) {
+        if (entry.transcriptSource !== "sqlite") {
+          missing.delete(path.resolve(entry.sessionFile));
+        }
+      }
     }
-    const dirty = archiveFiles.filter((file) => knownFiles.has(file));
-    if (dirty.length) {
-      this.scheduleSessionDirty(dirty);
-    }
+    return archiveFiles.filter((file) => !missing.has(file));
   }
 
   protected async ensureSessionStartupCatchup(): Promise<void> {
