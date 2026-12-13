@@ -6,7 +6,7 @@ import { bindWorkAccessStopOwner } from "../gateway/work-access-stop-owner.js";
 import {
   captureExecRequestCustody,
   captureExecRequestOwners,
-  forkExecRequestOwners,
+  captureExecRequestProcessOwnership,
   readExecRequestOwners,
   retainExecRequestProcess,
   withExecRequestInvocation,
@@ -80,7 +80,7 @@ it("retains exact resource dependencies through tool return and independent-serv
   const retained = await withExecRequestTurn({ identity }, async () => {
     const dependency = access.attach({ resource: "one" });
     const owners = captureExecRequestOwners(identity)!;
-    const independent = forkExecRequestOwners(owners)!;
+    const independent = captureExecRequestProcessOwnership(identity)(true).accessLossOwners!;
     retainExecRequestProcess(independent, settlement.promise);
     return { dependency, owners, independent };
   });
@@ -127,12 +127,12 @@ it("keeps independent work bound to the resources present when it forked", async
     const retained = await withExecRequestTurn({ identity }, async () => {
       access.attach({ resource: "resource-a" });
       const owners = captureExecRequestOwners(identity)!;
-      const older = forkExecRequestOwners(owners)!;
+      const older = captureExecRequestProcessOwnership(identity)(true).accessLossOwners!;
       retainExecRequestProcess(older, olderSettlement.promise);
       const olderSignal = AbortSignal.any(older.map((owner) => owner.signal));
       olderSignal.addEventListener("abort", () => olderSettlement.resolve(), { once: true });
       const parentDependency = access.attach({ resource: "resource-b" });
-      const newer = forkExecRequestOwners(owners)!;
+      const newer = captureExecRequestProcessOwnership(identity)(true).accessLossOwners!;
       retainExecRequestProcess(newer, newerSettlement.promise);
       const newerSignal = AbortSignal.any(newer.map((owner) => owner.signal));
       newerSignal.addEventListener("abort", () => newerSettlement.resolve(), { once: true });
@@ -186,12 +186,12 @@ it("does not attribute a nested resource to its parent or older independent work
     await withExecRequestTurn({ identity: parent }, async () => {
       const parentDependency = access.attach({ resource: "parent-resource" });
       const parentOwners = captureExecRequestOwners(parent)!;
-      const olderService = forkExecRequestOwners(parentOwners)!;
+      const olderService = captureExecRequestProcessOwnership(parent)(true).accessLossOwners!;
       retainExecRequestProcess(olderService, olderSettlement.promise);
       const nested = await withExecRequestInvocation(child, undefined, async () => {
         const dependency = access.attach({ resource: "child-resource" });
         const owners = captureExecRequestOwners(child)!;
-        const service = forkExecRequestOwners(owners)!;
+        const service = captureExecRequestProcessOwnership(child)(true).accessLossOwners!;
         retainExecRequestProcess(service, childSettlement.promise);
         return { dependency, owners, service, custody: captureExecRequestCustody(child)! };
       });
