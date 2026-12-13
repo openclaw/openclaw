@@ -457,9 +457,10 @@ export class PluginInstance {
   }
 
   private enter<T>(token: object, run: () => T, held?: { registry?: PluginRegistry }): T {
-    pluginInvocationContext.getStore()?.lookup(this);
     const current = invocation.getStore();
     assertPluginInspectionAdmission(current);
+    // Only an invocation that passed admission records custody; a refused lookup must not.
+    pluginInvocationContext.getStore()?.retainInvocation?.(this);
     const call =
       current?.instance === this && current.token === token ? current : { instance: this, token };
     if (!this.owner) {

@@ -79,6 +79,23 @@ it("still refuses a tool call that would start fresh work during a drain", async
   }
 });
 
+it("does not treat a refused invocation as prior tool admission", async () => {
+  const fixture = createToolFixture("tool-drain-refused");
+  try {
+    fixture.instance.quiesce();
+    await expect(fixture.turn(() => fixture.tool.execute("call-1", {}))).rejects.toThrow(
+      "was reloaded or disabled",
+    );
+    await expect(fixture.turn(() => fixture.tool.execute("call-2", {}))).rejects.toThrow(
+      "was reloaded or disabled",
+    );
+    expect(fixture.instance.ordinaryCallCount).toBe(0);
+    expect(fixture.instance.retainedWorkCount).toBe(0);
+  } finally {
+    await fixture.release();
+  }
+});
+
 it("keeps a held turn serving through the published-registry guard while draining", async () => {
   const fixture = createToolFixture("tool-drain-published", { activated: true });
   try {
