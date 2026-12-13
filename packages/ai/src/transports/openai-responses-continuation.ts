@@ -753,24 +753,43 @@ function hasSurvivingCompletedReply(
   return requirements.some((req) => (counts.get(req.fingerprint) ?? 0) >= req.minCount);
 }
 
+function findTurnSliceForUserOrdinal(
+  input: readonly unknown[],
+  boundaryUserOrdinal: number,
+): readonly unknown[] | undefined {
+  if (boundaryUserOrdinal <= 0) {
+    return undefined;
+  }
+  let userOrdinal = 0;
+  let prevUserIndex = -1;
+  for (const [index, item] of input.entries()) {
+    if (isRecord(item) && item.role === "user") {
+      if (userOrdinal === boundaryUserOrdinal) {
+        return input.slice(prevUserIndex + 1, index);
+      }
+      userOrdinal += 1;
+      prevUserIndex = index;
+    }
+  }
+  return undefined;
+}
+
 export class PersistentResponsesTurn {
   #compacted = false;
   #transitionIndex?: number;
-  #transitionPrevUserIndex = -1;
   #transitionUserOrdinal = -1;
   #waiverSpec?: CompactionWaiverSpec;
   readonly reasoning: { effort?: never; experimental: { persistent: { deadline: "24h" } } } = {
     experimental: { persistent: { deadline: "24h" } },
   };
 
-  requireCompletedReplyForWaiver(spec: CompactionWaiverSpec) {
+  requireCompletedReplyForWaiver(spec?: CompactionWaiverSpec) {
     this.#waiverSpec = spec;
   }
 
   wireRequest(request: OpenAIResponsesRequestParams): OpenAIResponsesRequestParams {
     const { input, reasoning: _reasoning, tools, ...rest } = request;
     if (!request.previous_response_id && this.#transitionIndex === undefined) {
-      let lastUserIndex = -1;
       let userOrdinal = 0;
       let timed = false;
       let replied = false;
@@ -778,11 +797,9 @@ export class PersistentResponsesTurn {
         if ("role" in item && item.role === "user") {
           if (replied && !timed) {
             this.#transitionIndex = index;
-            this.#transitionPrevUserIndex = lastUserIndex;
             this.#transitionUserOrdinal = userOrdinal;
           }
           userOrdinal += 1;
-          lastUserIndex = index;
           timed = false;
           replied = false;
         } else if (isTimingItem(item)) {
@@ -818,13 +835,11 @@ export class PersistentResponsesTurn {
     const start = this.#transitionIndex;
     const tail = input.slice(start);
     if (this.#waiverSpec) {
-      if (this.#transitionUserOrdinal !== this.#waiverSpec.boundaryUserOrdinal) {
-        throw new Error(
-          "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-        );
-      }
-      const turnSlice = input.slice(this.#transitionPrevUserIndex + 1, start);
-      if (!hasSurvivingCompletedReply(turnSlice, this.#waiverSpec.requirements)) {
+      const turnSlice =
+        this.#transitionUserOrdinal >= this.#waiverSpec.boundaryUserOrdinal
+          ? findTurnSliceForUserOrdinal(input, this.#waiverSpec.boundaryUserOrdinal)
+          : undefined;
+      if (!turnSlice || !hasSurvivingCompletedReply(turnSlice, this.#waiverSpec.requirements)) {
         throw new Error(
           "Persistent lost the response chain. Check completed tool actions before starting another turn.",
         );

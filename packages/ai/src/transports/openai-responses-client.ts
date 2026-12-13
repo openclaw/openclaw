@@ -201,12 +201,14 @@ function createResponsesTransportExecutor(config: {
           options?.asyncToolExecution === true &&
           !responsesOptions?.openclawCodeModeToolSurface;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
-          if (persistent && isCompactedDeadlineWaived(context)) {
+          if (persistent) {
             persistent.requireCompletedReplyForWaiver(
-              readCompletedReplyRequirements(request.input) ?? {
-                boundaryUserOrdinal: -1,
-                requirements: [],
-              },
+              isCompactedDeadlineWaived(context)
+                ? (readCompletedReplyRequirements(request.input) ?? {
+                    boundaryUserOrdinal: -1,
+                    requirements: [],
+                  })
+                : undefined,
             );
           }
           let params = request;

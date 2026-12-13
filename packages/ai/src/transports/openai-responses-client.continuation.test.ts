@@ -586,6 +586,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "earlier thinking-only length turn dropped during normalization",
     "earlier turn identical length reply intact with no hook",
     "subsequent timed Persistent turn with identical reply text",
+    "later truncated fixed-effort reply after completed fixed-effort reply",
     "transformPayload redacts text in completed fixed-effort reply",
     "transformPayload replacement body redacts completed reply alongside same-turn idless length reply",
     "transformPayload redacts activation prompt to match earlier redacted user turn",
@@ -846,6 +847,7 @@ describe("native OpenAI Responses SSE continuation", () => {
           scenario === "earlier thinking-only length turn dropped during normalization" ||
           scenario === "earlier turn identical length reply intact with no hook" ||
           scenario === "subsequent timed Persistent turn with identical reply text" ||
+          scenario === "later truncated fixed-effort reply after completed fixed-effort reply" ||
           scenario === "transformPayload redacts text in completed fixed-effort reply" ||
           scenario ===
             "transformPayload replacement body redacts completed reply alongside same-turn idless length reply" ||
@@ -980,7 +982,8 @@ describe("native OpenAI Responses SSE continuation", () => {
         });
         if (
           scenario ===
-          "onPayload strips earlier stop reply with identical content to later length reply"
+            "onPayload strips earlier stop reply with identical content to later length reply" ||
+          scenario === "later truncated fixed-effort reply after completed fixed-effort reply"
         ) {
           messages.push(userMessage("later truncated fixed effort", 4.5), {
             role: "assistant",
@@ -991,7 +994,16 @@ describe("native OpenAI Responses SSE continuation", () => {
             stopReason: "length",
             timestamp: 4.6,
             usage,
-            content: [{ type: "text", text: "Fixed reply." }],
+            content: [
+              {
+                type: "text",
+                text:
+                  scenario ===
+                  "later truncated fixed-effort reply after completed fixed-effort reply"
+                    ? "Later truncated reply."
+                    : "Fixed reply.",
+              },
+            ],
           });
         }
         messages.push(userMessage("switch back to persistent", 5));
@@ -1290,6 +1302,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       scenario !== "earlier thinking-only length turn dropped during normalization" &&
       scenario !== "earlier turn identical length reply intact with no hook" &&
       scenario !== "subsequent timed Persistent turn with identical reply text" &&
+      scenario !== "later truncated fixed-effort reply after completed fixed-effort reply" &&
       scenario !== "transformPayload redacts text in completed fixed-effort reply" &&
       scenario !==
         "transformPayload replacement body redacts completed reply alongside same-turn idless length reply" &&
