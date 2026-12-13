@@ -84,6 +84,7 @@ export type ProviderAuthContext = {
   existingProfiles?: readonly ProviderAuthProfile[];
   /** Save connection credentials without discovering or selecting a starter model. */
   credentialOnly?: boolean;
+  resolveConfiguredModel?: (provider: string, modelId: string) => ModelDefinitionConfig | undefined;
   env?: NodeJS.ProcessEnv;
   agentDir?: string;
   workspaceDir?: string;

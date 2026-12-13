@@ -66,6 +66,6 @@ Choose **Kilo Gateway API key**, pass `--kilocode-api-key`, or set
   the code.
 - **Model selection:** Plain login keeps the current primary model. With
   `--set-default`, OpenClaw tells the plugin to check the proposed model before
-  sign-in. Older hosts such as `2026.12.10` do not pass that option to plugins.
-  On those hosts, check the starter model's endpoint and organization headers
-  before switching. Incompatible routes still fail at inference.
+  sign-in. Older hosts such as `2026.12.10` do not pass that option or provide
+  model-row resolution to plugins. On those hosts, check model endpoints and
+  organization headers before switching. Incompatible routes still fail at inference.

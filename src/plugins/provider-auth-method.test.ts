@@ -29,6 +29,42 @@ const options = {
 };
 
 describe("runProviderPluginAuthMethodUnpersisted", () => {
+  it("applies inference precedence and duplicate fields to the login model", async () => {
+    const exact = {
+      id: "team",
+      name: "Team",
+      reasoning: false,
+      input: ["text" as const],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 8192,
+      maxTokens: 1024,
+    };
+    const legacy = { ...exact, id: "Example/team", baseUrl: "https://legacy.example" };
+    const headers = { "X-Organization": "fixture" };
+    const { defaultModel } = await runProviderPluginAuthMethodUnpersisted({
+      ...options,
+      config: {
+        models: {
+          providers: {
+            example: {
+              models: [legacy, exact, { ...exact, headers }, { ...legacy, id: "Example/solo" }],
+            },
+          },
+        },
+      },
+      prompter: createWizardPrompter(),
+      method: {
+        ...browserMethod,
+        run: async (ctx) => {
+          expect(ctx.resolveConfiguredModel?.("example", "team")).toEqual({ ...exact, headers });
+          const solo = ctx.resolveConfiguredModel?.("example", "solo");
+          return { profiles: [], defaultModel: solo?.id };
+        },
+      },
+    });
+    expect(defaultModel).toBe("Example/solo");
+  });
+
   it.each([false, true])(
     "delivers destinations to presenting clients (remote=%s)",
     async (isRemote) => {

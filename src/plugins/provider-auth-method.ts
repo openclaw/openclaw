@@ -1,3 +1,7 @@
+import {
+  findConfiguredProviderModel,
+  resolveMergedModelProviderConfig,
+} from "../config/model-provider-config.js";
 import { openUrl } from "../infra/browser-open.js";
 import { isRemoteEnvironment } from "../infra/remote-env.js";
 import type {
@@ -34,6 +38,12 @@ export async function runProviderPluginAuthMethodUnpersisted(
     config: params.config,
     existingProfiles: params.existingProfiles,
     credentialOnly: params.credentialOnly,
+    resolveConfiguredModel: (provider, modelId) =>
+      findConfiguredProviderModel(
+        resolveMergedModelProviderConfig(params.config, provider),
+        provider,
+        modelId,
+      ),
     assertCurrent,
     env: params.env,
     agentDir: params.agentDir,

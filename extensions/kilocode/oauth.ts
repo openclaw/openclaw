@@ -979,20 +979,11 @@ export function resolveKilocodeOAuthDefaultModelId(
   return KILOCODE_DEFAULT_MODEL_ID;
 }
 
-export function assertCompatibleKilocodeOAuthConfig(
-  config: OpenClawConfig,
-  options: {
-    setDefault?: boolean;
-    credentialOnly?: boolean;
-    existingProfiles?: readonly { profileId: string; credential: { type: string } }[];
-  } = {},
-): void {
+export function assertCompatibleKilocodeOAuthConfig(ctx: ProviderAuthContext): void {
+  const { config, credentialOnly, existingProfiles, resolveConfiguredModel } = ctx;
+  const setDefault = ctx.opts?.setDefault === true && !credentialOnly;
   const provider = findConfiguredKilocodeProvider(config);
-  if (
-    !options.credentialOnly &&
-    config.models?.mode === "replace" &&
-    (provider?.models?.length ?? 0) === 0
-  ) {
+  if (!credentialOnly && config.models?.mode === "replace" && !provider?.models?.length) {
     throw new ProviderAuthFailure("client_misconfigured", {
       providerDetail:
         'Kilo Gateway OAuth requires at least one explicit Kilo model when models.mode is "replace". Add a model under models.providers.kilocode.models, or set models.mode to "merge".',
@@ -1018,13 +1009,11 @@ export function assertCompatibleKilocodeOAuthConfig(
   const primaryRef =
     typeof configuredModel === "string" ? configuredModel : configuredModel?.primary;
   let primaryModelId: string | undefined;
-  if (!options.setDefault && primaryRef?.trim()) {
+  if (!setDefault && primaryRef?.trim()) {
     const primaryProfile = splitTrailingAuthProfile(primaryRef.trim()).profile;
     let pinnedToApiKey = false;
     if (primaryProfile !== undefined) {
-      const storedProfile = options.existingProfiles?.find(
-        (profile) => profile.profileId === primaryProfile,
-      );
+      const storedProfile = existingProfiles?.find((profile) => profile.profileId === primaryProfile);
       pinnedToApiKey = storedProfile
         ? storedProfile.credential.type === "api_key" || storedProfile.credential.type === "token"
         : config.auth?.profiles?.[primaryProfile]?.mode === "api_key";
@@ -1041,17 +1030,11 @@ export function assertCompatibleKilocodeOAuthConfig(
       }
     }
   }
-  const modelId =
-    primaryModelId ??
-    (options.credentialOnly ? undefined : resolveKilocodeOAuthDefaultModelId(config, provider));
-  if (modelId !== undefined) {
-    const label = primaryModelId === undefined ? "default Kilo model" : "selected model";
-    const model =
-      provider.models?.find((row) => row.id.trim() === modelId) ??
-      provider.models?.find((row) => {
-        const id = row.id.trim();
-        return id.toLowerCase().startsWith("kilocode/") && id.slice("kilocode/".length) === modelId;
-      });
+  const useStarter = setDefault || (!credentialOnly && !primaryRef?.trim());
+  const modelId = useStarter ? resolveKilocodeOAuthDefaultModelId(config, provider) : primaryModelId;
+  if (modelId !== undefined && resolveConfiguredModel) {
+    const label = useStarter ? "default Kilo model" : "selected model";
+    const model = resolveConfiguredModel("kilocode", modelId);
     const effectiveBaseUrl = model?.baseUrl ?? provider.baseUrl;
     if (effectiveBaseUrl) {
       try {
@@ -1072,27 +1055,30 @@ export function assertCompatibleKilocodeOAuthConfig(
       });
     }
   } else if (provider.baseUrl) {
-    const hasUsableModelOverride = (provider.models ?? []).some((model) => {
-      if (!model.baseUrl) {
-        return false;
-      }
-      if (
-        model.headers &&
-        Object.keys(model.headers).some((name) => name.trim().toLowerCase() === ORG_HEADER)
-      ) {
-        return false;
-      }
-      try {
-        assertKilocodeOAuthGatewayBase(model.baseUrl);
-        return true;
-      } catch {
-        return false;
-      }
-    });
-    if (!hasUsableModelOverride) {
-      try {
-        assertKilocodeOAuthGatewayBase(provider.baseUrl);
-      } catch (cause) {
+    try {
+      assertKilocodeOAuthGatewayBase(provider.baseUrl);
+      return;
+    } catch (cause) {
+      const hasUsableModelOverride = (provider.models ?? []).some((row) => {
+        if (!row.baseUrl) {
+          return false;
+        }
+        const model = resolveConfiguredModel?.("kilocode", row.id) ?? row;
+        if (
+          !model.baseUrl ||
+          (model.headers &&
+            Object.keys(model.headers).some((name) => name.trim().toLowerCase() === ORG_HEADER))
+        ) {
+          return false;
+        }
+        try {
+          assertKilocodeOAuthGatewayBase(model.baseUrl);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      if (!hasUsableModelOverride) {
         throw new ProviderAuthFailure("client_misconfigured", {
           providerDetail:
             "Your existing Kilo Gateway connection is not compatible with OAuth sign-in: it uses a custom baseUrl. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or open Models and choose Kilo Gateway API key.",

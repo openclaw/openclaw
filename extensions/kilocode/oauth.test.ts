@@ -164,6 +164,8 @@ function authContext(overrides: Partial<ProviderAuthContext> = {}) {
   const progress = { update: vi.fn(), stop: vi.fn() };
   const ctx: ProviderAuthContext = {
     config: {},
+    resolveConfiguredModel: (provider, id) =>
+      overrides.config?.models?.providers?.[provider]?.models?.find((model) => model.id === id),
     runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
     prompter: {
       intro: vi.fn(async () => {}),
@@ -1639,22 +1641,64 @@ describe("plugin wiring", () => {
     }
   });
 
-  it("checks a lone legacy provider-prefixed row before consent", async () => {
+  it("uses the host's effective model headers instead of the first matching row", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;
-    const row = { ...CATALOG_MODEL_ROW, id: "KiloCode/team", baseUrl: "https://custom.example/v1" };
+    const first = { ...CATALOG_MODEL_ROW, id: "team" };
+    const effective = { ...first, headers: { "X-KiloCode-OrganizationId": "fixture" } };
     const { ctx } = authContext({
       config: {
         agents: { defaults: { model: "kilocode/team" } },
-        models: { providers: { kilocode: { models: [row] } } },
+        models: { providers: { kilocode: { models: [first, effective] } } },
       },
+      resolveConfiguredModel: (id, model) =>
+        id === "kilocode" && model === "team" ? effective : undefined,
     });
     await expect(method.run(ctx)).rejects.toMatchObject({
       reason: "client_misconfigured",
-      providerDetail: expect.stringContaining("custom baseUrl"),
+      providerDetail: expect.stringContaining("OrganizationId"),
     });
     expect(guardedFetch).not.toHaveBeenCalled();
   });
+
+  it.each(["openai/primary", "kilocode/legacy@kilocode:manual"])(
+    "keeps %s and permits a secondary OAuth route despite an incompatible starter",
+    async (primary) => {
+      const provider = await registerSingleProviderPlugin(plugin);
+      const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+      const { ctx } = authContext({
+        existingProfiles: [
+          {
+            profileId: "kilocode:manual",
+            credential: { type: "api_key", provider: "kilocode", key: "fixture" },
+          },
+        ],
+        config: {
+          agents: { defaults: { model: { primary } } },
+          models: {
+            providers: {
+              kilocode: {
+                models: [
+                  {
+                    ...CATALOG_MODEL_ROW,
+                    id: KILOCODE_DEFAULT_MODEL_ID,
+                    headers: { "X-KiloCode-OrganizationId": "fixture" },
+                  },
+                  { ...CATALOG_MODEL_ROW, id: "secondary" },
+                ],
+              },
+            },
+          },
+        },
+      });
+      reply(DEVICE_PAYLOAD);
+      reply(issuedTokens());
+      reply(profilePayload());
+      const [result] = await Promise.all([method.run(ctx), vi.advanceTimersByTimeAsync(100)]);
+      expect(result.profiles[0]?.credential.type).toBe("oauth");
+      expect(result.configPatch?.agents?.defaults?.model).toEqual({ primary });
+    },
+  );
 
   it("allows an incompatible starter when plain login retains a compatible Kilo primary", async () => {
     reply(DEVICE_PAYLOAD);
