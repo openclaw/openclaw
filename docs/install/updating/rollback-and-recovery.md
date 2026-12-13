@@ -548,9 +548,55 @@ your profile name. Skip `default`, `gateway`, `node` and names starting with
 If the checks stop before printing the backup path, leave the service running
 and check the unit location, profile and service name.
 
-If installation fails, stop and disable any replacement before moving the
-backup file back to its original path. Run `systemctl --user daemon-reload`,
-then `systemctl --user enable --now openclaw-work.service` for this example.
+#### Restore the service after a failed reinstall
+
+Use these steps only if `gateway install` failed or was interrupted before
+the update started. Disabling the replacement still leaves its file where
+OpenClaw looks first. Move it aside only if you can confirm this attempt
+created it and nobody has changed it since. If unsure, leave both files alone.
+
+Use the same profile and configuration directory as above. Replace the
+example backup path with the one printed during this attempt.
+
+```bash
+(
+  set -eu
+  unset OPENCLAW_SYSTEMD_UNIT
+  profile=work
+  backup="$HOME/openclaw-unit-backup.XXXXXXXX"
+  dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  unit="openclaw-$profile.service"
+  current="openclaw-gateway-$profile.service"
+  test -f "$backup/$unit"
+  test ! -L "$backup/$unit"
+  test ! -e "$dir/$unit"
+  test ! -L "$dir/$unit"
+  test ! -L "$dir/$current"
+  systemctl --user daemon-reload
+  if test -e "$dir/$current"; then
+    test -f "$dir/$current"
+    test "$dir/$current" -nt "$backup"
+    test "$(systemctl --user show --property=FragmentPath --value "$current")" = "$dir/$current"
+    grep -Fxq 'Environment=OPENCLAW_SERVICE_KIND=gateway' "$dir/$current"
+    grep -Fxq "Environment=OPENCLAW_PROFILE=$profile" "$dir/$current"
+    grep -Fxq "Environment=OPENCLAW_SYSTEMD_UNIT=$current" "$dir/$current"
+    systemctl --user disable --now "$current"
+    mv -n -- "$dir/$current" "$backup/"
+    systemctl --user daemon-reload
+  fi
+  test "$(systemctl --user show --property=LoadState --value "$current")" = not-found
+  cp -p -- "$backup/$unit" "$dir/$unit"
+  systemctl --user daemon-reload
+  systemctl --user enable --now "$unit"
+)
+```
+
+Once the Gateway starts, check that the original service is running and
+responds over RPC. Replace `work` with the same profile.
+
+```bash
+env -u OPENCLAW_SYSTEMD_UNIT openclaw --profile work gateway status --require-rpc
+```
 
 ### Unattended repair on your own inference
 
