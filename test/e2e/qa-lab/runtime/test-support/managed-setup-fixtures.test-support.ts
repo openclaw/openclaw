@@ -276,14 +276,23 @@ export async function effectFixture() {
   };
 }
 
-export async function gitWrapper(root: string, origin: string, caPath?: string) {
+export async function gitWrapper(
+  root: string,
+  origin: string,
+  caPath?: string,
+  options?: { publicationPush?: boolean },
+) {
   await fs.mkdir(root, { recursive: true });
   const file = path.join(root, "git");
+  const mappedCommands = ["clone", "fetch", "ls-remote"];
+  if (options?.publicationPush) {
+    mappedCommands.push("push");
+  }
   const contents = [
     "#!/usr/bin/env node",
     'void import("node:child_process").then(({spawnSync})=>{',
     "const args=process.argv.slice(2);",
-    'const mapped=args.some(x=>["clone","fetch","ls-remote"].includes(x));',
+    `const mapped=args.some(x=>${JSON.stringify(mappedCommands)}.includes(x));`,
     'const r=spawnSync("/usr/bin/git",[...(mapped?["-c",' +
       JSON.stringify("url." + origin + ".insteadOf=" + SETUP_PROOF_REMOTE) +
       (caPath ? ',"-c",' + JSON.stringify("http.sslCAInfo=" + caPath) : "") +

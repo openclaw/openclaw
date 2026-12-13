@@ -62,6 +62,8 @@ for (const scenario of ["allowed", "revoked"] as const) {
       const git = await gitWrapper(
         path.join(root, "bin"),
         "http://127.0.0.1:" + address.port + "/repo.git",
+        undefined,
+        { publicationPush: true },
       );
       const preload = new URL("./worker-github-api-preload.mjs", import.meta.url);
       preload.searchParams.set("fixture", github.apiBaseUrl);
