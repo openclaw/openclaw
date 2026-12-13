@@ -3,7 +3,10 @@ import type { WAMessage } from "baileys";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import { expect, vi } from "vitest";
-import { isWhatsAppGroupHistorySenderVisible } from "../auto-reply/monitor/inbound-context.js";
+import {
+  groupHistoryScope,
+  isWhatsAppGroupHistorySenderVisible,
+} from "../auto-reply/monitor/inbound-context.js";
 import { serializeWhatsAppDurableInboundMessage } from "./durable-payload.js";
 import {
   createWhatsAppIngressMonitor,
@@ -39,7 +42,7 @@ export async function runWhatsAppIngressRecoveryScenario(
   const sessionKey = "agent:main:whatsapp:group:deliveries";
   const bob = "+15550001111";
   const alice = "+15550002222";
-  const owner = Symbol("history");
+  const histories = new Map();
   const restored: Array<{ id?: string; prompt: string }> = [];
   let recovering = false;
   const onError = vi.fn();
@@ -80,13 +83,18 @@ export async function runWhatsAppIngressRecoveryScenario(
         },
         {
           pendingGroupHistory: {
-            owner,
-            key: sessionKey,
+            ...groupHistoryScope(
+              histories,
+              sessionKey,
+              undefined,
+              entries,
+              entries.map((entry) => ({
+                entry,
+                senderIds: [entry.sender === "Alice" ? alice : bob],
+              })),
+            ),
             limit: recovering ? options.limit : options.initialLimit,
             rowCount: entries.length,
-            senders: new WeakMap(
-              entries.map((entry) => [entry, [entry.sender === "Alice" ? alice : bob]]),
-            ),
             includesSender: (ids) =>
               isWhatsAppGroupHistorySenderVisible(
                 {
