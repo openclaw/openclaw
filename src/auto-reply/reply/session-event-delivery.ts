@@ -4,7 +4,6 @@ import type {
   FollowupReplyPart,
   FollowupStreamedPart,
 } from "../../agents/subagents/completion/session-followup-completion.types.js";
-import type { ReplyPayloadSuppressedObserver } from "../../infra/outbound/deliver-hooks.js";
 import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
@@ -77,11 +76,11 @@ function createRetainedAnswer() {
       }
     };
   }
-  const onReplyPayloadSuppressed: ReplyPayloadSuppressedObserver = (
-    payload,
-    { kind },
-    _reason,
-    blockText,
+  const onReplyPayloadSuppressed = (
+    payload: ReplyPayload,
+    { kind }: { kind: RouteReplyParams["replyKind"] },
+    _reason: unknown,
+    blockText?: string,
   ) => {
     record(payload, kind, blockText)?.({ status: "rejected" });
   };
