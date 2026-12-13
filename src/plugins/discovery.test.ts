@@ -283,6 +283,51 @@ describe("discoverOpenClawPlugins", () => {
     );
   });
 
+  it("does not treat extension directories as overlays when they share an inode number with their parent", () => {
+    const { packageRoot, pluginDir, env } = bundledFixture("synology-chat", true);
+    const sourceDir = path.join(packageRoot, "extensions", "synology-chat");
+    createPlugin(pluginDir, "@openclaw/synology-chat", "synology-chat", "index.js");
+    createPlugin(sourceDir, "@openclaw/synology-chat", "synology-chat");
+    mockLinuxMountInfo([]);
+    const originalStatSync = fs.statSync;
+    vi.spyOn(fs, "statSync").mockImplementation(((target: fs.PathLike, options?: object) => {
+      const stat = originalStatSync(target, options as never);
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+        ino: 6917529027643673000,
+      });
+    }) as typeof fs.statSync);
+    const { candidates, diagnostics } = withOpenClawPackageArgv(packageRoot, () =>
+      discoverOpenClawPlugins({ env }),
+    );
+    expect(candidates.filter(({ idHint }) => idHint === "synology-chat")).toHaveLength(1);
+    expect(diagnostics).not.toContainEqual(
+      matchDiagnostic("bind-mounted bundled plugin source overlay"),
+    );
+  });
+
+  it("treats a directory on a different device than its parent as a source overlay", () => {
+    const { packageRoot, pluginDir, env } = bundledFixture("synology-chat", true);
+    const sourceDir = path.join(packageRoot, "extensions", "synology-chat");
+    createPlugin(pluginDir, "@openclaw/synology-chat", "synology-chat", "index.js");
+    createPlugin(sourceDir, "@openclaw/synology-chat", "synology-chat");
+    mockLinuxMountInfo([]);
+    const originalStatSync = fs.statSync;
+    vi.spyOn(fs, "statSync").mockImplementation(((target: fs.PathLike, options?: object) => {
+      const stat = originalStatSync(target, options as never);
+      const dev = path.resolve(String(target)) === sourceDir ? stat.dev + 1 : stat.dev;
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { dev });
+    }) as typeof fs.statSync);
+    const { diagnostics } = withOpenClawPackageArgv(packageRoot, () =>
+      discoverOpenClawPlugins({ env }),
+    );
+    expect(diagnostics).toContainEqual(
+      matchDiagnostic("bind-mounted bundled plugin source overlay", {
+        level: "warn",
+        source: sourceDir,
+      }),
+    );
+  });
+
   it("rejects pack entries whose basenames collide on the same derived id", () => {
     packageFixture(
       "pack",

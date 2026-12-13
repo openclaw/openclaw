@@ -724,6 +724,49 @@ describe("loadPluginRegistrySnapshotWithMetadata", () => {
     },
   );
 
+  it("reselects the packaged peer for a persisted source root recorded from an inode collision", async () => {
+    const { packageRoot, bundledRoot, sourceRoot, stateDir, env } = bundledRegistry();
+    const builtPluginDir = path.join(bundledRoot, "whatsapp");
+    const sourcePluginDir = path.join(sourceRoot, "whatsapp");
+    const config = {
+      plugins: { entries: { whatsapp: { enabled: true, config: { example: "value" } } } },
+    };
+    writeCheckout(packageRoot);
+    writeBundledPlugin(builtPluginDir, "whatsapp", "index.js");
+    writeBundledPlugin(sourcePluginDir, "whatsapp", "index.ts");
+    const params = { config, env, stateDir };
+    const persisted = loadInstalledPluginIndex(params);
+    const sourceRealRoot = fs.realpathSync(sourcePluginDir);
+    for (const plugin of persisted.plugins) {
+      plugin.rootDir = sourceRealRoot;
+      plugin.source = path.join(sourceRealRoot, "index.ts");
+      plugin.manifestPath = path.join(sourceRealRoot, "openclaw.plugin.json");
+      if (plugin.packageJson) {
+        plugin.packageJson.path = path.join(sourceRealRoot, "package.json");
+      }
+    }
+    await writePersistedInstalledPluginIndex(persisted, { stateDir });
+    clearPluginMetadataLifecycleCaches();
+    mockLinuxMountInfo([]);
+    const originalStatSync = fs.statSync;
+    vi.spyOn(fs, "statSync").mockImplementation(((target: fs.PathLike, options?: object) => {
+      const stat = originalStatSync(target, options as never);
+      if (typeof stat.ino === "bigint" || !path.resolve(String(target)).startsWith(packageRoot)) {
+        return stat;
+      }
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+        ino: 6917529027643673000,
+      });
+    }) as typeof fs.statSync);
+
+    const result = loadPluginRegistrySnapshotWithMetadata(params);
+
+    expectStale(result);
+    expect(result.snapshot.plugins.map((plugin) => plugin.rootDir)).toEqual([
+      fs.realpathSync(builtPluginDir),
+    ]);
+    expect(result.snapshot.plugins[0]?.enabled).toBe(true);
+  });
   it.each([true, false])(
     "revalidates missing diagnostic sources only for plugins (%s)",
     async (plugin) => {

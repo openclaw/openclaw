@@ -45,7 +45,7 @@ function readLinuxMountPoints(): ReadonlySet<string> {
 function isFilesystemMountPoint(targetPath: string): boolean {
   const target = pluginCacheStatSync(targetPath);
   const parent = pluginCacheStatSync(path.dirname(targetPath));
-  return Boolean(target && parent && (target.dev !== parent.dev || target.ino === parent.ino));
+  return Boolean(target && parent && target.dev !== parent.dev);
 }
 
 function sourceOverlaysDisabled(env: NodeJS.ProcessEnv): boolean {
