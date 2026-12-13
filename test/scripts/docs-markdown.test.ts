@@ -33,7 +33,7 @@ describe("docs Markdown rendering", () => {
       outline + '## 模式\n\n## 设置\n\n### 查找\n\n<a id="search" />',
     );
     expect(render(outline + "## 模式\n\n### 设置\n\n## 查找").html).not.toMatch(
-      /id="(?:modes(?:-1)?|search)"/,
+      /id="(?:modes(?:-[12])?|search)"/,
     );
     expect(html).toMatch(
       /<h2 [^>]*id="%E6%A8%A1%E5%BC%8F"[^>]*>[^]*?<span id="modes"[^>]*><\/span>[^]*?模式<\/h2>/,
