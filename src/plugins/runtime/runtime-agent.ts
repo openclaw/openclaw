@@ -202,6 +202,7 @@ async function runWithSessionWorkAdmission<T>(
         const interruption = new AbortController();
         const signal = AbortSignal.any([turnSignal, interruption.signal]);
         const effect = await beginSessionEffect({
+          producer: "plugin-agent",
           target,
           operation,
           agentId,

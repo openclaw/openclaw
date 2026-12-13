@@ -387,7 +387,7 @@ export function filterSessionEntries(
           return false;
         }
         // Derived model aliases are not agent-key matches.
-        if (!searchAgentKey) {
+        if (!searchAgentKey && (!entry.modelProvider?.trim() || !entry.model?.trim())) {
           const subagentRun = getRowContext().subagentRuns.getSessionDisplayFacts(storeKey);
           // These are exactly the persisted inputs consumed by the identity resolver.
           const modelKey = JSON.stringify([
@@ -454,6 +454,15 @@ export function filterSessionEntries(
     params.entriesSorted === true &&
     opts.sortBy === "activity" &&
     !params.personalPins?.size;
+  const searchBeforeDisclosure =
+    params.entryFilter !== undefined &&
+    !opts.involvingProfileId &&
+    !searchRunState &&
+    !opts.subagentView &&
+    opts.snoozedOnly !== true &&
+    !params.personalPins?.size
+      ? matchesSearch
+      : undefined;
   for (const pair of candidateEntries) {
     const key = pair[0];
     const entry = pair[1];
@@ -496,6 +505,10 @@ export function filterSessionEntries(
     ) {
       continue;
     }
+    const earlySearch = searchBeforeDisclosure && (titlesOnly || searchModels === false);
+    if (earlySearch && !searchBeforeDisclosure(key, entry, target)) {
+      continue;
+    }
     if (!opts.involvingProfileId && params.entryFilter?.(key, entry, target) === false) {
       continue;
     }
@@ -536,7 +549,7 @@ export function filterSessionEntries(
     ) {
       continue;
     }
-    if (matchesSearch && !matchesSearch(key, entry, target)) {
+    if (!earlySearch && matchesSearch && !matchesSearch(key, entry, target)) {
       continue;
     }
     if (activeMinutes !== undefined) {

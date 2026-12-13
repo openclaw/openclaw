@@ -127,6 +127,40 @@ struct ChatViewModelOlderHistoryTests {
         #expect(saved?.flatMap { $0.content.compactMap(\.text) } == ["after edit"])
     }
 
+    @Test(arguments: [true, false]) @MainActor
+    func `confirmed history never restores a deleted cached prefix after retry`(partial: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let cache = databases.store(gatewayID: "gateway")
+        let kept = historyRow("kept", id: "m2", seq: 2)
+        let cached = await OpenClawChatViewModel.decodeMessages([historyRow("expired", id: "m1", seq: 1), kept])
+        await cache.storeHistoryPage(cached, sessionKey: "main", agentID: nil, cursor: "page", depth: 0)
+        let log = OlderHistoryCursorLog()
+        let transport = TestChatTransport(historyResponses: [], historyCursorHook: { _, cursor in
+            guard let cursor else { return historyPage([historyRow("latest", id: "m3", seq: 3)], olderCursor: "page") }
+            await log.append(cursor)
+            if await log.cursors.count == 1 { throw URLError(.timedOut) }
+            return partial ? historyPage([kept], olderCursor: "more") : historyPage([])
+        })
+        let reader = OpenClawChatViewModel(sessionKey: "main", transport: transport, transcriptCache: cache)
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        #expect(await reader.loadOlderHistory())
+        #expect(reader.olderHistoryLoadFailed)
+        #expect(Self.texts(reader) == ["expired", "kept", "latest"])
+        let held = ChatReaderHistorySnapshot(
+            messages: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+
+        #expect(await reader.loadOlderHistory())
+        #expect(!reader.olderHistoryLoadFailed)
+        #expect(Self.texts(reader) == (partial ? ["kept", "latest"] : ["latest"]))
+        let visible = held.presentation(
+            current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+        #expect(visible.map(\.id) == reader.transcriptMessages.map(\.id))
+    }
+
     @Test @MainActor
     func `older page uses the returned cursor and prepends in order without duplicates`() async {
         let (log, model) = self.fixture(
