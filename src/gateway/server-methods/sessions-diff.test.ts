@@ -26,6 +26,7 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { withLocalWorkspaceStore } from "../worker-environments/local-workspace-store.js";
+import * as scopedReads from "./session-scoped-read.js";
 import { loadSessionDiff, sessionsDiffHandlers } from "./sessions-diff.js";
 import {
   git,
@@ -245,6 +246,48 @@ describe("loadSessionDiff", () => {
         },
       },
     ]);
+  });
+
+  it("detaches a timed-out poll while another reader waits for the same metadata", async () => {
+    const cfg = {};
+    const params = { sessionKey: "agent:main:s1", scope: "uncommitted" };
+    const gate = createDeferredCore();
+    seedRepo({ "tracked.txt": "before\n" });
+    write("tracked.txt", "after\n");
+    hoisted.loadSessionEntry.mockImplementationOnce(async () => {
+      await gate.promise;
+      return {
+        agentId: "main",
+        cfg,
+        entry: { sessionId: "s1", spawnedCwd: repoRoot },
+        storePath: "/tmp/sessions.json",
+        canonicalKey: params.sessionKey,
+      };
+    });
+    const resumed = vi.fn();
+    const scoped = vi
+      .spyOn(scopedReads, "retainSessionScopedRead")
+      .mockImplementationOnce(async (_options, _key, _agent, options) => {
+        await options?.prepared?.pending;
+        resumed();
+        return undefined;
+      });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const poll = requestDiff({ ...params, poll: true }, cfg);
+    const reader = requestDiff(params, cfg);
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await poll).toMatchObject([{ ok: true, payload: { computing: true } }]);
+    } finally {
+      vi.useRealTimers();
+      gate.resolve();
+    }
+    expect(await reader).toMatchObject([
+      { ok: true, payload: { files: [{ path: "tracked.txt" }] } },
+    ]);
+    expect(scoped).toHaveBeenCalledTimes(2);
+    expect(hoisted.loadSessionEntry).toHaveBeenCalledTimes(1);
+    expect(resumed).not.toHaveBeenCalled();
   });
 
   it("keeps metadata separate per session while polls share preparation", async () => {
