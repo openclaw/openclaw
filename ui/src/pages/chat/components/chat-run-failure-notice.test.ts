@@ -564,9 +564,11 @@ it("renders structured descriptions and only runnable, native actions", () => {
   expect(part("action")?.matches(".btn.primary")).toBe(true);
   drawNotice(item, { failureActionsRunId: "run-a", runActive: true, onRefreshRunFailure });
   expect(part("actions")).toBeNull();
-  expect(query(".chat-run-failure--card")).toBeNull();
+  expect(query(".chat-run-failure--card")).not.toBeNull();
   expect(part("title")?.textContent).toBe("The AI service stopped.");
-  expect(part("description")).toBeNull();
+  expect(part("description")?.textContent).toBe("Your earlier reply is still here.");
+  expect(query(disclosureTarget)).toBeNull();
+  expect(container.textContent).not.toContain("Public diagnostic note");
   const onStartNewSession = vi.fn();
   drawNotice(item, { failureActionsRunId: "run-a", onStartNewSession });
   expect(part("action")?.textContent).toBe("Start a new session");

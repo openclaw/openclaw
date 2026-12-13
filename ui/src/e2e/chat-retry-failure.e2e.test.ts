@@ -1,8 +1,10 @@
+import { writeFile } from "node:fs/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
 import { projectChatDisplayMessages } from "../../../src/gateway/chat-display-projection.js";
 import { buildPersistedUserTurnMessage } from "../../../src/sessions/user-turn-transcript.message.js";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiSessionUrl,
   installMockGateway,
@@ -249,6 +251,169 @@ suite.define(() => {
       expect(await notice.count()).toBe(0);
     });
   });
+
+  it.each([1280, 320])(
+    "keeps older failure guidance until a real Send retires both cards (%i px)",
+    async (width) => {
+      await suite.withPage({ viewport: { width, height: 850 } }, async ({ page }) => {
+        const now = Date.now();
+        const title = "OpenClaw couldn’t check your sign-in.";
+        const guidance = "Wait a moment, then try again.";
+        const authRunId = "temporary-sign-in";
+        const backgroundRunId = "background-failure";
+        const laterRunId = "later-unrelated-failure";
+        const failed = (runId: string) => ({
+          key: sessionKey,
+          kind: "direct",
+          updatedAt: now,
+          status: "failed",
+          hasActiveRun: false,
+          activeRunIds: [],
+          lastRunId: runId,
+        });
+        const failure = (runId: string, seq: number, text: string, extra: Payload = {}) => ({
+          ...message("custom", text, now + seq, [runId, seq, runId]),
+          customType: "run-failed-before-reply",
+          openclawRunError: { runId, summary: text, ...extra },
+        });
+        const auth = failure(authRunId, 3, title, {
+          cause: { code: "auth_unavailable" },
+          presentation: { title, description: guidance, recoveries: ["retry"] },
+        });
+        const background = failure(backgroundRunId, 4, "The background reply stopped.", {
+          presentation: {
+            title: "The background reply stopped.",
+            description: "The background work did not finish.",
+            recoveries: ["retry"],
+          },
+        });
+        const history = [
+          message("user", prompt, now + 1, ["input", 1, authRunId]),
+          message("assistant", partial, now + 2, ["partial", 2, authRunId]),
+          auth,
+        ];
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          sessions: [failed(authRunId)],
+          methodResponses: { "chat.history": { messages: history } },
+        });
+        const row = (runId: string) => page.locator('[data-run-failure="' + runId + '"]');
+        const retries = (runId: string) =>
+          row(runId).getByRole("button", { name: "Try again", exact: true });
+        const guidanceRow = row(authRunId).getByText(guidance, { exact: true });
+        const rejected = page.locator('.chat-send-status[data-send-state="failed"]');
+        const evidence = async (name: string) => {
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            const frame = await takeControlUiScreenshotFrame(
+              page,
+              page.locator(".chat-thread"),
+              [paragraph(page, partial)],
+              { animations: "disabled" },
+            );
+            await writeFile(
+              suite.artifactDir + "/visible-guidance-" + width + "-" + name + ".png",
+              frame.png,
+            );
+          }
+        };
+        const emitFailure = async (runId: string, entry: typeof auth) => {
+          await gateway.emitGatewayEvent("session.message", {
+            sessionKey,
+            runId,
+            clientRunId: runId,
+            message: entry,
+            messageId: entry["__openclaw"].id,
+            messageSeq: entry["__openclaw"].seq,
+            hasActiveRun: false,
+            activeRunIds: [],
+          });
+          await chat(gateway, runId, "error", { errorMessage: entry.openclawRunError.summary });
+        };
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        await retries(authRunId).waitFor();
+        await guidanceRow.waitFor();
+        await paragraph(page, partial).waitFor();
+        await evidence("initial");
+        const combined = [...history, background];
+        await gateway.setSessionsListResponse({ sessions: [failed(backgroundRunId)] });
+        await gateway.setMethodResponse("chat.history", {
+          messages: combined,
+          sessionInfo: failed(backgroundRunId),
+        });
+        await emitFailure(backgroundRunId, background);
+        await retries(backgroundRunId).waitFor();
+        await row(authRunId).getByText(title, { exact: true }).waitFor();
+        await evidence("background");
+        expect
+          .soft(await guidanceRow.count(), "older description after background failure")
+          .toBe(1);
+        expect(await retries(authRunId).count()).toBe(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+
+        const assertDismissed = async (stage: string) => {
+          await paragraph(page, partial).waitFor();
+          await evidence(stage);
+          expect.soft(await row(authRunId).count(), stage).toBe(0);
+          expect.soft(await row(backgroundRunId).count(), stage).toBe(0);
+          const statuses = page
+            .locator(".chat-thread")
+            .getByRole("status")
+            .filter({
+              hasText: /OpenClaw couldn’t check your sign-in|The background reply stopped/,
+            });
+          expect.soft(await statuses.count(), stage).toBe(0);
+        };
+        const followup = "Please summarize what you found.";
+        await page.locator(".agent-chat__input textarea").fill(followup);
+        expect.soft(await guidanceRow.count(), "an unsent draft does not hide guidance").toBe(1);
+        await gateway.deferNext("chat.send");
+        await page.getByRole("button", { name: "Send message" }).click();
+        expect(await gateway.waitForRequest("chat.send")).toMatchObject({
+          params: { message: followup },
+        });
+        await paragraph(page, followup).waitFor();
+        await assertDismissed("pending");
+        await gateway.resolveDeferred("chat.send", {
+          __mockError: { code: "INVALID_REQUEST", message: "Synthetic rejection" },
+        });
+        await rejected.getByText("Not sent", { exact: true }).waitFor();
+        await assertDismissed("rejected");
+        await rejected.getByRole("button", { name: "Discard", exact: true }).click();
+        await rejected.waitFor({ state: "detached" });
+        await assertDismissed("discarded");
+        await page.reload();
+        await page.locator(".agent-chat__input textarea").waitFor();
+        await assertDismissed("reloaded");
+        expect(await rejected.count()).toBe(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+
+        const later = failure(laterRunId, 5, "A later background reply stopped.");
+        await gateway.setSessionsListResponse({ sessions: [failed(laterRunId)] });
+        await gateway.setMethodResponse("chat.history", {
+          messages: [...combined, later],
+          sessionInfo: failed(laterRunId),
+        });
+        await emitFailure(laterRunId, later);
+        await retries(laterRunId).waitFor();
+        await assertDismissed("later-failure");
+        expect.soft(await page.locator(".chat-run-failure-row").count()).toBe(1);
+        const replay = {
+          ...background,
+          timestamp: now + 6,
+          __openclaw: { ...background["__openclaw"], id: "replayed-background-receipt", seq: 6 },
+        };
+        await gateway.setMethodResponse("chat.history", {
+          messages: [...combined, later, replay],
+          sessionInfo: failed(laterRunId),
+        });
+        await page.reload();
+        await retries(laterRunId).waitFor();
+        await assertDismissed("later-failure-with-replay");
+        expect(await page.locator(".chat-run-failure-row").count()).toBe(1);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      });
+    },
+  );
 
   it("counts distinct identical terminal failures without counting receipt replay", async () => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {

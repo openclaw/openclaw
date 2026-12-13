@@ -276,7 +276,7 @@ export function createChatViewFrame(
     chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
   const retiredFailureRuns = createMemo(() => {
-    const retired = new Set(
+    const sendBoundaries = new Set(
       historyState
         ? readRetiredOutboxFailureRuns(
             historyState,
@@ -286,17 +286,26 @@ export function createChatViewFrame(
     );
     for (const item of queue) {
       if (item.supersededFailureRunId) {
-        retired.add(item.supersededFailureRunId);
+        sendBoundaries.add(item.supersededFailureRunId);
       }
     }
-    let laterUserInput = false;
-    for (let i = props.messages.length - 1; i >= 0; i--) {
-      const message = asNullableRecord(props.messages[i]);
-      const runId = laterUserInput && asNullableRecord(message?.openclawRunError)?.runId;
+    const retired = new Set<string>();
+    const failures: string[] = [];
+    for (const entry of props.messages) {
+      const message = asNullableRecord(entry);
+      const runId = asNullableRecord(message?.openclawRunError)?.runId;
       if (typeof runId === "string") {
-        retired.add(runId);
+        failures.push(runId);
       }
-      laterUserInput ||= isRealUserInput(message);
+      if ((typeof runId === "string" && sendBoundaries.delete(runId)) || isRealUserInput(message)) {
+        for (const failure of failures) {
+          retired.add(failure);
+        }
+        failures.length = 0;
+      }
+    }
+    for (const runId of sendBoundaries) {
+      retired.add(runId);
     }
     return retired;
   });

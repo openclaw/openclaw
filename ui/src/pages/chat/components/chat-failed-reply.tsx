@@ -219,9 +219,6 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     return curated && curated.length <= 240 ? curated : t("chat.recovery.failedTitle");
   };
   const description = () => {
-    if (props.recovery && !activeRecovery()) {
-      return undefined;
-    }
     const presentation = resolvedPresentation();
     return actions().length ? describeRunFailureRecovery(presentation) : presentation?.description;
   };
