@@ -116,6 +116,8 @@ async function runCapturedSessionActorUsage(
   if (
     operation.kind === "overview" ||
     operation.kind === "overview-sql" ||
+    operation.kind === "logs" ||
+    operation.kind === "timeseries" ||
     operation.kind === "latency"
   ) {
     // The overview loader reads private sessions through their whole in-memory rollups.
