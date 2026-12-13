@@ -16,12 +16,17 @@ import { readGatewayServiceState, resolveGatewayService } from "../daemon/servic
 import type { CallGatewayOptions } from "../gateway/call.js";
 import type { HeartbeatEventPayload } from "../infra/heartbeat-events.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { resolveCommandProcessSignal, withCommandProcessScope } from "../process/exec-spawn.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import type { HealthSummary } from "./health.js";
 import type { StatusUsageSummaryOptions } from "./status-usage.runtime.js";
 import { formatDaemonRuntimeShort } from "./status.format.js";
-import { resolveStatusGatewayProbeTimeoutMs } from "./status.gateway-probe-budget.js";
+import {
+  resolveStatusGatewayProbeTimeoutMs,
+  type StatusGatewayProbeBudget,
+} from "./status.gateway-probe-budget.js";
 
 export async function resolveStatusSecurityAudit(params: {
   config: OpenClawConfig;
@@ -161,22 +166,40 @@ type ServiceStatusSummary = {
   installationDrift?: string;
 };
 
-async function buildDaemonStatusSummary(serviceLabel: "gateway" | "node", timeoutMs?: number) {
+async function buildDaemonStatusSummary(
+  serviceLabel: "gateway" | "node",
+  timeoutMs: number,
+  checkDeadline?: () => number,
+) {
   const service = serviceLabel === "gateway" ? resolveGatewayService() : resolveNodeService();
   const fallbackLabel = serviceLabel === "gateway" ? "Daemon" : "Node";
   const activePackageRoot =
     serviceLabel === "gateway"
-      ? await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url, argv1: process.argv[1] })
+      ? await resolveOpenClawPackageRoot({
+          moduleUrl: import.meta.url,
+          argv1: process.argv[1],
+          signal: checkDeadline ? resolveCommandProcessSignal() : undefined,
+        })
       : null;
   let summary: ServiceStatusSummary;
   try {
-    const state = await readGatewayServiceState(service, { env: process.env, timeoutMs });
-    const layout = await summarizeGatewayServiceLayout(state.command).catch(() => undefined);
+    const state = await readGatewayServiceState(service, {
+      env: process.env,
+      timeoutMs: Math.min(timeoutMs, checkDeadline?.() ?? Infinity),
+    });
+    checkDeadline?.();
+    const layout = await summarizeGatewayServiceLayout(state.command, checkDeadline).catch(
+      () => undefined,
+    );
+    checkDeadline?.();
     const installationDrift = activePackageRoot
-      ? await inspectGatewayServiceInstallationDrift(layout, activePackageRoot).catch(
-          () => undefined,
-        )
+      ? await inspectGatewayServiceInstallationDrift(
+          layout,
+          activePackageRoot,
+          checkDeadline,
+        ).catch(() => undefined)
       : undefined;
+    checkDeadline?.();
     const wrapperPath = state.command?.environment?.[OPENCLAW_WRAPPER_ENV_KEY]?.trim();
     const managedByOpenClaw = state.installed;
     const externallyManaged = !managedByOpenClaw && state.running;
@@ -207,6 +230,9 @@ async function buildDaemonStatusSummary(serviceLabel: "gateway" | "node", timeou
         : {}),
     };
   } catch (error) {
+    if (checkDeadline) {
+      throw error;
+    }
     summary = {
       label: fallbackLabel,
       installed: null,
@@ -233,27 +259,35 @@ async function buildDaemonStatusSummary(serviceLabel: "gateway" | "node", timeou
 export async function reportStatusScanFailureUnlessInterrupted(
   error: unknown,
   runtime: RuntimeEnv,
-  timeoutMs?: number,
+  budget: StatusGatewayProbeBudget,
 ): Promise<undefined> {
   const signal = getAsyncWorkSignal();
   if (signal?.aborted && error === signal.reason) {
     return undefined;
   }
-  return await reportStatusScanFailure(error, runtime, timeoutMs);
-}
-
-async function reportStatusScanFailure(
-  error: unknown,
-  runtime: RuntimeEnv,
-  timeoutMs?: number,
-): Promise<never> {
+  const deadline = budget.gatewayProbeDeadlineMs;
+  const checkDeadline = () => {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      throw error;
+    }
+    return remaining;
+  };
+  const timeoutMs = budget.timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS;
   try {
-    const { installationDrift } = await buildDaemonStatusSummary(
-      "gateway",
-      timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS,
+    const summary = await withCommandProcessScope(
+      () =>
+        awaitWithinDeadline(
+          () =>
+            buildDaemonStatusSummary("gateway", timeoutMs, checkDeadline).catch(() => undefined),
+          deadline,
+          () => performance.now(),
+        ),
+      signal,
     );
-    if (installationDrift) {
-      runtime.error(sanitizeTerminalText(installationDrift));
+    if (summary !== ABSOLUTE_DEADLINE_EXPIRED && summary?.installationDrift) {
+      checkDeadline();
+      runtime.error(sanitizeTerminalText(summary.installationDrift));
     }
   } catch {}
   throw error;

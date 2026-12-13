@@ -1,5 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { formatGatewayServiceInstallationDrift } from "../cli/daemon-cli/shared.js";
+import { inspectGatewayServiceInstallationDrift } from "../daemon/service-layout.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
+import * as manifest from "../infra/package-json.js";
+import * as paths from "../infra/path-existence.js";
 import { statusJsonCommand } from "./status-json.js";
 import { statusCommand } from "./status.command.js";
 
@@ -32,17 +36,16 @@ vi.mock("../infra/openclaw-root.js", async (importOriginal) => ({
 }));
 vi.mock("../daemon/service-layout.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service-layout.js")>()),
-  summarizeGatewayServiceLayout: async () => undefined,
-  inspectGatewayServiceInstallationDrift: async () => ({
+  inspectGatewayServiceInstallationDrift: vi.fn(async () => ({
     serviceRoot: "/prefix-a/lib/node_modules/openclaw",
     activeRoot: "/prefix-b/lib/node_modules/openclaw",
     serviceVersion: "2026.9.4",
     activeVersion: "2026.9.17",
-  }),
+  })),
 }));
 vi.mock("../cli/daemon-cli/shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cli/daemon-cli/shared.js")>()),
-  formatGatewayServiceInstallationDrift: () => `\u001b[2J${installationDrift}`,
+  formatGatewayServiceInstallationDrift: vi.fn(() => `\u001b[2J${installationDrift}`),
 }));
 
 const installationDrift =
@@ -60,12 +63,17 @@ it.each([
 ] as const)(
   "preserves schema refusal (%s, service inspection unavailable=%s)",
   async (mode, unavailable) => {
+    using clock = vi.spyOn(performance, "now").mockReturnValue(0);
     const timeoutMs = mode === "fast JSON" ? 2345 : undefined;
     const original = new Error(
       "OpenClaw agent database /state/agents/main/agent.sqlite uses schema version 19; stop active agents and run openclaw doctor --fix to upgrade it to schema version 32 before using it.",
     );
-    mocks.scan.mockRejectedValue(original);
-    mocks.overview.mockRejectedValue(original);
+    const refuse = async () => {
+      clock.mockReturnValue(345);
+      throw original;
+    };
+    mocks.scan.mockImplementation(refuse);
+    mocks.overview.mockImplementation(refuse);
     if (unavailable) {
       mocks.gateway.mockRejectedValue(new Error("native service inspection unavailable"));
     } else {
@@ -85,7 +93,7 @@ it.each([
     await expect(result).rejects.toBe(original);
     expect(mocks.gateway).toHaveBeenCalledExactlyOnceWith(
       expect.anything(),
-      expect.objectContaining({ timeoutMs: timeoutMs ?? 5000 }),
+      expect.objectContaining({ timeoutMs: timeoutMs === undefined ? 5000 : 2000 }),
     );
     expect(mocks.node).not.toHaveBeenCalled();
     expect(runtime.log).not.toHaveBeenCalled();
@@ -94,5 +102,37 @@ it.each([
     } else {
       expect(runtime.error).toHaveBeenCalledExactlyOnceWith(installationDrift);
     }
+  },
+);
+
+it.each(["layout", "drift"])(
+  "stops after a late %s read even before the timer runs",
+  async (stage) => {
+    using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    const original = new Error("Offline maintenance");
+    mocks.scan.mockRejectedValueOnce(original);
+    const command =
+      stage === "layout" ? { programArguments: ["node", "/service/index.js", "gateway"] } : null;
+    mocks.gateway.mockResolvedValueOnce({ command, loadState: { status: "loaded" } });
+    using lookup = vi.spyOn(manifest, "readPackageName").mockResolvedValue(null);
+    using realpath = vi.spyOn(paths, "realpathOrResolve").mockImplementation(async (path) => {
+      clock.mockReturnValue(900);
+      return path;
+    });
+    if (stage === "drift") {
+      vi.mocked(inspectGatewayServiceInstallationDrift).mockImplementationOnce(async () => {
+        clock.mockReturnValue(900);
+        return { activeRoot: "/active", serviceRoot: "/service" };
+      });
+    }
+    const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+    await expect(statusCommand({ deep: true, timeoutMs: 900 }, runtime)).rejects.toBe(original);
+    expect(realpath).toHaveBeenCalledTimes(stage === "layout" ? 1 : 0);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(inspectGatewayServiceInstallationDrift).toHaveBeenCalledTimes(
+      stage === "layout" ? 0 : 1,
+    );
+    expect(formatGatewayServiceInstallationDrift).not.toHaveBeenCalled();
+    expect(runtime.error).not.toHaveBeenCalled();
   },
 );

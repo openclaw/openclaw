@@ -91,16 +91,20 @@ async function haveSameDirectoryIdentity(leftPath: string, rightPath: string): P
 export async function inspectGatewayServiceInstallationDrift(
   layout: Pick<GatewayServiceLayoutSummary, "packageRootReal" | "packageVersion"> | undefined,
   activeRoot: string,
+  checkDeadline?: () => void,
 ): Promise<GatewayServiceInstallationDrift | undefined> {
   const serviceRoot = layout?.packageRootReal;
   const activeRootReal = await tryRealpath(activeRoot);
   if (!serviceRoot || !activeRootReal || serviceRoot === activeRootReal) {
     return undefined;
   }
+  checkDeadline?.();
   if (await haveSameDirectoryIdentity(serviceRoot, activeRootReal)) {
     return undefined;
   }
+  checkDeadline?.();
   const activeVersion = (await readPackageVersion(activeRootReal)) ?? undefined;
+  checkDeadline?.();
   const serviceVersion =
     layout.packageVersion ?? (await readPackageVersion(serviceRoot)) ?? undefined;
   return { serviceRoot, activeRoot: activeRootReal, serviceVersion, activeVersion };
@@ -243,23 +247,24 @@ async function tryRealpath(value: string | undefined): Promise<string | undefine
   return value ? realpathOrResolve(path.resolve(value)) : undefined;
 }
 
-async function isGatewayServiceSourceCheckoutRoot(candidate: string): Promise<boolean> {
-  const hasRepoMarker =
-    (await pathExists(path.join(candidate, ".git"))) ||
-    (await pathExists(path.join(candidate, "pnpm-workspace.yaml")));
-  if (!hasRepoMarker) {
-    return false;
-  }
+async function isGatewayServiceSourceCheckoutRoot(candidate: string, checkDeadline?: () => void) {
+  const exists = (name: string) => {
+    checkDeadline?.();
+    return pathExists(path.join(candidate, name));
+  };
   return (
-    (await pathExists(path.join(candidate, "src"))) &&
-    (await pathExists(path.join(candidate, "extensions")))
+    ((await exists(".git")) || (await exists("pnpm-workspace.yaml"))) &&
+    (await exists("src")) &&
+    (await exists("extensions"))
   );
 }
 
-async function resolveOpenClawPackageRoot(entrypoint: string): Promise<string | undefined> {
+async function resolveOpenClawPackageRoot(entrypoint: string, checkDeadline?: () => void) {
   let current = path.dirname(path.resolve(entrypoint));
   for (let depth = 0; depth < 8; depth += 1) {
-    if ((await readPackageName(current)) === "openclaw") {
+    const name = await readPackageName(current);
+    checkDeadline?.();
+    if (name === "openclaw") {
       return current;
     }
     const next = path.dirname(current);
@@ -276,6 +281,7 @@ export async function summarizeGatewayServiceLayout(
     GatewayServiceCommandConfig,
     "programArguments" | "workingDirectory" | "sourcePath"
   > | null,
+  checkDeadline?: () => void,
 ): Promise<GatewayServiceLayoutSummary | undefined> {
   if (!command) {
     return undefined;
@@ -286,14 +292,20 @@ export async function summarizeGatewayServiceLayout(
     tryRealpath(sourcePath),
     tryRealpath(entrypoint),
   ]);
-  const packageRoot = entrypointReal ? await resolveOpenClawPackageRoot(entrypointReal) : undefined;
+  checkDeadline?.();
+  const packageRoot = entrypointReal
+    ? await resolveOpenClawPackageRoot(entrypointReal, checkDeadline)
+    : undefined;
+  checkDeadline?.();
   const packageRootReal = await tryRealpath(packageRoot);
+  checkDeadline?.();
   const packageVersion = packageRoot
     ? ((await readPackageVersion(packageRoot)) ?? undefined)
     : undefined;
   const entrypointSourceCheckout = packageRootReal
-    ? await isGatewayServiceSourceCheckoutRoot(packageRootReal)
+    ? await isGatewayServiceSourceCheckoutRoot(packageRootReal, checkDeadline)
     : undefined;
+  checkDeadline?.();
 
   return {
     execStart: command.programArguments.map(quoteCliArg).join(" "),
