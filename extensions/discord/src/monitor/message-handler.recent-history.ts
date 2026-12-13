@@ -156,15 +156,20 @@ export async function recoverDiscordChannelHistory(params: {
           cached.mediaIds.every((id, index) => id === mediaIds[index])
             ? cached.media
             : undefined;
-        if (mediaIds.length > (media?.length ?? 0)) {
-          body = formatInboundMediaUnavailableText({
-            body,
-            notice: "[discord historical attachment unavailable]",
-          });
-        }
+        const missingMedia = mediaIds.length > (media?.length ?? 0);
         const entry: DiscordHistoryEntry = {
           sender: sender.label,
-          body,
+          get body() {
+            return missingMedia
+              ? formatInboundMediaUnavailableText({
+                  body,
+                  notice: "[discord historical attachment unavailable]",
+                })
+              : body;
+          },
+          set body(value) {
+            body = value;
+          },
           timestamp,
           messageId: row.id,
           senderProvenance,

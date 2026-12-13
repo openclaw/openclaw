@@ -1,6 +1,10 @@
 import path from "node:path";
 import { ChannelType, type APIMessage } from "discord-api-types/v10";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import {
+  buildInboundHistoryFromEntries,
+  channelHistoryEdits,
+} from "openclaw/plugin-sdk/reply-history";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
@@ -241,10 +245,11 @@ describe("Discord native recent history through process context", () => {
           },
         ],
       });
-      const result = await history({
+      const ctx = await recentContext({
         messages: [fresh],
         cached: [cachedEntry("899", "deleted discussion"), cached],
       });
+      const result = await buildContext(ctx);
 
       expect(result?.Body).toContain("current caption");
       expect(result?.Body).not.toContain("stale caption");
@@ -262,6 +267,16 @@ describe("Discord native recent history through process context", () => {
         expect(result?.InboundHistory?.[0]?.media).toBeUndefined();
         expect(result?.Body).toContain("historical attachment unavailable");
       }
+      channelHistoryEdits(ctx.guildHistories, "c1").edit("900", "111", "new caption");
+      const refreshed = buildInboundHistoryFromEntries({
+        entries: result?.InboundHistory ?? [],
+        limit: 1,
+      });
+      expect(refreshed?.[0]?.body).toBe(
+        attachmentId === "unchanged-image"
+          ? "new caption"
+          : "new caption\n\n[discord historical attachment unavailable]",
+      );
     },
   );
 
