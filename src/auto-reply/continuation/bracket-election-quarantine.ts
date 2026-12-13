@@ -1,6 +1,9 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getSubagentRunByRunId } from "../../agents/subagents/registry/subagent-registry.js";
 import { prepareSessionDeliveryEnqueue } from "../../infra/session-delivery-queue-storage.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { surfaceDurableContinuationNotice } from "./continuation-notice-surface.js";
 import { isHeldContinuationQuarantine } from "./custody/custody-record-codec.js";
 import {
@@ -127,6 +130,83 @@ export async function quarantineBracketElection(params: {
   return { ...result.record, kind };
 }
 
+const LEGACY_R25_QUARANTINED_PHASE =
+  "Bracket election held: legacy completed run past custody retention";
+
+function isLegacyR25BracketQuarantine(record: DelegateCustodyRecord): boolean {
+  return isHeldContinuationQuarantine(record) && record.phase === LEGACY_R25_QUARANTINED_PHASE;
+}
+
+function isRecognizedBracketQuarantine(record: DelegateCustodyRecord): boolean {
+  return isBracketElectionQuarantine(record) || isLegacyR25BracketQuarantine(record);
+}
+
+function resolveHeldBracketRequesterKey(
+  record: DelegateCustodyRecord,
+  state: { originRunId?: string; spawnRequesterSessionKey?: string } | undefined,
+): string | undefined {
+  if (state?.spawnRequesterSessionKey) {
+    return state.spawnRequesterSessionKey;
+  }
+  if (!isLegacyR25BracketQuarantine(record) || !state?.originRunId) {
+    return undefined;
+  }
+  const cachedRun = getSubagentRunByRunId(state.originRunId);
+  if (cachedRun?.requesterSessionKey && cachedRun.requesterAgentId) {
+    return requesterKey({
+      sessionKey: cachedRun.requesterSessionKey,
+      agentId: cachedRun.requesterAgentId,
+    });
+  }
+  try {
+    const row: unknown = openOpenClawStateDatabase()
+      .db.prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+      .get(state.originRunId);
+    if (isRecord(row) && typeof row.payload_json === "string") {
+      const parsed: unknown = JSON.parse(row.payload_json);
+      if (
+        isRecord(parsed) &&
+        typeof parsed.requesterSessionKey === "string" &&
+        typeof parsed.requesterAgentId === "string"
+      ) {
+        return requesterKey({
+          sessionKey: parsed.requesterSessionKey,
+          agentId: parsed.requesterAgentId,
+        });
+      }
+    }
+  } catch {
+    // State DB unavailable or missing subagent_runs table.
+  }
+  return undefined;
+}
+
+function decodeHeldBracketState(
+  record: DelegateCustodyRecord,
+): { task: string; originRunId?: string; spawnRequesterSessionKey?: string } | undefined {
+  const decoded = decodeDelegateState(record);
+  if (decoded) {
+    return decoded;
+  }
+  if (!isLegacyR25BracketQuarantine(record)) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(record.stateJson);
+    if (isRecord(parsed) && typeof parsed.task === "string" && parsed.task.length > 0) {
+      return {
+        task: parsed.task,
+        ...(typeof parsed.originRunId === "string" && parsed.originRunId.length > 0
+          ? { originRunId: parsed.originRunId }
+          : {}),
+      };
+    }
+  } catch {
+    // Malformed legacy stateJson.
+  }
+  return undefined;
+}
+
 export async function listHeldBracketElections(
   requester: ContinuationRequester,
 ): Promise<DelegateCustodyRecord[]> {
@@ -135,8 +215,8 @@ export async function listHeldBracketElections(
     (record) =>
       key !== undefined &&
       isHeldContinuationQuarantine(record) &&
-      isBracketElectionQuarantine(record) &&
-      decodeDelegateState(record)?.spawnRequesterSessionKey === key,
+      isRecognizedBracketQuarantine(record) &&
+      resolveHeldBracketRequesterKey(record, decodeHeldBracketState(record)) === key,
   );
 }
 
@@ -158,12 +238,12 @@ export async function reconcileBracketElection(params: {
   const { recordId, requester } = params;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const record = await getDelegateRecord(recordId);
-    const state = record && decodeDelegateState(record);
-    if (!record || !state || !isBracketElectionQuarantine(record)) {
+    const state = record && decodeHeldBracketState(record);
+    if (!record || !state || !isRecognizedBracketQuarantine(record)) {
       return "not-found";
     }
     const key = requesterKey(requester);
-    if (key === undefined || state.spawnRequesterSessionKey !== key) {
+    if (key === undefined || resolveHeldBracketRequesterKey(record, state) !== key) {
       return "denied";
     }
     if (isReconciledBracketElection(record)) {

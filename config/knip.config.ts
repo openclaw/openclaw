@@ -1330,6 +1330,8 @@ const config = {
     "src/update/launcher.ts": ["exports"],
     // Session and cron state type this slot through `import(...)` type queries.
     "src/cron/service/timer-execution-timeout.ts": ["types"],
+    // Restart-resume custody boundary tests exercise selection and persisted late-bracket scans directly.
+    "src/gateway/session-restart-resume-custody.ts": ["exports"],
     // Diagnostic fixtures reset owner-private state; the full-tree audit checks these consumers.
     "src/logging/diagnostic-memory.ts": ["exports"],
     "src/logging/diagnostic-phase.ts": ["exports"],

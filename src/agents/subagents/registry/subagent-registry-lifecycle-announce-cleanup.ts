@@ -623,6 +623,7 @@ export const startSubagentAnnounceCleanupFlow = (
                   return false;
                 }
                 draft.continuationElectionPending = true;
+                return true;
               });
             },
             onContinuationElectionResolved: (info) => {

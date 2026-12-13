@@ -1307,7 +1307,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       // Simulate a process restart right after the committed handoff + child-read error.
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
       const restored = getSubagentRunByRunId(run.runId)!;
       expect(restored.continuationElectionPending).toBe(true);
@@ -1401,7 +1401,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       resetContinuationCustodyProjection();
       await hydrateContinuationCustody();
 
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(grandChild.runId) !== undefined, 5_000);
       const restoredGrandChild = getSubagentRunByRunId(grandChild.runId)!;
       expect(restoredGrandChild.continuationElectionPending).toBe(true);
@@ -1537,7 +1537,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       // Restart before retry: pending obligation survives and real registry resume resolves once.
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
       const restored = getSubagentRunByRunId(run.runId)!;
       expect(restored.continuationElectionPending).toBe(true);
@@ -1597,14 +1597,14 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       await endRun(run, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
       await waitFor(() => childReadFault.failOnCall === 0, 10_000);
-      await waitFor(() => deliveryBookkeepingFault.armed === false, 10_000);
+      await waitFor(() => !deliveryBookkeepingFault.armed, 10_000);
       await settle(200);
 
       // Even though reportDeliveryResult threw before runSubagentAnnounceFlow could return,
       // continuationElectionPending must already be durable and survive restart.
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
       const restored = getSubagentRunByRunId(run.runId)!;
       expect(restored.continuationElectionPending).toBe(true);
@@ -1664,7 +1664,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
 
       await endRun(run, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
-      await waitFor(() => markerCommitFault.armed === false, 10_000);
+      await waitFor(() => !markerCommitFault.armed, 10_000);
       await settle(200);
 
       // Fail-closed: because the marker write threw, post-election claimed-tool work
@@ -1675,7 +1675,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       // Restart: pending obligation is recovered from disk and real registry resume resolves once.
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
       const restored = getSubagentRunByRunId(run.runId)!;
       expect(restored.continuationElectionPending).toBe(true);
@@ -1751,7 +1751,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         parts: [`${preview4096} [[CONTINUE_DELEGATE: ${task}]]`, "Sources: notes.md"],
       });
       await waitFor(() => custodyFault.at === undefined, 10_000);
-      await waitFor(() => markerCommitFault.armed === false, 10_000);
+      await waitFor(() => !markerCommitFault.armed, 10_000);
       await settle(200);
       const callsAfterAttempt1 = coordinatorTracker.callsByRunId.get(grandChild.runId) ?? 0;
       expect(callsAfterAttempt1).toBe(1);
@@ -1784,7 +1784,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       resetContinuationCustodyProjection();
       await hydrateContinuationCustody();
 
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(grandChild.runId) !== undefined, 5_000);
       const restoredGrandChild = getSubagentRunByRunId(grandChild.runId)!;
       // Genuinely unmarked: A1 never committed and A10 never ran.
@@ -1849,14 +1849,14 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
 
       await endRun(run, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
-      await waitFor(() => markerCommitFault.armed === false, 10_000);
+      await waitFor(() => !markerCommitFault.armed, 10_000);
       await settle(200);
       const callsAfterAttempt1 = coordinatorTracker.callsByRunId.get(run.runId) ?? 0;
 
       // Restart after outcome-unknown A1 that actually committed (A10 bypassed).
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
       const restored = getSubagentRunByRunId(run.runId)!;
       expect(restored.continuationElectionPending).toBe(true);
@@ -1949,7 +1949,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       resetContinuationCustodyProjection();
       await hydrateContinuationCustody();
 
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
 
       // Real cold-start selection must discover the unmarked, already-delivered run itself.
@@ -2108,7 +2108,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       postDb.close();
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(parentRun.runId) !== undefined, 5_000);
 
       const restored = getSubagentRunByRunId(parentRun.runId)!;
@@ -2206,7 +2206,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       postDb.close();
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(parentRun.runId) !== undefined, 5_000);
 
       const restored = getSubagentRunByRunId(parentRun.runId)!;
@@ -2306,7 +2306,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       resetContinuationCustodyProjection();
       await hydrateContinuationCustody();
 
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
       const restored = getSubagentRunByRunId(run.runId)!;
       expect(restored.continuationElectionPending).toBeUndefined();
@@ -2678,7 +2678,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       postDb.close();
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(parentRun.runId) !== undefined, 5_000);
 
       // Fail stagePostCompactionDelegate's createContinuationRecord commit on attempt 1.
@@ -2770,7 +2770,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       postDb.close();
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(parentRun.runId) !== undefined, 5_000);
 
       const restored = getSubagentRunByRunId(parentRun.runId)!;
@@ -3021,7 +3021,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         },
       });
       await waitFor(() => custodyFault.at === undefined, 10_000);
-      await waitFor(() => markerCommitFault.armed === false, 10_000);
+      await waitFor(() => !markerCommitFault.armed, 10_000);
       await settle(200);
 
       // Disable continuation BEFORE restart + real registry/cleanup/resume path.
@@ -3033,7 +3033,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       resetContinuationCustodyProjection();
       await hydrateContinuationCustody();
 
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
       const restored = getSubagentRunByRunId(run.runId)!;
       // Untouched real-writer row: unmarked, presence unknown, suppressCompletionDelivery=true.
@@ -3897,7 +3897,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       });
       expect(await readCustodyRecordForTest(legacyResolvedRun.bracketRecordId)).toBeUndefined();
       await resetSubagentRegistryForTests({ persist: false });
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(legacyResolvedRun.runId) !== undefined, 5_000);
       expect(getSubagentRunByRunId(legacyResolvedRun.runId)?.continuationBracketResolvedAt).toBe(
         legacyResolvedEndedAt + 1,
@@ -3939,7 +3939,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         .run(JSON.stringify(laParsed), legacyAmbigRun.runId);
       laDb.close();
       await resetSubagentRegistryForTests({ persist: false });
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(legacyAmbigRun.runId) !== undefined, 5_000);
       const scannedAmbig = await scanCompletedRunsForPersistedLateBrackets(
         rootRequester.sessionKey,
@@ -3984,7 +3984,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         .run(JSON.stringify(luParsed), legacyUnresolvedRun.runId);
       luDb.close();
       await resetSubagentRegistryForTests({ persist: false });
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(legacyUnresolvedRun.runId) !== undefined, 5_000);
       const scannedUnresolved = await scanCompletedRunsForPersistedLateBrackets(
         rootRequester.sessionKey,
@@ -4215,7 +4215,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         .run(JSON.stringify(r26Parsed), ambigRun.runId);
       r26Db.close();
       await resetSubagentRegistryForTests({ persist: false });
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(ambigRun.runId) !== undefined, 5_000);
 
       // First scan creates durable HOLD.
@@ -4237,7 +4237,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       resetContinuationCustodyProjection();
       await hydrateContinuationCustody();
       await resetSubagentRegistryForTests({ persist: false });
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(ambigRun.runId) !== undefined, 5_000);
 
       await scanCompletedRunsForPersistedLateBrackets(
@@ -4283,7 +4283,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         .run(JSON.stringify(uoParsed), unavailOldRun.runId);
       uoDb.close();
       await resetSubagentRegistryForTests({ persist: false });
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(unavailOldRun.runId) !== undefined, 5_000);
 
       // Transcript has no events yet -> authoritativeSourceUnavailable=true -> must keep cleanupCompletedAt & NOT set pending.
@@ -4299,6 +4299,313 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       expect(getSubagentRunByRunId(unavailOldRun.runId)?.continuationElectionPending).not.toBe(
         true,
       );
+    },
+  );
+
+  it(
+    "does not stamp mirror-only old runs, honors warm-registry SQLite backfill, lists/reconciles R25-format HOLDs, advances capped scan cursor past unavailable runs, and refuses in-memory late brackets",
+    { timeout: 45_000 },
+    async () => {
+      const { createHash } = await import("node:crypto");
+      const { listHeldBracketElections, reconcileBracketElection } =
+        await import("../auto-reply/continuation/bracket-election-quarantine.js");
+      const { openOpenClawAgentDatabase } = await import("../state/openclaw-agent-db.js");
+
+      // Round 27 (1): Old run (>7d) with ONLY mirror display evidence must NOT stamp
+      // continuationBracketResolvedAt; when genuine archive becomes readable, scan creates a HOLD.
+      const mirrorOnlyRun = await spawnRun();
+      const mirrorOnlyEndedAt = await markRunEnd();
+      const moStorePath = resolveSessionStorePathCore(undefined, {
+        agentId: mirrorOnlyRun.childAgentId,
+      });
+      const moSessionId = `session-${mirrorOnlyRun.runId}`;
+      await upsertSessionEntryCore(
+        {
+          agentId: mirrorOnlyRun.childAgentId,
+          sessionKey: mirrorOnlyRun.childSessionKey,
+          storePath: moStorePath,
+        },
+        { sessionId: moSessionId, updatedAt: mirrorOnlyEndedAt },
+      );
+      const moMgr = await SessionManager.openAsync({
+        agentId: mirrorOnlyRun.childAgentId,
+        sessionKey: mirrorOnlyRun.childSessionKey,
+        sessionId: moSessionId,
+        storePath: moStorePath,
+      });
+      await moMgr.appendMessageAsync({
+        role: "assistant",
+        content: [{ type: "text", text: "Mirror only display" }],
+        api: "messages",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        stopReason: "stop",
+        timestamp: mirrorOnlyEndedAt,
+        __openclaw: { runId: mirrorOnlyRun.runId, runTerminal: true },
+      } as never);
+      await closeOpenClawStateDatabaseAsync();
+      const moDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const moRow = moDb
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(mirrorOnlyRun.runId) as { payload_json: string } | undefined;
+      const moParsed = JSON.parse(moRow!.payload_json) as Record<string, unknown>;
+      moParsed.execution = {
+        ...(moParsed.execution as Record<string, unknown>),
+        status: "terminal",
+        endedAt: mirrorOnlyEndedAt,
+        outcome: { status: "ok" },
+      };
+      moParsed.cleanupHandled = true;
+      moParsed.cleanupCompletedAt = mirrorOnlyEndedAt;
+      delete moParsed.continuationBracketResolvedAt;
+      delete moParsed.continuationElectionPending;
+      moDb
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(moParsed), mirrorOnlyRun.runId);
+      moDb.close();
+      await resetSubagentRegistryForTests({ persist: false });
+      await initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(mirrorOnlyRun.runId) !== undefined, 5_000);
+
+      await scanCompletedRunsForPersistedLateBrackets(
+        rootRequester.sessionKey,
+        rootRequester.agentId,
+        mirrorOnlyEndedAt + 10 * DAY_MS,
+      );
+      expect(
+        getSubagentRunByRunId(mirrorOnlyRun.runId)?.continuationBracketResolvedAt,
+      ).toBeUndefined();
+      expect(getSubagentRunByRunId(mirrorOnlyRun.runId)?.cleanupCompletedAt).toBe(
+        mirrorOnlyEndedAt,
+      );
+
+      // Now genuine archive becomes readable -> scan creates canonical HOLD.
+      const moArchiveLines = [
+        JSON.stringify({
+          type: "session",
+          version: 3,
+          id: moSessionId,
+          timestamp: new Date(mirrorOnlyEndedAt - 20).toISOString(),
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "mo-arch-1",
+          timestamp: new Date(mirrorOnlyEndedAt - 10).toISOString(),
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Real raw [[CONTINUE_DELEGATE: QR-R27-MIRROR-HOLD]]" }],
+            api: "messages",
+            provider: "anthropic",
+            model: "claude-test",
+            stopReason: "stop",
+            timestamp: mirrorOnlyEndedAt - 10,
+            __openclaw: { runId: mirrorOnlyRun.runId, runTerminal: true },
+          },
+        }),
+      ].join("\n");
+      const moBlob = Buffer.from(moArchiveLines, "utf8");
+      const moAgentDb = openOpenClawAgentDatabase({
+        agentId: mirrorOnlyRun.childAgentId,
+        storePath: moStorePath,
+      });
+      moAgentDb.db
+        .prepare(
+          `INSERT INTO session_transcript_archives
+            (session_id, generation, session_key, reason, encoding, archive_blob, archive_sha256, archive_name, created_at, published_at)
+           VALUES (?, ?, ?, 'deleted', 'identity', ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          moSessionId,
+          `gen-${mirrorOnlyRun.runId}`,
+          mirrorOnlyRun.childSessionKey,
+          moBlob,
+          createHash("sha256").update(moBlob).digest("hex"),
+          `${moSessionId}.deleted.jsonl`,
+          mirrorOnlyEndedAt,
+          mirrorOnlyEndedAt,
+        );
+      await closeOpenClawAgentDatabasesForTestAsync();
+
+      await scanCompletedRunsForPersistedLateBrackets(
+        rootRequester.sessionKey,
+        rootRequester.agentId,
+        mirrorOnlyEndedAt + 10 * DAY_MS,
+      );
+      const heldMirror = await listHeldBracketElections(rootRequester);
+      expect(heldMirror.some((r) => r.recordId === mirrorOnlyRun.bracketRecordId)).toBe(true);
+      expect(dispatchesOf("QR-R27-MIRROR-HOLD")).toBe(0);
+
+      // Round 27 (2): Warm-registry backfill — SQLite backfills continuationBracketResolvedAt
+      // while subagentRuns stays warm -> scan reads durable SQLite row and creates NO HOLD.
+      const warmRun = await spawnRun();
+      const warmEndedAt = await markRunEnd();
+      await writeRealRunTranscript(warmRun, warmEndedAt, [
+        "Done. [[CONTINUE_DELEGATE: QR-R27-WARM-RESOLVED]]",
+      ]);
+      await endRun(warmRun, warmEndedAt, "Done. [[CONTINUE_DELEGATE: QR-R27-WARM-RESOLVED]]");
+      await waitFor(
+        async () => (await readCustodyRecordForTest(warmRun.bracketRecordId)) !== undefined,
+        10_000,
+      );
+      await settle(200);
+      await closeOpenClawStateDatabaseAsync();
+      const warmDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const warmRow = warmDb
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(warmRun.runId) as { payload_json: string } | undefined;
+      const warmParsed = JSON.parse(warmRow!.payload_json) as Record<string, unknown>;
+      delete warmParsed.continuationBracketResolvedAt;
+      warmParsed.cleanupHandled = true;
+      warmParsed.cleanupCompletedAt = warmEndedAt;
+      warmDb
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(warmParsed), warmRun.runId);
+      warmDb
+        .prepare(
+          "UPDATE continuation_records SET status = 'cancelled', ended_at = ?, terminal_notice_pending = NULL WHERE record_id = ?",
+        )
+        .run(warmEndedAt + 5, warmRun.bracketRecordId);
+      warmDb.close();
+      await resetSubagentRegistryForTests({ persist: false });
+      await initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(warmRun.runId) !== undefined, 5_000);
+      // Registry is now WARM without continuationBracketResolvedAt. Prune backfills SQLite ONLY.
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+      await maintainContinuationCustody({
+        aliveSince: warmEndedAt,
+        now: warmEndedAt + 10 * DAY_MS,
+      });
+      // Do NOT reset the registry — scan while warm!
+      await scanCompletedRunsForPersistedLateBrackets(
+        rootRequester.sessionKey,
+        rootRequester.agentId,
+        warmEndedAt + 10 * DAY_MS,
+      );
+      expect(getSubagentRunByRunId(warmRun.runId)?.continuationBracketResolvedAt).toBe(
+        warmEndedAt + 5,
+      );
+      expect(
+        (await listHeldBracketElections(rootRequester)).some(
+          (r) => r.recordId === warmRun.bracketRecordId,
+        ),
+      ).toBe(false);
+
+      // Round 27 (3): Prior R25-format HOLD row is listed and reconcilable.
+      const r25HoldRun = await spawnRun();
+      const r25EndedAt = await markRunEnd();
+      await closeOpenClawStateDatabaseAsync();
+      const r25Db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      r25Db
+        .prepare(
+          `INSERT INTO continuation_records
+            (record_id, kind, owner_session_key, status, phase, failure_reason, state_json, revision, created_at, updated_at, ended_at, terminal_notice_pending)
+           VALUES (?, 'delegate', ?, 'failed', ?, ?, ?, 1, ?, ?, ?, NULL)`,
+        )
+        .run(
+          r25HoldRun.bracketRecordId,
+          r25HoldRun.childSessionKey,
+          "Bracket election held: legacy completed run past custody retention",
+          "Legacy completed run predates custody retention without a resolution tombstone; held without re-election.",
+          JSON.stringify({
+            task: "QR-R27-LEGACY-R25-HOLD",
+            originRunId: r25HoldRun.runId,
+            quarantined: true,
+          }),
+          r25EndedAt,
+          r25EndedAt,
+          Number.MAX_SAFE_INTEGER,
+        );
+      r25Db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+      expect(
+        (await listHeldBracketElections(rootRequester)).some(
+          (r) => r.recordId === r25HoldRun.bracketRecordId,
+        ),
+      ).toBe(true);
+      expect(
+        await reconcileBracketElection({
+          recordId: r25HoldRun.bracketRecordId,
+          requester: rootRequester,
+        }),
+      ).toBe("reconciled");
+
+      // Round 27 (4): Capped backlog cursor advances past unavailable runs to reach later readable run.
+      const capUnavail1 = await spawnRun();
+      const capUnavail2 = await spawnRun();
+      const capReadable = await spawnRun();
+      const capEndedAt = await markRunEnd();
+      await writeRealRunTranscript(capReadable, capEndedAt, [
+        "Done. [[CONTINUE_DELEGATE: QR-R27-CAPPED-REACHED]]",
+      ]);
+      await closeOpenClawStateDatabaseAsync();
+      const capDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      for (const r of [capUnavail1, capUnavail2, capReadable]) {
+        const row = capDb
+          .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+          .get(r.runId) as { payload_json: string } | undefined;
+        const parsed = JSON.parse(row!.payload_json) as Record<string, unknown>;
+        parsed.execution = {
+          ...(parsed.execution as Record<string, unknown>),
+          status: "terminal",
+          endedAt: capEndedAt,
+          outcome: { status: "ok" },
+        };
+        parsed.cleanupHandled = true;
+        parsed.cleanupCompletedAt = capEndedAt;
+        delete parsed.continuationBracketResolvedAt;
+        delete parsed.continuationElectionPending;
+        capDb
+          .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+          .run(JSON.stringify(parsed), r.runId);
+      }
+      capDb.close();
+      await resetSubagentRegistryForTests({ persist: false });
+      await initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(capReadable.runId) !== undefined, 5_000);
+      // With maxRuns=1, scanning repeatedly advances the cursor until capReadable is reopened.
+      let reachedCapReadable = false;
+      for (let pass = 0; pass < 6 && !reachedCapReadable; pass += 1) {
+        const reopened = await scanCompletedRunsForPersistedLateBrackets(
+          rootRequester.sessionKey,
+          rootRequester.agentId,
+          capEndedAt + DAY_MS,
+          1,
+        );
+        if (reopened.some((r) => r.runId === capReadable.runId)) {
+          reachedCapReadable = true;
+        }
+      }
+      expect(reachedCapReadable).toBe(true);
+
+      // Round 27 (5): In-memory SessionManager refuses post-cleanup raw delegate bracket while
+      // still allowing ordinary plain writes to that completed run.
+      const inMemMgr = SessionManager.inMemory();
+      expect(() =>
+        inMemMgr.appendMessage({
+          role: "assistant",
+          content: [{ type: "text", text: "Late [[CONTINUE_DELEGATE: QR-R27-INMEM-REFUSED]]" }],
+          api: "messages",
+          provider: "anthropic",
+          model: "claude-test",
+          stopReason: "stop",
+          timestamp: capEndedAt + 10,
+          __openclaw: { runId: warmRun.runId, runTerminal: true },
+        } as never),
+      ).toThrow(/Cannot append continuation delegate bracket to completed subagent run/);
+      expect(
+        inMemMgr.appendMessage({
+          role: "assistant",
+          content: [{ type: "text", text: "Ordinary plain message to completed run" }],
+          api: "messages",
+          provider: "anthropic",
+          model: "claude-test",
+          stopReason: "stop",
+          timestamp: capEndedAt + 20,
+          __openclaw: { runId: warmRun.runId, runTerminal: true },
+        } as never),
+      ).toBeTruthy();
     },
   );
 
@@ -4393,7 +4700,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       resetContinuationCustodyProjection();
       await hydrateContinuationCustody();
 
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(parentRun.runId) !== undefined, 5_000);
       // Cold-start selection must discover the unmarked empty-display run (conservative read).
       expect(
@@ -4578,7 +4885,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       // Restart after the throw: recovery honors the committed decision with no second receipt or dispatch.
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
-      initSubagentRegistry();
+      await initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
       const restored = getSubagentRunByRunId(run.runId)!;
       const callsBeforeResume = coordinatorTracker.callsByRunId.get(run.runId) ?? 0;
