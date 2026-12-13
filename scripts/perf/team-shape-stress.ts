@@ -88,6 +88,7 @@ export function parseStressOptions(args: string[]) {
       "sre-targets": { type: "boolean" },
       "no-stress-cron": { type: "boolean" },
       "operator-token-auth": { type: "boolean" },
+      "skip-foreground-fanout-check": { type: "boolean" },
       "sre-baseline": { type: "string" },
       "refused-call-storm-preset": { type: "string" },
       "refused-call-storm-connections": { type: "string" },
@@ -165,6 +166,7 @@ export function parseStressOptions(args: string[]) {
     sreTargets: values["sre-targets"] ?? false,
     noStressCron: values["no-stress-cron"] ?? false,
     operatorTokenAuth: values["operator-token-auth"] ?? false,
+    skipForegroundFanoutCheck: values["skip-foreground-fanout-check"] ?? false,
     sreBaseline: values["sre-baseline"] ? path.resolve(values["sre-baseline"]) : undefined,
     refusedCallStorm: resolveRefusedCallStormOptions({
       preset: values["refused-call-storm-preset"],
@@ -233,6 +235,7 @@ async function main() {
   [--aa-pairs 0: insert a baseline/baseline control after each of the first N pairs]
   [--operator-model-policy --auth-availability-storm --oldgen-workload]
   [--operator-token-auth: authenticated operators via Gateway token auth (needed on current main)]
+  [--skip-foreground-fanout-check: skip only the per-client foreground fan-out parity check]
   [--no-stress-cron: skip the synthetic cron job when the build refuses it]
   [--sre-baseline <S0 campaign.json>: judge latency targets against that no-fault run]
   [--sre-targets: probe health and Stop, print usability targets T1 to T5 with PASS or FAIL]
@@ -388,6 +391,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             ...(options.sreTargets ? ["--usability-probes"] : []),
             ...(options.noStressCron ? ["--no-stress-cron"] : []),
             ...(options.operatorTokenAuth ? ["--operator-token-auth"] : []),
+            ...(options.skipForegroundFanoutCheck ? ["--skip-foreground-fanout-check"] : []),
             ...(options.refusedCallStorm
               ? [
                   "--refused-call-storm-connections",

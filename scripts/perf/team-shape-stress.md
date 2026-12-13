@@ -375,6 +375,12 @@ this automation." and the run ends before measurement. Use the option the same
 way on every arm. `--no-stress-cron` remains as a last resort: it skips the
 synthetic cron job and so removes part of the workload.
 
+`--skip-foreground-fanout-check` skips only the check that every client received
+the same foreground `session.message` and `sessions.changed` events. Since #219243
+a client without message bodies (`roster-message-bodies-optional`, the one
+non-exact client) skips some tool receipts while a run is active, so that check
+fails on current main. All other delivery checks stay on. Use it on every arm.
+
 Fault mode heap-limit: `--gateway-preload scripts/perf/sre-heap-ballast-preload.mjs`
 fills the Gateway's main heap with retained ballast to 80 % of its limit (the
 product's own memory warning ratio) before startup, keeping 256 MiB for the

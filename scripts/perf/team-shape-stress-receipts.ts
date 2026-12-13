@@ -1,5 +1,9 @@
 // Delivery checks run at drained workload checkpoints, independently of timing windows.
-export function createTeamStressFanoutReceipts(clientCount: number, injectionKeys: string[]) {
+export function createTeamStressFanoutReceipts(
+  clientCount: number,
+  injectionKeys: string[],
+  options: { skipForegroundFanout?: boolean } = {},
+) {
   const foregroundKeys = new Set<string>();
   const requiredEventKeys = new Set<string>();
   const injectionSessions = new Set(injectionKeys);
@@ -104,7 +108,8 @@ export function createTeamStressFanoutReceipts(clientCount: number, injectionKey
           }
         }
       }
-      for (const key of foregroundKeys) {
+      // Optional: since #219243, clients without message bodies skip some tool receipts.
+      for (const key of options.skipForegroundFanout ? [] : foregroundKeys) {
         for (const [identity, counts] of sessionReceipts.get(key) ?? []) {
           if (!counts[0] || counts.some((count) => count !== counts[0])) {
             throw new Error(`incomplete foreground fanout ${identity}: ${JSON.stringify(counts)}`);

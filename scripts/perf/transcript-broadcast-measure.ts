@@ -222,6 +222,8 @@ const { values } = parseArgs({
     "no-stress-cron": { type: "boolean", default: false },
     // Authenticated operators (Gateway token auth) instead of auth none; see team-shape-stress.md.
     "operator-token-auth": { type: "boolean", default: false },
+    // Skips only the per-client foreground fan-out parity check (team-shape-stress.md).
+    "skip-foreground-fanout-check": { type: "boolean", default: false },
     "worktree-tool-churn": { type: "boolean", default: false },
     "stress-tool-search": { type: "boolean", default: false },
     "oldgen-workload": { type: "boolean", default: false },
@@ -1390,6 +1392,7 @@ const teamStressFanout = values["team-stress"]
   ? createTeamStressFanoutReceipts(
       clientCount,
       teamStressTargets.map((target) => target.sessionKey),
+      { skipForegroundFanout: values["skip-foreground-fanout-check"] },
     )
   : undefined;
 type StartupTarget = {
@@ -2685,6 +2688,7 @@ async function readActiveWorkCounts() {
   for (let attempt = 0; attempt < 50; attempt++) {
     const response = await fetch(`http://127.0.0.1:${port}/api/diagnostics/prometheus`, {
       signal: AbortSignal.timeout(10_000),
+      ...(operatorToken ? { headers: { authorization: `Bearer ${operatorToken}` } } : {}),
     });
     if (!response.ok) {
       throw new Error(`active-work metrics scrape failed: HTTP ${response.status}`);
@@ -7440,7 +7444,9 @@ try {
                 signal: AbortSignal.timeout(10_000),
                 ...(trustedProxyScenario
                   ? { headers: { ...clientConnection.headers, origin: authorityOrigin } }
-                  : {}),
+                  : operatorToken
+                    ? { headers: { authorization: `Bearer ${operatorToken}` } }
+                    : {}),
               });
               if (!response.ok) {
                 throw new Error(`Team stress Prometheus scrape failed: HTTP ${response.status}`);
