@@ -256,26 +256,25 @@ function candidateCorpusDays(candidate: SessionIngestionCandidate): string[] {
 export async function readRetainedSessionBackfillHashes(
   workspaceDir: string,
 ): Promise<Set<string>> {
-  const retained = new Set<string>();
-  const pendingOutputs: Array<{ hash: string; output: string }> = [];
-  for (const { value } of await readRewindEntries(workspaceDir)) {
-    if (!isSessionBackfillRewindBatch(value)) {
+  const history = await readBackfillHistory(workspaceDir);
+  const retained = new Set(history.applied);
+  const verifiedPending: Array<{ hash: string; output: string }> = [];
+  for (const [hash, items] of history.pending) {
+    if (retained.has(hash)) {
       continue;
     }
-    for (const item of value.candidates) {
-      if (!isSessionBackfillRewindCandidate(item)) {
-        continue;
-      }
-      if (value.applied) {
-        retained.add(item.hash);
-      } else if (isCorpusOutput(item.output)) {
-        pendingOutputs.push({ hash: item.hash, output: item.output });
+    for (const { output } of items) {
+      if (
+        !history.written.has(output) &&
+        (history.owners.get(output) ?? []).every((owner) => owner.hash === hash)
+      ) {
+        verifiedPending.push({ hash, output });
       }
     }
   }
-  if (pendingOutputs.length > 0) {
+  if (verifiedPending.length > 0) {
     const { corpusDay } = openSessionCorpusLookup(workspaceDir);
-    for (const { hash, output } of pendingOutputs) {
+    for (const { hash, output } of verifiedPending) {
       if ((await corpusDay(output.slice(0, 10))).findOutput(output) !== undefined) {
         retained.add(hash);
       }
@@ -508,12 +507,18 @@ export function openSessionBackfillJournal(
 export async function rewindSessionBackfillIngestionState(params: {
   workspaceDir: string;
   agentId: string;
+  removedArtifacts?: {
+    diaryRemoved: number;
+    diarySources: readonly string[];
+    stagedRemoved: number;
+    stagedLines: ReadonlyArray<{ path: string; startLine: number; endLine: number }>;
+  };
 }): Promise<{
   completeCoverage: boolean;
   rewoundCandidates: number;
 }> {
   const entries = await readRewindEntries(params.workspaceDir);
-  const completeCoverage = entries.some(
+  let completeCoverage = entries.some(
     (entry) =>
       entry.key === `${SESSION_BACKFILL_BASELINE_KEY_PREFIX}${params.agentId}` &&
       "complete" in entry.value &&
@@ -528,6 +533,56 @@ export async function rewindSessionBackfillIngestionState(params: {
   if (candidates.length === 0) {
     await deleteSessionBackfillRewindBatches(params.workspaceDir, batchEntries);
     return { completeCoverage, rewoundCandidates: 0 };
+  }
+  if (
+    !completeCoverage &&
+    params.removedArtifacts &&
+    params.removedArtifacts.diaryRemoved === params.removedArtifacts.diarySources.length &&
+    params.removedArtifacts.stagedRemoved === params.removedArtifacts.stagedLines.length
+  ) {
+    const appliedAgentOutputs = batchEntries.flatMap((entry) =>
+      isSessionBackfillRewindBatch(entry.value) && entry.value.applied
+        ? entry.value.candidates.filter(
+            (item) =>
+              isSessionBackfillRewindCandidate(item) &&
+              isCorpusOutput(item.output) &&
+              (item.stateKey.startsWith(`${params.agentId}:`) ||
+                belongsToAgentSeenState(item.scope, params.agentId)),
+          )
+        : [],
+    );
+    if (appliedAgentOutputs.length > 0) {
+      const { corpusDay } = openSessionCorpusLookup(params.workspaceDir);
+      const coveredSources = new Set<string>();
+      const coveredLines = new Set<string>();
+      for (const item of appliedAgentOutputs) {
+        const output = item.output!;
+        const day = output.slice(0, 10);
+        const line = (await corpusDay(day)).findOutput(output);
+        if (line !== undefined) {
+          const sourcePath = `${SESSION_CORPUS_RELATIVE_DIR}/${day}.txt`;
+          coveredSources.add(sourcePath);
+          coveredLines.add(`${sourcePath}:${line}`);
+        }
+      }
+      if (
+        coveredSources.size > 0 &&
+        params.removedArtifacts.diarySources.every((src) => coveredSources.has(src)) &&
+        params.removedArtifacts.stagedLines.every(({ path: filePath, startLine, endLine }) => {
+          if (startLine > endLine) {
+            return false;
+          }
+          for (let line = startLine; line <= endLine; line++) {
+            if (!coveredLines.has(`${filePath}:${line}`)) {
+              return false;
+            }
+          }
+          return true;
+        })
+      ) {
+        completeCoverage = true;
+      }
+    }
   }
 
   const state = await readSessionIngestionState(params.workspaceDir);

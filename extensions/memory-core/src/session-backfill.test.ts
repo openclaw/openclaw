@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runWithLocalStateOwner } from "openclaw/plugin-sdk/cli-state-owner";
@@ -29,7 +30,9 @@ import {
 } from "./dreaming-ingestion-state.js";
 import {
   clearMemoryCoreWorkspaceNamespace,
+  deleteMemoryCoreWorkspaceEntry,
   SESSION_BACKFILL_REWIND_NAMESPACE,
+  writeMemoryCoreWorkspaceEntry,
 } from "./dreaming-state.js";
 import { runDreamingSweepPhases } from "./dreaming-sweep-phases.js";
 import { failMemoryEntryOriginWrites } from "./memory-entry-origins-fault.test-support.js";
@@ -38,6 +41,7 @@ import { forgetMemoryEntries } from "./memory-forget.js";
 import { registerSessionBackfillGatewayMethods } from "./session-backfill-gateway.js";
 import {
   markSessionBackfillRewindBaseline,
+  readRetainedSessionBackfillHashes,
   resetSessionBackfillIngestionState,
   rewindSessionBackfillIngestionState,
 } from "./session-backfill-lifecycle.js";
@@ -1005,7 +1009,6 @@ describe("runSessionBackfill", () => {
 
     const legacyWs = await createIsolatedWorkspace("legacy-rollback-first-");
     const cfgLegacy = { agents: { entries: { main: { workspace: legacyWs } } } };
-    await markSessionBackfillRewindBaseline({ workspaceDir: legacyWs, agentId: "main" });
     await seedCanonicalTranscript("legacy-rb", [
       ownerMessage("Skipped October note before legacy suffix.", "2026-10-05T10:00:00.000Z"),
       ownerMessage("Dreaming December note inside lookback.", "2026-12-04T10:00:00.000Z"),
@@ -1028,6 +1031,11 @@ describe("runSessionBackfill", () => {
     expect(
       await runBackfill(legacyWs, { from: "2026-12-04", to: "2026-12-04", apply: true }),
     ).toMatchObject({ candidateCount: 1, stagedEntries: 1 });
+    await deleteMemoryCoreWorkspaceEntry({
+      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+      workspaceDir: legacyWs,
+      key: "complete-baseline:main",
+    });
     const legacyState = await dreamingTestState.readSessionIngestionState(legacyWs);
     const strippedFiles = Object.fromEntries(
       Object.entries(legacyState.files).map(([k, f]) => {
@@ -1038,7 +1046,22 @@ describe("runSessionBackfill", () => {
     await writeSessionIngestionState(legacyWs, { ...legacyState, files: strippedFiles });
     await runSessionBackfill({ agentId: "main", workspaceDir: legacyWs, rollback: true });
     const afterRbState = await dreamingTestState.readSessionIngestionState(legacyWs);
+    expect(afterRbState.files["main:sessions/main/legacy-rb"]?.lastContentLine).toBe(2);
     expect(afterRbState.files["main:sessions/main/legacy-rb"]?.backfillContentLine).toBeUndefined();
+    expect(
+      (
+        await runDreamingSweepPhases({
+          agentId: "main",
+          workspaceDir: legacyWs,
+          pluginConfig,
+          cfg: cfgLegacy,
+          nowMs: sweepAt,
+          logger,
+        })
+      ).failed,
+    ).toBe(false);
+    const legacyDecPath = path.join(legacyWs, "memory/.dreams/session-corpus/2026-12-04.txt");
+    expect((await fs.readFile(legacyDecPath, "utf8")).trim().split("\n")).toHaveLength(2);
     expect(await runBackfill(legacyWs, { from: "2026-10-05", to: "2026-10-05" })).toMatchObject({
       candidateCount: 1,
     });
@@ -1046,8 +1069,75 @@ describe("runSessionBackfill", () => {
       candidateCount: 2,
       stagedEntries: 2,
     });
-    const legacyDecPath = path.join(legacyWs, "memory/.dreams/session-corpus/2026-12-04.txt");
     expect((await fs.readFile(legacyDecPath, "utf8")).trim().split("\n")).toHaveLength(2);
+
+    const ownershipWs = await createIsolatedWorkspace("pending-ownership-");
+    const ownershipCorpusDir = path.join(ownershipWs, "memory/.dreams/session-corpus");
+    await fs.mkdir(ownershipCorpusDir, { recursive: true });
+    const lineSole = "[sessions/main/s1#L1] User: Sole pending owner note.";
+    const lineApplied = "[sessions/main/s1#L2] User: Shared applied output note.";
+    const lineDisputed = "[sessions/main/s1#L3] User: Disputed pending output note.";
+    await fs.writeFile(
+      path.join(ownershipCorpusDir, "2026-12-04.txt"),
+      `${lineSole}\n${lineApplied}\n${lineDisputed}\n`,
+      "utf8",
+    );
+    const outputFor = (line: string) =>
+      `2026-12-04.${createHash("sha256")
+        .update(JSON.stringify([line, 0]))
+        .digest("base64url")}`;
+    const candidateFor = (hash: string, contentIndex: number, output: string) => ({
+      contentIndex,
+      hash,
+      scope: "main:sessions/main/s1",
+      stateKey: "main:sessions/main/s1",
+      output,
+    });
+    await writeMemoryCoreWorkspaceEntry({
+      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+      workspaceDir: ownershipWs,
+      key: "batch-sole-pending",
+      value: { version: 1, candidates: [candidateFor("hash-sole", 0, outputFor(lineSole))] },
+    });
+    await writeMemoryCoreWorkspaceEntry({
+      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+      workspaceDir: ownershipWs,
+      key: "batch-interrupted",
+      value: {
+        version: 1,
+        candidates: [candidateFor("hash-interrupted", 1, outputFor(lineApplied))],
+      },
+    });
+    await writeMemoryCoreWorkspaceEntry({
+      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+      workspaceDir: ownershipWs,
+      key: "batch-applied",
+      value: {
+        version: 1,
+        applied: true,
+        candidates: [candidateFor("hash-applied", 2, outputFor(lineApplied))],
+      },
+    });
+    await writeMemoryCoreWorkspaceEntry({
+      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+      workspaceDir: ownershipWs,
+      key: "batch-disputed-1",
+      value: {
+        version: 1,
+        candidates: [candidateFor("hash-disputed-1", 3, outputFor(lineDisputed))],
+      },
+    });
+    await writeMemoryCoreWorkspaceEntry({
+      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+      workspaceDir: ownershipWs,
+      key: "batch-disputed-2",
+      value: {
+        version: 1,
+        candidates: [candidateFor("hash-disputed-2", 4, outputFor(lineDisputed))],
+      },
+    });
+    const retained = await readRetainedSessionBackfillHashes(ownershipWs);
+    expect([...retained].toSorted()).toEqual(["hash-applied", "hash-sole"]);
 
     const replaceWs = await createIsolatedWorkspace("replace-same-ordinal-");
     const cfgReplace = { agents: { entries: { main: { workspace: replaceWs } } } };
