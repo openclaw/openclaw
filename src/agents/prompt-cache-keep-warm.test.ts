@@ -1602,6 +1602,24 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "ping",
     },
+    // Another model's large answer makes this route's next request a switch view, so it pings.
+    {
+      name: "a large session another model answered earlier, beyond the switch cap",
+      promptTokens: 160_000,
+      pings: 2,
+      firstAnswer: { provider: "anthropic", bytes: 200_000 },
+      slot: "ping",
+    },
+    // The group's history window holds only this route's answers: the foreground replays it
+    // whole, so the idle summary stays eligible.
+    {
+      name: "a large group session whose history window excludes another model's answer",
+      promptTokens: 160_000,
+      pings: 2,
+      firstAnswer: { provider: "anthropic", bytes: 200_000 },
+      historyLimit: 1,
+      slot: "summary",
+    },
     // Another model answered earlier, but the history fits the switch cap: this route replays it
     // whole, so the idle summary reuses its prefix.
     {
@@ -1765,7 +1783,10 @@ describe("keep-warm eligibility", () => {
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       promptCacheKeepWarmState.held.clear();
       const replyTs = 1_700_000_000_000;
-      const sessionKey = "agent:main:dashboard:slot-session";
+      const sessionKey =
+        "historyLimit" in row
+          ? "agent:main:telegram:group:slot-group"
+          : "agent:main:dashboard:slot-session";
       const target = captureSessionTranscriptTargetBinding({
         ...scope,
         ...("receipt" in row
@@ -1916,6 +1937,9 @@ describe("keep-warm eligibility", () => {
               },
             },
           },
+          ...("historyLimit" in row
+            ? { channels: { telegram: { historyLimit: row.historyLimit } } }
+            : {}),
         });
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
         const now = vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);

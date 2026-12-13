@@ -304,6 +304,87 @@ it("fits the final transcript byte limit, so its later cut keeps the pointer and
   expect(laterCut(bounded)).toEqual(bounded.slice(0, -1));
 });
 
+it("keeps later turns, pointer and goal inside the transcript limit as the switched model's replies grow", () => {
+  const limit = 24_000;
+  const history = [
+    userTurn("GOAL: ship the handoff"),
+    ...Array.from({ length: 30 }, (_, index) => exchange(A, index, 1_000)).flat(),
+  ];
+  const viewAt = (transcript: AgentMessage[], pending: AgentMessage) =>
+    selectSwitchView({
+      messages: [...transcript, pending],
+      pendingStart: transcript.length,
+      route: B,
+      maxBytes: 64_000,
+      maxSerializedBytes: limit,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+    })!;
+  const transcript = [...history];
+  let previous: AgentMessage[] | undefined;
+  let repacks = 0;
+  for (let turn = 0; turn < 14; turn++) {
+    const pending = userTurn(`follow-up ${turn}`);
+    const sent = viewAt(transcript, pending).messages.slice(0, -1);
+    // The legacy engine's later cut, over the history before the pending turn, keeps it whole.
+    expect(
+      boundContextEngineAssembly({ messages: sent, estimatedTokens: 0 }, limit).messages,
+    ).toEqual(sent);
+    expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
+    expect(JSON.stringify(sent[1])).toContain("GOAL: ship the handoff");
+    if (previous) {
+      const stable = JSON.stringify(sent.slice(0, previous.length)) === JSON.stringify(previous);
+      // A 3,000-byte reply after the switch request still fits beside its prefix.
+      if (turn === 1) {
+        expect(stable).toBe(true);
+      }
+      repacks += stable ? 0 : 1;
+    }
+    previous = [...sent, pending];
+    transcript.push(pending, reply(B, `reply ${turn} ${"b".repeat(3_000)}`));
+  }
+  // Each repack leaves room for several more replies before the next one.
+  expect(repacks).toBeGreaterThan(0);
+  expect(repacks).toBeLessThanOrEqual(5);
+});
+
+it("bounds a history that is short to the model but over the transcript limit as stored", () => {
+  // Usage and signatures spend no model-facing bytes but count in the serialized limit.
+  const heavy = (index: number) =>
+    Object.assign(reply(A, `answer ${index}`), {
+      usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 }, note: "u".repeat(3_000) },
+    });
+  const history = [
+    userTurn("GOAL: ship the handoff"),
+    ...Array.from({ length: 12 }, (_, index) => [
+      userTurn(`question ${index}`),
+      heavy(index),
+    ]).flat(),
+  ];
+  const limit = 20_000;
+  const view = (maxSerializedBytes?: number) =>
+    selectSwitchView({
+      messages: [...history, userTurn("pending")],
+      pendingStart: history.length,
+      route: B,
+      maxBytes: 64_000,
+      maxSerializedBytes,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+    });
+  expect(view()).toBeUndefined();
+  const sent = view(limit)!.messages.slice(0, -1);
+  expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
+  expect(JSON.stringify(sent[1])).toContain("GOAL: ship the handoff");
+  expect(
+    boundContextEngineAssembly({ messages: sent, estimatedTokens: 0 }, limit).messages,
+  ).toEqual(sent);
+});
+
 it("never splits a tool call from its result", () => {
   const history = Array.from({ length: 12 }, (_, index) => [
     userTurn(`run ${index}`),

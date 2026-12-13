@@ -375,15 +375,25 @@ it("sends a switch view that the configured transcript byte limit's later cut ke
     capabilityToolNames: new Set(["sessions_history"]),
     replayAllowedToolNames: new Set(["sessions_history"]),
   });
-  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
-  const sent = fixture.agent.state.messages;
-  expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
-  expect(JSON.stringify(sent[1])).toContain("GOAL: ship the handoff");
-  // The legacy engine's later cut applies the same limit to the history before the pending turn.
-  const history = sent.slice(0, -1);
-  expect(
-    boundContextEngineAssembly({ messages: history, estimatedTokens: 0 }, limit).messages,
-  ).toEqual(history);
+  const transcript = [...fixture.messages];
+  const switched = { ...anthropicModel, provider: "test-provider", id: "test-model" };
+  // The switch request, then the new model's growing replies on later turns.
+  for (let turn = 0; turn < 8; turn++) {
+    const pending: AgentMessage = { role: "user", content: `follow-up ${turn}`, timestamp: 3 };
+    fixture.agent.state.messages = [...transcript, pending];
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const sent = fixture.agent.state.messages;
+    expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
+    expect(JSON.stringify(sent[1])).toContain("GOAL: ship the handoff");
+    // The legacy engine's later cut applies the same limit to the history before the pending turn.
+    const history = sent.slice(0, -1);
+    expect(
+      boundContextEngineAssembly({ messages: history, estimatedTokens: 0 }, limit).messages,
+    ).toEqual(history);
+    const answer = createAssistantOutput(switched);
+    answer.content = [{ type: "text", text: `reply ${turn} ${"b".repeat(3_000)}` }];
+    transcript.push(pending, answer);
+  }
 });
 
 it("names each parallel tool result's own entry in its switch-view stub", async () => {

@@ -154,6 +154,7 @@ export function replaysWholeHistory(params: {
   messages: readonly AgentMessage[];
   route: string;
   maxBytes: number;
+  maxSerializedBytes?: number;
   now: number;
   cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
 }): boolean {
@@ -456,7 +457,11 @@ export function selectSwitchView(params: {
   /** `provider/model` of this request. */
   route: string;
   maxBytes: number;
-  /** `maxActiveTranscriptBytes`: the later cut measures the history serialized. */
+  /**
+   * `maxActiveTranscriptBytes`: the later cut measures the history before the pending turn
+   * serialized. The view then takes at most half of it and later turns the rest; once they
+   * outgrow it, the view moves to a later turn boundary and repacks.
+   */
   maxSerializedBytes?: number;
   /** Send time of this request when this route has not answered in the current run. */
   now: number;
@@ -571,10 +576,21 @@ export function selectSwitchView(params: {
   const current = runs.at(-1)?.route === route ? runs.length - 1 : runs.length;
   const anchor = anchorOf(current, runs[current]?.start ?? turns.length);
   const historyEnd = turns[anchor]?.start ?? pendingStart;
-  // A route that has read this context from its start keeps it; small histories replay whole.
+  const limit = params.maxSerializedBytes;
+  // The later cut's array brackets and, per message, its serialized size and separator.
+  const serializedBefore = new Float64Array(limit === undefined ? 0 : pendingStart + 1);
+  for (let index = 0; index < serializedBefore.length - 1; index++) {
+    serializedBefore[index + 1] =
+      serializedBefore[index]! + serializedMessageBytes(messages[index]!);
+  }
+  const serializedFrom = (index: number) =>
+    serializedBefore[pendingStart]! - serializedBefore[index]!;
+  // A route that has read this context from its start keeps it; small histories replay whole
+  // while the transcript limit, if set, keeps them whole too.
   if (
     anchor === 0 ||
-    bytesBetween(0, anchor) + (hasSummary ? replayMessageBytes(messages[0]!) : 0) <= maxBytes
+    (bytesBetween(0, anchor) + (hasSummary ? replayMessageBytes(messages[0]!) : 0) <= maxBytes &&
+      (limit === undefined || serializedFrom(0) + 2 <= limit))
   ) {
     return undefined;
   }
@@ -588,12 +604,13 @@ export function selectSwitchView(params: {
   });
   const select = (
     checkpoint: { summary: string; firstKeptEntryId: string; tokensBefore: number } | undefined,
+    end: number,
   ) => {
     const kept = checkpoint
       ? messages.findIndex(
           (message, index) =>
             index >= first &&
-            index < historyEnd &&
+            index < end &&
             message.role !== "toolResult" &&
             !insidePair(index) &&
             params.entryId(message) === checkpoint.firstKeptEntryId,
@@ -604,7 +621,7 @@ export function selectSwitchView(params: {
     // group also runs on until every call in it has its result.
     const items: HandoffItem<AgentMessage[]>[] = [];
     let elided = false;
-    for (let index = sourceStart; index < historyEnd; index++) {
+    for (let index = sourceStart; index < end; index++) {
       const message = messages[index]!;
       const group = items.at(-1);
       const stubbed = stubHandoffToolResult(message, params.entryId(message), historyTool);
@@ -650,11 +667,10 @@ export function selectSwitchView(params: {
       items,
       summary,
       maxBytes,
-      ...(params.maxSerializedBytes !== undefined
+      ...(limit !== undefined
         ? {
             serialized: {
-              // The later cut's array brackets.
-              maxBytes: params.maxSerializedBytes - 2,
+              maxBytes: Math.floor((limit - 2) / 2),
               pointerBytes: (text: string) => serializedMessageBytes(pointerMessage(text)),
             },
           }
@@ -672,14 +688,37 @@ export function selectSwitchView(params: {
       : selection;
   };
   const checkpoint = params.checkpoint?.();
-  const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
-  return {
-    messages: [
+  const view = (end: number) => {
+    const selection = (checkpoint && select(checkpoint, end)) ?? select(undefined, end)!;
+    const prefix = [
       ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
       ...selection.values.flat(),
-      ...messages.slice(historyEnd),
-    ],
-    omitted: selection.omitted,
+    ];
+    return { prefix, omitted: selection.omitted, end };
+  };
+  // Later turns only grow, so the earliest boundary whose view and later turns fit the limit
+  // never moves back: the prefix stays the same until they outgrow it.
+  let chosen: ReturnType<typeof view> | undefined;
+  if (limit !== undefined) {
+    for (const end of [...turns.slice(anchor).map((turn) => turn.start), pendingStart]) {
+      if (serializedFrom(end) + 2 > limit) {
+        continue;
+      }
+      const candidate = view(end);
+      const prefixBytes = candidate.prefix.reduce(
+        (sum, message) => sum + serializedMessageBytes(message),
+        0,
+      );
+      if (prefixBytes + serializedFrom(end) + 2 <= limit) {
+        chosen = candidate;
+        break;
+      }
+    }
+  }
+  const { prefix, omitted, end } = chosen ?? view(historyEnd);
+  return {
+    messages: [...prefix, ...messages.slice(end)],
+    omitted,
     switched: current === runs.length,
   };
 }

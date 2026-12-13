@@ -5,6 +5,7 @@ import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
+import { filterHeartbeatTranscriptArtifacts } from "../auto-reply/heartbeat-filter.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { observeSessionTranscriptDatabase } from "../config/sessions/prepared-session-store.js";
@@ -42,17 +43,23 @@ import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
 import { resolveContextWindowInfo } from "./context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
+import { shouldMergeConsecutiveTurns } from "./embedded-agent-helpers/turns.js";
 import {
   resolvePromptCacheLifetimeMs,
   resolveReplayCacheLifetimeMs,
 } from "./embedded-agent-runner/cache-ttl.js";
 import { resolveCompactionTimeoutMs } from "./embedded-agent-runner/compaction-safety-timeout.js";
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
+import {
+  getHistoryLimitFromSessionKey,
+  limitHistoryTurns,
+} from "./embedded-agent-runner/history.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
@@ -97,6 +104,7 @@ import { generateSessionEntryId } from "./sessions/session-manager-id.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
 import { isResumingAlreadyPendingSessionsYieldResult } from "./tools/sessions-yield-tool.js";
+import { resolveTranscriptPolicy } from "./transcript-policy.js";
 import type { NormalizedUsage } from "./usage.js";
 
 /**
@@ -426,11 +434,31 @@ async function readPlan(
   // ineligible (a copied chat's, or an automation session's on its way to a summary), the
   // whole history is checked before the first ping.
   const replayModel = resolved.model;
+  // The foreground request reads this window of the history: heartbeat rows filtered and the
+  // conversation's history-turn limit applied.
+  const historyLimit = getHistoryLimitFromSessionKey(candidate.sessionKey, cfg, {
+    accountId: deliveryContextFromSession(entry)?.accountId,
+    chatType: entry.chatType,
+  });
+  const groupConsecutiveUserTurns =
+    shouldMergeConsecutiveTurns(replayModel.api) &&
+    resolveTranscriptPolicy({
+      modelApi: replayModel.api,
+      provider: route.provider,
+      modelId: route.model,
+      model: replayModel,
+      config: cfg,
+      workspaceDir: resolveAgentWorkspaceDir(cfg, candidate.agentId),
+    }).validateAnthropicTurns;
+  const maxActiveTranscriptBytes = resolveMaxActiveTranscriptBytes(cfg);
   const replaysWhole = (messages: readonly AgentMessage[]) =>
     replaysWholeHistory({
-      messages,
+      messages: limitHistoryTurns(filterHeartbeatTranscriptArtifacts([...messages]), historyLimit, {
+        groupConsecutiveUserTurns,
+      }),
       route: `${route.provider}/${route.model}`,
-      maxBytes: handoffMaxBytes(contextWindow, resolveMaxActiveTranscriptBytes(cfg)),
+      maxBytes: handoffMaxBytes(contextWindow, maxActiveTranscriptBytes),
+      maxSerializedBytes: maxActiveTranscriptBytes,
       now: Date.now(),
       cacheLifetimeMs: (history) =>
         resolveReplayCacheLifetimeMs({
