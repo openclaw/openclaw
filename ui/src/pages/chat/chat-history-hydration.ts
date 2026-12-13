@@ -87,7 +87,10 @@ export async function hydrateChatHistory(
   requestAgentId: string | undefined,
   method: "chat.history" | "chat.startup",
   inputRunIds: string[],
-  requestKeyPrefix: string,
+  historyKey: (
+    cursor: string | undefined,
+    history: ReturnType<typeof readChatHistoryState>,
+  ) => string,
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
   requests.historyRead?.abort();
@@ -131,7 +134,7 @@ export async function hydrateChatHistory(
     const initialHistory = requests.initialHistory;
     delete requests.initialHistory;
     const historyState = readChatHistoryState(state, requestedCursor);
-    const key = `${requestKeyPrefix}${requestedCursor === undefined ? "page" : `cursor:${requestedCursor}`}${JSON.stringify(historyState?.stateRevision ?? null)}`;
+    const key = historyKey(requestedCursor, historyState);
     const load = requests.historyLoad;
     if (load.phase === "in-flight") {
       load.key = key;
@@ -255,14 +258,10 @@ export async function hydrateChatHistory(
           : await import("./chat-history-progress.ts");
       applyStream = await prepareHistoryStream(run, runResponse.messages);
     }
-    const { fillHeldHistoryGap, reconcileHistoryTail, resetHistoryVisibility } =
+    const recovery =
       !isHistoryCursor(response) && state.currentSessionId
         ? await import("./chat-history-held-gap.ts")
-        : {
-            fillHeldHistoryGap: undefined,
-            reconcileHistoryTail: undefined,
-            resetHistoryVisibility: undefined,
-          };
+        : undefined;
     if (!isCurrent()) {
       return undefined;
     }
@@ -270,9 +269,9 @@ export async function hydrateChatHistory(
       cursorReset &&
       !isHistoryCursor(response) &&
       !requests.windowReset?.isCurrent() &&
-      fillHeldHistoryGap
+      recovery
     ) {
-      response = await fillHeldHistoryGap(
+      response = await recovery.fillHeldHistoryGap(
         state,
         client,
         sessionKey,
@@ -398,8 +397,8 @@ export async function hydrateChatHistory(
       res.windowReset !== true &&
       (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId);
     const reconciledHistory =
-      retainsTranscriptIdentity && reconcileHistoryTail
-        ? reconcileHistoryTail({
+      retainsTranscriptIdentity && recovery
+        ? recovery.reconcileHistoryTail({
             sameLeaf:
               previousDisplayedLeafEntryId === undefined ||
               previousDisplayedLeafEntryId === nextDisplayedLeafEntryId,
@@ -426,8 +425,8 @@ export async function hydrateChatHistory(
         messages: authoritativeMessages,
         options: {
           shouldIncludeMessage:
-            cursorReset && beforeCursorRead && resetHistoryVisibility && !nextPagination.hasMore
-              ? resetHistoryVisibility(state, beforeCursorRead, res, authoritativeMessages)
+            cursorReset && beforeCursorRead && recovery && !nextPagination.hasMore
+              ? recovery.resetHistoryVisibility(state, beforeCursorRead, res, authoritativeMessages)
               : isVisibleChatHistoryMessage,
         },
       },
