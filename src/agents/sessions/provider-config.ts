@@ -39,6 +39,7 @@ interface ProviderModelConfig
       | "parameterCount"
       | "family"
       | "compat"
+      | "catalogReasoningEfforts"
     >,
     Partial<Pick<Model, "api" | "baseUrl">> {
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
