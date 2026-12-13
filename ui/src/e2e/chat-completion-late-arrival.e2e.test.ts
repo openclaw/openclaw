@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { webPushCompletionKey } from "../../../src/shared/web-push-completion.js";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { closeChatDetails, openChatDetails } from "./chat-details.test-support.ts";
 import { chatFixture, sendChat } from "./chat-flow-fixtures.test-support.ts";
 import { createChatFlowE2eSuite, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 
@@ -54,11 +55,18 @@ suite.define(() => {
       await page.reload();
       await waitForControlUiGatewayReady(page);
     }
+    const groupSheet = page.locator('.chat-mobile-host[data-mobile-page="session-group"]');
+    const openGroupSheet = async () => {
+      await page.locator(".chat-header-session-menu__trigger:visible").click();
+      await page.getByRole("menuitem", { name: "Move to group", exact: true }).click();
+      await groupSheet.waitFor({ state: "visible" });
+    };
     if (kind === "live-final") {
       const request = await sendChat(page, gateway, "Synthetic live-final notification proof");
       expect(typeof request.idempotencyKey).toBe("string");
       completion.runId = String(request.idempotencyKey);
       message["__openclaw"].runId = completion.runId;
+      await openGroupSheet();
       await gateway.emitGatewayEvent("chat", {
         runId: completion.runId,
         sessionKey: completion.sessionKey,
@@ -68,6 +76,9 @@ suite.define(() => {
     }
     await page.locator(".chat-bubble", { hasText: "Already visible final reply" }).waitFor();
     await waitForChatScrollIdle(page);
+    if (kind === "persisted") {
+      await openGroupSheet();
+    }
     const chatUrl = page.url();
     const cdp = await page.context().newCDPSession(page);
     let registrationId: string | undefined;
@@ -87,11 +98,22 @@ suite.define(() => {
       if (!registrationId) {
         throw new Error("Service worker registration is missing");
       }
+      const delivered = page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            navigator.serviceWorker.addEventListener(
+              "message",
+              () => requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+              { once: true },
+            );
+          }),
+      );
       await cdp.send("ServiceWorker.deliverPushMessage", {
         origin: new URL(page.url()).origin,
         registrationId,
         data: JSON.stringify({ title: `Synthetic ${tag}`, tag, completion: { v: 1, key } }),
       });
+      await delivered;
     };
     const matching = await webPushCompletionKey(completion, profileId);
     try {
@@ -137,13 +159,27 @@ suite.define(() => {
         }
       });
       await send("matching", matching);
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) => {
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-          }),
-      );
+      expect(await tags()).toEqual(["matching", "other-profile", "unread"]);
+      await groupSheet.getByRole("button", { name: "Close", exact: true }).click();
+      await groupSheet.waitFor({ state: "hidden" });
       await expect.poll(tags).toEqual(["other-profile", "unread"]);
+
+      await send("visible", matching);
+      await expect.poll(tags).toEqual(["other-profile", "unread"]);
+
+      await openChatDetails(page);
+      const mobilePanel = page.locator(".chat-mobile-host:visible");
+      expect(await mobilePanel.getAttribute("data-mode")).toBe("dock");
+      await send("docked", matching);
+      await expect.poll(tags).toEqual(["other-profile", "unread"]);
+      const panelHeader = mobilePanel.locator(".chat-mobile-host__header");
+      await panelHeader.getByRole("button", { name: /^Expand / }).click();
+      await expect.poll(() => mobilePanel.getAttribute("data-mode")).toBe("expanded");
+      await send("expanded", matching);
+      expect(await tags()).toEqual(["expanded", "other-profile", "unread"]);
+      await panelHeader.getByRole("button", { name: "Restore", exact: true }).click();
+      await expect.poll(tags).toEqual(["other-profile", "unread"]);
+      await closeChatDetails(page);
 
       await page.locator(".mobile-nav-toggle:visible").first().click();
       await expect.poll(() => page.locator(".shell--nav-drawer-open").count()).toBe(1);
@@ -157,18 +193,7 @@ suite.define(() => {
         .click();
       const preview = page.getByRole("dialog", { name: "Image preview: Completion preview" });
       await preview.waitFor({ state: "visible" });
-      const previewDelivery = page.evaluate(
-        () =>
-          new Promise<void>((resolve) => {
-            navigator.serviceWorker.addEventListener(
-              "message",
-              () => requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-              { once: true },
-            );
-          }),
-      );
       await send("preview", matching);
-      await previewDelivery;
       expect(await tags()).toEqual(["other-profile", "preview", "unread"]);
       await page.getByRole("button", { name: "Close image preview", exact: true }).click();
       await preview.waitFor({ state: "hidden" });
