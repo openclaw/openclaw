@@ -9,6 +9,7 @@ import {
 export type DirtyDirectoryWatch = ReturnType<typeof createDirtyDirectoryWatch>;
 
 const WATCH_RETRY_MS = 5_000;
+const POLL_WATCH_IDLE_CLOSE_MS = 60_000;
 
 export function createDirtyDirectoryWatch(directory: string, depth = 2) {
   let subscription: WatchSubscription | undefined;
@@ -16,11 +17,33 @@ export function createDirtyDirectoryWatch(directory: string, depth = 2) {
   let dirty: "all" | Set<string> = "all";
   let retryAt = 0;
   let closed = false;
+  let lastReadAt = performance.now();
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleIdleClose = (delayMs: number) => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      if (closed || starting || !subscription) {
+        return;
+      }
+      const idleMs = performance.now() - lastReadAt;
+      if (idleMs < POLL_WATCH_IDLE_CLOSE_MS) {
+        scheduleIdleClose(POLL_WATCH_IDLE_CLOSE_MS - idleMs);
+        return;
+      }
+      const retired = subscription;
+      subscription = undefined;
+      dirty = "all";
+      retryAt = 0;
+      void retired.close().catch(() => {});
+    }, delayMs);
+    idleTimer.unref?.();
+  };
   const start = () => {
+    clearTimeout(idleTimer);
     starting = (async () => {
       await subscription?.close();
       subscription = undefined;
-      // Catalog reads already trust a configured projects root through a symlink.
       const canonical = await fs.realpath(directory);
       const authority = await admitObservationRoot(canonical, "allow");
       const scope = path.relative(authority.rootDir, canonical) || ".";
@@ -57,6 +80,9 @@ export function createDirtyDirectoryWatch(directory: string, depth = 2) {
         },
       });
       await subscription.ready;
+      if (!closed && subscription.health().mode === "poll") {
+        scheduleIdleClose(POLL_WATCH_IDLE_CLOSE_MS);
+      }
     })()
       .catch(() => {
         dirty = "all";
@@ -68,8 +94,8 @@ export function createDirtyDirectoryWatch(directory: string, depth = 2) {
   };
   start();
   return {
-    /** Direct-child names to re-read, or "all" when coverage is uncertain. */
     takeDirty(this: void): "all" | Set<string> {
+      lastReadAt = performance.now();
       const state = subscription?.health().state;
       if (closed || starting || !subscription || state === "unavailable" || state === "closed") {
         if (!closed && !starting && Date.now() >= retryAt) {
@@ -83,6 +109,7 @@ export function createDirtyDirectoryWatch(directory: string, depth = 2) {
     },
     async close(this: void) {
       closed = true;
+      clearTimeout(idleTimer);
       await starting;
       await subscription?.close();
     },

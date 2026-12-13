@@ -41,11 +41,6 @@ async function listDirectoryEntries(dirPath: string): Promise<string[]> {
   }
 }
 
-/**
- * Picks an installed ggml whisper.cpp model without hardcoding a filename.
- * Larger models transcribe better, so prefer non-tiny when several exist;
- * WHISPER_CPP_MODEL remains the explicit override.
- */
 async function discoverWhisperCppModel(): Promise<string | null> {
   for (const dir of WHISPER_CPP_MODEL_DIRS) {
     const models = (await listDirectoryEntries(dir))
@@ -263,18 +258,15 @@ export async function inspectLocalAudioSelection(language?: string): Promise<Loc
     "--output-template",
     "{filename}",
   ];
-  // Both Whisper CLIs take bare language codes and reject region tags such as "pt-BR".
   const languageCode = language?.trim().split(/[-_]/, 1)[0];
   const languageArgs = languageCode ? ["--language", languageCode] : [];
   const whisperArgs = [
     "-m",
-    // Args are only executed when whisperReady, which requires a model.
     whisperModel ?? "",
     "-otxt",
     "-of",
     "{{OutputBase}}",
     "-nt",
-    // whisper.cpp assumes English without a language, unlike Python Whisper's autodetection.
     ...languageArgs,
     "{{AttachmentPath}}",
   ];
@@ -298,7 +290,6 @@ export async function inspectLocalAudioSelection(language?: string): Promise<Loc
     "{{AttachmentPath}}",
   ];
 
-  // Execute discovered files; shell-free spawn does not expand home shorthand in PATH.
   const candidates: LocalAudioCandidate[] = [
     {
       id: "parakeet-mlx" as const,

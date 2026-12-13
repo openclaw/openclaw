@@ -8,6 +8,10 @@ title: "openclaw status"
 
 Diagnostics for channels + sessions.
 
+If the CLI uses a separate state directory and reaches the local profile's
+Gateway, status shows both folders only when it can verify that they differ.
+Gateway reachability does not test your model. See [Multiple gateways](/gateway/multiple-gateways#isolation-checklist).
+
 JSON includes `databaseEngines.families` (configured choices) and
 `databaseEngines.stores` (available physical/admitted evidence). The retained
 `databaseEngines.experimental` boolean means an experimental engine/search
@@ -44,6 +48,9 @@ openclaw status --usage --agent work
 | `--timeout <ms>`        | Check timeout in milliseconds (default: `60000`).                                                               |
 | `--verbose` / `--debug` | Also print the raw Gateway target resolution before the report.                                                 |
 
+An explicitly empty `--agent` is invalid; omit the flag to use the default usage
+scope. `--agent` remains valid only with `--usage`.
+
 `status --all` neutralizes terminal controls in channel and agent labels, account
 tables, and channel issue diagnostics. Embedded tabs and line breaks in these
 values display as visible escapes; report styling and multiline store guidance remain.
@@ -67,8 +74,9 @@ Channels without a check, such as WhatsApp, report lifecycle health instead.
 In the Health table, `healthy` is `OK`; degraded lifecycle states and failed
 checks remain `WARN`. A lifecycle `OK` does not mean a live check ran.
 
-The Update run row preserves the last recorded update outcome. A failed run is
-historical only when its saved observation of a running Gateway has a version or
+The Update run history read uses a native read-only connection instead of staging
+a copy of the shared state database. A failed run is historical only when its saved observation
+of a running Gateway has a version or
 build ID that differs from the healthy local Gateway now serving requests:
 `Last update run failed (preflight-no-good-commit) — Gateway is serving 2026.10.1;
 recorded serving version was 2026.9.4.` The installed package's starting identity
@@ -135,7 +143,9 @@ only topology changes and dirty or missing exact identities return to the
 existing read-only SQLite path.
 
 JSON `collection.notCollected` names fields that were not inspected and explains
-why. Online status leaves workspace and bootstrap checks unknown, including
+why. If the Gateway rejects the status request, the report gives that error for
+the missing configuration fields instead of saying the Gateway does not provide them.
+Online status leaves workspace and bootstrap checks unknown, including
 `agents.bootstrapPendingCount: null`. It returns `channelSummary: []` without
 loading channel plugins and records `channelSummary` in `collection.notCollected`.
 An empty list there means the field was not collected, not that no channels are
@@ -203,7 +213,8 @@ the workspace shown in the Skills row. Missing prerequisites use the same catego
 `openclaw skills check`: intentionally disabled skills and skills blocked by the
 bundled allowlist are excluded; agent allowlist exclusions remain independent.
 Unmet OS requirements are included in this count, although Doctor does not disable
-skills for OS incompatibility.
+skills for OS incompatibility. On a node-only host without a local agent workspace,
+`status --all` omits the Skills row.
 Use `openclaw skills check --agent <id>` to inspect the missing requirements.
 
 ## Session and model resolution
@@ -301,6 +312,10 @@ If local session state requires Doctor, status prints any installation drift to 
   unavailable message with guidance to check the file path and permissions.
 
 ## Plugin health
+
+A plugin that failed to load appears in a **Plugins not loaded** overview row
+(`failedPlugins` in JSON). The Gateway keeps serving without it, keeps its config and
+data, and retries it on the next start. Run `openclaw doctor` for the load error.
 
 Plugin-health collection warns when persisted quarantine records cannot be read
 and continues with the available health information. The inventory may be

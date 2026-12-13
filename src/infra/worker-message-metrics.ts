@@ -1,4 +1,5 @@
 import { types } from "node:util";
+import { serialize } from "node:v8";
 import { isMainThread, type Worker } from "node:worker_threads";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { resolveGlobalSingleton } from "../shared/global-singleton.ts";
@@ -22,6 +23,15 @@ export type WorkerMessageKind =
 
 export type WorkerMessageDirection = "to_worker" | "from_worker";
 
+type AuthorityComponent =
+  | "admission_entry"
+  | "admission_other"
+  | "receipt_entry"
+  | "receipt_events"
+  | "receipt_value"
+  | "receipt_other";
+type ComponentSample = { bytes: number; samples: number; unmeasured: number };
+
 export type WorkerMessageMetric = {
   kind: WorkerMessageKind;
   direction: WorkerMessageDirection;
@@ -29,19 +39,148 @@ export type WorkerMessageMetric = {
   payloadBytes: number;
   payloadBytesByRequestClass?: Record<string, number>;
   unmeasuredMessages: number;
+  payloadComponents?: Record<string, Partial<Record<AuthorityComponent, ComponentSample>>>;
 };
+
+function sampleWorkerAuthorityOperation(requestClass: string | undefined): boolean {
+  return (
+    isMainThread &&
+    normalizeWorkerRequestClass(requestClass).startsWith("session.actor.") &&
+    Math.random() < 1 / 128
+  );
+}
+
+export function recordWorkerAuthorityMessage(
+  message: Record<string, unknown> | undefined,
+  requestClass: string | undefined,
+  sampled = sampleWorkerAuthorityOperation(requestClass),
+): boolean {
+  recordWorkerMessage(
+    message?.kind === "sqlite-database-admissions" ? "admission" : "authority",
+    "from_worker",
+    typeof message?.payloadBytes === "number" ? message.payloadBytes : undefined,
+    requestClass,
+    sampled ? message : undefined,
+  );
+  return sampled;
+}
+
+function withoutField(value: unknown, field: string): unknown {
+  if (!isRecord(value) || !Object.hasOwn(value, field)) {
+    return value;
+  }
+  const copy = { ...value };
+  delete copy[field];
+  return copy;
+}
+
+function recordAuthorityPayload(
+  counter: WorkerMessageMetric,
+  message: Record<string, unknown>,
+  requestClass: string | undefined,
+): void {
+  const label = normalizeWorkerRequestClass(requestClass);
+  if (!label.startsWith("session.actor.")) {
+    return;
+  }
+  const committed =
+    message.kind === "native-settlement" && isRecord(message.settlement)
+      ? message.settlement.committed
+      : message.committed;
+  const receipt = isRecord(committed);
+  if (!receipt && !Object.hasOwn(message, "facts")) {
+    return;
+  }
+  const components: AuthorityComponent[] = receipt
+    ? ["receipt_entry", "receipt_events", "receipt_value", "receipt_other"]
+    : ["admission_entry", "admission_other"];
+  const totals = ((counter.payloadComponents ??= {})[label] ??= {});
+  let bytes: number[] | undefined;
+  let total =
+    receipt && typeof message.payloadBytes === "number" ? message.payloadBytes : undefined;
+  try {
+    const facts = receipt ? committed.facts : message.facts;
+    total ??= serialize(facts).byteLength;
+    if (receipt && isRecord(facts) && isRecord(facts.receipt)) {
+      const strippedReceipt: Record<string, unknown> = {
+        ...facts.receipt,
+        postimage: withoutField(facts.receipt.postimage, "entry"),
+      };
+      delete strippedReceipt.entryMetadata;
+      const noEntries = {
+        ...facts,
+        receipt: strippedReceipt,
+      };
+      const afterEntries = Math.min(total, serialize(noEntries).byteLength);
+      const noEvents = {
+        ...noEntries,
+        receipt: {
+          ...noEntries.receipt,
+          transcript: withoutField(
+            withoutField(facts.receipt.transcript, "appendedEvents"),
+            "authorityReceipts",
+          ),
+        },
+      };
+      const afterEvents = Math.min(afterEntries, serialize(noEvents).byteLength);
+      const other = Math.min(
+        afterEvents,
+        serialize({
+          ...noEvents,
+          value: undefined,
+          receipt: {
+            ...noEvents.receipt,
+            transcript: withoutField(noEvents.receipt.transcript, "append"),
+          },
+        }).byteLength,
+      );
+      bytes = [total - afterEntries, afterEntries - afterEvents, afterEvents - other, other];
+    } else if (
+      !receipt &&
+      isRecord(facts) &&
+      isRecord(facts.publication) &&
+      facts.publication.kind === "session-actor-admission"
+    ) {
+      const other = serialize({
+        ...facts,
+        publication: {
+          ...facts.publication,
+          snapshot: withoutField(facts.publication.snapshot, "entry"),
+        },
+      }).byteLength;
+      bytes = [total - other, other];
+    } else {
+      bytes = receipt ? [0, 0, 0, total] : [0, total];
+    }
+    if (bytes.some((value) => value < 0)) {
+      bytes = undefined;
+    }
+  } catch {}
+  for (const [index, component] of components.entries()) {
+    const sample = (totals[component] ??= { bytes: 0, samples: 0, unmeasured: 0 });
+    if (bytes) {
+      sample.bytes += bytes[index] ?? 0;
+      sample.samples++;
+    } else {
+      sample.unmeasured++;
+      if (component === "receipt_other" && total !== undefined) {
+        sample.bytes += total;
+      }
+    }
+  }
+}
 
 const counters = resolveGlobalSingleton(
   Symbol.for("openclaw.workerMessageMetrics"),
   () => new Map<WorkerMessageKind, Partial<Record<WorkerMessageDirection, WorkerMessageMetric>>>(),
 );
 
-/** The main endpoint counts each crossing once, using byte lengths already known by its owner. */
 export function recordWorkerMessage(
   kind: WorkerMessageKind,
   direction: WorkerMessageDirection,
   payloadBytes?: number,
   requestClass?: string,
+  sampledAuthorityMessage?: Record<string, unknown>,
 ): void {
   if (!isMainThread) {
     return;
@@ -69,9 +208,11 @@ export function recordWorkerMessage(
       classes[label] = (classes[label] ?? 0) + payloadBytes;
     }
   }
+  if (sampledAuthorityMessage && kind === "authority" && direction === "from_worker") {
+    recordAuthorityPayload(counter, sampledAuthorityMessage, requestClass);
+  }
 }
 
-/** Process-lifetime totals survive worker retirement and Gateway restarts in the same process. */
 export function getWorkerMessageMetrics(): WorkerMessageMetric[] {
   return [...counters.values()].flatMap((directions) =>
     Object.values(directions).map((counter) =>
@@ -80,6 +221,9 @@ export function getWorkerMessageMetrics(): WorkerMessageMetric[] {
         counter,
         counter.payloadBytesByRequestClass
           ? { payloadBytesByRequestClass: Object.assign({}, counter.payloadBytesByRequestClass) }
+          : undefined,
+        counter.payloadComponents
+          ? { payloadComponents: structuredClone(counter.payloadComponents) }
           : undefined,
       ),
     ),
@@ -97,11 +241,9 @@ function dataProperty(message: Record<string, unknown>, key: string): unknown {
 function messageBody(message: unknown): unknown {
   const data = messageData(message);
   const type = data && dataProperty(data, "type");
-  // Retained workers relay these envelopes through the native lifetime owner.
   return data && (type === "post" || type === "message") ? dataProperty(data, "value") : message;
 }
 
-/** Known payload bytes only: no serialization, graph traversal, or envelope estimate. */
 export function workerMessagePayloadBytes(message: unknown): number | undefined {
   if (!isMainThread) {
     return undefined;
@@ -124,7 +266,6 @@ export function workerMessagePayloadBytes(message: unknown): number | undefined 
       data && dataProperty(data, "type") === "open" ? dataProperty(data, "preparation") : undefined;
     return value.byteLength + (ArrayBuffer.isView(preparation) ? preparation.byteLength : 0);
   }
-  // UTF-16 storage is an O(1) approximation; UTF-8 byteLength would scan the string.
   if (typeof value === "string") {
     return value.length * 2;
   }
@@ -210,7 +351,6 @@ function messageKind(message: unknown, fallback: WorkerMessageKind): WorkerMessa
   return dataProperty(body, "closeResource") === true ? "resource" : fallback;
 }
 
-/** Observe each native boundary once; null preserves a prepared unknown byte count. */
 export function observeWorkerMessage(
   message: unknown,
   direction: "to_worker" | "from_worker",
@@ -228,7 +368,6 @@ export function observeWorkerMessage(
   }
 }
 
-/** Inspect instrumentation safety without invoking foreign worker accessors. */
 export function canObserveWorkerMessages(worker: Worker): boolean {
   if (!Object.isExtensible(worker)) {
     return false;

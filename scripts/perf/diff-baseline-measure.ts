@@ -1,12 +1,3 @@
-// Measure the uncached diff owner against a synthetic history-diff fixture:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/diff-baseline-measure.ts \
-//   --state-dir <team-shape-dir> --iterations 2000
-// Seed with team-shape-fixture.ts, then history-diff-measure.ts --seed first.
-// Run on each revision. --allocations selects a separate sampled allocation pass;
-// its timings are diagnostic only. Real RPC proof uses history-diff-measure.ts
-// --scenario diff-uncommitted-full --dirty-baseline (at seed time) --mutate.
-// --source <saved-session-diff.runtime.ts> substitutes only that owner for
-// alternating baseline/candidate samples; its relative imports remain unchanged.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -17,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -87,12 +78,7 @@ try {
   }
   global.gc();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const cpuBefore = process.cpuUsage();
   const samples: number[] = [];

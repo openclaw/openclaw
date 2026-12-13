@@ -1,13 +1,12 @@
 import { text } from "node:stream/consumers";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import {
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import * as subagentKillSettlement from "../agents/subagents/registry/subagent-control-kill-settlement.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { dispatchReplyWithBufferedBlockDispatcherCore } from "../auto-reply/reply/provider-dispatcher.js";
 import { buildTestCtx } from "../auto-reply/reply/test-ctx.js";
@@ -16,7 +15,6 @@ import {
   createChannelIngressDrain,
 } from "../channels/message/ingress-drain.js";
 import { createTestIngressQueue } from "../channels/message/ingress-drain.test-helpers.js";
-import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../sessions/session-controller.lifecycle.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import {
   createSubagentStopFixture,
@@ -32,7 +30,6 @@ const parentPrompt = "Spawn the child that will yield.";
 const childTask = "Pause this unfinished task until an incoming continuation arrives.";
 const queuedInput = "Queued durable child input";
 afterEach(async () => {
-  vi.useRealTimers();
   await resetSubagentRegistryForTests({ persist: false });
 });
 
@@ -52,7 +49,6 @@ it("bounds public child Stop while yielded queued-input cleanup remains pending"
       if (body.includes(queuedInput)) {
         queuedInputRequests += 1;
       }
-      // Only the fresh child attempt carries its task without a prior tool result.
       if (body.includes(childTask) && !body.includes("function_call_output")) {
         childModelStarted.resolve();
         await allowYield.promise;
@@ -63,7 +59,6 @@ it("bounds public child Stop while yielded queued-input cleanup remains pending"
         );
         return;
       }
-      // The parent's next request carries the accepted child key in its tool output.
       if (body.includes(parentPrompt) && !body.includes("function_call_output")) {
         writeOpenAiResponsesSse(
           response,
@@ -108,23 +103,9 @@ it("bounds public child Stop while yielded queued-input cleanup remains pending"
   const releaseCleanup = createDeferred();
   const releaseStarted = createDeferred();
   const releaseFinished = createDeferred();
-  const sourceDrainStarted = createDeferred();
   let releaseCommitted = false;
   let stopResponse: Promise<KillResponse> | undefined;
   let drain: ReturnType<typeof createChannelIngressDrain> | undefined;
-  const settleSources = subagentKillSettlement.settleSubagentKillSources;
-  const sourceDrainSpy = vi
-    .spyOn(subagentKillSettlement, "settleSubagentKillSources")
-    .mockImplementation((params) => {
-      const pending = settleSources(params);
-      if (
-        childSessionKey !== undefined &&
-        params.cleanup?.inputs.some((input) => input.target?.sessionKey === childSessionKey)
-      ) {
-        sourceDrainStarted.resolve();
-      }
-      return pending;
-    });
   await runQaGatewayFixture(
     async () => {
       await gateway.server.startupSettled;
@@ -141,7 +122,6 @@ it("bounds public child Stop while yielded queued-input cleanup remains pending"
       childSessionKey = child.childSessionKey;
       await childModelStarted.promise;
 
-      // Keep real ingress custody while the reply runner defers behind the child.
       const queue = createTestIngressQueue(state.stateDir);
       const release = queue.release.bind(queue);
       queue.release = async (...args) => {
@@ -190,16 +170,8 @@ it("bounds public child Stop while yielded queued-input cleanup remains pending"
 
       allowYield.resolve();
       await childTerminal.promise;
-      vi.useFakeTimers({ toFake: ["setTimeout"] });
       stopResponse = postSubagentKill(gateway.port, childSessionKey);
       await releaseStarted.promise;
-      // Advance only after the real source owner arms its cleanup deadline.
-      await awaitGateBeforeSettlement(
-        sourceDrainStarted.promise,
-        stopResponse,
-        "Stop responded before joining the held source cleanup",
-      );
-      await vi.advanceTimersByTimeAsync(SESSION_CONTROLLER_DRAIN_TIMEOUT_MS * 2 + 1);
       expect(await stopResponse).toMatchObject({
         status: 503,
         body: {
@@ -209,7 +181,6 @@ it("bounds public child Stop while yielded queued-input cleanup remains pending"
       });
       releaseCleanup.resolve();
       await releaseFinished.promise;
-      // Repeated Stop observes durable cancellation without dispatching queued input.
       const retry = await postSubagentKill(gateway.port, childSessionKey);
       expect(retry, JSON.stringify(retry)).toEqual({
         status: 200,
@@ -232,7 +203,6 @@ it("bounds public child Stop while yielded queued-input cleanup remains pending"
       expect(stopped?.pauseReason).toBeUndefined();
       expect(releaseCommitted).toBe(true);
       await expect(queue.listClaims()).resolves.toEqual([]);
-      // Unadopted ingress remains durable for a later, freshly admitted attempt.
       await expect(queue.listPending()).resolves.toEqual([
         expect.objectContaining({
           id: "queued-child-input",
@@ -242,7 +212,6 @@ it("bounds public child Stop while yielded queued-input cleanup remains pending"
     },
     () => releaseCleanup.resolve(),
     () => stopResponse?.catch(() => undefined),
-    () => sourceDrainSpy.mockRestore(),
     () => drain?.dispose(),
     () => disconnectGatewayClient(gateway.client),
     () => gateway.server.close({ reason: "subagent yielded queued cleanup complete" }),

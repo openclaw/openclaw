@@ -2,34 +2,33 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import pMap from "p-map";
 import type { ActiveMediaModel } from "../../packages/media-understanding-common/src/active-model.js";
 import {
+  applyAttachmentMarkerBudget,
+  type AttachmentContextBlock,
   formatAudioTranscripts,
   formatMediaUnderstandingBody,
+  renderMediaAttachmentDisposition,
 } from "../../packages/media-understanding-common/src/format.js";
+import type {
+  MediaUnderstandingCapability,
+  MediaUnderstandingDecision,
+  MediaUnderstandingOutput,
+} from "../../packages/media-understanding-common/src/types.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
+import { normalizeMediaFacts } from "../media/media-facts.js";
 import { resolveAttachmentKind } from "./attachments.normalize.js";
 import { selectAttachments } from "./attachments.select.js";
 import { DEFAULT_ECHO_TRANSCRIPT_FORMAT, sendTranscriptEcho } from "./echo-transcript.js";
 import type { ExtractedFileImage } from "./extracted-file-images.js";
 import { extractFileContext } from "./file-context.js";
 import { resolveFileExtractionLimits } from "./file-extraction-limits.js";
-import {
-  applyAttachmentMarkerBudget,
-  type AttachmentContextBlock,
-  renderMediaAttachmentDisposition,
-} from "./media-attachment-outcomes.js";
-import type { MediaExecutionContext } from "./provider-execution.js";
+import { assertMediaExecutionCurrent, type MediaExecutionContext } from "./provider-execution.js";
+import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { resolveConcurrency } from "./resolve.js";
 import { createScopedMediaAttachmentCache } from "./runner.attachments.js";
 import { buildProviderRegistry, normalizeMediaAttachments, runCapability } from "./runner.js";
-import type {
-  MediaUnderstandingCapability,
-  MediaUnderstandingDecision,
-  MediaUnderstandingOutput,
-  MediaUnderstandingProvider,
-} from "./types.js";
 
 export type ApplyMediaUnderstandingResult = {
   extractedFileImages: ExtractedFileImage[];
@@ -55,11 +54,8 @@ export async function applyMediaUnderstanding(params: {
   providers?: Record<string, MediaUnderstandingProvider>;
   activeModel?: ActiveMediaModel;
   execution?: MediaExecutionContext;
-  /** Limit utility processing while preserving native image and video inputs. */
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
-  /** Render local paths immediately only when the caller owns the final tool surface. */
   selfServeLocalPaths?: boolean;
-  /** Attachment indexes the caller (ACP) has already resolved into native turn attachments. */
   deliveredImageIndexes?: ReadonlySet<number>;
 }): Promise<ApplyMediaUnderstandingResult> {
   const { ctx, cfg } = params;
@@ -68,10 +64,8 @@ export async function applyMediaUnderstanding(params: {
     .map((value) => normalizeOptionalString(value))
     .find(Boolean);
 
+  const media = normalizeMediaFacts(ctx.media);
   const attachments = normalizeMediaAttachments(ctx);
-  // Built on first read, at most once per turn: the native-vision skip never reads it.
-  // A build failure is memoized and rethrown after the capabilities run, so it still
-  // reaches the caller's raw-content fallback instead of per-capability failures.
   let builtProviderRegistry: ReturnType<typeof buildProviderRegistry> | undefined;
   let providerRegistryError: { error: unknown } | undefined;
   const providerRegistry = (): ReturnType<typeof buildProviderRegistry> => {
@@ -126,7 +120,6 @@ export async function applyMediaUnderstanding(params: {
               capability,
               outcome: "failed" as const,
               attachments: [],
-              // Dropped attachments were never attempted; only selected ones failed.
               attachmentDispositions: Object.fromEntries([
                 ...selection.selected.map(
                   ({ index }) => [index, { kind: "failed" as const }] as const,
@@ -161,9 +154,6 @@ export async function applyMediaUnderstanding(params: {
         audioOutputsByAttachmentIndex.set(output.attachmentIndex, output);
         audioAttachmentIndexes.add(output.attachmentIndex);
       }
-      // Capability results retain image/audio/video order. Project audio in the
-      // runner's selected order so placeholders honor attachments.prefer and
-      // stay before video even when every audio attachment was too small.
       for (const attachment of entry.decision.attachments) {
         const output = audioOutputsByAttachmentIndex.get(attachment.attachmentIndex);
         if (output) {
@@ -198,13 +188,15 @@ export async function applyMediaUnderstanding(params: {
           ctx.CommandBody = transcript;
           ctx.RawBody = transcript;
         }
-        // Echo transcript back to chat before agent processing, if configured.
         const audioCfg = cfg.tools?.media?.audio;
-        if (audioCfg?.echoTranscript && transcript) {
+        const echoTranscript = formatAudioTranscripts(
+          audioOutputs.filter((output) => media[output.attachmentIndex]?.source !== "quote"),
+        );
+        if (audioCfg?.echoTranscript && echoTranscript) {
           await sendTranscriptEcho({
             ctx,
             cfg,
-            transcript,
+            transcript: echoTranscript,
             format: audioCfg.echoFormat ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT,
           });
         }
@@ -214,9 +206,6 @@ export async function applyMediaUnderstanding(params: {
       }
       ctx.MediaUnderstanding = [...(ctx.MediaUnderstanding ?? []), ...outputs];
     }
-    // Only skip file extraction for attachments that have a real (non-synthetic)
-    // audio transcription. Synthetic placeholders should not prevent file extraction
-    // for tiny audio-MIME files that could be recovered as text via forcedTextMime.
     const fileContext =
       params.processingMode === "audio-only"
         ? { blocks: [], images: [], localPathSelfServeUpgrades: [] }
@@ -227,12 +216,12 @@ export async function applyMediaUnderstanding(params: {
             limits: resolveFileExtractionLimits(cfg),
             skipAttachmentIndexes:
               audioAttachmentIndexes.size > 0 ? audioAttachmentIndexes : undefined,
-            // Placement is the caller's fact. Absent an authoritative host-readable
-            // placement, suppress — a wrong path is worse than the plain marker (#122411).
             selfServePathsEnabled: params.selfServeLocalPaths === true,
+            signal: params.execution?.signal,
+            assertCurrent: params.execution
+              ? () => assertMediaExecutionCurrent(params.execution)
+              : undefined,
           });
-    // Only processed capabilities have decisions, so audio-only runs cannot
-    // add markers for image/video inputs still owned by the native harness.
     const processedCapabilities = new Set(decisions.map((decision) => decision.capability));
     const markerDecisions = ctx.MediaUnderstandingDecisions ?? [];
     const deliveredImageIndexes = params.deliveredImageIndexes;
@@ -245,12 +234,9 @@ export async function applyMediaUnderstanding(params: {
       ) {
         return [];
       }
-      // The ACP caller resolved these exact indexes into native turn attachments;
-      // a marker would falsely claim non-delivery. Unresolved images keep theirs.
       if (capability === "image" && deliveredImageIndexes?.has(attachment.index)) {
         return [];
       }
-      // A later pass can consume preflight selection without recording new dispositions.
       const decision = markerDecisions.findLast(
         (candidate) =>
           candidate.capability === capability &&
@@ -260,11 +246,6 @@ export async function applyMediaUnderstanding(params: {
         return [];
       }
       const disposition = decision.attachmentDispositions?.[attachment.index];
-      // Vision-capable model → the reply runtime hydrates images natively; an
-      // absence-of-processing marker would contradict what the model sees.
-      // Recorded per-attachment failures stay visible — they are authoritative
-      // regardless of native delivery. Partial/failed native hydration remains
-      // unexplainable at this frozen-prompt stage (#122101).
       if (
         capability === "image" &&
         decision.nativeVisionActive !== false &&
@@ -278,17 +259,22 @@ export async function applyMediaUnderstanding(params: {
     const contextBlocks = applyAttachmentMarkerBudget([...fileContext.blocks, ...mediaMarkers]);
     if (outputs.length > 0 || contextBlocks.length > 0) {
       const fileSuffix = contextBlocks.length > 0 ? contextBlocks.join("\n\n").trim() : undefined;
-      const enrich = (body?: string) => {
+      const enrich = (body?: string, suffix = fileSuffix) => {
         const formatted = formatMediaUnderstandingBody({ body, outputs });
-        if (fileSuffix === undefined) {
+        if (!suffix) {
           return formatted;
         }
         const base = typeof formatted === "string" ? formatted.trim() : "";
-        return base ? `${base}\n\n${fileSuffix}`.trim() : fileSuffix;
+        return base ? `${base}\n\n${suffix}`.trim() : suffix;
       };
-      // Channels may carry preflight transcripts only in prepared agent text.
-      // Enrich that base before changing the separate transport envelope.
-      ctx.agentText = enrich(ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body);
+      const agentBody = ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body;
+      if (mediaMarkers.length > 0) {
+        ctx.MediaUnderstandingTranscriptText = enrich(
+          ctx.MediaUnderstandingTranscriptText ?? agentBody,
+          applyAttachmentMarkerBudget(fileContext.blocks).join("\n\n"),
+        );
+      }
+      ctx.agentText = enrich(agentBody);
       ctx.Body = enrich(ctx.Body);
       finalizeInboundContext(ctx, { forceBodyForCommands: true });
     }

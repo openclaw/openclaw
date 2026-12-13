@@ -60,7 +60,6 @@ let server: ControlUiE2eProductionServer;
 async function stageBuildB(destination: string): Promise<void> {
   await rm(destination, { force: true, recursive: true });
   try {
-    // Rollback preserves build B for the next case; only the terminal case modifies its worker.
     await cp(outDir, destination, { recursive: true, dereference: true });
     await refreshProductionControlUiE2e(destination, buildB);
   } catch (error) {
@@ -98,24 +97,18 @@ async function readBuildCacheName(buildId: string, buildDir = outDir): Promise<s
   ) {
     throw new Error(`Staged service worker has no offline boot digest for ${buildId}`);
   }
-  // The same build ID can name different boot graphs; never infer this from an arbitrary cache.
   return `openclaw-control-${buildId}-${manifest.id}`;
 }
 
 async function prepareOnlineLoopback(page: Page): Promise<void> {
-  // Upgrade scenarios need the boot cache, not unrelated deferred offline downloads.
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "connection", {
       configurable: true,
       value: Object.assign(new EventTarget(), { saveData: true, effectiveType: "4g" }),
     });
   });
-  // Network-isolated runners have no external interface, although this fixture
-  // serves HTTP on loopback. Set the browser network state before any navigation.
   if (!useWebKit) {
     const protocol = await page.context().newCDPSession(page);
-    // Chromium clears an all-unthrottled state override. A positive latency
-    // hint keeps the native online override active; this command does not throttle requests.
     await protocol.send("Network.overrideNetworkState", {
       offline: false,
       latency: 1,
@@ -149,7 +142,6 @@ async function createInstallGate(): Promise<InstallGate> {
   });
   const gateServer = createHttpServer((_request, response) => {
     response.setHeader("Access-Control-Allow-Origin", "*");
-    // Worker installation may retry or overlap; release is permanent for this gate.
     if (released) {
       releaseResponse(response);
     } else {
@@ -208,8 +200,6 @@ async function ensureControlledPage(page: Page, pageErrors: string[], expectedBu
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<{ activeState: null; controlled: boolean; error: string }>(
       (resolve) => {
-        // Diagnostics must not await a worker API or fetch before settling the
-        // deadline; either can be the unavailable resource being diagnosed.
         timer = setTimeout(
           () =>
             resolve({
@@ -237,24 +227,15 @@ async function ensureControlledPage(page: Page, pageErrors: string[], expectedBu
     return value.active?.state === "activated";
   });
   if (!registration.controlled) {
-    // Reload once so the freshly activated worker controls the page. The
-    // reload may land on a router deep link like /chat/research; the preview
-    // server mirrors the Gateway's depth-insensitive /assets/ resolution, so
-    // that boots correctly. (A racy replaceState("/") used to canonicalize
-    // the URL here and could interleave with the router's own redirect.)
     await page.reload();
   }
   await page.waitForFunction(() => navigator.serviceWorker?.controller?.state === "activated");
-  // Finish startup's update check before a later build replaces the served files.
-  // Concurrent native update calls can otherwise share the old build's response.
   await page.evaluate(async () => {
     await (await navigator.serviceWorker.ready).update();
   });
 }
 
 async function waitForActiveWorkerBuild(page: Page, expectedBuildId: string): Promise<void> {
-  // Offline storage is optional. Read activation identity through the same native
-  // protocol as foreground recovery, without delivering the missed page events.
   await page.waitForFunction(async (buildId) => {
     const registration = await navigator.serviceWorker.getRegistration();
     const worker = registration?.active;
@@ -271,7 +252,6 @@ async function waitForActiveWorkerBuild(page: Page, expectedBuildId: string): Pr
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const message = await new Promise<{ type?: string; version?: string } | null>((resolve) => {
-        // Match the runtime probe's unavailable-worker bound and release its ports.
         timeout = setTimeout(() => resolve(null), 1_000);
         channel.port1.addEventListener("message", (event) => resolve(event.data), { once: true });
         channel.port1.start();
@@ -343,7 +323,7 @@ describe("Control UI service-worker production update E2E", () => {
       serverBuildId: buildA,
       terminalEnabled: true,
     });
-    const prebuilt = inject("controlUiE2ePrebuiltAssets");
+    const prebuilt = inject("controlUiE2eDeploymentAssets");
     server = prebuilt
       ? await startCopiedProductionControlUiE2eServer(prebuilt.root, outDir, buildA, bootstrap)
       : await startProductionControlUiE2eServer(outDir, buildA, bootstrap);
@@ -383,7 +363,6 @@ describe("Control UI service-worker production update E2E", () => {
       const pageErrors: string[] = [];
       page.on("pageerror", (error) => pageErrors.push(error.message));
       await page.addInitScript(() => {
-        // Model missing one-shot notifications, not fake worker activation or reload.
         for (const type of ["message", "controllerchange"]) {
           navigator.serviceWorker.addEventListener(type, (event) => {
             if (sessionStorage.getItem("test-missed-activation") === "1") {
@@ -463,7 +442,6 @@ describe("Control UI service-worker production update E2E", () => {
         await gateway.setServerBuildId(buildB);
         if (mode === "config") {
           await resume();
-          // The native message round trip must not navigate a dirty settings page.
           await page.waitForTimeout(300);
           expect(await editor.inputValue()).toBe(draft);
           expect((await gateway.getRequests("connect")).at(-1)?.params).toMatchObject({
@@ -477,7 +455,6 @@ describe("Control UI service-worker production update E2E", () => {
         try {
           await resume();
         } catch (error) {
-          // Discard can let the first foreground check reload before this trigger returns.
           if (
             mode !== "config" ||
             !(error instanceof Error) ||
@@ -604,11 +581,7 @@ describe("Control UI service-worker production update E2E", () => {
         .not.toBe("connected");
       await server.replaceBuild(nextOutDir, previousOutDir);
       await rm(previousOutDir, { force: true, recursive: true });
-      // Assets and Gateway identity advance together in a deployment. Publish
-      // build B before a stale lazy chunk can reload and reconnect the document.
       await gateway.setServerBuildId(buildB);
-      // The production preview serves static files directly instead of applying
-      // the Gateway's deep-link canonicalization before returning index.html.
       await page.evaluate(() => window.history.replaceState(window.history.state, "", "/"));
       const reloaded = page.waitForEvent("domcontentloaded");
       await gateway.setOnline(true);
@@ -664,8 +637,6 @@ describe("Control UI service-worker production update E2E", () => {
           }),
         )
         .toEqual({ agentId: "research", available: true, open: true });
-      // Panel visibility precedes asynchronous terminal boot and RPC dispatch.
-      // Observe the request and finish its intent before counting exactly once.
       await expect.poll(getTerminalAttaches).toHaveLength(1);
       await expect
         .poll(() => page.evaluate(() => sessionStorage.getItem("openclaw.terminal.actions.v1")))
@@ -726,8 +697,6 @@ describe("Control UI service-worker production update E2E", () => {
         });
       }
     } catch (error) {
-      // Boot/readiness stalls otherwise fail as all-null poll snapshots with
-      // no CI evidence; capture page state before the context closes.
       if (error instanceof Error) {
         await captureControlUiE2eFailureDiagnostics(page, {
           error,

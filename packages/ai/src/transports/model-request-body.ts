@@ -1,8 +1,27 @@
 const REQUEST_BODY = Symbol("modelRequestBody");
+const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
+
+export function markModelPayloadObserver<T extends object>(
+  observer: T,
+  wrapped?: object,
+  isObserver?: () => boolean,
+): T {
+  payloadObservers.set(observer, { wrapped, isObserver });
+  return observer;
+}
+
+export function hasMutableModelPayloadHook(hook: object | undefined): boolean {
+  if (hook === undefined) {
+    return false;
+  }
+  const observer = payloadObservers.get(hook);
+  return (
+    !observer || observer.isObserver?.() === false || hasMutableModelPayloadHook(observer.wrapped)
+  );
+}
 
 export type EncodedModelRequestBody = { body: Uint8Array<ArrayBuffer>; stream: boolean };
 
-/** A slice of JSON.stringify output; only keys need decoding to inspect its shape. */
 class ModelRequestJson {
   readonly json: string;
 
@@ -67,14 +86,19 @@ class ModelRequestJson {
     return this.json.length;
   }
 }
+type FinalizeModelRequestPayload = (payload: unknown) => unknown;
+
 type ModelRequestBodyState = {
   enabled?: boolean;
+  hasFinalPolicy?: boolean;
   reportsBytes?: boolean;
-  encode?: (payload: unknown) => Promise<EncodedModelRequestBody>;
+  encode?: (
+    payload: unknown,
+    finalizePayload?: FinalizeModelRequestPayload,
+  ) => Promise<EncodedModelRequestBody>;
   onBytes?: (bytes: number) => void;
 };
 
-/** Call-local state survives option spreads; no payload is cached across requests. */
 export function modelRequestBodyState(
   options: object,
   inheritFrom?: object,
@@ -87,7 +111,6 @@ export function modelRequestBodyState(
   return state;
 }
 
-/** Observe JSON fetch bodies without opting into host-owned request encoding. */
 export function withModelRequestBodyBytes(
   options: object | undefined,
   fetch: typeof globalThis.fetch,
@@ -99,6 +122,8 @@ export function withModelRequestBodyBytes(
       state.onBytes?.(Buffer.byteLength(init.body, "utf8"));
     } else if (init?.body instanceof Blob) {
       state.onBytes?.(init.body.size);
+    } else if (init?.body instanceof Uint8Array) {
+      state.onBytes?.(init.body.byteLength);
     }
     return fetch(input, init);
   };
@@ -119,7 +144,6 @@ export function serializeModelRequestBody(
       }
     }
   }
-  // Only detached observers need a second graph. The immutable JSON owns wire facts.
   if (onSerializedPayload) {
     onSerializedPayload(json === undefined ? undefined : JSON.parse(json));
   }
@@ -140,13 +164,57 @@ export function encodedModelRequestBodyStream(body: unknown): boolean | undefine
   return typeof body === "object" && body !== null ? encodedBodyStreams.get(body) : undefined;
 }
 
-/** SDK RequestOptions.body overrides encoding while the original params retain stream metadata. */
-export function prepareModelRequestBody(options: object | undefined) {
+export function prepareFinalModelRequestJson(
+  options: object | undefined,
+  finalizePayload?: FinalizeModelRequestPayload,
+) {
+  if (!finalizePayload && (!options || !modelRequestBodyState(options).hasFinalPolicy)) {
+    return undefined;
+  }
+  const encode = prepareModelRequestBody(options, finalizePayload);
+  return async (wireJson: string): Promise<Uint8Array<ArrayBuffer>> =>
+    (await encode(JSON.parse(wireJson))).body;
+}
+
+export function prepareModelRequestBody(
+  options: object | undefined,
+  finalizePayload?: FinalizeModelRequestPayload,
+) {
   const state = options ? modelRequestBodyState(options) : {};
   state.enabled = true;
   return async (payload: unknown) => {
-    const encoded = state.encode ? await state.encode(payload) : serializeModelRequestBody(payload);
-    // The encoder owns these bytes; Fetch snapshots them for each retry/redirect.
+    let calls = 0;
+    let active = true;
+    let failed = false;
+    let failure: unknown;
+    const finalize = finalizePayload
+      ? (value: unknown) => {
+          if (!active || ++calls !== 1) {
+            throw new Error("Model request finalizer must run exactly once before encoding");
+          }
+          try {
+            return finalizePayload(value);
+          } catch (error) {
+            failed = true;
+            failure = error;
+            throw error;
+          }
+        }
+      : undefined;
+    let encoded: EncodedModelRequestBody;
+    try {
+      encoded = state.encode
+        ? await state.encode(payload, finalize)
+        : serializeModelRequestBody(finalize ? finalize(payload) : payload);
+      if (failed) {
+        throw failure;
+      }
+      if (finalize && calls !== 1) {
+        throw new Error("Model request encoder did not apply its finalizer");
+      }
+    } finally {
+      active = false;
+    }
     const body = encoded.body;
     state.onBytes?.(body.byteLength);
     markEncodedModelRequestBody(body, encoded.stream);

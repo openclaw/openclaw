@@ -1,4 +1,4 @@
-/** Gateway lifecycle and cron hook contracts shared by plugin hosts and consumers. */
+import type { AgentTerminalSnapshot } from "../agents/agent-terminal-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 export type PluginHookGatewayContext = {
@@ -6,12 +6,10 @@ export type PluginHookGatewayContext = {
   config?: OpenClawConfig;
   workspaceDir?: string;
   getCron?: () => PluginHookGatewayCronService | undefined;
-  /** In gateway_start, aborts at drain to stop producers; gateway_stop owns resource disposal. */
   abortSignal?: AbortSignal;
 };
 
 export type PluginHookCronReconciledContext = PluginHookGatewayContext & {
-  /** Aborts when this exact scheduler snapshot is superseded or the Gateway closes. */
   abortSignal: AbortSignal;
 };
 
@@ -63,7 +61,6 @@ type PluginHookGatewayCronJobState = {
 export type PluginHookGatewayCronJob = {
   id: string;
   declarationKey?: string;
-  /** Agent id that owns this cron job. */
   agentId?: string;
   name?: string;
   description?: string;
@@ -115,12 +112,11 @@ export type PluginHookGatewayCronJob = {
 };
 
 export type PluginHookCronChangedEvent = {
+  agentTerminal?: AgentTerminalSnapshot;
   action: "added" | "updated" | "removed" | "started" | "finished" | "scheduled";
   jobId: string;
   job?: PluginHookGatewayCronJob;
-  /** Top-level session target for downstream routing (mirrors job.sessionTarget). */
   sessionTarget?: string;
-  /** Agent id that owns this cron job (mirrors job.agentId). */
   agentId?: string;
   runAtMs?: number;
   durationMs?: number;
@@ -165,7 +161,6 @@ type PluginHookGatewayCronRemoveResult = {
 };
 
 export type PluginHookGatewayCronService = {
-  /** Effective automatic scheduling state; older hosts may omit this observation. */
   isEnabled?: () => Promise<boolean>;
   list: (opts?: { includeDisabled?: boolean }) => Promise<PluginHookGatewayCronJob[]>;
   add: (input: PluginHookGatewayCronCreateInput) => Promise<unknown>;

@@ -84,8 +84,10 @@ it.each([
   expect(commandMock).not.toHaveBeenCalled();
 });
 
-it("applies shared media scope rules to link message context", async () => {
-  const match = { channel: "slack", chatType: "channel" as const, keyPrefix: "agent:main:" };
+it.each([
+  { channel: "slack", chatType: "channel", keyPrefix: "agent:main:" },
+  { keyPrefix: "slack:" },
+] as const)("applies shared media scope %j before fetching links", async (match) => {
   const { ctx, before, run } = fixture(
     {
       Body: source,
@@ -94,9 +96,7 @@ it("applies shared media scope rules to link message context", async () => {
       SessionKey: "agent:main:slack:channel:C123",
       Surface: "slack",
     },
-    cfg(undefined, {
-      scope: { default: "allow", rules: [{ action: "deny", match }] },
-    }),
+    cfg(undefined, { scope: { default: "allow", rules: [{ action: "deny", match }] } }),
   );
   await run();
 
@@ -173,6 +173,24 @@ it.each([
     expect(JSON.stringify(log.mock.calls)).not.toContain(body);
   },
 );
+
+it("keeps link enrichment in the video transcript without copying the model-only notice", async () => {
+  const caption = `Review this clip: ${source}`;
+  const notice = "[Video attachment not analyzed: no video-understanding model is configured]";
+  const modelText = `${caption}\n\n${notice}`;
+  mockGuardedFetch();
+  mockCommand("Page summary");
+  const { ctx, run } = fixture({
+    Body: modelText,
+    agentText: modelText,
+    RawBody: caption,
+    MediaUnderstandingTranscriptText: caption,
+  });
+  await run();
+  expect(ctx.agentText).toBe(`${modelText}\n\nPage summary`);
+  expect(ctx.MediaUnderstandingTranscriptText).toBe(`${caption}\n\nPage summary`);
+  expect(ctx.RawBody).toBe(caption);
+});
 
 it("cancellation overrides successful exit without fallback or context changes", async () => {
   const { ctx, before, controller, run } = fixture(

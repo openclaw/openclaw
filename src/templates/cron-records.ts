@@ -15,6 +15,7 @@ export type PersistedTemplateCronRef = {
   manifestId: string;
   declarationKey: string;
   schedulerJobId?: string;
+  nativeOwnership?: { ownerProfileId: string | undefined };
   status: "pending" | "complete" | "failed" | "removed";
   job: TemplateCronJob | { automation: CronJobCreate };
   error?: string;

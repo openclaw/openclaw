@@ -1,8 +1,5 @@
-import type {
-  DecisionBatchV2,
-  DecisionAnswerV2,
-  DecisionOutcomeV2,
-} from "../../../decisions/types-v2.js";
+import type { DecisionOutcomeV2 } from "../../../decisions/host-outcomes.js";
+import type { DecisionBatchV2, DecisionAnswerV2 } from "../../../decisions/types-v2.js";
 
 export const DECISION_TOOL_PREFILTER_RUBRIC_VERSION = "10";
 export const DECISION_TOOL_PREFILTER_THRESHOLD = 0.35;
@@ -54,8 +51,6 @@ export function projectDecisionToolPrefilter(
   const answers = outcome.status === "ok" ? outcome.result.answers : undefined;
   const missingContext = answers?.missing_request_context;
   const needsTools = answers?.next_response_needs_tools;
-  // Independent yes/no probabilities, not degrees or an extra confidence score.
-  // A strong no to both is required; absent, uncertain, or affirmative answers retain tools.
   if (!isStrongNo(missingContext, threshold)) {
     return {
       shouldPruneTools: false,

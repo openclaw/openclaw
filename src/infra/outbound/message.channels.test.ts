@@ -1,5 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
+import {
+  GatewayProtocolRequestError,
+  GatewayProtocolRequestTimeoutError,
+  retainGatewayResponsePayload,
+} from "../../../packages/gateway-client/src/protocol-request.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { notifyPairingApproved } from "../../channels/plugins/pairing.js";
 import type { ChannelOutboundAdapter, ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -294,6 +298,46 @@ function setDemoPollRegistry(outboundOptions: Parameters<typeof createDemoAliasO
   );
 }
 
+it("preserves suppression from a Gateway-backed send without inventing delivery", async () => {
+  const sendText = vi.fn();
+  registerPlugin("threadchat", { deliveryMode: "gateway", sendText });
+  const error = new GatewayProtocolRequestError({
+    code: "INVALID_REQUEST",
+    message: "Message was suppressed by a message_sending hook.",
+    retryable: false,
+    details: {
+      deliveryStatus: "suppressed",
+      suppressionReason: "cancelled_by_message_sending_hook",
+    },
+  });
+  retainGatewayResponsePayload(error, undefined);
+  callGatewayMock.mockRejectedValueOnce(error);
+
+  const result = await sendThreadMessage();
+
+  expect(result).toMatchObject({
+    via: "gateway",
+    deliveryStatus: "suppressed",
+    suppressionReason: "cancelled_by_message_sending_hook",
+  });
+  expect(result.result).toBeUndefined();
+  expect(callGatewayMock).toHaveBeenCalledTimes(1);
+  expect(sendText).not.toHaveBeenCalled();
+});
+
+it("preserves unrelated Gateway send failures", async () => {
+  registerPlugin("threadchat", { deliveryMode: "gateway", sendText: vi.fn() });
+  const error = new GatewayProtocolRequestError({
+    code: "UNAVAILABLE",
+    message: "Error: No delivery result",
+  });
+  retainGatewayResponsePayload(error, undefined);
+  callGatewayMock.mockRejectedValueOnce(error);
+
+  await expect(sendThreadMessage()).rejects.toBe(error);
+  expect(callGatewayMock).toHaveBeenCalledTimes(1);
+});
+
 describe("sendPoll channel normalization", () => {
   it.each(["send", "poll"] as const)(
     "keeps hosted %s delivery on its bound Gateway",
@@ -344,7 +388,6 @@ describe("sendPoll channel normalization", () => {
     };
     const request = vi
       .spyOn(gateway, "request")
-      // The upload outlives the caller's timer, but the Gateway keeps sending.
       .mockRejectedValueOnce(
         new GatewayProtocolRequestTimeoutError({
           method: "send",
@@ -403,7 +446,6 @@ describe("sendPoll channel normalization", () => {
         idempotencyKey: "slow-upload",
       });
 
-      // A send that never reached the Gateway cannot be joined; retrying would deliver anew.
       if (requestDispatched) {
         await expect(sending).resolves.toMatchObject({ result: { messageId: "late" } });
       } else {

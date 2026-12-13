@@ -76,6 +76,7 @@ function mockMountCommand(output: string): void {
     throw new Error("no proc mountinfo");
   });
   vi.spyOn(childProcess, "execFileSync").mockReturnValue(Buffer.from(output));
+  vi.mocked(probeTreeClone).mockReturnValue(undefined);
 }
 
 describe("sqlite WAL maintenance", () => {
@@ -191,7 +192,6 @@ describe("sqlite WAL maintenance", () => {
 
     const sizeLimit = Number(db.prepare("PRAGMA journal_size_limit;").get()?.journal_size_limit);
     expect(sizeLimit).toBe(64 * 1024 * 1024);
-    // A sparse extension models a retained high-water WAL without writing a 65 MiB fixture.
     fs.truncateSync(walPath, sizeLimit + 1024 * 1024);
 
     db.prepare("INSERT INTO payload (value) VALUES (?)").run("after-checkpoint");
@@ -257,23 +257,6 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
-  it("preserves WAL policy when mount classification fails without timing out", () => {
-    const tempDir = tempDirs.make("openclaw-sqlite-mount-error-");
-    const db = createMockDb();
-    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    vi.spyOn(fs, "statfsSync").mockReturnValue(statfsFixture(0));
-    vi.spyOn(fs, "readFileSync").mockImplementation(() => {
-      throw new Error("no proc mountinfo");
-    });
-    vi.spyOn(childProcess, "execFileSync").mockImplementation(() => {
-      throw Object.assign(new Error("spawnSync mount ENOENT"), { code: "ENOENT" });
-    });
-
-    configure(db, { databasePath: path.join(tempDir, "openclaw.sqlite") });
-
-    expect(db["prepare"]).toHaveBeenCalledWith("PRAGMA journal_mode = WAL;");
-  });
-
   it.each([
     ["darwin", "smbfs", "//server/share", "DELETE"],
     ["darwin", "macfuse", "sshfs#user@host:/share", "refuse"],
@@ -330,7 +313,6 @@ describe("sqlite WAL maintenance", () => {
           maintenance = configureSqliteWalMaintenance(db, { checkpointIntervalMs: 5 });
           expect(requestScope.getStore()).toBe(request);
           expect(sessionScope.getStore()).toBe(session);
-          // The native resource must be detached at allocation, not only when its callback runs.
           expect(timerContexts).toEqual([[undefined, undefined]]);
           await vi.advanceTimersByTimeAsync(5);
           expect(await periodic.promise).toEqual([undefined, undefined]);

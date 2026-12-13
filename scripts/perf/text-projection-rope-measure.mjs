@@ -1,12 +1,3 @@
-/**
- * Observe V8 string flattening without forcing it. Synthetic text only.
- * node --allow-natives-syntax scripts/perf/text-projection-rope-measure.mjs \
- *   OWNER_SOURCE OUTPUT_DIRECTORY
- * Run with baseline and candidate owner files; all other imports use this checkout.
- * Separate from timing: native probes count observed non-flat -> flat transitions;
- * one heap snapshot per reader records actual cons-string depth, then is deleted.
- * No production instrumentation, native memory access, or forced flatten intrinsic.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -21,7 +12,6 @@ assert(ownerFile && outputDirectory, "OWNER_SOURCE OUTPUT_DIRECTORY required");
 const output = path.resolve(outputDirectory);
 fs.mkdirSync(output, { recursive: true });
 const owner = fs.readFileSync(ownerFile, "utf8");
-// Compile the fixed V8 intrinsic separately from standard module syntax; no external input.
 const flat = compileFunction("return %StringIsFlat(text)", ["text"]);
 const replaceOnce = (source, before, after) => {
   assert.equal(source.split(before).length, 2, `instrumentation anchor: ${before}`);
@@ -200,7 +190,6 @@ for (const reader of [
     const read = before("reader", { output: projected.text });
     if (reader === "paced-continuity") {
       pendingDelta += projected.delta ?? "";
-      // Eight 10ms chunks approximate the production 75ms publication cadence.
       if ((index + 1) % 8 === 0 || index === 699) {
         assert(isLiveTextAppend(published, { snapshot: projected.text, delta: pendingDelta }));
         published = projected.text;
@@ -227,8 +216,6 @@ for (const reader of [
     { ...checkpoint, output: projection.text },
     path.join(output, `${reader}.heapsnapshot`),
   );
-  // The transcript has a separate text owner. Force a source read here as a
-  // conservative downstream-consumer case, not an actual transcript probe.
   const final = before("final", { output: projection.text, sourceReadback: cumulative });
   checksum += JSON.stringify({ text: projection.text }).length;
   checksum += JSON.stringify({

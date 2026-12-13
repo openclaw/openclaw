@@ -6,7 +6,12 @@ import type { TtsAutoMode } from "../../config/types.tts.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import type { CronDeliveryPlan } from "../delivery-plan.js";
-import type { CronJob, CronResolvedDeliveryState, CronRunDiagnostics } from "../types.js";
+import type {
+  CronDeliveryTrace,
+  CronJob,
+  CronResolvedDeliveryState,
+  CronRunDiagnostics,
+} from "../types.js";
 import type { DeliveryTargetResolution } from "./delivery-target.js";
 
 export type SuccessfulCronDeliveryTarget = Extract<DeliveryTargetResolution, { ok: true }>;
@@ -28,11 +33,10 @@ export type DispatchCronDeliveryParams = {
   runStartedAt: number;
   timeoutMs: number;
   resolvedDelivery: DeliveryTargetResolution;
-  /** Preserve prepared intent instead of rereading job configuration after inference. */
   deliveryPlan: CronDeliveryPlan;
   deliveryRequested: boolean;
-  /** Finalizer-owned execution status if delivery cannot recover a presentation warning. */
   undeliveredRunStatus: "ok" | "error";
+  executionReplyAlreadyVisible?: boolean;
   skipDelivery?: NormalizeReplySkipReason;
   spawnOnlyHandoff: boolean;
   sourceDeliveryOutcome: SourceDeliveryOutcome;
@@ -51,12 +55,12 @@ export type CronDeliveryDisposition =
   | { kind: "suppressed" | "pending" }
   | { kind: "error"; error: string; errorKind?: "delivery-target"; delivered?: false };
 
-/** Mutable delivery-dispatch accumulator returned to the isolated cron runner. */
 export type DispatchCronDeliveryState = {
   disposition?: CronDeliveryDisposition;
   deliveryState: CronResolvedDeliveryState;
   delivered?: boolean;
   deliveryAttempted: boolean;
+  deliveryReceipts?: CronDeliveryTrace["receipts"];
   deliveryError?: string;
   deliverySuppressionReason?: NormalizeReplySkipReason;
   summary?: string;

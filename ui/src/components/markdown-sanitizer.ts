@@ -18,12 +18,16 @@ const allowedTags = [
   "h2",
   "h3",
   "h4",
+  "h5",
+  "h6",
   "hr",
   "i",
   "input",
   "li",
   "ol",
   "openclaw-person-reference",
+  "openclaw-markdown-math",
+  "openclaw-template-artwork",
   "p",
   "pre",
   "s",
@@ -56,6 +60,7 @@ const allowedAttrs = [
   "src",
   "alt",
   "data-code",
+  "data-display",
   "data-code-encoding",
   "data-code-highlight",
   "data-file-kind",
@@ -63,6 +68,8 @@ const allowedAttrs = [
   "data-file-path",
   "data-file-document-relative",
   "data-link-favicon-host",
+  "data-template-package",
+  "aria-haspopup",
   "data-session-key",
   "data-session-href",
   "data-table-interactions",
@@ -76,18 +83,22 @@ const sanitizeOptions = {
   ALLOWED_TAGS: allowedTags,
   ALLOWED_ATTR: allowedAttrs,
   ADD_DATA_URI_TAGS: ["img"],
+  CUSTOM_ELEMENT_HANDLING: {
+    tagNameCheck: /^openclaw-markdown-math$/u,
+    attributeNameCheck: /^(?:class|data-display)$/u,
+  },
 };
 const progressSanitizeOptions = {
   ...sanitizeOptions,
   ALLOWED_TAGS: [...allowedTags, "progress"],
   ALLOWED_ATTR: [...allowedAttrs, "value", "max"],
 };
+const fragmentSanitizeOptions = { ...sanitizeOptions, RETURN_DOM_FRAGMENT: true };
+const progressFragmentSanitizeOptions = { ...progressSanitizeOptions, RETURN_DOM_FRAGMENT: true };
 
 const sanitizers = new Map<typeof sanitizeOptions, ReturnType<typeof DOMPurify>>();
 
 const DOCS_ORIGIN = "https://docs.openclaw.ai";
-// Published docs sections win over owner/name syntax in root-relative Markdown.
-// Explicit absolute or mounted app URLs remain available for colliding owner names.
 const DOCS_PLUGIN_SECTIONS = new Set([
   "architecture-internals",
   "codex-harness",
@@ -412,14 +423,22 @@ export function normalizeDocsRootHref(href: string): string {
   }
 }
 
-export function markdownSanitizer(decorate: (node: Element) => void, progressBars = false) {
-  const options = progressBars ? progressSanitizeOptions : sanitizeOptions;
+export function markdownSanitizer(
+  decorate: (node: Element) => void,
+  progressBars = false,
+  returnFragment = false,
+) {
+  const options = returnFragment
+    ? progressBars
+      ? progressFragmentSanitizeOptions
+      : fragmentSanitizeOptions
+    : progressBars
+      ? progressSanitizeOptions
+      : sanitizeOptions;
   const cached = sanitizers.get(options);
   if (cached) {
     return cached;
   }
-  // Persistent configs ignore per-call options; each allowlist owns its instance
-  // so progress markup cannot widen ordinary Markdown or other sanitizer users.
   const sanitizer = DOMPurify(window);
   sanitizer.setConfig(options);
 

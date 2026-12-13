@@ -1,4 +1,3 @@
-/** Completion cannot release an operation while a borrowed producer is still running. */
 export function createReplyOperationExecutionCustody() {
   let retained = 0;
   let completed = false;

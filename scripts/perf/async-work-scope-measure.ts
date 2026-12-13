@@ -1,14 +1,6 @@
-// Owner-only streamed delivery benchmark; run on each source revision with:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/async-work-scope-measure.ts
-// Add --allocations for a separate sampled-allocation pass (never gate its timing).
-// --events 1000000 --stores 24 models long streams inside a populated async frame.
-// --nested-runs measures synchronous callbacks within already-owned work instead.
-// Use a future --start-at epoch (ms) for concurrent, swapped-CPU pairs. Require identical deliveries, detached
-// work ownership and inherited context. Gateway load proof remains separate:
-// use scripts/perf/team-shape-stress.ts against already-built revisions.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import {
@@ -17,6 +9,7 @@ import {
   isAsyncWorkScopeActiveHere,
   runOutsideAsyncWorkScope,
 } from "../../src/shared/async-work-scope.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -80,9 +73,6 @@ function enter(index: number, run: () => Promise<void>): Promise<void> {
     ? emitter.run(run)
     : contexts[index]!.run(index, () => enter(index + 1, run));
 }
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + allocated(child), 0);
-}
 const inspector = new Session();
 try {
   await enter(0, () => stream(10_000));
@@ -94,12 +84,7 @@ try {
     await delay(startAt - Date.now());
   }
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const before = process.threadCpuUsage();
   const started = performance.now();
@@ -118,7 +103,7 @@ try {
       deliveries,
       elapsedMs,
       mainThreadCpuUsPerEvent: (cpu.user + cpu.system) / events,
-      allocatedBytesPerEvent: profile ? allocated(profile.head) / events : undefined,
+      allocatedBytesPerEvent: profile ? sumSampledHeapBytes(profile.head) / events : undefined,
       rss: process.memoryUsage().rss,
       heapUsed: process.memoryUsage().heapUsed,
     }),

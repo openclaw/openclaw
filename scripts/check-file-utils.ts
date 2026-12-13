@@ -1,4 +1,3 @@
-// Check File Utils helper supports OpenClaw script workflows.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,7 +13,6 @@ export const REPO_SCAN_SKIPPED_DIR_NAMES: ReadonlySet<string> = new Set([
   "node_modules",
   "vendor",
 ]);
-// Bound the Git lookup before falling back to direct filesystem traversal.
 const GIT_LS_FILES_TIMEOUT_MS = 30_000;
 const GIT_LS_FILES_MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -79,6 +77,21 @@ export function collectFilesSync(
   return files;
 }
 
+export function isGitWorktreeRoot(directory: string): boolean {
+  try {
+    return (
+      execFileSync("git", ["-C", directory, "rev-parse", "--show-prefix"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 30_000,
+        killSignal: "SIGKILL",
+      }).trim() === ""
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function listRepoFilesSync(
   repoRoot: string,
   options: {
@@ -88,34 +101,35 @@ export function listRepoFilesSync(
   },
 ): string[] {
   const roots = options.roots ?? REPO_SCAN_ROOTS;
-  try {
-    return execFileSync("git", ["-C", repoRoot, "ls-files", "--", ...roots], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: GIT_LS_FILES_TIMEOUT_MS,
-      killSignal: "SIGKILL",
-      maxBuffer: GIT_LS_FILES_MAX_BUFFER,
-    })
-      .split(/\r?\n/u)
-      .filter(Boolean)
-      .map(toPosixPath)
-      .filter(options.includeFile)
-      .toSorted((left, right) => left.localeCompare(right));
-  } catch {
-    return roots
-      .flatMap((root) => {
-        const absoluteRoot = path.join(repoRoot, root);
-        if (!fs.existsSync(absoluteRoot)) {
-          return [];
-        }
-        return collectFilesSync(absoluteRoot, {
-          includeFile: (filePath) =>
-            options.includeFile(toPosixPath(path.relative(repoRoot, filePath))),
-          skipDirNames: options.skipDirNames ?? REPO_SCAN_SKIPPED_DIR_NAMES,
-        }).map((filePath) => toPosixPath(path.relative(repoRoot, filePath)));
+  if (isGitWorktreeRoot(repoRoot)) {
+    try {
+      return execFileSync("git", ["-C", repoRoot, "ls-files", "--", ...roots], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: GIT_LS_FILES_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+        maxBuffer: GIT_LS_FILES_MAX_BUFFER,
       })
-      .toSorted((left, right) => left.localeCompare(right));
+        .split(/\r?\n/u)
+        .filter(Boolean)
+        .map(toPosixPath)
+        .filter(options.includeFile)
+        .toSorted((left, right) => left.localeCompare(right));
+    } catch {}
   }
+  return roots
+    .flatMap((root) => {
+      const absoluteRoot = path.join(repoRoot, root);
+      if (!fs.existsSync(absoluteRoot)) {
+        return [];
+      }
+      return collectFilesSync(absoluteRoot, {
+        includeFile: (filePath) =>
+          options.includeFile(toPosixPath(path.relative(repoRoot, filePath))),
+        skipDirNames: options.skipDirNames ?? REPO_SCAN_SKIPPED_DIR_NAMES,
+      }).map((filePath) => toPosixPath(path.relative(repoRoot, filePath)));
+    })
+    .toSorted((left, right) => left.localeCompare(right));
 }
 
 export function toPosixPath(filePath: string): string {

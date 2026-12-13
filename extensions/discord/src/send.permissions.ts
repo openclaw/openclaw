@@ -1,4 +1,12 @@
-import type { APIChannel, APIGuild, APIGuildMember, APIRole } from "discord-api-types/v10";
+import type {
+  APIChannel,
+  APIGuildForumChannel,
+  APIGuild,
+  APIGuildMember,
+  APIRole,
+  APITextChannel,
+  APIThreadChannel,
+} from "discord-api-types/v10";
 import { ChannelType, PermissionFlagsBits } from "discord-api-types/v10";
 import { isDiscordThreadChannelType } from "./channel-type.js";
 import { resolveDiscordRest } from "./client.js";
@@ -124,9 +132,6 @@ async function resolveChannelPermissionSubject(rest: RequestClient, channel: API
   return channel;
 }
 
-/**
- * Fetch guild-level permissions for a user. This does not include channel-specific overwrites.
- */
 export async function fetchMemberGuildPermissionsDiscord(
   guildId: string,
   userId: string,
@@ -143,7 +148,6 @@ export async function fetchMemberGuildPermissionsDiscord(
     }
     return resolveMemberGuildPermissionBits({ guildId, roles: rolesById(guild), member });
   } catch {
-    // Not a guild member, guild not found, or API failure.
     return null;
   }
 }
@@ -189,6 +193,27 @@ async function checkMemberChannelPermissions(
   }
 }
 
+async function canViewChannel(
+  permissions: bigint,
+  channel: APIChannel,
+  rest: RequestClient,
+  userId: string,
+): Promise<boolean> {
+  if (!hasPermissionBit(permissions, PermissionFlagsBits.ViewChannel)) {
+    return false;
+  }
+  if (channel.type === ChannelType.PrivateThread) {
+    if (!hasPermissionBit(permissions, PermissionFlagsBits.ManageThreads)) {
+      try {
+        await getThreadMember(rest, channel.id, userId);
+      } catch {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export async function canViewDiscordGuildChannel(
   guildId: string,
   channelId: string,
@@ -200,25 +225,55 @@ export async function canViewDiscordGuildChannel(
     channelId,
     userId,
     opts,
-    async (permissions, channel, rest) => {
-      if (!hasPermissionBit(permissions, PermissionFlagsBits.ViewChannel)) {
-        return false;
-      }
-      if ("type" in channel && channel.type === ChannelType.PrivateThread) {
-        if (hasPermissionBit(permissions, PermissionFlagsBits.ManageThreads)) {
-          return true;
-        }
-        await getThreadMember(rest, channel.id, userId);
-      }
-      return true;
-    },
+    (permissions, channel, rest) => canViewChannel(permissions, channel, rest, userId),
   );
 }
 
-/**
- * Returns true when the user has ADMINISTRATOR or any required permission bit
- * after applying channel/category overwrites.
- */
+export async function fetchThreadForkPermissionsDiscord(
+  guildId: string,
+  source: APIThreadChannel,
+  parent: APITextChannel | APIGuildForumChannel,
+  userId: string,
+  opts: DiscordReactOpts,
+): Promise<{ requesterCanRead: boolean; botPermissions: string[] }> {
+  opts.signal?.throwIfAborted();
+  const rest = resolveDiscordRest(opts);
+  const [guild, requester, botId] = await Promise.all([
+    getGuild(rest, guildId),
+    getGuildMember(rest, guildId, userId),
+    fetchBotUserId(rest),
+  ]);
+  opts.signal?.throwIfAborted();
+  const bot = await getGuildMember(rest, guildId, botId);
+  opts.signal?.throwIfAborted();
+  const requesterPermissions =
+    guild.owner_id === userId
+      ? ALL_PERMISSIONS
+      : resolveMemberChannelPermissionBits({
+          guildId,
+          userId,
+          guild,
+          member: requester,
+          channel: parent,
+        });
+  const requesterCanRead =
+    hasPermissionBit(requesterPermissions, PermissionFlagsBits.ReadMessageHistory) &&
+    (await canViewChannel(requesterPermissions, source, rest, userId));
+  opts.signal?.throwIfAborted();
+  return {
+    requesterCanRead,
+    botPermissions: bitfieldToPermissions(
+      resolveMemberChannelPermissionBits({
+        guildId,
+        userId: botId,
+        guild,
+        member: bot,
+        channel: parent,
+      }),
+    ),
+  };
+}
+
 export async function hasAnyChannelPermissionDiscord(
   guildId: string,
   channelId: string,
@@ -307,9 +362,6 @@ export async function canManageGuildRoleDiscord(
   }
 }
 
-/**
- * Returns true when the user has ADMINISTRATOR or the required permission bits.
- */
 async function hasGuildPermissionsDiscord(
   guildId: string,
   userId: string,
@@ -325,9 +377,6 @@ async function hasGuildPermissionsDiscord(
   );
 }
 
-/**
- * Returns true when the user has ADMINISTRATOR or any required permission bit.
- */
 export async function hasAnyGuildPermissionDiscord(
   guildId: string,
   userId: string,
@@ -337,9 +386,6 @@ export async function hasAnyGuildPermissionDiscord(
   return await hasGuildPermissionsDiscord(guildId, userId, requiredPermissions, "some", opts);
 }
 
-/**
- * Returns true when the user has ADMINISTRATOR or all required permission bits.
- */
 export async function hasAllGuildPermissionsDiscord(
   guildId: string,
   userId: string,

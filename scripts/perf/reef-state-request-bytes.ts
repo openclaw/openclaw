@@ -1,19 +1,3 @@
-/**
- * Reef reconciliation through its real owner, SDK, and SQLite worker.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/reef-state-request-bytes.ts
- *   --iterations 2000 [--allocations] [--owner .local/trust-store-base.ts]
- * Save trust-store.ts before editing and alternate base/candidate processes.
- * Eight peer snapshots plus rejection/overdue scans model one 30-second cycle.
- * Rates below are simulated, not production observations. The 44-plugin fixture
- * has one active Reef owner and 43 inert namespaces, including dedicated-store
- * plugins whose actual databases are deliberately not attributed to plugin_state.
- * Test-only seeding, census, warmup, verification, and cleanup are outside timing.
- * Worker census reports actual request bytes by declared namespace combination
- * and standalone serialized snapshot bytes per namespace (not additive wire sizes).
- * Allocation sampling is a separate main-isolate pass. Accept identical results
- * and persisted rows, fewer request bytes, and reduced main-thread CPU/allocation.
- * This is an owner benchmark, not a whole-Gateway latency measurement.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -24,6 +8,7 @@ import { parseArgs } from "node:util";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values } = parseArgs({
@@ -185,12 +170,7 @@ try {
     await run(5);
     gc();
     if (values.allocations) {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 4096,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 4096);
     }
     const hostLoadBefore = loadavg();
     const memoryBefore = process.memoryUsage();

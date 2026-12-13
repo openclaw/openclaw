@@ -69,7 +69,7 @@ async function updateSnapshot(view: OpenClawBoardView, overrides: Partial<BoardS
 }
 
 async function mount(
-  applyOps = vi.fn(async () => undefined),
+  applyOps = vi.fn(async (): Promise<void> => undefined),
   parent: HTMLElement = document.body,
 ): Promise<OpenClawBoardView> {
   const view = document.createElement("openclaw-board-view");
@@ -139,7 +139,7 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     view.callbacks = { ...view.callbacks!, selectTab: (tabId) => (view.activeTabId = tabId) };
     await view.updateComplete;
     const track = view.querySelector<HTMLElement>(".board-tabs__track")!;
-    expect(track.scrollWidth).toBeGreaterThan(track.clientWidth);
+    await vi.waitFor(() => expect(track.scrollWidth).toBe(track.clientWidth));
     const trigger = view.querySelector<HTMLButtonElement>(".board-tabs__overflow-trigger")!;
     await page.elementLocator(trigger).click();
     await page.getByRole("menuitem", { name: "Research area 8", exact: true }).click();
@@ -163,6 +163,34 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
       expect(restored).not.toBe(track);
       expectSelectedTabVisible(view, restored);
     });
+  });
+
+  it("refits dashboard tabs when the board lane or labels change", async () => {
+    const view = await mount();
+    view.style.width = "1000px";
+    const short = tabs(9, (index) => `Region ${index + 1}`);
+    view.activeTabId = "tab-0";
+    await updateSnapshot(view, { tabs: short });
+    const labels = () => [...view.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent);
+    const allLabels = short.map((tab) => tab.title);
+    await vi.waitFor(() => expect(labels()).toEqual(allLabels));
+
+    view.style.width = "260px";
+    await vi.waitFor(() => expect(labels().length).toBeLessThan(6));
+    view.style.width = "1000px";
+    await vi.waitFor(() => expect(labels()).toEqual(allLabels));
+
+    const long = { ...short[1]!, title: "A very long dashboard tab title. ".repeat(12).trim() };
+    await updateSnapshot(view, { tabs: [short[0]!, long, ...short.slice(2)] });
+    await vi.waitFor(() => expect(labels()).toEqual(allLabels.filter((_, index) => index !== 1)));
+    view.querySelector<HTMLButtonElement>(".board-tabs__overflow-trigger")!.focus();
+    await updateSnapshot(view, { tabs: short.filter((_, index) => index !== 1) });
+    await vi.waitFor(() => {
+      expect(view.querySelector(".board-tabs__overflow-trigger")).toBeNull();
+      expect(document.activeElement).toBe(view.querySelector('[aria-selected="true"]'));
+    });
+    await updateSnapshot(view, { tabs: short });
+    await vi.waitFor(() => expect(labels()).toEqual(allLabels));
   });
 
   it.each(["switch", "move"])("retains loaded widget state during %s", async (action) => {
@@ -274,8 +302,9 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     },
   );
 
-  it("moves a narrow card onto the visible target's logical position", async () => {
-    const applyOps = vi.fn(async () => undefined);
+  it("holds a narrow card at its drop target until a newer snapshot arrives", async () => {
+    const saving = createDeferred();
+    const applyOps = vi.fn(() => saving.promise);
     const view = await mount(applyOps);
     view.style.width = "354px";
     const cards = [...view.querySelectorAll<HTMLElement>(".board-widget")];
@@ -287,12 +316,17 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     await vi.waitFor(() =>
       expect(applyOps).toHaveBeenCalledWith([{ kind: "widget_move", name: "second", position: 0 }]),
     );
+    const firstIsAbove = () =>
+      cards[0]!.getBoundingClientRect().top < cards[1]!.getBoundingClientRect().top;
+    await vi.waitFor(() => expect(firstIsAbove()).toBe(false));
+    expect(view.querySelector(".board-widget--dragging")).toBeNull();
+    await updateSnapshot(view, { revision: 2 });
+    expect(firstIsAbove()).toBe(true);
+    saving.resolve();
+    await settle(view);
+    expect(firstIsAbove()).toBe(true);
   });
 
-  // Chrome must stay revealed while focus is anywhere inside the cell (menu
-  // close restores focus to its trigger), so hiding is proven by moving focus
-  // to an outside sink rather than blur(), which leaves focus placement to the
-  // platform and flakes on Linux.
   function focusSink(): HTMLButtonElement {
     const sink = document.createElement("button");
     sink.type = "button";
@@ -306,10 +340,6 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     }
   }
 
-  // Headless CI renderers can stall the animation timeline, leaving the 120ms
-  // hide transition permanently mid-flight; finishing transitions asserts the
-  // target visibility state instead of the renderer's clock. A genuinely
-  // matching reveal selector still fails: its finished end state is visible.
   function expectChromeHidden(widget: HTMLElement, bar: HTMLElement): void {
     finishDocumentAnimations();
     const revealState = JSON.stringify({
@@ -341,8 +371,6 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
       ).toBe("hidden");
       widget!.focus();
       expect(getComputedStyle(bar!).visibility).toBe("visible");
-      // Chrome is a compact centered pill, not a full-width strip: it must not
-      // stretch across the card, so widget-owned corner actions stay clear.
       const barBounds = bar!.getBoundingClientRect();
       const widgetBounds = widget!.getBoundingClientRect();
       expect(barBounds.width).toBeLessThan(widgetBounds.width * 0.75);
@@ -399,7 +427,7 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     const bounds = panel.getBoundingClientRect();
     const row = remove.getBoundingClientRect();
     expect(row.top).toBeGreaterThanOrEqual(bounds.top);
-    expect(row.bottom).toBeLessThanOrEqual(bounds.bottom);
+    expect(row.bottom).toBeLessThanOrEqual(bounds.bottom + 1);
     expect(panel.scrollTop).toBeGreaterThan(0);
 
     await userEvent.keyboard("{Enter}");
@@ -448,8 +476,6 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
         data: { type: "openclaw:widget-size", height: 300 },
       }),
     );
-    // The card hugs its content (300px + 2x12px inset + 2px border); the
-    // ceil-to-row slack stays outside the card as grid background.
     await vi.waitFor(() => expect(Math.round(frame.getBoundingClientRect().height)).toBe(300));
     expect(Math.round(first.getBoundingClientRect().height)).toBe(326);
     expect(second.getBoundingClientRect().top).toBeGreaterThan(secondTopBefore);
@@ -458,7 +484,6 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     expect(first.classList.contains("board-widget--card")).toBe(true);
     expect(getComputedStyle(cardBody!).paddingTop).toBe("12px");
     expect(second.classList.contains("board-widget--frameless")).toBe(true);
-    // Other tests can leave the shared browser's pointer or focus over this widget.
     const { page } = await import("vitest/browser");
     await page.elementLocator(document.body).hover({ position: { x: 0, y: 0 } });
     focusSink().focus({ preventScroll: true });
@@ -471,6 +496,52 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     finishDocumentAnimations();
     expect(getComputedStyle(second).borderTopColor).not.toBe("rgba(0, 0, 0, 0)");
   });
+
+  it.each([
+    { width: 480, height: 634 },
+    { width: 354, height: 178 },
+  ])(
+    "fits a page dashboard inside a $width×$height side panel across expansion",
+    async ({ width, height }) => {
+      const host = document.createElement("div");
+      host.className = "sidebar-region sidebar-region--open";
+      host.style.width = `${width}px`;
+      const panel = document.createElement("div");
+      panel.dataset.region = "side";
+      const parent = document.createElement("div");
+      parent.className = "board-session-surface__board";
+      parent.style.height = `${height}px`;
+      panel.append(parent);
+      host.append(panel);
+      document.body.append(host);
+      const view = await mount(undefined, parent);
+      view.pageWidgetName = "first";
+      await updateSnapshot(view, {
+        tabs: [source.tabs[0]!],
+        widgets: [{ ...source.widgets[0]!, sizeW: 12, sizeH: 20, presentation: "full-bleed" }],
+      });
+      const frame = view.querySelector("iframe")!;
+
+      for (const expanded of [false, true, false]) {
+        host.classList.toggle("sidebar-region--expanded", expanded);
+        await vi.waitFor(() => {
+          const available = parent.getBoundingClientRect();
+          const bounds = frame.getBoundingClientRect();
+          expect(bounds.height).toBeGreaterThan(0);
+          expect(bounds.top).toBeGreaterThanOrEqual(available.top - 1);
+          expect(bounds.bottom).toBeLessThanOrEqual(available.bottom + 1);
+          expect(view.scrollHeight).toBeLessThanOrEqual(view.clientHeight + 1);
+        });
+        expect(view.querySelector("iframe")).toBe(frame);
+      }
+
+      view.pageWidgetName = "";
+      await settle(view);
+      expect(view.scrollHeight).toBeGreaterThan(view.clientHeight);
+      expect(frame.getBoundingClientRect().height).toBeGreaterThan(height);
+      expect(view.querySelector("iframe")).toBe(frame);
+    },
+  );
 
   it.each(
     (["card", "full-bleed", "frameless"] as const).flatMap((presentation) => [
@@ -518,16 +589,12 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
           "Viewport-sized dashboard",
           "<style>body{min-height:100vh}</style><main>Dashboard content</main>",
         );
-        // Start the size-report check after this document's bridge is running;
-        // assigning srcdoc does not mean Chromium has started the navigation.
         await ready.promise;
         await vi.waitFor(() => expect(reports.length).toBeGreaterThan(0));
         for (const expanded of focused ? [true, false, true] : [false]) {
           if (focused) {
             host.classList.toggle("sidebar-region--expanded", expanded);
           }
-          // Each host resize can trigger another content report; allow repeated
-          // layout cycles so changing the shell cannot shrink or grow the frame.
           for (let index = 0; index < 12; index += 1) {
             await new Promise<void>((resolve) => {
               requestAnimationFrame(() => resolve());

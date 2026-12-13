@@ -30,7 +30,6 @@ export type FactoryGitHubProofVerdict = FactoryGitHubProofClaim & {
   profileId: string;
 };
 
-/** Capture only handshake-authenticated Factory identity, never a request field. */
 export function factoryGitHubClientProof(input: {
   client: GatewayClient | null | undefined;
   claim: FactoryGitHubProofClaim;
@@ -40,25 +39,31 @@ export function factoryGitHubClientProof(input: {
   const actorId = client?.authenticatedFactoryGitHubAccountId;
   const profileId = client?.authenticatedUserProfile?.profileId;
   const principal = `github:${resolveGitHubHost()}:${actorId}`;
+  if (
+    client?.connect.role !== "operator" ||
+    (!client.connect.scopes?.includes("operator.write") &&
+      !client.connect.scopes?.includes("operator.admin") &&
+      !client.connect.scopes?.includes("operator.read")) ||
+    client.internal?.authenticatedOperator !== true
+  ) {
+    throw new Error("Factory GitHub requires an authenticated operator connection.");
+  }
   const assertCurrent = () => {
     input.assertCurrent();
     if (
       client?.invalidated ||
-      client?.connect.role !== "operator" ||
-      (!client.connect.scopes?.includes("operator.write") &&
-        !client.connect.scopes?.includes("operator.admin") &&
-        !client.connect.scopes?.includes("operator.read")) ||
-      !client.connId ||
+      !client?.connId ||
       client.connectionSignal?.aborted ||
-      client.internal?.authenticatedOperator !== true ||
-      client.internal.syntheticClient ||
-      client.internal.agentRuntimeIdentity ||
-      client.internal.agentToolCaller ||
+      client.internal?.syntheticClient ||
+      client.internal?.agentRuntimeIdentity ||
+      client.internal?.agentToolCaller ||
       client.authenticatedUserId !== principal ||
       client.authenticatedFactoryGitHubAccountId !== actorId ||
       client.authenticatedUserProfile?.profileId !== profileId
     ) {
-      throw new Error("Factory GitHub caller authority changed.");
+      throw new Error(
+        "Factory GitHub caller connection or identity changed. Reconnect and try again.",
+      );
     }
   };
   assertCurrent();
@@ -77,7 +82,6 @@ type PendingProof = {
 
 const pending = new Map<string, PendingProof>();
 
-/** The issuer-bound immutable account comes from current catalog facts, never a login label. */
 function factoryGitHubActorIdForProfile(emails: readonly string[], host: string): number {
   const matches = emails
     .map(parseEnterpriseGitHubPrincipal)
@@ -137,7 +141,6 @@ export function issueFactoryGitHubProof(input: {
   };
 }
 
-/** Consume before checking authority so even a failed or racing redemption cannot replay. */
 export function redeemFactoryGitHubProof(proof: string): FactoryGitHubProofVerdict {
   if (!/^[A-Za-z0-9_-]{43}$/.test(proof)) {
     throw new Error("GitHub proof is invalid.");
@@ -152,7 +155,6 @@ export function redeemFactoryGitHubProof(proof: string): FactoryGitHubProofVerdi
   return record.verdict;
 }
 
-/** Retain original caller, profile bindings and issuer through one broker-owned operation. */
 export async function withFactoryGitHubProof<T>(
   input: {
     actorId: number;

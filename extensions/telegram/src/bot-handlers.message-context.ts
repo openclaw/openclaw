@@ -167,6 +167,7 @@ export function createTelegramMessageSessionRuntime({
       ...params,
       cfg: params.runtimeCfg,
       route,
+      bindingMode,
       dmThreadId,
     });
     const storePath = resolveStorePath(params.runtimeCfg.session?.store, {
@@ -181,7 +182,7 @@ export function createTelegramMessageSessionRuntime({
       defaultProvider: resolveDefaultModelForAgent({
         cfg: params.runtimeCfg,
         agentId: route.agentId,
-      }).provider,
+      })?.provider,
     });
     const provider = entry?.modelProvider?.trim();
     const model = entry?.model?.trim();
@@ -247,7 +248,6 @@ export function createTelegramMessageContextRuntime({
     ctx: TelegramContext,
   ): string | undefined => {
     const botInfo = ctx.me ?? opts.botInfo;
-    // Business replies keep the account user in `from`; Telegram authenticates the bot separately.
     const isAuthenticatedSelf =
       botInfo?.id != null &&
       (node.senderId === String(botInfo.id) ||
@@ -307,10 +307,6 @@ export function createTelegramMessageContextRuntime({
     }
   };
 
-  // `MessageReactionUpdated` carries no `message_thread_id`, so the reaction handler
-  // recovers the originating topic from the same bounded cache that records inbound
-  // and outbound messages. `undefined` means "thread unknown", never "General": the
-  // caller must not substitute a topic id.
   const resolveCachedMessageThreadSpec = async (params: {
     chatId: number | string;
     messageId: number | string;
@@ -325,6 +321,9 @@ export function createTelegramMessageContextRuntime({
       ? { threadSpec, isTopicMessage: node?.sourceMessage?.is_topic_message === true }
       : undefined;
   };
+
+  const getCachedMessage = (chatId: number | string, messageId: string) =>
+    messageCache.get({ accountId, chatId, messageId });
 
   const buildReplyChainForMessage = (msg: Message) =>
     buildTelegramReplyChain({ cache: messageCache, accountId, chatId: msg.chat.id, msg });
@@ -503,6 +502,7 @@ export function createTelegramMessageContextRuntime({
     recordMessageResolvedMedia,
     recordReplyMessageResolvedMedia,
     resolveCachedMessageThreadSpec,
+    getCachedMessage,
     buildReplyChainForMessage,
     toReplyChainEntry,
     buildPromptContextForMessage,

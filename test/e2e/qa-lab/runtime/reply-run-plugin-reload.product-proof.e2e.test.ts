@@ -1,4 +1,4 @@
-// #144809: a queued backend replacement must preserve an admitted claude-cli reply.
+// A queued backend replacement must preserve an admitted claude-cli reply.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";

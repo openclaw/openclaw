@@ -17,10 +17,8 @@ import {
 } from "../plugins/plugin-lifecycle-lease.js";
 import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import {
-  getPluginRuntimeGenerationRegistry,
-  withPluginRuntimeGenerationScope,
-} from "../plugins/runtime/generation-scope.js";
+import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import * as audit from "./audit.js";
 import {
   createChatEngine,
@@ -234,14 +232,11 @@ describe("SystemAgentChatEngine runtime", () => {
     expect(portStep.text).toContain(
       "changing the Gateway port, bind address, or auth credential requires a Gateway restart",
     );
-    expect(portStep.text).toContain(
-      "sign in to the Control UI again with the new address or credential",
-    );
+    expect(portStep.text).toContain("sign in to OpenClaw again with the new address or credential");
     expect(portStep.text).toContain("Gateway port");
 
     expect(storageStep.sensitive).not.toBe(true);
 
-    // Choosing plaintext storage generates the secret and writes the config; no secret is typed.
     const done = await engine.handle("1");
 
     expect(done.text).toContain("Done — gateway settings saved.");
@@ -276,8 +271,6 @@ describe("SystemAgentChatEngine runtime", () => {
     useTempStateDir();
     const baseConfig = useGatewayConfig();
     const { fixture: configFixture, verifiedInference } = await useVerifiedConfig(baseConfig);
-    // The route flips between the final turn's entry gate and the
-    // persistent-apply recheck; only the apply boundary can catch it.
     let baseReadsRemaining = Number.POSITIVE_INFINITY;
     mocks.readConfigFileSnapshot.mockImplementation(async () => {
       if (baseReadsRemaining === 0) {
@@ -463,7 +456,9 @@ describe("SystemAgentChatEngine runtime", () => {
       if (revisionConflict) {
         expect(stopped.text).toContain("configuration changed during channel setup");
         const [config, options] = mocks.writeWizardConfigFile.mock.calls[0] ?? [];
-        expect(config).toMatchObject({ channels: { telegram: { botToken: "123:abc" } } });
+        expect(config).toMatchObject({
+          channels: { telegram: { botToken: { source: "store", id: expect.any(String) } } },
+        });
         expect(options).toMatchObject({ baseHash: "base-hash" });
         expect(currentConfig).toEqual(changedConfig);
       } else if (phase === "write") {

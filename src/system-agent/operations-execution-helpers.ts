@@ -32,7 +32,6 @@ export function readConfigValueAtPath(
     if (current === null || typeof current !== "object") {
       return { found: false };
     }
-    // Reads allow array properties and indices beyond the CLI writer's sparse-write limit.
     const key = Array.isArray(current) && /^\d+$/.test(part) ? Number(part) : part;
     current = (current as Record<string | number, unknown>)[key];
     if (current === undefined) {
@@ -62,8 +61,6 @@ export async function runGatewayLifecycle(
     return;
   }
   if (operation === "stop") {
-    // The system-agent approval gate is the non-interactive equivalent of an
-    // operator passing --force after explicitly approving the mutation.
     await lifecycle.runDaemonStop({ force: true });
     return;
   }
@@ -89,18 +86,21 @@ export async function resolveChannelSetupState() {
   const { listChannelSetupPlugins } = await import("../channels/plugins/setup-registry.js");
   const { resolveChannelSetupEntries, shouldShowChannelInSetup } =
     await import("../commands/channel-setup/discovery.js");
+  const { resolveChannelSetupWorkspaceDir } = await import("../flows/channel-setup.status.js");
   const { isStaticallyChannelConfigured } = await import("../config/channel-configured-shared.js");
   const snapshot = await readConfigFileSnapshotLazy();
   const cfg = snapshot.valid ? (snapshot.runtimeConfig ?? snapshot.config) : {};
   const installedPlugins = listChannelSetupPlugins();
-  const resolved = resolveChannelSetupEntries({ cfg, installedPlugins });
+  const resolved = resolveChannelSetupEntries({
+    cfg,
+    installedPlugins,
+    workspaceDir: resolveChannelSetupWorkspaceDir(cfg),
+  });
   return {
     cfg,
     installedPlugins,
     resolved: {
       ...resolved,
-      // Match the connect/list surfaces: setup-hidden channels stay invisible
-      // to chat listings and channel info alike.
       entries: resolved.entries.filter((entry) => shouldShowChannelInSetup(entry.meta)),
     },
     isConfigured: isStaticallyChannelConfigured,
@@ -127,9 +127,8 @@ export function formatConfigValidationLine(snapshot: ConfigFileSnapshot): string
   ].join("\n");
 }
 
-/** A CLI command already wrote its failure to the runtime before calling exit. */
 export class SystemAgentOperationExitError extends Error {
-  constructor(code: number | undefined) {
+  constructor(readonly code: number | undefined) {
     super(`operation exited with code ${code}`);
   }
 }
@@ -173,7 +172,6 @@ export function resolveTuiAgentId(params: {
   return match?.id ?? requested;
 }
 
-/** Utility inference can power setup without making an ordinary agent ready. */
 export function getRegularAgentSetupNotice(
   overview: SystemAgentOverview,
   agentId = overview.defaultAgentId,
@@ -191,33 +189,18 @@ export function getRegularAgentSetupNotice(
 
 export type ExecuteOptions = {
   approved?: boolean;
-  /** Host-owned origin for team members; never supplied by model tool arguments. */
   requesterAgentId?: string;
   operatorApprovalOnly?: boolean;
   deps?: SystemAgentCommandDeps;
   auditDetails?: Record<string, unknown>;
-  /**
-   * Authority check used by the guarded commit seam for host-approved writes.
-   * A multi-step operation may invoke it more than once; every invocation is
-   * immediately followed by the persistent effect it authorizes.
-   */
   beforePersistentApply?: () => void;
-  /** Adopt the exact final binding after a verified model-route write commits. */
   onVerifiedInferenceChanged?: (binding: SystemAgentVerifiedInferenceBinding) => void;
 };
 
-/**
- * One persistent operation = one audited apply. The shared wrapper owns the
- * approval gate, before/after config hashes, the audit record, and the
- * `[openclaw] running/done` markers the e2e lanes assert on; each spec only
- * describes what to run and what to record.
- */
 type PersistentApplyContext = {
   runtime: RuntimeEnv;
   deps?: SystemAgentCommandDeps;
-  /** Synchronous authority guard for the owner immediately before mutation. */
   assertPersistentApply?: () => void;
-  /** Re-check authority, then enter one persistent side-effect boundary. */
   commit<T>(effect: () => Promise<T> | T): Promise<T>;
 };
 
@@ -226,7 +209,6 @@ type PersistentApplyOutcome = {
   bootstrapPending?: boolean;
   agentId?: string;
   details?: Record<string, unknown>;
-  /** Overrides the after-snapshot config path in the audit record. */
   configPath?: string;
 };
 
@@ -268,13 +250,14 @@ export async function applyPersistentOperation(params: {
       details: { ...opts.auditDetails, ...outcome.details },
     });
   } catch (error) {
-    // The mutation already committed. Keep success truthful while making the
-    // missing audit record visible to every CLI/chat capture surface.
     runtime.error(
       `${outcome.summary}, but OpenClaw could not record its audit entry: ${formatErrorMessage(error)}`,
     );
   }
   runtime.log(`[openclaw] done: ${auditOperation}`);
+  runtime.log(
+    `Completed only ${auditOperation}. Other requested actions are not done unless separately confirmed.`,
+  );
   return {
     applied: true,
     ...(outcome.bootstrapPending === undefined
@@ -323,7 +306,6 @@ export async function runConfigSetOperation(params: {
   const defaultStoreProvider = resolveDefaultSecretProviderAlias(snapshot.config, "store", {
     preferFirstProviderForSource: true,
   });
-  // Rotating a key keeps the store provider it already uses.
   const refProvider =
     operation.provider ??
     (currentRef?.source === "store" &&
@@ -331,17 +313,12 @@ export async function runConfigSetOperation(params: {
       snapshot.config.secrets?.providers?.[currentRef.provider]?.source === "store")
       ? currentRef.provider
       : defaultStoreProvider);
-  // The SQLite store stays off the load path of every other config write.
   const { writeSecretStoreEntryForConfigRef } = await import("../secrets/store/secret-store.js");
-  // Every save gets a fresh entry and no entry is ever overwritten or deleted
-  // here: another config key or auth profile may use, or start using, any
-  // entry at any time. The new ref is picked up by the normal config reload.
   const storeEntry = await ctx.commit(() =>
     writeSecretStoreEntryForConfigRef({
       baseName: operation.id,
       value: secret,
       updatedBy: "openclaw",
-      // The worker re-checks the requester at transaction and commit admission.
       ...(ctx.assertPersistentApply ? { assertCurrent: ctx.assertPersistentApply } : {}),
     }),
   );
@@ -354,8 +331,6 @@ export async function runConfigSetOperation(params: {
       ...beforePersistentApply,
     });
   } catch (error) {
-    // The writer can fail after publication and can decline or fail rollback.
-    // Reconcile persisted source, not the possibly stale active runtime snapshot.
     const postCommit = error instanceof ConfigWritePostCommitError ? error : undefined;
     let referenceState = `Could not establish whether ${operation.path} references the saved entry.`;
     try {
@@ -373,11 +348,7 @@ export async function runConfigSetOperation(params: {
         const referencesEntry = ref?.source === "store" && ref.id === storeEntry;
         referenceState = `At the recovery check, ${operation.path} ${referencesEntry ? "referenced" : "did not reference"} the saved entry.`;
       }
-    } catch {
-      // An unreadable/invalid config is unknown, never evidence of non-use.
-    }
-    // Even an absent target ref cannot certify non-use by other config/auth
-    // consumers or later writers. Keep the entry and never offer blind cleanup.
+    } catch {}
     throw new Error(
       [
         `Saved the secret as ${storeEntry}, but ${postCommit ? "config post-write processing" : "the config operation"} failed: ${formatErrorMessage(error)}`,
@@ -411,7 +382,11 @@ async function verifyCurrentSetupInference(runtime: RuntimeEnv): Promise<{
     );
   }
   const { verifySetupInferenceConfig } = await import("./setup-inference.js");
-  const verification = await verifySetupInferenceConfig({ config: beforeConfig, runtime });
+  const verification = await verifySetupInferenceConfig({
+    config: beforeConfig,
+    configSnapshot: before,
+    runtime,
+  });
   if (!verification.ok) {
     throw new Error(
       `OpenClaw setup requires working inference first. The configured route failed a live check: ${verification.error} Run \`openclaw onboard\` on the machine running OpenClaw, then retry.`,
@@ -594,8 +569,6 @@ export async function executeSetDefaultModel(
                 "The final live inference test did not return a reusable session binding, so the requested model was not saved. Retry the model change.",
               );
             }
-            // The live probe can outlive the original OpenClaw authority.
-            // Re-check it last, immediately before the writer crosses to disk.
             ctx.assertPersistentApply?.();
             persistedModelRef = latestVerification.modelRef;
             inferenceLatencyMs = latestVerification.latencyMs;
@@ -603,7 +576,6 @@ export async function executeSetDefaultModel(
           },
         },
         mutate: (cfg) => {
-          // Select on the writer's current config; its precommit probes this exact route once.
           cfg.agents = selectModel(cfg).agents;
         },
       });
@@ -633,12 +605,6 @@ export async function executeSetDefaultModel(
   });
 }
 
-/**
- * Uninstalling the plugin that provides the active default inference route
- * would break the very session driving the change, so that case stays a
- * terminal-only operation. Every other plugin is uninstallable behind the
- * standard approval gate — matching what the operator can do from the UI/CLI.
- */
 export async function isPluginBackingDefaultInferenceRoute(pluginId: string): Promise<boolean> {
   const { readConfigFileSnapshot } = await import("../config/config.js");
   const snapshot = await readConfigFileSnapshot();
@@ -650,10 +616,6 @@ export async function isPluginBackingDefaultInferenceRoute(pluginId: string): Pr
   if (!route) {
     return false;
   }
-  // The route's execution owners are the provider plus whichever runtime
-  // component executes it (embedded harness override or the resolved model
-  // runtime policy, e.g. a CLI-backend harness plugin) — removing any of them
-  // breaks the session driving this change.
   const { resolveModelRuntimePolicy } = await import("../agents/model-runtime-policy.js");
   const runtimePolicyId = resolveModelRuntimePolicy({
     config,
@@ -669,7 +631,6 @@ export async function isPluginBackingDefaultInferenceRoute(pluginId: string): Pr
   ]
     .map((component) => component?.trim().toLowerCase())
     .filter((component): component is string => Boolean(component));
-  // Same-name convention covers components with no resolvable plugin metadata.
   if (components.includes(normalizedPluginId)) {
     return true;
   }

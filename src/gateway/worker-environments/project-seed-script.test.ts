@@ -5,9 +5,11 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, assert, describe, expect, it } from "vitest";
+import { bindGitInvocation } from "../../../scripts/pr-lib/git-invocation.mjs";
 import { listenLoopback } from "../../../test/helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { resolveExecutablePath } from "../../infra/executable-path.js";
 import { gitMaintenanceEnvironment } from "../../infra/git-maintenance-env.js";
 import { createProjectSeedScript } from "./project-seed-script.js";
 
@@ -23,7 +25,7 @@ async function expectAbsent(...files: string[]) {
 }
 function expectReady(result: SpawnSyncReturns<string>) {
   expect(result.status, result.stderr).toBe(0);
-  expect(JSON.parse(result.stdout)).toEqual({ ready: true });
+  expect(JSON.parse(result.stdout)).toMatchObject({ ready: true });
 }
 
 async function fixture(fail = false, networkUrl?: string) {
@@ -32,7 +34,12 @@ async function fixture(fail = false, networkUrl?: string) {
   const repository = path.join(root, "source");
   const bin = path.join(root, "bin");
   await Promise.all([home, repository, bin].map((dir) => fs.mkdir(dir)));
-  const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const selectedGit = resolveExecutablePath("git", { cwd: process.cwd(), useCache: false });
+  assert(selectedGit, "Project seed fixture requires git");
+  const realGit = bindGitInvocation(
+    tempDirs.make("project-seed-host-git-"),
+    selectedGit,
+  ).executable;
   const git = (cwd: string, args: string[]) =>
     execFileSync(realGit, ["-C", cwd, ...args], {
       encoding: "utf8",
@@ -69,7 +76,6 @@ async function fixture(fail = false, networkUrl?: string) {
     `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(askpassWitness)}, "unexpected inherited authentication");\nprocess.exit(98);\n`,
     { mode: 0o700 },
   );
-  // Only the network boundary is replaced; object transfer and verification use real Git.
   const shim = path.join(bin, "git");
   await fs.writeFile(
     shim,

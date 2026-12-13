@@ -187,6 +187,7 @@ const nativeScripts = [
   "scripts/lib/ios-fastlane.sh",
   "scripts/lib/mac-app-bundle.sh",
   "scripts/lib/mac-disk-image.sh",
+  "scripts/lib/mac-pnpm.sh",
   "scripts/lib/mac-swift-build.sh",
   "scripts/lib/restart-mac-gateway.sh",
   "scripts/lib/swift-toolchain.sh",
@@ -210,6 +211,7 @@ const portableScripts = [
   "scripts/changelog-to-html.sh",
   "scripts/ci-hydrate-live-auth.sh",
   "scripts/ci-hydrate-testbox-env.sh",
+  "scripts/ci-resolve-runner-profile.sh",
   "scripts/dev/computer-use-macos-live-rig.sh",
   "scripts/docker/setup.sh",
   "scripts/docker/shared-image-artifact.sh",
@@ -229,6 +231,7 @@ const portableScripts = [
   "scripts/e2e/config-reload-source-docker.sh",
   "scripts/e2e/cron-cli-docker.sh",
   "scripts/e2e/cron-mcp-cleanup-docker.sh",
+  "scripts/e2e/cron-script-child-outlives-job.sh",
   "scripts/e2e/docker-package-install.sh",
   "scripts/e2e/docker-selected-plugins.sh",
   "scripts/e2e/doctor-install-switch-docker.sh",
@@ -276,6 +279,7 @@ const portableScripts = [
   "scripts/plugin-npm-publish.sh",
   "scripts/podman/setup.sh",
   "scripts/pr",
+  "scripts/qa/pond-convex.sh",
   "scripts/release-telegram-provenance.sh",
   "scripts/run-openclaw-podman.sh",
   "scripts/run-opengrep.sh",
@@ -296,7 +300,7 @@ const portableScripts = [
 ];
 
 const guard =
-  '# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.\nif [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then\n  exec /bin/bash "$0" "$@"\nfi\n';
+  'if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then\n  exec /bin/bash "$0" "$@"\nfi\n';
 
 // bash -n accepts unknown builtins and expansions that only fail at runtime.
 // This deliberately conservative scan includes embedded shell payloads, ignores
@@ -405,7 +409,8 @@ describe("macOS Bash selection", () => {
 
   it.each(portableScripts)("guards %s before any heredoc can run", (filename) => {
     const source = readFileSync(filename, "utf8");
-    expect(source.slice(source.indexOf("\n") + 1).startsWith(guard)).toBe(true);
+    const executable = source.replace(/^(?:[ \t]*(?:#[^\n]*)?\n)+/u, "");
+    expect(executable.startsWith(guard)).toBe(true);
   });
 
   it.skipIf(process.platform !== "darwin")(

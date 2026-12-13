@@ -1,4 +1,3 @@
-// Cron CLI pagination exercises real Gateway handlers and canonical cron snapshots.
 import { expectDefined } from "@openclaw/normalization-core";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -8,7 +7,8 @@ import { createMockCronStateForJobs } from "../../cron/service.test-harness.js";
 import { listPage } from "../../cron/service/ops-read.js";
 import type { CronJob } from "../../cron/types.js";
 import { callCron } from "../../gateway/server-methods/cron-read.test-support.js";
-import { ExpectedCliError, formatCliJsonFailure } from "../failure-output.js";
+import { ExpectedCliError } from "../expected-cli-error.js";
+import { formatCliJsonFailure } from "../failure-output.js";
 import { withConsoleLogsRoutedToStderrForJson } from "../json-output-mode.js";
 
 const mocks = await vi.hoisted(async () => ({
@@ -95,7 +95,6 @@ function installGateway(
   } = {},
 ) {
   const state = createMockCronStateForJobs({ jobs });
-  // Pagination observes the loaded snapshot of a running Gateway.
   state.schedulerStarted = true;
   const config = options.config ?? {};
   state.deps.defaultAgentId = tryResolveAmbientOwnerAgentId(config);
@@ -454,6 +453,20 @@ it.each([true, false])("protects ambiguous choices in JSON=%s or legacy text", a
   }
   expect(runtime.log).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "points a missed name lookup to the list that includes disabled automations, legacy=%s",
+  async (legacy) => {
+    installGateway(
+      [createJob(0, { name: "Backup summary", enabled: false })],
+      legacy ? { transformListPage: unversionedPage, getError: legacyGetError } : {},
+    );
+
+    await expectFailure(["show", "missing-job"], "`openclaw cron list --all`");
+    await runCron(["list", "--all"]);
+    expectIncludes(output("log"), "job-000", "Backup summary", "disabled");
+  },
+);
 
 it("does not scan after transport errors", async () => {
   installGateway([createJob(0)], { getError: new Error("Gateway transport is unavailable") });

@@ -59,6 +59,7 @@ const plugin = {
           await loadServiceModule();
         const activeService = createAcpxRuntimeServiceLocal({
           pluginConfig,
+          runtimeSource: api.runtimeSource,
           getAllowedAgents: () => api.runtime.config.current().acp?.allowedAgents,
           openKeyedStore: (options) => api.runtime.state.openKeyedStoreV2(options),
           probeAtStartup,
@@ -80,21 +81,17 @@ const plugin = {
               if (published && getAcpRuntimeBackend(ACPX_BACKEND_ID)?.runtime !== deferredRuntime) {
                 throw new Error("ACPX runtime service lost registry ownership during activation");
               }
-              // Publication is a synchronous compare-and-replace: another plugin
-              // generation cannot be adopted between the ownership check and write.
               if (published) {
                 const { healthy } = backend;
                 registerAcpRuntimeBackend({
                   id: ACPX_BACKEND_ID,
                   ...backend,
                   runtime: deferredRuntime,
-                  // The facade can accept callers while they share the bounded startup probe.
                   ...(healthy ? { healthy: () => starting || healthy() } : {}),
                 });
               }
               publishedRuntime = backend.runtime;
             },
-            // The outer service owns the stable facade and retracts it before inner cleanup.
             retract() {},
           },
         });
@@ -109,8 +106,6 @@ const plugin = {
         if (published && getAcpRuntimeBackend(ACPX_BACKEND_ID)?.runtime !== deferredRuntime) {
           throw new Error("ACPX runtime service lost registry ownership during activation");
         }
-        // Registry publication intentionally precedes the startup probe, but callers
-        // must keep sharing the start promise until the inner service is fully ready.
         return publishedRuntime;
       })().finally(() => {
         starting = false;
@@ -131,7 +126,6 @@ const plugin = {
         ...createLazyAcpRuntimeProxy(() => startRealService(expectedRevision, deferredRuntime)),
         async ensureSession(input) {
           const runtime = await startRealService(expectedRevision, deferredRuntime);
-          // Recheck the published health after startup; doctor must remain available for recovery.
           requireAcpRuntimeBackend(ACPX_BACKEND_ID);
           return await runtime.ensureSession(input);
         },
@@ -210,8 +204,6 @@ const plugin = {
           return await stopPromise;
         }
 
-        // Invalidate every deferred proxy before waiting for startup. The in-flight
-        // service still owns cleanup, but it can no longer become the active runtime.
         lifecycleRevision += 1;
         ctx = null;
         published = false;

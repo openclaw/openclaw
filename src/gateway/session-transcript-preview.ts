@@ -7,6 +7,7 @@ import {
 } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { prepareSessionTranscriptReadTargetCore } from "../config/sessions/session-accessor.transcript-read-target.js";
 import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
+import { withSessionTranscriptHydrationCaller } from "../config/sessions/session-transcript-hydration-caller.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { resolveSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
 import { startSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
@@ -18,7 +19,6 @@ import { buildSessionPreviewItems } from "./session-display-projection.js";
 import { readBoundedSessionPreviewItemsAsync } from "./session-transcript-preview-reader.js";
 import type { SessionPreviewItem } from "./session-utils.types.js";
 
-/** Previews use the selected history backend and retain the existing model-context projection. */
 export async function readSessionPreviewItemsFromTranscriptAsync(
   scope: SessionTranscriptReadScope,
   maxItems: number,
@@ -60,7 +60,6 @@ export async function readSessionPreviewItemsFromTranscriptAsync(
   };
   const resolved = resolveSqliteTranscriptReadScope(readScope);
   const options = toDatabaseOptions(resolved);
-  // Qualify the key with the bound logical agent without discovering the physical store again.
   const entryValidationKey = target.entryValidationScope
     ? resolveSqliteScope({
         agentId: resolved.agentId,
@@ -100,13 +99,15 @@ function readSessionModelPreviewItems(
 ): Promise<SessionPreviewItem[]> {
   return readBoundedSessionPreviewItemsAsync(maxItems, async (maxEvents, maxBytes) => {
     let truncated = false;
-    const manager = await SessionManager.openBoundedAsync(target, {
-      maxEvents,
-      maxBytes,
-      onTruncated: () => {
-        truncated = true;
-      },
-    });
+    const manager = await withSessionTranscriptHydrationCaller("preview", () =>
+      SessionManager.openBoundedAsync(target, {
+        maxEvents,
+        maxBytes,
+        onTruncated: () => {
+          truncated = true;
+        },
+      }),
+    );
     return {
       items: buildSessionPreviewItems(
         manager.buildSessionContext().messages,

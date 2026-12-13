@@ -2,7 +2,11 @@ import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { formatErrorMessage } from "./errors.js";
-import { retryableGitNetworkOperation, withGitNetworkRetry } from "./git-network-retry.js";
+import {
+  retryableGitNetworkOperation,
+  UPDATE_GIT_RETRY_DELAYS_MS,
+  withGitNetworkRetry,
+} from "./git-network-retry.js";
 import { parseNpmErrorCode } from "./npm-error.js";
 import { trimLogTail } from "./restart-sentinel.js";
 import { createUpdateErrorFact, createUpdateFailureFact } from "./update-failure-facts.js";
@@ -21,7 +25,6 @@ import type { UpdateStepResult } from "./update-step-result.js";
 
 export const MAX_LOG_CHARS = 8000;
 
-// A run shares its heartbeat callback across steps; weak keys do not retain completed runs.
 const warnedHeartbeats = new WeakSet<() => void>();
 
 function selectCommandFailureMessage(stdout: string, stderr: string): string {
@@ -30,7 +33,6 @@ function selectCommandFailureMessage(stdout: string, stderr: string): string {
   if (!firstLine?.startsWith("$ ")) {
     return stderr;
   }
-  // Package-manager banners can hide the child Error from the one-line fact formatter.
   return (
     [...lines, ...stripAnsi(stdout).split(/[\r\n\u2028\u2029]/u)].find((line) =>
       /^\s*\w*Error(?: \[[A-Z][A-Z0-9_]*\])?:\s/u.test(line),
@@ -52,7 +54,6 @@ export async function reportUpdateStepCompletion(
   }
   if (commandFailure || isFailedUpdateStep(step)) {
     const failure = commandFailure ? commandFailure.cause : createUpdateStepFailureError(step);
-    // Keep the command failure primary without discarding the reporting failure.
     throw new AggregateError(
       [failure, reportingFailure.cause],
       "Update command and completion reporting failed",
@@ -93,6 +94,7 @@ export async function runStep(opts: RunStepOptions): Promise<UpdateStepResult> {
       cwd,
       timeoutMs,
       env,
+      ...(opts.signal ? { signal: opts.signal } : {}),
       ...(opts.input !== undefined ? { input: opts.input } : {}),
     });
   } catch (error) {
@@ -182,6 +184,7 @@ export function normalizeFallbackFailureReason(
     case "package-stage":
     case "package-verify":
     case "package-swap":
+    case "package-update":
       return "global-install-failed";
     case "openclaw doctor":
       return "doctor-failed";
@@ -210,6 +213,7 @@ export async function buildUpdateCommandRunner(
           operation,
           {
             timeoutMs: options.timeoutMs,
+            retryDelaysMs: operation === "fetch" ? UPDATE_GIT_RETRY_DELAYS_MS : undefined,
             signal: resolveCommandProcessSignal(options.signal),
             beforeRun: operation ? beforeGitNetworkAttempt : undefined,
           },
@@ -218,7 +222,6 @@ export async function buildUpdateCommandRunner(
               ...options,
               timeoutMs,
               env: options.env ? { ...defaultCommandEnv, ...options.env } : defaultCommandEnv,
-              // Package-manager trees must not outlive a timed-out updater.
               killProcessTree: true,
             }),
         );

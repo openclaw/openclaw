@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import {
   isUnresolvedShellReference,
@@ -48,8 +49,9 @@ import {
   isSystemdUserScopeUnavailable,
   readSystemctlDetail,
   reloadSystemdUserManager,
+  systemdInspectionError,
 } from "./systemd-exec.js";
-import { assertNoSystemGatewayOwnership } from "./systemd-scope.js";
+import { assertNoSystemGatewayOwnership, findSystemdGatewayScope } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
@@ -150,7 +152,6 @@ function removeLegacyGatewayVersionMetadata(content: string): string {
   return removeSystemdInlineEnvironmentKeys(refreshed, new Set(["OPENCLAW_SERVICE_VERSION"]));
 }
 
-/** Removes obsolete install-time version stamps without restarting the service. */
 export async function refreshLegacySystemdServiceMetadata(
   env: GatewayServiceEnv,
   timeoutMs: number,
@@ -171,8 +172,6 @@ export async function refreshLegacySystemdServiceMetadata(
     env,
     async (mutation) => {
       const snapshot = mutation.snapshots.get(unitPath) ?? null;
-      // Legacy unsafe modes need the full installer: back up and regenerate policy
-      // together instead of publishing the same unit with only its version removed.
       if (!snapshot || snapshot.requiresRegeneration) {
         return false;
       }
@@ -181,8 +180,6 @@ export async function refreshLegacySystemdServiceMetadata(
       if (refreshed === previous) {
         return false;
       }
-      // Ownership can change while the mutation snapshot is prepared. Recheck around
-      // publication and restore if a system unit takes ownership during that window.
       await assertNoSystemGatewayOwnership(env, remainingTimeoutMs());
       await mutation.publish(unitPath, refreshed, snapshot.mode || 0o644);
       try {
@@ -208,8 +205,9 @@ async function writeSystemdUnit(
     description,
     definitionTransaction,
     warn,
+    beforeRecovery,
   }: Omit<GatewayServiceInstallArgs, "stdout">,
-  load?: (beforeAction?: (action: string) => void) => Promise<void>,
+  load?: (replacing: boolean, beforeAction?: (action: string) => void) => Promise<void>,
 ): Promise<{ unitPath: string; backedUp: boolean }> {
   await withGatewayServiceInstallationRecovery(
     async () => {
@@ -233,7 +231,6 @@ async function writeSystemdUnit(
         load && !definitionTransaction
           ? await withGatewayServiceInstallationRecovery(
               async () => {
-                // Capture native policy while the definition writer holds the original artifacts.
                 const unit = `${resolveSystemdServiceName(env)}.service`;
                 let enabled = "disabled";
                 let running = false;
@@ -284,7 +281,19 @@ async function writeSystemdUnit(
                         await run(["enable", "--runtime", unit]);
                       }
                     }
-                    if (restartAttempted) {
+                    if (restartAttempted && beforeRecovery) {
+                      await run(["stop", unit]);
+                      const hook = await beforeRecovery().then(
+                        () => undefined,
+                        (error: unknown) => ({ error }),
+                      );
+                      if (running) {
+                        await run(["start", unit]);
+                      }
+                      if (hook) {
+                        throw hook.error;
+                      }
+                    } else if (restartAttempted) {
                       await run([running ? "restart" : "stop", unit]);
                     }
                   },
@@ -320,8 +329,10 @@ async function writeSystemdUnit(
           inlineManagedKeys.delete(key);
         }
         for (const [rawKey, value] of Object.entries(environment ?? {})) {
-          // Clearing NODE_OPTIONS must also remove stale env-file flags that override inline values.
-          if (typeof value !== "string" || (!value.trim() && rawKey !== "NODE_OPTIONS")) {
+          if (
+            typeof value !== "string" ||
+            (!value.trim() && rawKey !== "NODE_OPTIONS" && rawKey !== "MALLOC_ARENA_MAX")
+          ) {
             continue;
           }
           const key = normalizeServiceEnvKey(rawKey);
@@ -337,7 +348,6 @@ async function writeSystemdUnit(
 
         const backupSource = existingUnit ?? existingBackup;
         if (backupSource) {
-          // Recovery artifacts omit credentials and values moved to the generated env file.
           await mutation.publish(
             backupPath,
             removeSystemdInlineEnvironmentKeys(
@@ -364,8 +374,6 @@ async function writeSystemdUnit(
             );
           }
         }
-        // Deleted managed values remain managed. Drop their stale file copies so
-        // EnvironmentFile precedence cannot shadow inline values or runtime .env edits.
         const managedKeysToDrop = normalizeServiceEnvKeys([
           ...inlineManagedKeys,
           ...fileManagedKeys,
@@ -380,15 +388,12 @@ async function writeSystemdUnit(
             if (normalized && managedKeysToDrop.has(normalized)) {
               return false;
             }
-            // Quoted/escaped $VAR is operator intent; bare references can be stale
-            // values copied from the state-dir dotenv file.
             return literalShellReferenceKeys.has(key) || !isUnresolvedShellReference(value);
           }),
         );
         const merged = { ...operatorOnly, ...incoming };
         const hasGeneratedValues = Object.keys(merged).length > 0;
         const environmentKeys = normalizeServiceEnvKeys(Object.keys(merged));
-        // Keep an existing empty file readable until the manager drops its reference.
         if (hasGeneratedValues || mutation.snapshots.has(environmentFilePath)) {
           const content = hasGeneratedValues ? `${serializeSystemdEnvironmentFile(merged)}\n` : "";
           await mutation.publish(environmentFilePath, content, 0o600);
@@ -405,7 +410,7 @@ async function writeSystemdUnit(
             return (
               !(hasEnvironmentFileSource(source) && isUnresolvedShellReference(value)) &&
               !generated &&
-              value.trim() !== stateDirDotEnvVars.get(key)?.trim()
+              (key === "MALLOC_ARENA_MAX" || value.trim() !== stateDirDotEnvVars.get(key)?.trim())
             );
           }),
         );
@@ -436,9 +441,12 @@ async function writeSystemdUnit(
       }
       if (load) {
         if (recovery) {
-          await withGatewayServiceInstallationRecovery(() => load(recovery.beforeAction), restore);
+          await withGatewayServiceInstallationRecovery(
+            () => load(existingUnit !== null, recovery.beforeAction),
+            restore,
+          );
         } else {
-          await load();
+          await load(existingUnit !== null);
         }
       }
       return { unitPath, backedUp: existingUnit !== null };
@@ -531,6 +539,7 @@ export async function stageSystemdService({
   ...args
 }: GatewayServiceInstallArgs): Promise<{ unitPath: string }> {
   const { unitPath, backedUp } = await writeSystemdUnit(args);
+  await reloadSystemdUserManager(args.env, undefined, args.assertCurrent);
   reportSystemdServicePublication(stdout, "Staged systemd service", unitPath, backedUp);
   return { unitPath };
 }
@@ -538,11 +547,9 @@ export async function stageSystemdService({
 export async function installSystemdService(
   args: GatewayServiceInstallArgs,
 ): Promise<{ unitPath: string }> {
-  const load = async (beforeAction?: (action: string) => void) => {
+  const load = async (replacing: boolean, beforeAction?: (action: string) => void) => {
     const { env, preserveAutoStart } = args;
     const unitName = `${resolveSystemdServiceName(env)}.service`;
-    // A system unit may appear after publication. Refuse before the user manager
-    // can load a second supervisor for the same gateway name.
     await assertNoSystemGatewayOwnership(env);
     const runActivation = async (
       action: "daemon-reload" | "enable" | "restart",
@@ -569,12 +576,14 @@ export async function installSystemdService(
       }
       throw new Error(`systemctl ${action} failed: ${detail || "unknown error"}`.trim());
     };
-    for (const action of ["daemon-reload", "enable", "restart"] as const) {
-      if (action === "enable" && preserveAutoStart) {
-        continue;
-      }
-      await runActivation(action);
+    await runActivation("daemon-reload");
+    if (!preserveAutoStart) {
+      await runActivation("enable");
     }
+    if (replacing) {
+      await execSystemctlUser(env, ["reset-failed", unitName]);
+    }
+    await runActivation("restart");
   };
   const { unitPath, backedUp } = await writeSystemdUnit(args, load);
   if (
@@ -599,10 +608,30 @@ export async function uninstallSystemdService({
   stdout,
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
-  const unitName = `${resolveSystemdServiceName(env)}.service`;
+  const installed = await findSystemdGatewayScope(env, "user");
+  const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
+  const fragment = await execSystemctlUser(
+    env,
+    ["show", "--property=FragmentPath", "--value", unitName],
+    5000,
+  );
+  if (
+    fragment.code !== 0 &&
+    !(fragment.termination === "exit" && isSystemdUnitMissingDetail(readSystemctlDetail(fragment)))
+  ) {
+    throw systemdInspectionError(
+      fragment,
+      "The systemd service file could not be inspected.",
+      "user",
+    );
+  }
+  const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
+  const unitPath =
+    path.posix.basename(fragmentPath) === unitName
+      ? fragmentPath
+      : (installed?.unitPath ?? resolveSystemdUnitPath(env));
   await disableSystemdUserUnitForRemoval(env, unitName);
 
-  const unitPath = resolveSystemdUnitPath(env);
   let removed = false;
   try {
     await fs.unlink(unitPath);
@@ -611,14 +640,11 @@ export async function uninstallSystemdService({
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       throw error;
     }
-    // Unit file was already absent; still clean generated node env state below.
   }
   await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
   await removeNodeSystemdManagedEnvironmentKeys(env);
   if (removed) {
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
-    // The manager keeps a deleted unit loaded until it reloads. A retry after a
-    // failed reload finds no unit file and skips this; accepted, rare.
     await reloadSystemdUserManager(env);
   } else {
     stdout.write(`Systemd service not found at ${unitPath}\n`);

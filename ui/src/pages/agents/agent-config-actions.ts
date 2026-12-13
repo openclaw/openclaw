@@ -1,6 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
-import type { SkillStatusReport } from "../../api/types.ts";
+import type { FastMode, SkillStatusReport } from "../../api/types.ts";
 import { resolveAgentSkillsFilter } from "../../lib/agents/display.ts";
 import {
   currentConfigObject,
@@ -28,7 +28,6 @@ export function createAgentConfigActions(params: {
     if (target) {
       apply(config, target);
     }
-    // Inherited no-op selections still retain their primary-change callback.
     return true;
   }
   function tools(agentId: string, values: Record<string, unknown>, ensure: boolean) {
@@ -36,6 +35,22 @@ export function createAgentConfigActions(params: {
       for (const [field, value] of Object.entries(values)) {
         stage(config, [...target.path, "tools", field], value);
       }
+    });
+  }
+  function setFallbacks(
+    agentId: string,
+    field: "model" | "utilityModel",
+    fallbacks: string[] | null,
+  ) {
+    return edit(agentId, fallbacks !== null, (config, target) => {
+      stage(
+        config,
+        [...target.path, field],
+        modelShape(
+          existingModelParts(target.entry[field]).primary,
+          fallbacks === null ? null : normalizeStringEntries(fallbacks),
+        ),
+      );
     });
   }
   return {
@@ -57,17 +72,35 @@ export function createAgentConfigActions(params: {
         edit(agentId, modelId !== null, (config, target) =>
           stage(config, [...target.path, "decisionModel"], modelId ?? undefined),
         ),
-      onModelFallbacksChange: (agentId: string, fallbacks: string[]) =>
-        edit(agentId, true, (config, target) => {
+      onUtilityModelChange: (agentId: string, modelId: string | null) =>
+        edit(agentId, modelId !== null, (config, target) => {
+          const { fallbacks } = existingModelParts(target.entry.utilityModel);
+          stage(config, [...target.path, "utilityModel"], modelShape(modelId, fallbacks));
+        }),
+      onSubagentModelChange: (agentId: string, modelId: string | null) =>
+        edit(agentId, modelId !== null, (config, target) => {
+          const subagents = asNullableRecord(target.entry.subagents);
+          const { fallbacks } = existingModelParts(subagents?.model);
+          const model = modelShape(modelId, fallbacks);
+          const siblings = Object.keys(subagents ?? {}).some((key) => key !== "model");
           stage(
             config,
-            [...target.path, "model"],
-            modelShape(
-              existingModelParts(target.entry.model).primary,
-              normalizeStringEntries(fallbacks),
-            ),
+            [...target.path, "subagents", ...(model === undefined && !siblings ? [] : ["model"])],
+            model,
           );
         }),
+      onThinkingDefaultChange: (agentId: string, level: string | null) =>
+        edit(agentId, level !== null, (config, target) =>
+          stage(config, [...target.path, "thinkingDefault"], level ?? undefined),
+        ),
+      onFastModeDefaultChange: (agentId: string, mode: FastMode | null) =>
+        edit(agentId, mode !== null, (config, target) =>
+          stage(config, [...target.path, "fastModeDefault"], mode ?? undefined),
+        ),
+      onModelFallbacksChange: (agentId: string, fallbacks: string[] | null) =>
+        setFallbacks(agentId, "model", fallbacks),
+      onUtilityFallbacksChange: (agentId: string, fallbacks: string[] | null) =>
+        setFallbacks(agentId, "utilityModel", fallbacks),
     },
     tools: {
       onProfileChange: (agentId: string, profile: string | null, clearAllow: boolean) =>
@@ -76,14 +109,14 @@ export function createAgentConfigActions(params: {
           { profile: profile || undefined, ...(clearAllow ? { allow: undefined } : {}) },
           Boolean(profile || clearAllow),
         ),
-      onOverridesChange: (agentId: string, alsoAllow: string[], deny: string[]) =>
+      onOverridesChange: (agentId: string, alsoAllow: string[] | undefined, deny: string[]) =>
         tools(
           agentId,
           {
-            alsoAllow: alsoAllow.length ? alsoAllow : undefined,
+            alsoAllow,
             deny: deny.length ? deny : undefined,
           },
-          alsoAllow.length > 0 || deny.length > 0,
+          alsoAllow !== undefined || deny.length > 0,
         ),
     },
     skills: {
@@ -96,7 +129,6 @@ export function createAgentConfigActions(params: {
           const configured = resolveAgentSkillsFilter(currentConfigObject(config.state), agentId);
           const report = params.getReport();
           const selectedSkillName = skillName.trim();
-          // The first toggle snapshots reported skills; learned Workshop skills bypass allowlists.
           const next = new Set(
             configured ??
               report?.agentSkillFilter ??
@@ -126,13 +158,10 @@ function stage(config: RuntimeConfigCapability, path: Array<string | number>, va
   }
 }
 
-// Keep bare strings, fallback-only overrides, and explicit empty fallback chains.
 function modelShape(primary: string | null, fallbacks: unknown[] | null) {
-  return !primary && !fallbacks
-    ? undefined
-    : primary && fallbacks
-      ? { primary, fallbacks }
-      : primary || { fallbacks };
+  return fallbacks
+    ? { ...(primary !== null ? { primary } : {}), fallbacks }
+    : (primary ?? undefined);
 }
 
 function existingModelParts(existing: unknown): {
@@ -140,11 +169,11 @@ function existingModelParts(existing: unknown): {
   fallbacks: unknown[] | null;
 } {
   if (typeof existing === "string") {
-    return { primary: existing.trim() || null, fallbacks: null };
+    return { primary: existing, fallbacks: null };
   }
   const record = asNullableRecord(existing);
   return {
-    primary: typeof record?.primary === "string" ? record.primary.trim() || null : null,
+    primary: typeof record?.primary === "string" ? record.primary : null,
     fallbacks: Array.isArray(record?.fallbacks) ? record.fallbacks : null,
   };
 }

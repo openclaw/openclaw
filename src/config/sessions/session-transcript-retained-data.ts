@@ -2,10 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql, type AliasableExpression } from "kysely";
 import {
+  jsonNativeFieldsValid,
   jsonPathValue,
   jsonRemovePaths,
   jsonSetPath,
-  jsonValid,
 } from "../../infra/database-engine/json-values.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
@@ -27,7 +27,6 @@ import {
   transcriptEventWithoutCustomDataBytesSql,
 } from "./transcript-payload.js";
 
-/** Admit suffix repairs against their projected bytes without decoding opaque bodies. */
 export function transcriptRetainedDataBytesSql(
   database: EngineConnection,
   retainedIds: readonly string[],
@@ -36,14 +35,13 @@ export function transcriptRetainedDataBytesSql(
     return transcriptEventReadBytesSql();
   }
   const event = transcriptEventNavigationSql(database);
-  return /* kysely-allow-raw: mirror the retained-data projection's SQLite-first member matching. */ sql<number>`CASE WHEN ${jsonValid(database, event)} THEN
+  return /* kysely-allow-raw: mirror the retained-data projection's SQLite-first member matching. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(database, event)} THEN
     CASE WHEN ${jsonPathValue(database, event, sql.lit("$.type"))} = 'custom'
       AND ${jsonPathValue(database, event, sql.lit("$.id"))} IN (${sql.join(retainedIds)})
       THEN ${transcriptEventWithoutCustomDataBytesSql(database)} ELSE ${transcriptEventReadBytesSql()} END
     ELSE ${transcriptEventReadBytesSql()} END`;
 }
 
-/** Custom data is opaque to topology and indexing; cleanup keeps it in SQLite. */
 export function projectTranscriptRetainedDataSql(
   database: EngineConnection,
   event: AliasableExpression<string>,
@@ -51,14 +49,13 @@ export function projectTranscriptRetainedDataSql(
 ): AliasableExpression<string> {
   return retainedIds.length === 0
     ? event
-    : /* kysely-allow-raw: bound cleanup planning to navigation while retaining opaque custom data in its original row. */ sql<string>`CASE WHEN ${jsonValid(database, event)} THEN
+    : /* kysely-allow-raw: bound cleanup planning to navigation while retaining opaque custom data in its original row. */ sql<string>`CASE WHEN ${jsonNativeFieldsValid(database, event)} THEN
         CASE WHEN ${jsonPathValue(database, event, sql.lit("$.type"))} = 'custom'
           AND ${jsonPathValue(database, event, sql.lit("$.id"))} IN (${sql.join(retainedIds)})
         THEN ${jsonRemovePaths(database, event, [sql.lit("$.data")])} ELSE ${event} END
       ELSE ${event} END`;
 }
 
-/** Stage opaque payloads inside the same transaction before their old suffix rows are removed. */
 export function stageRetainedTranscriptData(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -109,8 +106,6 @@ export function stageRetainedTranscriptData(
   if (copies.length === 0) {
     return undefined;
   }
-  // Staging uses otherwise vacant sequence positions, never another table or persistent format.
-  // All rows are removed before COMMIT; rollback also restores the original suffix atomically.
   const startSeq = readNextTranscriptSeq(database, sessionId) + next.length;
   const sources = new Map<number, number>();
   for (const [offset, copy] of copies.entries()) {
@@ -121,7 +116,6 @@ export function stageRetainedTranscriptData(
   return { startSeq, sources };
 }
 
-/** Copy a transaction-owned payload without materializing it in JavaScript. */
 export function copyRetainedTranscriptPayload(
   database: OpenClawAgentDatabase,
   sessionId: string,

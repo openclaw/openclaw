@@ -1,4 +1,3 @@
-// Doctor-only import for the retired exec approvals JSON store.
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { root, type Root } from "@openclaw/fs-safe";
@@ -7,8 +6,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
 import { z } from "zod";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
-import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
-import { runClientCredentialOperation } from "./client-credential-store.js";
+import {
+  openOpenClawStateDatabaseForDoctor,
+  runOpenClawStateWriteTransaction,
+} from "../state/openclaw-state-db.js";
+import { openClientCredentialCustodyAsync } from "./client-credential-store.js";
 import {
   normalizeExecApprovalsInternal,
   parseLegacyExecApprovals,
@@ -22,13 +24,14 @@ import {
   writeExecApprovalsConfigRow,
 } from "./exec-approvals-sqlite.js";
 import { pathMayExistSync } from "./path-existence.js";
-import type { EngineConnection } from "./sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import {
   hasLegacySqliteExecApprovals,
   repairLegacySqliteExecApprovals,
 } from "./state-migrations.exec-approvals-canonical.js";
 import type { LegacyExecApprovalsDetection } from "./state-migrations.exec-approvals.types.js";
 import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
+import { recordStartupMigrationWarnings } from "./state-migrations.messages.js";
 import { inspectLegacyMigrationLinkedMove } from "./state-migrations.no-replace-move.js";
 import {
   markLegacyMigrationSourceRemoved,
@@ -44,6 +47,7 @@ import {
   type LegacyMigrationSourceSnapshot,
 } from "./state-migrations.source-snapshot.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
+import { runUpdateSqliteMigrationAsync } from "./update-doctor-migration-context.js";
 
 export const DOCTOR_CLAIM_SUFFIX = ".doctor-importing";
 export const MAX_LEGACY_EXEC_APPROVALS_BYTES = 4 * 1024 * 1024;
@@ -51,10 +55,11 @@ const MIGRATION_KIND = "legacy-exec-approvals-json";
 const TARGET_TABLE = "exec_approvals_config";
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
-type LegacySourceSnapshot = Omit<LegacyMigrationSourceSnapshot, "raw"> & { raw: string | null };
+type LegacySourceSnapshot = Omit<LegacyMigrationSourceSnapshot, "raw"> & {
+  raw: string | null;
+  legacy: ReturnType<typeof parseLegacyExecApprovals>;
+};
 
-// Only the observed policy-free stub may omit its version. Unknown fields or
-// nonempty policy are not proof that a legacy file is safe to retire.
 const emptyLegacyExecApprovalsSchema = z.strictObject({
   version: z.literal(1).optional(),
   defaults: z.strictObject({}),
@@ -77,7 +82,6 @@ type LegacyExecApprovalsFacts = {
   receipt: LegacyMigrationReceipt | null;
 };
 
-/** Read the selected predecessor once with the caller's admitted shared-state snapshot. */
 export function readLegacyExecApprovalsPreparationFacts(
   database: EngineConnection,
   sourcePath: string,
@@ -110,8 +114,6 @@ function normalizeLegacyNullableUsageMetadata(raw: string): string {
       if (!isRecord(entry)) {
         continue;
       }
-      // Legacy files can contain null usage metadata. Repair only these fields at
-      // import so canonical policy validation remains strict.
       for (const key of ["lastUsedAt", "lastUsedCommand"]) {
         if (entry[key] === null) {
           delete entry[key];
@@ -123,7 +125,6 @@ function normalizeLegacyNullableUsageMetadata(raw: string): string {
   return changed ? JSON.stringify(parsed) : raw;
 }
 
-/** Detect retired approvals only when an explicit Doctor flow opts in. */
 export function detectLegacyExecApprovals(params: {
   stateDir: string;
   doctorOnlyStateMigrations?: boolean;
@@ -159,10 +160,12 @@ function decodeLegacySourceSnapshot(snapshot: LegacyMigrationSourceSnapshot): Le
   let raw: string | null = null;
   try {
     raw = utf8Decoder.decode(snapshot.buffer);
-  } catch {
-    // Invalid UTF-8 is malformed input that must stay available for recovery.
-  }
-  return { ...snapshot, raw };
+  } catch {}
+  const legacy =
+    raw === null
+      ? err<never, string>("invalid UTF-8 encoding")
+      : parseLegacyExecApprovals(normalizeLegacyNullableUsageMetadata(raw));
+  return { ...snapshot, raw, legacy };
 }
 
 function emptyLegacyFile(snapshot: LegacySourceSnapshot): ExecApprovalsFile | undefined {
@@ -182,9 +185,7 @@ function decideLegacyExecApprovals(
 ) {
   const legacy = params.emptyStub
     ? ok<ExecApprovalsFile, string>(params.emptyStub)
-    : params.snapshot.raw === null
-      ? err<never, string>("invalid UTF-8 encoding")
-      : parseLegacyExecApprovals(normalizeLegacyNullableUsageMetadata(params.snapshot.raw));
+    : params.snapshot.legacy;
   const legacyFile = legacy.ok ? legacy.value : null;
   const canonicalPolicy = params.canonical
     ? parseLegacyExecApprovals(params.canonical.raw_json)
@@ -198,9 +199,7 @@ function decideLegacyExecApprovals(
         report.decision === "legacy-imported" ||
         report.decision === "invalid-canonical-repaired" ||
         report.decision === "receipt-authoritative";
-    } catch {
-      // A malformed receipt is not authority to discard security state.
-    }
+    } catch {}
   }
   let decision: MigrationDecision;
   let removeSource = false;
@@ -225,16 +224,35 @@ function decideLegacyExecApprovals(
   return { legacy, legacyFile, decision, removeSource };
 }
 
-/** Validate both interrupted names without claiming, archiving, or recording a decision. */
+type LegacyExecApprovalsDiagnostic = {
+  code:
+    | "legacy-exec-approvals-conflict"
+    | "legacy-exec-approvals-invalid"
+    | "legacy-exec-approvals-unreadable";
+  message: string;
+};
+
+function retainLegacyExecApprovals(
+  sourcePath: string,
+  code: LegacyExecApprovalsDiagnostic["code"],
+): LegacyExecApprovalsDiagnostic {
+  const diagnostic = {
+    code,
+    message: `${code}: Retained legacy exec approvals at ${sourcePath}; no legacy policy or socket credentials were imported. Canonical SQLite approvals remain authoritative; without canonical policy, exec remains unavailable. An older node host or external writer may still be writing this file. Stop the Gateway and node hosts, then reconcile this file with a verified copy of the intended exec policy; preserve existing SQLite policy. Run \`openclaw doctor --fix\` against the same state directory.`,
+  };
+  recordStartupMigrationWarnings([diagnostic.message]);
+  return diagnostic;
+}
+
 export async function prepareLegacyExecApprovals(params: {
   stateDir: string;
   env: NodeJS.ProcessEnv;
   facts?: LegacyExecApprovalsFacts;
-}): Promise<void> {
+}): Promise<LegacyExecApprovalsDiagnostic | undefined> {
   const sourcePath = resolveExecApprovalsPath(params.env);
   const claimPath = `${sourcePath}${DOCTOR_CLAIM_SUFFIX}`;
   if (!pathMayExistSync(sourcePath) && !pathMayExistSync(claimPath)) {
-    return;
+    return undefined;
   }
   try {
     const stateRoot = await root(params.stateDir, {
@@ -287,7 +305,7 @@ export async function prepareLegacyExecApprovals(params: {
     }
     const snapshot = snapshots[0];
     if (!snapshot) {
-      return;
+      return undefined;
     }
     if (snapshots.some((other) => other.sha256 !== snapshot.sha256)) {
       throw new Error("Legacy exec approvals source and interrupted claim disagree.");
@@ -298,100 +316,125 @@ export async function prepareLegacyExecApprovals(params: {
       emptyStub: emptyLegacyFile(snapshot),
     });
     if (!decision.removeSource) {
-      throw new Error(
-        decision.legacy.ok
-          ? "Conflicting legacy exec approvals remain"
-          : `Invalid legacy exec approvals (${decision.legacy.error})`,
+      return retainLegacyExecApprovals(
+        sourcePath,
+        decision.legacy.ok ? "legacy-exec-approvals-conflict" : "legacy-exec-approvals-invalid",
       );
     }
-  } catch (error) {
-    throw new ExecApprovalsMigrationRequiredError(sourcePath, "doctor", String(error), params.env);
+    return undefined;
+  } catch {
+    return retainLegacyExecApprovals(sourcePath, "legacy-exec-approvals-unreadable");
   }
 }
 
-function decideAndRecordMigration(params: {
+async function decideAndRecordMigration(params: {
   env: NodeJS.ProcessEnv;
   sourcePath: string;
   snapshot: LegacySourceSnapshot;
   emptyStub?: ArchivedEmptyLegacy;
-}): { message: string; removeSource: boolean; sourceKey: string } {
+}): Promise<{
+  message: string;
+  removeSource: boolean;
+  sourceKey: string;
+  decision: MigrationDecision;
+}> {
+  const source = await openOpenClawStateDatabaseForDoctor({ env: params.env });
+  const capturedLegacyFile =
+    params.emptyStub?.file ?? (params.snapshot.legacy.ok ? params.snapshot.legacy.value : null);
+  using credentials =
+    capturedLegacyFile?.socket?.path || capturedLegacyFile?.socket?.token
+      ? await openClientCredentialCustodyAsync(params.env, { createIfMissing: true })
+      : undefined;
   const sourceKey = resolveLegacyMigrationSourceKey("exec-approvals-json", params.sourcePath);
   const runId = `${sourceKey}:${params.snapshot.sha256.slice(0, 16)}`;
   const now = Date.now();
-  return runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      const canonical = readExecApprovalsConfigRow(db);
-      const { legacy, legacyFile, decision, removeSource } = decideLegacyExecApprovals({
-        canonical,
-        receipt: readLegacyMigrationReceiptFromDatabase(db, sourceKey),
-        snapshot: params.snapshot,
-        emptyStub: params.emptyStub?.file,
-      });
-      if (
-        legacyFile &&
-        (decision === "legacy-imported" || decision === "invalid-canonical-repaired")
-      ) {
-        // First-writer-wins preserves a socket issued during an interrupted import.
-        if (legacyFile.socket?.path || legacyFile.socket?.token) {
-          runClientCredentialOperation(params.env, {
-            kind: "socket.ensure",
-            fallback: {
-              socket_key: "current",
-              socket_path: legacyFile.socket.path ?? null,
-              socket_token: legacyFile.socket.token ?? null,
-              updated_at_ms: now,
-            },
+  const write = () =>
+    runOpenClawStateWriteTransaction(
+      ({ db }) => {
+        const canonical = readExecApprovalsConfigRow(db);
+        const { legacy, legacyFile, decision, removeSource } = decideLegacyExecApprovals({
+          canonical,
+          receipt: readLegacyMigrationReceiptFromDatabase(db, sourceKey),
+          snapshot: params.snapshot,
+          emptyStub: params.emptyStub?.file,
+        });
+        if (
+          legacyFile &&
+          (decision === "legacy-imported" || decision === "invalid-canonical-repaired")
+        ) {
+          if (legacyFile.socket?.path || legacyFile.socket?.token) {
+            if (!credentials) {
+              throw new Error("Local client credential custody is unavailable.");
+            }
+            credentials.run({
+              kind: "socket.ensure",
+              fallback: {
+                socket_key: "current",
+                socket_path: legacyFile.socket.path ?? null,
+                socket_token: legacyFile.socket.token ?? null,
+                updated_at_ms: now,
+              },
+            });
+          }
+          writeExecApprovalsConfigRow({
+            db,
+            file: legacyFile,
+            raw: serializeExecApprovals(legacyFile),
+            now,
           });
         }
-        writeExecApprovalsConfigRow({
-          db,
-          file: legacyFile,
-          raw: serializeExecApprovals(legacyFile),
-          now,
-        });
-      }
 
-      const reportJson = JSON.stringify({
-        source: MIGRATION_KIND,
-        target: TARGET_TABLE,
-        decision,
-        sourceSha256: params.snapshot.sha256,
-        sourceValid: legacyFile !== null,
-        ...(params.emptyStub ? { archivePath: params.emptyStub.archivePath } : {}),
-        importedRecordCount:
-          decision === "legacy-imported" || decision === "invalid-canonical-repaired" ? 1 : 0,
-        preservedSqliteRecordCount:
-          canonical &&
-          decision !== "legacy-imported" &&
-          decision !== "invalid-canonical-repaired" &&
-          decision !== "malformed-legacy-preserved"
-            ? 1
-            : 0,
-        removesSource: removeSource,
-      });
-      recordLegacyMigrationReceipt(db, {
-        sourceKey,
-        migrationKind: MIGRATION_KIND,
-        sourcePath: params.sourcePath,
-        targetTable: TARGET_TABLE,
-        sourceSha256: params.snapshot.sha256,
-        sourceSizeBytes: params.snapshot.size,
-        sourceRecordCount: legacyFile && decision !== "empty-legacy-retired" ? 1 : 0,
-        runId,
-        now,
-        reportJson,
-        upsert: true,
-      });
-      const message = removeSource
-        ? decisionMessages[decision]
-        : legacy.ok
-          ? "Conflicting legacy exec approvals remain"
-          : `Invalid legacy exec approvals (${legacy.error})`;
-      return { message, removeSource, sourceKey };
-    },
-    { env: params.env },
-    { operationLabel: "state-migration.exec-approvals" },
-  );
+        const reportJson = JSON.stringify({
+          source: MIGRATION_KIND,
+          target: TARGET_TABLE,
+          decision,
+          sourceSha256: params.snapshot.sha256,
+          sourceValid: legacyFile !== null,
+          ...(params.emptyStub ? { archivePath: params.emptyStub.archivePath } : {}),
+          importedRecordCount:
+            decision === "legacy-imported" || decision === "invalid-canonical-repaired" ? 1 : 0,
+          preservedSqliteRecordCount:
+            canonical &&
+            decision !== "legacy-imported" &&
+            decision !== "invalid-canonical-repaired" &&
+            decision !== "malformed-legacy-preserved"
+              ? 1
+              : 0,
+          removesSource: removeSource,
+        });
+        recordLegacyMigrationReceipt(db, {
+          sourceKey,
+          migrationKind: MIGRATION_KIND,
+          sourcePath: params.sourcePath,
+          targetTable: TARGET_TABLE,
+          sourceSha256: params.snapshot.sha256,
+          sourceSizeBytes: params.snapshot.size,
+          sourceRecordCount: legacyFile && decision !== "empty-legacy-retired" ? 1 : 0,
+          runId,
+          now,
+          reportJson,
+          upsert: true,
+        });
+        const message = removeSource
+          ? decisionMessages[decision]
+          : legacy.ok
+            ? "Conflicting legacy exec approvals remain"
+            : `Invalid legacy exec approvals (${legacy.error})`;
+        return { message, removeSource, sourceKey, decision };
+      },
+      { env: params.env },
+      { operationLabel: "state-migration.exec-approvals" },
+    );
+  if (isPostgresSqlConnection(source.db)) {
+    return credentials
+      ? await runUpdateSqliteMigrationAsync(credentials.database, credentials.path, write, {
+          retainExclusive: true,
+        })
+      : write();
+  }
+  return await runUpdateSqliteMigrationAsync(source.db, source.path, write, {
+    companions: credentials ? [credentials] : [],
+  });
 }
 
 const decisionMessages: Record<MigrationDecision, string> = {
@@ -456,15 +499,13 @@ async function migrateWithExclusiveStateOwnership(params: {
     };
   }
 
-  let result: ReturnType<typeof decideAndRecordMigration>;
+  let result: Awaited<ReturnType<typeof decideAndRecordMigration>>;
   let emptyStub: ArchivedEmptyLegacy | undefined;
   try {
     const file = emptyLegacyFile(snapshot);
     if (file) {
       const archiveSuffix = `.migrated.${snapshot.sha256}.${randomUUID()}`;
       const archivePath = `${sourcePath}${archiveSuffix}`;
-      // Keep exact bytes before retirement; a fresh no-clobber backup lets retries
-      // recover even when an earlier archive write was interrupted.
       await params.stateRoot.create(
         `${source.sourceRelativePath}${archiveSuffix}`,
         snapshot.buffer,
@@ -483,7 +524,7 @@ async function migrateWithExclusiveStateOwnership(params: {
         file,
       };
     }
-    result = decideAndRecordMigration({
+    result = await decideAndRecordMigration({
       env: params.env,
       sourcePath,
       snapshot,
@@ -506,6 +547,9 @@ async function migrateWithExclusiveStateOwnership(params: {
       warnings: [
         `${result.message}${restoreError ? ` Claim restore failed: ${restoreError}` : ""}`,
       ],
+      ...(!restoreError && result.decision === "canonical-preserved"
+        ? { warningDisposition: "recoverable" as const }
+        : {}),
     };
   }
 
@@ -543,7 +587,6 @@ async function migrateWithExclusiveStateOwnership(params: {
   };
 }
 
-/** Import or retire the old file under exclusive state ownership. */
 export async function migrateLegacyExecApprovals(params: {
   detected?: LegacyExecApprovalsDetection;
   stateDir: string;
@@ -563,6 +606,7 @@ export async function migrateLegacyExecApprovals(params: {
     retryGuidance: `Stop the Gateway and node hosts holding ${params.stateDir}.`,
     run: async (env) => {
       const stateRoot = await root(params.stateDir, {
+        allowDrvfsRenameRecovery: true,
         hardlinks: "reject",
         maxBytes: MAX_LEGACY_EXEC_APPROVALS_BYTES,
         symlinks: "reject",

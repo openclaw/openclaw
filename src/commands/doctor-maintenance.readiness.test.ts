@@ -47,7 +47,6 @@ it.each([
     throw new ExitError(exitCode);
   });
   const maintenance = await begin();
-  // Run restoration through the real CLI exit boundary without unrelated repair scans.
   vi.mocked(doctorCommand).mockImplementation(async () => maintenance!.finish({}));
   const program = new Command();
   registerMaintenanceCommands(program);
@@ -57,7 +56,9 @@ it.each([
 
   if (code === 0) {
     const warning = maintenance!.warnings.join("\n");
-    expect(warning).toContain("Gateway started but readiness was not verified");
+    expect(warning).toContain(
+      "Gateway started after Doctor maintenance, but readiness was not verified",
+    );
     expect(warning).toContain(phase);
     expect(warning).toContain("openclaw gateway status --deep");
     expect(warning).toContain("openclaw gateway diagnostics export");
@@ -75,8 +76,9 @@ it.each([
     ]);
   }
   expect(boundary.log).not.toHaveBeenCalledWith(
-    "Gateway restarted and verified after Doctor repair.",
+    "Gateway restarted and verified after Doctor maintenance.",
   );
+  expect(boundary.log).not.toHaveBeenCalledWith(expect.stringMatching(/^The Gateway was stopped/u));
   expect(boundary.restart).toHaveBeenCalledOnce();
 });
 
@@ -98,3 +100,39 @@ it("preserves an explicitly stopped service after accepted interactive maintenan
   expect(boundary.repair).not.toHaveBeenCalled();
   expect(boundary.resume).toHaveBeenCalledOnce();
 });
+
+it.each(["Gateway startup", "foreign maintenance"] as const)(
+  "verifies a Gateway activated by service repair while %s owns SQLite",
+  async (owner) => {
+    boundary.stop.mockResolvedValue({ ...settlement.stopped, stopped: false });
+    const state = await boundary.read(resolveGatewayService());
+    boundary.read.mockResolvedValue({ ...state, loadState: { status: "not-loaded" } });
+    boundary.repair.mockImplementation(async () => {
+      expect(boundary.release).toHaveBeenCalled();
+      boundary.read.mockResolvedValue({
+        ...state,
+        running: true,
+        runtime: { status: "running" },
+      });
+      boundary.admission.mockImplementation(() => {
+        throw new Error("SQLite is held by " + owner);
+      });
+      return {};
+    });
+    boundary.health.mockImplementation(async () => {
+      if (owner === "Gateway startup") {
+        boundary.admission.mockReturnValue({ kind: "recovery", runs: [] });
+      }
+      return { outcome: "ready", healthy: true };
+    });
+    const maintenance = await begin();
+    const finish = maintenance!.finish({}, async (config) => config);
+    if (owner === "Gateway startup") {
+      await expect(finish).resolves.toBeUndefined();
+    } else {
+      await expect(finish).rejects.toThrow("SQLite is held by foreign maintenance");
+    }
+    expect(boundary.health).toHaveBeenCalledOnce();
+    expect(boundary.restart).not.toHaveBeenCalled();
+  },
+);

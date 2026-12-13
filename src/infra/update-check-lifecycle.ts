@@ -18,7 +18,6 @@ export type UpdateCheckLifecycle = UpdateCheckNotifications & {
   signal: AbortSignal;
   campaign?: UpdateCampaignController;
   installStatus?: StartupInstallStatus;
-  /** Background owner policy admits the first campaign from an interactive result. */
   announceDevGitUpdate?: (
     target: Extract<NonNullable<UpdateScheduleState["target"]>, { kind: "git" }>,
     installStatus: StartupInstallStatus,
@@ -42,6 +41,7 @@ export function createGatewayUpdateLifecycle(
   const { signal } = scheduled;
   let initialization: Promise<StartupInstallStatus> | undefined;
   let stopping: Promise<void> | undefined;
+  const schedules = new Map<string, object>();
 
   const run = <T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> =>
     scope.track(async () => {
@@ -60,7 +60,6 @@ export function createGatewayUpdateLifecycle(
         signal.throwIfAborted();
         const result = await resolveStartupInstallStatus(false, signal);
         signal.throwIfAborted();
-        // A fresh interactive probe may have already adopted the installation.
         if (!lifecycle.installStatus || lifecycle.installStatus.status.error) {
           lifecycle.installStatus = result;
         }
@@ -77,8 +76,10 @@ export function createGatewayUpdateLifecycle(
     return initialization;
   };
   const schedule = (id: string, work: () => Promise<number>) => {
+    const current = {};
+    schedules.set(id, current);
     const arm = (delayMs: number) => {
-      if (signal.aborted) {
+      if (signal.aborted || schedules.get(id) !== current) {
         return;
       }
       scheduled.schedule({
@@ -109,8 +110,6 @@ export function createGatewayUpdateLifecycle(
       scope.beginClose();
       scheduled.beginClose();
       lifecycle.campaign?.clear();
-      // Replacement owns the predecessor's drain too. Aborting alone does not
-      // join a Git transport or maintenance process that is still shutting down.
       return (stopping ??= Promise.allSettled([predecessor, scope.drain(), scheduled.stop()]).then(
         () => undefined,
       ));

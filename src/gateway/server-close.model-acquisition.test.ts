@@ -218,7 +218,6 @@ it.each(["static catalog", "synthetic auth"] as const)(
         await worker.terminate();
         joined = true;
       }
-      // A cooperative hook may return after abort; the host must still reject its stale facts.
     };
     Object.defineProperty(globalThis, bridgeKey, { configurable: true, value: acquire });
     const provider = fixture.pluginId;

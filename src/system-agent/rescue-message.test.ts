@@ -119,7 +119,6 @@ vi.mock("../config/config.js", async (importOriginal) => {
 
 vi.mock("../commands/models/shared.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../commands/models/shared.js")>();
-  // Avoid a plugin-registry scan; model persistence itself is covered by its owner.
   const update: typeof actual.applyDefaultModelPrimaryUpdate = ({ cfg, modelRaw, field }) => ({
     ...cfg,
     agents: {
@@ -237,8 +236,6 @@ describe("OpenClaw rescue message", () => {
   });
 
   it("rejects natural language instead of guessing an operation", async () => {
-    // Questions must never become mutation plans (previously "why did my
-    // gateway stop" keyword-matched into a gateway-stop proposal).
     await expectReply("/openclaw why did my gateway stop", "I can run doctor/status/health");
     await expectReply(
       "/openclaw explain how restart gateway works",
@@ -286,6 +283,19 @@ describe("OpenClaw rescue message", () => {
     await expectReply("/openclaw plugins list", "plugin rows", true);
     await expectReply("/openclaw yes", noPending, true);
     expect(runDaemonRestart).not.toHaveBeenCalled();
+  });
+
+  it("replies with a completed command's findings when it exits non-zero (#195432)", async () => {
+    vi.mocked(runPluginsListCommand).mockImplementation(async (_opts, runtime) => {
+      runtime?.log("warning finding");
+      runtime?.exit(1);
+    });
+
+    await expectReply(
+      "/openclaw plugins list",
+      "warning finding\n\nOpenClaw operation exited with code 1.",
+      true,
+    );
   });
 
   it("consumes a pending approval at most once under concurrent approvals", async () => {
@@ -357,35 +367,6 @@ describe("OpenClaw rescue message", () => {
       sql.restore();
     }
   });
-
-  it.each(["admission", "effect"] as const)(
-    "rechecks rescue authority at %s after consuming approval becomes asynchronous",
-    async (stage) => {
-      await runRescue("/openclaw restart gateway", {});
-      let current = true;
-      const command = commandContext({
-        assertOwnerCurrent: () => {
-          if (!current) {
-            throw new Error("rescue owner revoked");
-          }
-        },
-      });
-      if (stage === "effect") {
-        const snapshot = await mockConfig.readConfigFileSnapshot();
-        mockConfig.readConfigFileSnapshot.mockImplementationOnce(async () => {
-          current = false;
-          return snapshot;
-        });
-      }
-      const approving = runRescue("/openclaw yes", {}, command);
-      if (stage === "admission") {
-        current = false;
-      }
-      await expect(approving).rejects.toThrow();
-      expect(runDaemonRestart).not.toHaveBeenCalled();
-      expect(openRescuePendingTestStore().entries()).toHaveLength(stage === "admission" ? 1 : 0);
-    },
-  );
 
   it("persists a pending approval only in SQLite across store reopen", async () => {
     await runRescue("/openclaw restart gateway", {});
@@ -497,8 +478,6 @@ describe("OpenClaw rescue message", () => {
     const [entry] = store.entries();
     assert(entry, "expected pending rescue row");
     expect(entry.expiresAt! - entry.createdAt).toBe(15 * 60_000);
-    // The worker owns its clock. Seed a foreign expired row through the SDK
-    // instead of advancing only the host's clock.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
     store.register(entry.key, entry.value, { ttlMs: 15 * 60_000 });

@@ -1,24 +1,16 @@
 export const DIALECT_GROUPS = ["mechanical", "design", "engine-maintenance"] as const;
 export type DialectGroup = (typeof DIALECT_GROUPS)[number];
 export const SQLITE_PRIMITIVE_OWNERS: readonly string[] = [
-  // Canonical owner of SQLite FK/sequence primitives that ports and migrations call instead of raw sites.
   "src/infra/sqlite-strict.ts",
-  // Canonical owner of SQLite user_version read/write.
   "src/infra/sqlite-user-version.ts",
-  // SQLite archive-format owner: catalog capture and offline restoration of migration table scopes.
   "src/infra/sqlite-migration-scoped-snapshot.ts",
-  // SQLite artifact owner: native admission, journal normalization, and verified publication.
   "src/infra/sqlite-snapshot.ts",
-  // SQLite admission catalogs own native schema/PRAGMA facts; PostgreSQL has its own catalog owner.
   "src/infra/sqlite-schema-catalog.ts",
-  // SQLite planner-statistics owner: bounded optimization under existing writer admission.
   "src/infra/sqlite-planner-statistics.ts",
-  // SQLite-only daemon store owner: empty-store admission and durable schema creation on every engine.
   "src/daemon/runtime-pin-store.ts",
-  // SQLite-only local client owner; it never opens the selected Gateway engine.
   "src/infra/client-credential-store.ts",
+  "src/state/state-upgrade.ts",
 ];
-// SQLite physical-layout DDL; PostgreSQL generation/migrations retain ordinary tables.
 export const SQLITE_PHYSICAL_LAYOUT_OWNERS: readonly string[] = [
   "src/state/openclaw-agent-schema.sql",
   "src/state/openclaw-state-schema.sql",
@@ -34,7 +26,6 @@ export type DialectMatch = {
 
 type Construct = readonly [name: string, group: DialectGroup, pattern: RegExp];
 
-// Frozen lexical vocabulary, not a SQL parser. Overlapping constructs count separately.
 const constructs: readonly Construct[] = [
   [
     "insert-conflict",
@@ -51,7 +42,6 @@ const constructs: readonly Construct[] = [
   [
     "json-projection",
     "design",
-    // PostgreSQL-only JSONB constructors and aggregates are not SQLite projection debt.
     /\b(?:json_(?:extract|set|insert|replace|remove|patch|object|array|group_\w+|type|valid)|jsonb_(?!(?:build_object|build_array|agg|object_agg)\b)\w+)\s*\(|->>?/giu,
   ],
   ["temp-schema", "design", /\b(?:create\s+(?:temp|temporary)\b|temp\s*\.)/giu],
@@ -97,7 +87,6 @@ export function matchDialect(
   sqlFile = false,
   physicalLayoutOwner = false,
 ): DialectMatch[] {
-  // Preserve offsets; single-quoted text remains eligible, including prose.
   const masked = text.replace(
     /"(?:""|[^"])*(?:"|$)|'(?:''|[^'])*(?:'|$)|--[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/gu,
     (part) =>

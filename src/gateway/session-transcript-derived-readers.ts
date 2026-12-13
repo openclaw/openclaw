@@ -48,13 +48,9 @@ function extractTranscriptUsageSnapshot(
   const api =
     source === "artifact" && typeof record.api === "string" ? record.api.trim() : record.api;
   const legacyCliUsage = api === "cli" && usageRaw && usageRaw.contextUsage === undefined;
-  // Canonical context measurements include zero independently of response billing.
-  // Legacy artifacts still need their existing completeness evidence.
   const totalTokens = legacyCliUsage
     ? undefined
-    : source === "sqlite" && usage?.contextUsage?.state === "available"
-      ? usage.contextUsage.promptTokens
-      : deriveSessionTotalTokens({ usage });
+    : deriveSessionTotalTokens({ lastCallUsage: usage });
   const modelProvider = typeof record.provider === "string" ? record.provider.trim() : undefined;
   const model = typeof record.model === "string" ? record.model.trim() : undefined;
   const costUsd =
@@ -183,8 +179,6 @@ export function createSessionTranscriptUsageAccumulator(source: TranscriptUsageS
       delete aggregate.contextUsage;
     }
     if (snapshot.contextUsage?.state === "unavailable") {
-      // Match JSONL aggregation: the marker clears older context until a later
-      // per-call snapshot replaces it during this forward scan.
       delete aggregate.totalTokens;
       delete aggregate.totalTokensFresh;
     } else if (typeof snapshot.totalTokens === "number") {

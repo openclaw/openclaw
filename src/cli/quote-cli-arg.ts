@@ -1,5 +1,4 @@
 export function quotePowerShellArg(value: string): string {
-  // PowerShell recognizes typographic single quotes as delimiters too.
   return `'${value.replace(/['‘-‛]/gu, "$&$&")}'`;
 }
 

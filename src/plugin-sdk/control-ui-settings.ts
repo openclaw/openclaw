@@ -10,10 +10,10 @@ export type ControlUiSettingsSnapshot = {
   readonly engine: {
     readonly kind: "default" | "off" | "pinned";
     readonly id: string | null;
+    readonly label?: string;
     readonly availability: "enabled" | "disabled" | "missing" | "loading" | "unknown";
   };
   readonly connected: boolean;
-  /** Gateway-advertised methods; absent until the connection publishes its catalog. */
   readonly advertisedMethods?: readonly string[];
   readonly connectionEpoch: number;
   readonly routeIntent: string;
@@ -22,10 +22,11 @@ export type ControlUiSettingsSnapshot = {
 
 type Content = string | HTMLElement;
 type SectionProps = { title: string; content: HTMLElement };
-type RowProps = { title: string; description?: Content; control?: Content };
+type RowIdentity = { setting?: string; info?: true };
+type RowProps = RowIdentity & { title: string; description?: Content; control?: Content };
 type StatusProps = { kind: "ok" | "warn" | "danger" | "accent" | "muted"; label: string };
 type ValueProps = { value: string | number; mono?: boolean };
-type NavProps = { title: string; onClick: () => void };
+type NavProps = RowIdentity & { title: string; onClick: () => void };
 type PetProps = {
   seed: string;
   sleeping?: boolean;
@@ -34,7 +35,6 @@ type PetProps = {
   standalone?: boolean;
 };
 
-/** Consumed by Settings presentations; the shipped ControlUiComponents contract is unchanged. */
 export type ControlUiSettingsComponents = {
   mountSection: (
     container: HTMLElement,
@@ -54,7 +54,6 @@ export type ControlUiSettingsContext = {
   readonly signal: AbortSignal;
   readonly props: ControlUiSettingsSnapshot;
   readonly components: ControlUiSettingsComponents;
-  /** Existing authenticated operator RPC authority, bound to this Settings lifetime. */
   request: <T = unknown>(method: string, params?: unknown) => Promise<T>;
   navigate: (destination: "overview" | "memories" | "dreams" | "settings") => void;
   refreshAgents: () => void;
@@ -75,6 +74,7 @@ export type ControlUiSettingsView = {
 
 export type ControlUiChannelSettingsSnapshot = {
   readonly channelId: string;
+  readonly linkedSettingId?: string;
   readonly status: unknown;
   readonly defaultAccountId?: string;
   readonly login?: {
@@ -88,7 +88,6 @@ export type ControlUiChannelSettingsSnapshot = {
   readonly canAdmin: boolean;
   readonly connectionEpoch: number;
   readonly locale: string;
-  /** Detaching the channel detail does not end this page-owned editor lifetime. */
   readonly presented: boolean;
 };
 
@@ -96,7 +95,6 @@ export type ControlUiChannelSettingsContext = {
   readonly signal: AbortSignal;
   readonly props: ControlUiChannelSettingsSnapshot;
   readonly components: ControlUiSettingsComponents;
-  /** Authenticated JSON under this channel's account namespace; no credentials leave the host. */
   request: (request: {
     accountId: string;
     path: readonly string[];
@@ -109,11 +107,9 @@ export type ControlUiChannelSettingsContext = {
     data: Record<string, unknown> | null;
     errorMessage: string;
   }>;
-  /** Shared login owner, available only for the declaring channel's existing login flow. */
   login?: {
     start: (force: boolean) => Promise<void>;
     wait: () => Promise<void>;
-    /** Capture the current account before an awaited operator decision. */
     captureLogout: () => { readonly accountId: string; logout: () => Promise<void> } | null;
   };
   confirm?: (options: {

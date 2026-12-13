@@ -76,7 +76,6 @@ function unavailableReason(
     : undefined;
 }
 
-/** One projection owns device presentation, restore eligibility, and submit eligibility. */
 export function projectDevicePlacements(
   environments: readonly DraftEnvironment[] | null,
   requirement: DevicePlacementRequirement = DEFAULT_DEVICE_PLACEMENT,
@@ -209,7 +208,6 @@ export function canUseDeviceFolder(
   );
 }
 
-/** The selected device-folder host when its folders can be listed through node `fs.listDir`. */
 export function findBrowsableDeviceFolderHost(
   deviceId: string,
   devices: readonly DevicePlacementOption[],

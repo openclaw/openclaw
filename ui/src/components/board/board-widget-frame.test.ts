@@ -4,8 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { BoardWidget } from "../../lib/board/types.ts";
 import { recordBoardWidgetTicketReceipt } from "../../lib/board/widget-ticket-lifetime.ts";
+import "../../lib/toast-host.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { WIDGET_PROMPT_EVENT } from "../mcp-app-security.ts";
+import { WIDGET_PROMPT_EVENT } from "../mcp-app-pane-events.ts";
 import { boardWidget, gatewayContext } from "./board-view.test-support.ts";
 import {
   acknowledgeWidgetHostInit,
@@ -223,18 +224,19 @@ describe("board widget frame", () => {
   }
   it("points at mcp.apps.sandboxOrigin when a derived remote sandbox origin fails", () => {
     const message = terminalFailureError("https://team.example.com:18790");
-    expect(message).toContain("mcp.apps.sandboxOrigin");
+    expect(message).toBe(
+      "The widget still couldn’t load after OpenClaw tried to renew access. If a proxy or tunnel doesn’t forward sandbox requests, a Gateway admin can route a separate public address to the sandbox port and set mcp.apps.sandboxOrigin to that address.",
+    );
   });
 
-  it("keeps the authorization message when a sandbox origin is explicitly configured", () => {
+  it("keeps the generic load message when a sandbox origin is explicitly configured", () => {
     const message = terminalFailureError("https://widgets.example.com", {
       sandboxOrigin: "https://widgets.example.com",
     });
-    expect(message).toContain("authorization failed");
-    expect(message).not.toContain("mcp.apps.sandboxOrigin");
+    expect(message).toBe("The widget still couldn’t load after OpenClaw tried to renew access.");
   });
 
-  it("keeps the authorization message for loopback sandbox hosts", () => {
+  it("keeps the generic load message for loopback sandbox hosts", () => {
     for (const origin of [
       "http://localhost:18790",
       "http://127.0.0.1:18790",
@@ -242,8 +244,7 @@ describe("board widget frame", () => {
       "http://[::1]:18790",
     ]) {
       const message = terminalFailureError(origin);
-      expect(message).toContain("authorization failed");
-      expect(message).not.toContain("mcp.apps.sandboxOrigin");
+      expect(message).toBe("The widget still couldn’t load after OpenClaw tried to renew access.");
     }
   });
   it.each(["light", "dark"] as const)(
@@ -477,7 +478,7 @@ describe("board widget frame", () => {
       const dialog = root.querySelector<HTMLElement>('[role="alertdialog"]');
       expect(dialog).not.toBeNull();
       expect(dialog!.textContent).toContain("Parts dashboard");
-      expect(dialog!.textContent).toContain("Send this message to the assistant?");
+      expect(dialog!.textContent).toContain("Send this message to the agent?");
       expect(dialog!.textContent).toContain("Compare these parts");
       expect(received).toHaveLength(0);
       dialogButton("Cancel").click();
@@ -490,7 +491,7 @@ describe("board widget frame", () => {
       await awaitDialog(accepted);
       dialogButton("Send").click();
       await expect(accepted).resolves.toMatchObject({ ok: true, result: { ok: true } });
-      expect(received).toEqual([{ text: "Order the selected parts" }]);
+      expect(received).toEqual([{ text: "Order the selected parts", widgetPrompt: true }]);
       expect(request).toHaveBeenCalledWith("board.prompt.authorize", { ticket: "ticket" });
       expect(nativeConfirm).not.toHaveBeenCalled();
       expect(root.querySelector('[role="alertdialog"]')).toBeNull();
@@ -502,12 +503,76 @@ describe("board widget frame", () => {
       lifecycle.activityChanged();
       staleSend.click();
       await expect(suspended).resolves.toMatchObject({ ok: false });
-      expect(received).toEqual([{ text: "Order the selected parts" }]);
+      expect(received).toEqual([{ text: "Order the selected parts", widgetPrompt: true }]);
       expect(root.querySelector('[role="alertdialog"]')).toBeNull();
     } finally {
       lifecycle.disconnect();
       channel.port2.close();
     }
+  });
+  it("replaces the shared link failure toast on repeat and retires it after a successful open", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("<p>Saved widget</p>"));
+    const open = vi.spyOn(window, "open").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    const context = gatewayContext({ request: vi.fn() });
+    const toastHost = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    const { root, owner, frame } = mountFrame(
+      sandboxWidget(),
+      {
+        context: () => context,
+      },
+      true,
+    );
+    disposers.push(() => owner.disconnect());
+    owner.update();
+    const { notify, resourceReady } = sandboxMessages(frame);
+    notify({ method: "ui/notifications/sandbox-proxy-ready", params: { sandboxUrl: frame.src } });
+    const { renderId } = await resourceReady.promise;
+    notify({ method: "ui/notifications/sandbox-resource-loaded", params: { renderId } });
+    const channel = new MessageChannel();
+    disposers.push(() => channel.port2.close());
+    const initialized = createDeferred();
+    acknowledgeWidgetHostInit(channel.port2, initialized);
+    channel.port2.start();
+    notify({ type: "openclaw:widget-bridge-port-offer" }, [channel.port1]);
+    await initialized.promise;
+    const send = async (id: string) => {
+      const response = createDeferred();
+      const receive = (event: MessageEvent) => {
+        if (event.data.type === "openclaw:widget-bridge-response" && event.data.id === id) {
+          channel.port2.removeEventListener("message", receive);
+          response.resolve();
+        }
+      };
+      channel.port2.addEventListener("message", receive);
+      channel.port2.postMessage({
+        type: "openclaw:widget-bridge-request",
+        id,
+        method: "host.open",
+        params: { url: "https://example.com" },
+        ticket: "ticket",
+      });
+      await response.promise;
+    };
+    await send("failed");
+    await vi.dynamicImportSettled();
+    const activeAlerts = () => toastHost.querySelectorAll('[role="alert"][data-active="true"]');
+    await waitForSolid(() => {
+      expect(activeAlerts()).toHaveLength(1);
+      expect(activeAlerts()[0]?.textContent).toContain("Couldn’t open this link");
+    });
+    expect(root.textContent).not.toContain("Couldn’t open this link");
+    expect(root.querySelector("iframe")).toBe(frame);
+    expect(owner.error).toBe("");
+    await send("repeated-failure");
+    await waitForSolid(() => expect(activeAlerts()).toHaveLength(1));
+    expect(toastHost.querySelectorAll(".app-toast")).toHaveLength(1);
+    open.mockReturnValue(null);
+    await send("opened");
+    await waitForSolid(() => expect(activeAlerts()).toHaveLength(0));
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(root.querySelector("iframe")).toBe(frame);
   });
   it.each([
     { state: "expired", ttl: 0, delay: 0, hidden: false, due: 1_000 },

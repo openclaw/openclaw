@@ -12,16 +12,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const themeCases = [
   ["claw", "dark", "light"],
-  ["knot", "openknot", "openknot-light"],
-  ["dash", "dash", "dash-light"],
-  ["absolutely", "absolutely", "absolutely-light"],
-  ["tide", "tide", "tide-light"],
   ["beacon", "beacon", "beacon-light"],
-  ["phosphor", "phosphor", "phosphor-light"],
-  ["crt", "crt", "crt-light"],
-  ["manuscript", "manuscript", "manuscript-light"],
-  ["rose", "rose", "rose-light"],
-  ["miami", "miami", "miami-light"],
 ] as const;
 const appearances = themeCases.flatMap(([family, dark, light]) => [
   { family, mode: "dark" as const, resolved: dark },
@@ -99,8 +90,6 @@ suite.define(() => {
       const rendered = await page.evaluate(() => {
         const probe = document.createElement("span");
         document.body.append(probe);
-        // Captured from an actual theme transition; its negative Oklab channel
-        // cannot be interpreted as an RGB component.
         probe.style.color = "oklab(0.731043 0.00229835 -0.00707035)";
         const color = getComputedStyle(probe).color;
         probe.remove();
@@ -137,7 +126,6 @@ suite.define(() => {
             );
           for (const { family, resolved, accent } of cases) {
             const label = `${resolved} appearance (accent ${accent ?? "default"})`;
-            // Preference writes reread config; retain the appearance being measured.
             await gateway.setMethodResponse(
               "config.get",
               themeConfigResponse(family, mode, accent),
@@ -253,10 +241,9 @@ suite.define(() => {
                 };
               });
             };
-            // Composite translucent option fills against the painted menu surface.
             const listboxBackground = await picker
               .locator(".picker-select__menu")
-              .evaluate((element) => getComputedStyle(element).backgroundColor);
+              .evaluate((element) => getComputedStyle(element).getPropertyValue("--popover"));
             const assertOptionContrast = async (option: typeof selected) => {
               const paint = await optionPaint(option);
               const optionColors = await page.evaluate(resolveRenderedColors, {

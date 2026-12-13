@@ -50,7 +50,6 @@ async function restoreInput(page: Page, gateway: Gateway, text: string, destinat
   await button(dialog, "Restore").click();
 }
 
-// Legacy metadata shares the v4 prefix but is not the current account's admitted queue.
 async function readQueue(page: Page): Promise<ChatQueueItem[]> {
   return paneFor(page).evaluate((element) => {
     const { state } = element as HTMLElement & { state: ChatPageHost };
@@ -110,7 +109,6 @@ suite.define(() => {
         const reference = original.attachmentPayload;
         assert(reference, "Admission must own the Blob before migration");
         inputs.push({ ...destination, original, reference });
-        // Finish the durable clear before deleting v4's revision fence for the legacy seed.
         await waitForCommittedComposerDraft(page, draftScope, null, 0);
       }
       const [topic, global] = inputs;
@@ -121,7 +119,6 @@ suite.define(() => {
       await page.route("**/outbox-legacy-seed", (route) =>
         route.fulfill({ contentType: "text/html", body: "Synthetic v3 metadata seed" }),
       );
-      // Leave both composers before replacing metadata; no old writer races the legacy producer.
       await page.goto(`${suite.server.baseUrl}outbox-legacy-seed`);
       const legacyKey = await page.evaluate((retained) => {
         const first = retained[0]!;
@@ -159,8 +156,8 @@ suite.define(() => {
         sessionStorage.removeItem(currentKey);
         return key;
       }, inputs);
-      await page.goto(controlUiSessionUrl(suite.server.baseUrl, topic.sessionKey));
       await gateway.setOnline(true);
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, topic.sessionKey));
       await waitForControlUiGatewayReady(page);
       await expect
         .poll(() => page.evaluate((key) => sessionStorage.getItem(key), legacyKey))
@@ -177,7 +174,7 @@ suite.define(() => {
       const globalRow = pane.locator(".chat-queue__item", { hasText: global.text });
       await topicRow.getByText("Needs review", { exact: true }).waitFor();
       await navigateToControlUiSession(page, global.sessionKey);
-      await restoreInput(page, gateway, global.text, /Add this saved copy to “Main Session”/);
+      await restoreInput(page, gateway, global.text, /Add this saved copy to “Main session”/);
       await globalRow.getByText("Failed", { exact: true }).waitFor();
       await page.reload();
       await globalRow.getByText("Failed", { exact: true }).waitFor();
@@ -286,7 +283,6 @@ suite.define(() => {
       await expect.poll(() => pane.locator(".chat-attachment-thumb").count()).toBe(1);
       expect(await readQueue(page)).toEqual([]);
       expect(await pane.locator(".chat-queue__item").count()).toBe(0);
-      // Recovery cannot overwrite the independently migrated durable draft.
       await composer.fill("");
       await button(pane, "Remove draft.txt").click();
       await waitForCommittedComposerDraft(page, "chat:v3:agent:main:main\u0000agent:main", null, 0);

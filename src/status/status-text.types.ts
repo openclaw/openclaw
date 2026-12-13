@@ -1,4 +1,5 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
+import type { MediaUnderstandingDecision } from "../../packages/media-understanding-common/src/types.js";
 import type {
   ElevatedLevel,
   ReasoningLevel,
@@ -8,15 +9,11 @@ import type {
 } from "../auto-reply/thinking.js";
 import type { SessionEntry, SessionScope } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { MediaUnderstandingDecision } from "../media-understanding/types.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
 
-// Input contract for buildStatusText. Most fields are already resolved by the
-// caller so status rendering can stay presentation-focused and side-effect-light.
 export type BuildStatusTextParams = {
   cfg: OpenClawConfig;
   preparedTtsPreferences?: PreparedTtsPreferences;
-  /** Prepared owner for bare session keys shared by multiple agents. */
   agentId?: string;
   sessionEntry?: SessionEntry;
   sessionKey: string;
@@ -29,9 +26,9 @@ export type BuildStatusTextParams = {
   provider: string;
   model: string;
   contextTokens?: number;
-  /** Model metadata prepared by the caller; status rendering never loads a catalog. */
   thinkingCatalog?: ThinkingCatalogEntry[];
   resolvedThinkLevel?: ThinkLevel;
+  thinkingExplicit?: boolean;
   resolvedFastMode?: FastMode;
   resolvedHarness?: string;
   resolvedVerboseLevel: VerboseLevel;

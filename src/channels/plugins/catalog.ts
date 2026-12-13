@@ -45,7 +45,6 @@ export type ChannelPluginCatalogEntry = {
   trustedSourceLinkedOfficialInstall?: boolean;
   channel?: PluginPackageChannel;
   meta: ChannelMeta;
-  /** Validated docs from the official metadata owner, never a local plugin URL. */
   officialDocsPath?: string;
   install: ChannelPluginCatalogInstall;
   installSource?: PluginInstallSourceInfo;
@@ -105,16 +104,10 @@ function resolveOfficialCatalogPaths(options: CatalogOptions): string[] {
     return normalizeStringEntries(options.officialCatalogPaths);
   }
 
-  const packageRoots = uniqueStrings(
-    [
-      resolveOpenClawPackageRootSync({ cwd: process.cwd() }),
-      resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url }),
-    ].filter((entry): entry is string => Boolean(entry)),
-  );
-
-  const candidates = packageRoots.map((packageRoot) =>
-    path.join(packageRoot, OFFICIAL_CHANNEL_CATALOG_RELATIVE_PATH),
-  );
+  const packageRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+  const candidates = packageRoot
+    ? [path.join(packageRoot, OFFICIAL_CHANNEL_CATALOG_RELATIVE_PATH)]
+    : [];
 
   if (process.execPath) {
     const execDir = path.dirname(process.execPath);
@@ -265,8 +258,6 @@ function resolveOfficialCatalogDocsPath(
     (entry.origin === "global" || entry.origin === "config") &&
     trustedOfficialPackageName
   ) {
-    // Installed packages shadow the fallback row. Bind its official guide to both
-    // declared channel/plugin identity and the package verified by the install owner.
     official = officialEntries.find(
       (candidate) =>
         candidate.id === entry.id &&
@@ -284,7 +275,6 @@ function resolveOfficialCatalogDocsPath(
   }
   const origin = "https://docs.openclaw.ai";
   const url = new URL(value, origin);
-  // Dot-segment normalization can turn a single-slash path into a network-path reference.
   return url.origin === origin && !url.pathname.startsWith("//")
     ? `${url.pathname}${url.search}${url.hash}`
     : undefined;
@@ -387,8 +377,6 @@ export function listRawChannelPluginCatalogEntries(
   const externalCatalogPaths = resolveExternalPluginCatalogPaths(options).map((rawPath) =>
     resolveUserPath(rawPath, options.env ?? process.env),
   );
-  // External catalogs are the supported override seam for shipped fallback
-  // metadata, but discovered plugins should still win when they are present.
   for (const candidate of loadCatalogEntriesFromPaths(externalCatalogPaths)) {
     const entry = buildExternalCatalogEntry(candidate);
     if (entry) {

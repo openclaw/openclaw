@@ -36,7 +36,7 @@ openclaw gateway run   # equivalent, explicit form
     - `--bind` values `lan`, `tailnet`, and `custom` resolve over IPv4-only paths; IPv6-only bring-your-own-host setups need an IPv4 sidecar or proxy in front of the Gateway.
     - `SIGUSR2` triggers an in-process restart when authorized. `commands.restart` (default: enabled) gates externally-sent `SIGUSR2`; set it to `false` to block manual OS-signal restarts. The agent-facing `gateway` tool exposes owner-requested `restart`, `update.run`, and `update.cleanup`; cleanup keeps the Gateway serving. External-chat restarts and updates also honor `commands.restart`. These runtime-owned actions preserve owner/operator authorization and explicit tool restrictions. Other delegated setup changes follow effective permissions. See [Delegated setup and repair](/gateway/permission-modes#delegated-setup-and-repair).
     - `SIGUSR1` is reserved for Node's inspector, so attaching a debugger does not restart the Gateway. Prefer `openclaw gateway restart` for restarts; update manual restart scripts to send `SIGUSR2`.
-    - `SIGINT`/`SIGTERM` stop the process but do not restore custom terminal state — if you wrap the CLI in a TUI or raw-mode input, restore the terminal yourself before exit.
+    - `SIGINT` and `SIGTERM` stop the Gateway gracefully. On Unix, a terminal hangup (`SIGHUP`) does the same; it does not reload configuration. These signals do not restore custom terminal state — if you wrap the CLI in a TUI or raw-mode input, restore the terminal yourself before exit.
     - A foreground Gateway does not follow the lifetime of the process that started it. OpenClaw's own launchers, such as Node runtime recovery, forward stop signals and stop their Gateway when they exit. A shell or wrapper script that does not forward signals leaves the Gateway serving after the wrapper is killed. Signal the Gateway process itself (process title `openclaw-gateway`), or forward signals from the wrapper (for example `exec openclaw gateway run`).
 
   </Accordion>
@@ -152,39 +152,11 @@ The command resolves `gateway.auth.token`, `OPENCLAW_GATEWAY_TOKEN`, and configu
 
 If no persistent token is configured, run `openclaw doctor --generate-gateway-token`, restart the Gateway, and then rerun the command. On Windows PowerShell, a Restricted execution policy blocks npm's `openclaw.ps1` shim before Doctor starts; use [npm's `openclaw.cmd`](/platforms/windows#powershell-execution-policy) instead of changing the execution policy. Generic `openclaw config get` output remains redacted, including `--json`.
 
-## Recover an unverifiable state lock
+<a id="recover-an-unverifiable-state-lock" />
 
-Gateways that share a state directory must share one owner. A Gateway in another
-container or PID namespace cannot verify that the recorded process has exited.
-It therefore keeps the lock even after its heartbeat stops. Heartbeat age alone
-never authorizes takeover.
+## Wait for a previous container
 
-If startup reports an unverifiable owner, inspect the recorded holder:
-
-```bash
-openclaw gateway recover-lock
-```
-
-The output includes the holder PID, host/PID namespace, heartbeat age, and an exact
-`openclaw gateway recover-lock --confirm <fingerprint>` command. First stop the
-holder through its original service manager or container. Then run the displayed
-command with the same state directory/profile as the failed startup, and start the
-Gateway again. Recovery explicitly removes the inspected lock records and Gateway
-owner lease. It refuses a locally verified live holder, a renewed heartbeat, or
-any record replaced or changed since inspection. If it refuses because something
-changed, inspect again; do not delete the lock files manually.
-
-A process that exited in the same verifiable PID namespace still recovers
-automatically. The explicit command is needed for crashed owners whose death
-cannot be verified from the new process, including containers with separate PID
-namespaces. `openclaw gateway recover-lock --json` exposes the inspection and
-confirmation command for operator tooling.
-
-Recovery supports SQLite global state and the selected PostgreSQL state family.
-For PostgreSQL, inspection binds the original local anchor, remote store UUID and
-namespace, and complete Gateway-owner lease record. Confirmation clears only that
-unchanged lease under native custody and a bounded PostgreSQL transaction; it
-does not migrate schemas or remove agent data. An unavailable store, incompatible
-lease table, changed anchor or renewed lease remains refused. Inspection may read
-a different application schema version through its verified stable lease contract;
-confirmation requires this binary's current GLOBAL schema version before any cleanup.
+A replacement Gateway waits for the previous Gateway to stop or for its
+heartbeat to go stale. Stop the previous container through its service manager
+if it is still running; do not remove the state lock. See [Container restarts
+and replacements](/gateway/gateway-lock#container-restarts-and-replacements).

@@ -11,10 +11,6 @@ import {
   loadChatMetadataRefresh,
   retireChatMetadataRefresh,
 } from "../../lib/chat/chat-metadata-store.ts";
-import {
-  applyRemoteSlashCommandsResult,
-  refreshSlashCommands,
-} from "../../lib/chat/slash-command-catalog.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { loadModelAuthStatus } from "../../lib/model-auth.ts";
 import { hasUnrestrictedModelCatalogSnapshot } from "../../lib/model-catalog-cache.ts";
@@ -39,6 +35,8 @@ import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { flushChatQueueAfterIdleSessionReconciliation } from "./chat-queue-reconnect.ts";
 import { flushChatQueueForEvent } from "./chat-send-actions.ts";
+import { setSelectedChatSessionArchived } from "./chat-session-archive.ts";
+import { applyChatMetadataCommands } from "./chat-session-commands.ts";
 import {
   refreshCurrentChatSessionList,
   retireChatModelSelectionOwnership,
@@ -66,7 +64,6 @@ type ChatMetadataBinding = {
   version: number;
   sessionFactsInvalidated: boolean;
   catalogResult?: ModelCatalogResult;
-  // Only a reply received by this pane binding can suppress the informational hint.
   requiredWorkerInferenceProfileId?: string;
   sessionRefreshPending?: boolean;
   sessionFactsRetryPending?: boolean;
@@ -107,14 +104,6 @@ function scheduleChatMetadataRefresh(callback: () => void) {
   globalThis.setTimeout(callback, 50);
 }
 
-export async function refreshChatCommands(host: ChatPageHost) {
-  return refreshSlashCommands({
-    client: host.client,
-    agentId: resolveChatAgentId(host),
-    sessionKey: host.sessionKey,
-  });
-}
-
 export function applySelectedChatAgent(
   host: ChatPageHost | null | undefined,
   selectedAgentId: string | null,
@@ -150,8 +139,6 @@ export function applyChatAgentOwnerTransition(
   host.chatAvatarStatus = null;
   host.chatAvatarReason = null;
   host.modelAuthStatusResult = null;
-  // Global chats retain their session key across agent selection. Replace agent-owned
-  // bindings now so their old fences reject later publications.
   void refreshChatMetadata(host);
   void refreshChatModelAuthStatus(host);
   void host.loadAssistantIdentity();
@@ -230,7 +217,6 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
           }
           binding.sessionFactsInvalidated ||= update.refreshSessionFacts;
           if (update.scope === "session" && binding.catalogRequest) {
-            // The foreground picker already owns replacement of its retired catalog read.
             return;
           }
           void refreshChatMetadata(host);
@@ -238,7 +224,7 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
         }
         if (update.type !== "loading") {
           if (update.type === "result") {
-            applyRemoteSlashCommandsResult(update.result);
+            applyChatMetadataCommands(host, update.result);
           }
           if (binding.sessionFactsRetryPending) {
             binding.sessionFactsRetryPending = false;
@@ -254,7 +240,7 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
   host.chatModelCatalogInitialized ||= hasUnrestrictedModelCatalogSnapshot(client);
   const cached = peekChatMetadata(client, scope);
   if (cached) {
-    applyRemoteSlashCommandsResult(cached);
+    applyChatMetadataCommands(host, cached);
   }
   return binding;
 }
@@ -277,7 +263,6 @@ export async function refreshChatMetadata(
   if (binding.refreshPending?.refresh === refresh) {
     return binding.refreshPending.promise;
   }
-  // Presentation changes owners; the model cache still owns the direct transport.
   binding.catalogRequest = undefined;
   host.chatModelsLoading =
     !freshCatalog &&
@@ -293,7 +278,6 @@ export async function refreshChatMetadata(
         if (!result || !binding.isCurrent() || binding.refreshPending?.refresh !== refresh) {
           return;
         }
-        // The receipt signals completion; the model owner supplies current or stale display data.
         applyCachedChatModelCatalog(host, binding);
         if (!ownsRefresh()) {
           return;
@@ -334,8 +318,6 @@ function refreshChatSessionFacts(host: ChatPageHost, binding: ChatMetadataBindin
   if (!agentId || !binding.isCurrent()) {
     return Promise.resolve();
   }
-  // A catalog changes descriptor facts, not roster membership. The row owner
-  // projects the accepted read into held windows without issuing new list queries.
   const observation = binding.sessions.observeRow(
     { key: binding.scope.sessionKey, agentId },
     () => {},
@@ -400,7 +382,6 @@ export async function refreshChatModelAuthStatus(host: ChatPageHost, runId?: str
     if (!ownsRequest()) {
       return;
     }
-    // Auxiliary post-run failures must not erase the last displayed usage.
     if (!runId) {
       host.modelAuthStatusResult = { ts: 0, providers: [] };
     }
@@ -511,7 +492,6 @@ function applyCachedChatModelCatalog(host: ChatPageHost, binding: ChatMetadataBi
   if (fresh) {
     cacheChatComposerSnapshot(host, result);
   }
-  // A stale display receipt cannot settle this pane's newer failed or pending read.
   if (!fresh) {
     host.chatModelCatalogError = previousError;
   }
@@ -544,7 +524,6 @@ export async function refreshChatModelCatalogOnDemand(host: ChatPageHost): Promi
     retireChatMetadataRefresh(binding.client, binding.scope);
   }
   if (binding && (await loadChatModelCatalog(host, binding)) && binding.isCurrent()) {
-    // Session-owned thinking/context facts must converge with the published model catalog.
     await refreshChatSessionFacts(host, binding);
   }
 }
@@ -559,15 +538,12 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
   }
   const refreshOptions = { ...opts };
   const onStartupMetadata = async (metadata: Partial<ChatMetadataResult> | undefined) => {
-    // The publication belongs to the shared scope, not the pane that started history.
-    // Final subscriber release or invalidation retires it; one pane closing must not.
     if (!binding || !publication?.isCurrent()) {
       return;
     }
     if (metadata) {
       publication.publish(metadata);
     } else {
-      // Startup can omit its bounded projection. Read the same session scope without history.
       const fallback = loadChatMetadataRefresh(binding.client, binding.scope, {
         kind: "metadata",
         revalidateMetadata: () => publication.isCurrent(),
@@ -607,25 +583,17 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     const admitted = history.observation.reconcile(history.sessionInfo, history.defaults, {
       resultAgentId: host.sessions.state.agentId ?? refreshedAgentId,
       selectedGlobalAgentId: refreshedAgentId,
-      // The routed chat remains visible after archive even though the active
-      // roster excludes it. Keep its descriptor in shared session state until
-      // navigation changes; otherwise the pane briefly falls back to the raw
-      // key while the sidebar lineage reload catches up.
       archivedFilter: history.sessionInfo.archived === true ? "all" : host.sessionsArchivedFilter,
     });
     if (!admitted || !ownsRefresh()) {
       return;
     }
     const presentation = host.sessions.presentation;
-    // The shared roster may belong to another agent. Keep this pane's accepted
-    // history separate rather than relabeling or borrowing that roster.
     const scopedHistory =
       host.sessions.state.agentId !== refreshedAgentId &&
       (isUiSelectedGlobalSessionKey(host, refreshedSessionKey) ||
         isPersistedSessionRow(history.sessionInfo));
     const matchesSession = createUiSessionRowMatcher(host, refreshedSessionKey);
-    // Reconciliation already projected the observed row into this pane. A bounded
-    // roster can omit it; retain that projection without overriding roster metadata.
     const retainObserved =
       !scopedHistory &&
       selectedChatSessionRow(host) &&
@@ -640,8 +608,6 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
             selectedGlobalAgentId: refreshedAgentId,
             archivedFilter: "all",
           },
-          // Defaults-only admission preserves the current descriptor even when history
-          // began before this refresh captured the pane's projection.
           admitted === "defaults-only" ||
             (host.sessionsResultAgentId === refreshedAgentId &&
               host.sessionsResult !== previousSessionsResult),
@@ -651,18 +617,16 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
         : presentation.result;
     host.sessionsResultAgentId =
       scopedHistory || retainObserved ? refreshedAgentId : presentation.agentId;
-    // Catalog and history arrive independently; persist the selection once both owners know it.
     const currentBinding = metadataBindings.get(host);
     if (currentBinding) {
       applyCachedChatModelCatalog(host, currentBinding);
     }
-    // Defaults-only admission cannot update descriptor flags or run state from stale history.
     if (admitted === "defaults-only") {
       return;
     }
     const sessionInfo = selectedChatSessionRow(host);
     if (sessionInfo) {
-      host.selectedChatSessionArchived = sessionInfo.archived === true;
+      setSelectedChatSessionArchived(host, sessionInfo.archived === true);
       host.selectedChatSessionIncognito = sessionInfo.incognito === true;
     }
     const snapshotRunId = history.inFlightRun?.runId?.trim();
@@ -674,8 +638,6 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
       (!Array.isArray(activeRunIds) || activeRunIds.includes(snapshotRunId)),
     );
     if (snapshotConfirmsCurrentRun) {
-      // History just adopted this authoritative active run. A newer catalog
-      // timestamp may still describe its prior terminal state during remount.
       return;
     }
     if (!sessionInfo) {

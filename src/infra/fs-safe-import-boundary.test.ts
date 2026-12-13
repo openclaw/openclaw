@@ -43,7 +43,15 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
   ]),
   "extensions/feishu/src/doctor.ts": allow("path", ["safeStatSync"]),
   "extensions/knowledge/src/attachment-file.ts": allow("advanced", ["readFileWindowFullySync"]),
-  "extensions/knowledge/src/files.ts": allow("root", ["root"]),
+  "extensions/knowledge/src/directory-sync.ts": allow("durability", ["syncDirectorySync"]),
+  "extensions/knowledge/src/files.ts": allow("root", ["root"], ["Root", "RootReadOptions"]),
+  "extensions/knowledge/src/ontology.ts": allow("errors", ["FsSafeError"]),
+  "extensions/knowledge/src/publication-files.ts": allow("advanced", ["retainEntryForPublication"]),
+  "extensions/knowledge/src/vault-scan.ts": allow("advanced", [
+    "openRootFileSync",
+    "readFileDescriptorBoundedSync",
+    "readFileWindowFullySync",
+  ]),
   "extensions/llama-cpp/src/llama-server-install.ts": allow("durability", ["sha256File"]),
   "extensions/qa-lab/src/lab-server-ui.ts": allow("walk", ["walkDirectorySync"]),
   "extensions/qa-lab/src/mantis/run-cleanup.runtime.ts": allow("advanced", [
@@ -57,6 +65,10 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
     ...allow("atomic", ["movePathWithCopyFallback"], ["MovePathPublicationReceipt"]),
     ...allow("guest", ["GUEST_FILESYSTEM_PYTHON"]),
   },
+  "extensions/openshell/src/mirror.ts": allow("durability", [
+    "isHardlinkFallbackError",
+    "publishFileExclusive",
+  ]),
   "extensions/matrix/src/matrix/state-layout-walk.ts": {
     ...allow("path", ["hasNodeErrorCode"]),
     ...allow("walk", ["walkDirectory"]),
@@ -110,7 +122,6 @@ function sourceWithoutPluginOwnedImports(filePath: string, source: string): stri
     ) {
       continue;
     }
-    // These plugins own their dependency; path admission still uses OpenClaw policy.
     const specifier = statement.moduleSpecifier;
     checkedSource =
       checkedSource.slice(0, specifier.getStart(parsed)) + checkedSource.slice(specifier.end);

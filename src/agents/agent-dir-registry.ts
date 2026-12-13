@@ -1,16 +1,16 @@
-/** Process-local reverse registry from prepared agent directories to agent ids. */
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { observeOwnedDirectory } from "../infra/owned-directory-observation.js";
+import {
+  resolveIdentityPathViaExistingAncestor,
+  resolveIdentityPathViaExistingAncestorSync,
+} from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { resolveUserPath } from "../utils.js";
 
-// Process-local registry mapping resolved agent directories back to agent ids.
-// It lets later runtime paths recover scope from an already-prepared agent dir.
 const agentIdsByDir = new Map<string, Set<string>>();
 const preparedPaths = resolveGlobalMap<string, { key: string; close(): void }>(
   Symbol.for("openclaw.agentDirPreparedPaths"),
@@ -32,15 +32,19 @@ function forgetPreparedPaths(key: string) {
   }
 }
 
-function registryPath(agentDir: string, env?: NodeJS.ProcessEnv, registering = false): string {
+function registryPath(
+  agentDir: string,
+  env?: NodeJS.ProcessEnv,
+  registering = false,
+  preparedKey?: string,
+): string {
   const pathname = path.resolve(resolveUserPath(agentDir, env));
-  // Repair can change paths itself; resolve them directly without retaining native watches.
   const maintenance = getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance === true;
   const cached = maintenance ? undefined : preparedPaths.get(pathname);
   if (cached) {
     return cached.key;
   }
-  const key = normalizeAgentDirRegistryPath(pathname, env);
+  const key = preparedKey ?? normalizeAgentDirRegistryPath(pathname, env);
   if (maintenance || !isMainThread || (!registering && !agentIdsByDir.has(key))) {
     return key;
   }
@@ -51,27 +55,27 @@ function registryPath(agentDir: string, env?: NodeJS.ProcessEnv, registering = f
   };
   preparedPaths.set(pathname, prepared);
   let observedThisTurn = false;
-  // Each lexical ancestor can be a symlink replaced independently of the leaf.
   for (let child = pathname; path.dirname(child) !== child; child = path.dirname(child)) {
     const basename = path.basename(child);
     observations.push(
       observeOwnedDirectory(path.dirname(child), (filename) => {
         if (!observedThisTurn && (filename === undefined || filename === basename)) {
-          // One synchronous recovery sweep notifies every ancestor of this path.
           observedThisTurn = true;
-          queueMicrotask(() => {
-            observedThisTurn = false;
-          });
-          if (resolveIdentityPathViaExistingAncestorSync(pathname) === key) {
-            return;
-          }
-          preparedPaths.delete(pathname);
-          prepared.close();
+          void resolveIdentityPathViaExistingAncestor(pathname)
+            .then((resolved) => {
+              if (preparedPaths.get(pathname) === prepared && resolved !== key) {
+                preparedPaths.delete(pathname);
+                prepared.close();
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              observedThisTurn = false;
+            });
         }
       }),
     );
   }
-  // Fit the registered fleet plus this registration while bounding extra aliases.
   const capacity = Math.max(256, agentIdsByDir.size + 1);
   for (const [oldestPath, oldest] of preparedPaths) {
     if (preparedPaths.size <= capacity) {
@@ -90,7 +94,6 @@ export function normalizeAgentDirRegistryPath(
   return resolveIdentityPathViaExistingAncestorSync(resolveUserPath(agentDir, env));
 }
 
-/** Register a resolved agent directory for later reverse lookup. */
 export function registerResolvedAgentDir(params: {
   agentId: string;
   agentDir: string;
@@ -107,7 +110,6 @@ export function registerResolvedAgentDir(params: {
   return true;
 }
 
-/** Remove a reverse lookup only while it still belongs to the expected agent. */
 export function unregisterResolvedAgentDir(params: {
   agentId: string;
   agentDir: string;
@@ -125,7 +127,6 @@ export function unregisterResolvedAgentDir(params: {
   return true;
 }
 
-/** Resolve the agent id previously registered for an agent directory. */
 export function resolveRegisteredAgentIdForDir(
   agentDir: string,
   env?: NodeJS.ProcessEnv,
@@ -134,7 +135,20 @@ export function resolveRegisteredAgentIdForDir(
   return agentIds?.size === 1 ? agentIds.values().next().value : undefined;
 }
 
-/** Whether a path overlaps a directory currently owned by another agent. */
+export async function resolveRegisteredAgentIdForDirAsync(
+  agentDir: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
+  const pathname = path.resolve(resolveUserPath(agentDir, env));
+  const cached =
+    getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance === true
+      ? undefined
+      : preparedPaths.get(pathname);
+  const key = cached?.key ?? (await resolveIdentityPathViaExistingAncestor(pathname));
+  const agentIds = agentIdsByDir.get(registryPath(pathname, env, false, key));
+  return agentIds?.size === 1 ? agentIds.values().next().value : undefined;
+}
+
 export function isPathOwnedByAnotherRegisteredAgent(params: {
   agentId: string;
   pathname: string;

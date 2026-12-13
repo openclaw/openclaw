@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
@@ -93,19 +94,20 @@ describe("Plugin ClawHub New workflow", () => {
     );
     const target = step(resolve, "Resolve checked-out ref").run ?? "";
     expect(target).toContain('[[ "${TARGET_REF}" =~ ^[a-f0-9]{40}$ ]]');
-    expect(target).toContain('git rev-parse "${RELEASE_TAG}^{commit}"');
+    expect(target).toContain('git rev-parse "refs/tags/${RELEASE_TAG}^{commit}"');
     expect(target).toContain(
       "Plugin ClawHub bootstrap target ${TARGET_REF} does not match ${RELEASE_TAG} (${tag_sha}).",
     );
-    expect(target).toContain("refs/remotes/origin/release");
+    expect(target).toContain('git fetch --depth=1 --no-tags origin "${TARGET_REF}"');
   });
 
-  it("admits direct human recovery from trusted main that contains the approved SHA", () => {
+  it("enforces trusted-main ancestry from a shallow workflow checkout", () => {
     const guard = step(job("resolve_bootstrap_plan"), "Require trusted workflow source").run ?? "";
-    const repo = mkdtempSync(path.join(tmpdir(), "plugin-clawhub-new-guard-"));
+    const fixture = mkdtempSync(path.join(tmpdir(), "plugin-clawhub-new-guard-"));
+    const repo = path.join(fixture, "checkout");
     try {
       const git = (...args: string[]) =>
-        execFileSync("git", ["-C", repo, ...args], {
+        execFileSync("git", ["-C", fixture, ...args], {
           encoding: "utf8",
           env: {
             ...process.env,
@@ -119,19 +121,47 @@ describe("Plugin ClawHub New workflow", () => {
       const tree = git("mktree");
       const approved = git("commit-tree", "--no-gpg-sign", tree, "-m", "approved");
       const head = git("commit-tree", "--no-gpg-sign", tree, "-p", approved, "-m", "recovery");
+      git("symbolic-ref", "HEAD", "refs/heads/main");
       git("update-ref", "HEAD", head);
-      const run = (actor: string, approvedSha: string, workflowRef = "refs/heads/main") =>
-        spawnSync("bash", ["-c", guard], {
+      git("clone", "--depth=1", "--no-tags", pathToFileURL(fixture).href, repo);
+      expect(git("-C", repo, "rev-parse", "--is-shallow-repository")).toBe("true");
+      expect(spawnSync("git", ["-C", repo, "cat-file", "-e", approved]).status).not.toBe(0);
+      mkdirSync(path.join(repo, "scripts"));
+      copyFileSync(
+        "scripts/plugin-release-branch-admission.py",
+        path.join(repo, "scripts/plugin-release-branch-admission.py"),
+      );
+      writeFileSync(
+        path.join(fixture, "gh"),
+        `#!/bin/bash
+case "\${!#}" in
+  "repos/test/bootstrap/compare/${approved}...${head}?per_page=1&page=2") echo ahead ;;
+  "repos/test/bootstrap/compare/${"f".repeat(40)}...${head}?per_page=1&page=2") echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  *) echo 'unexpected compare request' >&2; exit 2 ;;
+esac
+`,
+        { mode: 0o700 },
+      );
+      const runStep = (script: string, env: Record<string, string>) =>
+        spawnSync("bash", ["-c", script], {
           cwd: repo,
           encoding: "utf8",
           env: {
             ...process.env,
-            APPROVED_WORKFLOW_SHA: approvedSha,
-            GITHUB_ACTOR: actor,
-            PRETAG_VALIDATION: "false",
-            WORKFLOW_REF: workflowRef,
-            WORKFLOW_SHA: head,
+            CI_GIT_OWNER: path.resolve(".github/actions/git-owner/owner.py"),
+            GITHUB_REPOSITORY: "test/bootstrap",
+            GITHUB_WORKSPACE: repo,
+            PATH: `${fixture}:${process.env.PATH}`,
+            ...env,
           },
+        });
+      const run = (actor: string, approvedSha: string, workflowRef = "refs/heads/main") =>
+        runStep(guard, {
+          APPROVED_WORKFLOW_SHA: approvedSha,
+          GITHUB_ACTOR: actor,
+          PRETAG_VALIDATION: "false",
+          WORKFLOW_REF: workflowRef,
+          WORKFLOW_SHA: head,
         });
 
       const recovery = run("steipete", approved);
@@ -148,7 +178,7 @@ describe("Plugin ClawHub New workflow", () => {
         "requires trusted main or the protected SHA-pinned release-publish tag",
       );
     } finally {
-      rmSync(repo, { recursive: true, force: true });
+      rmSync(fixture, { recursive: true, force: true });
     }
   });
 
@@ -210,6 +240,8 @@ describe("Plugin ClawHub New workflow", () => {
       "actions/runs/${RELEASE_PUBLISH_RUN_ID}/attempts/${EXPECTED_RUN_ATTEMPT}",
     );
     expect(validation.run).toContain("repository: .repository.full_name");
+    const projection = validation.run?.match(/jq '(\{[\s\S]*?\})'/u)?.[1];
+    expect(projection).toMatch(/\bpath\s*,/u);
     expect(validation.run).toContain(
       'EXPECTED_WORKFLOW_REF="refs/tags/${EXPECTED_WORKFLOW_BRANCH}"',
     );
@@ -222,6 +254,17 @@ describe("Plugin ClawHub New workflow", () => {
     expect(pack.name).toBe("Pack immutable ClawHub bootstrap artifacts");
     expect(pack.environment).toBeUndefined();
     expect(pack.permissions).toEqual({ actions: "read", contents: "read" });
+    expect(step(pack, "Checkout").with).toMatchObject({
+      ref: "${{ github.sha }}",
+      "fetch-depth": 1,
+    });
+    expect(step(pack, "Setup Node environment").with).toMatchObject({
+      "cache-mode": "off",
+      "install-deps": "false",
+    });
+    expect(pack.steps?.map(({ name }) => name).join("\n")).toContain(
+      "Setup Node environment\nInstall trusted plugin tooling dependencies\nCheckout target revision\nInstall target dependencies",
+    );
     const serialized = JSON.stringify(pack);
     expect(serialized).not.toContain("secrets.");
     expect(pack.outputs).toMatchObject({
@@ -361,11 +404,11 @@ describe("Plugin ClawHub New workflow", () => {
   });
 
   it("uses one lockfile-only ClawHub CLI graph and absolute binary path", () => {
-    expect(clawhubCliPackage.dependencies).toEqual({ clawhub: "0.23.3" });
+    expect(clawhubCliPackage.dependencies).toEqual({ clawhub: "0.27.0" });
     expect(clawhubCliLock.packages?.["node_modules/clawhub"]).toMatchObject({
       integrity:
-        "sha512-VwM6FQrZVarFRDiEqG42npUeyCu/iLhPnpO+b7kKIGRXv+TA6Lb8pboHnIgT6cmjFEnW3j/pTbshWeDQMQ7QWQ==",
-      version: "0.23.3",
+        "sha512-C8iIFtKZ2s2b8lS8LL70aDkYAzZ0Q1W4P816shyFz80gm4FJe2J3Df+Y7NqooryR7N6nuL5V7uPf+3QXorKsbQ==",
+      version: "0.27.0",
     });
     expect(materializerSource).toContain("npm ci");
     expect(materializerSource).toContain('cd "${destination}"');

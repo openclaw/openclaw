@@ -3,6 +3,2069 @@
     <channel>
         <title>OpenClaw</title>
         <item>
+            <title>2026.12.10</title>
+            <pubDate>Sat, 12 Dec 2026 12:47:10 +0000</pubDate>
+            <link>https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.xml</link>
+            <sparkle:version>2612001090</sparkle:version>
+            <sparkle:shortVersionString>2026.12.10</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.2</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2>OpenClaw 2026.12.10</h2>
+<h3>Highlights</h3>
+<ul>
+<li><strong>Chat with GPT-6.3 Astra on a ChatGPT subscription.</strong> The bundled Codex runtime now recognizes GPT-6.3 Astra, so turns no longer fail with a "needs a newer Codex" error (#218618) Thanks @VictorSesma and @daniel-lxs.</li>
+<li><strong>Let GPT-6.3 Astra keep reasoning across tool calls.</strong> Choose Persistent with <code>/think persistent</code> to give Astra one 24-hour deadline that carries across tool calls, compaction and replay, in Codex and on the direct OpenAI Responses API (#218602) Thanks @VACInc, @RomneyDa, and @vyctorbrzezowski.</li>
+<li><strong>Use GPT-6.3 Astra's full context and reasoning range.</strong> Astra starts at a 272K context window, you can switch to 1M, and XHigh and Max reasoning are available without a manual model override (#218616, #218613) Thanks @VACInc, @RomneyDa, and @vyctorbrzezowski.</li>
+<li><strong>Keep GPT-6.3 Astra requests on supported speeds.</strong> OpenClaw no longer offers or sends Ultrafast when the model or account does not support it, including in chats moved over from GPT-6.2 (#218626, #218621) Thanks @VACInc, @RomneyDa, and @vyctorbrzezowski.</li>
+<li><strong>Transcribe recordings with GPT-6.3 Astra.</strong> When you explicitly choose Astra for audio, recordings go directly to Astra instead of an API that rejects it (#218629, #218622) Thanks @vyctorbrzezowski.</li>
+<li><strong>Better GPT-6 defaults everywhere.</strong> Direct OpenAI requests for GPT-6 and later send OpenAI's recommended tool and verbosity defaults, structured output works on Chat Completions, and ClawRouter routes keep reasoning and image input for current OpenAI models (#217704, #217879, #217757) Thanks @obviyus.</li>
+</ul>
+<h3>Changes</h3>
+<ul>
+<li><strong>OpenAI models:</strong> Apply OpenAI's parallel tool call and low-verbosity defaults to GPT-6 and later on the direct OpenAI route (#217704) Thanks @obviyus.</li>
+<li><strong>Persistent reasoning:</strong> Add a Persistent reasoning level for GPT-6.3 Astra in Codex and on the direct OpenAI Responses API, including worker environments. Fixed-effort routes keep their existing levels, and Astra follows GPT-6.2's context limits when the account lists only the model ID (#218602, #218613) Thanks @VACInc, @RomneyDa, and @vyctorbrzezowski.</li>
+<li><strong>Codex runtime:</strong> Update the bundled Codex app-server to 0.177.3 so GPT-6.3 Astra is listed and accepted (#218618) Thanks @VictorSesma and @daniel-lxs.</li>
+</ul>
+<h3>Fixes</h3>
+<ul>
+<li><strong>GPT-6.3 Astra settings:</strong> Show the documented 272K and 1M context windows, allow XHigh and Max, omit the unsupported <code>top_p</code> setting, and reuse cached instructions across turns (#218616, #218613) Thanks @VACInc, @RomneyDa, and @vyctorbrzezowski.</li>
+<li><strong>Speed selection:</strong> Offer only the speeds the selected model and account publish, and stop a saved Ultrafast choice locally instead of sending it (#218626, #218621) Thanks @vyctorbrzezowski.</li>
+<li><strong>Audio transcription:</strong> Send explicitly selected GPT-6.3 Astra audio requests through Responses and report incomplete transcripts instead of returning partial text (#218629, #218622) Thanks @vyctorbrzezowski.</li>
+<li><strong>Cost estimates:</strong> Price Fast replies at the Fast rate on OpenAI Chat Completions and direct Responses, including GPT-6.3 Astra and GPT-4.1, while keeping proxy rates (#218620, #218619) Thanks @vyctorbrzezowski.</li>
+<li><strong>Structured output:</strong> Turn on JSON Schema output for current OpenAI models on Chat Completions instead of only an older allowlist (#217879) Thanks @obviyus.</li>
+<li><strong>ClawRouter:</strong> Take reasoning and image input for routed models from the bundled model entry so GPT-6 models are no longer treated as text-only or non-reasoning (#217757) Thanks @obviyus.</li>
+</ul>
+<h3>Complete contribution record</h3>
+This audited record covers the complete v2026.12.9..c2eb848a8bf97cc5c4c4eaa7d0fd4a0e222d91b3 history: 8 in-range PRs + 0 retained seed-only PRs = 8 unique PRs. The generation manifest also supplies direct commits as editorial input; the grouped notes above prioritize user impact.
+Shipped baseline exclusions: v2026.12.9 (0 PRs).
+Canonical main history: a91a9e685c276c4acf5a42916ec7c35dfceb7a58.
+<h4>Pull requests</h4>
+<ul>
+<li><strong>PR #217757</strong> Thanks @obviyus.</li>
+<li><strong>PR #217704</strong> Thanks @obviyus.</li>
+<li><strong>PR #217879</strong> Thanks @obviyus.</li>
+<li><strong>PR #218618</strong> Thanks @VictorSesma and @daniel-lxs.</li>
+<li><strong>PR #218629</strong> Related #218622. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #218620</strong> Related #218619. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #218616</strong> Related #218613. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #218626</strong> Related #218621. Thanks @vyctorbrzezowski.</li>
+</ul>
+<p><a href="https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md">View full changelog</a></p>
+]]></description>
+            <enclosure url="https://github.com/openclaw/openclaw/releases/download/v2026.12.10/OpenClaw-2026.12.10.zip" length="588870317" type="application/octet-stream" sparkle:edSignature="VbeE3x8Ow+gFyCR3epuwukTzlXZLq93hCy+2lmqO4NXNBIF6klVG1q3UN37DtHNv9IE/GHxJXz23WYKKzeBUBA=="/>
+        </item>
+        <item>
+            <title>2026.12.9</title>
+            <pubDate>Sat, 12 Dec 2026 06:51:39 +0000</pubDate>
+            <link>https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.xml</link>
+            <sparkle:version>2612000990</sparkle:version>
+            <sparkle:shortVersionString>2026.12.9</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.2</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2>OpenClaw 2026.12.9</h2>
+<h3>Highlights</h3>
+<ul>
+<li><strong>Keep background work within the requester’s permissions.</strong> Saved automations and CLI scripts retain the permissions and sandbox role of the person who requested them (#215308, #216080, #216180) Thanks @joshavant.</li>
+<li><strong>Recover interrupted chats after a restart.</strong> The Gateway can retry interrupted turns when session reads are temporarily unavailable during recovery (#215782) Authored by @steipete. Thanks @RomneyDa.</li>
+<li><strong>Find work in past conversations.</strong> Search session history for commands, failures, and file activity instead of scrolling through the entire transcript (#212668) Thanks @etzelm.</li>
+<li><strong>Use Google Antigravity from Installed agents.</strong> Run Antigravity through its own ACP server, sign in from OpenClaw, and see why sign-in stopped if it fails (#210897, #210956, #212366) Thanks @obviyus and @daniel-lxs.</li>
+<li><strong>Return to the same conversation after plugin setup.</strong> Installing a plugin from its chat card or completing plugin sign-in brings you back to the original chat (#212869, #212943) Thanks @Patrick-Erichsen.</li>
+<li><strong>Keep apps open beside chat.</strong> Expand portals next to the rail, pin them for quick access, and reopen permanent apps across restarts (#213324) Thanks @VACInc.</li>
+</ul>
+<h3>Changes</h3>
+<ul>
+<li><strong>Control UI and chat:</strong> See what made the context grow and reference another session by dropping it into a draft; Markdown now renders LaTeX, and inline widgets can appear while a reply is still generating (#214375, #211981, #144324, #183395, #214378, #211979, #214344) Thanks @daniel-lxs, @vyctorbrzezowski, @jjjhenriksen, @fengwhang, and @joshavant.</li>
+<li><strong>Control UI and plugins:</strong> Add a plugin page's context to the next dock message, open checkpoint details from receipts, and check whether an archived app's connector can be reinstalled (#212865, #213520, #213866, #212867) Thanks @daniel-lxs, @hannesrudolph, and @Patrick-Erichsen.</li>
+<li><strong>Control UI diagnostics:</strong> See update history and timing breakdowns and generate a debug report; find backups in Settings (#212472, #200274, #214206) Thanks @obviyus and @vyctorbrzezowski.</li>
+<li><strong>Automations:</strong> See unread results under the clock, use the sender's local time for reminders in shared chats, and get an offer to convert a recurring automation into a script when it can make the same choices (#212014, #212451, #212538, #212016, #212524) Thanks @daniel-lxs.</li>
+<li><strong>Shared chats:</strong> Invite someone from the mention picker and preview cross-thread messages with sender descriptions (#211674, #201391) Thanks @jalehman and @Patrick-Erichsen.</li>
+<li><strong>iOS sharing and composing:</strong> Choose the destination session and check who will receive a share, dictate into the composer with a waveform, and comment on the open image in chat (#211032, #214238, #214199, #214235, #214140) Thanks @vyctorbrzezowski.</li>
+<li><strong>iOS navigation:</strong> Pull past the end of a chat to open Sessions, open a pull request from the PR sheet, and filter PR pills (#209905, #211147) Thanks @vyctorbrzezowski.</li>
+<li><strong>Slack progress:</strong> Show model commentary as rows in the native progress card (#211411) Thanks @obviyus.</li>
+<li><strong>MCP:</strong> Show an input form when a tool asks for more information (#216486, #216478) Thanks @daniel-lxs.</li>
+<li><strong>Models:</strong> Add Anthropic Sonnet 5.5 and Haiku 5.5 profiles, honor model-profile defaults for Tool Search and Codex verbosity, and let media-generation tools list live provider models (#211591, #211593, #210863, #211630, #211643) Thanks @vincentkoc and @obviyus.</li>
+<li><strong>Tool Search:</strong> Let plugins keep marked tools loaded within a shared budget (#212640, #212765, #212638) Thanks @RomneyDa and @daniel-lxs.</li>
+<li><strong>Memory:</strong> Exclude generated workspace files from search, enable local memory when setting up managed llama.cpp, and report when semantic search cannot use embeddings (#188294, #215289, #211431, #211426) Thanks @RomneyDa, @serg0x, @CheekyHobson, @obviyus, @daniel-lxs, @JGSphaela, and @sallyom.</li>
+<li><strong>Context:</strong> Opt in to idle compaction after a warm summary with <code>agents.defaults.compaction.idle</code> (off by default) (#214604) Thanks @obviyus.</li>
+<li><strong>Talk and transcription:</strong> Add Talk status chimes and accept audio-only MP4 recordings in CLI transcription (#204355, #216616, #204311, #216590) Thanks @Marvinthebored, @Peetiegonzalez, @obviyus, and @daniel-lxs.</li>
+<li><strong>Usage and diagnostics:</strong> Count usage when turns commit, compute report p95 from sampled turns, and distinguish provider response-body stalls from workspace evidence limits (#213468, #213718, #215122) Authored by @steipete. Thanks @obviyus.</li>
+</ul>
+<h3>Fixes</h3>
+<ul>
+<li><strong>Credential privacy:</strong> Avoid printing shared credentials during dashboard recovery and mask credentials in diagnostic output (#215062, #187718, #215012) Thanks @anmol0b, @ooiuuii, and @obviyus.</li>
+<li><strong>MCP access and app delivery:</strong> Apply agent tool and session limits to app actions, keep personal MCP tools on the right user's turns, and restore inline app state and clicks after chat recovery or transcript changes (#213103, #214074, #217431, #215727, #217416, #215590) Thanks @RomneyDa, @joshavant, @obviyus, @daniel-lxs, and @jonathanlindsay.</li>
+<li><strong>MCP connections:</strong> Make approval responses actionable and reconnect streamable HTTP tools when the server rejects an expired session (#215843, #200848, #200106) Thanks @DonnieFi, @zhangguiping-xydt, @obviyus, and @modulareverything.</li>
+<li><strong>Chat and subagents:</strong> Finish the parent session while subagents continue running (#216650) Thanks @daniel-lxs.</li>
+<li><strong>Agent recovery:</strong> Settle refused restart resumes once and avoid double-counting a stalled retry (#216541, #217690) Authored by @steipete. Thanks @RomneyDa and @obviyus.</li>
+<li><strong>Worktree sessions:</strong> Keep managed checkouts usable across concurrent workers, restore chat completion, and resume sandboxed worktrees after child completion (#217208, #217524, #217517, #217187, #217513, #217353) Thanks @vyctorbrzezowski and @vincentkoc.</li>
+<li><strong>Automations:</strong> Retry failure alerts after a delivery attempt fails (#216647, #216615) Thanks @abacha and @daniel-lxs.</li>
+<li><strong>Control UI connection and navigation:</strong> Show a single no-access screen instead of retrying, restore mobile search, and keep group activity notices visible while Home is idle (#216561, #215223, #215406, #215264) Thanks @obviyus, @hannesrudolph, @daniel-lxs, and @alexph-dev.</li>
+<li><strong>Slack:</strong> Preserve forwarded quotes in threads and deliver final answers outside a first-reply thread once that thread has been used (#215177, #217023, #215153, #217017) Thanks @daniel-lxs.</li>
+<li><strong>WhatsApp:</strong> Preserve unread group context after a blocked reply and retain ad details in text replies (#214881, #215388, #214822, #215383) Thanks @daniel-lxs.</li>
+<li><strong>Matrix:</strong> Restore encrypted attachments after crypto recovery and keep rooms responsive after CLI sends (#215936, #213055) Thanks @DonnieFi and @vincentkoc.</li>
+<li><strong>Talk:</strong> Keep saved voices working in large libraries (#215124, #215105) Thanks @daniel-lxs.</li>
+<li><strong>Apple chat history:</strong> On iOS, cancel cache reads when leaving a chat (#215923, #215922) Thanks @vyctorbrzezowski.</li>
+<li><strong>iOS performance and media:</strong> Avoid redundant updates during history replay and refresh reactions only on the changed message (#215908, #215829, #215905, #215828) Thanks @RomneyDa and @vyctorbrzezowski.</li>
+<li><strong>iOS Gateway setup:</strong> Avoid repeating connection health checks after a healthy resume (#215917, #215915) Thanks @vyctorbrzezowski.</li>
+<li><strong>Codex:</strong> Keep native model routes usable after startup, recognize native-command providers in model status, preserve native threads when apps prepare sessions, and answer queued follow-ups when a busy thread frees up (#216474, #215130, #213809, #214762, #215055, #206500) Thanks @RomneyDa, @sallyom, @daniel-lxs, @brandon-julio-t, @obviyus, @vincentkoc, and @alexph-dev.</li>
+<li><strong>ACP and Claude CLI:</strong> Keep long ACP turns alive, resume after a stall, and honor Full access without native permission prompts; keep Claude CLI's native WebSearch when a provider could be discovered automatically (#217688, #217673, #214120, #217536, #203437) Thanks @obviyus and @BeyonceBot.</li>
+<li><strong>Google:</strong> Distinguish refusals from exhausted Ultra allowance and only offer Google image, video, or music generation when a Gemini API key can run it (#217494, #217304, #217303) Thanks @obviyus, @woodmanlegion, and @sallyom.</li>
+<li><strong>Provider compatibility:</strong> Preserve reasoning across Copilot Gemini follow-ups and keep the current model when adding a local provider (#217529, #216950, #216940) Thanks @RomneyDa, @obviyus, and @DonnieFi.</li>
+<li><strong>Anthropic on cloud providers:</strong> Honor Claude sampling, refusals, and thinking on Bedrock and stop applying Claude 5 prices to Claude 5.5 rows on Vertex (#217771, #217781) Thanks @obviyus.</li>
+<li><strong>Media output:</strong> Avoid resending generated media already delivered by the message tool (#217520) Thanks @obviyus.</li>
+<li><strong>Git and packaged updates:</strong> Keep Node-only installs on their platform installer (#215050, #213569) Thanks @obviyus and @davidcittadini.</li>
+<li><strong>Gateway responsiveness:</strong> Reduce session-list stalls for large rosters (#217121) Authored by @steipete.</li>
+<li><strong>Storage and reporting:</strong> Return the requested usage page size and release disk space after archived session scans (#216826, #217538) Thanks @obviyus and @vincentkoc.</li>
+<li><strong>Chat files:</strong> Keep chat files and Details readable while a reply is running or a new chat is being created, instead of failing with a reload prompt (#215558) Thanks @daniel-lxs.</li>
+</ul>
+<h3>Complete contribution record</h3>
+This audited record covers the complete v2026.12.8..f0f24ab78417eb0633be826925caf2fd829178b2 history: 1,745 in-range PRs + 0 retained seed-only PRs = 1,745 unique PRs. The generation manifest also supplies direct commits as editorial input; the grouped notes above prioritize user impact.
+Shipped baseline exclusions: v2026.12.5 (352 PRs: #69373, #134281, #137392, #139709, #140825, #144347, #145312, #151360, #157095, #158681, #164949, #166852, #169020, #181528, #182615, #187293, #188890, #189408, #193244, #194458, #201052, #203497, #204122, #204149, #204397, #204685, #204959, #204965, #205529, #206230, #206308, #206538, #208178, #209067, #209120, #209749, #209831, #210079, #210082, #210098, #210122, #210283, #210291, #210306, #210343, #210396, #210575, #210586, #210712, #210713, #210730, #210734, #210757, #210795, #210841, #210858, #210902, #210904, #210944, #210949, #210953, #210973, #211035, #211065, #211091, #211114, #211136, #211138, #211152, #211157, #211174, #211181, #211197, #211200, #211201, #211205, #211213, #211217, #211223, #211225, #211227, #211239, #211242, #211252, #211253, #211256, #211261, #211263, #211264, #211269, #211275, #211276, #211284, #211288, #211294, #211296, #211304, #211308, #211310, #211328, #211330, #211333, #211334, #211339, #211342, #211344, #211351, #211352, #211353, #211355, #211357, #211358, #211365, #211375, #211376, #211379, #211404, #211407, #211417, #211429, #211440, #211443, #211449, #211459, #211471, #211477, #211484, #211493, #211496, #211500, #211503, #211505, #211507, #211511, #211514, #211519, #211526, #211537, #211541, #211542, #211555, #211556, #211559, #211569, #211570, #211571, #211572, #211576, #211579, #211592, #211594, #211595, #211597, #211600, #211609, #211613, #211624, #211631, #211635, #211642, #211654, #211697, #211711, #211718, #211720, #211727, #211728, #211733, #211734, #211736, #211756, #211766, #211767, #211771, #211775, #211776, #211783, #211793, #211800, #211805, #211808, #211810, #211821, #211822, #211842, #211852, #211854, #211855, #211856, #211857, #211882, #211892, #211896, #211897, #211913, #211921, #211928, #211930, #211935, #211938, #211939, #211955, #211964, #211968, #211969, #211972, #211973, #211974, #211986, #212000, #212001, #212008, #212012, #212028, #212034, #212037, #212038, #212050, #212053, #212062, #212081, #212095, #212096, #212097, #212099, #212108, #212109, #212111, #212113, #212114, #212137, #212145, #212146, #212150, #212152, #212154, #212163, #212165, #212181, #212182, #212190, #212195, #212202, #212205, #212235, #212238, #212240, #212242, #212243, #212244, #212245, #212250, #212260, #212270, #212273, #212276, #212278, #212281, #212289, #212291, #212293, #212296, #212299, #212302, #212305, #212310, #212327, #212328, #212329, #212338, #212347, #212349, #212369, #212398, #212410, #212418, #212425, #212444, #212448, #212455, #212461, #212503, #212512, #212513, #212526, #212532, #212540, #212552, #212560, #212561, #212565, #212566, #212574, #212576, #212587, #212589, #212590, #212596, #212607, #212615, #212632, #212646, #212672, #212731, #212733, #212786, #212797, #212809, #212834, #212837, #212870, #212871, #212899, #212941, #212994, #213048, #213063, #213146, #213224, #213287, #213411, #213417, #213425, #213470, #213619, #213632, #213683, #213703, #213744, #213771, #213839, #213850, #213851, #213861, #213880, #213939, #213953, #213954, #213967, #213976, #214090, #214100, #214112, #214133, #214157, #214165, #214245, #214329, #214560, #214703, #214725, #214743); v2026.12.7 (453 PRs: #179532, #192599, #199585, #200180, #200801, #200944, #201440, #201741, #202091, #202423, #202446, #202459, #203194, #204362, #204513, #205130, #205173, #205265, #205500, #205795, #205978, #206075, #206278, #206782, #206990, #207164, #207303, #207945, #208823, #208882, #208968, #209254, #209821, #209904, #209923, #210111, #210133, #210189, #210294, #210329, #210413, #210556, #210573, #210574, #210577, #210582, #210599, #210626, #210744, #210752, #210883, #210893, #210906, #210943, #210955, #210993, #211000, #211003, #211052, #211053, #211082, #211105, #211111, #211117, #211123, #211127, #211139, #211148, #211158, #211166, #211182, #211185, #211194, #211195, #211206, #211208, #211210, #211214, #211232, #211243, #211246, #211254, #211259, #211262, #211278, #211283, #211292, #211293, #211298, #211301, #211320, #211345, #211356, #211361, #211368, #211370, #211406, #211416, #211423, #211448, #211467, #211487, #211518, #211552, #211596, #211598, #211602, #211607, #211614, #211615, #211644, #211650, #211665, #211672, #211675, #211677, #211716, #211717, #211740, #211745, #211754, #211759, #211760, #211764, #211772, #211789, #211795, #211799, #211804, #211813, #211823, #211838, #211840, #211862, #211864, #211871, #211887, #211901, #211907, #211911, #211923, #211934, #211944, #211950, #211966, #211975, #211976, #212003, #212009, #212022, #212027, #212030, #212054, #212058, #212064, #212066, #212067, #212071, #212089, #212090, #212092, #212110, #212119, #212120, #212128, #212141, #212157, #212160, #212167, #212168, #212174, #212184, #212197, #212212, #212222, #212231, #212287, #212314, #212315, #212317, #212324, #212356, #212365, #212370, #212377, #212388, #212393, #212420, #212426, #212434, #212439, #212440, #212442, #212464, #212517, #212534, #212539, #212541, #212547, #212548, #212550, #212562, #212570, #212573, #212575, #212577, #212578, #212580, #212588, #212597, #212603, #212605, #212614, #212623, #212624, #212625, #212630, #212641, #212649, #212653, #212657, #212670, #212671, #212675, #212678, #212696, #212700, #212701, #212709, #212712, #212717, #212724, #212728, #212737, #212757, #212760, #212763, #212780, #212783, #212785, #212789, #212816, #212818, #212835, #212862, #212882, #212893, #212916, #212919, #212932, #212950, #212992, #213016, #213041, #213091, #213100, #213119, #213120, #213144, #213150, #213184, #213188, #213216, #213333, #213382, #213384, #213412, #213441, #213478, #213510, #213523, #213726, #213747, #213754, #213760, #213765, #213770, #213806, #213820, #213832, #213841, #213868, #213884, #213896, #213943, #213946, #213977, #214000, #214012, #214032, #214049, #214056, #214092, #214096, #214103, #214115, #214118, #214148, #214172, #214178, #214182, #214183, #214186, #214188, #214193, #214221, #214231, #214262, #214275, #214277, #214307, #214323, #214324, #214326, #214342, #214349, #214369, #214393, #214395, #214408, #214426, #214436, #214438, #214446, #214455, #214484, #214535, #214542, #214544, #214550, #214556, #214594, #214600, #214608, #214630, #214635, #214637, #214657, #214660, #214662, #214675, #214684, #214685, #214699, #214710, #214748, #214767, #214789, #214795, #214816, #214827, #214837, #214855, #214862, #214873, #214875, #214907, #214911, #214916, #214965, #214983, #215015, #215019, #215022, #215042, #215044, #215053, #215070, #215075, #215082, #215084, #215108, #215111, #215112, #215121, #215131, #215134, #215137, #215142, #215144, #215149, #215163, #215173, #215225, #215229, #215238, #215241, #215248, #215255, #215284, #215287, #215311, #215324, #215331, #215338, #215349, #215370, #215375, #215386, #215390, #215391, #215408, #215425, #215432, #215449, #215453, #215479, #215480, #215481, #215490, #215498, #215523, #215540, #215553, #215554, #215561, #215584, #215608, #215614, #215615, #215638, #215642, #215643, #215656, #215677, #215699, #215754, #215793, #215940, #215949, #216106, #216132, #216141, #216168, #216182, #216188, #216204, #216213, #216313, #216351, #216358, #216436, #216457, #216495, #216508, #216510, #216570, #216594, #216596, #216693, #216732, #216831, #217063); v2026.12.8 (110 PRs: #199035, #201951, #207495, #212340, #213011, #213182, #213814, #214028, #214073, #214236, #214425, #214746, #215028, #215033, #215200, #215340, #215474, #215520, #215588, #215597, #215650, #215666, #215694, #215701, #215767, #215776, #215804, #215836, #215875, #215882, #215918, #215927, #215984, #215985, #216004, #216014, #216028, #216042, #216045, #216050, #216067, #216087, #216107, #216128, #216138, #216178, #216187, #216209, #216214, #216217, #216362, #216392, #216395, #216433, #216442, #216491, #216501, #216504, #216526, #216556, #216560, #216574, #216582, #216583, #216599, #216601, #216614, #216622, #216623, #216633, #216636, #216639, #216644, #216654, #216655, #216666, #216668, #216699, #216731, #216770, #216797, #216802, #216848, #216851, #216870, #216931, #216945, #216947, #216961, #216973, #216988, #216994, #216995, #216997, #217008, #217024, #217028, #217041, #217047, #217057, #217091, #217101, #217156, #217158, #217182, #217188, #217205, #217219, #217235, #217247).
+Canonical main history: 2cfb81723f62ce3de7e0a265e198cdb697714c95.
+<h4>Pull requests</h4>
+<ul>
+<li><strong>PR #210863</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211126</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #210633</strong> Related #210617. Thanks @JGSphaela.</li>
+<li><strong>PR #211144</strong></li>
+<li><strong>PR #211142</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #207976</strong> Related #207975. Thanks @daniel-lxs.</li>
+<li><strong>PR #211066</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211140</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211121</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #207346</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211155</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #211170</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #211164</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211161</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211110</strong> Related #211107. Thanks @daniel-lxs.</li>
+<li><strong>PR #211032</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211159</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #211125</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #210922</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #210856</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #210284</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211202</strong> Authored by @steipete.</li>
+<li><strong>PR #211177</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211198</strong> Authored by @steipete.</li>
+<li><strong>PR #211220</strong></li>
+<li><strong>PR #211054</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211230</strong> Authored by @steipete.</li>
+<li><strong>PR #211231</strong> Authored by @steipete.</li>
+<li><strong>PR #211233</strong> Related #211211. Thanks @daniel-lxs.</li>
+<li><strong>PR #211238</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211179</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211096</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211221</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211176</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211175</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211171</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #208807</strong></li>
+<li><strong>PR #209124</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #208804</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211271</strong> Thanks @obviyus.</li>
+<li><strong>PR #208834</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #208842</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #208955</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #210378</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211248</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211285</strong> Thanks @obviyus.</li>
+<li><strong>PR #211241</strong> Related #211186. Thanks @daniel-lxs and @IsaiahStapleton.</li>
+<li><strong>PR #211273</strong> Authored by @steipete.</li>
+<li><strong>PR #210970</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209219</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209185</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209272</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209327</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209059</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211212</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #208818</strong></li>
+<li><strong>PR #211315</strong></li>
+<li><strong>PR #208809</strong></li>
+<li><strong>PR #208839</strong></li>
+<li><strong>PR #211327</strong> Thanks @RomneyDa and @vincentkoc.</li>
+<li><strong>PR #211321</strong> Thanks @obviyus.</li>
+<li><strong>PR #211260</strong> Thanks @obviyus.</li>
+<li><strong>PR #210424</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211341</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211336</strong> Thanks @RomneyDa and @vincentkoc.</li>
+<li><strong>PR #209043</strong></li>
+<li><strong>PR #210167</strong> Thanks @daniel-lxs and @joshavant.</li>
+<li><strong>PR #211319</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211360</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211274</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211249</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211104</strong> Thanks @jalehman.</li>
+<li><strong>PR #211395</strong></li>
+<li><strong>PR #211255</strong> Thanks @joshavant.</li>
+<li><strong>PR #211384</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211257</strong> Thanks @joshavant.</li>
+<li><strong>PR #211432</strong></li>
+<li><strong>PR #210600</strong> Thanks @joshavant.</li>
+<li><strong>PR #211430</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211437</strong></li>
+<li><strong>PR #211258</strong> Thanks @joshavant.</li>
+<li><strong>PR #211411</strong> Thanks @obviyus.</li>
+<li><strong>PR #211413</strong> Thanks @TheAngryPit and @obviyus.</li>
+<li><strong>PR #211451</strong> Thanks @obviyus.</li>
+<li><strong>PR #210144</strong> Related #210143. Thanks @hedgehog-millenium and @vincentkoc.</li>
+<li><strong>PR #211458</strong> Thanks @obviyus.</li>
+<li><strong>PR #201710</strong> Thanks @obviyus.</li>
+<li><strong>PR #208341</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211374</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211480</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211483</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211498</strong> Related #211378. Thanks @daniel-lxs.</li>
+<li><strong>PR #211510</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211509</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211521</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211300</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211188</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211528</strong> Thanks @obviyus.</li>
+<li><strong>PR #211545</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211522</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #209678</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211476</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #210805</strong> Related #160719. Thanks @abacha.</li>
+<li><strong>PR #211583</strong></li>
+<li><strong>PR #211558</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211481</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211557</strong> Thanks @obviyus.</li>
+<li><strong>PR #211102</strong> Thanks @Satoshi-Kusumoto.</li>
+<li><strong>PR #211553</strong> Thanks @obviyus.</li>
+<li><strong>PR #211560</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211549</strong> Thanks @obviyus.</li>
+<li><strong>PR #211099</strong> Thanks @Satoshi-Kusumoto.</li>
+<li><strong>PR #211601</strong> Related #211578. Thanks @daniel-lxs.</li>
+<li><strong>PR #211612</strong> Thanks @obviyus.</li>
+<li><strong>PR #211247</strong> Thanks @Satoshi-Kusumoto.</li>
+<li><strong>PR #211610</strong> Related #211580. Thanks @daniel-lxs.</li>
+<li><strong>PR #211605</strong> Related #211567. Thanks @daniel-lxs.</li>
+<li><strong>PR #211630</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #210905</strong> Thanks @VACInc.</li>
+<li><strong>PR #211563</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211566</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211629</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211611</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211664</strong></li>
+<li><strong>PR #211591</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211628</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211637</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211643</strong> Thanks @obviyus.</li>
+<li><strong>PR #211593</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211663</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211683</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211366</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211659</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211657</strong> Thanks @obviyus.</li>
+<li><strong>PR #211655</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #209432</strong> Thanks @etzelm.</li>
+<li><strong>PR #211703</strong> Thanks @obviyus.</li>
+<li><strong>PR #211708</strong></li>
+<li><strong>PR #211297</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211673</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211704</strong> Related #211699. Thanks @daniel-lxs.</li>
+<li><strong>PR #211713</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211698</strong> Related #211691. Thanks @daniel-lxs.</li>
+<li><strong>PR #211715</strong> Related #211707. Thanks @daniel-lxs.</li>
+<li><strong>PR #206083</strong> Thanks @daniel-lxs and @TheAngryPit.</li>
+<li><strong>PR #211671</strong> Thanks @obviyus.</li>
+<li><strong>PR #211725</strong> Thanks @obviyus.</li>
+<li><strong>PR #211719</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211732</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211751</strong></li>
+<li><strong>PR #211742</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211679</strong> Thanks @obviyus.</li>
+<li><strong>PR #210897</strong> Thanks @obviyus.</li>
+<li><strong>PR #210956</strong> Thanks @obviyus.</li>
+<li><strong>PR #211730</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211753</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211773</strong></li>
+<li><strong>PR #211763</strong> Related #211735. Thanks @daniel-lxs and @lara-konnected.</li>
+<li><strong>PR #211681</strong> Thanks @obviyus.</li>
+<li><strong>PR #211774</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211762</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211758</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211746</strong> Thanks @obviyus.</li>
+<li><strong>PR #211244</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211779</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211653</strong> Thanks @obviyus.</li>
+<li><strong>PR #211781</strong> Thanks @obviyus.</li>
+<li><strong>PR #211797</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211792</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211817</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #205043</strong> Thanks @vyctorbrzezowski and @Patrick-Erichsen.</li>
+<li><strong>PR #211791</strong> Thanks @obviyus.</li>
+<li><strong>PR #211824</strong></li>
+<li><strong>PR #211744</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #211837</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211660</strong> Thanks @jalehman.</li>
+<li><strong>PR #211850</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211794</strong> Thanks @obviyus.</li>
+<li><strong>PR #211818</strong> Thanks @obviyus.</li>
+<li><strong>PR #211858</strong> Thanks @obviyus.</li>
+<li><strong>PR #211835</strong> Thanks @vyctorbrzezowski and @Patrick-Erichsen.</li>
+<li><strong>PR #211867</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211752</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #211834</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211875</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211903</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #211826</strong> Thanks @obviyus.</li>
+<li><strong>PR #211916</strong></li>
+<li><strong>PR #211868</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211623</strong> Related #211590. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #211069</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211627</strong> Related #211606. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #211940</strong> Thanks @obviyus.</li>
+<li><strong>PR #211876</strong> Thanks @obviyus.</li>
+<li><strong>PR #211924</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211524</strong> Related #211520. Thanks @anmol0b and @daniel-lxs.</li>
+<li><strong>PR #211936</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211945</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211933</strong> Related #211893. Thanks @daniel-lxs.</li>
+<li><strong>PR #211807</strong> Related #211801. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #211946</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #211957</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #201391</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #211965</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #204788</strong> Thanks @vincentkoc and @daniel-lxs.</li>
+<li><strong>PR #212004</strong></li>
+<li><strong>PR #211669</strong> Thanks @jalehman.</li>
+<li><strong>PR #212011</strong> Thanks @joshavant.</li>
+<li><strong>PR #212018</strong></li>
+<li><strong>PR #212002</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211819</strong> Related #211812. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #211712</strong> Thanks @obviyus.</li>
+<li><strong>PR #211983</strong> Related #211970. Thanks @daniel-lxs.</li>
+<li><strong>PR #211999</strong> Related #194759. Thanks @obviyus and @saariuslystoned.</li>
+<li><strong>PR #211024</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #211222</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211990</strong> Thanks @obviyus.</li>
+<li><strong>PR #211998</strong> Thanks @obviyus.</li>
+<li><strong>PR #194228</strong> Related #194226. Thanks @ooiuuii and @daniel-lxs.</li>
+<li><strong>PR #211147</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #210450</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #193127</strong> Related #193126. Thanks @ooiuuii and @daniel-lxs.</li>
+<li><strong>PR #212061</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212005</strong> Related #211947. Thanks @daniel-lxs and @pheidon.</li>
+<li><strong>PR #212068</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211546</strong> Thanks @obviyus.</li>
+<li><strong>PR #212065</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211640</strong> Related #211639. Thanks @ooiuuii and @daniel-lxs.</li>
+<li><strong>PR #212079</strong></li>
+<li><strong>PR #212032</strong> Related #211927. Thanks @daniel-lxs and @DonnieFi.</li>
+<li><strong>PR #211956</strong> Related #211952. Thanks @ooiuuii.</li>
+<li><strong>PR #211714</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212063</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212041</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212039</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212106</strong></li>
+<li><strong>PR #211890</strong></li>
+<li><strong>PR #211761</strong> Thanks @vincentkoc and @RomneyDa.</li>
+<li><strong>PR #212055</strong> Related #212021. Thanks @daniel-lxs.</li>
+<li><strong>PR #212069</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211987</strong> Related #211885. Thanks @Alix-007, @daniel-lxs, and @anmol0b.</li>
+<li><strong>PR #212074</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212060</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211941</strong> Thanks @obviyus.</li>
+<li><strong>PR #212046</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212124</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #212072</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #207893</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #212100</strong> Thanks @obviyus.</li>
+<li><strong>PR #212123</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212133</strong></li>
+<li><strong>PR #212104</strong> Related #212044. Thanks @daniel-lxs.</li>
+<li><strong>PR #211340</strong> Thanks @RomneyDa and @vincentkoc.</li>
+<li><strong>PR #212121</strong> Related #212117. Thanks @daniel-lxs.</li>
+<li><strong>PR #212122</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212047</strong> Thanks @obviyus.</li>
+<li><strong>PR #212118</strong> Thanks @obviyus.</li>
+<li><strong>PR #212116</strong> Thanks @joshavant.</li>
+<li><strong>PR #212105</strong> Related #211954. Thanks @daniel-lxs and @kitiyeung.</li>
+<li><strong>PR #211098</strong> Thanks @vincentkoc and @RomneyDa.</li>
+<li><strong>PR #212042</strong> Thanks @fuller-stack-dev, @jalehman, @RomneyDa, @vincentkoc, and @joshavant.</li>
+<li><strong>PR #212132</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212147</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212177</strong></li>
+<li><strong>PR #205190</strong> Thanks @vincentkoc and @RomneyDa.</li>
+<li><strong>PR #212129</strong> Related #212049. Thanks @daniel-lxs and @garyholmgren.</li>
+<li><strong>PR #212176</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211926</strong> Related #211925. Thanks @ooiuuii and @daniel-lxs.</li>
+<li><strong>PR #212179</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212140</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212191</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212199</strong> Thanks @obviyus.</li>
+<li><strong>PR #212087</strong> Related #211831. Thanks @obviyus and @jlapenna.</li>
+<li><strong>PR #212219</strong> Thanks @obviyus.</li>
+<li><strong>PR #212221</strong> Thanks @obviyus.</li>
+<li><strong>PR #212204</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212138</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212194</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212256</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212246</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212247</strong> Thanks @obviyus.</li>
+<li><strong>PR #212180</strong> Thanks @obviyus.</li>
+<li><strong>PR #212226</strong> Thanks @obviyus.</li>
+<li><strong>PR #212258</strong> Related #212215. Thanks @obviyus and @beru-ant-king.</li>
+<li><strong>PR #212170</strong> Thanks @obviyus.</li>
+<li><strong>PR #212300</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212301</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212288</strong> Thanks @obviyus and @Guardiola31337.</li>
+<li><strong>PR #212252</strong> Thanks @obviyus.</li>
+<li><strong>PR #211626</strong> Related #211603. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #212056</strong> Thanks @obviyus.</li>
+<li><strong>PR #212343</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212320</strong> Thanks @obviyus.</li>
+<li><strong>PR #212316</strong> Thanks @obviyus.</li>
+<li><strong>PR #212367</strong> Thanks @obviyus.</li>
+<li><strong>PR #211847</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212359</strong> Related #212355. Thanks @daniel-lxs.</li>
+<li><strong>PR #212381</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212166</strong> Related #212148. Thanks @daniel-lxs.</li>
+<li><strong>PR #212311</strong> Thanks @obviyus.</li>
+<li><strong>PR #210767</strong> Thanks @Satoshi-Kusumoto and @VACInc.</li>
+<li><strong>PR #212029</strong> Related #211929. Thanks @daniel-lxs and @kitiyeung.</li>
+<li><strong>PR #211547</strong> Related #211540. Thanks @anmol0b and @VACInc.</li>
+<li><strong>PR #211575</strong> Thanks @ooiuuii.</li>
+<li><strong>PR #211710</strong> Related #211680. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #212007</strong> Thanks @obviyus.</li>
+<li><strong>PR #211676</strong> Related #211656. Thanks @anmol0b, @VACInc, and @vyctorbrzezowski.</li>
+<li><strong>PR #211684</strong> Related #211668. Thanks @anmol0b, @VACInc, and @vyctorbrzezowski.</li>
+<li><strong>PR #212319</strong> Related #212306. Thanks @daniel-lxs.</li>
+<li><strong>PR #212429</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212130</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212345</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212431</strong></li>
+<li><strong>PR #212457</strong> Thanks @Patrick-Erichsen and @vyctorbrzezowski.</li>
+<li><strong>PR #212414</strong> Thanks @obviyus.</li>
+<li><strong>PR #212458</strong> Thanks @Patrick-Erichsen and @vyctorbrzezowski.</li>
+<li><strong>PR #212465</strong></li>
+<li><strong>PR #199119</strong> Related #199118. Thanks @llbohacll.</li>
+<li><strong>PR #212466</strong> Thanks @Patrick-Erichsen and @vyctorbrzezowski.</li>
+<li><strong>PR #212401</strong> Thanks @obviyus.</li>
+<li><strong>PR #212467</strong> Thanks @VACInc.</li>
+<li><strong>PR #212484</strong></li>
+<li><strong>PR #210077</strong> Thanks @anmol0b, @VACInc, and @vyctorbrzezowski.</li>
+<li><strong>PR #212483</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211688</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #212478</strong> Thanks @Patrick-Erichsen and @vyctorbrzezowski.</li>
+<li><strong>PR #212443</strong> Related #212405. Thanks @daniel-lxs.</li>
+<li><strong>PR #212453</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212460</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212505</strong> Thanks @obviyus.</li>
+<li><strong>PR #204381</strong> Related #200142. Thanks @SunnyShu0925, @sallyom, and @wangmiao0668000666.</li>
+<li><strong>PR #212515</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211530</strong> Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #212523</strong></li>
+<li><strong>PR #208666</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #212230</strong> Related #212220. Thanks @daniel-lxs.</li>
+<li><strong>PR #212155</strong> Related #212143. Thanks @daniel-lxs.</li>
+<li><strong>PR #212326</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212192</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212135</strong> Related #212082. Thanks @daniel-lxs.</li>
+<li><strong>PR #212172</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212384</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212366</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212346</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212229</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212364</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212516</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #212337</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212528</strong> Thanks @obviyus.</li>
+<li><strong>PR #212233</strong> Related #212211. Thanks @daniel-lxs.</li>
+<li><strong>PR #212344</strong> Related #212274. Thanks @daniel-lxs and @emmanuelashefon60-eng.</li>
+<li><strong>PR #212284</strong> Related #212265. Thanks @daniel-lxs.</li>
+<li><strong>PR #212350</strong> Related #212375. Thanks @daniel-lxs.</li>
+<li><strong>PR #212015</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212239</strong> Related #212225. Thanks @daniel-lxs.</li>
+<li><strong>PR #211755</strong> Related #211738. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #212506</strong> Related #212437. Thanks @daniel-lxs.</li>
+<li><strong>PR #212533</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #212323</strong> Related #212267. Thanks @daniel-lxs and @anmol0b.</li>
+<li><strong>PR #212482</strong> Thanks @obviyus.</li>
+<li><strong>PR #211860</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212336</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212535</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212014</strong> Related #212016. Thanks @daniel-lxs.</li>
+<li><strong>PR #212551</strong></li>
+<li><strong>PR #212486</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #187690</strong> Thanks @ooiuuii and @daniel-lxs.</li>
+<li><strong>PR #212351</strong> Related #212342. Thanks @daniel-lxs.</li>
+<li><strong>PR #211143</strong> Related #211135. Thanks @DonnieFi and @etzelm.</li>
+<li><strong>PR #212564</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #212496</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212567</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #210094</strong> Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #212568</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #212527</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212554</strong> Related #212530. Thanks @daniel-lxs.</li>
+<li><strong>PR #212581</strong> Related #132473. Authored by @steipete.</li>
+<li><strong>PR #212499</strong> Thanks @VACInc.</li>
+<li><strong>PR #212556</strong> Thanks @obviyus.</li>
+<li><strong>PR #212559</strong> Related #212470. Thanks @daniel-lxs and @IsaiahStapleton.</li>
+<li><strong>PR #211880</strong> Authored by @steipete.</li>
+<li><strong>PR #212609</strong></li>
+<li><strong>PR #212549</strong> Thanks @obviyus.</li>
+<li><strong>PR #212569</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212612</strong> Authored by @steipete.</li>
+<li><strong>PR #212592</strong> Authored by @steipete.</li>
+<li><strong>PR #211625</strong> Related #211584. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #212582</strong> Related #212579. Thanks @daniel-lxs.</li>
+<li><strong>PR #212611</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211674</strong> Thanks @jalehman.</li>
+<li><strong>PR #212304</strong> Thanks @obviyus.</li>
+<li><strong>PR #212606</strong> Related #212600. Thanks @daniel-lxs.</li>
+<li><strong>PR #212608</strong> Related #212585. Thanks @daniel-lxs.</li>
+<li><strong>PR #212621</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #212635</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212331</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #200913</strong> Related #200614. Thanks @reply2future and @daniel-lxs.</li>
+<li><strong>PR #201941</strong> Thanks @ericcurtin, @VACInc, and @joshavant.</li>
+<li><strong>PR #212639</strong> Authored by @steipete.</li>
+<li><strong>PR #212629</strong> Related #212601. Thanks @daniel-lxs.</li>
+<li><strong>PR #212472</strong> Thanks @obviyus.</li>
+<li><strong>PR #212658</strong></li>
+<li><strong>PR #212591</strong> Related #212471. Thanks @daniel-lxs and @IsaiahStapleton.</li>
+<li><strong>PR #212303</strong> Related #212249. Thanks @daniel-lxs and @anmol0b.</li>
+<li><strong>PR #212613</strong> Related #195536. Authored by @steipete. Thanks @saariuslystoned.</li>
+<li><strong>PR #212652</strong> Thanks @jalehman.</li>
+<li><strong>PR #212654</strong> Thanks @jalehman.</li>
+<li><strong>PR #211705</strong> Related #211692. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #211765</strong> Related #211741. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #212665</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212663</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #208554</strong> Thanks @TheAngryPit and @etzelm.</li>
+<li><strong>PR #212680</strong></li>
+<li><strong>PR #212644</strong> Authored by @steipete.</li>
+<li><strong>PR #212525</strong> Related #212508. Thanks @daniel-lxs.</li>
+<li><strong>PR #212674</strong> Authored by @steipete.</li>
+<li><strong>PR #212642</strong> Related #212617. Thanks @daniel-lxs.</li>
+<li><strong>PR #212521</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212598</strong> Authored by @steipete.</li>
+<li><strong>PR #212686</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212634</strong> Related #212620. Thanks @daniel-lxs.</li>
+<li><strong>PR #212669</strong> Thanks @obviyus.</li>
+<li><strong>PR #212357</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212618</strong> Authored by @steipete.</li>
+<li><strong>PR #212650</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #212662</strong> Related #212474. Thanks @daniel-lxs and @xiyu-test.</li>
+<li><strong>PR #212651</strong> Related #212531. Thanks @daniel-lxs and @alexph-dev.</li>
+<li><strong>PR #212676</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212715</strong></li>
+<li><strong>PR #212702</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212394</strong> Related #212387. Thanks @anmol0b, @VACInc, and @vyctorbrzezowski.</li>
+<li><strong>PR #212666</strong> Thanks @obviyus.</li>
+<li><strong>PR #212689</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212558</strong> Thanks @obviyus.</li>
+<li><strong>PR #212692</strong> Related #212684. Thanks @daniel-lxs.</li>
+<li><strong>PR #212710</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212423</strong> Related #212402. Thanks @anmol0b, @VACInc, and @vyctorbrzezowski.</li>
+<li><strong>PR #212730</strong> Related #212716. Thanks @daniel-lxs.</li>
+<li><strong>PR #212395</strong> Related #212389. Thanks @anmol0b, @VACInc, and @vyctorbrzezowski.</li>
+<li><strong>PR #212732</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212417</strong> Related #212400. Thanks @anmol0b, @VACInc, and @vyctorbrzezowski.</li>
+<li><strong>PR #212735</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212339</strong> Related #212290. Thanks @anmol0b, @VACInc, and @vyctorbrzezowski.</li>
+<li><strong>PR #212390</strong> Related #212383. Thanks @anmol0b, @VACInc, and @vyctorbrzezowski.</li>
+<li><strong>PR #212727</strong> Thanks @obviyus.</li>
+<li><strong>PR #212454</strong> Related #212445. Thanks @anmol0b, @VACInc, and @vyctorbrzezowski.</li>
+<li><strong>PR #212740</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212742</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212704</strong> Related #212681. Thanks @daniel-lxs.</li>
+<li><strong>PR #212441</strong> Related #212435. Thanks @anmol0b, @VACInc, and @vyctorbrzezowski.</li>
+<li><strong>PR #212333</strong> Related #212279. Thanks @anmol0b, @VACInc, and @vyctorbrzezowski.</li>
+<li><strong>PR #212743</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212749</strong> Thanks @obviyus.</li>
+<li><strong>PR #211685</strong> Related #211670. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #212322</strong> Thanks @VACInc.</li>
+<li><strong>PR #212705</strong> Authored by @steipete.</li>
+<li><strong>PR #211415</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211421</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211409</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #208802</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209933</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209978</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209989</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211412</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211287</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212683</strong> Authored by @steipete.</li>
+<li><strong>PR #211173</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212726</strong> Thanks @obviyus.</li>
+<li><strong>PR #211295</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211305</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212691</strong> Related #212631. Thanks @daniel-lxs.</li>
+<li><strong>PR #211652</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212771</strong> Thanks @obviyus.</li>
+<li><strong>PR #211634</strong> Related #157938. Thanks @abacha and @daniel-lxs.</li>
+<li><strong>PR #212648</strong> Related #212628. Thanks @daniel-lxs.</li>
+<li><strong>PR #212593</strong> Related #212583. Thanks @daniel-lxs.</li>
+<li><strong>PR #212664</strong> Related #212543. Thanks @daniel-lxs and @zacharyhofbauer.</li>
+<li><strong>PR #212602</strong> Related #212501. Thanks @daniel-lxs and @brandon-julio-t.</li>
+<li><strong>PR #212706</strong> Related #212687. Thanks @daniel-lxs.</li>
+<li><strong>PR #209905</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212759</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212781</strong> Thanks @obviyus.</li>
+<li><strong>PR #212788</strong> Authored by @steipete.</li>
+<li><strong>PR #212767</strong> Related #212752. Thanks @daniel-lxs.</li>
+<li><strong>PR #212729</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212782</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212769</strong> Related #212707. Thanks @daniel-lxs.</li>
+<li><strong>PR #212770</strong></li>
+<li><strong>PR #212806</strong> Related #212791. Thanks @daniel-lxs.</li>
+<li><strong>PR #212656</strong> Related #212536. Thanks @daniel-lxs and @alexph-dev.</li>
+<li><strong>PR #212746</strong> Related #212734. Thanks @daniel-lxs.</li>
+<li><strong>PR #212677</strong></li>
+<li><strong>PR #212775</strong> Thanks @obviyus.</li>
+<li><strong>PR #212755</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212829</strong> Authored by @steipete.</li>
+<li><strong>PR #212382</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212741</strong> Related #212718. Thanks @daniel-lxs.</li>
+<li><strong>PR #212756</strong> Related #212745. Thanks @daniel-lxs.</li>
+<li><strong>PR #212699</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #210399</strong> Related #176925. Thanks @daniel-lxs and @freeqaz-openai.</li>
+<li><strong>PR #212825</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212824</strong> Authored by @steipete.</li>
+<li><strong>PR #212847</strong></li>
+<li><strong>PR #212773</strong> Related #212685. Thanks @daniel-lxs.</li>
+<li><strong>PR #212822</strong> Related #212817. Thanks @daniel-lxs.</li>
+<li><strong>PR #212803</strong> Thanks @joshavant.</li>
+<li><strong>PR #212766</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211851</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212843</strong> Related #212832. Thanks @daniel-lxs.</li>
+<li><strong>PR #212855</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212838</strong> Related #212826. Thanks @daniel-lxs.</li>
+<li><strong>PR #212796</strong> Thanks @obviyus.</li>
+<li><strong>PR #212787</strong> Related #212721. Thanks @daniel-lxs and @hannesrudolph.</li>
+<li><strong>PR #212853</strong> Thanks @obviyus.</li>
+<li><strong>PR #212841</strong> Related #212827. Thanks @daniel-lxs.</li>
+<li><strong>PR #212807</strong> Thanks @joshavant.</li>
+<li><strong>PR #212850</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212840</strong> Related #212821. Thanks @anmol0b and @daniel-lxs.</li>
+<li><strong>PR #212859</strong> Related #212852. Thanks @daniel-lxs.</li>
+<li><strong>PR #212864</strong> Authored by @steipete.</li>
+<li><strong>PR #212396</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212876</strong> Related #212856. Thanks @daniel-lxs.</li>
+<li><strong>PR #207734</strong> Related #207659. Thanks @stealthybear and @obviyus.</li>
+<li><strong>PR #212883</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212848</strong> Related #212778. Thanks @daniel-lxs and @miguelbranco80.</li>
+<li><strong>PR #212887</strong> Related #212872. Thanks @daniel-lxs.</li>
+<li><strong>PR #212873</strong> Thanks @obviyus.</li>
+<li><strong>PR #212863</strong> Thanks @obviyus.</li>
+<li><strong>PR #212897</strong> Authored by @steipete.</li>
+<li><strong>PR #212900</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212890</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212894</strong> Related #212861. Thanks @daniel-lxs.</li>
+<li><strong>PR #212772</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212866</strong> Related #212831. Thanks @daniel-lxs.</li>
+<li><strong>PR #212898</strong> Authored by @steipete.</li>
+<li><strong>PR #212910</strong></li>
+<li><strong>PR #212869</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #212884</strong> Related #212879. Thanks @daniel-lxs.</li>
+<li><strong>PR #212408</strong> Thanks @PollyBot13 and @obviyus.</li>
+<li><strong>PR #212754</strong> Related #212750. Thanks @daniel-lxs.</li>
+<li><strong>PR #212901</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212896</strong> Related #212895. Thanks @daniel-lxs.</li>
+<li><strong>PR #212875</strong> Related #212849. Thanks @daniel-lxs.</li>
+<li><strong>PR #212911</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212908</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212808</strong> Thanks @joshavant.</li>
+<li><strong>PR #212858</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212688</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212892</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #173450</strong> Thanks @freeqaz-openai and @RomneyDa.</li>
+<li><strong>PR #212921</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #205712</strong> Related #205705. Thanks @stealthybear and @obviyus.</li>
+<li><strong>PR #184005</strong> Thanks @obviyus.</li>
+<li><strong>PR #212805</strong> Thanks @joshavant.</li>
+<li><strong>PR #212922</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211414</strong></li>
+<li><strong>PR #212931</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212936</strong> Authored by @steipete.</li>
+<li><strong>PR #212928</strong> Related #212913. Thanks @daniel-lxs.</li>
+<li><strong>PR #212933</strong> Thanks @obviyus.</li>
+<li><strong>PR #212912</strong> Related #212909. Thanks @daniel-lxs.</li>
+<li><strong>PR #212947</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212920</strong> Related #212907. Thanks @daniel-lxs.</li>
+<li><strong>PR #210366</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212929</strong> Related #212914. Thanks @daniel-lxs.</li>
+<li><strong>PR #212943</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #212942</strong> Thanks @obviyus.</li>
+<li><strong>PR #212830</strong> Thanks @joshavant.</li>
+<li><strong>PR #212860</strong> Thanks @obviyus.</li>
+<li><strong>PR #212952</strong> Related #212937. Thanks @daniel-lxs.</li>
+<li><strong>PR #212955</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212668</strong> Thanks @etzelm.</li>
+<li><strong>PR #212948</strong> Related #212906. Thanks @daniel-lxs and @bg4drl.</li>
+<li><strong>PR #212935</strong> Related #212918. Thanks @daniel-lxs.</li>
+<li><strong>PR #212967</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212968</strong> Related #212923.</li>
+<li><strong>PR #212956</strong> Related #212891. Thanks @daniel-lxs and @maxmiru.</li>
+<li><strong>PR #212845</strong> Thanks @joshavant.</li>
+<li><strong>PR #212768</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212978</strong></li>
+<li><strong>PR #212959</strong> Thanks @obviyus.</li>
+<li><strong>PR #212857</strong></li>
+<li><strong>PR #212854</strong> Thanks @joshavant.</li>
+<li><strong>PR #212934</strong></li>
+<li><strong>PR #212974</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #212966</strong></li>
+<li><strong>PR #212960</strong> Thanks @obviyus.</li>
+<li><strong>PR #212571</strong> Thanks @TheAngryPit and @obviyus.</li>
+<li><strong>PR #212979</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #212886</strong> Thanks @joshavant.</li>
+<li><strong>PR #212868</strong> Related #212846.</li>
+<li><strong>PR #198557</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #200275</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212976</strong></li>
+<li><strong>PR #212969</strong> Thanks @obviyus.</li>
+<li><strong>PR #211525</strong> Thanks @Marvinthebored.</li>
+<li><strong>PR #211150</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #199925</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212990</strong> Thanks @obviyus.</li>
+<li><strong>PR #212953</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212995</strong> Related #212977. Thanks @daniel-lxs.</li>
+<li><strong>PR #212985</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #206522</strong> Thanks @stealthybear and @obviyus.</li>
+<li><strong>PR #212984</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212983</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212981</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213002</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #213010</strong></li>
+<li><strong>PR #211235</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211236</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #200264</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213003</strong> Related #212989. Thanks @daniel-lxs.</li>
+<li><strong>PR #212904</strong> Thanks @obviyus.</li>
+<li><strong>PR #213013</strong> Thanks @obviyus.</li>
+<li><strong>PR #206558</strong> Related #205764. Thanks @stealthybear and @obviyus.</li>
+<li><strong>PR #212988</strong> Related #212975. Thanks @daniel-lxs.</li>
+<li><strong>PR #213006</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213024</strong></li>
+<li><strong>PR #212903</strong> Thanks @joshavant.</li>
+<li><strong>PR #213022</strong> Related #213004.</li>
+<li><strong>PR #213034</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212964</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213017</strong> Thanks @obviyus.</li>
+<li><strong>PR #212962</strong> Related #212945. Thanks @daniel-lxs.</li>
+<li><strong>PR #212924</strong> Authored by @steipete.</li>
+<li><strong>PR #212987</strong> Related #212970. Thanks @daniel-lxs and @vincentkoc.</li>
+<li><strong>PR #213043</strong> Thanks @obviyus.</li>
+<li><strong>PR #213051</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212954</strong></li>
+<li><strong>PR #213030</strong> Authored by @steipete.</li>
+<li><strong>PR #213008</strong> Related #212961. Thanks @daniel-lxs.</li>
+<li><strong>PR #213056</strong> Related #213036. Thanks @daniel-lxs.</li>
+<li><strong>PR #213061</strong> Thanks @obviyus.</li>
+<li><strong>PR #207981</strong></li>
+<li><strong>PR #213072</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #211981</strong> Related #211979. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213074</strong></li>
+<li><strong>PR #213088</strong></li>
+<li><strong>PR #213046</strong> Related #213029. Thanks @daniel-lxs.</li>
+<li><strong>PR #213078</strong> Related #213073. Thanks @daniel-lxs.</li>
+<li><strong>PR #213077</strong> Authored by @steipete.</li>
+<li><strong>PR #212833</strong> Related #212819. Thanks @daniel-lxs.</li>
+<li><strong>PR #213025</strong> Related #213021. Thanks @daniel-lxs.</li>
+<li><strong>PR #213090</strong> Thanks @obviyus.</li>
+<li><strong>PR #213059</strong></li>
+<li><strong>PR #213086</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213104</strong> Authored by @steipete.</li>
+<li><strong>PR #213110</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212958</strong> Thanks @obviyus and @vyctorbrzezowski.</li>
+<li><strong>PR #212939</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #213098</strong> Related #213087. Thanks @daniel-lxs.</li>
+<li><strong>PR #213083</strong> Authored by @steipete.</li>
+<li><strong>PR #212403</strong> Thanks @obviyus.</li>
+<li><strong>PR #213101</strong> Related #213069. Thanks @daniel-lxs.</li>
+<li><strong>PR #212963</strong> Thanks @obviyus.</li>
+<li><strong>PR #213130</strong> Related #213122. Thanks @daniel-lxs.</li>
+<li><strong>PR #213151</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213141</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213116</strong> Thanks @obviyus and @thomsjack.</li>
+<li><strong>PR #213033</strong> Thanks @obviyus.</li>
+<li><strong>PR #213136</strong> Authored by @steipete.</li>
+<li><strong>PR #213169</strong></li>
+<li><strong>PR #213157</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213152</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213167</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213124</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213165</strong> Related #213159. Thanks @daniel-lxs.</li>
+<li><strong>PR #213145</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213149</strong> Related #213135. Thanks @daniel-lxs.</li>
+<li><strong>PR #213131</strong> Related #213118. Thanks @daniel-lxs.</li>
+<li><strong>PR #213166</strong> Thanks @obviyus.</li>
+<li><strong>PR #213181</strong> Related #213171. Thanks @daniel-lxs.</li>
+<li><strong>PR #213147</strong> Thanks @obviyus.</li>
+<li><strong>PR #213173</strong> Related #213192. Thanks @daniel-lxs.</li>
+<li><strong>PR #213206</strong> Thanks @obviyus.</li>
+<li><strong>PR #213209</strong> Thanks @obviyus.</li>
+<li><strong>PR #213207</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213217</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213139</strong> Related #213114. Thanks @daniel-lxs.</li>
+<li><strong>PR #213220</strong> Related #207970. Thanks @daniel-lxs and @hannnnn-l.</li>
+<li><strong>PR #213187</strong> Related #213164. Thanks @daniel-lxs.</li>
+<li><strong>PR #213221</strong> Thanks @obviyus.</li>
+<li><strong>PR #213236</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213197</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213218</strong> Related #213200. Thanks @daniel-lxs.</li>
+<li><strong>PR #213229</strong> Related #213222. Thanks @daniel-lxs.</li>
+<li><strong>PR #213208</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213001</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213235</strong> Related #213223. Thanks @daniel-lxs.</li>
+<li><strong>PR #212798</strong> Thanks @VACInc.</li>
+<li><strong>PR #213244</strong> Related #213240. Thanks @daniel-lxs.</li>
+<li><strong>PR #213198</strong> Related #213191. Thanks @daniel-lxs.</li>
+<li><strong>PR #213260</strong></li>
+<li><strong>PR #213253</strong> Related #213246. Thanks @daniel-lxs.</li>
+<li><strong>PR #213230</strong> Thanks @obviyus.</li>
+<li><strong>PR #213242</strong> Thanks @obviyus.</li>
+<li><strong>PR #213263</strong> Thanks @obviyus.</li>
+<li><strong>PR #213058</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213071</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213047</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213070</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213097</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213075</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213278</strong></li>
+<li><strong>PR #213089</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213076</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213215</strong> Thanks @obviyus and @stealthybear.</li>
+<li><strong>PR #213276</strong> Thanks @obviyus.</li>
+<li><strong>PR #213005</strong> Related #212878. Thanks @daniel-lxs.</li>
+<li><strong>PR #213060</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213014</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213176</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213099</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213042</strong> Related #212944. Thanks @daniel-lxs.</li>
+<li><strong>PR #213111</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212695</strong> Related #212690. Thanks @daniel-lxs.</li>
+<li><strong>PR #213052</strong> Related #213035. Thanks @daniel-lxs.</li>
+<li><strong>PR #213094</strong> Related #213085. Thanks @daniel-lxs.</li>
+<li><strong>PR #213292</strong></li>
+<li><strong>PR #213153</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213007</strong> Related #212997. Thanks @daniel-lxs.</li>
+<li><strong>PR #213095</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213106</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213226</strong> Related #213204. Thanks @daniel-lxs.</li>
+<li><strong>PR #213054</strong> Related #213032. Thanks @daniel-lxs.</li>
+<li><strong>PR #213284</strong> Related #213251. Thanks @daniel-lxs and @colasonic.</li>
+<li><strong>PR #212998</strong> Related #212993. Thanks @daniel-lxs.</li>
+<li><strong>PR #212640</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213277</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213274</strong> Thanks @obviyus.</li>
+<li><strong>PR #213142</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213280</strong> Related #213264. Thanks @daniel-lxs.</li>
+<li><strong>PR #212765</strong> Related #212638. Thanks @daniel-lxs.</li>
+<li><strong>PR #213179</strong> Related #213177. Thanks @daniel-lxs.</li>
+<li><strong>PR #213123</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213248</strong> Related #213237. Thanks @daniel-lxs.</li>
+<li><strong>PR #212392</strong> Related #212223. Thanks @daniel-lxs.</li>
+<li><strong>PR #213210</strong> Thanks @obviyus and @vyctorbrzezowski.</li>
+<li><strong>PR #213301</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213311</strong> Related #213297. Thanks @daniel-lxs.</li>
+<li><strong>PR #178837</strong> Thanks @jalehman, @enki, and @daniel-lxs.</li>
+<li><strong>PR #213323</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213295</strong> Related #213290. Thanks @daniel-lxs.</li>
+<li><strong>PR #213158</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213317</strong> Thanks @obviyus.</li>
+<li><strong>PR #212865</strong> Related #212867. Thanks @daniel-lxs.</li>
+<li><strong>PR #213267</strong> Related #213259. Thanks @daniel-lxs.</li>
+<li><strong>PR #209937</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211302</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213249</strong> Thanks @obviyus.</li>
+<li><strong>PR #213336</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213316</strong> Thanks @obviyus.</li>
+<li><strong>PR #213202</strong> Thanks @obviyus.</li>
+<li><strong>PR #213258</strong> Thanks @obviyus.</li>
+<li><strong>PR #213328</strong> Thanks @obviyus.</li>
+<li><strong>PR #211706</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211154</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213347</strong></li>
+<li><strong>PR #213337</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #208836</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #208938</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209060</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209169</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209940</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #188294</strong> Thanks @serg0x, @CheekyHobson, and @obviyus.</li>
+<li><strong>PR #208859</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213227</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #209970</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #208798</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209919</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213345</strong> Thanks @obviyus.</li>
+<li><strong>PR #213352</strong> Thanks @obviyus.</li>
+<li><strong>PR #209902</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209927</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209896</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209248</strong> Related #153128. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209121</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #208819</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #209113</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213364</strong></li>
+<li><strong>PR #213361</strong></li>
+<li><strong>PR #213015</strong> Thanks @joshavant.</li>
+<li><strong>PR #209914</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213354</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213366</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213356</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #210777</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213194</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213360</strong> Thanks @obviyus.</li>
+<li><strong>PR #213370</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213129</strong> Thanks @joshavant.</li>
+<li><strong>PR #213368</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #209292</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213367</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213300</strong> Thanks @obviyus.</li>
+<li><strong>PR #209936</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213371</strong> Thanks @VACInc.</li>
+<li><strong>PR #210756</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213385</strong> Thanks @obviyus.</li>
+<li><strong>PR #210748</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213396</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #212996</strong> Thanks @joshavant.</li>
+<li><strong>PR #213393</strong></li>
+<li><strong>PR #213338</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213376</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #209908</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213390</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213391</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213359</strong> Related #213344. Thanks @daniel-lxs.</li>
+<li><strong>PR #213350</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213413</strong></li>
+<li><strong>PR #209901</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213397</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #209926</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213383</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #209913</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213330</strong> Thanks @obviyus.</li>
+<li><strong>PR #213348</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213416</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213408</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213374</strong> Authored by @steipete.</li>
+<li><strong>PR #209957</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #211383</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213415</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213023</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213410</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #210228</strong> Related #203038. Thanks @anmol0b, @etzelm, and @rhuss.</li>
+<li><strong>PR #213423</strong> Authored by @steipete.</li>
+<li><strong>PR #213329</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213421</strong> Related #199071. Authored by @steipete. Thanks @llbohacll.</li>
+<li><strong>PR #213422</strong> Related #200673. Authored by @steipete. Thanks @SeveHo.</li>
+<li><strong>PR #213418</strong> Related #213395. Thanks @daniel-lxs.</li>
+<li><strong>PR #213427</strong> Related #206595. Authored by @steipete. Thanks @jucajuca.</li>
+<li><strong>PR #213433</strong> Authored by @steipete.</li>
+<li><strong>PR #213420</strong> Related #213407. Thanks @daniel-lxs.</li>
+<li><strong>PR #213289</strong> Thanks @VACInc.</li>
+<li><strong>PR #212413</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #211809</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #213444</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213438</strong> Authored by @steipete.</li>
+<li><strong>PR #212151</strong> Thanks @ngutman.</li>
+<li><strong>PR #213442</strong> Related #211364. Authored by @steipete. Thanks @lonexreb.</li>
+<li><strong>PR #213453</strong></li>
+<li><strong>PR #213424</strong> Related #213394. Thanks @daniel-lxs.</li>
+<li><strong>PR #162247</strong> Authored by @steipete. Thanks @DonnieFi, @IWhatsskill, @vyctorbrzezowski, and @joshavant.</li>
+<li><strong>PR #213112</strong> Thanks @joshavant.</li>
+<li><strong>PR #211839</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213446</strong> Related #211870. Authored by @steipete. Thanks @sukhdeepjohar and @IsaiahStapleton.</li>
+<li><strong>PR #213379</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213456</strong> Authored by @steipete.</li>
+<li><strong>PR #213398</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213445</strong> Related #213133. Authored by @steipete. Thanks @yushuosun, @wangmiao0668000666, and @vilehtol.</li>
+<li><strong>PR #213154</strong> Related #213132. Thanks @daniel-lxs.</li>
+<li><strong>PR #213431</strong> Authored by @steipete.</li>
+<li><strong>PR #213351</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213355</strong> Related #213156. Thanks @daniel-lxs and @SawyerLancer.</li>
+<li><strong>PR #213454</strong> Related #213450. Thanks @daniel-lxs.</li>
+<li><strong>PR #213163</strong> Thanks @obviyus.</li>
+<li><strong>PR #213457</strong> Authored by @steipete.</li>
+<li><strong>PR #213449</strong> Related #212452. Authored by @steipete. Thanks @a-yeyang and @joeldfarrington.</li>
+<li><strong>PR #213436</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213469</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213462</strong> Related #213447. Thanks @daniel-lxs.</li>
+<li><strong>PR #213472</strong></li>
+<li><strong>PR #213477</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213471</strong> Related #213451. Thanks @daniel-lxs.</li>
+<li><strong>PR #213485</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213325</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213481</strong> Related #213439. Thanks @daniel-lxs.</li>
+<li><strong>PR #213495</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213464</strong> Related #213458. Thanks @daniel-lxs.</li>
+<li><strong>PR #213466</strong> Thanks @obviyus.</li>
+<li><strong>PR #213492</strong> Authored by @steipete.</li>
+<li><strong>PR #213432</strong> Related #213320. Thanks @daniel-lxs and @TheAngryPit.</li>
+<li><strong>PR #213513</strong></li>
+<li><strong>PR #213497</strong> Authored by @steipete.</li>
+<li><strong>PR #213461</strong> Related #213460. Thanks @daniel-lxs.</li>
+<li><strong>PR #213482</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213500</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213468</strong> Thanks @obviyus.</li>
+<li><strong>PR #213504</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213521</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213517</strong> Related #213506. Thanks @hannesrudolph.</li>
+<li><strong>PR #213512</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213190</strong> Thanks @joshavant.</li>
+<li><strong>PR #213455</strong> Thanks @obviyus.</li>
+<li><strong>PR #213381</strong> Thanks @obviyus.</li>
+<li><strong>PR #213479</strong> Thanks @obviyus and @vyctorbrzezowski.</li>
+<li><strong>PR #213531</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213475</strong> Related #213459. Thanks @daniel-lxs.</li>
+<li><strong>PR #213520</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #213508</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213294</strong> Related #213126. Thanks @daniel-lxs and @stealthybear.</li>
+<li><strong>PR #213499</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213195</strong> Thanks @joshavant.</li>
+<li><strong>PR #213560</strong></li>
+<li><strong>PR #213558</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213532</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213551</strong> Related #213526. Thanks @daniel-lxs.</li>
+<li><strong>PR #213527</strong> Authored by @steipete.</li>
+<li><strong>PR #211825</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213293</strong> Related #213228. Thanks @daniel-lxs and @mightyx.</li>
+<li><strong>PR #144324</strong> Thanks @jjjhenriksen, @fengwhang, @vyctorbrzezowski, @daniel-lxs, and @joshavant.</li>
+<li><strong>PR #213080</strong> Thanks @joshavant.</li>
+<li><strong>PR #213399</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213539</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213570</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213567</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213577</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213266</strong> Related #213238. Thanks @mushuiyu886, @daniel-lxs, and @withlightsg.</li>
+<li><strong>PR #213585</strong> Thanks @joshavant.</li>
+<li><strong>PR #213552</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #212451</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213578</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213537</strong> Related #213525. Thanks @daniel-lxs.</li>
+<li><strong>PR #213556</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213533</strong> Related #213405. Thanks @daniel-lxs and @ongocompany.</li>
+<li><strong>PR #213587</strong> Related #213575. Thanks @daniel-lxs.</li>
+<li><strong>PR #213574</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213605</strong></li>
+<li><strong>PR #213554</strong> Related #213535. Thanks @daniel-lxs.</li>
+<li><strong>PR #213584</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213452</strong> Related #213435. Thanks @daniel-lxs.</li>
+<li><strong>PR #212538</strong> Related #212524. Thanks @daniel-lxs.</li>
+<li><strong>PR #213613</strong> Authored by @steipete.</li>
+<li><strong>PR #213602</strong> Related #213588. Thanks @daniel-lxs.</li>
+<li><strong>PR #213617</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213614</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213496</strong> Thanks @joshavant.</li>
+<li><strong>PR #213590</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213608</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213598</strong> Related #213555. Thanks @daniel-lxs and @kitiyeung.</li>
+<li><strong>PR #213596</strong> Related #213580. Thanks @daniel-lxs.</li>
+<li><strong>PR #204114</strong> Related #204113. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213536</strong> Related #213534. Thanks @daniel-lxs.</li>
+<li><strong>PR #213593</strong> Related #213583. Thanks @daniel-lxs.</li>
+<li><strong>PR #213601</strong> Thanks @obviyus.</li>
+<li><strong>PR #213589</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213286</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213609</strong> Thanks @joshavant.</li>
+<li><strong>PR #211693</strong> Related #211582. Thanks @IsaiahStapleton, @VACInc, and @anmol0b.</li>
+<li><strong>PR #213621</strong> Related #213530. Thanks @daniel-lxs and @DonnieFi.</li>
+<li><strong>PR #213324</strong> Thanks @VACInc.</li>
+<li><strong>PR #213528</strong> Related #213519. Thanks @daniel-lxs.</li>
+<li><strong>PR #213615</strong> Related #213597. Thanks @daniel-lxs.</li>
+<li><strong>PR #213633</strong> Related #213625. Thanks @daniel-lxs.</li>
+<li><strong>PR #213623</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213563</strong> Related #213483. Thanks @daniel-lxs.</li>
+<li><strong>PR #213640</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213626</strong></li>
+<li><strong>PR #213645</strong> Thanks @obviyus.</li>
+<li><strong>PR #213648</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213476</strong> Thanks @obviyus.</li>
+<li><strong>PR #212391</strong> Related #212358. Thanks @daniel-lxs.</li>
+<li><strong>PR #213653</strong> Authored by @steipete.</li>
+<li><strong>PR #213553</strong> Thanks @obviyus.</li>
+<li><strong>PR #213643</strong> Related #213642. Thanks @daniel-lxs.</li>
+<li><strong>PR #213604</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213544</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213509</strong> Thanks @obviyus.</li>
+<li><strong>PR #213434</strong></li>
+<li><strong>PR #213657</strong> Authored by @steipete.</li>
+<li><strong>PR #213582</strong> Related #213581. Thanks @daniel-lxs.</li>
+<li><strong>PR #213474</strong> Thanks @joshavant.</li>
+<li><strong>PR #213430</strong></li>
+<li><strong>PR #213448</strong></li>
+<li><strong>PR #213664</strong> Related #213647. Thanks @daniel-lxs.</li>
+<li><strong>PR #213548</strong> Thanks @joshavant.</li>
+<li><strong>PR #213686</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213624</strong> Thanks @obviyus.</li>
+<li><strong>PR #213669</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #194637</strong> Related #194634. Thanks @jtnxa and @etzelm.</li>
+<li><strong>PR #213662</strong> Authored by @steipete.</li>
+<li><strong>PR #213650</strong> Related #213637. Thanks @daniel-lxs.</li>
+<li><strong>PR #213673</strong> Related #213600. Thanks @daniel-lxs.</li>
+<li><strong>PR #213688</strong> Related #213674. Thanks @daniel-lxs.</li>
+<li><strong>PR #213685</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213636</strong> Related #213603. Thanks @daniel-lxs.</li>
+<li><strong>PR #213682</strong> Related #213649. Thanks @daniel-lxs.</li>
+<li><strong>PR #213707</strong></li>
+<li><strong>PR #213695</strong> Related #213675. Thanks @daniel-lxs.</li>
+<li><strong>PR #213658</strong> Thanks @obviyus.</li>
+<li><strong>PR #213660</strong> Related #213659. Thanks @daniel-lxs.</li>
+<li><strong>PR #213698</strong> Related #213691. Thanks @daniel-lxs.</li>
+<li><strong>PR #213727</strong></li>
+<li><strong>PR #213699</strong> Related #213690. Thanks @daniel-lxs.</li>
+<li><strong>PR #213322</strong> Related #213321. Thanks @goslingmanagment, @dmsrg399, and @obviyus.</li>
+<li><strong>PR #213719</strong> Thanks @obviyus.</li>
+<li><strong>PR #213697</strong> Thanks @obviyus.</li>
+<li><strong>PR #213712</strong> Thanks @obviyus.</li>
+<li><strong>PR #213728</strong> Authored by @steipete.</li>
+<li><strong>PR #213724</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213702</strong> Authored by @steipete.</li>
+<li><strong>PR #213748</strong> Thanks @etzelm.</li>
+<li><strong>PR #213738</strong> Related #213720. Thanks @daniel-lxs.</li>
+<li><strong>PR #213634</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213740</strong> Related #213721. Thanks @daniel-lxs.</li>
+<li><strong>PR #213735</strong> Related #213731. Thanks @daniel-lxs.</li>
+<li><strong>PR #213733</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213746</strong> Related #213737. Thanks @daniel-lxs.</li>
+<li><strong>PR #213667</strong> Related #213629. Thanks @daniel-lxs.</li>
+<li><strong>PR #213736</strong> Thanks @obviyus.</li>
+<li><strong>PR #213180</strong> Related #213178. Thanks @SunnyShu0925 and @etzelm.</li>
+<li><strong>PR #213607</strong> Related #213514. Thanks @daniel-lxs and @kitiyeung.</li>
+<li><strong>PR #208150</strong> Thanks @kazuyuki-eguchi and @etzelm.</li>
+<li><strong>PR #202755</strong> Related #202751. Thanks @etzelm.</li>
+<li><strong>PR #213716</strong> Related #213715. Thanks @daniel-lxs.</li>
+<li><strong>PR #213631</strong> Related #213576. Thanks @daniel-lxs.</li>
+<li><strong>PR #213743</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #203823</strong> Related #203820. Thanks @etzelm.</li>
+<li><strong>PR #213762</strong> Authored by @steipete.</li>
+<li><strong>PR #213764</strong> Authored by @steipete.</li>
+<li><strong>PR #213756</strong> Thanks @etzelm.</li>
+<li><strong>PR #213739</strong> Related #213722, #213723. Thanks @daniel-lxs.</li>
+<li><strong>PR #213672</strong> Thanks @VACInc.</li>
+<li><strong>PR #200975</strong> Related #200861. Thanks @etzelm and @dmwtech.</li>
+<li><strong>PR #213758</strong> Related #213732. Thanks @daniel-lxs.</li>
+<li><strong>PR #213759</strong> Related #213755. Thanks @daniel-lxs.</li>
+<li><strong>PR #213789</strong></li>
+<li><strong>PR #209470</strong> Thanks @freeqaz-openai.</li>
+<li><strong>PR #213729</strong> Thanks @joshavant.</li>
+<li><strong>PR #213709</strong> Related #213622. Thanks @daniel-lxs and @migelizaga-rgb.</li>
+<li><strong>PR #213693</strong> Related #213676. Thanks @daniel-lxs.</li>
+<li><strong>PR #213665</strong> Related #213406. Thanks @daniel-lxs and @ongocompany.</li>
+<li><strong>PR #213701</strong> Related #213684. Thanks @daniel-lxs.</li>
+<li><strong>PR #213778</strong> Related #213766. Thanks @daniel-lxs.</li>
+<li><strong>PR #213706</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213749</strong> Related #213725. Thanks @daniel-lxs.</li>
+<li><strong>PR #213679</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213638</strong> Related #213628. Thanks @daniel-lxs.</li>
+<li><strong>PR #213515</strong> Related #213401. Thanks @daniel-lxs and @TheAngryPit.</li>
+<li><strong>PR #213630</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #213782</strong> Related #213708. Thanks @daniel-lxs and @spydercs.</li>
+<li><strong>PR #213799</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213761</strong> Thanks @obviyus.</li>
+<li><strong>PR #213742</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213787</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213776</strong> Thanks @obviyus.</li>
+<li><strong>PR #213793</strong> Related #213769. Thanks @daniel-lxs.</li>
+<li><strong>PR #213797</strong> Thanks @obviyus.</li>
+<li><strong>PR #213810</strong> Authored by @steipete.</li>
+<li><strong>PR #213805</strong> Thanks @joshavant.</li>
+<li><strong>PR #213811</strong></li>
+<li><strong>PR #213828</strong></li>
+<li><strong>PR #213801</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213781</strong> Related #213768. Thanks @daniel-lxs.</li>
+<li><strong>PR #213656</strong> Related #213655. Thanks @daniel-lxs.</li>
+<li><strong>PR #213661</strong> Related #213652. Thanks @daniel-lxs.</li>
+<li><strong>PR #213813</strong> Related #213779. Thanks @daniel-lxs.</li>
+<li><strong>PR #213790</strong> Related #213775. Thanks @daniel-lxs.</li>
+<li><strong>PR #196706</strong> Thanks @shuisadev and @daniel-lxs.</li>
+<li><strong>PR #212971</strong> Related #212946. Thanks @daniel-lxs.</li>
+<li><strong>PR #213804</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213802</strong> Thanks @obviyus.</li>
+<li><strong>PR #213403</strong> Related #213388. Thanks @TheAngryPit and @daniel-lxs.</li>
+<li><strong>PR #213818</strong> Related #213858. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #211151</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213849</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213848</strong> Related #213843. Thanks @daniel-lxs.</li>
+<li><strong>PR #213437</strong> Thanks @obviyus.</li>
+<li><strong>PR #204355</strong> Related #204311. Thanks @Marvinthebored, @Peetiegonzalez, and @obviyus.</li>
+<li><strong>PR #213671</strong> Authored by @steipete.</li>
+<li><strong>PR #213857</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213859</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213835</strong> Authored by @steipete.</li>
+<li><strong>PR #211156</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213834</strong> Related #213833. Thanks @daniel-lxs.</li>
+<li><strong>PR #213883</strong> Thanks @obviyus.</li>
+<li><strong>PR #213830</strong> Thanks @obviyus.</li>
+<li><strong>PR #213730</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213866</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #212764</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #212842</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #213879</strong> Related #213825. Thanks @daniel-lxs and @Gandalf888.</li>
+<li><strong>PR #213889</strong> Authored by @steipete.</li>
+<li><strong>PR #213862</strong> Thanks @joshavant.</li>
+<li><strong>PR #213894</strong> Authored by @steipete.</li>
+<li><strong>PR #213895</strong> Authored by @steipete.</li>
+<li><strong>PR #213872</strong> Related #213852. Thanks @daniel-lxs.</li>
+<li><strong>PR #213905</strong></li>
+<li><strong>PR #213891</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213753</strong> Thanks @obviyus.</li>
+<li><strong>PR #213893</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213897</strong> Related #213876. Thanks @daniel-lxs.</li>
+<li><strong>PR #213918</strong> Thanks @obviyus.</li>
+<li><strong>PR #213864</strong> Thanks @obviyus.</li>
+<li><strong>PR #213845</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #181713</strong> Related #181710. Thanks @mcdax and @daniel-lxs.</li>
+<li><strong>PR #204457</strong> Related #204450. Thanks @daniel-lxs.</li>
+<li><strong>PR #204455</strong> Related #204449. Thanks @daniel-lxs.</li>
+<li><strong>PR #213912</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213922</strong> Related #213900. Thanks @daniel-lxs.</li>
+<li><strong>PR #213917</strong> Authored by @steipete.</li>
+<li><strong>PR #213904</strong> Authored by @steipete.</li>
+<li><strong>PR #212647</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213718</strong> Thanks @obviyus.</li>
+<li><strong>PR #213935</strong> Related #213923. Thanks @daniel-lxs.</li>
+<li><strong>PR #166957</strong> Related #166580. Thanks @wusanjay, @daniel-lxs, and @RomneyDa.</li>
+<li><strong>PR #213816</strong> Related #213777. Thanks @daniel-lxs.</li>
+<li><strong>PR #213937</strong> Related #213928. Thanks @daniel-lxs.</li>
+<li><strong>PR #213956</strong> Related #213942. Thanks @daniel-lxs.</li>
+<li><strong>PR #213774</strong> Related #213963. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213909</strong> Related #213901. Thanks @daniel-lxs.</li>
+<li><strong>PR #213591</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213980</strong> Related #213968. Thanks @daniel-lxs.</li>
+<li><strong>PR #213795</strong> Related #213750. Thanks @daniel-lxs and @WalwynPhang518.</li>
+<li><strong>PR #213975</strong> Related #213971. Thanks @daniel-lxs.</li>
+<li><strong>PR #213973</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213983</strong> Thanks @obviyus.</li>
+<li><strong>PR #213960</strong> Authored by @steipete.</li>
+<li><strong>PR #214003</strong> Authored by @steipete.</li>
+<li><strong>PR #213836</strong> Related #213800. Thanks @daniel-lxs.</li>
+<li><strong>PR #214004</strong> Authored by @steipete.</li>
+<li><strong>PR #213998</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213993</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213997</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214001</strong> Related #213991. Thanks @daniel-lxs.</li>
+<li><strong>PR #213988</strong> Related #213984. Thanks @daniel-lxs.</li>
+<li><strong>PR #214011</strong> Authored by @steipete.</li>
+<li><strong>PR #213809</strong> Thanks @obviyus.</li>
+<li><strong>PR #213972</strong> Related #130416. Authored by @steipete. Thanks @daniel-lxs.</li>
+<li><strong>PR #213819</strong> Related #213853. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213982</strong> Related #213951. Thanks @daniel-lxs.</li>
+<li><strong>PR #213700</strong> Related #213680. Thanks @daniel-lxs.</li>
+<li><strong>PR #214033</strong> Authored by @steipete.</li>
+<li><strong>PR #214005</strong> Related #213995. Thanks @daniel-lxs.</li>
+<li><strong>PR #214021</strong> Authored by @steipete.</li>
+<li><strong>PR #213966</strong> Thanks @obviyus.</li>
+<li><strong>PR #214035</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214050</strong> Authored by @steipete.</li>
+<li><strong>PR #214041</strong> Related #214027. Thanks @daniel-lxs.</li>
+<li><strong>PR #214026</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214055</strong> Related #214006. Thanks @daniel-lxs and @Ku-machine365.</li>
+<li><strong>PR #213999</strong> Related #213987. Thanks @daniel-lxs.</li>
+<li><strong>PR #211816</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #202632</strong> Thanks @etzelm.</li>
+<li><strong>PR #214070</strong> Thanks @etzelm.</li>
+<li><strong>PR #214040</strong> Related #214008. Thanks @daniel-lxs.</li>
+<li><strong>PR #202754</strong> Related #202750. Thanks @etzelm.</li>
+<li><strong>PR #214057</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214066</strong> Related #214063. Thanks @daniel-lxs.</li>
+<li><strong>PR #214079</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #213914</strong> Thanks @obviyus.</li>
+<li><strong>PR #209673</strong> Thanks @etzelm.</li>
+<li><strong>PR #214083</strong> Related #214062. Thanks @daniel-lxs.</li>
+<li><strong>PR #214051</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214019</strong> Related #213823. Thanks @daniel-lxs and @alexph-dev.</li>
+<li><strong>PR #214089</strong> Authored by @steipete.</li>
+<li><strong>PR #214074</strong> Thanks @obviyus.</li>
+<li><strong>PR #214088</strong> Authored by @steipete.</li>
+<li><strong>PR #214077</strong> Related #214071. Thanks @daniel-lxs.</li>
+<li><strong>PR #212799</strong> Related #212793. Thanks @etzelm and @anmol0b.</li>
+<li><strong>PR #214093</strong> Related #214086. Thanks @daniel-lxs.</li>
+<li><strong>PR #206469</strong> Related #206050. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #214101</strong> Authored by @steipete.</li>
+<li><strong>PR #206490</strong> Related #206096. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #206719</strong> Related #206079. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #206718</strong> Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #210061</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214127</strong></li>
+<li><strong>PR #211889</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213986</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213978</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214122</strong> Authored by @steipete.</li>
+<li><strong>PR #206763</strong> Related #206585. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #213860</strong> Related #213855. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213930</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213910</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214111</strong> Related #214095. Thanks @daniel-lxs.</li>
+<li><strong>PR #213944</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213924</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #205319</strong> Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #213389</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214076</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213392</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213692</strong> Thanks @SunnyShu0925 and @etzelm.</li>
+<li><strong>PR #208728</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #208722</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #208008</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #201007</strong> Related #201001. Thanks @etzelm and @VACInc.</li>
+<li><strong>PR #214054</strong> Related #214044. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #210892</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213892</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214072</strong> Related #214069. Thanks @daniel-lxs.</li>
+<li><strong>PR #214082</strong> Related #214078. Thanks @daniel-lxs.</li>
+<li><strong>PR #214109</strong> Related #214098. Thanks @daniel-lxs.</li>
+<li><strong>PR #213994</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213990</strong> Related #213979. Thanks @daniel-lxs.</li>
+<li><strong>PR #214134</strong> Authored by @steipete.</li>
+<li><strong>PR #213780</strong> Related #211446. Thanks @zhangguiping-xydt, @etzelm, and @eilon-onyx.</li>
+<li><strong>PR #213817</strong> Related #214144. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214114</strong> Related #214097. Thanks @daniel-lxs.</li>
+<li><strong>PR #214153</strong></li>
+<li><strong>PR #214145</strong> Thanks @obviyus.</li>
+<li><strong>PR #213821</strong> Related #213854. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213386</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214009</strong> Related #213961. Thanks @SunnyShu0925, @etzelm, and @alexph-dev.</li>
+<li><strong>PR #212736</strong> Related #206572. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #213792</strong> Related #213677. Thanks @daniel-lxs.</li>
+<li><strong>PR #188791</strong> Thanks @TheAngryPit and @daniel-lxs.</li>
+<li><strong>PR #213941</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #201828</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214020</strong> Thanks @obviyus.</li>
+<li><strong>PR #212447</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214131</strong> Related #214119. Thanks @daniel-lxs.</li>
+<li><strong>PR #210416</strong> Related #210406. Thanks @SunnyShu0925, @etzelm, and @Pr0tEct0.</li>
+<li><strong>PR #214116</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214014</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214015</strong> Thanks @obviyus.</li>
+<li><strong>PR #213353</strong> Related #214121. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214151</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212703</strong> Related #206612. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #198416</strong> Thanks @paulcam206 and @etzelm.</li>
+<li><strong>PR #214139</strong></li>
+<li><strong>PR #214110</strong> Related #214084. Thanks @daniel-lxs.</li>
+<li><strong>PR #212725</strong> Related #206555. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #214030</strong> Related #214024. Thanks @daniel-lxs.</li>
+<li><strong>PR #203303</strong></li>
+<li><strong>PR #214149</strong> Related #214132. Thanks @daniel-lxs.</li>
+<li><strong>PR #214129</strong> Related #214113. Thanks @daniel-lxs.</li>
+<li><strong>PR #214181</strong> Authored by @steipete.</li>
+<li><strong>PR #214025</strong> Related #214010. Thanks @daniel-lxs.</li>
+<li><strong>PR #213969</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #208723</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #197587</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214185</strong> Authored by @steipete.</li>
+<li><strong>PR #214068</strong> Related #214043. Thanks @daniel-lxs.</li>
+<li><strong>PR #213903</strong> Related #213871. Thanks @daniel-lxs.</li>
+<li><strong>PR #200274</strong> Related #214206. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213651</strong> Related #213572. Thanks @daniel-lxs and @kitiyeung.</li>
+<li><strong>PR #203709</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213958</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212738</strong> Related #206536. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #213925</strong> Related #213877. Thanks @daniel-lxs.</li>
+<li><strong>PR #213882</strong> Related #213794. Thanks @daniel-lxs and @IsaiahStapleton.</li>
+<li><strong>PR #212424</strong> Related #212415. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #214170</strong></li>
+<li><strong>PR #214162</strong> Related #214124. Thanks @daniel-lxs and @alexph-dev.</li>
+<li><strong>PR #213926</strong> Related #213890. Thanks @daniel-lxs.</li>
+<li><strong>PR #214200</strong> Thanks @obviyus.</li>
+<li><strong>PR #214202</strong> Thanks @etzelm.</li>
+<li><strong>PR #214179</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214177</strong> Related #214161. Thanks @daniel-lxs.</li>
+<li><strong>PR #214229</strong></li>
+<li><strong>PR #213974</strong> Thanks @joshavant.</li>
+<li><strong>PR #214194</strong></li>
+<li><strong>PR #214150</strong> Related #214137. Thanks @daniel-lxs.</li>
+<li><strong>PR #214166</strong> Related #214152. Thanks @daniel-lxs.</li>
+<li><strong>PR #214175</strong> Related #214163. Thanks @daniel-lxs.</li>
+<li><strong>PR #214192</strong> Related #214190. Thanks @daniel-lxs.</li>
+<li><strong>PR #214146</strong> Related #214141. Thanks @daniel-lxs.</li>
+<li><strong>PR #201449</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214242</strong> Authored by @steipete.</li>
+<li><strong>PR #214173</strong> Thanks @obviyus and @potterdigital.</li>
+<li><strong>PR #214226</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214022</strong> Related #213899. Thanks @daniel-lxs and @miniworldcnmm.</li>
+<li><strong>PR #214250</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #214191</strong> Thanks @obviyus.</li>
+<li><strong>PR #214081</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214189</strong> Authored by @steipete.</li>
+<li><strong>PR #202253</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212744</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214233</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #208727</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213881</strong> Related #213846. Thanks @daniel-lxs.</li>
+<li><strong>PR #214222</strong> Related #214196. Thanks @daniel-lxs.</li>
+<li><strong>PR #214247</strong> Thanks @joshavant.</li>
+<li><strong>PR #213985</strong> Thanks @joshavant.</li>
+<li><strong>PR #214234</strong> Related #214187. Thanks @daniel-lxs.</li>
+<li><strong>PR #214258</strong> Related #214256. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214243</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214230</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214253</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213936</strong> Thanks @joshavant.</li>
+<li><strong>PR #214271</strong></li>
+<li><strong>PR #214246</strong> Related #214239. Thanks @daniel-lxs.</li>
+<li><strong>PR #214017</strong> Thanks @joshavant.</li>
+<li><strong>PR #212804</strong> Related #212794. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #214158</strong> Related #214138. Thanks @daniel-lxs.</li>
+<li><strong>PR #213867</strong> Thanks @obviyus.</li>
+<li><strong>PR #213957</strong> Related #213938. Thanks @daniel-lxs.</li>
+<li><strong>PR #208562</strong> Related #214278. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213377</strong> Related #213372. Thanks @LinzeShi and @daniel-lxs.</li>
+<li><strong>PR #214080</strong> Thanks @joshavant.</li>
+<li><strong>PR #213934</strong> Related #213913. Thanks @daniel-lxs.</li>
+<li><strong>PR #157641</strong> Related #157639. Thanks @looksawful and @brokemac79.</li>
+<li><strong>PR #209714</strong> Related #214260. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #212801</strong> Related #212795. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #214037</strong> Thanks @joshavant.</li>
+<li><strong>PR #213908</strong> Thanks @joshavant.</li>
+<li><strong>PR #214160</strong> Thanks @joshavant.</li>
+<li><strong>PR #214106</strong> Thanks @joshavant.</li>
+<li><strong>PR #214249</strong> Related #214213. Thanks @daniel-lxs.</li>
+<li><strong>PR #214287</strong> Thanks @joshavant.</li>
+<li><strong>PR #214297</strong> Authored by @steipete.</li>
+<li><strong>PR #214296</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #213440</strong> Thanks @joshavant.</li>
+<li><strong>PR #214305</strong> Authored by @steipete.</li>
+<li><strong>PR #214304</strong> Thanks @obviyus.</li>
+<li><strong>PR #214291</strong> Authored by @steipete.</li>
+<li><strong>PR #214299</strong></li>
+<li><strong>PR #214284</strong> Thanks @VACInc.</li>
+<li><strong>PR #214292</strong> Authored by @steipete.</li>
+<li><strong>PR #214232</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214207</strong> Related #214204. Thanks @daniel-lxs.</li>
+<li><strong>PR #205484</strong> Related #214261. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214293</strong> Authored by @steipete.</li>
+<li><strong>PR #214273</strong></li>
+<li><strong>PR #214320</strong> Related #212880, #212881. Thanks @obviyus and @CdeNxt.</li>
+<li><strong>PR #213027</strong> Related #213026. Thanks @SunnyShu0925 and @etzelm.</li>
+<li><strong>PR #213959</strong> Thanks @joshavant.</li>
+<li><strong>PR #214335</strong></li>
+<li><strong>PR #214064</strong> Thanks @joshavant.</li>
+<li><strong>PR #214254</strong> Related #214208. Thanks @daniel-lxs.</li>
+<li><strong>PR #214214</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214301</strong> Thanks @obviyus.</li>
+<li><strong>PR #214276</strong> Related #214217. Thanks @daniel-lxs.</li>
+<li><strong>PR #214351</strong></li>
+<li><strong>PR #195246</strong> Thanks @saariuslystoned and @etzelm.</li>
+<li><strong>PR #197288</strong> Thanks @harjothkhara.</li>
+<li><strong>PR #211978</strong> Related #211918. Thanks @SunnyShu0925, @etzelm, and @LiuwqGit.</li>
+<li><strong>PR #214319</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213807</strong> Related #213784. Thanks @SunnyShu0925, @etzelm, and @IsaiahStapleton.</li>
+<li><strong>PR #214199</strong> Related #214140. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214257</strong> Related #214251. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #208209</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214383</strong> Authored by @steipete.</li>
+<li><strong>PR #214382</strong> Authored by @steipete.</li>
+<li><strong>PR #214385</strong> Authored by @steipete.</li>
+<li><strong>PR #214281</strong> Thanks @joshavant.</li>
+<li><strong>PR #214314</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214384</strong> Related #210119. Thanks @obviyus and @tomy-shen.</li>
+<li><strong>PR #214337</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214345</strong> Related #214316. Thanks @daniel-lxs.</li>
+<li><strong>PR #214346</strong> Related #214321. Thanks @daniel-lxs.</li>
+<li><strong>PR #214360</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214209</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #195077</strong> Thanks @saariuslystoned and @etzelm.</li>
+<li><strong>PR #183395</strong> Related #214344. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214397</strong> Related #214340. Thanks @daniel-lxs.</li>
+<li><strong>PR #214441</strong> Related #214220. Thanks @obviyus and @jjjhenriksen.</li>
+<li><strong>PR #214052</strong> Thanks @ceckert and @etzelm.</li>
+<li><strong>PR #214047</strong> Thanks @ceckert and @etzelm.</li>
+<li><strong>PR #214046</strong> Thanks @ceckert and @etzelm.</li>
+<li><strong>PR #214370</strong> Thanks @joshavant.</li>
+<li><strong>PR #214421</strong> Related #214419. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214445</strong> Authored by @steipete.</li>
+<li><strong>PR #214453</strong> Authored by @steipete.</li>
+<li><strong>PR #213103</strong> Thanks @joshavant.</li>
+<li><strong>PR #214465</strong></li>
+<li><strong>PR #214375</strong> Related #214378. Thanks @daniel-lxs.</li>
+<li><strong>PR #214288</strong> Related #214274. Thanks @daniel-lxs.</li>
+<li><strong>PR #213885</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214478</strong></li>
+<li><strong>PR #214433</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214435</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214479</strong> Thanks @obviyus.</li>
+<li><strong>PR #214338</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214386</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214488</strong></li>
+<li><strong>PR #214416</strong> Related #214396. Thanks @8000cabbage and @daniel-lxs.</li>
+<li><strong>PR #214462</strong> Related #214443. Thanks @daniel-lxs.</li>
+<li><strong>PR #214464</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214467</strong> Related #214458. Thanks @daniel-lxs.</li>
+<li><strong>PR #214448</strong> Related #214407. Thanks @daniel-lxs.</li>
+<li><strong>PR #214427</strong></li>
+<li><strong>PR #214126</strong> Related #214108. Thanks @rogerallen1 and @daniel-lxs.</li>
+<li><strong>PR #214503</strong> Authored by @steipete.</li>
+<li><strong>PR #209752</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214499</strong> Authored by @steipete.</li>
+<li><strong>PR #214509</strong> Related #214508. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214506</strong> Authored by @steipete.</li>
+<li><strong>PR #214522</strong></li>
+<li><strong>PR #214489</strong> Thanks @obviyus.</li>
+<li><strong>PR #214424</strong> Related #214418. Thanks @8000cabbage, @daniel-lxs, and @etzelm.</li>
+<li><strong>PR #214389</strong> Related #214341. Thanks @daniel-lxs.</li>
+<li><strong>PR #214523</strong> Authored by @steipete.</li>
+<li><strong>PR #214502</strong> Related #214447. Thanks @daniel-lxs.</li>
+<li><strong>PR #214432</strong> Related #214398. Thanks @daniel-lxs.</li>
+<li><strong>PR #214537</strong> Thanks @obviyus.</li>
+<li><strong>PR #214510</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214374</strong> Related #214331. Thanks @daniel-lxs.</li>
+<li><strong>PR #214463</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214460</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214515</strong> Related #214493. Thanks @daniel-lxs.</li>
+<li><strong>PR #214358</strong> Related #214325. Thanks @daniel-lxs.</li>
+<li><strong>PR #214514</strong> Related #214480. Thanks @daniel-lxs.</li>
+<li><strong>PR #214415</strong> Related #214400. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214420</strong> Related #214411. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214528</strong> Related #214501. Thanks @daniel-lxs.</li>
+<li><strong>PR #214539</strong> Related #214350. Thanks @obviyus and @jjjhenriksen.</li>
+<li><strong>PR #214572</strong> Related #214570. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214434</strong> Related #214376. Thanks @daniel-lxs.</li>
+<li><strong>PR #214406</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #214574</strong> Authored by @steipete.</li>
+<li><strong>PR #214541</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214559</strong> Related #214543. Thanks @daniel-lxs.</li>
+<li><strong>PR #214561</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214371</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214575</strong> Authored by @steipete.</li>
+<li><strong>PR #214576</strong> Authored by @steipete.</li>
+<li><strong>PR #214579</strong> Authored by @steipete.</li>
+<li><strong>PR #214377</strong> Related #214357. Thanks @daniel-lxs.</li>
+<li><strong>PR #214603</strong> Related #214598. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214567</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214584</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214540</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214581</strong> Authored by @steipete.</li>
+<li><strong>PR #214613</strong> Thanks @obviyus.</li>
+<li><strong>PR #214492</strong> Thanks @obviyus.</li>
+<li><strong>PR #214591</strong> Thanks @obviyus.</li>
+<li><strong>PR #214622</strong> Thanks @obviyus.</li>
+<li><strong>PR #214589</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214590</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214624</strong> Thanks @obviyus.</li>
+<li><strong>PR #214578</strong> Related #214552. Thanks @daniel-lxs.</li>
+<li><strong>PR #214597</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214606</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214607</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214507</strong> Related #214466. Thanks @daniel-lxs.</li>
+<li><strong>PR #214588</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214639</strong> Thanks @obviyus.</li>
+<li><strong>PR #214564</strong> Thanks @obviyus.</li>
+<li><strong>PR #214334</strong> Related #214308. Thanks @daniel-lxs.</li>
+<li><strong>PR #214628</strong> Thanks @obviyus.</li>
+<li><strong>PR #214390</strong> Related #214361. Thanks @daniel-lxs.</li>
+<li><strong>PR #214469</strong> Related #214456. Thanks @thomsjack and @daniel-lxs.</li>
+<li><strong>PR #214658</strong> Authored by @steipete.</li>
+<li><strong>PR #214663</strong> Authored by @steipete.</li>
+<li><strong>PR #214365</strong> Related #214195. Thanks @daniel-lxs.</li>
+<li><strong>PR #214636</strong> Related #214605. Thanks @daniel-lxs.</li>
+<li><strong>PR #214671</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #214664</strong> Related #214640. Thanks @daniel-lxs.</li>
+<li><strong>PR #214633</strong> Thanks @obviyus.</li>
+<li><strong>PR #214623</strong> Thanks @obviyus.</li>
+<li><strong>PR #214626</strong> Thanks @obviyus.</li>
+<li><strong>PR #214518</strong> Thanks @obviyus.</li>
+<li><strong>PR #214583</strong> Related #214516. Thanks @daniel-lxs.</li>
+<li><strong>PR #214617</strong> Related #214586. Thanks @daniel-lxs.</li>
+<li><strong>PR #214599</strong> Related #214563. Thanks @daniel-lxs.</li>
+<li><strong>PR #214690</strong> Thanks @obviyus.</li>
+<li><strong>PR #214668</strong> Thanks @obviyus.</li>
+<li><strong>PR #214689</strong> Thanks @obviyus.</li>
+<li><strong>PR #214059</strong> Thanks @jacobtomlinson.</li>
+<li><strong>PR #214587</strong> Thanks @obviyus.</li>
+<li><strong>PR #214632</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214156</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214159</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214655</strong> Related #214602. Thanks @daniel-lxs.</li>
+<li><strong>PR #214667</strong> Authored by @steipete.</li>
+<li><strong>PR #214180</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214679</strong> Related #214643. Thanks @daniel-lxs.</li>
+<li><strong>PR #214713</strong></li>
+<li><strong>PR #214238</strong> Related #214235. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214380</strong> Related #214333. Thanks @daniel-lxs.</li>
+<li><strong>PR #214694</strong> Thanks @obviyus.</li>
+<li><strong>PR #214674</strong> Related #214549, #214557. Thanks @daniel-lxs.</li>
+<li><strong>PR #214529</strong> Related #214494. Thanks @daniel-lxs.</li>
+<li><strong>PR #214695</strong> Related #214665. Thanks @daniel-lxs.</li>
+<li><strong>PR #214517</strong> Related #214430. Thanks @daniel-lxs.</li>
+<li><strong>PR #214060</strong> Related #214023. Thanks @jacobtomlinson.</li>
+<li><strong>PR #214724</strong> Related #214629. Thanks @daniel-lxs and @vyctorbrzezowski.</li>
+<li><strong>PR #214711</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214595</strong> Related #214533. Thanks @daniel-lxs.</li>
+<li><strong>PR #214042</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214768</strong></li>
+<li><strong>PR #214726</strong> Related #214700. Thanks @daniel-lxs.</li>
+<li><strong>PR #213989</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214747</strong> Thanks @obviyus.</li>
+<li><strong>PR #214771</strong> Authored by @steipete.</li>
+<li><strong>PR #214770</strong> Authored by @steipete.</li>
+<li><strong>PR #214647</strong> Related #214627. Thanks @daniel-lxs.</li>
+<li><strong>PR #214638</strong> Thanks @obviyus.</li>
+<li><strong>PR #214776</strong> Authored by @steipete.</li>
+<li><strong>PR #214779</strong> Authored by @steipete.</li>
+<li><strong>PR #214796</strong></li>
+<li><strong>PR #214777</strong> Authored by @steipete.</li>
+<li><strong>PR #214772</strong> Thanks @obviyus.</li>
+<li><strong>PR #214642</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214790</strong></li>
+<li><strong>PR #214765</strong> Related #214763. Thanks @daniel-lxs.</li>
+<li><strong>PR #214799</strong> Thanks @obviyus.</li>
+<li><strong>PR #214697</strong> Related #214654. Thanks @daniel-lxs.</li>
+<li><strong>PR #214752</strong> Related #214716. Thanks @daniel-lxs.</li>
+<li><strong>PR #214784</strong> Related #214673. Thanks @daniel-lxs.</li>
+<li><strong>PR #214791</strong> Authored by @steipete.</li>
+<li><strong>PR #214757</strong> Related #214733. Thanks @daniel-lxs.</li>
+<li><strong>PR #214709</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214773</strong> Related #214728. Thanks @daniel-lxs.</li>
+<li><strong>PR #214825</strong> Related #214810. Thanks @daniel-lxs.</li>
+<li><strong>PR #214834</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214848</strong> Thanks @obviyus.</li>
+<li><strong>PR #214840</strong> Authored by @steipete.</li>
+<li><strong>PR #214856</strong> Authored by @steipete.</li>
+<li><strong>PR #214858</strong> Authored by @steipete.</li>
+<li><strong>PR #214861</strong> Thanks @obviyus.</li>
+<li><strong>PR #214836</strong> Related #214821. Thanks @daniel-lxs.</li>
+<li><strong>PR #211836</strong> Thanks @SunnyShu0925 and @etzelm.</li>
+<li><strong>PR #210282</strong> Thanks @jalehman.</li>
+<li><strong>PR #214604</strong> Thanks @obviyus.</li>
+<li><strong>PR #214843</strong> Related #214797. Thanks @daniel-lxs.</li>
+<li><strong>PR #214769</strong> Thanks @obviyus.</li>
+<li><strong>PR #214870</strong> Thanks @obviyus.</li>
+<li><strong>PR #214833</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214830</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214897</strong></li>
+<li><strong>PR #214876</strong> Authored by @steipete.</li>
+<li><strong>PR #214899</strong> Thanks @obviyus.</li>
+<li><strong>PR #214850</strong> Related #214802. Thanks @daniel-lxs.</li>
+<li><strong>PR #208281</strong> Related #208280. Thanks @SunnyShu0925 and @etzelm.</li>
+<li><strong>PR #214828</strong> Related #214786. Thanks @daniel-lxs.</li>
+<li><strong>PR #214255</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214914</strong> Authored by @steipete.</li>
+<li><strong>PR #214670</strong> Related #214625. Thanks @daniel-lxs.</li>
+<li><strong>PR #214871</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214930</strong> Authored by @steipete.</li>
+<li><strong>PR #214881</strong> Related #214822. Thanks @daniel-lxs.</li>
+<li><strong>PR #214468</strong> Related #214294, #214792. Thanks @daniel-lxs.</li>
+<li><strong>PR #214938</strong> Authored by @steipete.</li>
+<li><strong>PR #211061</strong> Thanks @stealthybear and @jalehman.</li>
+<li><strong>PR #214620</strong> Thanks @shuisadev and @daniel-lxs.</li>
+<li><strong>PR #214948</strong> Authored by @steipete.</li>
+<li><strong>PR #214943</strong> Authored by @steipete.</li>
+<li><strong>PR #214946</strong> Authored by @steipete.</li>
+<li><strong>PR #214534</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #214740</strong> Related #214645. Thanks @daniel-lxs.</li>
+<li><strong>PR #214900</strong> Related #214880. Thanks @daniel-lxs.</li>
+<li><strong>PR #214902</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214912</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214945</strong> Thanks @obviyus.</li>
+<li><strong>PR #214908</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214759</strong> Related #214548. Thanks @daniel-lxs.</li>
+<li><strong>PR #214950</strong> Related #214917. Thanks @daniel-lxs.</li>
+<li><strong>PR #214964</strong> Related #214937. Thanks @daniel-lxs.</li>
+<li><strong>PR #214980</strong> Authored by @steipete.</li>
+<li><strong>PR #213050</strong> Thanks @obviyus.</li>
+<li><strong>PR #214906</strong> Related #214755. Thanks @daniel-lxs and @IsaiahStapleton.</li>
+<li><strong>PR #214963</strong> Related #214933. Thanks @daniel-lxs.</li>
+<li><strong>PR #214831</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214818</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214819</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214956</strong> Thanks @obviyus.</li>
+<li><strong>PR #214888</strong> Related #214538. Thanks @obviyus.</li>
+<li><strong>PR #214841</strong> Thanks @obviyus.</li>
+<li><strong>PR #214977</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #215024</strong> Authored by @steipete.</li>
+<li><strong>PR #215030</strong> Authored by @steipete.</li>
+<li><strong>PR #214824</strong> Related #214809. Thanks @daniel-lxs.</li>
+<li><strong>PR #214865</strong> Related #214803, #214887. Thanks @daniel-lxs.</li>
+<li><strong>PR #214883</strong> Related #214842. Thanks @daniel-lxs.</li>
+<li><strong>PR #214155</strong> Related #214123. Thanks @daniel-lxs and @ada-syntaxsugar.</li>
+<li><strong>PR #214698</strong> Related #214568. Thanks @daniel-lxs and @CdeNxt.</li>
+<li><strong>PR #214868</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #199394</strong> Thanks @jjjhenriksen and @Solvely-Colin.</li>
+<li><strong>PR #215045</strong> Authored by @steipete.</li>
+<li><strong>PR #215067</strong></li>
+<li><strong>PR #212823</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #214984</strong> Related #214814. Thanks @obviyus and @holgergruenhagen.</li>
+<li><strong>PR #215065</strong> Authored by @steipete.</li>
+<li><strong>PR #215014</strong> Related #214942. Thanks @daniel-lxs.</li>
+<li><strong>PR #215007</strong> Related #214997. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #215047</strong> Thanks @obviyus.</li>
+<li><strong>PR #215003</strong> Related #214939. Thanks @daniel-lxs.</li>
+<li><strong>PR #214986</strong> Related #214934. Thanks @daniel-lxs.</li>
+<li><strong>PR #215094</strong></li>
+<li><strong>PR #215076</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #214472</strong> Thanks @joshavant.</li>
+<li><strong>PR #215050</strong> Related #213569. Thanks @obviyus and @davidcittadini.</li>
+<li><strong>PR #215123</strong> Thanks @obviyus.</li>
+<li><strong>PR #214580</strong> Thanks @joshavant.</li>
+<li><strong>PR #215150</strong> Thanks @obviyus.</li>
+<li><strong>PR #212348</strong> Related #212280. Thanks @anmol0b, @etzelm, and @vyctorbrzezowski.</li>
+<li><strong>PR #215274</strong> Authored by @steipete.</li>
+<li><strong>PR #205652</strong> Related #205386. Thanks @SunnyShu0925, @etzelm, and @sercada.</li>
+<li><strong>PR #215231</strong> Related #215132. Thanks @daniel-lxs.</li>
+<li><strong>PR #215001</strong> Related #214976. Thanks @daniel-lxs.</li>
+<li><strong>PR #215356</strong> Authored by @steipete.</li>
+<li><strong>PR #216222</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #215098</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #215277</strong> Thanks @obviyus.</li>
+<li><strong>PR #215507</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #215020</strong> Related #215005. Thanks @vincentkoc.</li>
+<li><strong>PR #215563</strong> Authored by @steipete.</li>
+<li><strong>PR #215419</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216509</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #211431</strong> Related #211426. Thanks @JGSphaela and @sallyom.</li>
+<li><strong>PR #215074</strong> Thanks @vincentkoc and @IAMSamuelRodda.</li>
+<li><strong>PR #214989</strong> Related #214966. Thanks @daniel-lxs.</li>
+<li><strong>PR #214423</strong> Related #214422. Thanks @holgergruenhagen.</li>
+<li><strong>PR #215136</strong> Related #215090. Thanks @daniel-lxs.</li>
+<li><strong>PR #215223</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #215289</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #215406</strong> Related #215264. Thanks @daniel-lxs and @alexph-dev.</li>
+<li><strong>PR #214866</strong> Related #214735. Thanks @obviyus and @davidcittadini.</li>
+<li><strong>PR #215126</strong> Thanks @obviyus.</li>
+<li><strong>PR #215119</strong> Related #215078. Thanks @daniel-lxs.</li>
+<li><strong>PR #215244</strong> Related #215219. Thanks @daniel-lxs.</li>
+<li><strong>PR #215305</strong> Related #215135. Thanks @daniel-lxs and @angristan.</li>
+<li><strong>PR #215392</strong> Related #214971. Thanks @daniel-lxs and @angristan.</li>
+<li><strong>PR #215039</strong> Related #214991. Thanks @daniel-lxs and @anmol0b.</li>
+<li><strong>PR #215124</strong> Related #215105. Thanks @daniel-lxs.</li>
+<li><strong>PR #215177</strong> Related #215153. Thanks @daniel-lxs.</li>
+<li><strong>PR #215388</strong> Related #215383. Thanks @daniel-lxs.</li>
+<li><strong>PR #215130</strong> Related #215055. Thanks @daniel-lxs and @brandon-julio-t.</li>
+<li><strong>PR #210316</strong> Thanks @Kaspnov and @daniel-lxs.</li>
+<li><strong>PR #215122</strong> Authored by @steipete.</li>
+<li><strong>PR #215259</strong> Thanks @obviyus.</li>
+<li><strong>PR #215146</strong> Related #215063. Thanks @daniel-lxs and @alexph-dev.</li>
+<li><strong>PR #210044</strong> Related #138528. Thanks @SunnyShu0925, @etzelm, and @abacha.</li>
+<li><strong>PR #197702</strong> Related #150087. Thanks @Satoshi-Kusumoto, @salmanwnl44, @RomneyDa, @jesse-merhi, @cursoragent, and @dh-js.</li>
+<li><strong>PR #216608</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216700</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216664</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216673</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216629</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216638</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216702</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216709</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216607</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216789</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #215308</strong> Thanks @joshavant.</li>
+<li><strong>PR #216080</strong> Thanks @joshavant.</li>
+<li><strong>PR #216180</strong> Thanks @joshavant.</li>
+<li><strong>PR #215782</strong> Authored by @steipete.</li>
+<li><strong>PR #216341</strong> Authored by @steipete.</li>
+<li><strong>PR #216375</strong> Authored by @steipete.</li>
+<li><strong>PR #215827</strong> Related #215820. Thanks @daniel-lxs.</li>
+<li><strong>PR #215885</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #216095</strong> Related #216034. Thanks @daniel-lxs.</li>
+<li><strong>PR #216477</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #215062</strong> Related #215012. Thanks @anmol0b.</li>
+<li><strong>PR #215589</strong> Related #215559. Thanks @daniel-lxs.</li>
+<li><strong>PR #215858</strong> Related #215856. Thanks @daniel-lxs.</li>
+<li><strong>PR #216334</strong> Related #216359. Thanks @daniel-lxs.</li>
+<li><strong>PR #216649</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216645</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #217104</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #214826</strong> Thanks @Satoshi-Kusumoto and @jesse-merhi.</li>
+<li><strong>PR #216612</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216613</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216609</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216610</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #215998</strong> Related #215990. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216611</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216630</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #215829</strong> Related #215828. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216641</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216643</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216640</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216634</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216635</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216642</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216658</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216661</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216650</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #216616</strong> Related #216590. Thanks @daniel-lxs.</li>
+<li><strong>PR #216486</strong> Related #216478. Thanks @daniel-lxs.</li>
+<li><strong>PR #216701</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216768</strong> Thanks @obviyus.</li>
+<li><strong>PR #215908</strong> Related #215905. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #215917</strong> Related #215915. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216647</strong> Related #216615. Thanks @daniel-lxs.</li>
+<li><strong>PR #217040</strong> Thanks @obviyus.</li>
+<li><strong>PR #217023</strong> Related #217017. Thanks @daniel-lxs.</li>
+<li><strong>PR #217121</strong> Authored by @steipete.</li>
+<li><strong>PR #217122</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213055</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #216541</strong> Authored by @steipete.</li>
+<li><strong>PR #216561</strong> Thanks @obviyus.</li>
+<li><strong>PR #216826</strong> Thanks @obviyus.</li>
+<li><strong>PR #215923</strong> Related #215922. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216892</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216783</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216653</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216790</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216788</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216829</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216830</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #217271</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #217272</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216733</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #215038</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #215336</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214845</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #215355</strong></li>
+<li><strong>PR #216036</strong> Related #215965. Thanks @daniel-lxs.</li>
+<li><strong>PR #215510</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #217836</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #217826</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #217822</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #217840</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #217829</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #214120</strong> Thanks @obviyus.</li>
+<li><strong>PR #217673</strong> Thanks @obviyus.</li>
+<li><strong>PR #217688</strong> Thanks @obviyus.</li>
+<li><strong>PR #215752</strong> Related #215734. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #214016</strong> Thanks @dankarization.</li>
+<li><strong>PR #217229</strong> Thanks @Patrick-Erichsen.</li>
+<li><strong>PR #217232</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #216506</strong> Thanks @VACInc.</li>
+<li><strong>PR #217345</strong> Related #217344. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #217342</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #217304</strong> Related #217303. Thanks @woodmanlegion and @sallyom.</li>
+<li><strong>PR #217393</strong> Thanks @joshavant.</li>
+<li><strong>PR #217377</strong> Related #215977. Thanks @obviyus, @SunnyShu0925, and @fjcubillos-lab.</li>
+<li><strong>PR #217431</strong> Thanks @joshavant.</li>
+<li><strong>PR #217480</strong> Related #217479. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216883</strong> Related #216859. Thanks @Alix-007, @daniel-lxs, and @apolojokas.</li>
+<li><strong>PR #217440</strong> Thanks @obviyus.</li>
+<li><strong>PR #217487</strong> Thanks @obviyus.</li>
+<li><strong>PR #217496</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #217517</strong> Related #217353. Thanks @vincentkoc.</li>
+<li><strong>PR #217494</strong> Thanks @obviyus.</li>
+<li><strong>PR #217520</strong> Thanks @obviyus.</li>
+<li><strong>PR #217529</strong> Thanks @obviyus.</li>
+<li><strong>PR #217536</strong> Related #203437. Thanks @obviyus and @BeyonceBot.</li>
+<li><strong>PR #217538</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #216950</strong> Related #216940. Thanks @DonnieFi.</li>
+<li><strong>PR #200848</strong> Related #200106. Thanks @zhangguiping-xydt, @obviyus, and @modulareverything.</li>
+<li><strong>PR #217524</strong> Related #217513. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #217208</strong> Related #217187. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #217406</strong> Related #217395. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #215843</strong> Thanks @DonnieFi.</li>
+<li><strong>PR #215936</strong> Thanks @DonnieFi.</li>
+<li><strong>PR #216167</strong> Related #216134. Thanks @anmol0b.</li>
+<li><strong>PR #157542</strong> Related #157463. Thanks @DonnieFi and @VACInc.</li>
+<li><strong>PR #217460</strong> Related #217364. Thanks @Alix-007, @obviyus, and @cuinh.</li>
+<li><strong>PR #202686</strong> Related #202621. Thanks @Avi974, @obviyus, and @jzmudzinski.</li>
+<li><strong>PR #217678</strong> Related #217653. Thanks @daniel-lxs.</li>
+<li><strong>PR #216884</strong> Related #214895. Thanks @Alix-007, @obviyus, and @DonnieFi.</li>
+<li><strong>PR #160046</strong> Thanks @DonnieFi and @VACInc.</li>
+<li><strong>PR #217694</strong> Related #217693. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #217332</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #215444</strong> Related #214996. Thanks @Alix-007 and @Davidnovarro.</li>
+<li><strong>PR #213796</strong> Related #199011. Thanks @Alix-007, @obviyus, and @llbohacll.</li>
+<li><strong>PR #217771</strong> Thanks @obviyus.</li>
+<li><strong>PR #217781</strong> Thanks @obviyus.</li>
+<li><strong>PR #217690</strong> Thanks @obviyus.</li>
+<li><strong>PR #187718</strong> Thanks @ooiuuii and @obviyus.</li>
+<li><strong>PR #215727</strong> Related #215590. Thanks @daniel-lxs and @jonathanlindsay.</li>
+<li><strong>PR #217416</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214762</strong> Related #206500. Thanks @brandon-julio-t, @vincentkoc, and @alexph-dev.</li>
+<li><strong>PR #216474</strong> Thanks @sallyom.</li>
+<li><strong>PR #215622</strong> Related #215570. Thanks @daniel-lxs.</li>
+<li><strong>PR #215558</strong> Thanks @daniel-lxs.</li>
+</ul>
+Not noted for v2026.12.9 4ccf841c733a6e7bb29b02144b552bf95c7ae539: Operator-approved release qualification waivers only; no shipped product behavior changed.
+Not noted for v2026.12.9 351369fd065f9b2ec77d24023a30b8ca3ca2202d: Stable version alignment, schema-history attribution, and generated metadata refresh only; no separate product change to announce.
+Not noted for v2026.12.9 44799161d4df11e9e7422ba1fcb444dcbd15c845: Release-only follow-up that removes helper exports left unused by the Bedrock backport; no behavior change.
+Not noted for v2026.12.9 561b4a1d07ec6d9d18ebb030f334e0486bf96b68: Operator-approved release qualification waivers only; no shipped product behavior changed.
+Not noted for v2026.12.9 a4afbe7d1cf3a678676c1dd5ced1bb4235aa2a3e: QA Lab Matrix scenario timing repair; test harness only, no shipped behavior change.
+Not noted for v2026.12.9 bb556b7f25558c8f5a092d26b510fe720b8c4b2a: Release-only Control UI stabilization that keeps cached forwarded-message rows from briefly showing an unneeded Show more button on load; too minor for the notes.
+Not noted for v2026.12.9 8c0266881692809643f95932a8237b8d547e0d1d: Narrow same-process multi-state-root race (#215622) surfaced by QA isolated workers; single-root Gateways are unaffected, so no user-facing note.
+Not noted for v2026.12.9 69af7fd7cf3245cb1e540090ed7e22ce4b37ea00: FRV3 repair backport of #215558 (Thanks @daniel-lxs), described in the Fixes "Chat files" bullet; the audited contribution record covers history through f525e1790edd and predates this validation repair.
+Not noted for v2026.12.9 150d06fa6b7ce5ae91d3102f525c4c720baf8a0d: Operator-approved release qualification waivers only; no shipped product behavior changed.
+Not carried from v2026.12.8 22445fb3377c0f0af9e886ecd0424829a5eeb64a: Release-first Windows restart follow-up found after 2026.12.9's final validation; carrying it would require another full validation run, so the operator chose to carry it in the 2026.12.10 patch (12.9 already includes the base Windows restart fix #216973).
+Not carried from v2026.12.8 #214571: Found after 2026.12.9's final validation; carrying it would require another full validation run, so the operator chose to carry it in the 2026.12.10 patch.
+Not carried from v2026.12.8 ae7a438c66e24d208441ad5c2683d891d5dd1d4c: Test-only 2026.12.8 qualification repair; no shipped behavior.
+Not carried from v2026.12.8 3e77ff9823dfc289268f512c42a4f5f43a1069ee: 2026.12.8-only type adaptation of the #217047 backport to that line's older stale-delivery signature; not applicable to 2026.12.9.
+Not carried from v2026.12.8 72dac4ed7fae244e2c54af74894096f9b7833dd1: Reverts 2026.12.8's own adapted #216892 pick; the net 2026.12.8 change is empty and 2026.12.9 does not include #216892 either.
+<p><a href="https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md">View full changelog</a></p>
+]]></description>
+            <enclosure url="https://github.com/openclaw/openclaw/releases/download/v2026.12.9/OpenClaw-2026.12.9.zip" length="588880105" type="application/octet-stream" sparkle:edSignature="ZhH5MAS+6sAMLSZR2Eh62sdtrAzl0vsk543JMHj6oPFNu/0vurSGnxQ8qIXWx526IqygOENxdJ7gdOWbF6/0BA=="/>
+        </item>
+        <item>
+            <title>2026.12.8</title>
+            <pubDate>Fri, 11 Dec 2026 03:20:22 +0000</pubDate>
+            <link>https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.xml</link>
+            <sparkle:version>2612000890</sparkle:version>
+            <sparkle:shortVersionString>2026.12.8</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.2</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2>OpenClaw 2026.12.8</h2>
+<h3>Highlights</h3>
+<ul>
+<li><strong>Keep Gateway sign-in working after changes:</strong> Recover browser access after a secret or platform change, keep owner tabs connected after a profile refresh, and complete provider sign-in when you open OpenClaw through OpenClaw ID (#216087, #216050, #215028, #216848, #217235; related #216064, #216037, #215023, #216820) Thanks @anmol0b, @daniel-lxs, and @jalehman.</li>
+<li><strong>Keep Slack answers in the channel you asked from:</strong> Final answers return to the channel after an acknowledgement (#216560; related #216557) Thanks @RomneyDa and @daniel-lxs.</li>
+<li><strong>Finish Claude CLI answers after a mid-turn note:</strong> The answer now reaches the requester even if a note arrives while Claude is still working (#214571; related #214569) Thanks @stealthybear and @daniel-lxs.</li>
+<li><strong>Keep the Gateway responsive with large or cold session histories:</strong> Session discovery and history reads no longer hold up other requests while waiting for storage (#217205, #216668) Authored by @steipete.</li>
+<li><strong>Open and scroll iOS chats more smoothly:</strong> History remains reachable after a reset, and cached media previews load without slowing down the chat (#216209, #216014, #215767, #215882, #217057; related #216208, #216013, #215762, #215878, #217051) Thanks @vyctorbrzezowski.</li>
+<li><strong>Keep committed Codex work in Windows backups while Codex is busy:</strong> Backup no longer fails just because a live Codex database is open (#215985; related #215833) Thanks @AmelioMansour and @RuiCatalao7.</li>
+<li><strong>Run native Gemini tools with open-ended inputs:</strong> Gemini now preserves the extra keys in tool arguments that allow arbitrary fields (#212340; related #212313) Thanks @zhangguiping-xydt, @daniel-lxs, and @jaxonparrott.</li>
+<li><strong>Finish interrupted Git and shell upgrades:</strong> Upgrades can resume through Doctor and Gateway startup, including when they need to migrate older heartbeat settings (#215650, #215340, #215597, #216504; related #215620, #215343) Thanks @daniel-lxs and @obviyus.</li>
+</ul>
+<h3>Changes</h3>
+<ul>
+<li><strong>Device setup:</strong> Creating a device setup code now requires Gateway administrator access (#215520) Thanks @joshavant.</li>
+<li><strong>iOS permissions:</strong> The app waits to ask for camera access until you choose to scan a Gateway QR code (#217028; related #217022) Thanks @vyctorbrzezowski.</li>
+<li><strong>ACP approvals:</strong> See the command before deciding whether to approve it (#216178; related #216075) Thanks @anmol0b.</li>
+</ul>
+<h3>Fixes</h3>
+<ul>
+<li><strong>Apple localization:</strong> Restore native translations for the device re-pairing prompts. Thanks @RomneyDa.</li>
+<li><strong>Gateway and previews:</strong> Keep application previews separate from the Gateway, reject Gateway tokens in assistant media URLs, and keep malformed secret-file values out of audit output (#217182, #215033, #216395; related #215016, #216374) Thanks @joshavant and @anmol0b.</li>
+<li><strong>Access and approval policy:</strong> Match trusted-proxy email addresses regardless of case, stop retaining old session-sharing policies for connected viewers, honor migrated default-agent approval rules, and use the selected profile for exec approval checks and sockets (#216217, #216526, #215666, #214746; related #216094, #216524, #204082) Thanks @anmol0b, @daniel-lxs, @Alix-007, @Satoshi-Kusumoto, @jesse-merhi, @cursoragent, and @ivankuznetsov.</li>
+<li><strong>Chat delivery:</strong> Keep attachment sends queued through reconnects, allow the TUI to send again after reconnecting to a recreated chat, and let a long paste replace the selected draft text (#207495, #217041, #216599; related #207450, #217003, #216595) Thanks @RomneyDa, @goutamadwant, @brandon-julio-t, and @daniel-lxs.</li>
+<li><strong>Automations:</strong> Keep silent jobs silent, suppress stale main-session announcements, stop retrying dismissals for deleted automations, and preserve shell alias failures and recovered automation results (#215776, #217047, #214425, #217158; related #215712, #217012, #214417) Thanks @daniel-lxs, @8000cabbage, @etzelm, and @vincentkoc.</li>
+<li><strong>Swarm and subagents:</strong> Collect complete answers from large batches, avoid false warnings for intentionally silent completions, recover pinned child chats after a lookup failure, and keep worker directories after completion (#216128, #216138, #216583, #216851; related #216127, #216114, #216547, #216828) Thanks @vyctorbrzezowski, @daniel-lxs, and @hannesrudolph.</li>
+<li><strong>Background commands:</strong> Let one-shot runs finish in-flight commands before cleanup, return already-exited command results from <code>sessions_yield</code>, and avoid holding completed runs in memory (#216731, #216614, #216582) Thanks @RomneyDa and @obviyus.</li>
+<li><strong>Channel integrations:</strong> Deliver persistent iMessage background-task announcements, honor Slack channel user lists for interactions, and reduce the Gateway’s work for real-time Discord voice (#201951, #215474, #217101; related #203329) Authored by @steipete. Thanks @RomneyDa, @jmissig, @sallyom, @withlightsg, and @joshavant.</li>
+<li><strong>Android:</strong> Recover chat connections after network changes, stop queued Swarm workers from chat, and reject oversized documents before reading them into memory (#216042, #216633, #216067; related #216035, #216579, #216060) Thanks @vyctorbrzezowski and @daniel-lxs.</li>
+<li><strong>Apple chat history and media:</strong> Keep cached rows readable when one row is malformed, preserve album previews after a send, limit cached mention images and remembered dimensions, and prepare chat exports without blocking the interface (#217156, #216004, #215875, #215836, #215927; related #217155, #216003, #215874, #215835, #215921) Thanks @vyctorbrzezowski.</li>
+<li><strong>iOS interaction:</strong> Restore the draft keyboard after switching branches, avoid duplicate Add catalog loads on reconnect, check Swarm availability without loading the model catalog, and keep permission checks out of Settings rendering (#215701, #215984, #215804, #215918; related #215695, #215982, #215799, #215911) Thanks @vyctorbrzezowski.</li>
+<li><strong>iOS background work:</strong> Clean up approvals when push delivery is unconfirmed and stop background refresh after disconnecting (#216028, #215694; related #216026, #215693) Thanks @vyctorbrzezowski.</li>
+<li><strong>Talk and transcription:</strong> Keep the macOS Talk orb responsive to clicks and drags, resume listening when a reply finishes while paused, use the configured ElevenLabs key, use the selected profile for transcription, and let Deepgram Flux detect the language with <code>auto</code> (#216392, #216214, #216699, #214028, #216947; related #216388, #206019, #216697, #214018, #216938) Thanks @anmol0b and @daniel-lxs.</li>
+<li><strong>Browsers and Control UI:</strong> Prevent the Control UI from freezing, restore keyboard focus after closing Debug, keep typing in Search settings responsive, and keep paused Chrome tabs paused after an extension reload (#215200, #216107, #216433, #214073; related #216432) Thanks @RomneyDa, @jalehman, @vyctorbrzezowski, and @joshavant.</li>
+<li><strong>Codex:</strong> Keep saved assistant images when reloading chats, release first-turn state after use, and stop retaining completed turn histories in tool metadata (#216988, #217188, #217091) Authored by @steipete. Thanks @daniel-lxs.</li>
+<li><strong>Claude CLI:</strong> Keep tools available when a finished background command wakes the agent, and keep large session-history responses inline (#216491, #213011; related #216435, #199714) Thanks @xilopaint, @Alix-007, @daniel-lxs, and @stealthybear.</li>
+<li><strong>Model setup and media:</strong> Check Ollama models on their configured server, keep the selected account when pinning a video model, and send the required model headers for OpenAI image generation (#216442, #217024, #216556; related #216440, #217043, #216553) Thanks @daniel-lxs.</li>
+<li><strong>Memory and Knowledge:</strong> Keep memory-search diagnostics out of the model’s input and reject Scribe setup when it needs excluded tools (#217008, #216802; related #216794) Thanks @obviyus and @hannesrudolph.</li>
+<li><strong>Agent tools:</strong> Keep skill prompts stable when devices reconnect and show node tools beyond the first 128 in agent catalogs (#216994, #199035) Thanks @etzelm and @jacobtomlinson.</li>
+<li><strong>Windows Gateway restart:</strong> Finish restarting when the old supervisor exits during shutdown, even if Windows still lists exited Gateway task processes, instead of incorrectly reporting that Gateway ownership changed (#216973) Thanks @RomneyDa.</li>
+<li><strong>Git reinstall:</strong> Preserve unpushed commits, allow reinstalling after a linked-worktree update, and let the installer switch a shallow release checkout to <code>main</code> (#216574, #216501, #216997; related #216559, #216512, #216983) Thanks @RomneyDa and @daniel-lxs.</li>
+<li><strong>Desktop and SSH setup:</strong> Update Windows Startup-folder installs without requiring a Scheduled Task or changing their login entry and preserve an explicitly configured port 22 in saved Linux SSH Gateway connections (#216644, #216931; related #216484, #216921) Thanks @RomneyDa, @obviyus, and @daniel-lxs.</li>
+<li><strong>Gateway reliability:</strong> Keep shared workers alive when another worker is slow to stop, and avoid holding a full copy of a streaming reply for every fragment (#213182, #216362; related #213134) Thanks @mushuiyu886, @jalehman, and @vilehtol.</li>
+<li><strong>SQLite and local startup:</strong> Refuse databases with a newer schema before reading their catalog, and load local agent startup dependencies only when needed (#216654, #216995) Thanks @RomneyDa and @daniel-lxs.</li>
+<li><strong>Routes and worktrees:</strong> Keep hook and plugin routes reachable, scope worktree lifecycle read guards to the target worktree, and let <code>github_publish</code> open PRs from checkouts with local push settings (#216187, #215588, #216601; related #216077, #198061) Thanks @anmol0b, @Alix-007, @daniel-lxs, @masatohoshino, and @obviyus.</li>
+<li><strong>SearXNG:</strong> Honor request timeouts and cancellation during SearXNG DNS checks (#213814; related #199063) Thanks @Alix-007, @daniel-lxs, and @llbohacll.</li>
+</ul>
+<h3>Complete contribution record</h3>
+This audited record covers the complete v2026.12.7..22445fb3377c0f0af9e886ecd0424829a5eeb64a history: 113 in-range PRs + 0 retained seed-only PRs = 113 unique PRs. The generation manifest also supplies direct commits as editorial input; the grouped notes above prioritize user impact.
+Shipped baseline exclusions: v2026.12.7 (2 PRs: #213523, #216358).
+Canonical main history: 483aa46571c369ae8dea63ea58715f42e0b96a33.
+<h4>Pull requests</h4>
+<ul>
+<li><strong>PR #215340</strong> Related #215343. Thanks @daniel-lxs.</li>
+<li><strong>PR #215776</strong> Related #215712. Thanks @daniel-lxs.</li>
+<li><strong>PR #215597</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #215650</strong> Related #215620. Thanks @daniel-lxs.</li>
+<li><strong>PR #216045</strong> Related #215956. Thanks @daniel-lxs.</li>
+<li><strong>PR #215200</strong> Thanks @jalehman.</li>
+<li><strong>PR #216442</strong> Related #216440. Thanks @daniel-lxs.</li>
+<li><strong>PR #216556</strong> Related #216553. Thanks @daniel-lxs.</li>
+<li><strong>PR #216501</strong> Related #216512. Thanks @daniel-lxs.</li>
+<li><strong>PR #216526</strong> Related #216524. Thanks @daniel-lxs.</li>
+<li><strong>PR #216560</strong> Related #216557. Thanks @daniel-lxs.</li>
+<li><strong>PR #216504</strong> Thanks @obviyus.</li>
+<li><strong>PR #216574</strong> Related #216559. Thanks @RomneyDa and @daniel-lxs.</li>
+<li><strong>PR #214746</strong> Related #204082. Thanks @Satoshi-Kusumoto, @jesse-merhi, @cursoragent, and @ivankuznetsov.</li>
+<li><strong>PR #215666</strong> Thanks @Alix-007.</li>
+<li><strong>PR #215985</strong> Related #215833. Thanks @AmelioMansour and @RuiCatalao7.</li>
+<li><strong>PR #216582</strong> Thanks @obviyus.</li>
+<li><strong>PR #216209</strong> Related #216208. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216614</strong> Thanks @obviyus.</li>
+<li><strong>PR #216028</strong> Related #216026. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #215588</strong> Related #198061. Thanks @Alix-007, @daniel-lxs, and @masatohoshino.</li>
+<li><strong>PR #216599</strong> Related #216595. Thanks @daniel-lxs.</li>
+<li><strong>PR #216601</strong> Thanks @obviyus.</li>
+<li><strong>PR #216623</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #216622</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213011</strong> Related #199714. Thanks @Alix-007, @daniel-lxs, and @stealthybear.</li>
+<li><strong>PR #216636</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #215927</strong> Related #215921. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213814</strong> Related #199063. Thanks @Alix-007, @daniel-lxs, and @llbohacll.</li>
+<li><strong>PR #215875</strong> Related #215874. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #215882</strong> Related #215878. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #215767</strong> Related #215762. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216491</strong> Related #216435. Thanks @xilopaint.</li>
+<li><strong>PR #216067</strong> Related #216060. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216042</strong> Related #216035. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216668</strong> Authored by @steipete.</li>
+<li><strong>PR #216138</strong> Related #216114. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216583</strong> Related #216547. Thanks @daniel-lxs.</li>
+<li><strong>PR #216214</strong> Related #206019. Thanks @anmol0b and @daniel-lxs.</li>
+<li><strong>PR #215694</strong> Related #215693. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216639</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #216392</strong> Related #216388. Thanks @anmol0b and @daniel-lxs.</li>
+<li><strong>PR #216433</strong> Related #216432. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216107</strong> Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216655</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216699</strong> Related #216697. Thanks @daniel-lxs.</li>
+<li><strong>PR #216128</strong> Related #216127. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #213375</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216666</strong> Related #216572. Thanks @daniel-lxs.</li>
+<li><strong>PR #215701</strong> Related #215695. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #215918</strong> Related #215911. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216770</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #215520</strong> Thanks @joshavant.</li>
+<li><strong>PR #215474</strong> Thanks @joshavant.</li>
+<li><strong>PR #214073</strong> Thanks @joshavant.</li>
+<li><strong>PR #215804</strong> Related #215799. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216797</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #215836</strong> Related #215835. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #215984</strong> Related #215982. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216870</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #199035</strong> Thanks @jacobtomlinson.</li>
+<li><strong>PR #216654</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216004</strong> Related #216003. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216014</strong> Related #216013. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #216362</strong> Thanks @jalehman.</li>
+<li><strong>PR #216395</strong> Related #216374. Thanks @anmol0b.</li>
+<li><strong>PR #216217</strong> Related #216094. Thanks @anmol0b.</li>
+<li><strong>PR #216731</strong> Thanks @obviyus.</li>
+<li><strong>PR #216178</strong> Related #216075. Thanks @anmol0b.</li>
+<li><strong>PR #215033</strong> Related #215016. Thanks @anmol0b.</li>
+<li><strong>PR #215028</strong> Related #215023. Thanks @anmol0b.</li>
+<li><strong>PR #216087</strong> Related #216064. Thanks @anmol0b.</li>
+<li><strong>PR #216050</strong> Related #216037. Thanks @anmol0b.</li>
+<li><strong>PR #216931</strong> Related #216921. Thanks @daniel-lxs.</li>
+<li><strong>PR #216945</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #216187</strong> Related #216077. Thanks @anmol0b.</li>
+<li><strong>PR #216947</strong> Related #216938. Thanks @daniel-lxs.</li>
+<li><strong>PR #216961</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #216980</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214028</strong> Related #214018. Thanks @daniel-lxs.</li>
+<li><strong>PR #216644</strong> Related #216484. Thanks @obviyus and @daniel-lxs.</li>
+<li><strong>PR #217008</strong> Thanks @obviyus.</li>
+<li><strong>PR #216988</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #216851</strong> Related #216828. Thanks @hannesrudolph.</li>
+<li><strong>PR #216995</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #216802</strong> Related #216794. Thanks @hannesrudolph.</li>
+<li><strong>PR #217024</strong> Related #217043. Thanks @daniel-lxs.</li>
+<li><strong>PR #216994</strong> Thanks @etzelm.</li>
+<li><strong>PR #217047</strong> Related #217012. Thanks @daniel-lxs.</li>
+<li><strong>PR #201951</strong> Related #203329. Thanks @jmissig, @sallyom, and @withlightsg.</li>
+<li><strong>PR #207495</strong> Related #207450. Thanks @goutamadwant and @brandon-julio-t.</li>
+<li><strong>PR #217041</strong> Related #217003. Thanks @daniel-lxs.</li>
+<li><strong>PR #216997</strong> Related #216983. Thanks @daniel-lxs.</li>
+<li><strong>PR #217091</strong> Authored by @steipete.</li>
+<li><strong>PR #217101</strong> Authored by @steipete.</li>
+<li><strong>PR #216633</strong> Related #216579. Thanks @daniel-lxs.</li>
+<li><strong>PR #216848</strong> Related #216820. Thanks @daniel-lxs.</li>
+<li><strong>PR #217158</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #217057</strong> Related #217051. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #217028</strong> Related #217022. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #217156</strong> Related #217155. Thanks @vyctorbrzezowski.</li>
+<li><strong>PR #217182</strong> Thanks @joshavant.</li>
+<li><strong>PR #214425</strong> Related #214417. Thanks @8000cabbage and @etzelm.</li>
+<li><strong>PR #217188</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #213182</strong> Related #213134. Thanks @mushuiyu886, @jalehman, and @vilehtol.</li>
+<li><strong>PR #214571</strong> Related #214569. Thanks @stealthybear and @daniel-lxs.</li>
+<li><strong>PR #217205</strong> Authored by @steipete.</li>
+<li><strong>PR #217235</strong> Thanks @jalehman.</li>
+<li><strong>PR #212340</strong> Related #212313. Thanks @zhangguiping-xydt, @daniel-lxs, and @jaxonparrott.</li>
+<li><strong>PR #217219</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #214236</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #217247</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #216973</strong> Thanks @RomneyDa.</li>
+</ul>
+Not noted for v2026.12.8 set-f81406cd7e34129c394e9d34b67497553dac878fe3e67bcf821c3e14dc10d6c7: release-only ratchet allowlist shrink after the Windows restart fix; no user-facing change.
+<p><a href="https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md">View full changelog</a></p>
+]]></description>
+            <enclosure url="https://github.com/openclaw/openclaw/releases/download/v2026.12.8/OpenClaw-2026.12.8.zip" length="529546756" type="application/octet-stream" sparkle:edSignature="opZPxmCYJgnUE2RAJ1gmGOC6xg8tfz6rzv856HWnuDt0VW9gwAEipMT6cwaKv20wEn+kIJYfL1RJSt9Q1secDw=="/>
+        </item>
+        <item>
             <title>2026.10.9</title>
             <pubDate>Thu, 29 Oct 2026 16:32:09 +0000</pubDate>
             <link>https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.xml</link>

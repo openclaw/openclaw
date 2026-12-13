@@ -67,7 +67,7 @@ it.each(["rename", "new group", "rename group"] as const)(
         .closest("form")!
         .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       expect(sessions.patch).not.toHaveBeenCalled();
-      expect(sessions.groupsPut).not.toHaveBeenCalled();
+      expect(sessions.groupsCreate).not.toHaveBeenCalled();
       expect(sessions.groupsRename).not.toHaveBeenCalled();
 
       gateway.publish({ phase: "connected", hello });
@@ -79,7 +79,7 @@ it.each(["rename", "new group", "rename group"] as const)(
         kind === "rename"
           ? sessions.patch
           : kind === "new group"
-            ? sessions.groupsPut
+            ? sessions.groupsCreate
             : sessions.groupsRename,
       ).toHaveBeenCalledOnce();
 
@@ -121,7 +121,7 @@ it.each(["failed", "stale"] as const)(
       );
       await submitInputDialog("Keep this name");
       await vi.waitFor(() =>
-        expect(document.body.querySelector(".exec-approval-error")).not.toBeNull(),
+        expect(document.body.querySelector(".oc-dialog .callout.danger")).not.toBeNull(),
       );
       expect((await waitForInputDialog()).value).toBe("Keep this name");
       expect(document.body.textContent).toContain(

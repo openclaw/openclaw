@@ -78,8 +78,9 @@ function mergeClickClackGroups(
 
 export function resolveClickClackAccountConfig(
   cfg: CoreConfig,
-  accountId: string,
+  rawAccountId?: string | null,
 ): ClickClackAccountConfig {
+  const accountId = normalizeAccountId(rawAccountId);
   const channel = cfg.channels?.clickclack;
   const merged = resolveMergedClickClackAccountConfig(cfg, accountId);
   const account = resolveNormalizedAccountEntry(channel?.accounts, accountId, normalizeAccountId);
@@ -113,7 +114,6 @@ function resolveClickClackAccountEndpoints(config: ClickClackAccountConfig) {
   return { baseUrl, apiEndpoint: config.apiBaseUrl?.trim().replace(/\/$/, "") || baseUrl };
 }
 
-/** Pins inbound authority to the configured identity that started the transport. */
 export function isClickClackAccountCurrent(params: {
   cfg: CoreConfig;
   account: ResolvedClickClackAccount;
@@ -128,8 +128,6 @@ export function isClickClackAccountCurrent(params: {
   }
   const current = resolveClickClackAccountConfig(cfg, account.accountId);
   const endpoints = resolveClickClackAccountEndpoints(current);
-  // Startup resolves workspace selectors and discovers optional bot identity.
-  // Compare the authored selectors, not those transport-resolved replacements.
   return (
     current.enabled !== false &&
     Boolean(endpoints.baseUrl && current.workspace?.trim()) &&
@@ -138,6 +136,16 @@ export function isClickClackAccountCurrent(params: {
     current.workspace?.trim() === account.config.workspace?.trim() &&
     normalizeOptionalString(current.botUserId) === normalizeOptionalString(account.config.botUserId)
   );
+}
+
+function tokenFileConfigPath(cfg: CoreConfig, accountId: string): string {
+  return resolveNormalizedAccountEntry(
+    cfg.channels?.clickclack?.accounts,
+    accountId,
+    normalizeAccountId,
+  )?.tokenFile?.trim()
+    ? `channels.clickclack.accounts.${accountId}.tokenFile`
+    : "channels.clickclack.tokenFile";
 }
 
 function resolveClickClackToken(params: {
@@ -150,19 +158,12 @@ function resolveClickClackToken(params: {
   Pick<ResolvedClickClackAccount, "credentialDiagnostics"> {
   const tokenFile = params.tokenFile?.trim();
   if (tokenFile) {
-    const accountTokenFile = resolveNormalizedAccountEntry(
-      params.cfg.channels?.clickclack?.accounts,
-      params.accountId,
-      normalizeAccountId,
-    )?.tokenFile?.trim();
     const result = tryReadSecretFileSync(
       tokenFile,
       "ClickClack bot token",
       { rejectSymlink: true },
       {
-        configPath: accountTokenFile
-          ? `channels.clickclack.accounts.${params.accountId}.tokenFile`
-          : "channels.clickclack.tokenFile",
+        configPath: tokenFileConfigPath(params.cfg, params.accountId),
       },
     );
     return result.status === "available"
@@ -223,7 +224,7 @@ function resolveClickClackToken(params: {
   return { token: resolved.value, tokenSource: "config", tokenStatus: "available" };
 }
 
-export function resolveClickClackAccount(params: {
+export function resolveClickClackAccountMetadata(params: {
   cfg: CoreConfig;
   accountId?: string | null;
   env?: NodeJS.ProcessEnv;
@@ -233,13 +234,9 @@ export function resolveClickClackAccount(params: {
   const baseEnabled = params.cfg.channels?.clickclack?.enabled !== false;
   const enabled = baseEnabled && merged.enabled !== false;
   const { baseUrl, apiEndpoint } = resolveClickClackAccountEndpoints(merged);
-  const token = resolveClickClackToken({
-    cfg: params.cfg,
-    value: merged.token,
-    tokenFile: merged.tokenFile,
-    accountId,
-    env: params.env,
-  });
+  const token = merged.tokenFile?.trim()
+    ? { token: "", tokenSource: "tokenFile" as const, tokenStatus: undefined }
+    : resolveClickClackToken({ cfg: params.cfg, value: merged.token, accountId, env: params.env });
   const workspace = merged.workspace?.trim() ?? "";
   const discussionsWorkspace = merged.discussions?.workspace?.trim() || workspace;
   const controlUrlBase = merged.discussions?.controlUrlBase?.trim();
@@ -263,14 +260,8 @@ export function resolveClickClackAccount(params: {
       min: MIN_RECONNECT_MS,
       max: MAX_RECONNECT_MS,
     }),
-    // Durable activity rows require an agent_activity:write bot token scope on
-    // the ClickClack side, so this stays a per-account opt-in (default off),
-    // matching the streaming-progress commentary opt-in precedent.
     agentActivity: merged.agentActivity === true,
-    // Native progress is a compatibility-sensitive endpoint opt-in.
     nativeProgress: merged.nativeProgress === true,
-    // Command-menu sync is best effort and current bot:write tokens include
-    // commands:write, so resolved accounts default on unless explicitly disabled.
     commandMenu: merged.commandMenu !== false,
     discussions: {
       enabled: merged.discussions?.enabled === true,
@@ -289,6 +280,78 @@ export function resolveClickClackAccount(params: {
       allowFrom: merged.allowFrom ?? ["*"],
     },
     apiEndpoint,
+  };
+}
+
+export function resolveClickClackAccount(
+  params: Parameters<typeof resolveClickClackAccountMetadata>[0],
+): ResolvedClickClackAccount {
+  const account = resolveClickClackAccountMetadata(params);
+  return account.config.tokenFile?.trim()
+    ? {
+        ...account,
+        ...resolveClickClackToken({
+          cfg: params.cfg,
+          value: account.config.token,
+          tokenFile: account.config.tokenFile,
+          accountId: account.accountId,
+          env: params.env,
+        }),
+      }
+    : account;
+}
+
+export async function resolveClickClackAccountAsync(
+  params: Parameters<typeof resolveClickClackAccountMetadata>[0],
+): Promise<ResolvedClickClackAccount> {
+  const account = resolveClickClackAccountMetadata(params);
+  const tokenFile = account.config.tokenFile?.trim();
+  if (!tokenFile) {
+    return account;
+  }
+  const [{ readSecretFile }, { FsSafeError }] = await Promise.all([
+    import("openclaw/plugin-sdk/secret-file"),
+    import("openclaw/plugin-sdk/security-runtime"),
+  ]);
+  try {
+    return {
+      ...account,
+      token: await readSecretFile(tokenFile, "ClickClack bot token", { rejectSymlink: true }),
+      tokenStatus: "available",
+    };
+  } catch (error) {
+    if (!(error instanceof FsSafeError)) {
+      throw error;
+    }
+    return {
+      ...account,
+      tokenStatus: "configured_unavailable",
+      credentialDiagnostics: [
+        {
+          code: "CREDENTIAL_FILE_UNAVAILABLE",
+          path: tokenFileConfigPath(params.cfg, account.accountId),
+          reason: error.code,
+        },
+      ],
+    };
+  }
+}
+
+export function inspectClickClackAccount(cfg: CoreConfig, rawAccountId?: string | null) {
+  const accountId = normalizeAccountId(rawAccountId);
+  const config = resolveClickClackAccountConfig(cfg, accountId);
+  const { baseUrl } = resolveClickClackAccountEndpoints(config);
+  const credential = config.tokenFile?.trim()
+    ? { tokenSource: "tokenFile" as const }
+    : resolveClickClackToken({ cfg, value: config.token, accountId });
+  return {
+    accountId,
+    name: normalizeOptionalString(config.name),
+    enabled: cfg.channels?.clickclack?.enabled !== false && config.enabled !== false,
+    configured: Boolean(baseUrl && config.workspace?.trim() && credential.tokenSource !== "none"),
+    baseUrl,
+    tokenSource: credential.tokenSource,
+    ...("tokenStatus" in credential ? { tokenStatus: credential.tokenStatus } : {}),
   };
 }
 

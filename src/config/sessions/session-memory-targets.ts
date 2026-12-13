@@ -16,7 +16,6 @@ export {
   unresolvedMemorySessionTarget,
 } from "./session-memory-targets-policy.js";
 
-/** Resolve explicit memory-forget selectors against authoritative session owners. */
 export function readMemorySessionTargets(
   params: MemorySessionSelectors & { env?: NodeJS.ProcessEnv },
   continuation?: CanonicalSessionReaderContinuation,
@@ -24,8 +23,9 @@ export function readMemorySessionTargets(
   if (!params.sessionIds?.length && !params.hookSources?.length && !params.participants?.length) {
     return [];
   }
+  const scope = { ...params, projection: "list" } as const;
   return selectMemorySessionTargets(params, {
-    instances: listSessionTranscriptInstances(params, { includeAllWindows: true }, continuation),
+    instances: listSessionTranscriptInstances(scope, { includeAllWindows: true }, continuation),
     participants: new Map(
       [...listSessionParticipantsReadOnly(params)].map(([key, rows]) => [
         key,

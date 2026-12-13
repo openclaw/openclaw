@@ -1,19 +1,34 @@
 import path from "node:path";
+import { isWorkspaceProjectId } from "../../projects/workspace-project-id.js";
 
 export type ExecutionSkillWorkspace = {
   executionWorkspaceDir?: string;
-  /** Managed canonical sources belong to Gateway, not the agent workspace host. */
   executionWorkspaceFileHost?: "gateway";
 };
 
 type WorkspaceSkillRoots = ExecutionSkillWorkspace & { agentWorkspaceDir: string };
 
+export type SessionSkillRootFacts = {
+  worktree?: { canonicalWorkspaceDir?: string };
+  spawnedCwd?: string;
+  projectId?: string;
+};
+
 export function resolveSessionSkillExecutionWorkspace(
-  canonicalWorkspaceDir: string | undefined,
+  session: SessionSkillRootFacts | undefined,
   executionWorkspaceDir: string | undefined,
 ): ExecutionSkillWorkspace {
-  return canonicalWorkspaceDir
-    ? { executionWorkspaceDir: canonicalWorkspaceDir, executionWorkspaceFileHost: "gateway" }
+  const canonicalWorkspaceDir = session?.worktree?.canonicalWorkspaceDir;
+  if (canonicalWorkspaceDir) {
+    return { executionWorkspaceDir: canonicalWorkspaceDir, executionWorkspaceFileHost: "gateway" };
+  }
+  const gatewayProjectRoot =
+    session?.projectId &&
+    !isWorkspaceProjectId(session.projectId) &&
+    session.spawnedCwd &&
+    executionWorkspaceDir === session.spawnedCwd;
+  return gatewayProjectRoot
+    ? { executionWorkspaceDir, executionWorkspaceFileHost: "gateway" }
     : { executionWorkspaceDir };
 }
 
@@ -34,8 +49,6 @@ export function normalizeWorkspaceSkillRoots(roots: WorkspaceSkillRoots): Worksp
     : { agentWorkspaceDir };
 }
 
-// Discovery and watching share the same low-to-high local precedence. Callers
-// supply the admitted workspace: never walk ancestors into another repository.
 export function resolveWorkspaceSkillDirectories(workspaceDir: string, workspaceOnly = false) {
   const workspace = {
     dir: path.resolve(workspaceDir, "skills"),

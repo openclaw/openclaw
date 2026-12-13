@@ -1,25 +1,48 @@
 import fs from "node:fs/promises";
-import path from "node:path";
-import { listAgentIds, resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
+import { setImmediate } from "node:timers/promises";
+import { listAgentIds } from "../../agents/agent-scope-config.js";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
-import { withWorktreeMutationLease } from "../../agents/worktrees/allocation.js";
-import { resolveWorktreeBase } from "../../agents/worktrees/base-ref.js";
-import { resolveRepository } from "../../agents/worktrees/repository-paths.js";
-import { withWorktreeRunEnd } from "../../agents/worktrees/run-end-lifecycle.js";
-import { withWorktreeSources } from "../../agents/worktrees/service-preparation.js";
-import { resolveStateDir } from "../../config/state-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { prepareLocalWorkspaceTemplate } from "./local-workspace-template.js";
+import { localWorkspaceProjectionRoot } from "./local-workspace-paths.js";
 
 const log = createSubsystemLogger("agents/worktrees");
+
+type RequestedDependencyTemplate = {
+  agentId: string;
+  repoRoot: string;
+  templateRoot: string;
+  baseCommit: string;
+  identityKey: string;
+  usedAt: number;
+};
+
+const requestedTemplates = new Map<string, RequestedDependencyTemplate>();
+
+export function requestLocalWorkspaceTemplate(
+  key: string,
+  request: Omit<RequestedDependencyTemplate, "usedAt">,
+) {
+  if (requestedTemplates.has(key)) {
+    return;
+  }
+  requestedTemplates.set(key, { ...request, usedAt: Date.now() });
+  if (requestedTemplates.size > 32) {
+    const oldest = requestedTemplates.keys().next();
+    if (!oldest.done) {
+      requestedTemplates.delete(oldest.value);
+      log.debug("Sandbox dependency prewarm request limit reached");
+    }
+  }
+}
 
 export async function prewarmLocalWorkspaceTemplates(params: {
   getConfig: () => OpenClawConfig;
   signal: AbortSignal;
+  shouldDefer?: () => Promise<boolean>;
 }): Promise<void> {
   const config = params.getConfig();
-  if (config.worktreeAcceleration === false) {
+  if (config.worktreeAcceleration === false || (await params.shouldDefer?.())) {
     return;
   }
   const { signal } = params;
@@ -30,46 +53,121 @@ export async function prewarmLocalWorkspaceTemplates(params: {
     }
   };
   const env = process.env;
-  for (const agentId of listAgentIds(config)) {
+  const { recentWorktreeTemplates, withWorktreeRunEnd } =
+    await import("../../agents/worktrees/run-end-lifecycle.js");
+  const { prewarmRecentManagedTemplates } =
+    await import("../../agents/worktrees/template-prewarm.js");
+  const managedBases = await prewarmRecentManagedTemplates(params);
+  const recipes = [...recentWorktreeTemplates(env).values()].filter(
+    (recipe) => recipe.request.sourceOnly,
+  );
+  if ((!requestedTemplates.size && !recipes.length) || signal.aborted) {
+    return;
+  }
+  await setImmediate();
+  if (await params.shouldDefer?.()) {
+    return;
+  }
+  const templateRoot = await localWorkspaceProjectionRoot(env);
+  const requested = [...requestedTemplates].filter(
+    ([, request]) => request.templateRoot === templateRoot,
+  );
+  const [
+    { withWorktreeMutationLease },
+    { resolveRepository },
+    { withWorktreeSources },
+    { prepareLocalWorkspaceTemplate },
+    { resolveSandboxDependencyTemplateIdentity },
+  ] = await Promise.all([
+    import("../../agents/worktrees/allocation.js"),
+    import("../../agents/worktrees/repository-paths.js"),
+    import("../../agents/worktrees/service-preparation.js"),
+    import("./local-workspace-template.js"),
+    import("../../agents/sandbox/dependency-template.js"),
+  ]);
+  const attempted = new Map<string, boolean>();
+  for (const agentId of new Set([
+    ...requested.map(([, request]) => request.agentId),
+    ...listAgentIds(config),
+  ])) {
     const sandbox = resolveSandboxConfigForAgent(config, agentId);
-    if (sandbox.mode === "off" || (sandbox.backend !== "docker" && sandbox.backend !== "podman")) {
-      continue;
-    }
     try {
       commitGuard();
-      const repository = await resolveRepository(resolveAgentWorkspaceDir(config, agentId));
-      await withWorktreeRunEnd(env, () =>
-        withWorktreeMutationLease(
-          { env, signal, commitGuard, id: `template-prewarm:${agentId}` },
-          (guard) =>
-            withWorktreeSources(env, async (retainRepository) => {
-              await retainRepository({ ...guard, repository });
-              const base = await resolveWorktreeBase(
-                repository.repoRoot,
-                undefined,
-                signal,
-                guard.commitGuard,
-              );
-              const templateRoot = path.join(
-                await fs.realpath(resolveStateDir(env)),
-                "worktree-projections",
-              );
-              guard.commitGuard();
-              await fs.mkdir(templateRoot, { recursive: true, mode: 0o700 });
-              const prepared = await prepareLocalWorkspaceTemplate({
-                source: repository.repoRoot,
-                repoRoot: repository.repoRoot,
-                baseCommit: base.commit,
-                temporaryRoot: templateRoot,
-                templateRoot,
-                env,
-                sandbox,
-                guard: { ...guard, signal: guard.signal ?? signal },
-              });
-              await prepared?.record.release();
-            }),
-        ),
-      );
+      const identity = await resolveSandboxDependencyTemplateIdentity(sandbox, {
+        signal,
+        assertCurrent: commitGuard,
+      });
+      if (!identity) {
+        continue;
+      }
+      const prepare = async ({
+        repoRoot,
+        baseCommit,
+        usedAt,
+      }: Pick<RequestedDependencyTemplate, "repoRoot" | "baseCommit" | "usedAt">) => {
+        const key = JSON.stringify([repoRoot, baseCommit, identity.key]);
+        const previous = attempted.get(key);
+        if (previous !== undefined) {
+          return previous;
+        }
+        attempted.set(key, false);
+        try {
+          const repository = await resolveRepository(repoRoot);
+          const ready = await withWorktreeRunEnd(env, () =>
+            withWorktreeMutationLease(
+              { env, signal, commitGuard, id: `template-prewarm:${agentId}`, idleIoPriority: true },
+              (guard) =>
+                withWorktreeSources(env, async (retainRepository) => {
+                  await retainRepository({ ...guard, repository });
+                  guard.commitGuard();
+                  await fs.mkdir(templateRoot, { recursive: true, mode: 0o700 });
+                  const prepared = await prepareLocalWorkspaceTemplate({
+                    source: repository.repoRoot,
+                    repoRoot: repository.repoRoot,
+                    baseCommit,
+                    temporaryRoot: templateRoot,
+                    templateRoot,
+                    env,
+                    sandbox,
+                    identity,
+                    backgroundUsedAt: usedAt,
+                    buildCacheInputs: [],
+                    guard: { ...guard, signal: guard.signal ?? signal },
+                  });
+                  await prepared?.record.release();
+                  return prepared !== undefined;
+                }),
+            ),
+          );
+          attempted.set(key, ready);
+          return ready;
+        } catch {
+          commitGuard();
+          log.debug(`sandbox dependency template prewarm unavailable for repository ${repoRoot}`);
+          return false;
+        }
+      };
+      for (const [key, request] of requested) {
+        if (request.agentId !== agentId) {
+          continue;
+        }
+        if (await params.shouldDefer?.()) {
+          return;
+        }
+        if (identity.key !== request.identityKey || (await prepare(request))) {
+          requestedTemplates.delete(key);
+        }
+      }
+      for (const { request, usedAt } of recipes.toReversed()) {
+        const repoRoot = request.template.repoRoot;
+        const baseCommit = managedBases.get(repoRoot);
+        if (baseCommit) {
+          if (await params.shouldDefer?.()) {
+            return;
+          }
+          await prepare({ repoRoot, baseCommit, usedAt });
+        }
+      }
     } catch {
       if (signal.aborted || params.getConfig() !== config) {
         return;

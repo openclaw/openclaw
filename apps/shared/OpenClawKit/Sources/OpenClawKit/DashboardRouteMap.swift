@@ -3,10 +3,6 @@ import Foundation
 public enum DashboardRouteMap {
     public static let settingsPath = "/settings"
     public static let appearanceSettingsPath = "/settings/appearance"
-    public static let deviceSettingsPath = "/settings/device"
-    public static let devicePermissionsSettingsPath = "/settings/device/permissions"
-    public static let channelsSettingsPath = "/settings/channels"
-    public static let skillsPagePath = "/skills"
     public static let cronJobsPagePath = "/automations"
     public static let activityPagePath = "/activity"
     public static let workboardPagePath = "/workboard"
@@ -14,6 +10,7 @@ public enum DashboardRouteMap {
     public static let dreamingPagePath = "/settings/memory/dreams"
     public static let usagePagePath = "/usage"
     public static let sessionsPagePath = "/sessions"
+    public static let systemsPagePath = "/systems"
     public static let devicesSettingsPath = "/settings/devices"
     public static let custodianPagePath = "/custodian"
     /// Control UI query that renders /custodian with onboarding chrome.

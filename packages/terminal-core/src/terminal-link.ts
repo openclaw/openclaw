@@ -1,11 +1,7 @@
-// OSC 8 terminal hyperlink formatting with plain-text fallback.
-
 function stripTerminalLinkControls(value: string): string {
-  // Remove C0, DEL, and C1 only; printable ANSI fragments remain literal text.
   return value.replace(/\p{Cc}/gu, "");
 }
 
-/** Format a clickable terminal link when supported, otherwise return a readable fallback. */
 export function formatTerminalLink(
   label: string,
   url: string,

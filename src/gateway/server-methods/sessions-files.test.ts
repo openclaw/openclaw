@@ -22,6 +22,7 @@ import {
   visibleMessageEvent,
   createSessionFilesHandlerInvoker,
   createSessionFilesClient,
+  createSessionFileDownloadClient,
   createVisibleMessagesMock,
   expectError,
   expectOkPayload,
@@ -127,7 +128,6 @@ describe("sessions.files RPC handlers", () => {
         spawnedCwd: workspaceRoot,
         spawnedWorkspaceDir: workspaceRoot,
       });
-      // Each method validates a different request shape before the shared device gate.
       const request = {
         list: { path: "notes.txt" },
         get: { path: "notes.txt" },
@@ -732,7 +732,6 @@ describe("sessions.files preview formats", () => {
       missing: false,
     });
     expect(payload.file.hash).toBeUndefined();
-    // Older nodes omit file types and reject symlink stats.
     for (includeFileTypes of [true, false]) {
       const listed = await files.ok("list");
       expect(listed.browser.entries.map((entry: { name: string }) => entry.name)).toEqual([
@@ -951,6 +950,7 @@ describe("sessions.files touched-file folds", () => {
         "~/.openclaw-external.txt",
         pathToFileURL(outsidePath).href,
         `@${outsidePath}`,
+        "media://inbound/photo---4f2c.png",
         "..cache/missing.txt",
         "missing.txt",
         "src/readme.md",
@@ -967,5 +967,32 @@ describe("sessions.files touched-file folds", () => {
     ]) {
       expect(payload.files).toContainEqual(expect.objectContaining(expected));
     }
+  });
+
+  it("labels missing scratch in Files and explains an expired scratch preview", async () => {
+    useSqliteSession(hoisted.loadSessionEntry, workspaceRoot, "sess-expired-scratch");
+    const filePath = ".openclaw/tmp/proof/report.txt";
+    writeWorkspace(filePath, "proof");
+    mockVisibleMessages([assistantToolCall("read", { path: filePath })]);
+    await expectText(filePath, "proof");
+    using connection = createSessionFileDownloadClient();
+    const { url } = await files.ok("download", filePath, undefined, { client: connection.client });
+    fs.unlinkSync(workspacePath(filePath));
+    expect((await listTouched()).files).toContainEqual(
+      expect.objectContaining({
+        path: filePath,
+        name: "file expired (scratch cleaned after 24 h): report.txt",
+        missing: true,
+      }),
+    );
+    expect(await files.error("get", filePath)).toMatchObject({
+      message: "file expired (scratch cleaned after 24 h)",
+      details: { type: "artifact_file_expired" },
+    });
+    const download = await connection.fetch(url);
+    expect(download.response.statusCode).toBe(410);
+    expect(Buffer.from(download.body ?? []).toString()).toBe(
+      "file expired (scratch cleaned after 24 h)",
+    );
   });
 });

@@ -1,12 +1,13 @@
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import { withInstallActivity } from "../infra/install-progress.js";
-import { resolveNpmSpecMetadata, type NpmSpecResolution } from "../infra/install-source-utils.js";
+import { resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
 import { resolveNpmIntegrityDriftWithDefaultMessage } from "../infra/npm-integrity.js";
 import { resolveManagedNpmRootDependencySpec } from "../infra/npm-managed-root.js";
 import {
   formatPrereleaseResolutionError,
   isPrereleaseResolutionAllowed,
   parseRegistryNpmSpecResult,
+  type NpmSpecResolution,
 } from "../infra/npm-registry-spec.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { resolveUserPath } from "../utils.js";
@@ -73,7 +74,6 @@ export async function installPluginFromNpmSpec(
   }
   const parsedSpec = parsed.parsed;
 
-  // A channel fallback changes the attempt's spec and must resolve its own metadata.
   const preparedMetadata = params.npmMetadata?.spec === spec ? params.npmMetadata : undefined;
   const metadataResult = preparedMetadata
     ? { ok: true as const, metadata: preparedMetadata.metadata }
@@ -121,9 +121,7 @@ export async function installPluginFromNpmSpec(
       Object.assign(npmResolution, trustedResolution.resolution, {
         resolvedAt: npmResolution.resolvedAt,
       });
-    } else if (trustedResolution?.kind === "allow-prerelease-only") {
-      // Keep the original prerelease resolution. The package has no stable line yet.
-    } else {
+    } else if (trustedResolution?.kind !== "allow-prerelease-only") {
       return {
         ok: false,
         error: formatPrereleaseResolutionError({

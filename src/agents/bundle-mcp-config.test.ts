@@ -1,4 +1,3 @@
-/** Tests merging bundled MCP defaults with OpenClaw user MCP configuration. */
 import { describe, expect, it, vi } from "vitest";
 import type { loadEnabledBundleMcpConfig } from "../plugins/bundle-mcp.js";
 import { loadMergedBundleMcpConfig, toCliBundleMcpServerConfig } from "./bundle-mcp-config.js";
@@ -30,11 +29,6 @@ describe("loadMergedBundleMcpConfig", () => {
     const merged = loadMergedBundleMcpConfig({
       workspaceDir: "/workspace",
       cfg: {
-        plugins: {
-          entries: {
-            "bundle-probe": { enabled: true },
-          },
-        },
         mcp: {
           servers: {
             bundleProbe: {

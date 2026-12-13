@@ -5,13 +5,9 @@ type GateableTool = {
   execute: (...args: never[]) => Promise<{ content?: unknown; details?: unknown }>;
 };
 
-/**
- * Asserts each named tool keeps its definition but this turn may not run it.
- * An absent tool is also not callable (another policy removed it).
- */
 export async function expectOwnerGated(tools: readonly GateableTool[], ...names: string[]) {
   for (const name of names) {
-    await expectGated(tools, name, `${name} needs the owner's authority`);
+    await expectGated(tools, name, `I did not run ${name}. It needs the Gateway owner's authority`);
   }
 }
 

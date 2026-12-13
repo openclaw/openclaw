@@ -114,7 +114,6 @@ it.each(["owned", "borrowed"] as const)(
           ]);
           void listing.catch(() => {});
           await barrier.held.promise;
-          // Unrelated bootstrap commands must progress while frame-tree publication waits.
           await barrier.later.promise;
           barrier.release.resolve();
           await listing;
@@ -130,6 +129,7 @@ it.each(["owned", "borrowed"] as const)(
 
         const abort = new AbortController();
         const evaluation = executeActViaPlaywright({
+          cdpPolicy: {},
           cdpUrl: profile.profile.cdpUrl,
           targetId,
           action: { kind: "evaluate", fn: "() => 42" },

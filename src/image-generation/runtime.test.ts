@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import type { ImageGenerationProvider, ImageGenerationRequest } from "./provider-types.js";
 import { generateImage, type GenerateImageParams } from "./runtime.js";
-import type { ImageGenerationProvider, ImageGenerationRequest } from "./types.js";
 
 type ImageGenerationRuntimeDeps = NonNullable<Parameters<typeof generateImage>[1]>;
 type Geometry = NonNullable<ImageGenerationProvider["capabilities"]["geometry"]>;
@@ -262,6 +263,20 @@ describe("image-generation runtime", () => {
     });
   });
 
+  it("compares returned dimensions against the preset sent by the provider", async () => {
+    const buffer = createSolidPngBuffer(3, 2, { r: 255, g: 0, b: 0 });
+    useProvider("canvas", {
+      capabilities: geometryCapabilities(undefined, { supportsSize: true }),
+      generateImage: async () => ({
+        images: [{ buffer, mimeType: "image/png" }],
+        metadata: { requestedSize: "6x4", normalizedSize: "3x2" },
+      }),
+    });
+    const result = await runGenerateImage({ modelOverride: "canvas/image", size: "6x4" });
+    expect(result.ignoredOverrides).toEqual([]);
+    expect(result.normalization?.size).toEqual({ requested: "6x4", applied: "3x2" });
+  });
+
   it("uses model-specific geometry lists before provider normalization", async () => {
     const model = "krea/v2/medium/text-to-image";
     useProvider("fal", {
@@ -290,6 +305,23 @@ describe("image-generation runtime", () => {
       aspectRatio: "20:9",
       resolution: "2K",
     });
+  });
+
+  it("ignores an explicit resolution for a model with no resolutions", async () => {
+    useProvider("minimax", {
+      capabilities: geometryCapabilities(
+        { resolutions: [], resolutionsByModel: { "image-hd": ["1K", "4K"] } },
+        { supportsResolution: true },
+      ),
+    });
+
+    const result = await runGenerateImage({
+      cfg: imageConfig("minimax/image-01"),
+      resolution: "4K",
+    });
+
+    expect(seenRequest?.resolution).toBeUndefined();
+    expect(result.ignoredOverrides).toEqual([{ key: "resolution", value: "4K" }]);
   });
 
   const legacyOutput: ImageGenerationProvider["capabilities"]["output"] = {

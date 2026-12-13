@@ -70,9 +70,7 @@ export const serviceDefinitionMutationCapability = vi.fn();
 export const serviceStart = vi.fn();
 export const serviceStop = vi.fn();
 export const serviceRestart = vi.fn();
-// A fixed Gateway PID can collide with the updater and trigger its self-stop safeguard.
 export const gatewayFixturePid = process.pid + 1;
-export const unrelatedGatewayFixturePid = process.pid + 2;
 
 export const suspendScheduledTaskAutoStartForUpdate = vi.fn();
 export const resumeScheduledTaskAutoStartAfterUpdate = vi.fn();
@@ -81,7 +79,7 @@ const managedUpdateHandoff = vi.hoisted(() => ({
   transfer: vi.fn(),
   cancel: vi.fn(),
 }));
-const candidateValidation = vi.hoisted(() => vi.fn());
+const candidateCheck = vi.hoisted(() => vi.fn());
 const retainUpdateRuntime = vi.hoisted(() => vi.fn<RetainUpdateRuntime>());
 const systemdPolicy = vi.hoisted(() =>
   vi.fn<typeof import("../daemon/systemd-maintenance.js").prepareSystemdGatewayMaintenance>(),
@@ -193,11 +191,14 @@ vi.mock("../infra/update-managed-service-handoff-current.js", async (importOrigi
 vi.mock("../infra/update-repair-agent.js", () => ({
   runUpdateRepairLoop: inferenceRepair,
 }));
-vi.mock("../infra/update-candidate-canary.js", () => ({
-  validateUpdateCandidateCanary: candidateValidation,
+// mock-isolation: the candidate check spawns a staged package worker these fixtures do not build.
+vi.mock("../infra/update-candidate-check.js", () => ({
+  checkUpdateCandidate: candidateCheck,
 }));
-// Runtime retention and publication have real owner/process coverage; CLI
-// orchestration must not copy or rebuild the checkout behind its simulated updater.
+vi.mock(import("../infra/update-activated-gateway-check.js"), async (original) => ({
+  ...(await original()),
+  checkActivatedGatewayStartup: async ({ result }) => result,
+}));
 vi.mock("./update-cli/update-command-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-cli/update-command-runtime.js")>()),
   completeSourceUpdateRuntime: sourceRuntimeCompletion,
@@ -215,8 +216,6 @@ vi.mock("../infra/update-candidate-state.js", async (importOriginal) => ({
   readUpdateStateSchemaVersions: stateSchemaVersions,
 }));
 
-// Fresh diagnostic processes have owner coverage; interactive cases retain the
-// real prepared handoff so they verify operator environment and cleanup ordering.
 vi.mock("../infra/update-triage.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/update-triage.js")>();
   const runUpdateFailureTriage = vi.fn<typeof actual.runUpdateFailureTriage>(async () => ({
@@ -240,9 +239,9 @@ vi.mock("../infra/update-triage.js", async (importOriginal) => {
   };
 });
 
-// Keep CLI orchestration on the canonical Git updater boundary.
-vi.mock("../infra/update-runner-git.js", () => ({
-  updateGitCheckout: vi.fn(),
+// mock-isolation: the real runner builds Git worktrees; CLI orchestration tests own only its result.
+vi.mock("../infra/update-runner-git-release.js", () => ({
+  updateGitRelease: vi.fn(),
 }));
 
 vi.mock("../state/openclaw-database-preflight.js", () => ({
@@ -291,41 +290,10 @@ vi.mock("../config/io.js", async (importOriginal) => {
 });
 
 vi.mock("../infra/update-check.js", async (importOriginal) => ({
-  formatGitInstallLabel: (await importOriginal<typeof import("../infra/update-check.js")>())
-    .formatGitInstallLabel,
+  ...(await importOriginal<typeof import("../infra/update-check.js")>()),
   checkUpdateStatus: vi.fn(),
   resolveUpdateInstallKind: vi.fn(),
   resolveUpdateInstallIdentity: vi.fn(),
-  compareSemverStrings: vi.fn((left: string | null, right: string | null) => {
-    const parse = (value: string | null) => {
-      if (!value) {
-        return null;
-      }
-      const match = value.match(/(\d+)\.(\d+)\.(\d+)/);
-      if (!match) {
-        return null;
-      }
-      return [
-        Number.parseInt(match[1] ?? "0", 10),
-        Number.parseInt(match[2] ?? "0", 10),
-        Number.parseInt(match[3] ?? "0", 10),
-      ] as const;
-    };
-    const a = parse(left);
-    const b = parse(right);
-    if (!a || !b) {
-      return null;
-    }
-    for (let index = 0; index < a.length; index += 1) {
-      const diff =
-        expectDefined(a[index], "a[index] test invariant") -
-        expectDefined(b[index], "b[index] test invariant");
-      if (diff !== 0) {
-        return diff;
-      }
-    }
-    return 0;
-  }),
   fetchNpmTagVersion: vi.fn(),
   resolveExtendedStablePackage: vi.fn(),
   resolveNpmChannelTag: vi.fn(),
@@ -358,11 +326,6 @@ vi.mock("../infra/restart-stale-pids.js", () => ({
   terminateStaleGatewayPids: (...args: unknown[]) => terminateStaleGatewayPids(...args),
 }));
 
-vi.mock("../infra/update-managed-service-handoff-cleanup.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/update-managed-service-handoff-cleanup.js")>()),
-  cleanupStaleManagedServiceUpdateHandoffs: vi.fn(async () => 0),
-}));
-
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   const { SQLITE_READONLY_CHILD_ARG } = await import("../infra/runtime-process-entrypoints.js");
@@ -381,7 +344,6 @@ vi.mock("node:child_process", async () => {
   const sqliteHostArgv = (argv: readonly string[]) => {
     const entryIndex = argv.indexOf(SQLITE_READONLY_CHILD_ARG) - 1;
     const entry = expectDefined(argv[entryIndex], "SQLite worker entrypoint");
-    // Simulated Bun metadata must not select flags for real host SQLite children.
     const prefix = /\.[cm]?ts$/u.test(entry) ? hostSourcePrefix : hostCompiledPrefix;
     return [...prefix, ...argv.slice(entryIndex)];
   };
@@ -397,9 +359,8 @@ vi.mock("node:child_process", async () => {
     args[1] = sqliteHostArgv(args[1]);
     return true;
   };
-  return {
+  const mocked = {
     ...actual,
-    // SQLite and directory-watch helpers need real IPC; updater/service children stay simulated.
     spawnSync: (...args: Parameters<typeof actual.spawnSync>) => {
       remapSqliteChild(args);
       return actual.spawnSync(...args);
@@ -422,7 +383,6 @@ vi.mock("node:child_process", async () => {
         childArgs.length === brokerArgv.length &&
         childArgs.every((arg, index) => arg === brokerArgv[index])
       ) {
-        // Simulated Node selection must not mix runtimes on the real broker's advanced IPC.
         return actual.spawn(hostExecPath, hostBrokerArgv, args[2]);
       }
       if (
@@ -442,10 +402,9 @@ vi.mock("node:child_process", async () => {
         : spawn(...args);
     },
   };
+  return { ...mocked, default: mocked };
 });
 
-// Synthetic CLI packages omit the candidate worker; native delegation is covered separately.
-// Keep compensation on its real live owner while replacing only the process adapter.
 vi.mock("./update-cli/update-command-cohort.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./update-cli/update-command-cohort.js")>();
   return {
@@ -582,7 +541,6 @@ vi.mock("../config/backup-rotation.js", async (importOriginal) => ({
 
 vi.mock("../daemon/inspect.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/inspect.js")>()),
-  // Service state is fixture-owned; never pair it with the host's installed services.
   listManagedOpenClawGatewayServices: vi.fn(async () => ({ services: [], errors: [] })),
 }));
 
@@ -606,6 +564,18 @@ vi.mock("../daemon/service.js", async () => {
       stop: (...args: unknown[]) => serviceStop(...args),
       restart: (...args: unknown[]) => serviceRestart(...args),
     })),
+  };
+});
+
+vi.mock("../daemon/node-service.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../daemon/node-service.js")>();
+  return {
+    ...actual,
+    resolveNodeService: () => ({
+      ...actual.resolveNodeService(),
+      readCommand: async () => null,
+      readRuntime: async () => ({ status: "stopped" }),
+    }),
   };
 });
 
@@ -655,7 +625,6 @@ vi.mock("../gateway/call.js", async (importOriginal) => ({
   callGateway: (opts: CallGatewayOptions) => callGateway(opts),
 }));
 
-// These cases simulate a ready Gateway; no listener is started for HTTP startup probes.
 vi.mock("./daemon-cli/restart-health-probe.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./daemon-cli/restart-health-probe.js")>()),
   readGatewayStartupPhase: vi.fn(async () => undefined),
@@ -679,7 +648,6 @@ vi.mock("./daemon-cli/restart-health.js", async (importOriginal) => {
   };
 });
 
-// Mock doctor (heavy module; should not run in unit tests)
 vi.mock("../commands/doctor.js", () => ({
   doctorCommand: vi.fn(),
 }));
@@ -695,7 +663,6 @@ vi.mock("./completion-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./completion-runtime.js")>()),
   installCompletion: (...args: unknown[]) => installCompletion(...args),
 }));
-// Mock the daemon-cli module
 vi.mock("./daemon-cli.js", () => ({
   runDaemonInstall: mockedRunDaemonInstall,
   runDaemonRestart: vi.fn(),
@@ -705,7 +672,6 @@ vi.mock("./daemon-cli/install.js", async (importOriginal) => ({
   runDaemonInstall: mockedRunDaemonInstall,
 }));
 
-// Mock the runtime
 vi.mock("../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: runtimeCapture,
@@ -716,7 +682,7 @@ vi.mock("../commands/triage-failure.js", () => ({ triageAfterFailure }));
 export {
   commandTransport,
   managedUpdateHandoff,
-  candidateValidation,
+  candidateCheck,
   retainUpdateRuntime,
   systemdPolicy,
   sourceRuntimeCompletion,

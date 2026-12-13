@@ -77,7 +77,6 @@ async function readAsset(
     if (!file || file.missing) {
       return "not_found";
     }
-    // Repository inspection supplies bounded previews, not an unrestricted raw-file transport.
     const previewMaxBytes = Math.min(maxBytes, WORKSPACE_PREVIEW_MAX_BYTES);
     if (previewMaxBytes === 0 || (file.size !== undefined && file.size > previewMaxBytes)) {
       return "too_large";
@@ -124,7 +123,6 @@ export async function getSessionWorkspaceAssets(
   params: SessionWorkspaceAssetsParams,
 ): Promise<SessionsFilesAssetsResult> {
   const assets: SessionsFilesAssetsResult["assets"] = [];
-  // Base64 expansion and bounded reference metadata stay well below the 25 MiB frame limit.
   let remainingBytes = SESSIONS_FILES_ASSETS_MAX_TOTAL_BYTES;
   for (const ref of params.refs) {
     params.assertCurrent?.();

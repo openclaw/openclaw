@@ -1,5 +1,7 @@
 import { note } from "../../packages/terminal-core/src/note.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { readRetiredDeferredUpdateWarnings } from "../infra/deferred-update-warnings.js";
+import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
@@ -19,7 +21,6 @@ export async function noteStaleUpdateRuns(
 ): Promise<void> {
   const warnings = new Set<string>();
   const reportReconciliationError = (error: unknown) => {
-    // An unsettled child may still hold source state; mutations must wait for its owner.
     if (hasCommandProcessCleanupError(error)) {
       throw error;
     }
@@ -35,7 +36,6 @@ export async function noteStaleUpdateRuns(
   }
   if (warnings.size && options.migrateState !== false) {
     try {
-      // Record outside the discovery snapshot, without bootstrapping or migrating state.
       await recordUpdateHistoryWarning([...warnings].join("\n"));
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
@@ -52,13 +52,15 @@ async function recordUpdateHistoryWarning(detail: string): Promise<void> {
     { executeSqliteQuerySync, executeSqliteQueryTakeFirstSync, getNodeSqliteKysely },
     { decodeRun },
     { encodeRun },
-    { updateRunLedgerSchema, upsertStep },
+    { updateRunLedgerSchema },
+    { upsertStep },
   ] = await Promise.all([
     import("../state/openclaw-state-db-existing-write.js"),
     import("../infra/kysely-sync.js"),
     import("../infra/update-run-read.kernel.js"),
     import("../infra/update-run-codec.js"),
     import("../infra/update-run-write.js"),
+    import("../infra/update-run-step-upsert.js"),
   ]);
   runExistingOpenClawStateWriteTransaction(
     ({ db }) => {
@@ -80,7 +82,6 @@ async function recordUpdateHistoryWarning(detail: string): Promise<void> {
         status: "completed",
         detail,
       });
-      // An observer's warning is not updater activity: preserve its heartbeat and step times.
       executeSqliteQuerySync(
         db,
         getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
@@ -101,20 +102,24 @@ async function inspectStaleUpdateRuns(
   const [
     { staleUpdateRunGuidance },
     { listUpdateRunsAsync },
-    { renderUpdateRunReport },
     { updateRunWarningMessages },
     { readInstalledUpdateCandidate, reconcileInterruptedUpdateRuns },
     { isAcknowledgedAbandonedUpdateRun },
     { readInterruptedUpdateCandidateAsync },
+    { readTrial },
   ] = await Promise.all([
     import("../infra/update-run-activity.js"),
     import("../infra/update-run-reader.js"),
-    import("../infra/update-run-report.js"),
     import("../infra/update-run-step.js"),
     import("../infra/update-run-interruption.js"),
     import("../infra/update-run-record.js"),
     import("../infra/update-run-interruption-worker.js"),
+    import("../update/store.js"),
   ]);
+  const trial = await readTrial().catch(() => null);
+  if (trial?.phase === "rolled-back" && typeof trial.outcome?.reason === "string") {
+    note(sanitizeTerminalText(trial.outcome.reason), "Last Gateway update rollback");
+  }
   const discovered = await withArtifactPreservingStateReads(() =>
     withOpenClawStateDatabaseReadSnapshot(async () => {
       let candidate: UpdateRunRecord | undefined;
@@ -148,7 +153,6 @@ async function inspectStaleUpdateRuns(
     }
   }
   if (reconciled.length) {
-    // Reconciliation writes live state; notes must not use its discovery snapshot.
     active = await listUpdateRunsAsync({ active: true, limit: 100 });
     history = await listUpdateRunsAsync({ limit: 100 });
   }
@@ -181,7 +185,7 @@ async function inspectStaleUpdateRuns(
       (latest.reason === UPDATE_ACTIVATION_TIMEOUT_REASON ||
         UPDATE_ENVIRONMENT_FAILURE_REASONS.has(latest.reason))
     ) {
-      note(`Update ${latest.runId}: ${renderUpdateRunReport(latest).markdown}`, "Update history");
+      note(`Update ${latest.runId}: ${renderUpdateRunSummary(latest)}`, "Update history");
     }
     const retiredWarnings = await readRetiredDeferredUpdateWarnings(
       latest.steps.map((step) => step.detail),

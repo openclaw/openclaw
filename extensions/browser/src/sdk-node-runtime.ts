@@ -6,7 +6,6 @@ import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
 const requestBudget = new AsyncLocalStorage<{ pause: () => () => void }>();
 
-/** Startup is shared service work; only the requesting wait belongs to this deadline. */
 export async function waitForBrowserStartup<T>(work: () => Promise<T>): Promise<T> {
   const resume = requestBudget.getStore()?.pause();
   try {
@@ -37,15 +36,12 @@ export async function withTimeout<T>(
   let paused = 0;
   let finished = false;
   const expire = () => {
-    // Timeout wins even when work resolves from its abort listener.
     timeout.reject(error);
     controller.abort(error);
   };
   const arm = () => {
     startedAt = performance.now();
-    const timer = setTimeout(expire, remaining);
-    timer.unref?.();
-    return timer;
+    return setTimeout(expire, remaining).unref();
   };
   let timer = arm();
   const signal = upstreamSignal

@@ -1,4 +1,3 @@
-// Skill test helpers build canonical skill fixtures for unit tests.
 import { createSyntheticSourceInfo, type Skill } from "../loading/skill-contract.js";
 import type { SkillEntry } from "../types.js";
 

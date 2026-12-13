@@ -1,10 +1,14 @@
 import type { ModelDecisionCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
-import type { DecisionReasoning } from "./execution-types.js";
+import type { DecisionReasoning } from "./input-types.js";
 import type { DecisionBatchV2 } from "./types-v2.js";
 
-/** Match admitted evidence against the selected route without collecting more context. */
+type DecisionInputCapabilities = Pick<
+  ModelDecisionCapabilities,
+  "input" | "questions" | "reasoning" | "limits"
+>;
+
 export function supportsDecisionInput(
-  capability: ModelDecisionCapabilities | undefined,
+  capability: DecisionInputCapabilities | undefined,
   batch: DecisionBatchV2,
   reasoning: DecisionReasoning | undefined,
 ): boolean {

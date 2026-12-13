@@ -1,15 +1,13 @@
-// Reads PID-reuse-safe Windows process start identities without workspace imports.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { resolveDiagnosticProcessEnv, resolveEnvironmentValue } from "./process-env.ts";
 
 const DEFAULT_TIMEOUT_MS = 5_000;
-const DEFAULT_PROCESS_START_TIMEOUT_MS = 10_000;
+export const WINDOWS_PROCESS_START_TIMEOUT_MS = 10_000;
 const DEFAULT_WINDOWS_SYSTEM_ROOT = "C:\\Windows";
 declare const SEALED_RUNTIME_BUILD: boolean;
 function readNativeProcessStartTime(pid: number): number | null | undefined {
-  // Sealed updater helpers cannot load modules from the installation being replaced.
   if (
     process.platform !== "win32" ||
     (typeof SEALED_RUNTIME_BUILD === "boolean" && SEALED_RUNTIME_BUILD)
@@ -22,6 +20,10 @@ function readNativeProcessStartTime(pid: number): number | null | undefined {
   } catch {
     return undefined;
   }
+}
+
+export function isWindowsProcessDefinitelyExited(pid: number): boolean {
+  return readNativeProcessStartTime(pid) === null;
 }
 
 function windowsSystemRoot(env: NodeJS.ProcessEnv): string {
@@ -94,23 +96,20 @@ function parseWindowsProcessStartTime(raw: Buffer | string): number | null {
   return localTimeMs - offsetMs;
 }
 
-/** Read a stable Windows process creation time for lock-owner identity checks. */
 export function readWindowsProcessStartTimeSync(
   pid: number,
-  timeoutMs = DEFAULT_PROCESS_START_TIMEOUT_MS,
+  timeoutMs = WINDOWS_PROCESS_START_TIMEOUT_MS,
   env: NodeJS.ProcessEnv = process.env,
 ): number | null {
   if (!Number.isInteger(pid) || pid <= 0 || pid > 0xffff_ffff) {
     return null;
   }
-  // Preserve both former 5s attempts inside one deadline. Explicit callers
-  // still keep their smaller end-to-end budget.
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   const nativeStartTime = readNativeProcessStartTime(pid);
   if (nativeStartTime !== undefined) {
     return nativeStartTime;
   }
-  const powershellBudgetMs = deadline - Date.now();
+  const powershellBudgetMs = Math.ceil(deadline - performance.now());
   if (powershellBudgetMs <= 0) {
     return null;
   }
@@ -120,8 +119,6 @@ export function readWindowsProcessStartTimeSync(
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      // Read the kernel timestamp without CIM module discovery consuming the
-      // caller's short ownership-query budget. Dispose the opened process handle.
       `$process = [System.Diagnostics.Process]::GetProcessById(${pid}); try { [Console]::Out.Write($process.StartTime.ToUniversalTime().ToString("o")) } finally { $process.Dispose() }`,
     ],
     {
@@ -137,7 +134,7 @@ export function readWindowsProcessStartTimeSync(
       return startTime;
     }
   }
-  const remainingMs = deadline - Date.now();
+  const remainingMs = Math.ceil(deadline - performance.now());
   if (remainingMs <= 0) {
     return null;
   }

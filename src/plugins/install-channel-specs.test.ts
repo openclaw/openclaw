@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { fetchClawHubPackageDetail } from "../infra/clawhub-packages.js";
 import { resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
 import { resolveNpmIntegrityDriftWithDefaultMessage } from "../infra/npm-integrity.js";
 import {
@@ -8,9 +9,19 @@ import {
 } from "./install-channel-specs.js";
 
 vi.mock("../infra/install-source-utils.js", () => ({ resolveNpmSpecMetadata: vi.fn() }));
+vi.mock("../infra/clawhub-packages.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clawhub-packages.js")>()),
+  fetchClawHubPackageDetail: vi.fn(),
+}));
 beforeEach(() => {
   vi.mocked(resolveNpmSpecMetadata).mockReset();
+  vi.mocked(fetchClawHubPackageDetail).mockReset().mockRejectedValue(new Error("offline"));
 });
+function clawHubTags(tags: Record<string, string>) {
+  vi.mocked(fetchClawHubPackageDetail).mockResolvedValue({
+    package: { tags, latestVersion: tags.latest },
+  } as Awaited<ReturnType<typeof fetchClawHubPackageDetail>>);
+}
 
 const npmName = "@openclaw/codex";
 const clawHubName = "@openclaw/discord";
@@ -85,6 +96,7 @@ it.each([
   [npmName + "@2026.6.33", "beta", npmName, "2026.8.1-beta.3"],
   [npmName + "@next", "beta", npmName, "2026.8.1-beta.3"],
   [npmName + "@^2026.6.0", "beta", npmName, "2026.8.1-beta.3"],
+  [npmName + "@^2026.6.0", "stable", npmName, "2026.8.1"],
   ["@acme/discord", "extended-stable", clawHubName, "2026.7.33"],
 ] as const)(
   "preserves explicit or third-party %s on %s",
@@ -105,6 +117,7 @@ it.each([
   ["2026.9.1-beta.1", "2026.9.2", "2026.9.2", "latest", "tag-behind-latest"],
   ["2026.9.3-beta.1", "2026.9.2", "2026.9.3-beta.1", "beta", undefined],
   ["2026.9.2", "2026.9.2", "2026.9.2", "beta", undefined],
+  ["2026.9.2", "2026.9.2-1", "2026.9.2-1", "latest", "tag-behind-latest"],
   [null, "2026.9.2", "2026.9.2", "latest", undefined],
   ["2026.9.3-beta.1", null, "2026.9.3-beta.1", "beta", undefined],
 ] as const)(
@@ -163,7 +176,7 @@ it.each([
   ["extended-stable", false, false, false, undefined, undefined, false],
 ] as const)(
   "ClawHub %s (bound=%s, preferCore=%s, official=%s, selector=%s) -> %s",
-  (
+  async (
     updateChannel,
     versionBoundToCore,
     preferCoreVersion,
@@ -175,7 +188,7 @@ it.each([
     for (const suffix of selector ? [selector] : [undefined, "latest"]) {
       const spec = suffix ? clawSpec + "@" + suffix : clawSpec;
       const installSpec = expected ? clawSpec + "@" + expected : spec;
-      expect(
+      await expect(
         resolveClawHubInstallSpecsForUpdateChannel({
           spec,
           updateChannel,
@@ -184,7 +197,7 @@ it.each([
           officialPackageName: official ? clawHubName : undefined,
           coreVersion: "2026.7.33",
         }),
-      ).toEqual({
+      ).resolves.toEqual({
         installSpec,
         recordSpec: spec,
         ...(fallback ? { fallbackSpec: spec, fallbackLabel: installSpec } : {}),
@@ -192,3 +205,25 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["a newer latest", { beta: "2026.7.33-beta.3", latest: "2026.7.33" }, false],
+  ["an older latest", { beta: "2026.8.1-beta.1", latest: "2026.7.33" }, true],
+  ["no beta release", { latest: "2026.7.33" }, false],
+])("ClawHub beta channel with %s installs the newer release", async (_case, tags, beta) => {
+  clawHubTags(tags);
+  for (const spec of [clawSpec, clawSpec + "@latest"]) {
+    expect(
+      await resolveClawHubInstallSpecsForUpdateChannel({ spec, updateChannel: "beta" }),
+    ).toEqual(
+      beta
+        ? {
+            installSpec: clawSpec + "@beta",
+            recordSpec: spec,
+            fallbackSpec: spec,
+            fallbackLabel: clawSpec + "@beta",
+          }
+        : { installSpec: spec, recordSpec: spec },
+    );
+  }
+});

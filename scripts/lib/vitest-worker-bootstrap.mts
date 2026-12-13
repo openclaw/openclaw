@@ -1,14 +1,17 @@
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { installVitestWorkerDescriptor } from "./vitest-worker-descriptor.mts";
 
-// Private argv keeps the generation out of config hashes and inherited Node
-// preloads. The project runner or Vitest still parses its original CLI arguments.
 if (import.meta.main) {
   void (async () => {
     try {
       const [directory, ...args] = process.argv.slice(2);
-      const preset = args[0] === "--worker-preset=runtime" ? "runtime" : "full";
-      if (preset === "runtime") {
+      const preset =
+        args[0] === "--worker-preset=tooling"
+          ? "tooling"
+          : args[0] === "--worker-preset=runtime"
+            ? "runtime"
+            : "full";
+      if (preset !== "full") {
         args.shift();
       }
       const cli = args.shift();

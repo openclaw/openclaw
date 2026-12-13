@@ -1,9 +1,8 @@
-// Combines configured agents and existing on-disk agent state for lightweight UI use.
 import fs from "node:fs/promises";
 import path from "node:path";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
 import { listAgentEntries, tryResolveDefaultAgentId } from "../agents/agent-scope.js";
+import { resolveAgentEntryDisplayName } from "../agents/identity.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { SessionScope } from "../config/sessions.js";
@@ -69,7 +68,6 @@ export function resolveGatewayAgentSelectionState(cfg: OpenClawConfig): GatewayA
   };
 }
 
-/** Lists gateway-visible agents with canonical membership, ordering, and semantic kind. */
 export async function listGatewayAgentsBasic(
   cfg: OpenClawConfig,
   signal?: AbortSignal,
@@ -93,9 +91,7 @@ export async function listGatewayAgentsBasic(
       continue;
     }
     const id = normalizeAgentId(entry.id);
-    const configuredName = normalizeOptionalString(entry.name);
-    const identityName = normalizeOptionalString(entry.identity?.name);
-    configuredById.set(id, configuredName ?? identityName);
+    configuredById.set(id, resolveAgentEntryDisplayName(entry));
   }
 
   const allowedIds = configuredById.size > 0 ? new Set(listGatewayOwnedAgentIds(cfg)) : null;
@@ -115,15 +111,19 @@ export async function listGatewayAgentsBasic(
     getPreparedAgentDeletionDiscovery(resolveOpenClawStateSqlitePath()) ??
     (await prepareAgentDatabaseDeletionSnapshotRead({}, "runtime-discovery", signal).read())
       .snapshot?.retainedDeletions;
-  const deletions =
+  const retained =
     disposition?.status === "present"
-      ? disposition.entries
+      ? disposition
       : disposition?.status === "unavailable"
-        ? disposition.known?.entries
+        ? disposition.known
         : undefined;
   signal?.throwIfAborted();
   const agents: GatewayAgentListRow[] = orderedIds
-    .filter((id) => !deletions?.some((entry) => entry.agentId === id))
+    .filter(
+      (id) =>
+        !retained?.entries.some((entry) => entry.agentId === id) &&
+        !retained?.held.some((entry) => entry.agentId === id),
+    )
     .map((id) => {
       const admissionRefusal = readAgentDatabaseAdmissionRefusal(id);
       const agent: GatewayAgentListRow = {

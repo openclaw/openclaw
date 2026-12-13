@@ -1,5 +1,9 @@
-/** Parses the JSON-with-comments syntax accepted by root model catalogs. */
-export function parseModelCatalogJson(input: string): unknown {
+export function parseModelCatalogJson(input: string, generated = false): unknown {
+  if (generated) {
+    try {
+      return JSON.parse(input) as unknown;
+    } catch {}
+  }
   const json = input
     .replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, (match) => (match[0] === '"' ? match : ""))
     .replace(

@@ -1,5 +1,4 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-/** Tests materializing MCP catalog tools into agent tool definitions and results. */
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { validateToolArguments } from "openclaw/plugin-sdk/llm";
@@ -7,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import type { McpCatalogTool, McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import { createCombinedSessionMcpRuntime } from "./agent-bundle-mcp-combined.js";
 import {
   catalogTool,
@@ -18,12 +18,7 @@ import {
   createBundleMcpToolRuntime,
   materializeBundleMcpToolsForRun,
 } from "./agent-bundle-mcp-materialize.js";
-import type {
-  BundleMcpToolRuntime,
-  McpCatalogTool,
-  McpToolCatalog,
-  SessionMcpRuntime,
-} from "./agent-bundle-mcp-types.js";
+import type { BundleMcpToolRuntime, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import { getMcpAppViewLease } from "./mcp-ui-resource.js";
 import { testing as mcpUiResourceTesting } from "./mcp-ui-resource.test-support.js";
@@ -146,7 +141,6 @@ describe("createBundleMcpToolRuntime", () => {
       });
       const materialized = await materializeBundleMcpToolsForRun({ runtime });
       if (disposing) {
-        // The physical failure predates both final callers' cleanup contexts.
         await runtime.dispose();
         await runtime.dispose();
         expect(failingCleanup).toHaveBeenCalledOnce();
@@ -314,7 +308,10 @@ describe("createBundleMcpToolRuntime", () => {
         },
       ],
     });
-    const materialized = await materializeBundleMcpToolsForRun({ runtime: sessionRuntime });
+    const materialized = await materializeBundleMcpToolsForRun({
+      runtime: sessionRuntime,
+      reservedToolNames: ["demo__show"],
+    });
     materialized.restrictAppTools?.(materialized.tools);
 
     const result = await firstTool(materialized).execute("call-1", {}, undefined, undefined);
@@ -334,12 +331,12 @@ describe("createBundleMcpToolRuntime", () => {
     });
     const viewId = (result.details as { mcpAppPreview?: { mcpApp?: { viewId?: string } } })
       .mcpAppPreview?.mcpApp?.viewId;
-    expect(
-      getMcpAppViewLease(
-        expectDefined(viewId, "MCP App preview view id test invariant"),
-        sessionRuntime,
-      )?.allowedAppToolNames,
-    ).toEqual(new Set(["show"]));
+    const view = getMcpAppViewLease(
+      expectDefined(viewId, "MCP App preview view id test invariant"),
+      sessionRuntime,
+    );
+    expect(view?.allowedAppToolNames).toEqual(new Set(["show"]));
+    expect(view?.appToolPolicyNames).toEqual(new Map([["show", "demo__show-2"]]));
   });
 
   it("carries server instructions onto resource and prompt utility tools", () => {
@@ -386,9 +383,6 @@ describe("createBundleMcpToolRuntime", () => {
   });
 
   it("coerces resource, audio, and malformed image blocks while preserving text and images", async () => {
-    // resource_link/resource/audio blocks have no base64 image source; if they
-    // leaked into the provider image branch Anthropic would 400 on an image with
-    // undefined data/media_type and poison the whole session history (#90710).
     const result = await executeMcpToolResult({
       content: [
         { type: "text", text: "intro" },
@@ -413,7 +407,6 @@ describe("createBundleMcpToolRuntime", () => {
         },
         { type: "audio", data: "AAAA", mimeType: "audio/mpeg" },
         { type: "image", data: "iVBOR", mimeType: "image/png" },
-        // Malformed images must not leak into the provider image branch either.
         { type: "image" } as unknown as CallToolResult["content"][number],
       ],
       isError: false,
@@ -429,15 +422,6 @@ describe("createBundleMcpToolRuntime", () => {
       { type: "image", data: "iVBOR", mimeType: "image/png" },
       { type: "text", text: JSON.stringify({ type: "image" }) },
     ]);
-  });
-
-  it("disambiguates bundle MCP tools that collide with existing tool names", async () => {
-    const runtime = await materializeBundleMcpToolsForRun({
-      runtime: makeToolRuntime(),
-      reservedToolNames: ["bundleProbe__bundle_probe"],
-    });
-
-    expect(runtime.tools.map((tool) => tool.name)).toEqual(["bundleProbe__bundle_probe-2"]);
   });
 
   it("reuses one-shot reserved names for App-only policy projections", async () => {

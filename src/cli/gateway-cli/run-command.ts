@@ -1,4 +1,3 @@
-// Gateway run command option registration and lazy handoff to runtime startup.
 import { Option, type Command } from "commander";
 import type { StartupConfigPreflightOptions } from "../../commands/startup-config-preflight.js";
 import {
@@ -115,19 +114,21 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
       const resolved = resolveGatewayRunOptions(opts, command);
       const { withAgentDatabaseStartupAdmission } =
         await import("../../state/agent-database-startup.js");
+      const { withLiveStateReads } = await import("../../state/artifact-preserving-state-reads.js");
       return withAgentDatabaseStartupAdmission(
-        async () => {
-          try {
-            await hooks.beforeRun?.(resolved);
-            const { runGatewayCommand } = await import("./run.js");
-            await runGatewayCommand(resolved, getGatewayRunRuntimeHooks());
-          } catch (error) {
-            const { handleGatewayStartupMaintenance } = await import("./startup-maintenance.js");
-            if (!(await handleGatewayStartupMaintenance(error))) {
-              throw error;
+        () =>
+          withLiveStateReads(async () => {
+            try {
+              await hooks.beforeRun?.(resolved);
+              const { runGatewayCommand } = await import("./run.js");
+              await runGatewayCommand(resolved, getGatewayRunRuntimeHooks());
+            } catch (error) {
+              const { handleGatewayStartupMaintenance } = await import("./startup-maintenance.js");
+              if (!(await handleGatewayStartupMaintenance(error))) {
+                throw error;
+              }
             }
-          }
-        },
+          }),
         { deferInspections: !resolved.updateCanary },
       );
     });

@@ -1,8 +1,3 @@
-/**
- * Compact tool error summary types.
- *
- * Stores failure metadata used by transcripts, retry behavior, and mutation recovery logic.
- */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 
 export type ProcessTerminalDiagnostic = {
@@ -19,7 +14,9 @@ export type ProcessTerminalDiagnostic = {
 
 export type ToolErrorSummary = {
   toolName: string;
+  dispatchedToolName?: string;
   executionStarted?: boolean;
+  unknownTool?: true;
   meta?: string;
   errorCode?: string;
   error?: string;
@@ -32,9 +29,8 @@ export type ToolErrorSummary = {
     | { kind: "timeout"; timeoutMs: number; partialResults?: number };
 };
 
-const EXEC_LIKE_TOOL_NAMES = new Set(["exec", "bash"]);
+const EXEC_LIKE_TOOL_NAMES = new Set(["exec", "bash", "node_exec", "gateway_exec", "sandbox_exec"]);
 
-/** Detects shell-execution tools that share retry and mutation semantics. */
 export function isExecLikeToolName(toolName: string): boolean {
   return EXEC_LIKE_TOOL_NAMES.has(normalizeOptionalLowercaseString(toolName) ?? "");
 }
@@ -45,7 +41,6 @@ export function hasTerminalControlCharacter(value: string): boolean {
   return /\p{Cc}/u.test(value);
 }
 
-/** Accepts only the compact single-line diagnostic produced below. */
 export function readToolValidationErrorSummary(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;
@@ -61,7 +56,6 @@ export function readToolValidationErrorSummary(value: unknown): string | undefin
   return summary;
 }
 
-/** Builds a static diagnostic from typed pre-execution validation provenance. */
 export function createToolValidationErrorSummary(toolName: string): string | undefined {
   if (hasTerminalControlCharacter(toolName)) {
     return undefined;
@@ -75,35 +69,6 @@ export function createToolValidationErrorSummary(toolName: string): string | und
   );
 }
 
-/**
- * Returns only a boundary-prepared validation summary. Raw validator messages
- * stay private because paths and custom messages can contain model input.
- */
 export function summarizeToolValidationError(summary: ToolErrorSummary): string | undefined {
   return readToolValidationErrorSummary(summary.validationErrorSummary);
-}
-
-/** Class-only diagnostics: never carry arguments, validator text or service output. */
-export function createRepeatedToolErrorMessages(
-  toolName: string,
-  errorClass: "invalid arguments" | "unknown tool" | "tool error",
-): { reason: string; recoveryMessage: string } {
-  const label = /^[A-Za-z0-9_.-]{1,64}$/.test(toolName) ? toolName : "tool";
-  const failure = `the same ${label} call failed 3 times (${errorClass}).`;
-  return {
-    reason: `OpenClaw stopped this turn: ${failure} Check the tool inputs or service, then use a changed request.`,
-    recoveryMessage: `Tool-loop recovery: ${failure} Check the tool inputs or service before choosing a changed request.`,
-  };
-}
-
-/** Accept only the bounded class-only template, not arbitrary provider error text. */
-export function readRepeatedToolErrorSummary(value: unknown): string | undefined {
-  return typeof value === "string" &&
-    value.length <= 240 &&
-    !hasTerminalControlCharacter(value) &&
-    /^OpenClaw stopped this turn: the same [A-Za-z0-9_.-]{1,64} call failed 3 times \((?:invalid arguments|unknown tool|tool error)\)\. Check the tool inputs or service, then use a changed request\.$/.test(
-      value,
-    )
-    ? value
-    : undefined;
 }

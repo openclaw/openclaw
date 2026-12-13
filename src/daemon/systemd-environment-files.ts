@@ -16,6 +16,7 @@ export type SystemdEnvironmentFileSpec = [pathname: string, optional: boolean];
 export type SystemdEnvironmentFilesParams = {
   environmentFileSpecs: SystemdEnvironmentFileSpec[];
   failOnUnavailable?: boolean;
+  onUnavailable?: () => void;
 };
 
 export function expandSystemdSpecifier(input: string, env: GatewayServiceEnv): string {
@@ -30,7 +31,6 @@ export function parseSystemdEnvironmentFileSpec(
 ): SystemdEnvironmentFileSpec | undefined {
   const optional = value.startsWith("-");
   const pathname = expandSystemdSpecifier(optional ? value.slice(1) : value, env);
-  // Native systemd ignores relative declarations rather than resolving them beside the unit.
   return path.posix.isAbsolute(pathname) ? [pathname, optional] : undefined;
 }
 
@@ -48,8 +48,6 @@ async function expandSystemdEnvironmentFilePattern(pattern: string): Promise<str
   if (parts.every((part) => typeof part === "string")) {
     return [parts.join("/")];
   }
-  // Node's fs.glob treats backslashes as separators. Match the parsed POSIX
-  // components instead, preserving escaped literals and symlink-sensitive parent segments.
   let pathnames = ["/"];
   for (const part of parts.slice(1)) {
     const matches: string[] = [];
@@ -83,7 +81,6 @@ async function expandSystemdEnvironmentFilePattern(pattern: string): Promise<str
 }
 
 function serializeSystemdEnvironmentFileValue(value: string): string {
-  // Quote only systemd's supported escapes so credential bytes survive EnvironmentFile parsing.
   if (!/[\s\\'"`$]/u.test(value)) {
     return value;
   }
@@ -123,7 +120,6 @@ export async function readSystemdEnvironmentFile(pathname: string) {
       | "double-quoted"
       | "double-quoted-escape";
 
-    // Match systemd parse_env_file_internal: closing quotes return to pre ("foo"bar -> foobar).
     let state: ParseState = "pre";
     let decoded = "";
     let literalDollar = false;
@@ -198,6 +194,9 @@ export async function resolveSystemdEnvironmentFiles(
 ): Promise<Record<string, string>> {
   const resolved: Record<string, string> = {};
   const failIfUnavailable = (error: unknown, optional: boolean) => {
+    if (!optional || !hasErrnoCode(error, "ENOENT")) {
+      params.onUnavailable?.();
+    }
     if (params.failOnUnavailable && !optional) {
       throw error;
     }
@@ -211,15 +210,14 @@ export async function resolveSystemdEnvironmentFiles(
       continue;
     }
     pathnames.sort();
-    if (params.failOnUnavailable && !optional && pathnames.length === 0) {
-      throw new Error("Missing systemd environment file");
+    if (!optional && pathnames.length === 0) {
+      failIfUnavailable(new Error("Missing systemd environment file"), optional);
     }
     for (const filePath of pathnames) {
       try {
         Object.assign(resolved, (await readSystemdEnvironmentFile(filePath)).environment);
       } catch (error) {
         failIfUnavailable(error, optional);
-        // Diagnostics skip unavailable files, including non-optional ones.
         continue;
       }
     }
@@ -237,7 +235,14 @@ type SystemdCommandSnapshotParams = SystemdEnvironmentFilesParams & {
 export async function buildSystemdCommandSnapshot(
   params: SystemdCommandSnapshotParams,
 ): Promise<GatewayServiceCommandSnapshot> {
-  const fileEnvironment = await resolveSystemdEnvironmentFiles(params);
+  let stateIdentityUnverified = false;
+  const fileEnvironment = await resolveSystemdEnvironmentFiles({
+    ...params,
+    onUnavailable: () => {
+      stateIdentityUnverified = true;
+      params.onUnavailable?.();
+    },
+  });
   const environment = { ...params.inlineEnvironment, ...fileEnvironment };
   const environmentValueSources: Record<string, GatewayServiceEnvironmentValueSource> =
     Object.fromEntries(Object.keys(params.inlineEnvironment).map((key) => [key, "inline"]));
@@ -258,5 +263,6 @@ export async function buildSystemdCommandSnapshot(
     programArguments: params.programArguments,
     ...(params.workingDirectory ? { workingDirectory: params.workingDirectory } : {}),
     ...(Object.keys(environment).length > 0 ? { environment, environmentValueSources } : {}),
+    ...(stateIdentityUnverified ? { stateIdentityUnverified: true } : {}),
   };
 }

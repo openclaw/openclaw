@@ -3,14 +3,14 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
+import { projectProgressCardRuntime } from "./chat-progress-card-runtime.ts";
 import {
   handoffSessionLinks,
   listResumedHandoffSessions,
   listSubagents,
-  projectProgressCardRuntime,
   projectSubagentStatus,
 } from "./chat-subagent-wait.ts";
-import { UnplacedSubagentWait } from "./components/chat-message-stream-view.tsx";
+import { ChatHandoffResume } from "./components/chat-handoff-sessions.tsx";
 import {
   SubagentActivity,
   type SubagentActivityProps,
@@ -71,6 +71,7 @@ const parent: GatewaySessionRow = {
   kind: "direct",
   hasActiveRun: false,
   hasActiveSubagentRun: true,
+  yieldWaitReasons: ["children"],
   startedAt: 1_000,
   endedAt: 2_000,
 };
@@ -205,7 +206,13 @@ describe("chat waiting on subagents", () => {
     ["idle parent", parent, false, true],
     ["local run", parent, true, false],
     ["row's own run", { ...parent, hasActiveRun: true }, false, false],
-    ["settled children", { ...parent, hasActiveSubagentRun: false }, false, false],
+    ["busy children without a yield", { ...parent, yieldWaitReasons: undefined }, false, false],
+    [
+      "settled children",
+      { ...parent, hasActiveSubagentRun: false, yieldWaitReasons: undefined },
+      false,
+      false,
+    ],
     ["yielded parent", { ...parent, status: "running", activeRunIds: [] }, false, true],
   ])("%s", (_name, session, ownRunActive, waiting) => {
     const result = status({ selectedSession: session, runActive: ownRunActive }).wait;
@@ -227,50 +234,29 @@ describe("chat waiting on subagents", () => {
     expect(derive()).toMatchObject({ runningCount: 0, sessions: [] });
     const summarize = (childRows: GatewaySessionRow[]) => derive(childRows)?.runningCount;
     expect(summarize([child, { ...child, key: "agent:main:subagent:other" }])).toBe(2);
-    // A child that handed off to its own subagents is unfinished.
     const delegating = { ...child, key: "agent:main:subagent:yielded", hasActiveRun: false };
     expect(summarize([child, { ...delegating, hasActiveSubagentRun: true }])).toBe(2);
-    expect(derive([{ ...child, spawnedBy: "agent:main:other" }])).toBeNull();
-    expect(derive([{ ...child, hasActiveRun: false }])).toBeNull();
+    expect(derive([{ ...child, spawnedBy: "agent:main:other" }])).toMatchObject({
+      runningCount: 0,
+    });
+    expect(derive([{ ...child, hasActiveRun: false }])).toMatchObject({ runningCount: 0 });
     expect(
       summarize([child, { ...child, key: "agent:main:grandchild", spawnedBy: child.key }]),
     ).toBe(1);
-    // A paused child keeps the wait open, uncounted, once the child query is complete.
     const done = { ...child, hasActiveRun: false, status: "done" as const, endedAt: 1_500 };
     const paused = [{ ...done, subagentRunState: "paused" as const }];
     const settled = { ...parent, hasActiveSubagentRun: false };
     const idle = (subagentSessions: GatewaySessionRow[], subagentSessionsPending = false) =>
       status({ selectedSession: settled, subagentSessions, subagentSessionsPending }).wait;
     expect([idle(paused)?.pausedOnly, idle(paused)?.pausedNote]).toEqual([true, undefined]);
-    // The clock follows execution, not the attention label shown on a row.
     const agentStatus = { note: "Pick one", attention: "hand" as const, expiresAt: 9e15 };
     expect(idle([{ ...paused[0]!, agentStatus }])?.pausedOnly).toBe(true);
     const mixed = status({ subagentSessions: [...paused, { ...child, agentStatus }] }).wait;
     expect([mixed?.runningCount, mixed?.pausedOnly]).toEqual([1, undefined]);
-    // After the parent resumes, paused children alone read as a note.
-    const resumed = { ...settled, startedAt: 3_000, endedAt: 4_000 };
-    expect(status({ selectedSession: resumed, subagentSessions: paused }).wait?.pausedNote).toBe(
-      true,
-    );
-    expect([idle([done]), idle(paused, true)]).toEqual([null, null]);
-  });
-
-  it("counts child sessions that are not subagents apart and names them on the wait", () => {
-    const session = { ...child, key: "agent:main:dashboard:opened", label: "Opened session" };
-    const derive = (rows: GatewaySessionRow[]) => status({ subagentSessions: rows }).wait;
-    expect(derive([session])).toEqual({
-      startedAt: 2_000,
-      runId: "parent-run",
-      runningCount: 0,
-      sessionCount: 1,
-      sessions: [{ key: session.key, label: "Opened session", status: "running" }],
-    });
-    const acp = { ...child, key: "agent:main:acp:coder", label: "Coder" };
-    expect(derive([acp])).toMatchObject({ runningCount: 1 });
-    expect(derive([child, session])).toMatchObject({
-      runningCount: 1,
-      sessionCount: 1,
-    });
+    const resumed = { ...settled, yieldWaitReasons: undefined, startedAt: 3_000, endedAt: 4_000 };
+    expect(status({ selectedSession: resumed, subagentSessions: paused }).wait).toBeNull();
+    expect(idle([done])).toMatchObject({ runningCount: 0 });
+    expect(idle(paused, true)).toMatchObject({ runningCount: 0, sessions: [] });
   });
 
   it.each([2_500, 1_500])("uses lifecycle end %i, not a later transcript timestamp", (endedAt) => {
@@ -287,19 +273,19 @@ describe("chat waiting on subagents", () => {
     expect(project({ ...parent, endedAt: 2_500 }, messages).wait?.startedAt).toBe(2_500);
     const resumed = { ...parent, startedAt: 3_000, endedAt: undefined, hasActiveRun: true };
     expect(project(resumed, messages).wait).toBeNull();
-    const settled = { ...resumed, hasActiveRun: false, endedAt: 4_000 };
+    const settled = {
+      ...resumed,
+      hasActiveRun: false,
+      yieldWaitReasons: undefined,
+      endedAt: 4_000,
+    };
     const history = [
       ...messages,
       { role: "assistant", runId: "announcement", timestamp: 3_900, content: "Worker continues." },
     ];
     for (const loaded of [history, []]) {
       const projection = project(settled, loaded);
-      expect(projection.wait).toEqual({
-        startedAt: 4_000,
-        runningCount: 0,
-        sessionCount: 1,
-        sessions: [{ key: dashboardChild.key, label: "Backend implementation", status: "running" }],
-      });
+      expect(projection.wait).toBeNull();
       expect(projection.placedWait).toBeUndefined();
     }
     expect(project(settled, history, []).wait).toBeNull();
@@ -317,58 +303,18 @@ describe("chat waiting on subagents", () => {
   });
 
   it.each([{ history: [] }, { history: messages }])(
-    "renders the recorded clock despite absent or earlier handoff: %j",
+    "shows the Gateway wait without placing it in an absent or earlier handoff: %j",
     ({ history }) => {
       const now = Date.UTC(2026, 9, 12, 20, 48);
       const wait = status({
         selectedSession: { ...parent, startedAt: now - 100_000, endedAt: now - 65_000 },
         messages: history,
         subagentSessionsHydrated: false,
-      }).wait;
-      expect(wait?.startedAt).toBe(now - 65_000);
-      if (!wait) {
-        throw new Error("Expected a settled parent wait");
-      }
-      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-      onTestFinished(() => clock.mockRestore());
-      const view = mountSolid(() =>
-        createComponent(UnplacedSubagentWait, {
-          sessionKey: parent.key,
-          wait,
-          options: { waitingSubagents: wait },
-        }),
-      );
-      onTestFinished(view.unmount);
-      flush();
-      expect(view.container.querySelector("openclaw-elapsed-time")?.textContent?.trim()).toBe(
-        "1m 5s",
-      );
+      });
+      expect(wait.wait).toMatchObject({ startedAt: now - 65_000, runningCount: 0 });
+      expect(wait.placedWait).toBeUndefined();
     },
   );
-
-  it("counts unfinished children beside the session's own work once the roster has loaded", () => {
-    const working = { ...parent, hasActiveRun: true };
-    const roster = [child, { ...child, key: "agent:main:subagent:other" }];
-    const count = (input: Partial<Parameters<typeof projectSubagentStatus>[0]> = {}) =>
-      status({
-        selectedSession: working,
-        subagentSessions: roster,
-        runWorking: true,
-        messages: [],
-        ...input,
-      }).running;
-    expect(count()).toBe(2);
-    expect(count({ subagentSessions: [{ ...child, hasActiveRun: false }] })).toBe(0);
-    expect(
-      count({ subagentSessions: [...roster, { ...child, key: "agent:main:dashboard:opened" }] }),
-    ).toBe(2);
-    expect(
-      count({ subagentSessions: [...roster, { ...child, key: "agent:main:acp:coder" }] }),
-    ).toBe(3);
-    expect(count({ subagentSessionsHydrated: false })).toBe(0);
-    expect(count({ selectedSession: { ...working, hasActiveSubagentRun: false } })).toBe(0);
-    expect(count({ selectedSession: undefined })).toBe(0);
-  });
 
   it("keeps an active parent's running count while a covering child read is pending", () => {
     const input = {
@@ -407,7 +353,7 @@ describe("chat waiting on subagents", () => {
   });
 
   it.each([false, true])(
-    "names the one session a wait is on in place of the working text (bubble mode: %s)",
+    "shows only the parent wait, with child details kept out of the transcript (bubble mode: %s)",
     (bubbleMode) => {
       const now = 66_500;
       vi.spyOn(Date, "now").mockReturnValue(now);
@@ -439,22 +385,13 @@ describe("chat waiting on subagents", () => {
       expect(
         container.querySelector("openclaw-working-phrase, details, .chat-subagent-activity"),
       ).toBeNull();
-      const line = container.querySelector(".chat-subagent-wait");
-      expect(line?.textContent?.replace(/\s+/gu, " ").trim()).toBe(
-        "Waiting on Backend implementation · 1m 5s",
-      );
-      expect(container.querySelector(".chat-working-indicator__subagents")).toBeNull();
-      expect(line?.querySelector("[aria-expanded]")).toBeNull();
-      const name = line?.querySelector<HTMLAnchorElement>("a");
-      expect(name?.getAttribute("href")).toBe("/chat/main/subagent/child");
-      name?.click();
-      expect(onOpenSessionLink).toHaveBeenCalledOnce();
+      expect(container.textContent?.trim()).toBe("Waiting for subagents");
+      expect(container.querySelector("a, openclaw-elapsed-time")).toBeNull();
+      expect(onOpenSessionLink).not.toHaveBeenCalled();
     },
   );
 
   it("names and links no child until the pane's own child query is complete", () => {
-    // Rows seeded from the sidebar can be a partial set: naming one would name
-    // the wrong session, so the wait keeps its unnamed status until hydration.
     const sibling = { ...child, key: "agent:main:subagent:sibling", label: "Sibling" };
     const onOpenSessionLink = vi.fn();
     const handoff = { yieldedAt: 2_000, resumedAt: 3_000 };
@@ -463,7 +400,6 @@ describe("chat waiting on subagents", () => {
       { subagentSessions: [child], subagentSessionsHydrated: true, subagentSessionsPending: true },
     ]) {
       const projection = status(roster);
-      // Neither counted nor named until the child query answers.
       expect(projection.wait).toMatchObject({ runningCount: 0, sessions: [] });
       expect(listResumedHandoffSessions(parent.key, roster, handoff)).toEqual([]);
       const container = document.createElement("div");
@@ -478,7 +414,6 @@ describe("chat waiting on subagents", () => {
       expect(container.querySelector(".chat-subagent-wait, a")).toBeNull();
       expect(container.textContent).not.toContain(child.label);
     }
-    // Once the child query answers, the complete set is named and linked.
     const complete = { subagentSessions: [child, sibling], subagentSessionsHydrated: true };
     expect(status(complete).wait?.sessions.map((session) => session.key)).toEqual([
       child.key,
@@ -508,10 +443,7 @@ describe("chat waiting on subagents", () => {
     const handoff = { yieldedAt: 2_000, resumedAt: 3_000 };
     const finished = { hasActiveRun: false, status: "done" as const };
     const during = { ...child, ...finished, createdAt: 1_000, startedAt: 1_000, endedAt: 2_500 };
-    // Created before the handoff and finished before it: not waited on.
     const before = { ...during, key: "agent:main:subagent:before", endedAt: 1_500 };
-    // The same kind of child, started again after the resume: its current run
-    // is later work, and the row keeps no record of the earlier one.
     const restarted = {
       ...child,
       key: "agent:main:subagent:restarted",
@@ -548,7 +480,6 @@ describe("chat waiting on subagents", () => {
         pathname: "/ui/dashboard/main/dashboard/docs",
       }),
     );
-    // Not in the pane's access-scoped child rows, or no way to open sessions here: text.
     expect(links?.("agent:main:subagent:unloaded")).toBeUndefined();
     expect(handoffSessionLinks({ subagentSessions: [child] })).toBeUndefined();
 
@@ -561,18 +492,25 @@ describe("chat waiting on subagents", () => {
         { key: "agent:main:subagent:unloaded", label: "Unloaded", status: "done" as const },
       ],
     };
-    mountWorkingIndicator(
-      container,
-      { kind: "reading-indicator", key: "parent-wait", startedAt: 5_000 },
-      { waitingSubagents: wait, sessionLinks: links },
+    const view = mountSolid(
+      () =>
+        createComponent(ChatHandoffResume, {
+          handoff: { runId: "parent-run", yieldedAt: 1_000, resumedAt: 2_000 },
+          sessions: wait.sessions,
+          links,
+        }),
+      { container },
     );
+    onTestFinished(view.unmount);
+    flush();
+    container.querySelector<HTMLButtonElement>("button")!.click();
+    flush();
     const [linked, plain] = container.querySelectorAll("li");
     const anchor = linked?.querySelector<HTMLAnchorElement>("a");
     expect(anchor?.getAttribute("href")).toBe("/ui/chat/main/subagent/child");
     expect(plain?.querySelector("a")).toBeNull();
     expect(plain?.querySelector("span")?.textContent).toBe("Unloaded");
     onOpenSessionLink.mockClear();
-    // Modified and middle clicks keep native link behavior for a new tab.
     for (const init of [{ metaKey: true }, { ctrlKey: true }, { button: 1 }]) {
       const event = new MouseEvent("click", { bubbles: true, cancelable: true, ...init });
       anchor?.dispatchEvent(event);
@@ -587,7 +525,7 @@ describe("chat waiting on subagents", () => {
     );
   });
 
-  it("lists several sessions with statuses in words, attention first, open until closed", () => {
+  it("keeps child status facts available to Details independently of the generic wait", () => {
     const now = 66_500;
     vi.spyOn(Date, "now").mockReturnValue(now);
     onTestFinished(() => {
@@ -604,9 +542,7 @@ describe("chat waiting on subagents", () => {
         agentStatus: { note: "Pick a merge method", attention: "hand", expiresAt: now + 60_000 },
       }),
       ended("dashboard:docs", "Docs", 4_000, { createdAt: 30 }),
-      // Paused before this handoff, still owing its task.
       ended("subagent:audit", "Audit", 1_200, { subagentRunState: "paused" }),
-      // Finished before this handoff: not what it waits on.
       ended("subagent:earlier", "Earlier", 1_500),
     ];
     const wait = status({ subagentSessions: rows }).wait;
@@ -621,68 +557,12 @@ describe("chat waiting on subagents", () => {
       { key: child.key, label: "Backend implementation", status: "running" },
       { key: "agent:main:dashboard:docs", label: "Docs", status: "done" },
     ]);
-    const container = document.createElement("div");
-    const update = mountWorkingIndicator(
-      container,
-      { kind: "reading-indicator", key: "parent-wait", startedAt: 5_000 },
-      { waitingSubagents: { ...wait!, startedAt: 1_500 } },
-    );
-    const toggle = container.querySelector<HTMLButtonElement>(".chat-subagent-wait__toggle");
-    expect(toggle?.textContent?.replace(/\s+/gu, " ").trim()).toBe(
-      "Waiting on 4 sessions · 1 needs your input · 1 paused · 1m 5s",
-    );
-    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
-    const list = container.querySelector(`#${toggle?.getAttribute("aria-controls")}`);
-    expect(
-      [...(list?.querySelectorAll("li") ?? [])].map((row) =>
-        row.textContent?.replace(/\s+/gu, " ").trim(),
-      ),
-    ).toEqual([
-      "Review Needs your input",
-      "Audit Paused",
-      "Backend implementation Running",
-      "Docs Done",
-    ]);
-    toggle?.click();
-    flush();
-    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector("li")).toBeNull();
-    // The clock follows the projection's execution facts, not row labels.
-    const [review, audit] = wait!.sessions;
-    const text = () => container.textContent?.replace(/\s+/gu, " ").trim();
-    update({ waitingSubagents: { ...wait!, startedAt: 1_500, sessions: [review!, audit!] } });
-    expect(text()).toBe("Waiting on 2 sessions · 1 needs your input · 1 paused · 1m 5s");
-    update({ waitingSubagents: { ...wait!, pausedOnly: true, sessions: [audit!] } });
-    expect(text()).toBe("Waiting on Audit · Paused");
-    update({ waitingSubagents: { ...wait!, pausedNote: true, sessions: [audit!] } });
-    expect(text()).toBe("Audit is paused");
-    update({ waitingSubagents: { ...wait!, pausedNote: true, sessions: [audit!, audit!] } });
-    expect(text()).toBe("2 sessions are paused");
-  });
-
-  it("makes the running count the way to the list when navigation is available", () => {
-    const container = document.createElement("div");
-    const onOpenSubagents = vi.fn();
-    const update = mountWorkingIndicator(container, {
-      kind: "reading-indicator",
-      key: "parent-count",
-      startedAt: 1_000,
-    });
-    const draw = (options: ChatWorkingIndicatorOptions) => update({ onOpenSubagents, ...options });
-    const control = () => container.querySelector<HTMLButtonElement>("button");
-    draw({ runningSubagents: 3 });
-    expect(control()?.textContent?.trim()).toBe("3 subagents running");
-    control()?.click();
-    expect(onOpenSubagents).toHaveBeenCalledOnce();
-    draw({ runningSubagents: 1, onOpenSubagents: undefined });
-    expect(container.textContent).toContain("1 subagent running");
-    expect(control()).toBeNull();
-    draw({ runningSubagents: 0 });
-    expect(container.querySelector(".chat-working-indicator__subagents")).toBeNull();
   });
 });
 
 it("counts only hydrated direct children and keeps current failures separate from saved progress", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(4000);
+  onTestFinished(() => now.mockRestore());
   const rows: GatewaySessionRow[] = [
     child,
     { ...child, key: "agent:main:queued", hasActiveRun: false, status: "queued" },
@@ -709,6 +589,7 @@ it("counts only hydrated direct children and keeps current failures separate fro
   expect(projectProgressCardRuntime(parent, roster, 2000)).toMatchObject({
     hasActiveSubagentRun: true,
     children: { running: 1, queued: 1, waiting: 1, failed: 1, stopped: 1 },
+    waitingOn: "Backend implementation",
     childError: "Backend implementation: Access denied",
   });
   expect(
@@ -721,6 +602,8 @@ it("counts only hydrated direct children and keeps current failures separate fro
 });
 
 it("counts an interrupted child as stopped only for its current progress snapshot", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(4000);
+  onTestFinished(() => now.mockRestore());
   const session = { ...parent, hasActiveSubagentRun: false };
   const roster = {
     subagentSessions: [
@@ -733,4 +616,9 @@ it("counts an interrupted child as stopped only for its current progress snapsho
     children: { running: 0, queued: 0, waiting: 0, failed: 0, stopped: 1 },
   });
   expect(projectProgressCardRuntime(session, roster, 3001).children?.stopped).toBe(0);
+  expect(
+    projectProgressCardRuntime({ ...session, startedAt: 3500 }, roster, 2000).children?.stopped,
+  ).toBe(0);
+  now.mockReturnValue(3000 + 30 * 60 * 60_000);
+  expect(projectProgressCardRuntime(session, roster, 2000).children?.stopped).toBe(0);
 });

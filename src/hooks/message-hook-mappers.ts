@@ -26,7 +26,7 @@ import type {
   MessageReceivedHookContext,
   MessageSentHookContext,
   MessageTranscribedHookContext,
-} from "./internal-hooks.js";
+} from "./internal-hook-types.js";
 import { projectMessageHookMediaFacts, type MessageHookMediaFact } from "./message-hook-media.js";
 
 type CanonicalSentMessageHookContext = MessageSentHookContext &
@@ -274,7 +274,6 @@ export function buildCanonicalSentMessageHookContext(
   };
 }
 
-/** Resolves the outbound hook target for a reply produced by an inbound channel turn. */
 export function resolveInboundReplyHookTarget(
   finalized: FinalizedMsgContext,
   hookCtx: CanonicalInboundMessageHookContext,
@@ -315,7 +314,6 @@ function assignTraceFields(
 function projectHookReplyFields(
   canonical: CanonicalInboundMessageHookContext | CanonicalSentMessageHookContext,
 ) {
-  // Sent contexts may omit reply fields; empty strings and false remain meaningful.
   return {
     ...("replyToId" in canonical && canonical.replyToId !== undefined
       ? { replyToId: canonical.replyToId }
@@ -379,7 +377,6 @@ function resolveInboundConversation(canonical: CanonicalInboundMessageHookContex
       })
     : undefined;
   if (pluginResolved === null) {
-    // A plugin-owned null is an explicit rejection, so generic parsing must not reclaim it.
     return {};
   }
   if (pluginResolved) {

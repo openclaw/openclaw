@@ -42,7 +42,7 @@ describe("Workshop discovery contract", () => {
           path.join(workspace, "skills"),
         ] as const;
         const config = {
-          plugins: { enabled: false },
+          plugins: { allow: ["skill-workshop"] },
           agents: { entries: { main: { agentDir } } },
           skills: { load: { watch: false, extraDirs: [roots[0]] } },
         };
@@ -72,7 +72,6 @@ describe("Workshop discovery contract", () => {
             expect(snapshot.prompt).not.toContain(`tier-${loser}-winner-${winner}`);
           }
         }
-        // P4: Absolute and home-compacted locations must resolve to the agent's Workshop skill.
         const location = snapshot.prompt.match(
           /<name>precedence-2<\/name>\s*<description>[^<]*<\/description>\s*<location>([^<]+)<\/location>/,
         )?.[1];
@@ -96,7 +95,7 @@ describe("Workshop discovery contract", () => {
         const root = path.join(agentDir, "workshop-skills");
         await writeSkill(root, "gateway-procedure", "Gateway-only procedure");
         const config = {
-          plugins: { enabled: false },
+          plugins: { allow: ["skill-workshop"] },
           agents: { entries: { main: { agentDir } } },
           skills: { load: { watch: false } },
         };

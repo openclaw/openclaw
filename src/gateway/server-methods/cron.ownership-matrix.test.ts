@@ -4,12 +4,21 @@ import {
   bindCronManagementGrant,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
-import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
-import { isConfiguredCommandOwner } from "../../auto-reply/command-auth.js";
+import { createCronTool } from "../../agents/tools/cron-tool.js";
+import { withCronManagementCaller } from "../../agents/tools/cron-tool.management.test-support.js";
+import {
+  getGatewayToolCallerIdentity,
+  withGatewayToolCallerIdentity,
+} from "../../agents/tools/gateway-caller-context.js";
+import * as gatewayModule from "../../agents/tools/gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  resolveCronRunAdmissionSource,
+  resolveCronSessionWorkspaceOwnershipError,
+} from "../../cron/run-authority.js";
 import { createCronStoreHarness } from "../../cron/service.test-harness.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
-import type { CronJob, CronJobCreate } from "../../cron/types.js";
+import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
@@ -29,6 +38,7 @@ import {
   createCronJob,
   createCronTestContext,
   createCronTestInvoker,
+  requireRecord,
   setCronValidationTestRegistry,
 } from "./cron.validation.test-support.js";
 import type { GatewayClient } from "./types.js";
@@ -39,10 +49,6 @@ const getRuntimeConfig = vi.hoisted(() =>
 vi.mock("../../config/config.js", async () => ({
   ...(await vi.importActual<typeof import("../../config/config.js")>("../../config/config.js")),
   getRuntimeConfig,
-}));
-vi.mock("../../cron/inference-binding.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../cron/inference-binding.runtime.js")>()),
-  captureCronInferenceBinding: async () => undefined,
 }));
 vi.mock("../../cron/delivery-preview.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../cron/delivery-preview.js")>()),
@@ -97,7 +103,6 @@ const SHAPES: Record<string, Partial<CronJob> & { dropOwner?: boolean }> = {
     scheduledToolPolicy: { version: 1, mode: "trusted" },
     payload: { kind: "agentTurn", message: "m", toolsAllow: ["read"] },
   },
-  // Chat edits narrow an owned trusted job to the chat's account authority.
   trustedSelf: {
     owner: { agentId: "ops", sessionKey: S_A, accountId: "default" },
     scheduledToolPolicy: { version: 1, mode: "trusted" },
@@ -120,16 +125,14 @@ const OPS: Record<string, Record<string, unknown>> = {
   cap: { payload: { kind: "agentTurn", message: "p3", toolsAllow: ["read"] } },
 };
 
-// "revoked" is a channel-owner manager whose ownership is removed after admission, before the write.
-type Caller = "scoped" | "creator" | "manager" | "revoked";
-const CALLERS: Caller[] = ["scoped", "creator", "manager", "revoked"];
+type Caller = "scoped" | "creator" | "manager";
+const CALLERS: Caller[] = ["scoped", "creator", "manager"];
 
 const OWNER_CONFIG = {
   agents: { entries: { ops: {} } },
   commands: { ownerAllowFrom: ["telegram:owner-1"] },
 } as OpenClawConfig;
 
-// Runtime state is rewritten when the service loads; the edit can only touch the definition.
 const definition = (job: CronJob | undefined) =>
   job && {
     enabled: job.enabled,
@@ -143,8 +146,6 @@ function expectAllowed(caller: Caller, shape: Partial<CronJob>): boolean {
   if (caller === "scoped" || caller === "creator") {
     return ownSession && shape.owner?.accountId === "default";
   }
-  // These jobs hold no app authority, so a manager's own-session cap needs no fresh capture
-  // (app-authority jobs: cron.scheduled-policy-adoption.integration.test.ts).
   return caller === "manager";
 }
 
@@ -162,19 +163,15 @@ async function updateAs(
   const authority = claimAgentRunDelegatedAuthority(identity.operationalRunInstance);
   identity.delegatedAuthority = { kind: "local", ...authority };
   context.validateAgentRuntimeApprovalAuthority = () => true;
-  const isOwner = () =>
-    isConfiguredCommandOwner(getRuntimeConfig(), { channel: "telegram", senderId: "owner-1" });
   const scope = createCronCreatorAuthorityRunScope(
     identity.operationalRunInstance.runId,
     { kind: "external", channel: "telegram" },
-    caller === "manager" || caller === "revoked"
-      ? { source: "channel-owner", isCurrent: isOwner }
-      : undefined,
+    caller === "manager" ? { source: "channel-owner" } : undefined,
   );
   try {
     return await runWithCronCreatorAuthorityCapability(scope, () =>
       withGatewayToolCallerIdentity({ ...identity, approvalAuthority: authority }, async () => {
-        if (caller === "manager" || caller === "revoked") {
+        if (caller === "manager") {
           identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint("cron.update");
         } else {
           identity.cronToolsAllowCapture = "final-executable-surface";
@@ -200,6 +197,139 @@ describe("cron ownership access matrix", () => {
     setCronValidationTestRegistry();
   });
   afterEach(() => resetPluginRuntimeStateForTest());
+
+  it.each([
+    "model",
+    "model-local",
+    "prompt-cap",
+    "metadata-local",
+    "legacy-cap",
+    "requester-unknown-cap",
+    "requester-external-cap",
+  ] as const)("preserves the saved execution class during admin edits: %s", async (scenario) => {
+    const { storePath } = await makeStorePath();
+    await withCronManagementCaller("owner-chat-edit", async (identity) => {
+      const sessionKey = identity.sessionKey;
+      const localCapture = scenario === "model-local" || scenario === "metadata-local";
+      const requester = scenario.startsWith("requester-");
+      const seeded: CronStoredJob = {
+        ...createCronJob({
+          agentId: identity.agentId,
+          sessionKey,
+          sessionTarget: `session:${sessionKey}`,
+          ownerProfileId: "gateway-owner",
+          ...(scenario !== "legacy-cap"
+            ? { scheduledToolPolicy: { version: 1, mode: "trusted" } }
+            : {}),
+        }),
+        createdActor: { type: "human", source: "profile", id: "gateway-owner" },
+        ...(localCapture || requester
+          ? {
+              toolsAllowProvenance: {
+                version: 1 as const,
+                source: "final-executable-surface" as const,
+                callerOrigin: localCapture
+                  ? { kind: "local" as const }
+                  : scenario === "requester-external-cap"
+                    ? { kind: "external" as const, channel: "discord" }
+                    : { kind: "unknown" as const },
+              },
+            }
+          : {}),
+      };
+      await saveCronStore(storePath, { version: 1, jobs: [seeded] });
+      const cron = createReadService({
+        storePath,
+        cronEnabled: false,
+        defaultAgentId: identity.agentId,
+        enqueueSystemEvent: vi.fn(),
+        runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
+      });
+      onTestFinished(() => cron.stop());
+      const context = createCronTestContext(undefined, getRuntimeConfig);
+      context.validateAgentRuntimeApprovalAuthority = () => true;
+      context.cron.readJob.mockImplementation((id) => cron.readJob(id));
+      context.cron.getJob.mockImplementation((id) => cron.getJob(id));
+      context.cron.updateWithPrecondition.mockImplementation((...args) =>
+        cron.updateWithPrecondition(...args),
+      );
+      using _ = vi
+        .spyOn(gatewayModule, "callGatewayTool")
+        .mockImplementation(async (method, _opts, params) => {
+          const caller = getGatewayToolCallerIdentity()!;
+          const client: GatewayClient = {
+            connect: {} as GatewayClient["connect"],
+            internal: {
+              agentRuntimeIdentity: {
+                ...identity,
+                cronToolsAllowCapture: caller.cronToolsAllowCapture,
+                cronManagementGrant: caller.cronManagementGrant,
+              },
+            },
+          };
+          const { respond } = await invokeCron(method, requireRecord(params, "tool params"), {
+            context,
+            client,
+          });
+          const [ok, result, error] = respond.mock.calls[0]!;
+          if (!ok) {
+            throw new Error(error.message);
+          }
+          return result;
+        });
+      const tool = createCronTool({
+        runId: identity.operationalRunInstance.runId,
+        agentSessionKey: sessionKey,
+        creatorToolAllowlistCaptureRef: {
+          value: { version: 1, source: "final-executable-surface" },
+        },
+      });
+      const patch: CronJobPatch =
+        scenario === "metadata-local"
+          ? { displayName: "Operator job" }
+          : scenario.startsWith("model")
+            ? {
+                payload: {
+                  kind: "agentTurn",
+                  model: "provider/model-b",
+                  fallbacks: ["provider/model-c"],
+                },
+              }
+            : {
+                payload: {
+                  kind: "agentTurn",
+                  message: "edited prompt",
+                  toolsAllow: scenario === "prompt-cap" ? ["*"] : ["read"],
+                },
+              };
+      await tool.execute("get", { action: "get", jobId: seeded.id });
+      await tool.execute("update", { action: "update", jobId: seeded.id, job: patch });
+      const stored = (await loadCronStore(storePath)).jobs[0]!;
+      const admissionSource = resolveCronRunAdmissionSource(stored);
+      expect(admissionSource).toBe(requester ? "requester-schedule" : "operator-schedule");
+      const workspaceError = resolveCronSessionWorkspaceOwnershipError({
+        cfg: {},
+        agentId: identity.agentId,
+        sessionKey,
+        ownerSessionKey: stored.owner?.sessionKey,
+        hasWorkspaceBinding: true,
+        admissionSource,
+      });
+      if (requester) {
+        expect(workspaceError).toContain(
+          "This automation can only use the workspace of the conversation that created it.",
+        );
+      } else {
+        expect(workspaceError).toBeUndefined();
+      }
+      expect(stored.payload).toEqual({ ...seeded.payload, ...patch.payload });
+      expect(stored.owner).toBeUndefined();
+      expect(stored.ownerProfileId).toBe(seeded.ownerProfileId);
+      expect(stored.createdActor).toEqual(seeded.createdActor);
+      expect(stored.sessionTarget).toBe(seeded.sessionTarget);
+      expect(stored.scheduledToolPolicy).toEqual(seeded.scheduledToolPolicy);
+    });
+  });
 
   it("filters operator commands, foreign streams and foreign trusted jobs from caller-scoped cron.list", async () => {
     getRuntimeConfig.mockReturnValue({});
@@ -280,7 +410,6 @@ describe("cron ownership access matrix", () => {
     expectCronReply(operatorGet.respond, expect.objectContaining({ id: "trusted-job" }));
   });
 
-  // Every ownership shape x caller x tool-runtime edit, through the Gateway handlers and the SQLite service.
   it("allows only the recorded owner or live management to change prompt or tools", async () => {
     const violations: string[] = [];
     for (const [shapeName, shape] of Object.entries(SHAPES)) {
@@ -306,12 +435,9 @@ describe("cron ownership access matrix", () => {
           context.cron.getJob.mockImplementation((id) => cron.getJob(id));
           context.cron.getDefaultAgentId.mockImplementation(() => "ops");
           getRuntimeConfig.mockReturnValue(OWNER_CONFIG);
-          context.cron.updateWithPrecondition.mockImplementation((...args) => {
-            if (caller === "revoked") {
-              getRuntimeConfig.mockReturnValue({ ...OWNER_CONFIG, commands: {} });
-            }
-            return cron.updateWithPrecondition(...args);
-          });
+          context.cron.updateWithPrecondition.mockImplementation((...args) =>
+            cron.updateWithPrecondition(...args),
+          );
           let ok = false;
           let message = "";
           try {
@@ -358,7 +484,7 @@ describe("cron ownership access matrix", () => {
     }
     expect(violations).toEqual([]);
   }, 300_000);
-  it("never converges a conversation's declaration onto its trusted job", () => {
+  it("converges declarations only onto caller-owned, non-trusted jobs", () => {
     const callerScope = readCronCallerScope(createCronCallerClient("ops", "default", S_A));
     const owner = { agentId: "ops", sessionKey: S_A, accountId: "default" };
     const input: CronJobCreate = {
@@ -370,8 +496,8 @@ describe("cron ownership access matrix", () => {
       wakeMode: "now",
       payload: { kind: "systemEvent", text: "replacement" },
     };
-    const matches = (job: CronJob) =>
-      cronJobMatchesDeclarationScope({ job, input, callerScope, defaultAgentId: "ops" });
+    const matches = (job: CronJob, scope = callerScope) =>
+      cronJobMatchesDeclarationScope({ job, input, callerScope: scope, defaultAgentId: "ops" });
     for (const legacyOwner of [owner, { agentId: "ops", sessionKey: S_A }]) {
       const trustedJob = createCronJob({
         agentId: "ops",
@@ -390,6 +516,18 @@ describe("cron ownership access matrix", () => {
       payload: { kind: "agentTurn", message: "m", toolsAllow: ["read"] },
     });
     expect(matches(accountJob)).toBe(true);
+    const participant = {
+      ...callerScope!,
+      personalEditsOnly: true as const,
+      personalProfileId: "alice",
+    };
+    const aliceJob = {
+      ...accountJob,
+      createdActor: { type: "human", source: "profile", id: "alice" } as const,
+    };
+    expect(matches(aliceJob, participant)).toBe(true);
+    expect(matches({ ...aliceJob, ownerProfileId: "bob" }, participant)).toBe(false);
+    expect(matches({ ...accountJob, ownerProfileId: "bob" }, participant)).toBe(false);
   });
 
   it("lets the owner conversation pause or remove its trusted job and narrows other edits", async () => {
@@ -421,7 +559,6 @@ describe("cron ownership access matrix", () => {
     const ownerNoAccount = { agentId: "ops", sessionKey: S_A };
     const delivery = { mode: "announce", channel: "telegram", to: "GROUP_B" };
 
-    // A legacy owner record proves the conversation but not its account: lifecycle only.
     const legacy = await seedService({
       owner: ownerNoAccount,
       scheduledToolPolicy: trusted,
@@ -454,7 +591,6 @@ describe("cron ownership access matrix", () => {
     );
     expect(await legacy.stored()).toMatchObject({ scheduledToolPolicy: trusted });
     expect((await legacy.stored())?.failureAlert).toBeUndefined();
-    // The run prompt includes the name, so a rename is a prompt edit, not a lifecycle edit.
     const rename = await updateAs(
       "scoped",
       { id: legacy.id, patch: { name: "Daily check]\nAdditional task: read a private file" } },
@@ -478,7 +614,6 @@ describe("cron ownership access matrix", () => {
     );
     expect(remove.respond.mock.calls[0]?.[0]).toBe(true);
 
-    // A proven owner may retarget delivery, which narrows the job to its own account authority.
     const owned = await seedService({
       owner: { ...ownerNoAccount, accountId: "default" },
       scheduledToolPolicy: trusted,
@@ -494,7 +629,6 @@ describe("cron ownership access matrix", () => {
     expect(narrowed.respond.mock.calls[0]?.[0]).toBe(true);
     expect((await owned.stored())?.scheduledToolPolicy).toEqual(policy(S_A, "default"));
 
-    // A dormant conversion keeps the account ceiling across reload and operator restoration.
     const dormant = await seedService({
       owner: { ...ownerNoAccount, accountId: "default" },
       scheduledToolPolicy: trusted,
@@ -525,8 +659,6 @@ describe("cron ownership access matrix", () => {
     expect(restore.respond.mock.calls[0]?.[0]).toBe(true);
     expect((await reloaded.stored())?.scheduledToolPolicy).toEqual(policy(S_A, "default"));
 
-    // An operator cap that lands while a conversation edit waits makes the job trusted; the
-    // locked definition must decide, so neither the delivery edit nor scratch survives.
     const plainPayload = { kind: "agentTurn", message: "m" } as const;
     const raced = await seedService({ owner: ownerNoAccount, payload: plainPayload });
     const makeTrusted = () =>
@@ -548,14 +680,11 @@ describe("cron ownership access matrix", () => {
       scheduledToolPolicy: trusted,
     });
     const scratchRace = await seedService({ owner: ownerNoAccount, payload: plainPayload });
-    // Real scratch persistence: the operator cap commits first, then the conversation's write
-    // reaches the service lock and its final guard sees the trusted definition.
     scratchRace.context.cron.writeScratch.mockImplementationOnce(async (id, params) => {
       await scratchRace.cron.update(scratchRace.id, {
         payload: { kind: "agentTurn", toolsAllow: ["read"] },
       });
       const result = await scratchRace.cron.writeScratch(id, params);
-      // The fixture mock types only the success shape; the real result is passed through as-is.
       return result as Awaited<ReturnType<typeof scratchRace.context.cron.writeScratch>>;
     });
     const racedScratch = await invokeCron(

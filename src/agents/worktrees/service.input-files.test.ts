@@ -14,6 +14,7 @@ import {
 import { captureGitHubPublicationWorkspaceSnapshot } from "../../gateway/github-publication-git-transport.js";
 import { prepareNodeWorkspaceTransferSnapshot } from "../../gateway/worker-environments/node-workspace-transfer-snapshot.js";
 import { prepareWorkerTurnMedia } from "../../gateway/worker-environments/worker-turn-media.js";
+import { prepareWorkspaceReconciliation } from "../../gateway/worker-environments/workspace-manifest-comparison.js";
 import { parseWorkerWorkspaceManifest } from "../../gateway/worker-environments/workspace-manifest.js";
 import { applyStagedWorkerWorkspace } from "../../gateway/worker-environments/workspace-reconcile.js";
 import { REMOTE_WORKSPACE_MANIFEST_JS } from "../../gateway/worker-environments/workspace-sync-scripts.js";
@@ -78,7 +79,6 @@ it.each(["writable sandbox", "cloud"])(
         await fs.mkdir(temporaryRoot);
         return await prepareNodeWorkspaceTransferSnapshot({ localPath, temporaryRoot });
       };
-      // Cloud attachments arrive after dispatch: their manifest is not the workspace base.
       const dispatched = mode === "cloud" ? await snapshot(cwd, "dispatch") : undefined;
       const remote = path.join(home, "remote");
       await requireGit(home, ["clone", "--quiet", "--no-hardlinks", cwd, remote]);
@@ -205,7 +205,6 @@ it.each(["writable sandbox", "cloud"])(
           await fs.copyFile(path.join(cwd, entry.path), path.join(remote, entry.path));
         }
       }
-      // Download registers the received inventory before later captures reference it.
       expect(
         (
           await runWorkspaceCommand({
@@ -228,6 +227,7 @@ it.each(["writable sandbox", "cloud"])(
       await fs.writeFile(path.join(remote, inputs[0]!), edited);
       await fs.writeFile(path.join(remote, inputs[1]!), "edited private source text");
       const manifestRef = await captureManifest({
+        mode: "all",
         workspaceDir: remote,
         manifestHome: home,
         baseCommit: base.manifest.baseCommit,
@@ -243,7 +243,7 @@ it.each(["writable sandbox", "cloud"])(
         stagingRoot: remote,
         baseManifestRef: base.manifestRef,
         currentManifestRef: manifestRef,
-        base: base.manifest,
+        reconciliation: prepareWorkspaceReconciliation(base.manifest, current),
         current,
         acceptance: { kind: "reconcile" },
         journal: {

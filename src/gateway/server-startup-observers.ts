@@ -13,7 +13,6 @@ import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace
 
 type SubagentRegistryActivation = (resolveGatewayContext: GatewayContextResolver) => Promise<void>;
 
-/** Resume explicit graceful-shutdown markers through ordinary input admission. */
 export async function runGatewayStartupObservers(params: {
   registry: PluginRegistry;
   resolveGatewayContext: GatewayContextResolver;
@@ -26,7 +25,7 @@ export async function runGatewayStartupObservers(params: {
   workspaceDir: string;
   getCron: () => PluginHookGatewayCronService | undefined;
   isClosing?: () => boolean;
-  unlockStartupMethods?: () => void;
+  unlockStartupMethods?: () => void | Promise<void>;
   startupTrace?: GatewayStartupTrace;
   log: { warn: (message: string) => void };
   logHooks: {
@@ -65,15 +64,22 @@ export async function runGatewayStartupObservers(params: {
         return;
       }
       const { resumeMarkedSessions } = await import("./session-restart-resume.js");
+      const unlock = async () => {
+        if (!params.signal.aborted && !params.isClosing?.()) {
+          await params.unlockStartupMethods?.();
+        }
+      };
       try {
-        await resumeMarkedSessions({ context, signal: params.signal, log: params.log });
+        await resumeMarkedSessions({
+          context,
+          signal: params.signal,
+          log: params.log,
+          onPrepared: unlock,
+        });
       } catch (error) {
         params.signal.throwIfAborted();
         params.log.warn(`Restart resume discovery failed: ${String(error)}`);
-      }
-      if (!params.signal.aborted && !params.isClosing?.()) {
-        // Retained FIFO inputs must own their ordinary queue slots before reconnecting sends.
-        params.unlockStartupMethods?.();
+        await unlock();
       }
     },
     "startup:session-resume",
@@ -129,7 +135,6 @@ export async function runGatewayStartupObservers(params: {
       params.log.warn(`gateway_start hook failed: ${String(err)}`);
     });
   } finally {
-    // Independent observers overlap, but shutdown joins all accepted startup work.
     await sentinelRefresh;
   }
 }

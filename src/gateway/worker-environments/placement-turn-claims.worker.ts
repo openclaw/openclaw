@@ -8,7 +8,7 @@ import type {
   WorkerOperationHandlers,
 } from "../../state/worker-operation-registry.js";
 import { drainWorkerSessionPlacement } from "./placement-drain.js";
-import { readWorkerPlacementMovesReadOnly } from "./placement-move-intent.js";
+import { readWorkerPlacementMovesReadOnly } from "./placement-move-row-codec.js";
 import { createPlacementPendingFailureOps } from "./placement-pending-failure.js";
 import {
   advanceCursor,
@@ -285,8 +285,6 @@ export const placementTurnClaimOperations = {
       ) {
         throw new Error(`Cannot ACK stale worker turn for session ${sessionId}`);
       }
-      // Successful RPC replays can carry an older sequence. Preserve the
-      // durable high-water mark while acknowledging the idempotent replay.
       const transcript = advanceCursor(
         current.lastTranscriptAckCursor,
         input.transcript,
@@ -322,8 +320,6 @@ export const placementTurnClaimOperations = {
         throw new Error(`Worker session placement ${sessionId} changed during ACK`);
       }
       if (input.liveEvent !== undefined) {
-        // The terminal event is not ACKed until crash recovery has a durable
-        // fence protecting remote workspace results from stale-claim teardown.
         insertWorkerWorkspacePendingResult(db, input.claim, runtime.now(), runtime.instanceId);
       }
       return { placement: fromRow(updated) };

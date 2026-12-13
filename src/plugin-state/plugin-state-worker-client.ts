@@ -132,16 +132,18 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
       capturedContext ?? captureOpenClawStateWorkerContext({ path: databasePath, env });
     if (checks.readDependency) {
       const identity = context.admission.identity.key;
-      recordPluginStateReadDependency({
-        ...checks.readDependency,
-        identity: identity.startsWith("file:") ? identity : undefined,
-        assertCurrent: context.admission.assertCurrent,
-      });
+      recordPluginStateReadDependency(
+        {
+          ...checks.readDependency,
+          identity: identity.startsWith("file:") ? identity : undefined,
+        },
+        context.admission,
+      );
     }
     // SAFETY: Key and input are correlated by every caller; this forms the dispatch union.
     const typedCommand = command as PluginStateCommand;
     const writeScope = publicationScope(typedCommand);
-    const effect = publicationEffect(typedCommand, writeScope);
+    const effect = publicationEffect(typedCommand);
     order = prepareCommandOrder(context.admission.coordinationKey, typedCommand);
     if (
       order?.finish ||
@@ -232,7 +234,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
             try {
               await loading;
             } catch (error) {
-              // A shared load belongs to each caller's public operation, not its first reader.
               if (
                 error instanceof PluginStateStoreError &&
                 (error.code === "PLUGIN_STATE_READ_FAILED" ||
@@ -255,7 +256,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
             assertAdmission?.();
           }
         }
-        // Capture all namespaces without yielding. A fallback never mixes resident and SQL views.
         const rows = scopes.map((scope) =>
           typedCommand.type === "pluginState.clearRuntimeHealth" ||
           typedCommand.type === "pluginState.registerIfAbsent"
@@ -416,7 +416,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
       // SAFETY: The reader preserves the command's typed result, as the writer transport does.
       return reply.result.value as PluginStateWorkerRequests[Key]["output"];
     }
-    // A write-only await here would let later reads overtake it before broker admission.
     const [
       { runOpenClawStateWorkerOperation },
       { createSqliteWorkerWriteAdmission },
@@ -458,7 +457,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
     const baseAdmission: SqliteWorkerAdmissionFactory =
       command.type === "pluginState.replaceEntry"
         ? () => {
-            // Revocation commits before replacement; both transactions require fresh grants.
             const stages = ["transaction", "commit", "transaction", "commit"] as const;
             let next = 0;
             return {
@@ -476,8 +474,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
             };
           }
         : createSqliteWorkerWriteAdmission(assertWriteCurrent, [databasePath]);
-    // Writable operations, including comparison observations, must share the
-    // host lifecycle owner before dispatch so sibling maintenance cannot overtake them.
     const result = await runOpenClawStateWorkerOperation(context, operation, {
       signal,
       assertCurrent: assertAdmission,
@@ -551,7 +547,6 @@ function createOperation<Key extends keyof PluginStateWorkerOperations>(
   readDependency?: (params: Input<Key>) => ReadDependency,
 ) {
   return (params: Input<Key>): Promise<PluginStateWorkerRequests[Key]["output"]> => {
-    // Host authority stays in the broker admission; only data crosses to the worker.
     const input = { ...params };
     const { env, assertActive, assertCurrent, sessionEntryCurrent, context, signal } = input;
     delete input.context;
@@ -614,6 +609,7 @@ export async function lookupManyPluginStateInWorker(
   if (input.keys.length === 0) {
     return [];
   }
+  input.keys = [...input.keys];
   const results = await execute(
     { env, assertActive, sessionEntryCurrent, context, signal },
     { type: "pluginState.lookupMany", input },
@@ -647,8 +643,32 @@ export function clearRuntimeHealthInWorker(
 
 export const countPluginStateInWorker = createOperation("pluginState.count", () => 0);
 export const registerPluginStateJournalInWorker = createOperation("pluginState.appendJournal");
-export const listPluginStateInKeyRangeInWorker = createOperation(
-  "pluginState.entriesInKeyRange",
-  () => [],
-);
+const listKeyRange = createOperation("pluginState.entriesInKeyRange", () => []);
+export function listPluginStateInKeyRangeInWorker(params: Input<"pluginState.entriesInKeyRange">) {
+  return listKeyRange({ ...params, valueFilter: params.valueFilter && { ...params.valueFilter } });
+}
 export const movePluginStateEntriesInWorker = createOperation("pluginState.moveEntries");
+
+export async function confirmPluginStateCommittedInWorker(
+  context: OpenClawStateWorkerContext,
+  scope: { pluginId: string; namespace: string },
+  signal?: AbortSignal,
+): Promise<void> {
+  const { runOpenClawStateWorkerOperation } =
+    await import("../state/openclaw-state-worker-store.js");
+  const result = await runOpenClawStateWorkerOperation(
+    context,
+    (worker) =>
+      worker.execute({
+        type: "pluginState.loadNamespace",
+        input: { pluginId: scope.pluginId, namespace: scope.namespace, maxBytes: 0 },
+      }),
+    { signal, existingOnly: true },
+  );
+  if (result === undefined) {
+    throw new Error("Plugin state committed truth is unavailable");
+  }
+  if (!result.ok) {
+    throw restorePluginStateWorkerFailure(result.error);
+  }
+}

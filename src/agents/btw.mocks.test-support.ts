@@ -219,8 +219,6 @@ vi.mock("./harness/runtime-plugin.js", () => ({
     ensureSelectedAgentHarnessPluginMock(...args),
 }));
 
-// Selection and host-capability owner suites execute the embedded runner and capability surface.
-// BTW only needs their identities while it verifies side-question orchestration.
 vi.mock("./harness/builtin-openclaw.js", () => ({
   createOpenClawAgentHarness: (): AgentHarness => {
     const harness: AgentHarness = {
@@ -265,15 +263,12 @@ vi.mock("../plugins/provider-runtime.js", () => ({
   prepareProviderRuntimeAuth: (...args: unknown[]) => prepareProviderRuntimeAuthMock(...args),
 }));
 
-// Provider ownership and public-surface loading have dedicated owner suites. BTW stubs those
-// boundaries so its orchestration tests do not rediscover every plugin.
-vi.mock("../plugins/providers.js", () => ({
+vi.mock("../plugins/providers.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/providers.js")>()),
   resolveProviderRefOwnership: () => ({ status: "unowned" as const }),
 }));
 
 vi.mock("../plugins/provider-policy-surface.js", () => ({
-  // Provider route policy has dedicated adapter and OpenAI owner suites. BTW needs only a
-  // deterministic route fixture so orchestration tests do not load plugin public surfaces.
   resolveDirectBundledProviderPolicySurface: (provider: string) => {
     if (provider.trim().toLowerCase() !== "openai") {
       return null;

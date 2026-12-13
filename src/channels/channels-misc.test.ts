@@ -1,4 +1,3 @@
-// Channels misc tests cover small channel helper contracts that do not need dedicated files.
 import { describe, expect, it } from "vitest";
 import { normalizeChatType } from "./chat-type.js";
 
@@ -19,7 +18,6 @@ describe("normalizeChatType", () => {
 
   describe("backward compatibility", () => {
     it("accepts legacy 'dm' value shape variants and normalizes to 'direct'", () => {
-      // Legacy config/input may use "dm" with non-canonical casing/spacing.
       expect(normalizeChatType("DM")).toBe("direct");
       expect(normalizeChatType(" dm ")).toBe("direct");
     });

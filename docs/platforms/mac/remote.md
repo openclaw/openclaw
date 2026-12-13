@@ -122,7 +122,7 @@ the primary connection.
 
 ## Remote transports
 
-- **SSH tunnel**: uses `ssh -N -L ...` to forward the Gateway port to localhost. The Gateway sees the node's IP as `127.0.0.1` because the tunnel is loopback.
+- **SSH tunnel**: uses `ssh -N -L ...` to forward the Gateway port to localhost. The Gateway sees the node's IP as `127.0.0.1` because the tunnel is loopback. The app also forwards the remote widget sandbox port (remote Gateway port plus one) to `127.0.0.1` on the same port on this Mac, in a second SSH connection, so Dashboard widgets and MCP Apps load without a manual forward. That forward never affects the Gateway connection. If the port is in use on this Mac, or belongs to a Gateway this Mac hosts, the app skips the forward and logs why. It checks the port again whenever it looks up or reuses the Gateway connection, and waits at least 30 seconds after a failed forward before trying again. A remote `mcp.apps.sandboxPort` other than the default is not forwarded; set `mcp.apps.sandboxOrigin` on the remote Gateway instead.
 - **Direct (ws/wss)**: connects straight to the Gateway URL. The Gateway sees the real client IP.
 
 The app disables SSH connection multiplexing and post-authentication backgrounding for its own SSH processes so it can monitor and restart the exact process, even if the selected alias enables `ControlMaster` or `ForkAfterAuthentication`.
@@ -258,6 +258,16 @@ credentials and dashboard browser data. Commands accept an exact Gateway ID
 or a unique case-insensitive name; ambiguous names produce an error listing
 candidates. Without `--yes`, removal asks once in an interactive terminal;
 noninteractive removal requires `--yes`.
+
+For a saved Gateway at a Tailscale Serve address (`wss://<host>.<tailnet>.ts.net`),
+**Settings → Gateways** shows **Sign in with my Tailscale account**. When it is
+on, that Gateway's chat windows and Dashboard stop sending the saved token or
+password, and the Gateway admits you as your verified Tailscale user (the Mac
+must already be paired with that Gateway). If the Gateway refuses, the window
+shows its error; the app does not retry with the shared secret. The choice is
+saved per Gateway and survives Reconnect. To act as yourself on the Gateway that
+runs on this Mac, add this Mac's own Serve address as a saved Gateway and turn
+the setting on; the primary connection keeps using loopback.
 
 ### Secrets, profiles, and app launch
 

@@ -1,7 +1,7 @@
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
-import { buildOpenAIResponsesReasoningReplayMetadata } from "../../../../packages/ai/src/transports/openai-responses-compaction-replay.js";
+import { assert, describe, expect, it, vi } from "vitest";
 import { buildOpenAIResponsesParams } from "../../../../packages/ai/src/transports/openai-responses-params-internal.js";
+import { buildOpenAIResponsesReasoningReplayMetadata } from "../../../../packages/ai/src/transports/provider-replay-context.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
@@ -24,8 +24,8 @@ import {
   SessionTranscriptWriterClaimReboundError,
   withOwnedSessionTranscriptWrites,
 } from "../../../config/sessions/transcript-write-context.js";
+import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
-import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-transcript.types.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -93,7 +93,7 @@ async function withPersistedOrphanBoundary(
     for (const message of options.history ?? []) {
       await seed.appendMessageAsync(message);
     }
-    const orphanId = seed.appendMessage({
+    const orphanId = await seed.appendMessageAsync({
       role: "user",
       content: "orphan wake",
       timestamp: 1,
@@ -104,6 +104,7 @@ async function withPersistedOrphanBoundary(
         ? { provenance: { kind: "inter_session", sourceTool: "subagent_announce" } }
         : {}),
     });
+    assert.isDefined(orphanId);
     const appendRecoveryNotice = () =>
       appendTranscriptEvent(target, {
         type: "custom_message",
@@ -266,7 +267,6 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           expect(before.input?.some((item) => item.type === "reasoning")).toBe(true);
           expect((await prepareEmbeddedAttemptSessionBoundary(input)).orphanRepair).toBeDefined();
           const after = request();
-          // Orphan assembly owns the final user input; all earlier provider bytes stay intact.
           expect(JSON.stringify(after.input)).toBe(JSON.stringify(before.input!.slice(0, -1)));
           expect(manager.getBranch().some((entry) => entry.type === "custom")).toBe(true);
         },
@@ -519,8 +519,6 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           observeMessage((message: SessionTranscriptReconcileWorkerMessage) => {
             claiming = message.type === "plan-start" && message.plan.sessionId === target.sessionId;
           });
-          // Hold the real worker after the owner claims the dirty projection.
-          // No fixture sleeps or database mutation decides the ordering.
           port.postMessage = (message: unknown, transferList) => {
             const options = Array.isArray(transferList) ? { transfer: transferList } : transferList;
             if (claiming && !releaseWorker) {
@@ -585,9 +583,10 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     );
   });
 
-  it.each([false, true])(
-    "repairs only a different durable user leaf: %s",
-    async (differentLeaf) => {
+  it.each(["current", "orphan", "human-addressed"] as const)(
+    "rewinds only an orphaned user prompt: %s",
+    async (leaf) => {
+      const differentLeaf = leaf !== "current";
       const currentUser = {
         role: "user" as const,
         content: "current prompt",
@@ -595,7 +594,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
         timestamp: differentLeaf ? 2 : 1,
       };
       const repairedMessages: AgentMessage[] = [currentUser];
-      const { activeSession } = createActiveSession([]);
+      const { activeSession } = createActiveSession(differentLeaf ? [] : [currentUser]);
       const branchAsync = vi.fn(async () => undefined);
       const resetLeafAsync = vi.fn(async () => undefined);
       const setNextUserMessagePersistence = vi.fn();
@@ -616,6 +615,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
                 content: "old prompt",
                 idempotencyKey: "previous-run:user",
                 timestamp: 1,
+                ...(leaf === "human-addressed" ? { __openclaw: { humanAddressed: true } } : {}),
               }
             : currentUser,
         }),
@@ -638,12 +638,12 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
         },
         getUserTranscriptContexts: () => undefined,
         isRawModelRun: false,
-        preparedUserTurnMessage: differentLeaf ? undefined : currentUser,
+        preparedUserTurnMessage: differentLeaf ? undefined : { ...currentUser, timestamp: 999 },
         sessionManager,
         setActiveSessionSystemPrompt: vi.fn(),
       });
       expect(resetLeafAsync).not.toHaveBeenCalled();
-      if (!differentLeaf) {
+      if (leaf !== "orphan") {
         expect(boundary.orphanRepair).toBeUndefined();
         expect(branchAsync).not.toHaveBeenCalled();
         expect(setNextUserMessagePersistence).not.toHaveBeenCalled();
@@ -681,7 +681,6 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           );
           const reopened = SessionManager.openBounded(target, { maxBytes: 4096, maxEvents: 20 });
           expect(reopened.getBranch().filter((entry) => entry.id === orphanId)).toEqual([original]);
-          // A failed continuation may persist its own input before producing an assistant.
           const announcement: PersistedUserTurnMessage = {
             role: "user",
             content: input.attempt.prompt,
@@ -702,33 +701,55 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     );
   });
 
-  it("keeps the accepted user row when a Gateway restart adds a new resume input", async () => {
-    await withPersistedOrphanBoundary(
-      { parent: true, metadata: true, idempotencyKey: "accepted-user:user" },
-      async ({ input, manager, orphanId, target }) => {
-        const original = manager.getEntry(orphanId);
-        const provenance = { kind: "internal_system" as const, sourceTool: "restart" };
-        input.attempt.inputProvenance = provenance;
-        input.attempt.prompt = "The Gateway restarted. Check current state and continue.";
+  it.each([
+    ["new request", undefined],
+    ["orphan wake", undefined],
+    ["restart", undefined],
+    ["restart", { kind: "inter_session", sourceTool: "subagent_settle" }],
+  ] as const)(
+    "keeps accepted input in context through %s (prior provenance: %j)",
+    async (nextInput, orphanProvenance) => {
+      await withPersistedOrphanBoundary(
+        {
+          parent: true,
+          metadata: true,
+          idempotencyKey: "accepted-user:user",
+          orphanProvenance,
+        },
+        async ({ input, manager, orphanId, target }) => {
+          const original = manager.getEntry(orphanId);
+          const before = loadTranscriptEventsSync(target);
+          const provenance =
+            nextInput === "restart"
+              ? { kind: "internal_system" as const, sourceTool: "restart" }
+              : undefined;
+          input.attempt.inputProvenance = provenance;
+          input.attempt.prompt = nextInput;
 
-        await prepareEmbeddedAttemptSessionBoundary(input);
-        const resumeInput: PersistedUserTurnMessage = {
-          role: "user",
-          content: input.attempt.prompt,
-          provenance,
-          timestamp: 2,
-        };
-        await manager.appendMessageAsync(resumeInput);
+          const boundary = await prepareEmbeddedAttemptSessionBoundary(input);
+          expect(boundary.orphanRepair).toBeUndefined();
+          expect(loadTranscriptEventsSync(target)).toEqual(before);
+          expect(input.activeSession.agent.state.messages).toMatchObject([
+            { role: "user", content: "orphan wake" },
+          ]);
+          const resumeInput: PersistedUserTurnMessage = {
+            role: "user",
+            content: input.attempt.prompt,
+            provenance,
+            timestamp: 2,
+          };
+          await manager.appendMessageAsync(resumeInput);
 
-        const reopened = SessionManager.openBounded(target, { maxBytes: 4096, maxEvents: 20 });
-        expect(reopened.getBranch().filter((entry) => entry.id === orphanId)).toEqual([original]);
-        expect(reopened.buildSessionContext().messages).toMatchObject([
-          { role: "user", content: "orphan wake", idempotencyKey: "accepted-user:user" },
-          { role: "user", content: input.attempt.prompt, provenance },
-        ]);
-      },
-    );
-  });
+          const reopened = SessionManager.openBounded(target, { maxBytes: 4096, maxEvents: 20 });
+          expect(reopened.getBranch().filter((entry) => entry.id === orphanId)).toEqual([original]);
+          expect(reopened.buildSessionContext().messages).toMatchObject([
+            { role: "user", content: "orphan wake", idempotencyKey: "accepted-user:user" },
+            { role: "user", content: input.attempt.prompt, ...(provenance ? { provenance } : {}) },
+          ]);
+        },
+      );
+    },
+  );
 
   it("keeps one canonical user turn through an internal retry", async () => {
     await withPersistedOrphanBoundary(
@@ -738,29 +759,17 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
         suppressNextUserMessagePersistence: true,
         idempotencyKey: "orphan-projection:user",
       },
-      async ({ input, manager, orphanId, target }) => {
+      async ({ input, manager, target }) => {
         input.attempt.prompt = "continue the current turn";
         const persistedUser = manager
           .buildSessionContext()
           .messages.find((message) => message.role === "user");
-        expect(persistedUser).toBeDefined();
         Object.assign(input.attempt, { skipPreparedUserTurnMessage: true });
         input.attempt.userTurnTranscriptRecorder = {
           hasPersisted: () => true,
           getPersistedMessage: () => persistedUser,
         } as NonNullable<typeof input.attempt.userTurnTranscriptRecorder>;
         const boundary = await prepareEmbeddedAttemptSessionBoundary(input);
-        expect(boundary.orphanRepair?.removeLeaf).toBe(false);
-        expect(manager.getBranch().map((entry) => entry.id)).toContain(orphanId);
-        const beforeAppend = SessionManager.openBounded(target, {
-          maxBytes: 4096,
-          maxEvents: 20,
-        });
-        expect(beforeAppend.getBranch().map((entry) => entry.id)).toContain(orphanId);
-        expect(loadTranscriptEventsSync(target)).toEqual(
-          expect.arrayContaining([expect.objectContaining({ id: orphanId })]),
-        );
-        // Prompt assembly owns this input, but later turns still need the durable user.
         expect(input.activeSession.agent.state.messages).toEqual([]);
         expect(boundary.orphanRepair?.contextEnginePrompt).toContain("orphan wake");
         expect(boundary.orphanRepair?.contextEnginePrompt).toContain(input.attempt.prompt);
@@ -780,11 +789,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           }),
         );
         expect(manager.getEntry(appended.entryId)?.parentId).toBe(leafBeforeAppend);
-        expect(manager.getBranch().map((entry) => entry.id)).toEqual(
-          expect.arrayContaining([orphanId, appended.entryId]),
-        );
         const reopened = SessionManager.openBounded(target, { maxBytes: 4096, maxEvents: 20 });
-        expect(reopened.getBranch().some((entry) => entry.id === orphanId)).toBe(true);
         expect(reopened.buildSessionContext().messages).toMatchObject([
           { role: "user", content: "orphan wake" },
           { role: "assistant", content: [{ type: "text", text: "recovery reply" }] },

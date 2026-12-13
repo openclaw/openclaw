@@ -9,6 +9,7 @@ import {
   runSessionMutation,
 } from "../../sessions/session-controller.lifecycle.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
+import { assertRepositoryWorkspaceDiskIdentity } from "../../state/session-repository-workspaces.authority.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import {
   parseWorkspaceInspectionResult,
@@ -19,13 +20,13 @@ import {
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
 import type { GatewaySessionEntryRead } from "../session-utils.js";
 import type { WorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
+import { isWorkerRetainedWindowOpen } from "../worker-environments/retained-work-window.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type LoadedSession = GatewaySessionEntryRead;
 type Operation = WorkspaceInspectionInput["operation"];
 
-/** Repository identity never resolves through the Gateway's local workspace defaults. */
 export async function resolveRepositoryWorkspaceAccess(
   loaded: LoadedSession,
   context: GatewayRequestContext | undefined,
@@ -136,6 +137,11 @@ export async function resolveRepositoryWorkspaceAccess(
       : await readSessionWorkerPlacementAsync({ context: context ?? {}, sessionId });
     assertSession(repository.revision);
     if (placement?.state !== "active" || !environments) {
+      if (repository.diskAuthority) {
+        throw new Error(
+          "The repository disk is unavailable; reconnect its original runner before accessing files.",
+        );
+      }
       return {
         kind: "stored" as const,
         repository,
@@ -150,6 +156,9 @@ export async function resolveRepositoryWorkspaceAccess(
         ? placementRead.current()
         : placements?.getMany([sessionId]).get(sessionId);
       const environment = environments.get(placement.environmentId);
+      if (repository.diskAuthority) {
+        assertRepositoryWorkspaceDiskIdentity(repository.diskAuthority, environment);
+      }
       if (
         current?.state !== "active" ||
         current.agentId !== repository.agentId ||
@@ -185,9 +194,22 @@ export async function resolveRepositoryWorkspaceAccess(
         };
         const run = async (assertOperation = assertAuthorized) => {
           assertOperation();
+          if (
+            operation !== "set" &&
+            repository.diskAuthority &&
+            !isWorkerRetainedWindowOpen(environments.get(placement.environmentId))
+          ) {
+            await environments.ensureRetainedRunning({
+              environmentId: placement.environmentId,
+              expectedOwnerEpoch: placement.activeOwnerEpoch,
+              assertCurrent: assertOperation,
+            });
+            assertOperation();
+          }
           const tunnel = await environments.startTunnel({
             environmentId: placement.environmentId,
             ownerEpoch: placement.activeOwnerEpoch,
+            authorize: assertOperation,
           });
           assertOperation();
           if (
@@ -211,8 +233,6 @@ export async function resolveRepositoryWorkspaceAccess(
           }
           return parseWorkspaceInspectionResult(operation, result.stdout);
         };
-        // Stop, sharing changes, and identity rewrites use this same lifecycle owner.
-        // They must not rotate authority while an admitted editor save is in flight.
         if (operation !== "set") {
           return await run();
         }
@@ -237,7 +257,6 @@ export async function resolveRepositoryWorkspaceAccess(
               sessionId,
               sessionKey: repository.sessionKey,
               agentId: repository.agentId,
-              // Native grants retain caller lifetime without invoking host row readers.
               assertCurrent: () => {
                 authorize?.();
                 assertRoutingCurrent(

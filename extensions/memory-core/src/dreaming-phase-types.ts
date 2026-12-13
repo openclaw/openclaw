@@ -4,9 +4,24 @@ import type {
   resolveMemoryRemDreamingConfig,
 } from "openclaw/plugin-sdk/memory-core-host-status";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import type { NarrativePhaseData } from "./dreaming-narrative.js";
 import type { SessionAdmissionPolicy } from "./session-ingestion.js";
 import type { WorkspaceFileMode } from "./workspace-file-mode.js";
+
+export type NarrativePhaseData = {
+  phase: "light" | "deep" | "rem";
+  snippets: string[];
+  themes?: string[];
+  promotions?: string[];
+  currentDate?: string;
+  recentDiaryEntries?: string[];
+  sourceEntryKeys?: readonly string[];
+};
+
+export type PreparedDreamNarrative = {
+  data: NarrativePhaseData;
+  model?: string;
+  timezone?: string;
+};
 
 export type LightDreamingConfig = ReturnType<typeof resolveMemoryLightDreamingConfig>;
 export type RemDreamingConfig = ReturnType<typeof resolveMemoryRemDreamingConfig>;

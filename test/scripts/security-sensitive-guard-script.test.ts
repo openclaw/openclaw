@@ -17,15 +17,6 @@ const headSha = "a".repeat(40);
 const author = { id: 1, login: "contributor", type: "User" };
 const approver = { id: 2, login: "maintainer", type: "User" };
 const pullPath = "/repos/openclaw/openclaw/pulls/7";
-const rolloutSha = "c".repeat(40);
-const rollout = {
-  number: 152415,
-  state: "closed",
-  merged: true,
-  merged_at: "2025-12-01T00:00:00Z",
-  merge_commit_sha: rolloutSha,
-  base: { ref: "main", repo: { full_name: "openclaw/openclaw" } },
-};
 const marker = "<!-- openclaw:security-sensitive-guard -->";
 const requestedAt = "2026-01-01T00:00:00Z";
 const notice = {
@@ -84,7 +75,6 @@ type Options = {
   event?: object;
   routes?: Record<string, unknown>;
   changedFiles?: number;
-  createdAt?: string;
   policy?: string;
   script?: "security-sensitive-guard" | "dependency-guard";
 };
@@ -97,14 +87,12 @@ function runGuard(options: Options = {}) {
   const files = options.files ?? [{ filename: "src/gateway/auth.ts", status: "modified" }];
   const pr = {
     ...pullRequest,
-    created_at: options.createdAt ?? pullRequest.created_at,
     user: { ...author, type: options.authorType ?? "User" },
     changed_files: options.changedFiles ?? files.length,
   };
   const routes = {
     [`GET ${pullPath}`]: pr,
     [`GET /repos/openclaw/openclaw/commits/${headSha}/statuses`]: [],
-    "GET /repos/openclaw/openclaw/pulls/152415": rollout,
     [`GET ${pullPath}/files`]: files,
     [`GET ${pullPath}/reviews`]: options.reviews ?? [],
     "GET /repos/openclaw/openclaw/issues/7/comments": options.comments ?? [notice],
@@ -115,6 +103,8 @@ function runGuard(options: Options = {}) {
     "GET /repos/openclaw/openclaw/collaborators/maintainer/permission": {
       role_name: options.approverRole ?? "maintain",
     },
+    "GET /orgs/openclaw/teams/openclaw-secops/memberships/contributor": { httpError: 404 },
+    "GET /orgs/openclaw/teams/openclaw-secops/memberships/maintainer": { httpError: 404 },
     ...options.routes,
   };
   writeFileSync(
@@ -134,11 +124,12 @@ function runGuard(options: Options = {}) {
     for (const source of [
       "scripts/github/security-sensitive-guard.mjs",
       "scripts/github/dependency-guard.mjs",
+      "scripts/github/dependency-manifests.mjs",
       "scripts/github/security-review-policy.mjs",
-      "scripts/github/security-review-rollout.mjs",
       "scripts/github/guard-review.mjs",
       "scripts/github/guard-shared.mjs",
       "scripts/lib/bounded-response.mjs",
+      "scripts/lib/release-version.mjs",
     ]) {
       const target = path.join(root, source);
       mkdirSync(path.dirname(target), { recursive: true });
@@ -157,6 +148,7 @@ function runGuard(options: Options = {}) {
       env: {
         PATH: process.env.PATH,
         GITHUB_TOKEN: "fixture-token",
+        GH_APP_TOKEN: "fixture-members-token",
         GITHUB_EVENT_PATH: eventPath,
         GITHUB_REPOSITORY: "openclaw/openclaw",
         GITHUB_RUN_ID: "123",
@@ -199,7 +191,7 @@ function expectGuard(options: Options, statuses: string[], exitCode = 0) {
 
 describe("security-sensitive guard entry point", () => {
   it.each(["maintain", "admin"])("allows a %s author without extra approval", (authorRole) => {
-    const result = expectGuard({ authorRole }, ["failure", "success"]);
+    const result = expectGuard({ authorRole }, ["pending", "success"]);
     expect(result.comment).toContain("informational");
   });
 
@@ -267,7 +259,7 @@ describe("security-sensitive guard entry point", () => {
       }),
     ],
   ])("requires a fresh command for %s", (_name, options) => {
-    const result = expectGuard(options, ["failure", "failure"]);
+    const result = expectGuard(options, ["pending", "pending"]);
     expect(result.comment).toContain("/allow-security-sensitive-change");
     expect(
       result.requests.some((request) => request.body?.labels?.includes("security-review-required")),
@@ -279,7 +271,7 @@ describe("security-sensitive guard entry point", () => {
     (approverRole) => {
       const result = expectGuard(
         { comments: [notice, approval], approverRole, event: commentEvent },
-        ["failure", "success"],
+        ["pending", "success"],
       );
       expect(result.comment).toContain("- Maintainer: @maintainer");
       expect(result.comment).toContain(`- Approval comment: ${approval.html_url}`);
@@ -295,7 +287,7 @@ describe("security-sensitive guard entry point", () => {
     "uses the %s comment event only as a PR locator and rereads live command authority",
     (action) => {
       const result = runGuard({ event: { ...commentEvent, action } });
-      expect(result.statuses).toEqual(["failure", "failure"]);
+      expect(result.statuses).toEqual(["pending", "pending"]);
     },
   );
 
@@ -305,16 +297,16 @@ describe("security-sensitive guard entry point", () => {
   ])("rejects a delayed or replayed command after the $name changes", ({ oldRecord }) => {
     const oldNotice = requestNotice({ ...oldRecord, requestedAt });
     const result = runGuard({ comments: [oldNotice, approval], event: commentEvent });
-    expect(result.statuses).toEqual(["failure", "failure"]);
+    expect(result.statuses).toEqual(["pending", "pending"]);
     expect(result.comment).toContain(JSON.stringify({ head: headSha, base: "main" }));
     expect(result.comment).not.toContain('"requestedAt"');
   });
 
   it("keeps an approval through notice updates and revokes it when the command disappears", () => {
     const first = runGuard({ comments: [] });
-    expect(first.statuses.at(-1)).toBe("failure");
+    expect(first.statuses.at(-1)).toBe("pending");
     const waiting = runGuard({ comments: [{ ...notice, body: first.comment }] });
-    expect(waiting.statuses.at(-1)).toBe("failure");
+    expect(waiting.statuses.at(-1)).toBe("pending");
     const updatedNotice = { ...notice, body: waiting.comment, updated_at: "2026-01-01T00:02:00Z" };
     const allowed = runGuard({ comments: [updatedNotice, approval] });
     expect(allowed.status, allowed.stderr).toBe(0);
@@ -333,7 +325,7 @@ describe("security-sensitive guard entry point", () => {
       event: { ...commentEvent, action: "deleted" },
     });
     expect(revoked.status, revoked.stderr).toBe(0);
-    expect(revoked.statuses).toEqual(["failure", "failure"]);
+    expect(revoked.statuses).toEqual(["pending", "pending"]);
   });
 
   it.each([{ ...commentEvent, issue: { number: 7 } }, { inputs: { pr_number: "7" } }])(
@@ -362,7 +354,7 @@ describe("security-sensitive guard entry point", () => {
   );
 
   it.each(["security-sensitive-guard", "dependency-guard"] as const)(
-    "%s stops a closed PR during rollout reads without publishing failure",
+    "%s stops a closed PR during file reads without publishing failure",
     (script) => {
       const pr = { ...pullRequest, created_at: "2025-01-01T00:00:00Z" };
       const result = runGuard({
@@ -374,20 +366,39 @@ describe("security-sensitive guard entry point", () => {
               { ...pr, state: "closed" },
             ],
           },
-          "GET /repos/openclaw/openclaw/pulls/152415": { advanceMs: 15_000, response: rollout },
+          [`GET ${pullPath}/files`]: { advanceMs: 15_000, response: guardFiles(script) },
         },
       });
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain("skipping");
-      expect(result.requests.every((entry) => entry.method === "GET")).toBe(true);
+      expect(result.statuses).toEqual(["pending"]);
+      expect(result.comment).toBeUndefined();
       expect(result.requests.at(-1)).toMatchObject({ method: "GET", path: pullPath });
     },
   );
 
   it("refuses incomplete changed-file lists", () => {
-    const result = expectGuard({ changedFiles: 3001 }, ["failure"], 1);
+    const result = expectGuard({ changedFiles: 3001 }, ["pending", "failure"], 1);
     expect(result.stderr).toContain("complete changed-file list");
   });
+
+  it.each(["security-sensitive-guard", "dependency-guard"] as const)(
+    "%s publishes failure when initialization times out after pending",
+    (script) => {
+      const result = runGuard({
+        script,
+        files: guardFiles(script),
+        routes: {
+          [`GET ${pullPath}/files`]: { requestTimeout: true },
+        },
+      });
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.statuses).toEqual(["pending", "failure"]);
+      expect(result.stderr).toContain(
+        `GitHub API GET ${pullPath}/files?per_page=100&page=1 exceeded timeout 30000ms`,
+      );
+    },
+  );
 
   it.each(["security-sensitive-guard", "dependency-guard"] as const)(
     "%s skips a superseded head after approval is read",
@@ -406,7 +417,7 @@ describe("security-sensitive guard entry point", () => {
       });
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain("Superseded");
-      expect(result.statuses).toEqual(["failure"]);
+      expect(result.statuses).toEqual(["pending"]);
       expect(result.comment).toBeUndefined();
     },
   );
@@ -417,59 +428,9 @@ describe("security-sensitive guard entry point", () => {
       files: [{ filename: "SECURITY.md" }, { filename: "src/utils.ts" }],
     });
     expect(result.status, result.stderr).toBe(0);
-    expect(result.statuses).toEqual(["failure", "success"]);
+    expect(result.statuses).toEqual(["pending", "success"]);
     expect(result.comment).toBeUndefined();
   });
-
-  describe.each(["security-sensitive-guard", "dependency-guard"] as const)(
-    "%s rollout enforcement",
-    (script) => {
-      const files = guardFiles(script);
-
-      it.each([
-        { status: "diverged", ancestor: "b".repeat(40), enforced: false },
-        { status: "ahead", ancestor: rolloutSha, enforced: true },
-      ])(
-        "applies old-PR rollout authority for $status ancestry",
-        ({ status, ancestor, enforced }) => {
-          const result = runGuard({
-            script,
-            files,
-            createdAt: "2025-11-01T00:00:00Z",
-            routes: {
-              [`GET /repos/openclaw/openclaw/compare/${rolloutSha}...${headSha}`]: {
-                base_commit: { sha: rolloutSha },
-                merge_base_commit: { sha: ancestor },
-                status,
-              },
-            },
-          });
-          expect(result.status, result.stderr).toBe(0);
-          if (enforced) {
-            expect(result.statuses.at(-1)).toBe("failure");
-            expect(result.comment).toContain("/allow-");
-          } else {
-            expect(result.stdout).toContain("grandfathered");
-            expect(result.statuses).toEqual([]);
-            expect(result.requests.every((request) => request.method === "GET")).toBe(true);
-          }
-        },
-      );
-
-      it.each([
-        { name: "unavailable", response: { httpError: 403 } },
-        { name: "malformed", response: { ...rollout, merge_commit_sha: "main" } },
-      ])("invalidates a previous approval when rollout metadata is $name", ({ response }) => {
-        const result = runGuard({
-          script,
-          files,
-          routes: { "GET /repos/openclaw/openclaw/pulls/152415": response },
-        });
-        expect(result.status).toBe(1);
-        expect(result.statuses).toEqual(["failure"]);
-      });
-    },
-  );
 
   describe("trusted YAML policy", () => {
     const policy = `
@@ -481,6 +442,7 @@ categories:
     paths: ["custom/product.ts"]
 dependencies:
   manifests: ["**/package.json"]
+  release-manifests: ["package.json"]
   lockfiles: ["**/pnpm-lock.yaml"]
   other: ["custom/dependency-policy"]
 `;
@@ -492,7 +454,7 @@ dependencies:
       "$script reads changed classification from YAML beside its checkout",
       ({ script, filename }) => {
         const result = runGuard({ script, policy, files: [{ filename }] });
-        expect(result.statuses).toEqual(["failure", "failure"]);
+        expect(result.statuses).toEqual(["pending", "pending"]);
         expect(result.comment).toContain("custom/");
       },
     );
@@ -503,7 +465,7 @@ dependencies:
         for (const invalidPolicy of ["categories: [", policy.replace("paths:", "pathz:")]) {
           const result = runGuard({ script, policy: invalidPolicy });
           expect(result.status).toBe(1);
-          expect(result.statuses).toEqual(["failure"]);
+          expect(result.statuses).toEqual(["pending", "failure"]);
           expect(result.stderr).toContain("Invalid security-review-policy.yml");
         }
       },

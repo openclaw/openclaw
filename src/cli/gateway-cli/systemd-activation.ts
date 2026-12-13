@@ -1,12 +1,38 @@
 import { prepareDoctorDatabasePreflight } from "../../commands/doctor-database-preflight.js";
+import { acquireWithWait } from "../../infra/acquire-with-wait.js";
+import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { GATEWAY_LIFECYCLE_LOCK_TIMEOUT_MS } from "../../infra/gateway-lock.js";
 import {
   findStartupMaintenanceRequiredError,
   StartupMaintenanceRequiredError,
 } from "../../infra/startup-maintenance-required.js";
+import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import type { OpenClawDatabaseSchemaPreflight } from "../../state/openclaw-database-preflight.types.js";
+import { isOpenClawStateWriteContentionError } from "../../state/openclaw-state-ownership.js";
 import { readOwnGatewayServiceCommand } from "../run-main-service-installation.js";
+
+const ACTIVATION_CONTENTION_RETRY_MS = 5_000;
+
+function isTransientStateContention(error: unknown): boolean {
+  const causes = collectNestedErrorCandidates(error);
+  if (
+    causes.some(
+      (cause) =>
+        cause instanceof DoctorMaintenanceRefusalError && cause.refusal.kind !== "deferred",
+    )
+  ) {
+    return false;
+  }
+  return causes.some(
+    (cause) =>
+      isOpenClawStateWriteContentionError(cause) ||
+      (cause instanceof DoctorMaintenanceRefusalError &&
+        cause.refusal.kind === "deferred" &&
+        cause.refusal.reason === "agent-database-in-use"),
+  );
+}
 
 function assertRepairable(schemas: OpenClawDatabaseSchemaPreflight): void {
   const problems = [
@@ -21,7 +47,6 @@ function assertRepairable(schemas: OpenClawDatabaseSchemaPreflight): void {
   }
 }
 
-/** The running unit owns activation; Doctor owns offline custody, backups and migrations. */
 export async function prepareSystemdGatewayActivation(params: {
   runtime: RuntimeEnv;
   beforeStatePreparation: () => Promise<boolean>;
@@ -35,7 +60,6 @@ export async function prepareSystemdGatewayActivation(params: {
     return;
   }
   try {
-    // Header inspection keeps healthy restarts out of Doctor maintenance entirely.
     const initial = await prepareDoctorDatabasePreflight();
     if (!initial.pendingMigrations?.length) {
       return;
@@ -46,16 +70,33 @@ export async function prepareSystemdGatewayActivation(params: {
     }
     params.runtime.log("Systemd activation: backing up and migrating older OpenClaw databases.");
     const { beginDoctorMaintenance } = await import("../../commands/doctor-maintenance.js");
-    // A null install root deliberately excludes service stop/install/start. This
-    // process is already the unit's MainPID; only systemd may control its lifecycle.
-    const maintenance = await beginDoctorMaintenance({
-      root: null,
-      options: { repair: true, nonInteractive: true },
-      runtime: params.runtime,
+    let announcedWait = false;
+    const maintenance = await acquireWithWait({
+      acquire: async () => {
+        const owner = await beginDoctorMaintenance({
+          root: null,
+          options: { repair: true, nonInteractive: true },
+          runtime: params.runtime,
+          waitForMaintenance: true,
+        });
+        if (!owner) {
+          throw new Error("Systemd activation requires Doctor maintenance ownership.");
+        }
+        return owner;
+      },
+      shouldRetry: (error) => {
+        const retry = isTransientStateContention(error);
+        if (retry && !announcedWait) {
+          announcedWait = true;
+          params.runtime.log(
+            "Systemd activation: OpenClaw state is busy; waiting for it to be released.",
+          );
+        }
+        return retry;
+      },
+      deadlineMs: performance.now() + GATEWAY_LIFECYCLE_LOCK_TIMEOUT_MS,
+      pollIntervalMs: ACTIVATION_CONTENTION_RETRY_MS,
     });
-    if (!maintenance) {
-      throw new Error("Systemd activation requires Doctor maintenance ownership.");
-    }
     try {
       await maintenance.run(async () => {
         const schemas = await prepareDoctorDatabasePreflight();
@@ -70,14 +111,15 @@ export async function prepareSystemdGatewayActivation(params: {
         const targets = discovery?.discovery.schemaTargets ?? [];
         const { prepareDoctorDatabaseMigrations } =
           await import("../../commands/doctor-schema-migrations.js");
-        const report = (result: { changes: string[]; warnings: string[] }) => {
+        const report = (result: { changes: string[]; warnings: string[]; failure?: unknown }) => {
           for (const change of result.changes) {
             params.runtime.log(change);
           }
-          // A completed migration can still warn about bookkeeping. Ordinary
-          // startup admission decides readiness after Doctor releases custody.
           for (const warning of result.warnings) {
             params.runtime.error(warning);
+          }
+          if (isTransientStateContention(result.failure)) {
+            throw result.failure;
           }
         };
         const prepared = await prepareDoctorDatabaseMigrations({
@@ -91,8 +133,6 @@ export async function prepareSystemdGatewayActivation(params: {
         if (discovery) {
           discovery.versionMigrations = prepared.versionMigrations;
         }
-        // Older migrations without a scoped version phase retain Doctor's full
-        // backup and canonical migration owners, including retained media data.
         const { prepareOpenClawStateDatabaseSchema } =
           await import("../../state/openclaw-state-db.js");
         const { migrateLegacyMediaPersistence } =
@@ -109,8 +149,12 @@ export async function prepareSystemdGatewayActivation(params: {
     if (findStartupMaintenanceRequiredError(error)) {
       throw error;
     }
-    // Existing deployed units park exit 78; an unsuccessful activation must not
-    // retry offline repair in a Restart=always loop.
+    if (isTransientStateContention(error)) {
+      params.runtime.error(
+        `Systemd activation: OpenClaw state is still busy; exiting so systemd retries. ${formatErrorMessage(error)}`,
+      );
+      throw error;
+    }
     throw new StartupMaintenanceRequiredError(
       "state-migrations",
       `Systemd activation repair failed: ${formatErrorMessage(error)}`,

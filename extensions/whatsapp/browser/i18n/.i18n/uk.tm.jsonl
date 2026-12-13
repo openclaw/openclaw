@@ -1,0 +1,4 @@
+{"source_path":"extensions/whatsapp/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"uk"}
+["channels.whatsapp.logoutNamedTitle","Log out of {name} on WhatsApp?","Вийти з облікового запису {name} у WhatsApp?","2026-11-30T03:17:22.172Z"]
+["channels.whatsapp.waitingForScan","Waiting for a scan. The code refreshes on its own.","Очікування сканування. Код оновлюється автоматично.","2026-12-06T01:12:15.657Z"]
+["common.details","Details","Докладніше","2026-11-03T21:07:49.956Z"]

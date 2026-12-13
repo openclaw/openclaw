@@ -12,6 +12,8 @@ struct GatewaySettings: View {
     }
 
     @State private var profiles: [MacGatewayProfile]
+    @State private var tailscaleSignInProfileIDs: Set<String> = []
+    @State private var isSavingSignInChoice = false
     @State private var hasLoaded: Bool
     @State private var isLoading = false
     @State private var isRemoving = false
@@ -163,6 +165,23 @@ struct GatewaySettings: View {
                     Text(verbatim: profile.name)
                     Text(verbatim: profile.url.absoluteString)
                 }
+                if self.tailscaleSignInProfileIDs.contains(profile.id) ||
+                    (profile.url.scheme == "wss" && profile.url.host?.hasSuffix(".ts.net") == true)
+                {
+                    Toggle(isOn: Binding(
+                        get: { self.tailscaleSignInProfileIDs.contains(profile.id) },
+                        set: { enabled in
+                            self.isSavingSignInChoice = true
+                            Task { await self.setTailscaleSignIn(profile, enabled: enabled) }
+                        })) {
+                            Text("Sign in with my Tailscale account")
+                            Text("""
+                            Chat and the Dashboard act as your Tailscale user, not the shared owner. \
+                            No shared token is sent.
+                            """)
+                        }
+                        .disabled(self.isRemoving || self.isSavingSignInChoice)
+                }
             }
         }
     }
@@ -172,6 +191,18 @@ struct GatewaySettings: View {
         defer { self.isLoading = false }
         do {
             self.profiles = try await MacGatewayProfileStore.shared.profiles()
+            self.tailscaleSignInProfileIDs = try await MacGatewayProfileStore.shared.personalTailscaleProfileIDs()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    private func setTailscaleSignIn(_ profile: MacGatewayProfile, enabled: Bool) async {
+        defer { self.isSavingSignInChoice = false }
+        do {
+            try await MacGatewayProfileStore.shared.setPersonalTailscaleAuthentication(
+                profileID: profile.id, enabled: enabled)
+            self.tailscaleSignInProfileIDs = try await MacGatewayProfileStore.shared.personalTailscaleProfileIDs()
         } catch {
             self.errorMessage = error.localizedDescription
         }

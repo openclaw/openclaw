@@ -4,7 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TtsAutoMode } from "../../config/types.tts.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
 import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js";
-import type { createTtsDirectiveTextStreamCleaner } from "../../tts/directives.js";
+import type { createTtsDirectiveTextStreamCleaner } from "../../tts/directive-facts.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import type { GetReplyOptions, SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import type { FinalizedMsgContext, FinalizedRuntimeMsgContext } from "../templating.js";
@@ -18,7 +18,6 @@ export type AcpDispatchDeliveryMeta = {
   toolCallId?: string;
   allowEdit?: boolean;
   skipTts?: boolean;
-  /** Transport-only finals retain their runtime source instead of adding final text. */
   transcriptSource?: { kind: "blocks" } | { kind: "final"; text: string };
 };
 
@@ -36,7 +35,6 @@ export type AcpBlockText = {
   transcriptText?: string;
   source?: BlockReplySource;
   needsFinalDelivery: boolean;
-  // A terminal-only surface can confirm a block yet still need final delivery.
   delivered?: "block" | "final";
 };
 

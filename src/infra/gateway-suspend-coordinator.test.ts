@@ -1,4 +1,3 @@
-// Covers atomic refuse-only suspension preparation, renewal, and release.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addSession,
@@ -350,7 +349,6 @@ describe("gateway suspend coordinator", () => {
             .fn()
             .mockReturnValueOnce(1)
             .mockImplementation(() => {
-              // Synchronous inspection prevents an expired timer from being delivered.
               vi.setSystemTime(Date.now() + SUSPEND_TTL_MS);
               return remainingWork;
             }),
@@ -562,7 +560,8 @@ describe("external restart handoff", () => {
     expect(tryBeginGatewayRootWorkAdmission()).toBeNull();
     expect(fixture.consume()).toEqual({
       ok: false,
-      error: "gateway terminal persistence is still pending",
+      error:
+        'gateway terminal persistence is still pending: {"count":1,"oldestAgeMs":null,"runIds":[]}',
     });
     expect(fixture.consume()).toEqual({ ok: true, value: false });
     expect(fixture.arm().ok).toBe(false);

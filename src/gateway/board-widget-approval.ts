@@ -12,7 +12,6 @@ import { readExecApprovalsPolicyReadOnlyAsync } from "../infra/exec-approvals-st
 import { resolveExecAutoReviewDecision } from "../infra/exec-auto-review.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 
-/** One bounded assessment cache per Board handler owner, never a cache of grant authority. */
 export function createBoardWidgetApprovalResolver() {
   const approved = new Set<string>();
   let configRevision: string | undefined;
@@ -24,7 +23,6 @@ export function createBoardWidgetApprovalResolver() {
     name: string;
     content: BoardWidgetMaterializedPutParams["content"];
     declared: NonNullable<BoardWidgetMaterializedPutParams["declared"]>;
-    /** Captured before policy/reviewer waits; the caller retains its actor borrow. */
     incognitoSession?: {
       agentId: string;
       entry: SessionEntry | undefined;
@@ -82,7 +80,6 @@ export function createBoardWidgetApprovalResolver() {
     if (mode !== "auto") {
       return mode === "full" ? "granted" : "rejected";
     }
-    // MCP App interactions retain source-session authority and cannot share assessments.
     const key =
       !incognito && policy.revision && content.kind === "html"
         ? createHash("sha256")
@@ -109,7 +106,6 @@ export function createBoardWidgetApprovalResolver() {
         if (review.risk !== "low") {
           return "rejected";
         }
-        // A concurrent request can replace the policy/config generation during review.
         if (key && configRevision === currentConfigRevision && policyRevision === policy.revision) {
           if (approved.size >= 256) {
             approved.delete(approved.keys().next().value!);

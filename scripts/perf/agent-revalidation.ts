@@ -1,12 +1,3 @@
-// Owner-only benchmark; no Gateway, credentials, network, or persisted state.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-revalidation.ts
-//   --scenario matching|resolved|resources --mode timing|allocation|counts
-//   --iterations 5000 --warmup 500 [--subject <module path>]
-// Run five alternating base/candidate pairs with identical fixtures: 40 plugins
-// for model routes, 64 resources per form. --subject accepts a frozen source
-// module whose relative imports still resolve against the same dependency tree.
-// Accept identical results and fewer comparisons/alias passes; compare untraced
-// CPU/work and separately sampled allocation/work. Whole-Gateway impact is unmeasured.
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -19,6 +10,7 @@ import type { compileStructuredInputField } from "../../src/agents/harness/struc
 import type { materializePreparedRuntimeModel } from "../../src/agents/runtime-plan/materialize-model.js";
 import type { AgentRuntimeAuthPlan } from "../../src/agents/runtime-plan/types.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -170,12 +162,7 @@ try {
   await nextTurn();
   const hostLoadStart = loadavg();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const before = process.threadCpuUsage();
   const start = performance.now();

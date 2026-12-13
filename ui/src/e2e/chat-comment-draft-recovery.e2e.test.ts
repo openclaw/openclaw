@@ -2,14 +2,13 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { captureUiProof, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Unsent highlight comment recovery" });
 const passage = "Review the deployment checklist before the release.";
 
 async function reloadAfterCommentSave(page: Page) {
-  // A visible edit is not a durable receipt. The UI owns the pending-save
-  // indicator and reload guard; require an actual new document after it settles.
   await page.locator(".chat-session-rail__save-status").waitFor({ state: "hidden" });
   const navigated = page.waitForEvent("framenavigated", (frame) => frame === page.mainFrame());
   await page.reload();
@@ -30,18 +29,9 @@ suite.define(() => {
           .filter({ hasText: passage });
         await source.waitFor();
         await waitForChatScrollIdle(page);
-        await source.evaluate((element) => {
-          const range = document.createRange();
-          range.selectNodeContents(element);
-          const selection = window.getSelection();
-          selection?.removeAllRanges();
-          selection?.addRange(range);
-        });
-        await source.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
-        await page
-          .getByRole("toolbar", { name: "Selection actions" })
-          .getByRole("button", { name: "Ask in side chat", exact: true })
-          .click();
+        await selectTextAndReleasePointer(source);
+        const toolbar = page.getByRole("toolbar", { name: "Selection actions" });
+        await toolbar.getByRole("button", { name: "Ask in side chat", exact: true }).click();
         const input = page
           .getByRole("dialog", { name: "Comment", exact: true })
           .getByRole("textbox");
@@ -60,7 +50,6 @@ suite.define(() => {
         await list.getByRole("button", { name: "Edit comment 1", exact: true }).click();
         await input.fill("Confirm the revised checklist owner.");
         await input.press("Enter");
-        // Saving restores focus without reopening the preview.
         await expect
           .poll(() =>
             chip
@@ -95,14 +84,7 @@ suite.define(() => {
           .filter({ hasText: passage });
         await source.waitFor();
         await waitForChatScrollIdle(page);
-        await source.evaluate((element) => {
-          const range = document.createRange();
-          range.selectNodeContents(element);
-          const selection = window.getSelection();
-          selection?.removeAllRanges();
-          selection?.addRange(range);
-        });
-        await source.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
+        await selectTextAndReleasePointer(source);
         await page
           .getByRole("toolbar", { name: "Selection actions" })
           .getByRole("button", { name: "Add to chat", exact: true })

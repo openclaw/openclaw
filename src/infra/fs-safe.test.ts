@@ -1,4 +1,3 @@
-// Tests safe filesystem wrappers and protected file-handle behavior.
 import type { FileHandle } from "node:fs/promises";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -466,7 +465,7 @@ describe("fs-safe", () => {
       });
 
       await withRealpathSymlinkRebindRace({
-        realpathApi: "native-sync",
+        realpathApi: operation === "mkdir" ? "async" : "native-sync",
         shouldFlip: (realpathInput) => realpathInput.endsWith(path.join("slot")),
         symlinkPath: slot,
         symlinkTarget: outside,

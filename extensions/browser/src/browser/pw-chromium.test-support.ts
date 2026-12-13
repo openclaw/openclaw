@@ -18,7 +18,9 @@ export async function readTargetId(page: Page): Promise<string> {
 export async function launchChromium(
   rootDir: string,
   options: Pick<BrowserContextOptions, "viewport" | "deviceScaleFactor"> & {
+    headless?: boolean;
     ignoreDefaultArgs?: string[];
+    channel?: "chromium";
   } = {},
 ) {
   const port = await getFreePort();

@@ -14,6 +14,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { costRefreshLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { createWorkerPlacementSessionEvidenceResolver } from "../gateway/server-worker-placement-session-evidence.js";
 import { createWorkerSessionPlacementStore } from "../gateway/worker-environments/placement-store.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -41,8 +42,6 @@ import {
   loadSessionCostSummariesFromCache,
 } from "./session-cost-usage.js";
 import { SqliteWorkerError } from "./sqlite-worker-contract.js";
-import { WorkerTaskPool } from "./worker-task-pool.js";
-import type { WorkerTaskInput, WorkerTaskOptions } from "./worker-task-pool.types.js";
 
 const config = {};
 
@@ -147,25 +146,6 @@ async function sessionReport(
   return { prepared, request, read: () => runUsageCostWorker(prepared, request) };
 }
 
-type HostRequestResult = ReturnType<NonNullable<WorkerTaskOptions<unknown>["onRequest"]>>;
-function observeHostRequests(
-  observe: (value: unknown, next: () => HostRequestResult) => HostRequestResult,
-) {
-  // oxlint-disable-next-line typescript/unbound-method -- Forward with the original pool receiver.
-  const run = WorkerTaskPool.prototype.run;
-  return vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(function (
-    this: WorkerTaskPool<unknown, unknown>,
-    input,
-    options,
-  ) {
-    const onRequest = options.onRequest;
-    return run.call(this, input, {
-      ...options,
-      onRequest: onRequest && ((value, context) => observe(value, () => onRequest(value, context))),
-    });
-  });
-}
-
 function holdRefreshWrites(
   agentIds: string[],
   options: { commitBeforeWait?: boolean; failure?: Error } = {},
@@ -185,8 +165,8 @@ function holdRefreshWrites(
   const prepareLock = usageCacheSqlite.prepareSessionCostUsageRefreshLock;
   const observer = vi
     .spyOn(usageCacheSqlite, "prepareSessionCostUsageRefreshLock")
-    .mockImplementation((...args) => {
-      const lock = prepareLock(...args);
+    .mockImplementation(async (...args) => {
+      const lock = await prepareLock(...args);
       const gate = args[0] === undefined ? undefined : gates.get(args[0]);
       if (!gate) {
         return lock;
@@ -254,8 +234,8 @@ it("bounds prune writer batches and recovers partial cleanup after restart witho
     const prepareLock = usageCacheSqlite.prepareSessionCostUsageRefreshLock;
     using _ = vi
       .spyOn(usageCacheSqlite, "prepareSessionCostUsageRefreshLock")
-      .mockImplementation((...args) => {
-        const lock = prepareLock(...args);
+      .mockImplementation(async (...args) => {
+        const lock = await prepareLock(...args);
         return {
           ...lock,
           pruneRows: async (rows, signal) => {
@@ -326,7 +306,6 @@ it("rebuilds corrupt report bodies only for the exact rejected metadata snapshot
     }
     expect(rejected.invalidRows).toHaveLength(1);
 
-    // A valid newer writer wins before the old report's rebuild request arrives.
     const newer = JSON.stringify({ ...JSON.parse(String(stored.value_json)), scannedAt: 999_999 });
     db.prepare(
       "UPDATE cache_entries SET value_json = ?, blob = ?, updated_at = updated_at + 1 WHERE scope = 'session-cost-usage-rollup-v3' AND key = ?",
@@ -424,6 +403,7 @@ it("leaves an empty usage store absent until a transcript needs a rollup", async
     await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await refresh(agentId)).toBe("refreshed");
     await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(observed.refreshWorkers.size).toBe(0);
 
     openOpenClawAgentDatabase({ agentId });
     expect(await refresh(agentId)).toBe("refreshed");
@@ -435,7 +415,21 @@ it("leaves an empty usage store absent until a transcript needs a rollup", async
     expect(await refresh(agentId)).toBe("refreshed");
     expectFresh(await readSession(agentId, sessionFile), 10);
   });
-  // A cache-miss worker retains no database; runtime shutdown owns its retirement.
+  await closeStateDatabaseForTest();
+});
+
+it("refreshes file-backed usage before its database exists", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "usage-file-only";
+    const { databasePath } = prepareUsageCostWorker({ config, agentId }).location;
+    const sessionsDir = state.sessionsDir(agentId);
+    const sessionFile = path.join(sessionsDir, "recorded.jsonl");
+    await fs.mkdir(sessionsDir, { recursive: true });
+    await fs.writeFile(sessionFile, usageLine("recorded"));
+    await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await refresh(agentId)).toBe("refreshed");
+    expectFresh(await readSession(agentId, sessionFile), 10);
+  });
   await closeStateDatabaseForTest();
 });
 
@@ -499,24 +493,10 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
       sessionKey: `agent:${agentId}:missing-placement-session`,
     });
 
-    const writeEntered = createDeferred();
-    const releaseWrite = createDeferred();
-    let heldWrite = false;
+    const held = holdRefreshWrites([agentId]);
+    const write = held.gate(agentId);
+    using _ = held.observer;
     let refreshFinished = false;
-    using _ = observeHostRequests(async (value, next) => {
-      if (
-        !heldWrite &&
-        isRecord(value) &&
-        value.kind === "write" &&
-        Array.isArray(value.input) &&
-        value.input.some((row) => isRecord(row) && row.key === growingFile)
-      ) {
-        heldWrite = true;
-        writeEntered.resolve();
-        await releaseWrite.promise;
-      }
-      return next();
-    });
     const published = vi.fn();
     sessionCostUsageNotifications.onUpdated = published;
     const refreshing = refresh(agentId).then((result) => {
@@ -532,7 +512,7 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
       requestRefresh: false,
     };
     try {
-      await waitForHost(writeEntered.promise, refreshing, "Refresh did not reach its host write");
+      await waitForHost(write.entered.promise, refreshing, "Refresh did not reach its host write");
       const fresh = readSession(agentId, steadyFile);
       const partial = loadCostUsageSummaryFromCache(summaryParams);
       const stale = readSession(agentId, growingFile);
@@ -568,7 +548,7 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
         cacheStatus: { status: "refreshing", cachedFiles: 1, staleFiles: 1 },
       });
     } finally {
-      releaseWrite.resolve();
+      write.release.resolve();
       await Promise.allSettled([refreshing, ...reads]);
     }
     expect(await refreshing).toBe("refreshed");
@@ -580,43 +560,71 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
   });
 }, 30_000);
 
-it("prunes a cached transcript after its queued selection disappears", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const agentId = "usage-missing-transcript";
-    const sessionFile = state.path("disappearing.jsonl");
-    const sessions = [{ sessionFile }];
-    await fs.writeFile(sessionFile, usageLine("selected"));
-    await refresh(agentId, [sessionFile]);
-    expectFresh(await readSession(agentId, sessionFile), 10);
-    await fs.rm(sessionFile);
-    const work = new AsyncWorkScope();
-    const published = vi.fn();
-    sessionCostUsageNotifications.onUpdated = published;
-    try {
-      expect(
-        await work.track(() => loadSessionCostSummariesFromCache({ config, agentId, sessions })),
-      ).toMatchObject({ summaries: [null], cacheStatus: { status: "refreshing" } });
-      await work.runWhenIdle(() => undefined);
-      expect(published).toHaveBeenNthCalledWith(1, {
-        agentId,
-        usageUpdatedAt: expect.any(Number),
-        usageRefreshFailed: true,
-      });
-      expect(published).toHaveBeenNthCalledWith(2, { agentId, usageUpdatedAt: expect.any(Number) });
-      expect(readSessionCostUsageRollupRows(agentId).some((row) => row.key === sessionFile)).toBe(
-        false,
-      );
-      await fs.writeFile(sessionFile, usageLine("restored"));
+it.each([false, true])(
+  "refreshes surviving queued transcripts and prunes a disappeared transcript (survivor: %s)",
+  async (survives) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const agentId = "usage-missing-transcript";
+      const sessionFile = state.path("disappearing.jsonl");
+      const sessionsDir = state.sessionsDir(agentId);
+      const survivingFile = path.join(sessionsDir, "surviving.jsonl");
+      const sessions = [{ sessionFile }, ...(survives ? [{ sessionFile: survivingFile }] : [])];
+      await fs.mkdir(sessionsDir, { recursive: true });
+      await fs.writeFile(sessionFile, usageLine("selected"));
       await refresh(agentId, [sessionFile]);
-      expect(published).toHaveBeenCalledTimes(3);
-      expect(published).toHaveBeenLastCalledWith({ agentId, usageUpdatedAt: expect.any(Number) });
-      await refresh(agentId, [sessionFile]);
-      expect(published).toHaveBeenCalledTimes(3);
-    } finally {
-      await work.drain();
-    }
-  });
-});
+      expectFresh(await readSession(agentId, sessionFile), 10);
+      await fs.rm(sessionFile);
+      if (survives) {
+        await fs.writeFile(survivingFile, usageLine("surviving"));
+      }
+      const work = new AsyncWorkScope();
+      const published = vi.fn();
+      sessionCostUsageNotifications.onUpdated = published;
+      try {
+        expect(
+          await work.track(() => loadSessionCostSummariesFromCache({ config, agentId, sessions })),
+        ).toMatchObject({
+          summaries: sessions.map(() => null),
+          cacheStatus: { status: "refreshing" },
+        });
+        await work.runWhenIdle(() => undefined);
+        expect(published).toHaveBeenNthCalledWith(1, {
+          agentId,
+          usageUpdatedAt: expect.any(Number),
+        });
+        const publications = survives ? 2 : 1;
+        expect(published).toHaveBeenCalledTimes(publications);
+        expect(published.mock.calls.every(([event]) => !event.usageRefreshFailed)).toBe(true);
+        if (survives) {
+          expectFresh(await readSession(agentId, survivingFile), 10);
+        }
+        expect(readSessionCostUsageRollupRows(agentId).some((row) => row.key === sessionFile)).toBe(
+          false,
+        );
+        const summary = () =>
+          loadCostUsageSummaryFromCache({
+            config,
+            agentId,
+            startMs: Date.UTC(2026, 8, 18),
+            endMs: Date.UTC(2026, 8, 19),
+            requestRefresh: false,
+          });
+        expect((await summary()).totals.totalTokens).toBe(survives ? 10 : 0);
+        await refresh(agentId);
+        expect((await summary()).totals.totalTokens).toBe(survives ? 10 : 0);
+        expect(published).toHaveBeenCalledTimes(publications);
+        await fs.writeFile(sessionFile, usageLine("restored"));
+        await refresh(agentId, [sessionFile]);
+        expect(published).toHaveBeenCalledTimes(publications + 1);
+        expect(published).toHaveBeenLastCalledWith({ agentId, usageUpdatedAt: expect.any(Number) });
+        await refresh(agentId, [sessionFile]);
+        expect(published).toHaveBeenCalledTimes(publications + 1);
+      } finally {
+        await work.drain();
+      }
+    });
+  },
+);
 
 it("propagates an original host pricing error through exact report replay", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -630,7 +638,7 @@ it("propagates an original host pricing error through exact report replay", asyn
     const original = new Error("Host pricing is unavailable");
     const pricing = await import("./session-cost-usage-pricing-context.js");
     {
-      using _ = vi.spyOn(pricing, "createUsageCostResolver").mockReturnValue(() => {
+      using _ = vi.spyOn(pricing, "createUsageCostResolver").mockResolvedValue(() => {
         throw original;
       });
       await expect(runUsageCostWorker(prepared, exactRequest)).rejects.toBe(original);
@@ -640,7 +648,6 @@ it("propagates an original host pricing error through exact report replay", asyn
       summaries: [{ totalTokens: 10 }],
     });
   });
-  // Close the pooled runtime before asserting every observed worker retired.
   await closeStateDatabaseForTest();
 });
 
@@ -657,8 +664,8 @@ it("records failed rollups and clears health after retry", async () => {
     {
       using _ = vi
         .spyOn(usageCacheSqlite, "prepareSessionCostUsageRefreshLock")
-        .mockImplementation((...args) => ({
-          ...prepareLock(...args),
+        .mockImplementation(async (...args) => ({
+          ...(await prepareLock(...args)),
           writeRollup: async (rows) => {
             failedFiles = rows.map((row) => row.rollupId);
             throw new Error("private transcript content");
@@ -693,7 +700,6 @@ it("records failed rollups and clears health after retry", async () => {
     await maybeRepairLegacyRuntimeFiles(false, state.env);
     expect(note.mock.calls.filter(([, title]) => title === "Usage cost cache")).toEqual([]);
   });
-  // A cache-miss worker retains no database; runtime shutdown owns its retirement.
   await closeStateDatabaseForTest();
 });
 
@@ -785,14 +791,9 @@ it("settles canceled refresh cleanup without waiting for its admitted successor"
     const canceled = new Error("First refresh canceled");
     let watchSuccessor = false;
     let successorSettled = false;
-    // oxlint-disable-next-line typescript/unbound-method -- The observer forwards the pool receiver.
-    const run = WorkerTaskPool.prototype.run;
-    const pools = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(function (
-      this: WorkerTaskPool<unknown, unknown>,
-      input: WorkerTaskInput<unknown>,
-      options: WorkerTaskOptions<unknown>,
-    ) {
-      const result = run.call(this, input, options);
+    const run = costRefreshLane.pool.run;
+    using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) => {
+      const result = run(input, options);
       if (watchSuccessor && options.onRequest) {
         watchSuccessor = false;
         queuedB.resolve();
@@ -850,7 +851,6 @@ it("settles canceled refresh cleanup without waiting for its admitted successor"
       successor.release.resolve();
       await Promise.allSettled([refreshA, refreshB]);
       await workA.drain();
-      pools.mockRestore();
       held.observer.mockRestore();
     }
     expect(await refreshB).toBe("refreshed");

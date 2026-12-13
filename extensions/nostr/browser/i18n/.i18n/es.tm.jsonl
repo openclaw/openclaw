@@ -1,0 +1,12 @@
+{"source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"es"}
+["channels.nostr.hideAdvanced","Hide advanced","Ocultar opciones avanzadas","2026-11-29T03:01:08.508Z"]
+["channels.nostr.importFromRelays","Import from relays","Importar desde servidores de retransmisión","2026-11-29T03:01:08.508Z"]
+["channels.nostr.nip05","NIP-05","NIP-05","2026-11-29T03:01:08.508Z"]
+["channels.nostr.notices.importTimedOut","Couldn’t confirm whether OpenClaw imported the profile.","No se pudo confirmar si OpenClaw importó el perfil.","2026-11-29T03:01:08.508Z"]
+["channels.nostr.notices.rateLimited","Too many profile updates. Wait a minute before you try again.","Demasiadas actualizaciones del perfil. Espera un minuto antes de volver a intentarlo.","2026-11-29T03:01:08.508Z"]
+["channels.nostr.notices.saveTimedOut","Couldn’t confirm whether OpenClaw saved the profile.","No se pudo confirmar si OpenClaw guardó el perfil.","2026-11-29T03:01:08.508Z"]
+["channels.nostr.notices.validationFailed","Couldn’t save the profile. Check the profile fields.","No se pudo guardar el perfil. Revisa los campos del perfil.","2026-11-29T03:01:08.508Z"]
+["channels.nostr.publicKey","Public key","Clave pública","2026-11-29T03:01:08.508Z"]
+["channels.nostr.saveAndPublish","Save and publish","Guardar y publicar","2026-11-29T03:01:08.508Z"]
+["channels.nostr.setupProfile","Set up Nostr to add or edit a profile.","Configura Nostr para añadir o editar un perfil.","2026-11-15T22:10:42.147Z"]
+["channels.nostr.showAdvanced","Show advanced","Mostrar opciones avanzadas","2026-11-29T03:01:08.508Z"]

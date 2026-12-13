@@ -1,23 +1,7 @@
-/**
- * Cron registry inventory through the real owner, with 40 synthetic plugin command
- * schedules and a retained session. A mix cycle includes 134 started-scheduler
- * list reads, 4 mocked-agent job runs (real durable receipts), 40 unchanged command
- * declarations, 60 passive reads, and 60 registry sweeps: one modeled hour. Counts describe this declared mix,
- * not attribution of production's aggregated cron request label.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-registry-read-measure.ts \
- *   --mode timing --iterations 5 --output .local/cron-registry/base.json
- * For a declared high-churn hour use --turns 120 --declaration-passes 60 (2 turns/min,
- * 40 identical declarations/min). These are stress assumptions, not measured Team rates.
- * Repeat --mode allocation independently; --workload registry isolates one sweep
- * per iteration. --owner-dir supplies a sparse repo-relative source overlay. --worker-root
- * uses already-built cron reader artifacts, avoiding source-loader cost. All state is synthetic.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { loadavg } from "node:os";
@@ -26,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { CronStoredJob } from "../../src/cron/types.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -89,8 +74,6 @@ const workerThreads = createRequire(import.meta.url)(
 ) as typeof import("node:worker_threads");
 const NativeWorker = workerThreads.Worker;
 await import("./worker-retained-heap-preload.ts");
-// Only host owners differ; compiled workers are shared by both arms. Keep the
-// overlay preload out of nested runtime children that deliberately filter env.
 workerThreads.Worker = NativeWorker;
 syncBuiltinESMExports();
 if (values["worker-root"]) {
@@ -272,12 +255,7 @@ try {
   counts = {};
   global.gc();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const hostLoadBefore = loadavg();
   const cpu = process.cpuUsage();
@@ -293,8 +271,6 @@ try {
     values.mode === "allocation"
       ? (await inspector.post("HeapProfiler.stopSampling")).profile
       : undefined;
-  const sampledBytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((sum, child) => sum + sampledBytes(child), 0);
   assert(loadSessionEntry(session));
   const report = {
     scope: "Cron owner synthetic mix, not Gateway or production-frequency attribution",
@@ -316,7 +292,7 @@ try {
     elapsedMs,
     processCpuMs: (processCpu.user + processCpu.system) / 1000,
     mainThreadCpuMs: (mainCpu.user + mainCpu.system) / 1000,
-    sampledMainThreadBytes: profile ? sampledBytes(profile.head) : null,
+    sampledMainThreadBytes: profile ? sumSampledHeapBytes(profile.head) : null,
     hostLoadBefore,
     hostLoadAfter: loadavg(),
     memory: process.memoryUsage(),

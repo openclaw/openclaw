@@ -51,8 +51,6 @@ let defaultPluginMetadataSnapshot: ReturnType<typeof resolvePluginMetadataSnapsh
 const DEFAULT_USAGE = createUsageFixture(1, 2, 3);
 
 export function makeAsyncEvents(events: unknown[]) {
-  // Minimal async iterable that matches provider stream shape without loading
-  // real model/runtime infrastructure.
   return {
     async *[Symbol.asyncIterator]() {
       for (const event of events) {
@@ -324,8 +322,14 @@ export function expectSanitizedAssistantContext(context: unknown, text: string) 
 
 export function expectSeedOnlyUserContext(context: unknown) {
   expect(contextMessages(context)).toEqual([
-    expect.objectContaining({ role: "user", content: [{ type: "text", text: "seed" }] }),
-    expect.objectContaining({ role: "user" }),
+    expect.objectContaining({
+      role: "user",
+      content: [{ type: "text", text: "seed" }],
+    }),
+    expect.objectContaining({
+      role: "user",
+      content: [{ type: "text", text: expect.stringContaining(MATH_QUESTION) }],
+    }),
   ]);
 }
 

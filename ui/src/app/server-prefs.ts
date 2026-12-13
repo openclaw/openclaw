@@ -1,7 +1,3 @@
-// Server-side operator display prefs (config ui.prefs) are canonical: agents change them through
-// the approval gate and other devices pick them up. The localStorage mirror gives instant boot and
-// stays authoritative when this client cannot write config (viewer scope, offline). Pending local
-// intent shadows server snapshots until the hash-free LWW ack; failed pushes degrade device-local.
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 import { hasOperatorWriteAccess } from "./operator-access.ts";
@@ -30,10 +26,10 @@ import {
   PENDING_KEY,
   parseStoredPrefs,
   serializeStoredPrefs,
-  readRetainedLocalKeys,
+  readRetainedLocalPrefs,
   readStorage,
   readStoredPrefs,
-  writeRetainedLocalKeys,
+  writeRetainedLocalPrefs,
   writeStorage,
 } from "./server-prefs-storage.ts";
 import type {
@@ -42,7 +38,7 @@ import type {
   ConfirmedPrefsFallback,
 } from "./server-prefs-sync-contract.ts";
 import type { UiSettings } from "./settings-contract.ts";
-import { patchSettings } from "./settings.ts";
+import { loadSettings, patchSettings } from "./settings.ts";
 
 type ServerUiPrefsPushHooks = {
   afterCommit?: (commit: ServerUiPrefsCommit) => void;
@@ -67,7 +63,6 @@ class ServerUiPrefsOutbox {
   pendingScope = "";
   pendingPrefs: ServerUiPrefs | null = null;
   pendingPersistedKeys = new Set<string>();
-  // The active pin operation alone can observe local successors; foreign adoption detaches it.
   composeSidebar: ((pending: ServerUiPrefs | null, next: ServerUiPrefs) => void) | null = null;
   pushWriter: ServerUiPrefsWriter | null = null;
   pushScope = "";
@@ -81,6 +76,7 @@ class ServerUiPrefsOutbox {
   confirmedPrefsFallback: ConfirmedPrefsFallback | null = null;
   lastReconciledScope: string | null = null;
   lastReconciledConfigObject: unknown = null;
+  restoredProfileAppearance: { scope: string; keys: Set<SyncedPrefKey> } | null = null;
   preferenceWriteFailures: Map<
     string,
     Map<SyncedPrefKey, { value: unknown; error: string; retained: boolean }>
@@ -96,7 +92,6 @@ class ServerUiPrefsOutbox {
   batchIsCurrent = batchIsCurrent;
   applyServerPrefsPatch = applyServerPrefsPatch;
 }
-// One owner survives lazy dispatch, resets, and connection changes.
 export const serverUiPrefsOutbox = new ServerUiPrefsOutbox();
 const sync = serverUiPrefsOutbox;
 function recordPreferenceWriteFailures(
@@ -121,18 +116,27 @@ function recordPreferenceWriteFailures(
 function updateRetainedLocalKeys(
   scope: string,
   keys: readonly SyncedPrefKey[],
-  retained: boolean,
+  retained: boolean | "confirmed",
 ): void {
-  const stored = readRetainedLocalKeys(scope);
+  const stored = readRetainedLocalPrefs(scope);
+  const settings = retained ? loadSettings() : null;
   for (const key of keys) {
-    if (retained) {
-      stored.add(key);
+    if (retained === true && settings) {
+      stored.set(key, { state: "pending", value: SYNCED_PREFS[key].local(settings) ?? null });
+    } else if (retained === "confirmed") {
+      const preference = stored.get(key);
+      if (preference) {
+        preference.state = "confirmed";
+        if (!Object.hasOwn(preference, "value") && settings) {
+          preference.value = SYNCED_PREFS[key].local(settings) ?? null;
+        }
+      }
     } else {
       stored.delete(key);
     }
   }
-  writeRetainedLocalKeys(scope, stored);
-  if (retained && scope === sync.lastReconciledScope) {
+  writeRetainedLocalPrefs(scope, stored);
+  if (retained === true && scope === sync.lastReconciledScope) {
     sync.lastReconciledConfigObject = null;
   }
 }
@@ -191,9 +195,6 @@ function cancelPendingKeys(scope: string, keys: readonly SyncedPrefKey[]): void 
   }
   writeStorage(PENDING_KEY, scope, next ? serializeStoredPrefs(next) : null);
 }
-// localStorage pending is a cross-tab merged pool per gateway. Per-key read-merge-write prevents
-// one tab from clobbering sibling offline intent; its ms-scale race is accepted because storage has
-// no CAS and the drain converges through server-side LWW.
 function mergePendingIntoStorage(ackedBatch: ServerUiPrefs = {}): void {
   const stored = parseStoredPrefs(readStorage(PENDING_KEY, sync.pendingScope)) ?? {};
   for (const key of pendingUiPrefKeys(ackedBatch)) {
@@ -207,8 +208,6 @@ function mergePendingIntoStorage(ackedBatch: ServerUiPrefs = {}): void {
   const merged = { ...stored, ...sync.pendingPrefs };
   writePendingStorage(Object.keys(merged).length ? merged : null);
 }
-// Edits/replay may adopt sibling keys; passive ACK validation only reconciles owned keys.
-// A held in-memory-only key could not be persisted, so storage cannot supersede it.
 function reconcilePersistedPendingPrefs(adoptKeys: readonly SyncedPrefKey[] = []): void {
   const stored = readStoredPrefs(PENDING_KEY, sync.pendingScope);
   if (!stored.available) {
@@ -267,6 +266,7 @@ export function resetServerUiPrefsSync() {
   sync.confirmedPrefsFallback = null;
   sync.lastReconciledScope = null;
   sync.lastReconciledConfigObject = null;
+  sync.restoredProfileAppearance = null;
   resetProfileAppearancePrefs();
   resetServerUiPrefIntent();
   sync.preferenceWriteFailures.clear();
@@ -279,7 +279,6 @@ export function isApplyingServerUiPrefs(): boolean {
 }
 function adoptPushWriter(writer: ServerUiPrefsWriter, hooks: ServerUiPrefsPushHooks): void {
   const gatewayScope = writer.state.client?.gatewayUrl ?? "";
-  // Disconnect clears selfUser; remembered identity scopes only the offline outbox, not authority.
   const profileId =
     hooks.profileId ??
     hooks.profile?.selfUser?.id ??
@@ -299,8 +298,6 @@ function adoptPushWriter(writer: ServerUiPrefsWriter, hooks: ServerUiPrefsPushHo
   ) {
     return;
   }
-  // Reconcile the scope being left before moving pre-connection intent forward.
-  // Otherwise another tab can cancel storage while this realm later resurrects its stale memory.
   reconcilePersistedPendingPrefs();
   const unscopedPending =
     sync.pendingScope === ""
@@ -317,9 +314,6 @@ function adoptPushWriter(writer: ServerUiPrefsWriter, hooks: ServerUiPrefsPushHo
   sync.pushDraining = false;
   adoptPendingScope(scope);
   if (scope && unscopedPending && Object.keys(unscopedPending).length) {
-    // A preference can be edited before the first gateway client is adopted.
-    // Move only that unscoped intent forward; preferences from one real
-    // gateway must never bleed into another gateway's scope.
     const transferable = Object.fromEntries(
       Object.entries(unscopedPending).filter(
         ([key]) =>
@@ -333,7 +327,6 @@ function adoptPushWriter(writer: ServerUiPrefsWriter, hooks: ServerUiPrefsPushHo
   }
 }
 function startPendingDrain(writer: ServerUiPrefsWriter): void {
-  // Offline intent must not load dispatch or invalidate another profile.
   if (!writer.state.connected) {
     return;
   }
@@ -388,16 +381,12 @@ export function pushServerUiPrefs(
           return true;
         }
         if (sync.pushProfileId && isProfilePref(key)) {
-          // Imported custom palettes are browser-local by contract; a profile
-          // must never carry a theme another browser cannot render.
           return !sync.pushCanWrite || (key === "theme" && prefs.theme === "custom");
         }
         return writer.canPatch === false;
       })
     : [];
   if (blockedKeys.length) {
-    // A connected read-only edit is intentionally browser-local. Supersede only
-    // same-key offline intent so a later authorization cannot replay stale input.
     cancelPendingKeys(sync.pendingScope, blockedKeys);
     updateRetainedLocalKeys(sync.pendingScope, blockedKeys, true);
     publishPreferenceWrites();

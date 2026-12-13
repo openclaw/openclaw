@@ -1,12 +1,3 @@
-/**
- * Catalog transport + worker context-identity microbenchmark (not a Gateway workload).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/prepared-catalog-handoff-measure.ts \
- *   --mode baseline --iterations 2000 [--allocations]
- * Repeat with --mode candidate, alternating order. Allocation sampling is a separate pass.
- * Uses 40 synthetic plugin manifests with 100 models each and the production input builder.
- * Baseline clones the complete input and fingerprints it in the worker; candidate hands off
- * the existing generation fingerprint and clones only request-local inputs after acknowledgement.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
@@ -21,6 +12,7 @@ import type { PreparedModelCatalogWorkerTask } from "../../src/agents/prepared-m
 import { AuthStorage } from "../../src/agents/sessions/auth-storage.js";
 import { captureRuntimeConfig } from "../../src/config/runtime-source-projection.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -100,7 +92,10 @@ let checksum = 0;
 const run = () => {
   if (values.mode === "baseline") {
     const cloned = structuredClone(full);
-    assert.equal(fingerprintPreparedModelCatalogPluginContext(cloned.value), context.fingerprint);
+    assert.equal(
+      fingerprintPreparedModelCatalogPluginContext(cloned.value),
+      context.registrationFingerprint,
+    );
     checksum += cloned.value.pluginMetadataSnapshot.plugins.length;
   } else {
     const cloned = structuredClone(handoff);
@@ -115,12 +110,7 @@ for (let i = 0; i < 20; i++) {
 global.gc?.();
 const inspector = new Session();
 if (values.allocations) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 }
 const loadStart = os.loadavg();
 const cpuStart = process.cpuUsage();

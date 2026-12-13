@@ -1,4 +1,3 @@
-// OC Path tests cover jsonl byte fidelity plugin behavior.
 import { describe, expect, it } from "vitest";
 import { setJsonlOcPath } from "../../jsonl/edit.js";
 import { parseJsonl } from "../../jsonl/parse.js";
@@ -22,12 +21,9 @@ describe("jsonl byte-fidelity", () => {
     });
     const rendered = result.raw;
     expect(rendered).toBe('{"a":2}\r\n{"b":2}\r\n');
-    expect((rendered.match(/\r\n/g) ?? []).length).toBe(2);
-    expect((rendered.match(/(?<!\r)\n/g) ?? []).length).toBe(0);
   });
 
   it("LF input preserves LF after a structural edit", () => {
-    // Symmetric: a Unix-authored log doesn't mysteriously gain CRLF.
     const raw = '{"a":1}\n{"b":2}\n';
     const ast = parseJsonl(raw);
     const result = setJsonlOcPath(ast, parseOcPath("oc://events/L1/a"), {

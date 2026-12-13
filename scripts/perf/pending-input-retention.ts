@@ -46,7 +46,6 @@ const bytes = serialize({
 } satisfies SessionEntry);
 const timers: NodeJS.Timeout[] = [];
 const references: WeakRef<SessionEntry>[] = [];
-// Created through the real receipt scope; the callback itself captures no turn data.
 const makeTimer = () => setTimeout(() => {}, 3_600_000);
 async function stageTurn(index: number) {
   const entry = deserialize(bytes) as SessionEntry;
@@ -75,7 +74,7 @@ async function stageTurn(index: number) {
 }
 async function settledTurn(index: number) {
   const { receipt, reference } = await stageTurn(index);
-  receipt.finish("cancelled");
+  receipt.finish("cancelled", "user-stop");
   await receipt.settled?.();
   assert.throws(() => receipt.run(() => {}), /ownership ended/);
   references.push(reference);

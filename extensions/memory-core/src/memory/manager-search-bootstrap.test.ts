@@ -7,12 +7,9 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { expect, it, vi } from "vitest";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
-const fixture = createManagerIndexFixture({
-  getMemorySearchManager,
-  closeAllMemorySearchManagers,
-});
+const fixture = createManagerIndexFixture(memoryIndex);
 const {
   provider: providerFixture,
   createConfig: createCfg,
@@ -25,7 +22,6 @@ const {
 async function emptyManager(options: Parameters<typeof createCfg>[0]) {
   await fs.unlink(path.join(fixture.paths.memory, "2026-01-12.md"));
   const cfg = createCfg(options);
-  cfg.agents = { defaults: cfg.agents?.defaults, entries: { main: {} } };
   return { cfg, manager: await getFreshManager(cfg, "cli") };
 }
 const seedTranscript = (sessionId: string, content: string) =>

@@ -7,7 +7,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   WorkerLiveEventParams,
   WorkerTranscriptCommitParams,
@@ -39,8 +39,9 @@ import {
 } from "../node-host/node-worker-process-identity.js";
 import { createNodeWorkerSupervisor } from "../node-host/node-worker-supervisor.js";
 import { NodeWorkerTurnStore } from "../node-host/node-worker-turn-store.js";
-import { createCompiledSdkHost } from "../plugins/compiled-sdk-host.test-support.js";
+import { prepareCompiledSdkHost } from "../plugins/compiled-sdk-host.test-support.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
+import { readGlobalSingleton } from "../shared/global-singleton.js";
 import type { WorkerLaunchDescriptor } from "./launch-descriptor.js";
 import type { NodeWorkerLaunchInput } from "./node-supervisor-protocol.js";
 import { runWorkerCommand } from "./worker-command.runtime.js";
@@ -81,6 +82,20 @@ export function registerWorkerBackgroundExecLifecycleTests({
   sessionId: SESSION_ID,
   inferenceStartTimeoutMs: WORKER_INFERENCE_START_TIMEOUT_MS,
 }: WorkerCrashFixture) {
+  let transcriptListenersBefore = 0;
+  const transcriptListenerCount = () => {
+    const listeners = readGlobalSingleton(
+      Symbol.for("openclaw.internalSessionTranscriptListeners"),
+    );
+    return listeners instanceof Set ? listeners.size : 0;
+  };
+  beforeEach(() => {
+    transcriptListenersBefore = transcriptListenerCount();
+  });
+  afterEach(() => {
+    expect.soft(transcriptListenerCount()).toBe(transcriptListenersBefore);
+  });
+
   it
     .runIf(process.platform === "linux" || process.platform === "darwin")
     .for(["worker", "anchor", "node-host", "environment-stop"] as const)(
@@ -100,15 +115,11 @@ export function registerWorkerBackgroundExecLifecycleTests({
           'setInterval(() => fs.appendFileSync("heartbeat.txt", "tick\\n"), 25);',
         ].join("\n"),
       );
-      const sdkHost = createCompiledSdkHost(
-        sdkEntrypoints,
-        (prefix) => {
-          const directory = path.join(workspaceDir, prefix);
-          mkdirSync(directory);
-          return directory;
-        },
-        { mode: "link" },
-      );
+      const sdkHost = prepareCompiledSdkHost(sdkEntrypoints, { mode: "link" })((prefix) => {
+        const directory = path.join(workspaceDir, prefix);
+        mkdirSync(directory);
+        return directory;
+      });
       if (sdkHost) {
         expect(realpathSync(path.join(sdkHost, "dist"))).toBe(
           realpathSync(path.dirname(path.dirname(fileURLToPath(workerProcessUrl)))),
@@ -132,8 +143,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
           ...(sdkHost
             ? [
                 `process.env.OPENCLAW_DEV_SOURCE_ROOT = ${JSON.stringify(sdkHost)};`,
-                // A built checkout also carries dist/extensions; the witness proves the
-                // source policy transform against the selected host's SDK graph.
                 `process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = ${JSON.stringify(path.resolve("extensions"))};`,
               ]
             : []),
@@ -157,8 +166,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
           "  try { frame = JSON.parse(chunk.toString()); } catch {}",
           '  if (frame?.type === "result") {',
           "    const preparedTurn = readSdkWitness();",
-          // Prepared worker turns do not need local policy discovery. Exercise the
-          // native SDK graph separately through an explicit policy request.
           `    resolveThinkingDefaultForModel(${JSON.stringify({
             provider: launch.assignment.modelRef.provider,
             model: launch.assignment.modelRef.model,
@@ -181,7 +188,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
           `writeFileSync(${JSON.stringify(path.join(workspaceDir, "runtime.pid"))}, String(process.pid));`,
           ...(crashed === "anchor"
             ? [
-                // A normal exception exit would conceal a failed supervisor-lifetime signal.
                 'process.on("exit", () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0));',
               ]
             : []),
@@ -198,8 +204,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
         placementGeneration: 1,
       } satisfies NodeWorkerLaunchInput;
       let capacity = { total: 1, available: 0 };
-      // After anchor loss, ps stalls past its census timeout. Lifetime cleanup must
-      // reach the exec relays without waiting for a process census.
       const censusBin = path.join(workspaceDir, "census-bin");
       const censusStalled = path.join(workspaceDir, "census-stalled");
       await mkdir(censusBin);
@@ -367,7 +371,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
               pendingCleanupObserved: crashed === "anchor",
             });
             if (nativeAnchorLoss) {
-              // Known PID death is not the lost wait owner's descendant-extinction certificate.
               expect(inspectNodeWorkerProcessIdentity(runtime!)).toBe("dead");
               expect(inspectNodeWorkerProcessIdentity(command!)).toBe("dead");
             }
@@ -503,6 +506,9 @@ type WorkerManagedExecFixture<Gateway extends WorkerManagedExecGateway> = {
     backgroundYieldMs?: number;
   }) => Promise<{ gateway: Gateway; launch: WorkerLaunchDescriptor; workspaceDir: string }>;
   managedCommand: () => {
+    observe: ReturnType<
+      typeof import("./worker-managed-command.test-support.js").createManagedWorkerCommandForTest
+    >["observe"];
     send(this: void, launch: WorkerLaunchDescriptor): string;
     cancel(this: void, turnId: string): void;
     waitResults(this: void, count: number): Promise<void>;
@@ -558,8 +564,6 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
         if (!address || typeof address === "string") {
           throw new Error("background completion server did not allocate a TCP port");
         }
-        // An explicit response also releases a child that starts after the turn finishes.
-        // Filesystem watch notifications can be lost while this shared machine is busy.
         await writeFile(
           path.join(workspaceDir, "finish-on-release.cjs"),
           `require('node:http').get('http://127.0.0.1:${address.port}', response => response.pipe(process.stdout));`,
@@ -646,6 +650,83 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
       expect(workerSessions()).toHaveLength(0);
     },
   );
+  it("stops only a completed turn's retained requester processes in one worker", async ({
+    signal,
+  }) => {
+    const { gateway, launch, workspaceDir } = await setup({
+      inferencePlans: [
+        "background-tool",
+        "text",
+        "background-tool",
+        "text",
+        "background-tool",
+        "text",
+      ],
+      backgroundCommand: `${JSON.stringify(process.execPath)} requester-effect.cjs`,
+    });
+    await writeFile(
+      path.join(workspaceDir, "requester-effect.cjs"),
+      `const fs=require('node:fs');const label=fs.readFileSync('current-requester','utf8');fs.writeFileSync(label+'.started','1');const timer=setInterval(()=>{if(fs.existsSync('release-requesters')){clearInterval(timer);fs.writeFileSync(label+'.effect','1')}},10);`,
+    );
+    const managed = managedCommand();
+    try {
+      const runs = new Map<string, string>();
+      for (const [index, label] of ["selected", "retained", "unrelated"].entries()) {
+        await writeFile(path.join(workspaceDir, "current-requester"), label);
+        const turn = index === 0 ? structuredClone(launch) : nextTurn(launch, gateway, index + 1);
+        turn.assignment.requester = {
+          profileId: label === "unrelated" ? label : "selected",
+          sessionWrite: { scopes: ["operator.write"], admittedSend: true },
+        };
+        runs.set(label, turn.assignment.runId);
+        managed.send(turn);
+        await managed.waitResults(index + 1);
+        await waitForFast(async () =>
+          expect(await readFile(path.join(workspaceDir, label + ".started"), "utf8")).toBe("1"),
+        );
+      }
+      const sources = await managed.observe(launch, {
+        action: "list-requesters",
+        requester: { profileId: "selected" },
+      });
+      expect(sources).toMatchObject({
+        result: {
+          requesters: expect.arrayContaining([
+            {
+              runId: runs.get("selected"),
+              requester: expect.objectContaining({ profileId: "selected" }),
+            },
+            {
+              runId: runs.get("retained"),
+              requester: expect.objectContaining({ profileId: "selected" }),
+            },
+          ]),
+        },
+      });
+      const stopped = await withinTest(
+        managed.observe(launch, {
+          action: "stop-requester",
+          requester: { profileId: "selected" },
+          runId: runs.get("selected"),
+        }),
+        signal,
+      );
+      expect(stopped).toMatchObject({ result: { requested: true } });
+      await writeFile(path.join(workspaceDir, "release-requesters"), "1");
+      await waitForFast(async () =>
+        expect(await readFile(path.join(workspaceDir, "unrelated.effect"), "utf8")).toBe("1"),
+      );
+      await waitForFast(async () =>
+        expect(await readFile(path.join(workspaceDir, "retained.effect"), "utf8")).toBe("1"),
+      );
+      await expect(stat(path.join(workspaceDir, "selected.effect"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    } finally {
+      await writeFile(path.join(workspaceDir, "release-requesters"), "1");
+      await managed.close();
+    }
+  });
 }
 
 export function registerWorkerExecEnvironmentFinalizationTests({

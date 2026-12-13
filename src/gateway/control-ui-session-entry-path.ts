@@ -1,7 +1,6 @@
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { parseControlUiSessionPath } from "@openclaw/session-url-contract/parse";
 
-// Navigation hints are carried to the app; only the pathname selects the session.
 const RETURN_PATH_QUERY_VALIDATORS = new Map<string, (value: string) => boolean>([
   ["dashboard", (value) => value === "expanded"],
   ["draft", () => true],
@@ -14,11 +13,14 @@ const RETURN_PATH_QUERY_VALIDATORS = new Map<string, (value: string) => boolean>
   ],
 ]);
 
+export function isControlUiSessionReturnPathQueryKey(key: string): boolean {
+  return RETURN_PATH_QUERY_VALIDATORS.has(key);
+}
+
 export function controlUiSessionEntryPath(basePath: string): string {
   return `${basePath}/__openclaw__/session-entry`;
 }
 
-/** Return paths are local chat documents, never URLs, API paths, or credential carriers. */
 export function parseControlUiSessionReturnPath(value: string, basePath: string) {
   if (
     !value.startsWith("/") ||

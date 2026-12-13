@@ -56,7 +56,6 @@ export type ActiveWorkerTurn = {
 };
 
 export type WorkerTurnLiveEventOwner = {
-  /** Host approval managers supply their accepted record expiry and live pending assertion. */
   beginApprovalWait: (
     deadlineAtMs: number,
     isPending: () => boolean,
@@ -70,7 +69,6 @@ type WorkerRunOwner = WorkerTurnLiveEventOwner & {
   claim: WorkerSessionTurnClaim;
 };
 
-// Projection of the admitting controller operation; the operation owns turn liveness.
 const activeOwners = new WeakMap<ReplyOperation, WorkerRunOwner>();
 
 export const isWorkerTerminalLiveEvent = (request: WorkerLiveEventParams): boolean =>
@@ -92,8 +90,6 @@ export function prepareWorkerTurnAdmittedLiveEvent(
     if (request.event.kind !== "lifecycle" || request.event.payload.phase !== "finishing") {
       throw error;
     }
-    // Workers without approved input still settle their terminal receipt, without
-    // persisting worker-controlled content before input admission.
     return {
       ...request,
       event: {
@@ -108,7 +104,6 @@ export async function prepareWorkerTurnReplyDelivery(
   previous: ActiveWorkerTurn | undefined,
   turn: Pick<SessionPlacementTurnParams, "runId" | "abortSignal">,
 ) {
-  // Settlement can invalidate placement reads even after the reply has completed.
   if (previous?.isReplyDelivered() && previous.claim.runId !== turn.runId) {
     await raceNodeWorkerOperation(previous.settled, turn.abortSignal);
   }
@@ -156,7 +151,7 @@ export async function createWorkerTurnRunOwner(params: {
         !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
         !claimAuthority.isCurrent()
       ) {
-        throw new Error("Worker turn authority changed while preparing its run owner");
+        throw new Error("Worker turn ended while preparing its run owner. Start a new turn.");
       }
     };
     assertCurrent();
@@ -199,7 +194,6 @@ export async function createWorkerTurnRunOwner(params: {
       );
     };
     const restartSignal = getGatewayRestartDrainSignal();
-    // Restart drain stops the admitting operation; Stop then cancels this backend.
     const onRestart = () => {
       stopReplyOperationForRestart(operation);
     };
@@ -265,7 +259,6 @@ export async function createWorkerTurnRunOwner(params: {
         closed = true;
         claimAuthority.release();
         closeDiagnosticEmbeddedRunOwner(diagnosticOwner);
-        // Recovered admission can create a second owner for the same operation.
         if (activeOwners.get(operation) === owner) {
           activeOwners.delete(operation);
         }
@@ -366,8 +359,6 @@ export async function createWorkerTurnRunOwner(params: {
   }
 }
 
-// Capture before buffering or notifying listeners: neither a reused run ID nor
-// a replacement owner may receive an earlier turn's delayed live event.
 export function captureWorkerTurnLiveEventOwner(
   identity: Pick<WorkerConnectionIdentity, "sessionId" | "turnClaim">,
 ): WorkerTurnLiveEventOwner | undefined {
@@ -376,7 +367,6 @@ export function captureWorkerTurnLiveEventOwner(
     return undefined;
   }
   let owner: WorkerRunOwner | undefined;
-  // Physical stores can share a session ID; the admitted claim selects its exact operation.
   for (const operation of activeSessionOperations()) {
     const candidate = activeOwners.get(operation);
     if (!candidate || !sameWorkerSessionTurnClaim(candidate.claim, claim)) {

@@ -11,8 +11,6 @@ const MAX_PENDING_RELAY_FRAMES = 250;
 
 export const OPENAI_QUICKSILVER_AUDIO_FRAME_DURATION_MS = 20;
 export const OPENAI_QUICKSILVER_RELAY_FRAME_BYTES = RELAY_FRAME_SAMPLES * 2;
-// One five-second tail spans peer startup and the connected media pump.
-// Keeping the newest PCM bounds latency without changing policy at adoption.
 const OPENAI_QUICKSILVER_MAX_PENDING_AUDIO_BYTES =
   OPENAI_QUICKSILVER_RELAY_FRAME_BYTES * MAX_PENDING_RELAY_FRAMES;
 
@@ -37,7 +35,6 @@ export function closeOpenAIQuicksilverAudioOutput(
   return undefined;
 }
 
-/** Keeps telephony resampling state and its delayed output tail with the audio adapter. */
 export class OpenAIQuicksilverAudioAdapter {
   private readonly telephony: boolean;
   private inbound = createStreamingPcmResampler(8_000, 24_000);
@@ -77,7 +74,6 @@ export class OpenAIQuicksilverAudioAdapter {
   }
 }
 
-/** One real-time clock for WebSocket PCM and WebRTC RTP; stalls never drain capture in a burst. */
 export class OpenAIQuicksilverAudioClock {
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -94,9 +90,7 @@ export class OpenAIQuicksilverAudioClock {
         Math.floor((performance.now() - nextFrameAt) / OPENAI_QUICKSILVER_AUDIO_FRAME_DURATION_MS),
       );
       nextFrameAt += (skippedFrames + 1) * OPENAI_QUICKSILVER_AUDIO_FRAME_DURATION_MS;
-      // Publish before delivery so synchronous teardown also cancels the first tick's successor.
-      this.timer = setTimeout(tick, Math.max(0, nextFrameAt - performance.now()));
-      this.timer.unref?.();
+      this.timer = setTimeout(tick, Math.max(0, nextFrameAt - performance.now())).unref();
       this.onFrame(skippedFrames);
     };
     tick();
@@ -130,8 +124,6 @@ export class OpenAIQuicksilverPendingAudio {
       return;
     }
 
-    // Capture owns its input only until the next callback; copy each retained sample
-    // once into the circular tail instead of copying the entire history per frame.
     const retainedBytes = Math.min(alignedLength, this.maxBytes);
     const sourceOffset = alignedLength - retainedBytes;
     const storage = (this.storage ??= Buffer.alloc(this.maxBytes));

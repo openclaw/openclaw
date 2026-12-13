@@ -1,7 +1,17 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import {
@@ -166,7 +176,7 @@ function createPatchIdExec({
         return "";
       }
       case "fetch":
-        if (unfetchableShas.has(args[2] ?? "")) {
+        if (unfetchableShas.has(args.at(-1) ?? "")) {
           throw new Error("unfetchable object");
         }
         return "";
@@ -235,6 +245,150 @@ function withGitRepository(prefix: string, check: (git: GitExec, root: string) =
 }
 
 describe("verify-pr-hosted-gates", () => {
+  it.skipIf(process.platform === "win32")(
+    "qualifies a check-discovered run when every run list omits it",
+    () => {
+      withGitRepository("openclaw-hosted-discovery-", (git, root) => {
+        writeFileSync(join(root, "subject.txt"), "base\n");
+        git(["add", "."]);
+        git(["commit", "-qm", "base"]);
+        const base = git(["rev-parse", "HEAD"]).trim();
+        writeFileSync(join(root, "subject.txt"), "reviewed\n");
+        git(["commit", "-qam", "reviewed"]);
+        const head = git(["rev-parse", "HEAD"]).trim();
+        mkdirSync(join(root, ".github/workflows"), { recursive: true });
+        for (const [name, file] of [
+          [BOX, "ci-check-testbox.yml"],
+          [ARM, "ci-check-arm-testbox.yml"],
+          [BUILD_ARTIFACTS_WORKFLOW, "ci-build-artifacts-testbox.yml"],
+          [SANITY, "workflow-sanity.yml"],
+        ] as const) {
+          writeFileSync(
+            join(root, ".github/workflows", file),
+            `name: ${name}\non:\n  pull_request:\n    paths: [unrelated/**]\n`,
+          );
+        }
+        const observed = {
+          ...makeRun("CI", 100, new Date().toISOString(), { head_sha: head }),
+          repository: { full_name: "openclaw/openclaw" },
+          workflow_id: 300,
+          check_suite_id: 200,
+          run_attempt: 1,
+        };
+        const prefix = "repos/openclaw/openclaw";
+        const replies = {
+          [`${prefix}/commits/${head}/check-suites?per_page=100&page=1`]: {
+            total_count: 1,
+            check_suites: [{ id: 200, head_sha: head, app: { slug: "github-actions" } }],
+          },
+          [`${prefix}/check-suites/200/check-runs?per_page=100&page=1`]: {
+            total_count: 1,
+            check_runs: [
+              {
+                id: 1_001,
+                head_sha: head,
+                check_suite: { id: 200 },
+                details_url: `${observed.html_url}/job/1001`,
+              },
+            ],
+          },
+          [`${prefix}/actions/runs/100`]: observed,
+          [`${prefix}/actions/workflows/ci.yml`]: { id: 300, path: ".github/workflows/ci.yml" },
+        };
+        const fakeGh = join(root, "gh");
+        writeFileSync(
+          fakeGh,
+          `#!/usr/bin/env node
+const replies = ${JSON.stringify(replies)};
+const endpoint = process.argv.find(arg => arg.startsWith("repos/"));
+if (endpoint?.includes("/actions/runs?")) console.log(JSON.stringify({total_count:0,workflow_runs:[]}));
+else if (Object.hasOwn(replies, endpoint)) console.log(JSON.stringify(replies[endpoint]));
+else { console.error("Unexpected GitHub request:", endpoint); process.exit(1); }
+`,
+        );
+        chmodSync(fakeGh, 0o755);
+        const output = join(root, "proof.json");
+        const owner = pathToFileURL(join(process.cwd(), "scripts/verify-pr-hosted-gates.mts")).href;
+        const args = requiredCliArgs.with(3, head).with(7, output).with(9, base);
+        const observation = {
+          number: pr,
+          baseRepository: { nameWithOwner: "openclaw/openclaw" },
+          headRefName: observed.head_branch,
+          headRefOid: head,
+          headRepository: { nameWithOwner: "openclaw/openclaw" },
+        };
+        const result = spawnSync(
+          testNodeExecPath,
+          [
+            "--input-type=module",
+            "-e",
+            `import { main } from ${JSON.stringify(owner)}; main(${JSON.stringify(args)},${JSON.stringify(observation)});`,
+          ],
+          {
+            cwd: root,
+            encoding: "utf8",
+            env: { ...process.env, PATH: [root, process.env.PATH ?? ""].join(delimiter) },
+          },
+        );
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+        expect(JSON.parse(readFileSync(output, "utf8"))).toMatchObject({
+          headSha: head,
+          selection: { mode: "exact-head" },
+          workflows: [{ id: 100, name: "CI", headSha: head, conclusion: "success" }],
+        });
+      });
+    },
+  );
+
+  it("fetches a missing CI reuse commit without downloading shared history again", () => {
+    withGitRepository("openclaw-ci-reuse-partial-", (git, root) => {
+      writeFileSync(join(root, "subject.txt"), "base\n");
+      git(["add", "."]);
+      git(["commit", "-qm", "base"]);
+      const base = git(["rev-parse", "HEAD"]).trim();
+      writeFileSync(join(root, "subject.txt"), "reviewed\n");
+      git(["commit", "-qam", "reviewed"]);
+      const target = git(["rev-parse", "HEAD"]).trim();
+      git(["config", "uploadpack.allowFilter", "true"]);
+      const clone = join(root, "partial");
+      git(["clone", "--filter=blob:none", "--no-checkout", pathToFileURL(root).href, clone]);
+      const packs = join(clone, ".git", "objects", "pack");
+      const before = new Set(readdirSync(packs));
+      const candidate = git([
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        base,
+        "-m",
+        "prior review",
+      ]).trim();
+      git(["update-ref", "refs/pull/1/head", candidate]);
+      const owner = pathToFileURL(join(process.cwd(), "scripts/verify-pr-hosted-gates.mts")).href;
+      const result = spawnSync(
+        testNodeExecPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+          import { collectHostedGateEvidence } from ${JSON.stringify(owner)};
+          console.log(JSON.stringify(collectHostedGateEvidence({
+            sha: ${JSON.stringify(target)}, mainSha: ${JSON.stringify(base)}, nowMs: ${nowMs},
+            workflowRuns: [],
+            loadCiReuseCandidates: () => [${JSON.stringify(priorSuccessfulCiRun({ head_sha: candidate }))}],
+          })));
+        `,
+        ],
+        { cwd: clone, encoding: "utf8", env: { ...process.env, GIT_NO_LAZY_FETCH: "0" } },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).reusedFromSha).toBe(candidate);
+      const added = readdirSync(packs).filter((name) => name.endsWith(".idx") && !before.has(name));
+      const objects = added.map((name) => git(["verify-pack", "-v", join(packs, name)])).join("\n");
+      expect(objects).toContain(`${candidate} commit`);
+      expect(objects).not.toContain(`${base} commit`);
+    });
+  });
+
   it("compares patch IDs against one main snapshot while the shared ref advances", () => {
     withGitRepository("openclaw-patch-snapshot-", (git, root) => {
       writeFileSync(join(root, "subject.txt"), "base\n");
@@ -396,7 +550,7 @@ describe("verify-pr-hosted-gates", () => {
         collectHostedGateEvidence([], { ...patchReuseOptions(priorSuccessfulCiRun(), execGit) }),
       ).toThrow(`Missing successful recent CI workflow for ${sha}`);
       if (fetch) {
-        expect(calls).toContain(`fetch origin ${previousSha}`);
+        expect(calls).toContain(`fetch --no-tags --no-write-fetch-head origin ${previousSha}`);
       }
     },
   );
@@ -438,9 +592,12 @@ describe("verify-pr-hosted-gates", () => {
     );
   });
 
-  it("short-circuits reuse discovery when exact-head CI already succeeds", () => {
+  it("avoids all fallback discovery when exact-head CI already succeeds", () => {
     let reuseCalled = false;
     const evidence = collectHostedGateEvidence([makeRun("CI", 1, 47)], {
+      loadExactHeadEvidence: () => {
+        throw new Error("healthy exact-head proof must not scan check suites");
+      },
       loadCiReuseCandidates: () => {
         reuseCalled = true;
         throw new Error("exact-head success must not inspect reuse candidates");
@@ -456,6 +613,32 @@ describe("verify-pr-hosted-gates", () => {
       workflows: [expect.objectContaining({ id: 1, headSha: sha })],
     });
     expect(reuseCalled).toBe(false);
+  });
+
+  it.each([
+    ["failure", { status: "completed", conclusion: "failure" }],
+    ["pending", { status: "in_progress", conclusion: null }],
+  ] as const)("retains a newly discovered %s over older successful proof", (_name, outcome) => {
+    // A skipped list row starts fallback; the direct API supplies its actual attempt.
+    expect(() =>
+      collectHostedGateEvidence([makeRun("CI", 2, 50, { conclusion: "skipped" })], {
+        loadExactHeadEvidence: () => ({
+          workflowRuns: [makeRun("CI", 1, 47), makeRun("CI", 2, 50, outcome)],
+          ciGateJobs: [],
+        }),
+      }),
+    ).toThrow("Missing successful recent CI workflow");
+  });
+
+  it("propagates discovery errors without authorizing patch-identical reuse", () => {
+    expect(() =>
+      collectHostedGateEvidence([], {
+        ...patchReuseOptions(),
+        loadExactHeadEvidence: () => {
+          throw new Error("check-suite API unavailable");
+        },
+      }),
+    ).toThrow("check-suite API unavailable");
   });
 
   it.each([
