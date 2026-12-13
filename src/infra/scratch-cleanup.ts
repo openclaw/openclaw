@@ -46,7 +46,6 @@ export type ScratchCleanupCursor = {
   pending?: string;
 };
 
-/** Release the one directory handle before shutdown or removal of its checkout. */
 export async function closeScratchCleanupCursor(cursor: ScratchCleanupCursor, root?: string) {
   if (root !== undefined && cursor.root !== path.resolve(root)) {
     return;
@@ -66,7 +65,6 @@ class ScratchBudgetExhausted extends Error {
   }
 }
 
-/** One bounded pass; the maintenance owner supplies current custody and pacing. */
 export async function cleanScratch(params: {
   targets: readonly ScratchCleanupTarget[];
   now: number;
@@ -262,7 +260,6 @@ export async function cleanScratch(params: {
         let relativePath = cursor.pending;
         let stat: Awaited<ReturnType<Root["stat"]>>;
         if (relativePath !== undefined) {
-          // A yielded candidate may have been rewritten between maintenance passes.
           stat = await root.stat(relativePath);
         } else {
           const next = await cursor.entries!.next();
@@ -297,9 +294,7 @@ export async function cleanScratch(params: {
                 path.dirname(relativePath),
                 `${target.kind === "coverage" ? "node-coverage" : ".reclaim"}-${randomUUID()}`,
               );
-              // Remove the expired name from task custody before handing its tree to the worker.
               await root.move(original, claimed, {
-                // The generated destination also permits fs-safe's portable rename path.
                 overwrite: true,
                 assertBeforeMutation: () => {
                   assertIdle();

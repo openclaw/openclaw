@@ -71,7 +71,6 @@ function installPathBinary(prefix: string) {
   return binary;
 }
 
-// Gate worker readiness and exit explicitly: no subprocesses or live daemon writes.
 function queueOwner(
   options: {
     ready?: boolean;
