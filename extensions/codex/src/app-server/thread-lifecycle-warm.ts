@@ -38,6 +38,7 @@ import {
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
 import { isJsonObject, type CodexThread } from "./protocol.js";
+import { instructionPathKey } from "./remote-workspace-path.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
 import {
@@ -359,7 +360,7 @@ export async function tryReuseCodexLiveThread(
     sources: CodexAppServerThreadLifecycleBinding["preparedInstructionSources"],
   ) => {
     if (
-      binding.cwd !== params.cwd ||
+      instructionPathKey(binding.cwd) !== instructionPathKey(params.cwd) ||
       binding.environmentSelectionFingerprint !== environmentSelectionFingerprint
     ) {
       return null;

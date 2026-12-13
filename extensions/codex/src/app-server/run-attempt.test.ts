@@ -2377,7 +2377,9 @@ describe("runCodexAppServerAttempt", () => {
       params.sandbox = { ...sandbox, workspaceDir, agentWorkspaceDir: workspaceDir };
       const threadId = "thread-1";
       const response = {
-        ...threadStartResult(threadId, { cwd: "/workspace" }),
+        ...threadStartResult(threadId, {
+          cwd: scenario === "resume" ? "/workspace/." : "/workspace",
+        }),
         instructionSources: layered
           ? ["/global/AGENTS.md", "/workspace/AGENTS.md"]
           : ["/workspace/AGENTS.override.md"],

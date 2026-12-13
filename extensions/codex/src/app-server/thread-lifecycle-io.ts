@@ -31,6 +31,7 @@ import {
   resolveCodexThreadRolloutPath,
 } from "./protocol-validators.js";
 import type { CodexThreadResumeParams } from "./protocol.js";
+import { instructionPathKey } from "./remote-workspace-path.js";
 import {
   CodexAppServerScopedRequestRejectedError,
   isCodexThreadClosingError,
@@ -342,6 +343,7 @@ export async function resumeExistingCodexThread(
     assertHandoffCurrent();
     recordCodexThreadReady(params, context, response.thread.id, "resumed");
     const activeTurnIds = readActiveCodexTurnIdsFromResume(response);
+    const sameWorkspace = instructionPathKey(response.cwd) === instructionPathKey(params.cwd);
     return {
       ...resumeBinding,
       threadId: response.thread.id,
@@ -362,13 +364,13 @@ export async function resumeExistingCodexThread(
       preparedInstructionSources:
         params.environmentSelection ||
         resumeBinding.environmentSelectionFingerprint !== undefined ||
-        response.cwd !== params.cwd
+        !sameWorkspace
           ? null
           : response.instructionSources,
       lifecycle: {
         action: "resumed",
         resumeInstructionSources:
-          params.environmentSelection?.length === 1 && response.cwd === params.cwd
+          params.environmentSelection?.length === 1 && sameWorkspace
             ? response.instructionSources
             : undefined,
         ...(activeTurnIds.length ? { activeTurnIds } : {}),
