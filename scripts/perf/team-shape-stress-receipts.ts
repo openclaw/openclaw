@@ -57,13 +57,17 @@ function isOptionalToolBody(event: string, payload: Record<string, unknown>) {
 export function createTeamStressFanoutReceipts(
   clientCount: number,
   injectionKeys: string[],
-  options: { optionalRosterClient?: (client: number) => boolean } = {},
+  options: {
+    optionalRosterClient?: (client: number) => boolean;
+    requiresBody?: (client: number, sessionKey: string) => boolean;
+  } = {},
 ) {
   const foregroundKeys = new Set<string>();
   const requiredEventKeys = new Set<string>();
   const injectionSessions = new Set(injectionKeys);
   const sessionReceipts = new Map<string, Map<string, number[]>>();
   const optionalToolBodies = new Map<string, number[]>();
+  const missingRequiredBody = new Set<string>();
   const injected = new Map<string, number[]>();
   const expectedInjections = new Set<string>();
   const foregroundEvents = new Set<string>();
@@ -123,6 +127,13 @@ export function createTeamStressFanoutReceipts(
           payload.ts,
         ]);
         record(receipts, identity, client);
+        if (
+          event === "session.message" &&
+          options.requiresBody?.(client, sessionKey) &&
+          !isRecord(payload.message)
+        ) {
+          missingRequiredBody.add(sessionKey);
+        }
         if (options.optionalRosterClient && isOptionalToolBody(event, payload)) {
           record(optionalToolBodies, identity, client);
         }
@@ -159,6 +170,11 @@ export function createTeamStressFanoutReceipts(
         }
       }
       for (const key of foregroundKeys) {
+        if (missingRequiredBody.has(key)) {
+          throw new Error(
+            "incomplete foreground fanout: required viewer received a bodyless message",
+          );
+        }
         for (const [identity, counts] of sessionReceipts.get(key) ?? []) {
           const required = counts.findIndex((_, client) => !options.optionalRosterClient?.(client));
           const witness = Math.max(0, required);
@@ -186,6 +202,7 @@ export function createTeamStressFanoutReceipts(
       requiredEventKeys.clear();
       sessionReceipts.clear();
       optionalToolBodies.clear();
+      missingRequiredBody.clear();
       foregroundEvents.clear();
       injected.clear();
       expectedInjections.clear();

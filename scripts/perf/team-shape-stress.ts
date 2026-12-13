@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   closeSync,
+  createReadStream,
   existsSync,
   mkdirSync,
   openSync,
@@ -291,6 +292,8 @@ export function selectSreBaseline(
     !isRecord(anchor) ||
     !sha256(build.entrySha256) ||
     build.entrySha256 !== anchor.entrySha256 ||
+    !sha256(build.distSha256) ||
+    build.distSha256 !== anchor.distSha256 ||
     !isRecord(build.buildInfo) ||
     typeof build.buildInfo.commit !== "string" ||
     !/^[0-9a-f]{40}$/u.test(build.buildInfo.commit) ||
@@ -362,6 +365,31 @@ export function selectSreBaseline(
     stop,
     eventLoop: { p99Ms: loop.p99Ms, busyPercent: loop.busyPercent, scope: loop.scope },
   };
+}
+
+// Compare the distributed implementation, not just its launcher. An external
+// symlink or a special file cannot attest a self-contained build.
+export async function stressBuildDigest(directory: string): Promise<string | null> {
+  const digest = createHash("sha256");
+  async function visit(relative: string): Promise<boolean> {
+    const entries = readdirSync(path.join(directory, relative), { withFileTypes: true });
+    for (const entry of entries.toSorted((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    )) {
+      const child = relative ? `${relative}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (!(await visit(child))) return false;
+      } else if (entry.isFile()) {
+        const file = createHash("sha256");
+        for await (const bytes of createReadStream(path.join(directory, child))) file.update(bytes);
+        digest.update(JSON.stringify([child, file.digest("hex")]) + "\n");
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+  return (await visit("")) ? digest.digest("hex") : null;
 }
 
 async function freePort(excluded: Set<number>) {
@@ -442,21 +470,26 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
     throw new Error("--sre-baseline requires --sre-targets");
   }
   const builds = Object.fromEntries(
-    Object.entries({ base: options.base, candidate: options.candidate })
-      .filter((entry): entry is [string, string] => entry[1] !== undefined)
-      .map(([label, directory]) => {
-        const entry = realpathSync(path.join(directory, "dist/entry.js"));
-        const metadata = path.join(directory, "dist/build-info.json");
-        return [
-          label,
-          {
-            directory: realpathSync(directory),
-            entry,
-            entrySha256: createHash("sha256").update(readFileSync(entry)).digest("hex"),
-            buildInfo: existsSync(metadata) ? JSON.parse(readFileSync(metadata, "utf8")) : null,
-          },
-        ];
-      }),
+    await Promise.all(
+      Object.entries({ base: options.base, candidate: options.candidate })
+        .filter((entry): entry is [string, string] => entry[1] !== undefined)
+        .map(async ([label, directory]) => {
+          const entry = realpathSync(path.join(directory, "dist/entry.js"));
+          const metadata = path.join(directory, "dist/build-info.json");
+          return [
+            label,
+            {
+              directory: realpathSync(directory),
+              entry,
+              entrySha256: createHash("sha256").update(readFileSync(entry)).digest("hex"),
+              ...(options.sreTargets
+                ? { distSha256: await stressBuildDigest(path.join(directory, "dist")) }
+                : {}),
+              buildInfo: existsSync(metadata) ? JSON.parse(readFileSync(metadata, "utf8")) : null,
+            },
+          ];
+        }),
+    ),
   );
   mkdirSync(path.dirname(options.output), { recursive: true });
   mkdirSync(options.output, { mode: 0o700 });

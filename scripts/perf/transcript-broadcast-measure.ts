@@ -1296,6 +1296,9 @@ const teamStressFanout = values["team-stress"]
       clientCount,
       teamStressTargets.map((target) => target.sessionKey),
       {
+        requiresBody: (index, key) =>
+          (index < exactClients && keys.includes(key)) ||
+          !clientConnectParams[index]?.caps.includes("roster-message-bodies-optional"),
         optionalRosterClient: values["skip-foreground-fanout-check"]
           ? (index) =>
               index >= exactClients &&
@@ -8149,7 +8152,7 @@ try {
   if (soakScenario && soakRounds !== undefined) {
     await delay(Math.max(0, durationMs - (Date.now() - measurementStartedAt)));
   }
-  await sreFaults?.stop();
+  const pendingSreStop = sreFaults?.stop();
   const wholeSoakResourcesAfter =
     soakScenario || values["turn-start-phases"]
       ? await readGatewayResources(gateway, { includeWorkers: true })
@@ -8213,6 +8216,7 @@ try {
     flushTeamStressRpcMinute();
     await controlTeamStressTelemetry(gateway, "stop");
   }
+  await pendingSreStop;
   if (sreFaults) {
     // After telemetry stops, so the quiet wait never dilutes the measured CPU figures.
     writeFileSync(

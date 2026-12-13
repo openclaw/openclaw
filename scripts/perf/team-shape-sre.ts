@@ -177,18 +177,21 @@ async function timedRequest(client: WsClient, method: string, params: unknown, t
       code:
         response.ok === true
           ? "OK"
-          : response.ok === false && typeof error?.code === "string"
-            ? error.code
+          : response.ok === false && error?.code === "FORBIDDEN"
+            ? "FORBIDDEN"
             : "ERROR",
-      message: typeof error?.message === "string" ? error.message : undefined,
+      message:
+        typeof error?.message === "string" && error.message.startsWith("missing scope:")
+          ? "missing scope:"
+          : undefined,
       payload: response.payload,
     };
-  } catch (cause) {
+  } catch {
     return {
       durationMs: performance.now() - started,
       ok: false,
       code: "TRANSPORT",
-      message: cause instanceof Error ? cause.message : String(cause),
+      message: undefined,
       payload: undefined,
     };
   }
@@ -205,7 +208,7 @@ async function connectClient(
   const hello = await client.request("connect", connectParams, 60_000);
   if (!hello.ok) {
     client.close();
-    throw new Error(`fault-mode connect refused: ${JSON.stringify(hello.error)}`);
+    throw new Error("fault-mode connect refused");
   }
   const auth = isRecord(hello.payload) && isRecord(hello.payload.auth) ? hello.payload.auth : {};
   const scopes = Array.isArray(auth.scopes) ? auth.scopes.map(String) : [];
@@ -301,8 +304,8 @@ export async function startSreFaultModes(params: {
   };
   const observeLoop = (kind: "storm" | "probe", loop: Promise<void>) => {
     loops.push(
-      loop.catch((cause: unknown) => {
-        const failure = `${kind} loop failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+      loop.catch(() => {
+        const failure = `${kind} loop failed`;
         if (kind === "storm") {
           invalidReason ??= failure;
         } else {
@@ -316,11 +319,21 @@ export async function startSreFaultModes(params: {
     method: "health" | "chat.abort",
     result: Awaited<ReturnType<typeof timedRequest>>,
   ) => {
-    const valid = result.ok && (method !== "chat.abort" || isIdleStop(result.payload));
+    const valid =
+      result.ok &&
+      (method === "chat.abort"
+        ? isIdleStop(result.payload)
+        : isRecord(result.payload) &&
+          result.payload.ok === true &&
+          isCount(result.payload.ts) &&
+          result.payload.ts > 0 &&
+          nonnegativeNumber(result.payload.durationMs));
     const code = !result.ok
       ? `RPC_${result.code}`
       : !valid
-        ? "NOT_IDLE"
+        ? method === "chat.abort"
+          ? "NOT_IDLE"
+          : "INVALID_HEALTH"
         : method === "chat.abort"
           ? "IDLE"
           : "OK";
@@ -349,7 +362,7 @@ export async function startSreFaultModes(params: {
         clients.push(client);
         stormGrantedScopes = scopes;
         if (scopes.includes("operator.read") || scopes.includes("operator.admin")) {
-          invalidReason ??= `storm connection was granted ${scopes.join(",")}`;
+          invalidReason ??= "unexpected connection privileges";
         }
       }
     }
@@ -367,6 +380,11 @@ export async function startSreFaultModes(params: {
                 params.paramsFor(method, connectionIndex),
                 60_000,
               );
+              if (!running() && result.code === "TRANSPORT") {
+                recordCall(stormStats.get(method)!, null, "CUTOFF");
+                invalidReason ??= "request unresolved at measurement cutoff";
+                break;
+              }
               recordCall(stormStats.get(method)!, result.durationMs, result.code, result.message);
               if (
                 !invalidReason &&
@@ -374,7 +392,7 @@ export async function startSreFaultModes(params: {
                   result.code !== "FORBIDDEN" ||
                   !result.message?.startsWith("missing scope:"))
               ) {
-                invalidReason = `${method} answered ${result.code} ${result.message ?? ""}`.trim();
+                invalidReason = "unexpected response to a measured request";
               }
               if (running()) {
                 await pause(storm.intervalMs);
@@ -470,7 +488,7 @@ export async function startSreFaultModes(params: {
         const calls = Object.values(byMethod).reduce((sum, entry) => sum + entry.count, 0);
         const missing = params.storm.methods.find((method) => !byMethod[method]?.count);
         const failure =
-          invalidReason ?? (missing ? `no completed storm call for ${missing}` : undefined);
+          invalidReason ?? (missing ? "missing completed method evidence" : undefined);
         summary.storm = {
           ...params.storm,
           grantedScopes: stormGrantedScopes,
@@ -513,9 +531,7 @@ function measuredLatency(entry: unknown, code: string) {
 
 function stormEvidenceProblem(storm: unknown): string | undefined {
   if (!isRecord(storm) || storm.valid !== true) {
-    return isRecord(storm) && typeof storm.invalidReason === "string" && storm.invalidReason
-      ? storm.invalidReason
-      : "missing or invalid storm evidence";
+    return "missing or invalid storm evidence";
   }
   const { methods, byMethod, grantedScopes } = storm;
   if (
@@ -561,6 +577,7 @@ function measuredRoots(roots: unknown, windowMs: number): UsabilityMeasurements[
     !roots.samples.length ||
     !isRecord(roots.quiesce) ||
     !nonnegativeNumber(roots.quiesce.afterMs) ||
+    roots.quiesce.afterMs < ROOT_SAMPLE_INTERVAL_MS ||
     !isCount(roots.quiesce.count)
   ) {
     return undefined;
@@ -577,6 +594,15 @@ function measuredRoots(roots: unknown, windowMs: number): UsabilityMeasurements[
       return undefined;
     }
     samples.push({ elapsedMs: sample.elapsedMs, count: sample.count });
+  }
+  // One sampling interval plus one request timeout bounds a credible gap.
+  const maxGap = 2 * ROOT_SAMPLE_INTERVAL_MS;
+  if (
+    samples[0]!.elapsedMs > ROOT_SAMPLE_INTERVAL_MS ||
+    windowMs - samples.at(-1)!.elapsedMs > maxGap ||
+    samples.some((s, i) => i > 0 && s.elapsedMs - samples[i - 1]!.elapsedMs > maxGap)
+  ) {
+    return undefined;
   }
   return { samples, quiesce: roots.quiesce.count };
 }
@@ -619,11 +645,7 @@ export function usabilityMeasurementsForRun(
   const health = measuredLatency(probeMethods.health, "OK");
   const stop = measuredLatency(probeMethods["chat.abort"], "IDLE");
   if (isRecord(probes) && probes.failure !== undefined) {
-    problems.push(
-      typeof probes.failure === "string" && probes.failure
-        ? probes.failure
-        : "invalid probe failure evidence",
-    );
+    problems.push("probe reported a failure");
   }
   if (!health || !stop) {
     problems.push("missing or unsuccessful health or idle Stop evidence");

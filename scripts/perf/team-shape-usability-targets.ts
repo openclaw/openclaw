@@ -28,7 +28,13 @@ const USABILITY_TARGETS = {
   rootSlopePerMinute: 0.5,
 } as const;
 
-type UsabilityVerdict = "PASS" | "FAIL" | "NOT MEASURED" | "INVALID FAULT" | "BASELINE";
+type UsabilityVerdict =
+  | "PASS"
+  | "FAIL"
+  | "NOT MEASURED"
+  | "NOT APPLICABLE"
+  | "INVALID FAULT"
+  | "BASELINE";
 
 export type UsabilityTargetRow = {
   id: string;
@@ -159,16 +165,29 @@ export function judgeUsabilityTargets(
   rows.push(latencyRow("T3a", "health", m.health, baseline?.health, hasBaseline));
   rows.push(latencyRow("T3b", "Stop (chat.abort)", m.stop, baseline?.stop, hasBaseline));
   const restarts = m.restarts ?? [];
+  const restartEvidenceComplete = restarts.every(
+    (r) =>
+      Number.isFinite(r.shutdownMs) &&
+      r.shutdownMs >= 0 &&
+      Number.isFinite(r.deadlineMs) &&
+      r.deadlineMs > 0 &&
+      typeof r.deadlineReached === "boolean" &&
+      (r.exitCode === null || Number.isInteger(r.exitCode)),
+  );
   const late = restarts.filter(
     (r) => r.deadlineReached || r.exitCode !== 0 || r.shutdownMs >= r.deadlineMs,
   );
   rows.push({
     id: "T4",
     target: "every restart exits 0 before the Gateway's own shutdown deadline",
-    measured: restarts.length
-      ? `${restarts.length - late.length} of ${restarts.length} in time; slowest ${Math.max(...restarts.map((r) => r.shutdownMs))} ms of ${Math.min(...restarts.map((r) => r.deadlineMs))} ms`
-      : "no restart in this run",
-    verdict: judged(restarts.length ? late.length === 0 : undefined),
+    measured: !restarts.length
+      ? "no restart in this run"
+      : !restartEvidenceComplete
+        ? "incomplete restart evidence"
+        : `${restarts.length - late.length} of ${restarts.length} in time; slowest ${Math.max(...restarts.map((r) => r.shutdownMs))} ms of ${Math.min(...restarts.map((r) => r.deadlineMs))} ms`,
+    verdict: !restarts.length
+      ? "NOT APPLICABLE"
+      : judged(restartEvidenceComplete ? late.length === 0 : undefined),
   });
   const roots = m.rootRequests;
   const slope = roots ? rootSlopePerMinute(roots.samples) : undefined;
@@ -202,7 +221,7 @@ export function judgeUsabilityTargets(
  * absolute line still means the shape is too heavy for the host), else PASS.
  */
 function overallUsabilityVerdict(rows: readonly UsabilityTargetRow[]) {
-  for (const verdict of ["INVALID FAULT", "FAIL", "BASELINE", "PASS"] as const) {
+  for (const verdict of ["INVALID FAULT", "FAIL", "NOT MEASURED", "BASELINE", "PASS"] as const) {
     if (rows.some((row) => row.verdict === verdict)) {
       return verdict;
     }

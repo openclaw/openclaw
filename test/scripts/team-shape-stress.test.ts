@@ -18,8 +18,15 @@ import {
   summarizeStressRun,
   type StressRun,
 } from "../../scripts/perf/team-shape-stress-report.ts";
-import { parseStressOptions, selectSreBaseline } from "../../scripts/perf/team-shape-stress.ts";
-import { judgeUsabilityTargets } from "../../scripts/perf/team-shape-usability-targets.ts";
+import {
+  parseStressOptions,
+  selectSreBaseline,
+  stressBuildDigest,
+} from "../../scripts/perf/team-shape-stress.ts";
+import {
+  formatUsabilityTargets,
+  judgeUsabilityTargets,
+} from "../../scripts/perf/team-shape-usability-targets.ts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -81,6 +88,86 @@ it("allows a proven optional tool omission, but no loss for exact or full-body v
     expect(() => check([0, 1], payload)).toThrow("incomplete foreground fanout");
   }
   expect(() => check([0, 1], receipt, "sessions.changed")).toThrow("incomplete foreground fanout");
+});
+
+it("rejects a bodyless envelope delivered to a required full-body viewer", () => {
+  const receipts = createTeamStressFanoutReceipts(3, [], {
+    optionalRosterClient: (i) => i === 2,
+    requiresBody: (i) => i < 2,
+  });
+  receipts.trackForeground(["parent"], false);
+  const common = { sessionKey: "parent", messageId: "one", session: { hasActiveRun: true } };
+  receipts.observe(0, "session.message", {
+    ...common,
+    message: { role: "toolResult", toolName: "read", isError: false },
+  });
+  receipts.observe(1, "session.message", common);
+  expect(() => receipts.assertComplete()).toThrow("bodyless");
+});
+
+it("does not headline PASS for missing required measurements or malformed restart deadlines", () => {
+  const m = {
+    chatSend: { count: 2, p99Ms: 2 },
+    health: { count: 2, p99Ms: 2 },
+    stop: { count: 2, p99Ms: 2 },
+    eventLoop: { busyPercent: 1, p99Ms: 1, scope: "fixture" },
+    rootRequests: {
+      samples: [0, 60_000, 120_000].map((elapsedMs) => ({ elapsedMs, count: 1 })),
+      quiesce: 1,
+    },
+  };
+  const headline = (rows: ReturnType<typeof judgeUsabilityTargets>) =>
+    formatUsabilityTargets("fixture", rows).split("\n")[0];
+  expect(headline(judgeUsabilityTargets(m, m))).toBe("### fixture: PASS");
+  expect(headline(judgeUsabilityTargets(m, {}))).toBe("### fixture: NOT MEASURED");
+  expect(headline(judgeUsabilityTargets({ ...m, chatSend: undefined }, m))).toBe(
+    "### fixture: NOT MEASURED",
+  );
+  const bad = { shutdownMs: 5, deadlineMs: NaN, deadlineReached: false, exitCode: 0 };
+  expect(headline(judgeUsabilityTargets({ ...m, restarts: [bad] }, m))).toBe(
+    "### fixture: NOT MEASURED",
+  );
+});
+
+it("detects a changed built chunk even when the entry and metadata are unchanged", async () => {
+  const dir = temporary.make("team-stress-build-identity-");
+  fs.writeFileSync(path.join(dir, "entry.js"), 'import "./chunk.js"');
+  fs.writeFileSync(path.join(dir, "chunk.js"), "export default 1");
+  const before = await stressBuildDigest(dir);
+  expect(before).toMatch(/^[0-9a-f]{64}$/);
+  fs.writeFileSync(path.join(dir, "chunk.js"), "export default 2");
+  expect(await stressBuildDigest(dir)).not.toBe(before);
+});
+
+it("rejects a malformed health payload despite a successful transport envelope", async () => {
+  const sampled = Promise.withResolvers<void>();
+  const monitor = await startSreFaultModes({
+    connectParams: {},
+    paramsFor: () => ({}),
+    probes: { intervalMs: 60_000, stopSessionKey: "idle-fixture" },
+    createClient: () => ({
+      close: () => {},
+      waitOpen: async () => {},
+      request: async (method) => {
+        if (method === "chat.abort") sampled.resolve();
+        const payload =
+          method === "connect"
+            ? { auth: { scopes: [] } }
+            : method === "chat.abort"
+              ? { ok: true, aborted: false, runIds: [] }
+              : method === "status"
+                ? { shutdownBudget: { activeWork: { rootRequests: 0 } } }
+                : {};
+        return { type: "res", id: "fixture", ok: true, payload };
+      },
+    }),
+  });
+  await sampled.promise;
+  await monitor.stop();
+  expect((await monitor.summarize(0)).probes).toMatchObject({
+    failure: "health probe: INVALID_HEALTH",
+    byMethod: { health: { count: 0, p99Ms: null } },
+  });
 });
 
 it("accounts for a call already issued when submissions stop", async () => {
@@ -180,6 +267,7 @@ it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns"
   const hash = "a".repeat(64);
   const build = {
     entrySha256: hash,
+    distSha256: hash,
     buildInfo: {
       commit: "b".repeat(40),
       buildId: "synthetic",
@@ -220,6 +308,7 @@ it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns"
   expect(selectSreBaseline(source, current, arm)).toMatchObject(m);
   for (const invalid of [
     { ...source, hostFingerprint: undefined },
+    { ...source, builds: { candidate: { ...build, distSha256: "c".repeat(64) } } },
     { ...source, builds: { candidate: { ...build, entrySha256: "c".repeat(64) } } },
     { ...source, options: { ...options, refusedCallStorm: {} } },
     { ...source, options: { ...options, clients: options.clients + 1 } },
