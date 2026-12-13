@@ -41,7 +41,7 @@ export type CardJob = Pick<
 };
 
 export type Inventory = {
-  cardJobs?: Map<string, CardJob>;
+  cardJobs?: { version: number; jobs: Map<string, CardJob> };
   hello: GatewayHelloOk | null;
   version: number;
   compact: Map<string, Entry<CronCompactJob>>;
@@ -97,7 +97,6 @@ function invalidateCronInventory(client: GatewayBrowserClient): void {
     return;
   }
   owner.version += 1;
-  owner.cardJobs = undefined;
   owner.runtime.clear();
   if (!owner.debounce) {
     const { promise, resolve } = Promise.withResolvers<void>();

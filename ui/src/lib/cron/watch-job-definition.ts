@@ -8,8 +8,16 @@ import {
   getCronInventory,
   isCronInventoryInvalidation,
   type CardJob,
+  type Inventory,
 } from "./inventory-connection.ts";
 import { patchCronJobDefinition } from "./job-definition.ts";
+
+function currentCardJobs(inventory: Inventory) {
+  if (inventory.cardJobs?.version !== inventory.version) {
+    inventory.cardJobs = { version: inventory.version, jobs: new Map() };
+  }
+  return inventory.cardJobs.jobs;
+}
 
 function rememberCardJob(jobs: Map<string, CardJob>, job: CronJob) {
   const { id, name, displayName, enabled, schedule, configRevision, ownerProfileId, updatedAtMs } =
@@ -82,9 +90,7 @@ export function watchCronJobDefinition(
     }
     const inventory = getCronInventory(source);
     const jobs =
-      options.reuseForChat && inventory.hello === hello
-        ? (inventory.cardJobs ??= new Map())
-        : undefined;
+      options.reuseForChat && inventory.hello === hello ? currentCardJobs(inventory) : undefined;
     jobs?.delete(id);
     const request = new AbortController();
     reader = request;
@@ -149,7 +155,7 @@ export function watchCronJobDefinition(
     }
   });
   const inventory = client && options.reuseForChat && getCronInventory(client);
-  const saved = inventory && inventory.hello === hello && inventory.cardJobs?.get(id);
+  const saved = inventory && inventory.hello === hello && currentCardJobs(inventory).get(id);
   if (saved) {
     update({ job: saved, loading: false, writable: writable(saved) });
   } else {
@@ -170,7 +176,7 @@ export function watchCronJobDefinition(
         return false;
       }
       const scope = generation;
-      getCronInventory(client).cardJobs?.delete(id);
+      getCronInventory(client).cardJobs?.jobs.delete(id);
       awaitingWriteReconciliation = true;
       reader?.abort();
       update({ job, loading: false, writable: false, saving: enabled });
