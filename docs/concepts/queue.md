@@ -194,8 +194,9 @@ where the ingress ledger records the outcome; surfaces without that ledger retai
 their queue-full feedback. A refused `/followup` reports that it was not queued, without
 asking the sender to retry. Queue capacity, overflow, and cancellation rules still
 apply. When a message queues behind a turn that the reply watchdog stopped and
-that no remaining forced cleanup can retire, every client, the Control UI included, gets a notice that the
-earlier turn is stuck, that the message has not run, and what the sender can do.
+that no remaining forced cleanup can retire, the sender is told that the earlier turn is stuck, that the
+message has not run, and what to do: as a notice on channels and text clients, and on the queued row
+(the pending input's `stuck` flag) in clients with queue status.
 Gateway-backed chat and the local embedded TUI support this
 command. See [Steer](/tools/steer#one-message-as-a-new-turn) for the contrast with
 steering the active run.

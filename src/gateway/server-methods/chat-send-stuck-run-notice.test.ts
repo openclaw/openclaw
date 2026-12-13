@@ -8,6 +8,8 @@ import { withFullRuntimeReplyConfig } from "../../auto-reply/reply/get-reply-fas
 import { clearSessionQueues } from "../../auto-reply/reply/queue/cleanup.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { loadRealChatDispatch } from "./chat-send-authority.test-support.js";
 import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
@@ -68,9 +70,15 @@ async function sendBehindActiveRun(
   dispatchInboundMessageMock.mockImplementation(async (raw: unknown) =>
     dispatchActual({ ...(raw as DispatchParams), cfg: config }).finally(() => dispatched.resolve()),
   );
+  const events: string[] = [];
+  const stopEvents = onSessionLifecycleEvent((event) => {
+    events.push(event.reason);
+  });
   await fixture.send();
   await withinTest(dispatched.promise, signal);
+  const queuedInput = () => getRpcSource(`${sessionKey}-input`)?.input;
   const cleanup = () => {
+    stopEvents();
     operation.complete();
     clearSessionQueues(
       [fixture.scope.sessionKey],
@@ -83,13 +91,13 @@ async function sendBehindActiveRun(
       }),
     );
   };
-  return { fixture, cleanup };
+  return { fixture, cleanup, events, queuedInput };
 }
 
 it.for(["steer", "followup"] as const)(
   "tells the sender when their message is queued behind a run whose cleanup is exhausted (%s mode)",
   async (mode, { signal }) => {
-    const { fixture, cleanup } = await sendBehindActiveRun(
+    const { fixture, cleanup, events, queuedInput } = await sendBehindActiveRun(
       `agent:main:dashboard:stuck-run-notice-${mode}`,
       { stuck: true, mode },
       signal,
@@ -102,6 +110,8 @@ it.for(["steer", "followup"] as const)(
           ),
         { timeout: 5_000 },
       );
+      expect(queuedInput()?.queuedBehindStuckRun).toBe(true);
+      expect(events).toContain("agent.input.queue-status");
       expect(runtime.execute).not.toHaveBeenCalled();
     } finally {
       cleanup();
@@ -110,7 +120,7 @@ it.for(["steer", "followup"] as const)(
 );
 
 it("queues quietly behind a healthy run", async ({ signal }) => {
-  const { fixture, cleanup } = await sendBehindActiveRun(
+  const { fixture, cleanup, events, queuedInput } = await sendBehindActiveRun(
     "agent:main:dashboard:healthy-run-no-notice",
     { stuck: false },
     signal,
@@ -118,6 +128,8 @@ it("queues quietly behind a healthy run", async ({ signal }) => {
   try {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     expect(chatText(fixture)).not.toContain("is stuck and could not be stopped");
+    expect(queuedInput()?.queuedBehindStuckRun).toBeUndefined();
+    expect(events).not.toContain("agent.input.queue-status");
     expect(runtime.execute).not.toHaveBeenCalled();
   } finally {
     cleanup();

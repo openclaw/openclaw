@@ -20,6 +20,7 @@ import {
   finalizeReplyMessageInjectionAttempt,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
+import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
 import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   hasReplySteeringRequesterMismatch,
@@ -198,6 +199,9 @@ export async function runActiveReplySteer(
       const queuedBehind = owner ?? activeReplyOperation;
       if (queuedBehind && isReplyOperationCleanupExhausted(queuedBehind)) {
         replyOperationRunState.queuedBehindStuckRun = true;
+        if (followupRun.controllerInput) {
+          markSessionControllerInputQueuedBehindStuckRun(followupRun.controllerInput);
+        }
       }
     }
     return queueCapRejected;

@@ -173,6 +173,9 @@ export async function readChatPendingInputs(
           if (display.queued && !source.input.injection) {
             display.steerOutcome = source.input.steerOutcome;
           }
+          if (display.queued && source.input.queuedBehindStuckRun) {
+            display.stuck = true;
+          }
         }
       }
       return display;

@@ -18,6 +18,7 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
 import {
   claimSessionControllerInput,
   releaseSessionControllerClaim,
@@ -376,6 +377,7 @@ export async function runReplyAgent(
         isReplyOperationCleanupExhausted(queuedOperationOwner)
       ) {
         replyOperationRunState.queuedBehindStuckRun = true;
+        markSessionControllerInputQueuedBehindStuckRun(controllerInput);
       }
       if (queuedOperationOwner) {
         scheduleFollowupDrainAfterReplyOperationClear({

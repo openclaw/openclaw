@@ -590,6 +590,8 @@ export type SessionControllerInput = {
     accepted?: boolean;
   };
   steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;
+  /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
+  queuedBehindStuckRun?: true;
   steer?: {
     retry: (
       target: ReplyMessageInjectionTarget,
