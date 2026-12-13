@@ -132,7 +132,7 @@ function isUnderRejectedTypeBranch(
   );
 }
 
-const UNION_ALTERNATIVE_PATH = /\/(?:anyOf|oneOf)\/\d+(?:\/|$)/u;
+const UNION_ALTERNATIVE_PATH = /\/(?:anyOf|oneOf)\/\d+(?:\/(?:const|enum))?$/u;
 
 function isNonMatchingUnionBranchEntry(
   entry: DetailedJsonSchemaValidationError,

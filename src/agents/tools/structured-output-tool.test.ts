@@ -356,6 +356,32 @@ describe("structured_output", () => {
     expect((retry.details as { schemaError?: string }).schemaError).toContain(expected);
   });
 
+  it("keeps a field constant visible inside a matching union branch", async () => {
+    const { submit } = makeTool({
+      schema: {
+        anyOf: [
+          {
+            type: "object",
+            properties: {
+              status: { const: "ok" },
+              a: { type: "number" },
+              b: { type: "number" },
+              c: { type: "number" },
+            },
+            required: ["status", "a", "b", "c"],
+          },
+          { type: "null" },
+        ],
+      },
+    });
+    const invalid = { status: "retry", a: "x", b: "x", c: "x" };
+    const expected = 'status: must be equal to constant (allowed: "ok")';
+    await expect(submit(invalid)).rejects.toThrow(expected);
+    const retry = await submit(invalid);
+    expectRejected(retry);
+    expect((retry.details as { schemaError?: string }).schemaError).toContain(expected);
+  });
+
   it("keeps the matching branch's field type error within the error limit", async () => {
     const schema = {
       anyOf: [
