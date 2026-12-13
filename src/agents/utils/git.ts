@@ -1,23 +1,13 @@
-/**
- * Git source parsing helpers.
- *
- * Normalizes git-style package references into host/path identity.
- */
 import hostedGitInfo from "hosted-git-info";
 
-/** Parsed git URL information. */
 export type GitSource = {
-  /** Always "git" for git sources */
   type: "git";
-  /** Git host domain (e.g., "github.com") */
   host: string;
-  /** Repository path (e.g., "user/repo") */
   path: string;
 };
 
 function stripRef(url: string): string {
   const protocolIndex = url.indexOf("://");
-  // Package refs use @ only after the repository path starts; credential @ signs stay intact.
   const pathStart = url.startsWith("git@")
     ? url.indexOf(":") + 1
     : url.indexOf("/", protocolIndex < 0 ? 0 : protocolIndex + 3) + 1;
@@ -119,13 +109,6 @@ function parseHostedGitUrl(url: string): GitSource | null {
   return null;
 }
 
-/**
- * Parse git source into a GitSource.
- *
- * Rules:
- * - With git: prefix, accept all historical shorthand forms.
- * - Without git: prefix, only accept explicit protocol URLs.
- */
 export function parseGitUrl(source: string): GitSource | null {
   const trimmed = source.trim();
   const hasGitPrefix = trimmed.startsWith("git:");

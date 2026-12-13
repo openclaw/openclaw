@@ -18,12 +18,10 @@ import {
   type SessionIngestionCandidate,
 } from "./session-ingestion.js";
 
-// Batch keys are SHA-256 hex digests, so this colon-delimited marker cannot collide.
 const SESSION_BACKFILL_BASELINE_KEY_PREFIX = "complete-baseline:";
 
 type SessionBackfillRewindCandidate = {
   contentIndex: number;
-  /** Identifies the occurrence of the rendered line actually appended for this message. */
   output?: string;
   hash: string;
   scope: string;
@@ -94,7 +92,6 @@ function getOrCreate<K, V>(map: Map<K, V>, key: K, create: () => V): V {
   return value;
 }
 
-// Ordinals of equal width leave the same room for a quotation, even when it was truncated.
 type ReleasedQuotes = Map<string, Map<number, { line: number; quotes: Map<string, number[]> }>>;
 
 function indexReleasedQuote(
@@ -136,7 +133,6 @@ function hasReleasedQuote(
   return false;
 }
 
-/** Forgetting a different session preserves a quotation's occurrence among identical lines. */
 function indexCorpusDay(day: string, raw: string) {
   const lines = raw ? raw.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
   const positions = Map.groupBy(lines.keys(), (index) => lines[index]!);
@@ -240,7 +236,6 @@ export type SessionBackfillCandidate = SessionIngestionCandidate & {
 };
 export type SessionBackfillJournal = ReturnType<typeof openSessionBackfillJournal>;
 
-/** Reads are shared within one batch; the workspace lock protects its reservations and writes. */
 export function openSessionBackfillJournal(
   workspaceDir: string,
   seenMessages: Record<string, string[]>,
@@ -272,7 +267,6 @@ export function openSessionBackfillJournal(
       if (!sources.size) {
         return false;
       }
-      // Changing timezone can move a dated message across either UTC day boundary.
       const possibleDays = new Set([candidate.day]);
       for (const offset of [-86_400_000, 0, 86_400_000]) {
         const date = new Date(timestampMs + offset);
@@ -299,7 +293,6 @@ export function openSessionBackfillJournal(
     ) {
       return false;
     }
-    // An undated copy can change day and ordinal. Use the line quoted by the release.
     const quotes = await getOrCreate(undated, candidate.scope, async () => {
       const index: ReleasedQuotes = new Map();
       const knownSources = new Set(
@@ -467,8 +460,6 @@ export async function rewindSessionBackfillIngestionState(params: {
     }
   }
   const files = { ...state.files };
-  // Rollback intentionally reopens only the journaled backfill range. Every
-  // non-backfill hash stays tracked, so later live-ingestion work remains skipped.
   for (const [stateKey, lastContentLine] of rewindLineByStateKey) {
     const current = files[stateKey];
     if (current) {
@@ -497,7 +488,6 @@ async function deleteSessionBackfillRewindBatches(
   try {
     await Promise.all(deletions);
   } finally {
-    // A failed deletion cannot leave journal mutations running after rollback returns.
     await Promise.allSettled(deletions);
   }
 }

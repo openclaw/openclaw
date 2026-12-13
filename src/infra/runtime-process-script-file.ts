@@ -33,7 +33,6 @@ export async function materializeRuntimeProcessScriptFileAsync(
   }
 }
 
-/** The generated bootstrap binds this operation to declared, built program sources. */
 export function materializeRuntimeProcessScriptFile(
   entry: { fileName: string; source: string },
   options: RuntimeProcessScriptFileOptions = {},

@@ -123,8 +123,6 @@ export async function updateDreamsFile<T>(params: {
         shouldWrite?: boolean;
       };
 }): Promise<T> {
-  // Read and replace under the purge owner's lock so an awaited diary update
-  // cannot write a pre-deletion file snapshot back over the scrubbed contents.
   return await withMemoryWorkspaceLock(params.workspaceDir, async () => {
     const dreamsPath = await resolveDreamsPath(params.workspaceDir);
     const existing = await readDreamsFile(dreamsPath, params.workspaceDir);
@@ -207,7 +205,6 @@ function normalizeDiaryBlockBody(block: string): string {
 
 function isOptionalDiaryContextReadError(err: unknown): boolean {
   const code = extractErrorCode(err);
-  // Optional prompt context may omit unreadable diaries; updates must preserve the failure.
   return (
     code === "EACCES" ||
     code === "EPERM" ||
@@ -309,7 +306,6 @@ function formatBackfillDiaryDate(isoDay: string): string {
   }
   const [, year, month, day] = match;
   const opts: Intl.DateTimeFormatOptions = {
-    // Preserve the source iso day exactly; backfill labels should not drift by timezone.
     timeZone: "UTC",
     year: "numeric",
     month: "long",

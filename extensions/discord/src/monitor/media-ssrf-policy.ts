@@ -8,7 +8,6 @@ const DISCORD_CDN_HOSTNAMES = [
   "*.discordapp.net",
 ];
 
-// Discord CDN DNS can resolve to RFC2544 benchmark ranges behind VPNs and proxies.
 const DISCORD_MEDIA_SSRF_POLICY: SsrFPolicy = {
   hostnameAllowlist: DISCORD_CDN_HOSTNAMES,
   allowRfc2544BenchmarkRange: true,
@@ -22,7 +21,6 @@ function mergeHostnameList(...lists: Array<string[] | undefined>): string[] | un
   return merged.length > 0 ? uniqueStrings(merged) : undefined;
 }
 
-/** Inherit explicit host/proxy exceptions, never browser-wide private-network access. */
 export function resolveDiscordCdnPolicy(policy?: SsrFPolicy): SsrFPolicy {
   if (!policy) {
     return DISCORD_MEDIA_SSRF_POLICY;

@@ -59,7 +59,6 @@ export async function collectLegacyMemoryHostEventSources(
     try {
       const workspaceRoot = await root(workspaceDir, {
         hardlinks: "reject",
-        // Legacy doctor import previously read the complete JSONL source.
         maxBytes: Number.MAX_SAFE_INTEGER,
         mkdir: false,
         symlinks: "reject",
@@ -73,8 +72,6 @@ export async function collectLegacyMemoryHostEventSources(
       const relativePath = path.relative(canonicalWorkspaceDir, filePath);
       const directoryRelativePath = path.dirname(relativePath);
       const { archivePattern, claimPattern } = legacyMemoryHostEventPatterns(relativePath);
-      // Discover names before containment checks: shared notes without legacy
-      // events need no repair. Each actual source still goes through guarded stat/read.
       const entries = await fs.readdir(path.join(workspaceRoot.rootReal, directoryRelativePath));
       const candidates: Array<{
         entry: string;
@@ -179,7 +176,6 @@ export async function resolveMemoryHostEventArchivePath(
       path.dirname(activeRelativePath),
       `.${path.basename(activeRelativePath)}.doctor-importing${generationSuffix}`,
     ),
-    // Fixed-width decimal order keeps key-range reads chronological across archives.
     generationKey: generationText.padStart(20, "0"),
   };
 }

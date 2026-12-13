@@ -145,7 +145,6 @@ describe("memory forget", () => {
       source: "memory",
       text: "Keep this memory.\0🚀",
     });
-    // Six slots: all/iterate calibration, rows, UTF-8 bytes, tasks, completed replies.
     const counters = new Int32Array(new SharedArrayBuffer(6 * Int32Array.BYTES_PER_ELEMENT));
     const runtime = await import("./memory/manager-cpu-worker-runtime.js");
     const plan = runtime.runMemoryForgetIndexPlan;
@@ -168,7 +167,6 @@ describe("memory forget", () => {
       );
     });
     try {
-      // Warm the worker, then measure only preview and apply.
       for (let pass = 0; pass < 2; pass++) {
         await forget("target", true);
       }
@@ -264,8 +262,6 @@ describe("memory forget", () => {
     await fs.writeFile(memoryPath, originalContent);
     await h.archive("archived");
 
-    // Exercise both the old direct write and the replacement temp write so this
-    // regression fails against the original boundary for the observed data loss.
     const writeFile = fs.writeFile.bind(fs);
     const directWriteFault = vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
       if (args[0] === memoryPath) {
@@ -294,7 +290,6 @@ describe("memory forget", () => {
     }
     expect(await readText(memoryPath)).toBe(originalContent);
 
-    // A retry with the fault cleared still completes the purge.
     const report = await forget("archived");
     expect(report.entryKeys).toEqual(["archived-entry"]);
     expect(await readText(memoryPath)).not.toContain("Archived secret");
@@ -385,7 +380,6 @@ describe("memory forget", () => {
     const report = await forget("target");
     expect(report).toEqual({ ...preview, dryRun: false });
     expect(await readText(memoryPath)).toBe(retainedMemory);
-    // The scrub publishes new bytes but must not lift MEMORY.md quarantine.
     await expect(
       readMemoryArtifactProvenance({ workspaceDir: h.workspaceDir, relativePath: "MEMORY.md" }),
     ).resolves.toMatchObject({ originClass: "untrusted" });

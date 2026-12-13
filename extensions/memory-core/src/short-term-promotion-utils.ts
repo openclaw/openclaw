@@ -136,9 +136,6 @@ function normalizeProjectKeyList(value: unknown): string | undefined {
       keys.add(trimmed);
       continue;
     }
-    // Preserve remote path case so case-sensitive hosts fail closed. Providers
-    // with case-insensitive slugs may miss boosts/digests across casing variants,
-    // but folding paths could cross-inject memory between distinct repositories.
     keys.add(`${trimmed.slice(0, separator).toLowerCase()}${trimmed.slice(separator)}`);
   }
   return keys.size > 0 ? [...keys].join("; ") : undefined;
@@ -192,8 +189,6 @@ function consumeDreamingLeadPrefix(snippet: string): string {
 
 function hasDreamingNarrativeLead(snippet: string): boolean {
   const withoutPrefix = consumeDreamingLeadPrefix(snippet);
-  // Serialized metadata can precede narrative markers; bound the scan to the lead.
-  // REM uses a Markdown heading instead of the staged block's colon marker.
   const head = truncateUtf16Safe(withoutPrefix, 200);
   return /\b(?:Candidate|Reflections?):/i.test(head) || /#{1,6}\s+Reflections?\b/i.test(head);
 }
@@ -339,9 +334,6 @@ export function normalizeShortTermRecallStore(raw: unknown, nowIso: string): Sho
       const storedUserQueryHashes = Array.isArray(entry.userQueryHashes)
         ? normalizeUniqueTrimmedStringList(entry.userQueryHashes).slice(0, MAX_QUERY_HASHES)
         : undefined;
-      // Legacy rows did not retain query provenance. Rows containing only recall
-      // signals are unambiguous, so preserve their earned diversity; mixed rows
-      // stay unqualified until fresh interactive recalls arrive.
       const userQueryHashes =
         storedUserQueryHashes ??
         (dailyCount === 0 && groundedCount === 0 ? queryHashes : undefined);

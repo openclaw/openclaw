@@ -63,7 +63,6 @@ export async function resolveSlackConversationInfo(params: {
   channelId: string;
   teamId?: string;
   operation?: "read" | "write";
-  /** Caller-selected credential; defaults to the account's token for the operation. */
   token?: string;
   requireFreshName?: boolean;
   assertDirectAdapterHandoff?: () => void;
@@ -91,8 +90,6 @@ export async function resolveSlackConversationInfo(params: {
   const configuredInfo = resolveConfiguredSlackConversationInfo({ account, channelId });
   if (token) {
     try {
-      // Read-only classification stays on conversations.info. conversations.open is
-      // write-scoped and must only run when the caller explicitly requests a write.
       if (isNativeImChannel && operation === "write") {
         const client = createSlackWebClient(
           token,
@@ -135,7 +132,6 @@ export async function resolveSlackConversationInfo(params: {
       });
       return result;
     } catch {
-      // Keep metadata fallback only while the action that requested it remains current.
       params.assertDirectAdapterHandoff?.();
       return { type: isNativeImChannel ? "dm" : "unknown" };
     }

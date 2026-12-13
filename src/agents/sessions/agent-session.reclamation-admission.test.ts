@@ -120,7 +120,6 @@ it("retains a void extension message until its durable append and publication pr
     }
   });
   const gate = createEnteredGate();
-  // The blocker belongs to another writer, not the extension's managed work.
   const writer = runOpenClawAgentWorkerWrite(
     toDatabaseOptions(resolveSqliteReadScope(target)),
     gate.wait,
@@ -168,7 +167,6 @@ it("retains a void extension message until its durable append and publication pr
 it("queues an unrelated custom-message append behind reclamation writer admission", async () => {
   const sessionKey = "agent:main:reclamation-transcript";
   const sessionId = "reclamation-transcript";
-  // Automatic retention remains enabled while the real archive Worker starts.
   const updatedAt = Date.now();
   const unrelated = targetFor("transcript-writer");
   await replaceSessionEntry({ sessionKey, storePath }, { sessionId, updatedAt });
@@ -193,7 +191,6 @@ it("queues an unrelated custom-message append behind reclamation writer admissio
     write = session.sendCustomMessage(message);
     void write.catch(() => {});
     message.content = "Caller changed the input after submission.";
-    // Publication must wait for this operation's writer admission to settle.
     publishedDuringCommitAuthorization = [...published];
   });
   const deletion = await deleteSessionEntryLifecycle({

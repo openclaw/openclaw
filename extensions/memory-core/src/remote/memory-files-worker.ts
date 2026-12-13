@@ -59,7 +59,6 @@ type FileCommand =
       entry: Parameters<MemoryWorkspaceFiles["buildMultimodalChunk"]>[0];
     };
 
-/** Same-version file IPC; the provisioned adapter owns admission and configured roots. */
 export async function serveMemoryFiles(options: {
   workspace: string;
   input: Readable;
@@ -80,8 +79,6 @@ export async function serveMemoryFiles(options: {
       closing ??= watcher?.close();
       outputClosing ??= notifier?.close();
       void outputClosing?.catch(() => undefined);
-      // The stream can close while start awaits a directory probe. Stop new
-      // admission immediately; the finally block still joins and reports close.
       void closing?.catch(() => undefined);
     };
     notifier = createFileWatchNotifier(options.output, () => {
@@ -185,7 +182,6 @@ export async function serveMemoryFiles(options: {
         break;
       }
       case "readForIndexing": {
-        // Keep source identity attached to the opened file, including parent aliases.
         const parent = await root(path.dirname(request.filePath), {
           hardlinks: "allow",
           symlinks: "reject",

@@ -9,7 +9,6 @@ import {
 import { buildAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { captureMemoryRebuildNotice } from "./memory-rebuild-notice.js";
 
-/** Shared CLI search semantics, independent of transport and terminal rendering. */
 export async function searchMemoryForCli(
   params: MemoryCliSearchParams,
 ): Promise<MemoryCliSearchResult> {

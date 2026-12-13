@@ -245,7 +245,6 @@ export async function runMemoryStatus(
       throw error;
     }
   });
-  // Ctrl+C owns the exit; an interrupted check prints no partial status.
   if (!cfg || signal?.aborted) {
     return;
   }

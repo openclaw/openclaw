@@ -113,7 +113,7 @@ export function createMemoryOverview(
         </div>
         <div class="memory-overview__status-copy">
           <h2>{headline()}</h2>
-          {/* An embedding failure reads once, on its own row below. */}
+          {}
           <p class={{ "memory-overview__status-error": props.status.kind === "error" }}>
             {description()}
           </p>

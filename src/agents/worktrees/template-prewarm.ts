@@ -20,7 +20,6 @@ function suspendRepositoryDiscovery(
   );
 }
 
-/** The idle pass owns discovery; successful creates alone retain and renew recipes. */
 export async function prewarmRecentManagedTemplates(params: {
   getConfig: () => OpenClawConfig;
   signal: AbortSignal;
@@ -63,7 +62,6 @@ export async function prewarmRecentManagedTemplates(params: {
     let discovering = false;
     try {
       if (Date.now() >= recipe.nextFetchAt) {
-        // Different policies of one repository share both discovery and its cooldown.
         const nextFetchAt = Date.now() + 120_000;
         for (const other of recipes.values()) {
           if (other.request.template.repoRoot === repoRoot) {
