@@ -201,15 +201,12 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   const unrelated = await initRepo(tempDirs.make("worktree-unrelated-"));
   const config = {
     agents: {
-      list: [
-        {
-          id: "main",
-          default: true,
+      entries: {
+        main: {
           workspace: writableRoot,
           sandbox: { mode: "all" as const, workspaceAccess: "rw" as const },
         },
-        {
-          id: "reader",
+        reader: {
           workspace: readOnlyRoot,
           sandbox: {
             mode: "all" as const,
@@ -217,7 +214,7 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
             docker: { binds: [`${bindRoot}:/source:rw`, `${readOnlyRoot}:/reference:ro`] },
           },
         },
-      ],
+      },
     },
   };
   const repos = { writable, readOnly, bound, unrelated };

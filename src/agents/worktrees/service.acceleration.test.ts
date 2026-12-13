@@ -93,14 +93,12 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
         ...(sandboxAccess
           ? {
               agents: {
-                list: [
-                  {
-                    id: "main",
-                    default: true,
+                entries: {
+                  main: {
                     workspace: path.dirname(repo),
                     sandbox: { mode: "all" as const, workspaceAccess: sandboxAccess },
                   },
-                ],
+                },
               },
             }
           : {}),
