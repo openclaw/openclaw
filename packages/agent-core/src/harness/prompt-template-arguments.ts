@@ -40,12 +40,6 @@ export function parseCommandArgs(argsString: string): string[] {
   return args;
 }
 
-/**
- * Substitute prompt template placeholders (`$1`, `$@`, `$ARGUMENTS`, `${@:N}`, `${@:N:L}`) with command arguments.
- *
- * Unsafe integer placeholders resolve to empty text instead of throwing, so malformed templates cannot abort prompt
- * loading or invocation.
- */
 export function substituteArgs(content: string, args: string[]): string {
   const allArgs = args.join(" ");
   return content.replace(
@@ -63,16 +57,15 @@ export function substituteArgs(content: string, args: string[]): string {
         if (parsedStart === undefined) {
           return "";
         }
-        // Keep shell-style `${@:0:...}` compatibility: start 0 includes `$0` in shell, but
-        const start = Math.max(0, parsedStart - 1);
+        const argStartIndex = Math.max(0, parsedStart - 1);
         if (lengthStr) {
           const length = parseStrictNonNegativeInteger(lengthStr);
           if (length === undefined) {
             return "";
           }
-          return args.slice(start, start + length).join(" ");
+          return args.slice(argStartIndex, argStartIndex + length).join(" ");
         }
-        return args.slice(start).join(" ");
+        return args.slice(argStartIndex).join(" ");
       }
       return allArgs;
     },

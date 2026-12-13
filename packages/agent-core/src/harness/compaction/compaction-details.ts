@@ -1,9 +1,7 @@
-/** The details a generated compaction boundary persists. */
 import { asOptionalRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 
 export const MAX_LATEST_USER_REQUEST_CHARS = 800;
 
-/** File-operation details stored on generated compaction entries. */
 export interface CompactionDetails {
   readFiles: string[];
   modifiedFiles: string[];

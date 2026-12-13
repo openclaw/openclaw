@@ -65,10 +65,6 @@ export type ModelRequestHeaders = Record<string, string | null>;
 export interface StreamOptions {
   temperature?: number;
   maxTokens?: number;
-  /**
-   * Optional JSON Schema for the generated response. Providers that support
-   * constrained decoding map it to their native request shape; others ignore it.
-   */
   responseFormat?: Record<string, unknown>;
   stop?: string[];
   signal?: AbortSignal;
@@ -236,7 +232,6 @@ export const DEFAULT_MISSING_TOOL_RESULT_TEXT =
 
 export interface UserMessage {
   role: "user";
-  /** Host-generated context projected as a user message, not a human-authored turn. */
   synthetic?: true;
   content: string | (TextContent | ImageContent)[];
   timestamp: number;
@@ -548,13 +543,6 @@ export interface AnthropicMessagesCompat {
   inputTokensIncludeCacheRead?: boolean;
 }
 
-/**
- * OpenRouter provider routing preferences.
- * Controls which upstream providers OpenRouter routes requests to.
- * Sent as the `provider` field in the OpenRouter API request body.
- * Own member declarations preserve existing module-augmentation semantics.
- * @see https://openrouter.ai/docs/guides/routing/provider-selection
- */
 export interface OpenRouterRouting {
   allow_fallbacks?: boolean;
   require_parameters?: boolean;
@@ -571,11 +559,6 @@ export interface OpenRouterRouting {
   preferred_max_latency?: number | ModelRoutingPercentiles;
 }
 
-/**
- * Vercel AI Gateway routing preferences.
- * Controls which upstream providers the gateway routes requests to.
- * @see https://vercel.com/docs/ai-gateway/models-and-providers/provider-options
- */
 export interface VercelGatewayRouting {
   only?: string[];
   order?: string[];

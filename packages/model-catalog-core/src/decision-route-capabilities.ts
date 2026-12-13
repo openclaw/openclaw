@@ -18,7 +18,6 @@ const reasoning = z
       .refine((values) => new Set(values).size === values.length),
     default: reasoningMode.optional(),
     questionTypes: questionTypes.optional(),
-    /** Execution metadata is different from generated reasoning text. */
     metadata: z.boolean().optional(),
   })
   .refine((value) => value.default === undefined || value.modes.includes(value.default));

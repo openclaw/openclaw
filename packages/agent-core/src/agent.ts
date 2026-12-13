@@ -74,7 +74,6 @@ type MutableAgentState = Omit<
   errorMessage?: string;
 };
 
-/** Options for constructing an {@link Agent}. */
 export interface AgentOptions {
   repetitionGuard?: AgentLoopConfig["repetitionGuard"];
   initialState?: Partial<

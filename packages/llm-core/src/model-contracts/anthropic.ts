@@ -234,11 +234,6 @@ export function resolveClaudeOpus55ModelIdentity(ref: ClaudeModelRef): string | 
   return /^claude-opus-5-5(?=$|[^a-z0-9])/.test(normalized) ? normalized : undefined;
 }
 
-/**
- * Whether the id names a released Claude generation with adaptive thinking.
- * Unlike {@link supportsClaudeAdaptiveThinking}, unknown Claude ids answer false,
- * so providers can tell a released model from one they must map onto a template.
- */
 export function isReleasedAdaptiveClaudeGeneration(ref: ClaudeModelRef): boolean {
   const modelId = resolveClaudeModelIdentity(ref);
   return (
