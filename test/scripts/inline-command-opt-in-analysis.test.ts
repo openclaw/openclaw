@@ -8,6 +8,7 @@ import {
   captureInlineCommandScreenshot,
   historyRecoveryMeasurement,
   inlineCommandFailureDetails,
+  inlineCommandFailureError,
   projectInlineCommandArtifact,
   readRecoveryTranscript,
   summarizeHistoryRecovery,
@@ -92,6 +93,15 @@ describe("inline command benchmark facts", () => {
       providerErrorCount: 1,
       completedOperations: 1,
     });
+    const failure = new Error("private-error", { cause: new Error("private-cause") });
+    const redacted = inlineCommandFailureError(true, failure);
+    expect(redacted).toBeInstanceOf(Error);
+    expect(redacted.message).toBe(details.message);
+    expect(redacted.cause).toBeUndefined();
+    expect(JSON.stringify(redacted, Object.getOwnPropertyNames(redacted))).not.toContain(
+      "private-",
+    );
+    expect(inlineCommandFailureError(false, failure)).toBe(failure);
   });
   it("admits only the clean pinned source and installed dependency document for seeding", async () => {
     const cwd = useAutoCleanupTempDirTracker(onTestFinished).make("inline-seeder-");
@@ -268,7 +278,10 @@ describe("inline command benchmark facts", () => {
         { ...candidate, label: "candidate-inline", role: "candidate", inline: true },
       ],
     };
-    expect(comparisonPlanCells(plan, candidate).map(({ inline }) => inline)).toEqual([true, true]);
+    expect(comparisonPlanCells(plan, candidate)).toMatchObject([
+      { inline: true },
+      { inline: true },
+    ]);
     plan.cells[0]!.inline = false;
     expect(() => comparisonPlanCells(plan, candidate)).toThrow();
   });

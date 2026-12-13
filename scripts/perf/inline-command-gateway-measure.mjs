@@ -33,6 +33,7 @@ import {
   importRecoveryTranscript,
   captureInlineCommandScreenshot,
   measureHistoryRecovery,
+  inlineCommandFailureError,
   projectInlineCommandArtifact,
   readRecoveryTranscript,
 } from "./inline-command-history-recovery.mjs";
@@ -1612,13 +1613,7 @@ try {
               if (instance && !historyRecovery) {
                 await writeFile(path.join(cellDir, "gateway.private.log"), instance.logs());
               }
-              if (historyRecovery) {
-                // oxlint-disable-next-line preserve-caught-error -- Browser errors can contain private transcript text.
-                throw new Error(
-                  "Private-input benchmark failed; content-bearing diagnostics withheld",
-                );
-              }
-              throw error;
+              throw inlineCommandFailureError(historyRecovery, error);
             }
           },
           () => writeFile(path.join(cellDir, "producer-start"), "cleanup\n"),

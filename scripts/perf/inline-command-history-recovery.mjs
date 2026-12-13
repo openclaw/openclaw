@@ -72,10 +72,17 @@ export async function captureInlineCommandScreenshot(target, options, privateInp
   }
 }
 
+const privateFailureMessage =
+  "Private-input benchmark failed; content-bearing diagnostics withheld";
+
+export function inlineCommandFailureError(privateInput, error) {
+  return privateInput ? new Error(privateFailureMessage) : error;
+}
+
 export function inlineCommandFailureDetails(privateInput, details) {
   return privateInput
     ? {
-        message: "Private-input benchmark failed; content-bearing diagnostics withheld",
+        message: privateFailureMessage,
         pageErrorCount: details.errors.length,
         providerErrorCount: details.providerErrors.length,
         completedOperations: details.prewarmOperations.filter(
