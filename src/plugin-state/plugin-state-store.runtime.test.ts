@@ -465,7 +465,7 @@ describe("plugin-state-store.runtime", () => {
             ? runtime.openKeyedStore<string>(keyedOptions)
             : runtime.openKeyedStoreV2<string>(
                 kind === "retained"
-                  ? { namespace: "retained:settlement", retention: "retained" }
+                  ? { namespace: "settlement", retention: "retained" }
                   : keyedOptions,
               );
         return {
