@@ -266,7 +266,7 @@ describe("Gateway GitHub publication", () => {
 
   it("rejects an effective clean filter before snapshotting workspace content", async () => {
     overrideCommands((_command, argv) => {
-      if (argv.includes("ls-files")) {
+      if (argv.includes("ls-files") && !argv.includes("--unmerged")) {
         return commandResult(`${"f".repeat(40)}\n`);
       }
       if (argv.includes("cat-file") && argv.includes("blob")) {

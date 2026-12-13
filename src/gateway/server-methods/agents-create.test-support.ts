@@ -26,7 +26,6 @@ type AgentCreateMocks = {
     (params?: { dir?: string }) => Promise<{ dir: string; identityPathCreated: boolean }>
   >;
   resolveAgentWorkspaceDir: Mock<(config?: unknown, agentId?: string) => string>;
-  applyAgentConfig: Mock<(config: unknown, options: unknown) => object>;
   rootWrite: Mock<(params?: unknown) => Promise<void>>;
   logGatewayWarn: Mock;
 };

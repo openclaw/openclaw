@@ -894,6 +894,50 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     },
   );
 
+  it.each([390, 1280])(
+    "keeps a restart-required Add in its chat with resume guidance at %i px",
+    async (width) => {
+      const { page, gateway } = await fixture({ width, height: 900 });
+      const card = page.locator("[data-templates-explore] [data-templates-entry]").first();
+      await card.waitFor();
+      await gateway.deferNext("templates.add.apply");
+      await card.getByRole("button", { name: "Add", exact: false }).click();
+      const apply = await gateway.waitForRequest("templates.add.apply");
+      await page.waitForURL(/\/chat\/workflow-operator(?:\?|$)/u);
+      await gateway.emitGatewayEvent("templates.add.progress", {
+        requestId: apply.id,
+        stage: "agent-admitted",
+        agentId: "workflow-operator",
+        sessionKey: "agent:workflow-operator:main",
+      });
+      await gateway.resolveDeferred("templates.add.apply", {
+        agentId: "workflow-operator",
+        sessionKey: "agent:workflow-operator:main",
+        status: "partial",
+        agentRetained: true,
+        initializationPending: true,
+        readiness: { ready: false },
+        error: {
+          code: "agent_runtime_recovery_required",
+          message:
+            "The Gateway published the agent but requires a recovery restart. Wait for Gateway recovery before continuing setup.",
+        },
+      });
+      const alert = page.getByRole("alert").filter({ hasText: "was saved" });
+      await alert
+        .getByText(
+          "Workflow Operator was saved. The Gateway is restarting to finish adding it. When it reconnects, select Retry setup.",
+        )
+        .waitFor();
+      await capture(page, `template-add-${width}-restart-required`, alert);
+      expect(page.url()).toMatch(/\/chat\/workflow-operator(?:\?|$)/u);
+      expect(await page.getByRole("button", { name: "Retry setup" }).isVisible()).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
+    },
+  );
+
   it.each([400, 820, 1280])(
     "adds a personal Template directly from its card with stable chat and retained input at %i px",
     async (width) => {
