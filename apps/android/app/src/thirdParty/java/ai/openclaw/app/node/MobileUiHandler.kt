@@ -32,7 +32,8 @@ internal data class MobileUiActRequest(
  * Flavor-owned bridge from node.invoke to the Android accessibility executor.
  *
  * Observe returns `{snapshotId,capturedAtMs,package,windowTitle,nodes}`. Each node contains
- * `{ref,parentRef,role,text,contentDescription,viewId,bounds:[l,t,r,b],flags,actions}`.
+ * `{ref,parentRef,role,text,contentDescription,viewId,bounds:[l,t,r,b],flags,stateDescription?,actions}`.
+ * `flags.checked` is present only for checkable nodes.
  * Act accepts `{snapshotId,action:{type,...}}` and returns `{code,message}`.
  */
 class MobileUiHandler {
@@ -98,7 +99,9 @@ internal fun mobileUiSnapshotJson(snapshot: MobileUiSnapshot): String =
             put("scrollable", node.scrollable)
             put("enabled", node.enabled)
             put("focused", node.focused)
+            node.checked?.let { put("checked", it) }
           }
+          node.stateDescription?.let { put("stateDescription", it) }
           putJsonArray("actions") {
             node.actions.forEach { action -> add(action) }
           }

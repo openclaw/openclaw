@@ -445,6 +445,69 @@ class AccessibilitySnapshotterTest {
     }
 
   @Test
+  fun normalizerCapturesCheckedStateAndStateDescription() {
+    val checked = checkboxCapture(checked = true, stateDescription = "Checked")
+    val checkbox = checked.snapshot.nodes.single { it.role == "checkbox" }
+
+    assertEquals(true, checkbox.checked)
+    assertEquals("Checked", checkbox.stateDescription)
+    val unchecked = checkboxCapture(checked = false).snapshot.nodes.single { it.role == "checkbox" }
+    assertEquals(false, unchecked.checked)
+  }
+
+  @Test
+  fun visibleContentDigestChangesWhenOnlyCheckedStateChanges() {
+    val unchecked = checkboxCapture(checked = false).snapshot
+    val checked = checkboxCapture(checked = true).snapshot
+
+    // Label, bounds, flags and actions are identical; only the toggle state differs.
+    assertNotEquals(unchecked.visibleContentDigest(), checked.visibleContentDigest())
+
+    val announcedUnchecked = checkboxCapture(checked = false, stateDescription = "Not checked").snapshot
+    assertNotEquals(unchecked.visibleContentDigest(), announcedUnchecked.visibleContentDigest())
+  }
+
+  @Test
+  fun coordinateGestureToleratesEventJitterButRejectsCheckedOnlyChange() =
+    runTest {
+      val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
+      val serviceShadow = shadowOf(service).apply { setCanDispatchGestures(true) }
+      var uiEpoch = 800L
+      var checked = false
+      val executor =
+        AccessibilityActionExecutor(
+          connectionProvider = { testConnection(service) },
+          captureSnapshot = { checkboxCapture(checked = checked) },
+          foregroundPackageProvider = { "example.package" },
+          uiEpochProvider = { uiEpoch },
+        )
+      val observed = executor.observe()
+
+      // A redundant content-change event must not invalidate identical visible content.
+      uiEpoch += 1
+      val jitter = async { executor.act(observed.id, MobileUiAction.Tap(20, 20)) }
+      runCurrent()
+      serviceShadow
+        .gesturesDispatched
+        .single()
+        .callback()
+        .onCompleted(null)
+      assertEquals(ActionOutcomeCode.Completed, jitter.await().code)
+
+      // Flipping the checkbox alone must invalidate the stale coordinates.
+      checked = true
+      uiEpoch += 1
+
+      val result = executor.act(observed.id, MobileUiAction.Tap(20, 20))
+
+      assertEquals(ActionOutcomeCode.TargetStale, result.code)
+      assertEquals("UI changed since observe; re-observe before coordinate actions", result.message)
+      assertEquals(1, serviceShadow.gesturesDispatched.size)
+      executor.close()
+      service.onDestroy()
+    }
+
+  @Test
   fun actionIsStaleAfterAccessibilityServiceReconnects() =
     runTest {
       val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
@@ -696,6 +759,34 @@ private fun sendAccessibilityEvent(
   } finally {
     event.recycle()
   }
+}
+
+@Suppress("DEPRECATION")
+private fun checkboxCapture(
+  checked: Boolean,
+  stateDescription: String? = null,
+): AccessibilitySnapshotCapture {
+  val checkbox =
+    snapshotNode(text = "Enable", boundsInScreen = Rect(10, 10, 90, 90)).apply {
+      className = "android.widget.CheckBox"
+      isCheckable = true
+      isChecked = checked
+      this.stateDescription = stateDescription
+    }
+  val root = snapshotNode(boundsInScreen = Rect(0, 0, 100, 100), children = listOf(checkbox))
+  val normalized = AccessibilityTreeNormalizer.normalize(root)
+  return AccessibilitySnapshotCapture(
+    snapshot =
+      MobileUiSnapshot(
+        id = "checkbox-snapshot",
+        capturedAtMs = 0,
+        packageName = "example.package",
+        windowTitle = null,
+        nodes = normalized.nodes,
+      ),
+    nodesByRef = normalized.retainedNodes,
+    isComplete = normalized.isComplete,
+  )
 }
 
 private fun snapshotNode(

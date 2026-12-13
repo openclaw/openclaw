@@ -99,6 +99,8 @@ internal object AccessibilityTreeNormalizer {
               scrollable = current.isScrollable,
               enabled = current.isEnabled,
               focused = current.isFocused,
+              checked = current.readCheckedState(),
+              stateDescription = truncateNodeText(current.stateDescription?.toString()),
               actions = stableActionNames(current.actionList.map(AccessibilityNodeInfo.AccessibilityAction::getId)),
             )
         }
@@ -219,6 +221,9 @@ internal fun stableRole(
     else -> "node"
   }
 }
+
+@Suppress("DEPRECATION")
+private fun AccessibilityNodeInfo.readCheckedState(): Boolean? = if (isCheckable) isChecked else null
 
 @Suppress("DEPRECATION")
 private fun AccessibilityNodeInfo.readWindowTitle(): String? {
