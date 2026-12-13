@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   deliverGoalCommandResult,
   resumeParkedGoal,
@@ -37,6 +38,7 @@ import {
   resolveSubagentCompletionOrigin,
 } from "./announce/subagent-announce-origin.js";
 import { readSubagentRunAnnounceResult } from "./announce/subagent-announce-output.js";
+import { getFollowupCohortOwner } from "./completion/session-followup-cohort.js";
 import {
   getFollowupForCohort,
   withFollowupSuccessor,
@@ -54,6 +56,7 @@ import {
 } from "./registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "./registry/subagent-registry.types.js";
 import { isClaimedByLiveRequesterTurn } from "./registry/subagent-requester-turn-liveness.js";
+import { isRequesterSettleMemberReady } from "./registry/subagent-run-liveness.js";
 import {
   captureRequesterContinuationCaller,
   captureRequesterFollowupContinuationCaller,
@@ -189,6 +192,32 @@ export async function deliverSubagentCompletions(
   const [first] = payloads;
   if (!first) {
     return [];
+  }
+  // Each turn runs under one requester's custody and saved source; others wait for their own turn.
+  const anchor = subagentRuns.get(first.runId);
+  const admitted = new Set(
+    anchor
+      ? subagentRuns
+          .selectCompletionAuthorityBatch(
+            payloads.flatMap((payload) => subagentRuns.get(payload.runId) ?? []),
+            anchor,
+          )
+          .map((entry) => entry.runId)
+      : [],
+  );
+  const partition = rows.filter((row) => {
+    const payload = readCompletionPayload(row);
+    return (
+      admitted.has(payload.runId) &&
+      isDeepStrictEqual(payload.requesterOperatorSource, first.requesterOperatorSource)
+    );
+  });
+  if (partition.length < rows.length) {
+    const rest = rows.filter((row) => !partition.includes(row));
+    return [
+      ...(partition.length > 0 ? await deliverSubagentCompletions(partition) : []),
+      ...(await deliverSubagentCompletions(rest)),
+    ];
   }
   // A yielded cohort wakes its requester per settled partition; other completions batch.
   const yieldBatch = subagentRuns.get(first.runId)?.requesterSettleWake?.requesterYieldBatch;
@@ -374,7 +403,17 @@ export async function deliverSubagentCompletions(
     // A Goal that yielded on these children resumes once their results land.
     const deliverWithGoal = async () => {
       // A follow-up caller awaits one reply; the delivering turn continues it.
-      const followup = pause ? undefined : getFollowupForCohort(cohort);
+      const owner = pause ? undefined : getFollowupForCohort(cohort);
+      const followup =
+        owner &&
+        !listSubagentRunsForRequester(requesterSessionKey).some(
+          (entry) =>
+            getFollowupCohortOwner(entry) === owner &&
+            !cohort.includes(entry) &&
+            !isRequesterSettleMemberReady(entry),
+        )
+          ? owner
+          : undefined;
       const delivery = await deliverGoalCommandResult(
         { sessionKey: requesterSessionKey, runId: idempotencyKey, input: controllerInput },
         () =>
@@ -410,33 +449,47 @@ export async function deliverSubagentCompletions(
       }
       return delivery;
     };
-    if (getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority) {
-      return await settle(await deliverWithGoal());
-    }
-    const source = first.requesterOperatorSource;
-    const context = source && resolveGatewayContext?.();
-    if (!source || !context) {
-      return await settle(
-        await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, deliverWithGoal),
-      );
-    }
-    // Queued work is admitted when it starts: the wake runs as the spawning requester again.
-    const admitted = await restoreGatewayQueuedOperatorRecovery({
-      agentId: requester.agentId,
-      source,
-      context,
-      assertCurrent: () => {},
-    });
-    const delivery = await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
-      withOperatorToolGatewayAuthority(
-        {
-          operatorRunAuthority: admitted.authority,
-          operatorRoleActor: { kind: "system" },
-          scopes: admitted.authority.scopes,
-        },
-        deliverWithGoal,
-      ),
-    ).finally(admitted.release);
+    const admitAndDeliver = async () => {
+      if (getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority) {
+        return await deliverWithGoal();
+      }
+      const source = first.requesterOperatorSource;
+      const context = source && resolveGatewayContext?.();
+      if (!source || !context) {
+        return await withPluginRuntimeGatewayContextResolver(
+          resolveGatewayContext,
+          deliverWithGoal,
+        );
+      }
+      // Queued work is admitted when it starts: the wake runs as the spawning requester again.
+      const restored = await restoreGatewayQueuedOperatorRecovery({
+        agentId: requester.agentId,
+        source,
+        context,
+        assertCurrent: () => {},
+      });
+      return await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+        withOperatorToolGatewayAuthority(
+          {
+            operatorRunAuthority: restored.authority,
+            operatorRoleActor: { kind: "system" },
+            scopes: restored.authority.scopes,
+          },
+          deliverWithGoal,
+        ),
+      ).finally(restored.release);
+    };
+    // The caller's request scope never lends its grant to this batch; only the batch's custody does.
+    const delivery = await withPluginRuntimeGatewayContextResolver(
+      resolveGatewayContext,
+      () =>
+        subagentRuns.runWithCompletionBatchAuthority(cohort, (authority) =>
+          authority?.requesterOrigin || authority?.runtimePolicySessionKey
+            ? authority.runWithRequester(admitAndDeliver)
+            : admitAndDeliver(),
+        ),
+      { inheritRequestScope: false },
+    );
     return await settle(delivery);
   } finally {
     if (!controllerInput.custody.rpcAdopted) {
@@ -483,14 +536,8 @@ export async function drainRequesterTurnEnd(entry: {
 export async function drainSubagentCompletionInboxForChild(
   entry: SubagentRunRecord,
 ): Promise<boolean> {
-  const drain = () =>
-    withPluginRuntimeGatewayContextResolver(getGatewayContextResolver(entry), () =>
-      drainSubagentCompletionInbox(entry),
-    );
-  await subagentRuns.runWithCompletionBatchAuthority([entry], (authority) =>
-    authority?.requesterOrigin || authority?.runtimePolicySessionKey
-      ? authority.runWithRequester(drain)
-      : drain(),
+  await withPluginRuntimeGatewayContextResolver(getGatewayContextResolver(entry), () =>
+    drainSubagentCompletionInbox(entry),
   );
   const open = await listOpenSessionInboxRows(subagentCompletionInboxTarget(entry));
   const owner = `subagent:${entry.runId}:`;

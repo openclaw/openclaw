@@ -49,9 +49,15 @@ export const listOpenSessionInboxRows = (targetSessionKey: string): Promise<Sess
   });
 
 function scheduleRetry(rows: readonly SessionInboxRow[]): void {
-  const next = Math.min(...rows.map((row) => row.nextAttemptAt ?? Number.POSITIVE_INFINITY));
-  // A due time already past means its timer is gone; schedule again.
-  if (!Number.isFinite(next) || (next >= retry.at && retry.at > Date.now())) {
+  // A row whose retry time passed but stayed open waits for a lifecycle drain, not a timer.
+  const now = Date.now();
+  const next = Math.min(
+    ...rows.map((row) => {
+      const at = row.nextAttemptAt ?? 0;
+      return at > now ? at : Number.POSITIVE_INFINITY;
+    }),
+  );
+  if (!Number.isFinite(next) || (next >= retry.at && retry.at > now)) {
     return;
   }
   clearTimeout(retry.timer);
@@ -70,15 +76,15 @@ function scheduleRetry(rows: readonly SessionInboxRow[]): void {
 
 async function drainTarget(targetSessionKey: string): Promise<void> {
   const now = Date.now();
-  const due = (await listOpenSessionInboxRows(targetSessionKey)).filter(
-    (row) => (row.nextAttemptAt ?? 0) <= now,
-  );
-  for (const kind of new Set(due.map((row) => row.kind))) {
+  const open = await listOpenSessionInboxRows(targetSessionKey);
+  for (const kind of new Set(open.map((row) => row.kind))) {
     const deliverer = deliverers.get(kind);
-    if (!deliverer) {
+    const owed = open.filter((row) => row.kind === kind);
+    // Later rows stay behind the oldest owed row while it backs off.
+    if (!deliverer || (owed[0]?.nextAttemptAt ?? 0) > now) {
       continue;
     }
-    const batch = due.filter((row) => row.kind === kind);
+    const batch = owed.filter((row) => (row.nextAttemptAt ?? 0) <= now);
     try {
       await markSessionInboxRows(await deliverer(batch));
     } catch (error) {

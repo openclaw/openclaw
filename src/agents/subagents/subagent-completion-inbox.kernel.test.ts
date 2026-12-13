@@ -70,6 +70,10 @@ describe("subagent completion inbox producer", () => {
           delivery: { status: "delivered" },
           requesterSettleWake: { status: "pending", attemptCount: 0 },
         }),
+        run("woken", {
+          delivery: { status: "delivered", requesterDelivery: { state: "consumed", runId: "r" } },
+          requesterSettleWake: { status: "pending", attemptCount: 0 },
+        }),
         run("done", { delivery: { status: "delivered" } }),
         run("killed", { endedReason: "subagent-killed" }),
       ];
@@ -103,7 +107,8 @@ describe("subagent completion inbox producer", () => {
         ]),
       ).toEqual([
         ["subagent:owed:1", "pending"],
-        ["subagent:waking:1", "appended"],
+        ["subagent:waking:1", "pending"],
+        ["subagent:woken:1", "appended"],
       ]);
       expect(
         executeSqliteQuerySync(db, kysely.selectFrom("delivery_queue_entries").select("id")).rows,

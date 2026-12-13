@@ -31,12 +31,13 @@ export function importLegacySubagentCompletionsInDatabase(db: EngineConnection):
     if (!entry || !delivery || entry.endedReason === "subagent-killed") {
       continue;
     }
+    // Only a consumed requester-input receipt proves the requester already ran on the result.
     const consumed = delivery.requesterDelivery?.state === "consumed";
     const owesWake =
       entry.requesterSettleWake !== undefined &&
       !entry.requesterSettleWake.pauseNotice &&
       (delivery.status === "delivered" || consumed);
-    const owed = LEGACY_OWED_STATUSES.has(delivery.status) && !consumed;
+    const owed = (LEGACY_OWED_STATUSES.has(delivery.status) || owesWake) && !consumed;
     if ((owed || owesWake) && owesSubagentCompletion(entry)) {
       moved.push({ entry, state: owed ? "pending" : "appended" });
     }
@@ -48,11 +49,12 @@ export function importLegacySubagentCompletionsInDatabase(db: EngineConnection):
     db,
     moved.map(({ entry, state }) => buildSubagentCompletionInboxRow(entry, state)),
   );
-  for (const { entry } of moved) {
+  for (const { entry, state } of moved) {
+    // A wake still owed keeps its cohort facts; its continuation drains the imported row.
     const closed = bindSubagentRunRecord({
       ...entry,
       delivery: { status: "not_required" },
-      requesterSettleWake: undefined,
+      requesterSettleWake: state === "pending" ? entry.requesterSettleWake : undefined,
     });
     executeSqliteQuerySync(
       db,
