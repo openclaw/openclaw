@@ -15,7 +15,6 @@ function pendingFetch() {
     "fetch",
     vi.fn<typeof fetch>((_src, init) => {
       const response = Promise.withResolvers<Response>();
-      // Deliberately allow late delivery after abort to exercise source retirement.
       requests.push({ signal: init!.signal!, resolve: response.resolve, reject: response.reject });
       return response.promise;
     }),

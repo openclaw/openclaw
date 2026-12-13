@@ -2,6 +2,17 @@ import { describe, expect, it } from "vitest";
 import { derivePastedTextExcerpt } from "./pasted-text-excerpt.ts";
 
 describe("derivePastedTextExcerpt", () => {
+  it("keeps pasted HTML out of the live document", () => {
+    const observer = new MutationObserver(() => undefined);
+    observer.observe(document, { childList: true, subtree: true });
+    try {
+      expect(derivePastedTextExcerpt("<p>Preview</p>")).toBe("Preview");
+      expect(observer.takeRecords()).toHaveLength(0);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it.each([
     [
       "HTML blocks and entities",
