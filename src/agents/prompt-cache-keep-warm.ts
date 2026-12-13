@@ -355,34 +355,42 @@ async function readPlan(
     return "no known warmable lifetime";
   }
   const anchorAt = reply.timestamp;
-  // With `compaction.idle` on, large sessions of every kind keep-warm admits end with an idle
-  // summary, unless compaction is off or a selected context engine may own it.
-  // A session another model answered may send this route a bounded switch view. Its pings warm
-  // that view, but an idle summary needs the whole history, so such a session only pings.
-  const switchView = mayUseSwitchView(
-    manager.buildSessionContext().messages,
-    `${route.provider}/${route.model}`,
-  );
+  // A person started the turn that made the last request: the row records an interaction at
+  // (chat) or after (agent command) that turn's input. Automation and event turns record none.
+  const turnInput = branch
+    .slice(0, lastMessageIndex)
+    .findLast((item) => item.type === "message" && item.message.role === "user");
+  const inputAt = turnInput?.type === "message" ? turnInput.message.timestamp : undefined;
+  const turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
+  const interactive = (entry.lastInteractionAt ?? 0) >= turnStartedAt - 60_000;
   // A copied chat fork's turns replay its own working-context projection, which a prewarm
   // cannot rebuild, so a ping would write a different prefix.
   const copiedChat =
     entry.forkSource !== undefined &&
     entry.forkSource.entryId === undefined &&
     isExplicitChatFork(candidate.sessionKey, entry.createdVia, entry.spawnDepth);
-  // The plan reads a bounded suffix; a copied chat checks its whole history before any ping.
-  if (
-    copiedChat &&
-    (switchView ||
+  const summaryCandidate = idleEnabled && promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS;
+  // The plan reads a bounded suffix. Where a switch view it missed would make every ping
+  // ineligible (a copied chat's, or an automation session's on its way to a summary), the
+  // whole history is checked before the first ping.
+  const routeKey = `${route.provider}/${route.model}`;
+  const switchView =
+    mayUseSwitchView(manager.buildSessionContext().messages, routeKey) ||
+    ((copiedChat || (!interactive && summaryCandidate)) &&
       mayUseSwitchView(
         (await SessionManager.openModelContextAsync(scope, { signal })).buildSessionContext()
           .messages,
-        `${route.provider}/${route.model}`,
-      ))
-  ) {
+        routeKey,
+      ));
+  if (copiedChat && switchView) {
     return "copied chat fork with a switch view";
   }
+  // With `compaction.idle` on, large sessions of every kind keep-warm admits end with an idle
+  // summary, unless compaction is off or a selected context engine may own it.
+  // A session another model answered may send this route a bounded switch view. Its pings warm
+  // that view, but an idle summary needs the whole history, so such a session only pings.
   let compaction: Series["compaction"];
-  if (idleEnabled && promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS && !switchView) {
+  if (summaryCandidate && !switchView) {
     const settings = createPreparedEmbeddedAgentSettingsManager({
       agentId: candidate.agentId,
       sessionId: entry.sessionId,
@@ -393,14 +401,6 @@ async function readPlan(
     }).getCompactionSettings();
     compaction = settings.enabled ? { settings, contextWindow } : undefined;
   }
-  // A person started the turn that made the last request: the row records an interaction at
-  // (chat) or after (agent command) that turn's input. Automation and event turns record none.
-  const turnInput = branch
-    .slice(0, lastMessageIndex)
-    .findLast((item) => item.type === "message" && item.message.role === "user");
-  const inputAt = turnInput?.type === "message" ? turnInput.message.timestamp : undefined;
-  const turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
-  const interactive = (entry.lastInteractionAt ?? 0) >= turnStartedAt - 60_000;
   if (!compaction && !interactive) {
     return "not interactive";
   }

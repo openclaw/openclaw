@@ -331,6 +331,21 @@ describe("preemptive-compaction", () => {
       }),
     ).toMatchObject({ pressureSource: "transcript_estimate", route: "fits" });
     expect(resolvePersistedRequestAnchor(returning, model)).toBeUndefined();
+    // The prompt preflight names only the route, and prices the switch the same way.
+    expect(
+      shouldPreemptivelyCompactBeforePrompt({
+        messages: [
+          { role: "user", content: verboseHistory, timestamp: timestamp++ } as AgentMessage,
+          measured("anthropic", "claude-opus-5-5"),
+          { role: "user", content: "switch now", timestamp: timestamp++ } as AgentMessage,
+        ],
+        route: { provider: "openai", id: "gpt-5.5" },
+        systemPrompt: "sys",
+        prompt: "",
+        contextTokenBudget: 272_000,
+        reserveTokens: 20_000,
+      }),
+    ).toMatchObject({ pressureSource: "transcript_estimate", route: "fits" });
   });
 
   it("counts the current system prompt after a provider usage boundary", () => {

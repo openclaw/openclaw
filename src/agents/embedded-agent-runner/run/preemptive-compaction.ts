@@ -118,7 +118,7 @@ function estimateTranscriptBoundaryTokenPressure(
     return { ...boundaryPressure, messages: params.messages };
   }
   const { messages } = params;
-  const boundary = resolveProviderContextBoundary(messages, params.model);
+  const boundary = resolveProviderContextBoundary(messages, params.route ?? params.model);
   const measuredTokens = boundary?.totalTokens;
   // The provider total owns transcript items through its assistant record. It has
   // no system-prompt provenance, so the current rendered prompt stays local too.
@@ -146,6 +146,8 @@ export function estimateLlmBoundaryTokenPressure(params: {
   prompt: string;
   /** Prices images the way this model's provider bills them. */
   model?: Model;
+  /** The request's route, when `model` is not given; another route's measurement is not reused. */
+  route?: Pick<Model, "provider" | "id">;
   toolSchemaTokens?: number;
   fixedTokenPressure?: FixedRequestTokenPressure;
 }): number {
@@ -189,6 +191,8 @@ export function shouldPreemptivelyCompactBeforePrompt(params: {
   toolSchemaTokens?: number;
   llmBoundaryTokenPressure?: LlmBoundaryTokenPressure | (() => LlmBoundaryTokenPressure);
   model?: Model;
+  /** The request's route, when `model` is not given; another route's measurement is not reused. */
+  route?: Pick<Model, "provider" | "id">;
   fixedTokenPressure?: FixedRequestTokenPressure;
 }): PreemptiveCompactionDecision {
   const imagePressure = requestImagePressure(params.model);

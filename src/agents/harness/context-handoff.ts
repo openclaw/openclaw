@@ -120,7 +120,12 @@ export function mayUseSwitchView(
     if (replyRoute !== undefined && replyRoute !== route) {
       return true;
     }
-    firstReply ??= messages[index]!.role === "assistant" ? (replyRoute ?? "") : undefined;
+    const message = messages[index]!;
+    // Host-authored rows (such as an onboarding greeting) are not a model's reply.
+    const modelReply =
+      message.role === "assistant" &&
+      !(message.provider && isTranscriptArtifactProvider(message.provider));
+    firstReply ??= modelReply ? (replyRoute ?? "") : undefined;
   }
   return firstReply !== route;
 }

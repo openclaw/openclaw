@@ -576,6 +576,15 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "none",
     },
+    // An automation session pings only on the way to a summary, so it checks first too.
+    {
+      name: "an automation session in its first pings, answered before the planning window",
+      promptTokens: 160_000,
+      pings: 1,
+      automation: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "none",
+    },
     // A copied chat checks its whole history before its first pings too.
     {
       name: "a copied chat in its first pings, answered before the planning window",

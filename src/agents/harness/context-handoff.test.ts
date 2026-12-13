@@ -4,6 +4,7 @@ import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
   handoffMaxBytes,
+  mayUseSwitchView,
   selectHandoff,
   selectSwitchView,
   stubHandoffToolResult,
@@ -458,6 +459,17 @@ it("measures nothing while this route has answered the whole history", () => {
   // A history another route answered is still measured and bounded.
   const switched = Array.from({ length: 40 }, (_, index) => exchange(A, index)).flat();
   expect(viewOf(switched, B)).toBeDefined();
+});
+
+it("does not count a host-authored greeting as another model's reply", () => {
+  // Onboarding saves the first assistant row from the transcript artifact provider.
+  const history = [
+    reply("openclaw/onboarding", "Welcome! What should we work on?"),
+    ...Array.from({ length: 30 }, (_, index) => exchange(B, index)).flat(),
+  ];
+  expect(mayUseSwitchView(history, B)).toBe(false);
+  expect(viewOf(history, B)).toBeUndefined();
+  expect(mayUseSwitchView(history, A)).toBe(true);
 });
 
 it("prefers a newer ready checkpoint over the compaction summary the history starts with", () => {

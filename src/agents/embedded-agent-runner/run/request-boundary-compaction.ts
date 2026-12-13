@@ -196,6 +196,7 @@ export function createRequestBoundaryCompaction(params: {
         ? undefined
         : shouldPreemptivelyCompactBeforePrompt({
             ...budget,
+            route: model,
             messages: context.messages,
             systemPrompt: context.systemPrompt,
             prompt: "",
