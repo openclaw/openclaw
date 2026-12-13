@@ -66,19 +66,18 @@ type ThinkingProviderPolicySource = NonNullable<
 >;
 
 function resolveGatewaySessionThinkingLevel(
-  params: Pick<
-    GatewayModelThinkingParams,
-    "provider" | "model" | "modelCatalog" | "providerPolicySource" | "rowContext"
-  >,
+  params: Partial<GatewayModelThinkingParams> & { provider: string; model: string },
   thinkingProfile: ReturnType<typeof resolveThinkingProfile>,
   level: NonNullable<ReturnType<typeof normalizeThinkLevel>>,
 ) {
-  const catalogEntry = params.modelCatalog
-    ? (params.rowContext?.findModelCatalogEntry ?? findModelCatalogEntry)(params.modelCatalog, {
-        provider: params.provider,
-        modelId: params.model,
-      })
-    : undefined;
+  const { provider, model, modelCatalog, catalogResolver, rowContext } = params;
+  const findEntry = rowContext?.findModelCatalogEntry;
+  const catalogEntry =
+    catalogResolver && !findEntry
+      ? catalogResolver(params)
+      : modelCatalog
+        ? (findEntry ?? findModelCatalogEntry)(modelCatalog, { provider, modelId: model })
+        : undefined;
   // Lightweight projections can omit the catalog or carry identity-only entries.
   // Projections must not infer an execution clamp without authoritative metadata.
   if (

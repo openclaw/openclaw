@@ -3,14 +3,29 @@ export type CurrentReadAuthority = {
   withCurrent?: <T>(consume: () => T) => Promise<Awaited<T>>;
 };
 
+let syncOnlyAuthorityDepth = 0;
+
+export function canYieldCurrentReadAuthority(): boolean {
+  return syncOnlyAuthorityDepth === 0;
+}
+
 /** Begin private preparation in the same synchronous frame as the refreshed authority. */
 export async function withCurrentReadAuthority<T>(
   authority: CurrentReadAuthority | undefined,
   consume: () => T,
 ): Promise<Awaited<T>> {
+  const syncOnly = Boolean(authority?.withCurrent && !authority.assertCurrent);
   const read = () => {
     authority?.assertCurrent?.();
-    return consume();
+    if (!syncOnly) {
+      return consume();
+    }
+    syncOnlyAuthorityDepth += 1;
+    try {
+      return consume();
+    } finally {
+      syncOnlyAuthorityDepth -= 1;
+    }
   };
   return await (authority?.withCurrent ? authority.withCurrent(read) : read());
 }

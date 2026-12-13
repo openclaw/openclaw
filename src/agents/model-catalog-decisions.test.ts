@@ -44,6 +44,7 @@ import {
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import * as openaiRoutes from "./openai-model-routes.js";
 import { createPreparedAccountCatalogAccess } from "./prepared-model-runtime.catalog-auth.js";
+import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 
 const entry: ModelCatalogEntry = { provider: "openai", id: "gpt-5.4", name: "GPT" };
 const config: OpenClawConfig = {
@@ -848,4 +849,66 @@ it("projects exact native IDs and effort levels without expanding a restricted m
   expect(
     projectClaudeCliNativeCatalog({ ...snapshot, providerOutcomes: [] }, true).entries,
   ).toEqual([donor, hostedOnly]);
+});
+
+function slicedDecisions(observe: () => void, isCurrent: () => boolean) {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const models = Array.from({ length: 20 }, (_, i) => model("openai", `cooperative-${i}`));
+  const seen = new Set<string>();
+  const factory: DecisionParams["routeResolverFactory"] =
+    () =>
+    ({ modelId }) => {
+      if (modelId?.startsWith("cooperative-") && !seen.has(modelId)) {
+        seen.add(modelId);
+        observe();
+        Atomics.wait(pause, 0, 0, 2);
+      }
+      return null;
+    };
+  return decisions({ isCurrent, snapshot: catalogSnapshot(models), routeResolverFactory: factory });
+}
+
+describe("cooperative catalog projection regressions", () => {
+  it("yields twice and stops at a retired owner", async () => {
+    let ticks = 0;
+    let rows = 0;
+    const pending = slicedDecisions(
+      () => {
+        if (++rows === 1) {
+          setImmediate(() => {
+            ticks++;
+            setImmediate(() => ticks++);
+          });
+        }
+      },
+      () => ticks < 2,
+    ).projectCatalog();
+    await expect(pending).rejects.toBeInstanceOf(PreparedModelRuntimePublicationSupersededError);
+    expect(ticks).toBe(2);
+    expect(rows).toBeLessThan(20);
+  });
+});
+
+describe("cooperative catalog projection compatibility invariants", () => {
+  it("preserves admission, the synchronous frame, and cache ownership", async () => {
+    const assertCurrent = vi.fn();
+    await slicedDecisions(
+      () => {},
+      () => true,
+    ).projectCatalog({ assertCurrent });
+    expect(assertCurrent).toHaveBeenCalledTimes(1);
+    let rows = 0;
+    const owner = slicedDecisions(
+      () => rows++,
+      () => false,
+    );
+    const stale = await owner.projectCatalog({
+      withCurrent: async <T>(read: () => T): Promise<Awaited<T>> => {
+        const result = read();
+        expect(rows).toBe(20);
+        return await result;
+      },
+    });
+    expect(await owner.projectCatalog()).not.toBe(stale);
+  });
 });

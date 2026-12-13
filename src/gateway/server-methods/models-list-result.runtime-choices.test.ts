@@ -1,11 +1,13 @@
 import { Value } from "typebox/value";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ModelChoiceSchema } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import type { AgentHarnessV2 } from "../../agents/harness/types.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
+import { model as configuredModel } from "../../agents/model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { buildConfiguredModelCatalog } from "../../agents/model-selection-shared.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { applyModelDefaults } from "../../config/defaults.js";
 import * as providerModelConfig from "../../config/model-provider-config.js";
 import {
@@ -17,7 +19,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
-import { prepareModelsListResult } from "./models-list-result.js";
+import { buildModelsListResult, prepareModelsListResult } from "./models-list-result.js";
 import {
   modelAuthStore,
   withModelsListState,
@@ -652,3 +654,75 @@ it.each([
     );
   },
 );
+
+function slicedPicker(workspace: string, observe: (rows: number) => void, isCurrent = () => true) {
+  const provider = "openai";
+  const entries = Array.from({ length: 20 }, (_, i) => modelEntry(provider, { id: `row-${i}` }));
+  const allow = [`${provider}/*`];
+  const cfg = pickerConfig(workspace, `${provider}/row-0`, "openclaw", [], { allow });
+  const models = entries.map(({ id, name }) => configuredModel(id, name));
+  cfg.models = { providers: { [provider]: { baseUrl: "http://127.0.0.1:9/v1", models } } };
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const seen = new Set<string>();
+  const routeResolverFactory =
+    () =>
+    ({ modelId }: { modelId?: string }) => {
+      if (modelId?.startsWith("row-") && !seen.has(modelId)) {
+        seen.add(modelId);
+        observe(seen.size);
+        Atomics.wait(pause, 0, 0, 2);
+      }
+      return null;
+    };
+  const snapshot = { entries, routeVariants: entries };
+  const { params } = preparePicker(cfg, snapshot, { routeResolverFactory, isCurrent });
+  const request = { ...params.params, view: "configured" as const, includeDefaultModels: false };
+  return { ...params, routeResolverFactory, params: request };
+}
+
+describe("cooperative models list preparation regressions", () => {
+  it.each(["provider-config", "configured"] as const)("yields and retires %s", async (view) =>
+    withModelsListState(
+      async ({ workspaceDir }) => {
+        let ticks = 0;
+        const observe = vi.fn((count: number) => {
+          if (count === 1) {
+            setImmediate(() => {
+              ticks++;
+              setImmediate(() => ticks++);
+            });
+          }
+        });
+        const input = slicedPicker(workspaceDir, observe, () => ticks < 2);
+        const pending = buildModelsListResult({ ...input, params: { ...input.params, view } });
+        await expect(pending).rejects.toBeInstanceOf(
+          PreparedModelRuntimePublicationSupersededError,
+        );
+        expect(ticks).toBe(2);
+        expect(observe.mock.calls.length).toBeLessThan(20);
+      },
+      { agentEnv: "main" },
+    ),
+  );
+});
+describe("cooperative models list preparation compatibility invariants", () => {
+  it.each([false, true])("preserves admission (assertCurrent: %s)", async (explicit) =>
+    withModelsListState(
+      async ({ workspaceDir }) => {
+        const assertCurrent = vi.fn();
+        const observe = vi.fn(() => assertCurrent.mock.calls.length);
+        const input = slicedPicker(workspaceDir, observe);
+        const withCurrent = async <T>(read: () => T): Promise<Awaited<T>> => {
+          const result = read();
+          expect(observe.mock.calls.length === 0 || observe.mock.calls.length >= 20).toBe(true);
+          return await result;
+        };
+        const preparationAuthority = explicit ? { assertCurrent } : { withCurrent };
+        await buildModelsListResult({ ...input, preparationAuthority });
+        expect(new Set(observe.mock.results.map(({ value }) => value)).size).toBe(1);
+        expect(observe.mock.results[0]?.value).toBeGreaterThanOrEqual(explicit ? 1 : 0);
+      },
+      { agentEnv: "main" },
+    ),
+  );
+});

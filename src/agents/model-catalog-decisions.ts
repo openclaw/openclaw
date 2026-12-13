@@ -42,6 +42,7 @@ import {
   prepareModelCatalogView,
   selectModelCatalogRuntimeEntry,
 } from "./model-catalog-view.js";
+import { mapCatalogCooperatively } from "./model-catalog-visibility.js";
 import { loadManifestModelCatalog } from "./model-catalog.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
@@ -433,6 +434,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     accountObservations.every((current) => current());
   const isCurrent = () =>
     (params.isCurrent?.() ?? params.observationConfig === undefined) && isAuthCurrent();
+  let epoch = 0;
   const prepareSelectedAccountCatalog = async (
     assertCurrent: () => void,
     options: {
@@ -524,6 +526,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
           }
         }
         projectedCatalog = undefined;
+        epoch += 1;
       });
     }
   };
@@ -536,7 +539,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
           return projectedCatalog;
         }
         const view = createModelCatalogSnapshotView(params.cfg, snapshot);
-        const projection = view.logicalEntries.map((entry) => {
+        const cacheable = !authority && isCurrent();
+        const map = (entry: ModelCatalogEntry) => {
           const routeVariants = view.variantsOf(entry) ?? [entry];
           const host = evaluateEntry(entry, routeVariants);
           const evaluation = evaluateNative(entry, host);
@@ -551,12 +555,14 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
             })?.id ?? "openclaw";
           const selected = selectModelCatalogRuntimeEntry({ entry, routeVariants, runtimeId });
           return view.project(selected.entry, evaluation, selected.variants).runtimeEntry;
-        });
-        // Request authority belongs to this preparation, never the shared projector cache.
-        if (!authority) {
-          projectedCatalog = projection;
-        }
-        return projection;
+        };
+        const save = (rows: ModelCatalogEntry[]) => {
+          if (cacheable && isCurrent()) {
+            projectedCatalog = rows;
+          }
+        };
+        const entries = view.logicalEntries;
+        return mapCatalogCooperatively(entries, [isCurrent], map, () => epoch, save, params.cfg);
       }),
     accountCatalog: params.accountCatalog,
     prepareSelectedAccountCatalog,

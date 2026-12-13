@@ -3,8 +3,11 @@
  * combines explicit policy, configured models, defaults, and runtime
  * auth-backed availability.
  */
+import { performance } from "node:perf_hooks";
+import { setImmediate } from "node:timers/promises";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { canYieldCurrentReadAuthority } from "../shared/current-read-authority.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import type {
   ModelAuthAvailabilityEvaluation,
@@ -19,6 +22,7 @@ import type { ModelCatalogRouteProjection } from "./model-catalog-route.js";
 import { createModelCatalogView } from "./model-catalog-view.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import type { ModelRef } from "./model-ref-shared.js";
+import { withModelCatalogConfigCache } from "./model-runtime-policy.js";
 import { dedupeModelCatalogEntries } from "./model-selection-shared.js";
 import {
   RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
@@ -30,6 +34,54 @@ import {
   openAIModelCatalogRoutePolicy,
   resolveModelCatalogIdentityKey,
 } from "./openai-model-routes.js";
+import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
+
+const CATALOG_SCAN_YIELD_BUDGET_MS = 8;
+
+function assertCatalogCurrent(current: boolean | undefined) {
+  if (!current) {
+    throw new PreparedModelRuntimePublicationSupersededError("Model catalog superseded");
+  }
+}
+
+export function mapCatalogCooperatively<TInput, TOutput>(
+  entries: readonly TInput[],
+  fences: ReadonlyArray<() => boolean>,
+  mapEntry: (entry: TInput) => TOutput,
+  getEpoch?: () => number,
+  onComplete?: (rows: TOutput[]) => void,
+  cfg?: OpenClawConfig,
+): TOutput[] | Promise<TOutput[]> {
+  const cfgCache = {};
+  const runEntry = (entry: TInput) =>
+    cfg ? withModelCatalogConfigCache(cfg, cfgCache, () => mapEntry(entry)) : mapEntry(entry);
+  if (!canYieldCurrentReadAuthority() || entries.length === 0 || fences.some((check) => !check())) {
+    const rows = entries.map(runEntry);
+    onComplete?.(rows);
+    return rows;
+  }
+  const scan = (
+    epoch: number | undefined,
+    iterator = entries.values(),
+    rows: TOutput[] = [],
+  ): TOutput[] | Promise<TOutput[]> => {
+    const deadline = performance.now() + CATALOG_SCAN_YIELD_BUDGET_MS;
+    for (const entry of iterator) {
+      rows.push(runEntry(entry));
+      if (performance.now() >= deadline || getEpoch?.() !== epoch) {
+        return setImmediate().then(() => {
+          assertCatalogCurrent(!fences.some((check) => !check()));
+          const nextEpoch = getEpoch?.();
+          return nextEpoch === epoch ? scan(epoch, iterator, rows) : scan(nextEpoch);
+        });
+      }
+    }
+    assertCatalogCurrent(!fences.some((check) => !check()));
+    onComplete?.(rows);
+    return rows;
+  };
+  return scan(getEpoch?.());
+}
 
 type ModelCatalogVisibilityView = "default" | "configured" | "all";
 export type ModelCatalogAuthChecker = (
@@ -147,18 +199,32 @@ export async function prepareLogicalVisibleModelCatalog(
           ...retained,
         ];
   const readers = new Map<string, () => LogicalModelCatalogEntryState>();
+  const canYield = params.isCurrent?.() === true && canYieldCurrentReadAuthority();
+  const assertVisibleCurrent = () => assertCatalogCurrent(!canYield || params.isCurrent?.());
+  let deadline = performance.now() + CATALOG_SCAN_YIELD_BUDGET_MS;
   for (const entry of candidates) {
     // Preparation can mutate later rows or replace the policy owner across each await.
     const key = resolveModelCatalogIdentityKey(entry);
     if (!readers.has(key)) {
+      if (canYield && readers.size > 0 && performance.now() >= deadline) {
+        await setImmediate();
+        assertVisibleCurrent();
+        deadline = performance.now() + CATALOG_SCAN_YIELD_BUDGET_MS;
+      }
       const variants = catalogView.variantsOf(entry, key) ?? [entry];
       const prepared = params.prepareEntry(variants[0] ?? entry, variants);
       // Prepared-fact readers stay in the caller's synchronous authority boundary.
-      readers.set(key, typeof prepared === "function" ? prepared : await prepared);
+      const synchronous = typeof prepared === "function";
+      readers.set(key, synchronous ? prepared : await prepared);
+      if (!synchronous) {
+        assertVisibleCurrent();
+        deadline = performance.now() + CATALOG_SCAN_YIELD_BUDGET_MS;
+      }
     }
   }
   const { buildManifestBuiltInModelSuppressionResolver } =
     await import("../plugins/manifest-model-suppression.js");
+  assertVisibleCurrent();
   const suppression = buildManifestBuiltInModelSuppressionResolver({
     config: params.cfg,
     workspaceDir: params.workspaceDir,
