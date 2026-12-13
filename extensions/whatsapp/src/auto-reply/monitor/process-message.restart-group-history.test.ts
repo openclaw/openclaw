@@ -212,6 +212,7 @@ async function restartAndRecover(
     groupHistoryLimit?: number;
     debounceMs?: number;
     duringReplay?: (monitor: Monitor) => void;
+    afterReplay?: (monitor: Monitor) => void;
   } = {},
 ) {
   const pending = await queue.listPending({ limit: "all" });
@@ -235,6 +236,13 @@ async function restartAndRecover(
       timeout: 5_000,
     });
     await waitForInboundWorkDrained();
+    if (options.afterReplay) {
+      options.afterReplay(monitor);
+      await vi.waitFor(() => expect(recovered).toHaveLength(expectedDispatches + 1), {
+        timeout: 5_000,
+      });
+      await waitForInboundWorkDrained();
+    }
     expect(await queue.listPending({ limit: "all" })).toEqual([]);
   } finally {
     await monitor.listener.close();
@@ -695,28 +703,48 @@ describe("WhatsApp queued followup group context across restart", () => {
   });
 
   it.each([
-    ["single-route", false],
-    ["sequential broadcast", true],
+    ["single-route", false, false],
+    ["sequential broadcast", true, false],
+    ["same millisecond, quiet sibling first", false, "quiet"],
+    ["same millisecond, question first", false, "question"],
   ] as const)(
     "preserves admitted group history and sibling context when a debounced batch replays split after restart (%s)",
-    async (_label, broadcast) => {
+    async (_label, broadcast, tie) => {
       const cfg = makeGroupConfig();
       const queue = createTestDurableInboundQueue();
       const seen: Array<string[] | undefined> = [];
-      const first = await startMonitor(cfg, queue, deferTurns(seen), { debounceMs: 60 });
+      const receivedAt = Date.now();
+      const tiedQueue: WhatsAppDurableInboundQueue = {
+        ...queue,
+        enqueue: (id, payload, options) => queue.enqueue(id, payload, { ...options, receivedAt }),
+        enqueueAndClaim: (id, payload, options) =>
+          queue.enqueueAndClaim!(id, payload, { ...options, receivedAt }),
+      };
+      const first = await startMonitor(cfg, tie ? tiedQueue : queue, deferTurns(seen), {
+        debounceMs: tie ? 500 : 60,
+      });
+      const [quietId, questionId] =
+        tie === "question"
+          ? ["msg-split-q-1", "msg-split-unmentioned"]
+          : ["msg-split-unmentioned", "msg-split-q-1"];
       try {
         await sendNote(first, "msg-split-note-1", "Delivery: Thursday", 1_700_000_048);
         first.sock.ev.emit(
           "messages.upsert",
           buildNotifyMessageUpsert({
-            id: "msg-split-unmentioned",
+            id: quietId,
             remoteJid: GROUP_JID,
             participant: SENDER_JID,
             text: "One more thing",
             timestamp: 1_700_000_049,
           }),
         );
-        sendQuestion(first, "msg-split-q-1", "@123 When is delivery?", 1_700_000_050);
+        if (tie) {
+          await vi.waitFor(async () => expect(await queue.listClaims()).toHaveLength(1), {
+            timeout: 5_000,
+          });
+        }
+        sendQuestion(first, questionId, "@123 When is delivery?", 1_700_000_050);
         await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
         await settle();
       } finally {
@@ -736,14 +764,29 @@ describe("WhatsApp queued followup group context across restart", () => {
           } as OpenClawConfig)
         : cfg;
       const expectedCount = broadcast ? 2 : 1;
-      const { recovered } = await restartAndRecover(recoveryCfg, queue, expectedCount, {
+      const { pending, recovered } = await restartAndRecover(recoveryCfg, queue, expectedCount, {
         debounceMs: 0,
+        afterReplay: tie
+          ? (monitor) =>
+              sendQuestion(monitor, "msg-split-next", "@123 Anything else?", 1_700_000_051)
+          : undefined,
       });
 
-      expect(recovered.map((entry) => entry.history)).toEqual(
-        Array.from({ length: expectedCount }, () => ["Delivery: Thursday", "One more thing"]),
+      const original = recovered.slice(0, expectedCount);
+      const history =
+        tie === "question" ? ["Delivery: Thursday"] : ["Delivery: Thursday", "One more thing"];
+      expect(original.map((entry) => entry.history)).toEqual(
+        Array.from({ length: expectedCount }, () => history),
       );
-      for (const entry of recovered) {
+      if (tie) {
+        expect(pending.map((row) => row.receivedAt)).toEqual([receivedAt, receivedAt]);
+        expect(pending.map((row) => row.metadata?.admittedGroupHistory?.length)).toEqual([
+          1,
+          undefined,
+        ]);
+        expect(recovered[1]?.history).toEqual(tie === "question" ? ["One more thing"] : undefined);
+      }
+      for (const entry of original) {
         expect(entry.body).toContain("@123 When is delivery?");
       }
     },

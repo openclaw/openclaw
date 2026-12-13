@@ -54,10 +54,27 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   const batchHistoryWriter = (
     entries: WhatsAppQueuedInboundMessage[],
   ): WhatsAppIngressLifecycle["saveGroupHistory"] => {
-    const owner = entries.find((entry) => !entry.event.isEdit) ?? entries[0];
+    if (entries.length === 1) {
+      return entries[0]?.turnAdoptionLifecycle?.saveGroupHistory;
+    }
+    let owner: WhatsAppQueuedInboundMessage | undefined;
+    for (const entry of entries) {
+      const order = entry.turnAdoptionLifecycle?.replayOrder;
+      if (entry.event.isEdit || !order) {
+        continue;
+      }
+      const first = owner?.turnAdoptionLifecycle?.replayOrder;
+      if (
+        !first ||
+        order.receivedAt < first.receivedAt ||
+        (order.receivedAt === first.receivedAt && order.id < first.id)
+      ) {
+        owner = entry;
+      }
+    }
     const save = owner?.turnAdoptionLifecycle?.saveGroupHistory;
-    if (!save || entries.length === 1) {
-      return save;
+    if (!save) {
+      return undefined;
     }
     const previous = entries.flatMap((entry) => {
       const clear = entry.turnAdoptionLifecycle?.saveGroupHistory;

@@ -42,6 +42,7 @@ export type WhatsAppIngressAdmission = Omit<WhatsAppDurableInboundPayload, "mess
 
 export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> &
   WhatsAppDurableInboundMetadata & {
+    replayOrder?: { receivedAt: number; id: string };
     saveGroupHistory?: (rows: WhatsAppGroupHistoryEntry[]) => Promise<boolean>;
   };
 
@@ -147,9 +148,10 @@ export function createWhatsAppIngressMonitor(params: {
     },
     // WhatsApp can retain adoption for its debounce/reply lane. Require an explicit
     // outcome so a retained callback cannot fall through to the monitor's terminal default.
-    deliver: (admission, lifecycle, { id, claim, metadata }) =>
+    deliver: (admission, lifecycle, { id, receivedAt, claim, metadata }) =>
       params.dispatch(admission, {
         ...lifecycle,
+        replayOrder: { receivedAt, id },
         admittedGroupHistory: metadata?.admittedGroupHistory,
         saveGroupHistory: updateMetadata
           ? async (rows) =>
