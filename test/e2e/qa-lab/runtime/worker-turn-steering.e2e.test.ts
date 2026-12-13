@@ -234,10 +234,9 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
       timeline.push([Date.now() - t0, event]);
     };
     const initiations: number[] = [];
-    const runStartTimes: number[] = [];
-    // The number of run starts seen when each model request arrived: 1 is the work run.
-    const requestRuns: number[] = [];
-    const requestTimes: number[] = [];
+    // The run that consumed each tagged model response, keyed by its 1-based request number.
+    const consumedBy = new Map<number, string>();
+    const RESPONSE_TAG = /@r(\d+)\b/u;
     let gateReleased = false;
     let openGate = () => {};
     const gate = new Promise<void>((resolve) => {
@@ -330,8 +329,6 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           return;
         }
         requests.push(parsed);
-        requestRuns.push(runStartTimes.length);
-        requestTimes.push(Date.now());
         mark(`provider request ${requests.length} arrived nonce=${nonceCount(parsed)}`);
         const id = `steer-${requests.length}`;
         const toolIds = parsed.messages.flatMap((message) =>
@@ -350,6 +347,9 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
               "tool_calls",
             );
           }
+        } else if (isStop && nonceCount(parsed) > 0) {
+          // Tagged, so the run that consumes this response names who received the correction.
+          writeNativeCompletion(response, id, modelId!, `SAW ${nonce} @r${requests.length}`);
         } else if (toolIds.length === 0) {
           // The first tool reports its own entry, so the steer is sent mid-tool.
           const entered = `fetch(${JSON.stringify(`${providerOrigin}/tool-entered`)}).then((r) => r.text())`;
@@ -479,15 +479,21 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             const payload = event.payload as {
               runId: string;
               stream?: string;
-              data?: { phase?: string };
+              data?: { phase?: string; text?: unknown };
             };
+            const tag =
+              payload.stream === "assistant" && typeof payload.data?.text === "string"
+                ? RESPONSE_TAG.exec(payload.data.text)
+                : null;
+            if (tag && !consumedBy.has(Number(tag[1]))) {
+              consumedBy.set(Number(tag[1]), payload.runId);
+            }
             if (
               payload.stream === "lifecycle" &&
               payload.data?.phase === "start" &&
               !payload.runId.startsWith("worker-steer-requester-")
             ) {
               runStarts.push(payload.runId);
-              runStartTimes.push(Date.now());
               mark(`run start ${runStarts.length}`);
             }
           },
@@ -748,6 +754,13 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           return (described.execCwd ?? described.spawnedCwd)!;
         };
         const resultFile = path.join(await resultWorkspace(), RESULT_FILE);
+        const runLabel = (index: number) => {
+          const run = consumedBy.get(index + 1);
+          if (run === undefined) {
+            return null;
+          }
+          return run === workRunId ? "work" : run === runStarts[1] ? "follow-up" : "other";
+        };
         process.stderr.write(
           `[worker-steer:${inference}:${scenario}:${placement}] ${JSON.stringify({
             finished: (finished as { status?: string }).status,
@@ -763,16 +776,16 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             requestsAtStop: isStop ? requestsAtStop : undefined,
             requestsAtAck: isStop ? requestsAtAck : undefined,
             initiatedAfterAck: initiations.filter((at) => at > ackAt).length,
-            requestRuns,
-            // What each run's first model request starts from: roles and counts, never content.
+            requestRuns: requests.map((_, index) => runLabel(index)),
+            // What each attributed request starts from: roles and counts, never content.
             runInputs: requests.flatMap((request, index) => {
-              if (requestRuns[index - 1] === requestRuns[index]) {
+              if (consumedBy.get(index + 1) === undefined) {
                 return [];
               }
               const userMessages = request.messages.filter((message) => message.role === "user");
               return [
                 {
-                  run: requestRuns[index],
+                  run: runLabel(index),
                   lastRole: request.messages.at(-1)?.role,
                   users: userMessages.length,
                   lastUserHasNonce: text(userMessages.at(-1)?.content).includes(nonce),
@@ -858,9 +871,9 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           text(item.message?.content).includes(nonce),
         );
         const transcriptCopies = users.filter((entry) => entry.includes(nonce)).length;
-        // Delivery into the work run itself, not into a later turn.
+        // Delivery into the work run itself: a steered response the work run consumed.
         const delivered = requests.some(
-          (request, index) => requestRuns[index]! <= 1 && nonceCount(request) > 0,
+          (request, index) => consumedBy.get(index + 1) === workRunId && nonceCount(request) > 0,
         );
         if (scenario === "send") {
           // Admission-only: the sender returned while the worker's first tool was still held.
@@ -886,11 +899,15 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             .toEqual(requests.slice(requestsAtStop, requestsAtAck).map(() => 0));
           // Cancellation took effect: the stopped run neither completes nor calls the model again.
           expect(finished, "stopped run outcome").not.toMatchObject({ status: "ok" });
+          // Every request after the ACK is the follow-up's own: it consumed the response. A late
+          // request of the stopped run is consumed by it or by nobody.
           expect(
             requests.flatMap((_, index) =>
-              requestTimes[index]! > ackAt && requestRuns[index]! <= 1 ? [index + 1] : [],
+              index >= requestsAtAck && consumedBy.get(index + 1) !== runStarts[1]
+                ? [index + 1]
+                : [],
             ),
-            "stopped run's model requests after the abort ACK",
+            "model requests after the abort ACK not consumed by the follow-up",
           ).toEqual([]);
           // The first response is held through Stop, so the steer can never reach this run.
           expect(delivered, "steer reached the stopped run").toBe(false);
@@ -906,10 +923,11 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           // The follow-up itself completes and its model input carries the correction.
           expect(readmittedOutcome, "readmitted run outcome").toMatchObject({ status: "ok" });
           expect(
-            requests.filter((request, index) => requestRuns[index] === 2 && nonceCount(request) > 0)
-              .length,
-            "readmitted run's model requests carrying the steer",
-          ).toBeGreaterThan(0);
+            requests.flatMap((request, index) =>
+              consumedBy.get(index + 1) === runStarts[1] ? [nonceCount(request)] : [],
+            ),
+            "the follow-up's model requests, each carrying the steer once",
+          ).toEqual([1]);
           expect(transcriptCopies, "committed steer copies after reload").toBe(1);
           expect(steerRow, "unused steer left a pending row after its follow-up").toBeUndefined();
           if (uiNonceBubbles !== undefined) {

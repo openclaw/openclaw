@@ -60,8 +60,8 @@ function steeringSource() {
 }
 
 function heldTool() {
-  const started = createDeferredCore<void>();
-  const release = createDeferredCore<void>();
+  const started = createDeferredCore();
+  const release = createDeferredCore();
   return {
     started,
     release,
@@ -167,6 +167,23 @@ describe("worker turn steering window", () => {
     expect(requests).toHaveLength(1);
     expect(session.agent.hasQueuedMessages()).toBe(false);
     expect(receipts).toEqual([["STEER-LATE", "refused"]]);
+  });
+
+  it("settles input held for a prompt that never opens before the terminal", () => {
+    const { source, deliver, withdraw, receipts } = steeringSource();
+
+    deliver("STEER-HELD");
+    deliver("STEER-CANCELLED");
+    withdraw("STEER-CANCELLED");
+    withdraw("STEER-UNSEEN");
+    source.end();
+    deliver("STEER-AFTER-TERMINAL");
+
+    expect(receipts).toEqual([
+      ["STEER-HELD", "refused"],
+      ["STEER-CANCELLED", "withdrawn"],
+      ["STEER-UNSEEN", "not_withdrawn"],
+    ]);
   });
 
   it("withdraws exactly one queued input and keeps the run and the other input", async () => {

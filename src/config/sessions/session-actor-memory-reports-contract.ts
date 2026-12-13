@@ -7,8 +7,8 @@ import type {
   ApplyTranscriptCommitResult,
   CommittedAgentMessage,
   TranscriptCommitInput,
+  WorkerTranscriptCustody,
 } from "../../gateway/worker-environments/transcript-commit.types.js";
-import type { WorkerTranscriptCustody } from "../../gateway/worker-environments/transcript-commit.worker.js";
 import type {
   SessionTranscriptContextVersion,
   SessionTranscriptWriteScope,

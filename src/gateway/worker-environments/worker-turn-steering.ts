@@ -273,12 +273,13 @@ export function createWorkerTurnSteering(params: {
       };
     },
 
-    /** The worker's report for one delivered input; a stale or repeated receipt is ignored. */
-    receive(
-      receipt: Pick<WorkerTurnSteerReceiptParams, "runId" | "runEpoch" | "steerIdentity" | "state">,
-    ): void {
+    /**
+     * The attached run's report for one delivered input, admitted by the worker's run lease;
+     * a repeated receipt is ignored.
+     */
+    receive(receipt: Pick<WorkerTurnSteerReceiptParams, "steerIdentity" | "state">): void {
       const entry = pending.get(receipt.steerIdentity);
-      if (!entry?.receipts || receipt.runId !== params.runId || receipt.runEpoch !== runEpoch) {
+      if (!entry?.receipts) {
         return;
       }
       switch (receipt.state) {
@@ -316,7 +317,8 @@ export function createWorkerTurnSteering(params: {
 
     /**
      * The canonical row: the prepared channel turn on the worker's clock. An input with
-     * admitted pending custody keeps its original key so the same write consumes it.
+     * admitted pending custody keeps its original key so the same write consumes it; any
+     * other prepared input keeps its durable key, as its local write does.
      */
     prepareCommittedMessage(
       steerIdentity: string,
@@ -452,7 +454,7 @@ function mergeSteer(
   return merged.role === "user"
     ? {
         ...merged,
-        idempotencyKey: pendingKey ?? message.idempotencyKey,
+        idempotencyKey: pendingKey ?? prepared?.idempotencyKey ?? message.idempotencyKey,
         timestamp: message.timestamp,
       }
     : message;

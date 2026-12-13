@@ -259,6 +259,9 @@ export class WorkerConnectionFrameDispatcher {
               validateWorkerTurnSteerFrame(frame) ||
               validateWorkerTurnSteerWithdrawFrame(frame)
             ) {
+              if (frame.payload.runEpoch !== this.options.connectParams().admission.ownerEpoch) {
+                return;
+              }
               if (this.turnSteerListeners.size === 0) {
                 this.turnSteerInputs.push(frame);
               } else {

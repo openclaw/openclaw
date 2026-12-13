@@ -32,9 +32,10 @@ export type WorkerTurnSteeringSource = {
 };
 
 /**
- * One run's steering frames. Input that arrives before the prompt opens is held for
- * it; input that arrives after the prompt closes is refused until the run's terminal,
- * so the Gateway never waits on input this run will not queue.
+ * One run's steering frames, already bound to this connection's admitted run. Input that
+ * arrives before the prompt opens is held for it; input that arrives after the prompt
+ * closes, or is still held at the terminal, is refused or reported withdrawn, so the
+ * Gateway never waits on input this run will not queue.
  */
 export function createWorkerTurnSteeringSource(params: {
   runId: string;
@@ -54,7 +55,7 @@ export function createWorkerTurnSteeringSource(params: {
       }
     : undefined;
   const release = params.onFrame(({ event, payload }) => {
-    if (payload.runId !== runId || payload.runEpoch !== runEpoch || phase === "ended") {
+    if (phase === "ended") {
       return;
     }
     const input: WorkerTurnSteeringInput =
@@ -96,9 +97,26 @@ export function createWorkerTurnSteeringSource(params: {
       };
     },
     end() {
+      const withdrawn = new Set<string>();
+      for (const input of held) {
+        if (input.kind === "withdraw") {
+          withdrawn.add(input.steerIdentity);
+        }
+      }
+      const settled = new Set<string>();
+      for (const input of held.splice(0)) {
+        if (input.kind === "steer" && !settled.has(input.steerIdentity)) {
+          settled.add(input.steerIdentity);
+          receipt?.(
+            input.steerIdentity,
+            withdrawn.has(input.steerIdentity) ? "withdrawn" : "refused",
+          );
+        } else if (input.kind === "withdraw" && !settled.has(input.steerIdentity)) {
+          receipt?.(input.steerIdentity, "not_withdrawn");
+        }
+      }
       phase = "ended";
       listener = undefined;
-      held.length = 0;
       release();
     },
   };

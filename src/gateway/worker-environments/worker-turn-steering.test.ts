@@ -62,7 +62,7 @@ function setup(waitForTranscriptCommit = true, receipts = false, deliveryTimeout
     return { result };
   };
   const receive = (state: WorkerTurnSteerReceiptState, steerIdentity = "input-1") =>
-    steering.receive({ runId: "run-1", runEpoch: 3, steerIdentity, state });
+    steering.receive({ steerIdentity, state });
   return { frames, steering, recorder, options, abort, send, sent, receive };
 }
 

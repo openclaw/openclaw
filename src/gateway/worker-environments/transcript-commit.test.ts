@@ -16,6 +16,11 @@ import {
   buildRuntimeContextCustomMessage,
   buildSystemUpdateMessage,
 } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import {
+  createEmbeddedRunHandle,
+  registerTestEmbeddedRun,
+  testing as embeddedRunsTesting,
+} from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
@@ -36,6 +41,12 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { resetDiagnosticRunActivityForTest } from "../../logging/diagnostic-run-activity.js";
+import { resetDiagnosticSessionStateForTest } from "../../logging/diagnostic-session-state.js";
+import { createPluginRegistry } from "../../plugins/registry.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { createPluginRuntime } from "../../plugins/runtime/index.js";
+import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import {
   onInternalSessionTranscriptUpdate,
   onSessionTranscriptUpdate,
@@ -1091,11 +1102,91 @@ describe("worker transcript commit application", () => {
         expect.objectContaining({ entryId }),
         { appended: true },
       );
-      // One user row: the prepared channel turn under the worker's key, without the receipt.
+      // One user row: the prepared channel turn under its own durable key, without the receipt.
       expect(await userTexts()).toEqual([JSON.stringify("Prepared channel turn")]);
       const [stored] = (await SessionManager.openAsync(sessionTarget)).getEntries();
-      expect(stored).toMatchObject({ message: { idempotencyKey: messageIdempotencyKey(1, 0) } });
+      expect(stored).toMatchObject({ message: { idempotencyKey: "prepared-channel-turn" } });
       expect(JSON.stringify(stored)).not.toContain("steerIdentity");
+    });
+
+    it("keeps a plugin's durable key so a successor run's retry is not delivered again", async () => {
+      const runtime = createPluginRuntime();
+      runtime.config.current = () => cfg;
+      const builder = createPluginRegistry({
+        logger: { info() {}, warn() {}, error() {}, debug() {} },
+        runtime,
+      });
+      const record = createPluginRecord({
+        id: "steering-plugin",
+        name: "Steering Plugin",
+        origin: "bundled",
+      });
+      builder.registry.plugins.push(record);
+      const api = builder.createApi(record, {
+        config: {},
+        hookPolicy: { allowPromptModification: true },
+      });
+      setActivePluginRegistry(builder.registry);
+      const startRun = (runId: string) => {
+        const steering = createWorkerTurnSteering({
+          runId,
+          runEpoch: RUN_EPOCH,
+          isOpen: () => true,
+        });
+        const frames: { payload: { steerIdentity: string } }[] = [];
+        steering.attach((frame) => frames.push(frame) > 0, false);
+        registerTestEmbeddedRun(
+          SESSION_ID,
+          { ...createEmbeddedRunHandle({ runId }), messageInjectionV2: steering.messageInjection },
+          SESSION_KEY,
+          undefined,
+          "main",
+          undefined,
+          undefined,
+          { storeScope: storePath },
+        );
+        steeringOwner.current = steering;
+        return frames;
+      };
+      const input = {
+        sessionKey: SESSION_KEY,
+        text: STEER_TEXT,
+        idempotencyKey: "plugin-review-1",
+      };
+      try {
+        const frames = startRun("run");
+        await expect(api.session.workflow.steerActiveRun(input)).resolves.toMatchObject({
+          steered: true,
+        });
+        expect(frames).toHaveLength(1);
+        const messages = createTurnMessages(STEER_TEXT);
+        Object.assign(messages[0]!, { steerIdentity: frames[0]!.payload.steerIdentity });
+        const request = createRequest({ messages });
+        await expect(committer.commit({ ...ADMITTED_OWNER, request })).resolves.toMatchObject({
+          ok: true,
+        });
+        await committer.commit({ ...ADMITTED_OWNER, request: structuredClone(request) });
+
+        embeddedRunsTesting.resetActiveEmbeddedRuns();
+        const successorFrames = startRun("successor-run");
+        const retry = await api.session.workflow.steerActiveRun(input);
+
+        expect(retry).not.toEqual({ steered: true, runId: "successor-run" });
+        expect(successorFrames).toEqual([]);
+        const users = (await SessionManager.openAsync(sessionTarget))
+          .getEntries()
+          .filter((entry) => entry.type === "message" && entry.message.role === "user");
+        expect(users).toEqual([
+          expect.objectContaining({
+            message: expect.objectContaining({ idempotencyKey: "plugin-review-1" }),
+          }),
+        ]);
+      } finally {
+        embeddedRunsTesting.resetActiveEmbeddedRuns();
+        resetDiagnosticRunActivityForTest();
+        resetDiagnosticSessionStateForTest();
+        resetPluginRuntimeStateForTest();
+      }
     });
 
     it("consumes the admitted pending input in the same write, once across a lost ACK", async () => {

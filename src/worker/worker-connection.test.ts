@@ -976,15 +976,16 @@ describe("WorkerConnection inference callback isolation", () => {
 });
 
 describe("worker turn steering frames", () => {
-  it("buffers steering that arrives before the turn subscribes and delivers it in order", () => {
+  it("buffers this run's steering that arrives before the turn subscribes and delivers it in order", () => {
     const dispatcher = createFrameDispatcher();
     const socket = { readyState: WebSocket.OPEN, close: vi.fn() };
-    const steerFrame = (steerIdentity: string) => ({
+    const steerFrame = (steerIdentity: string, runEpoch = 1) => ({
       type: "event" as const,
       event: "worker.turn.steer" as const,
-      payload: { runEpoch: 1, runId: "run-1", steerIdentity, text: steerIdentity },
+      payload: { runEpoch, runId: "run-1", steerIdentity, text: steerIdentity },
     });
     dispatcher.dispatchReadyFrame(steerFrame("early-1"), socket);
+    dispatcher.dispatchReadyFrame(steerFrame("other-epoch", 2), socket);
     dispatcher.dispatchReadyFrame(steerFrame("early-2"), socket);
     const seen: string[] = [];
     const release = dispatcher.onTurnSteer(({ payload }) => seen.push(payload.steerIdentity));

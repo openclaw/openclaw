@@ -6,10 +6,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
-import type {
-  SessionPendingInputWorkerFacts,
-  SessionPendingInputWorkerReceipt,
-} from "../../config/sessions/session-pending-input.types.js";
+import type { SessionPendingInputWorkerReceipt } from "../../config/sessions/session-pending-input.types.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { bindSqliteWorkerDatabase } from "../../infra/sqlite-worker-binding.js";
@@ -27,6 +24,7 @@ import type {
   ApplyTranscriptCommitResult,
   CommittedAgentMessage,
   TranscriptCommitInput,
+  WorkerTranscriptCustody,
 } from "./transcript-commit.types.js";
 
 export type WorkerTranscriptOperations = {
@@ -47,12 +45,6 @@ export type WorkerTranscriptOperations = {
       custody?: { idempotencyKey: string; receipt: SessionPendingInputWorkerReceipt }[];
     };
   };
-};
-
-export type WorkerTranscriptCustody = {
-  idempotencyKey: string;
-  facts: SessionPendingInputWorkerFacts;
-  relocation?: string;
 };
 
 export function bindSqliteWorkerBackend(
