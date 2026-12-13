@@ -49,7 +49,7 @@ import { runCampaignUpdate, type AutoUpdateRunner } from "./update-startup-auto-
 import { canRunDevGitCampaign, resolveDevGitUpdate } from "./update-startup-refresh.js";
 import {
   getUpdateSchedule,
-  resolveHostSchedule,
+  hostUpdateSchedule,
   retireUpdateTarget,
   setUpdateAvailableCache,
   setUpdateScheduleCache,
@@ -415,7 +415,7 @@ async function runGatewayUpdateCheckOwned(
     const status = lifecycle.installStatus?.status;
     if (status ? status.installKind === "host" : schedule?.install?.kind === "host") {
       const owner = status ? status.installOwner : schedule?.install?.owner;
-      return retireUpdateTarget(resolveHostSchedule(configChannel, owner), updateCampaign, params);
+      return retireUpdateTarget(hostUpdateSchedule(configChannel, owner), updateCampaign, params);
     }
     const channel = configChannel ?? schedule?.channel ?? DEFAULT_PACKAGE_CHANNEL;
     const currentSchedule =

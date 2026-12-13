@@ -28,6 +28,10 @@
 .updates-layout__main {
   flex: 999 1 440px;
   gap: var(--space-4);
+  .updates-event:first-child .updates-event__main {
+    align-content: start;
+    min-height: calc(28px + var(--space-1) + max(var(--settings-control-height), 2lh));
+  }
 }
 
 .updates-layout__facts {

@@ -196,7 +196,7 @@ export function withUpdateInstallStatus(
   root: string | null,
 ): UpdateScheduleState {
   if (update.installKind === "host") {
-    return hostUpdateSchedule(schedule, update.installOwner);
+    return hostUpdateSchedule(schedule.channel, update.installOwner);
   }
   if (update.installKind === "immutable") {
     const { target: _target, campaign: _campaign, ...rest } = schedule;
