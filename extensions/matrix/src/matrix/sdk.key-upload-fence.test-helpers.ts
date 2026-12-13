@@ -143,7 +143,6 @@ export async function runKeyUploadFenceCase(params: {
       body: '{"one_time_keys":{"signed_curve25519:fixture":{"key":"public"}}}',
     });
     if (mode === "stopped-during-persist") {
-      // Retire the originating client while its real SQLite write is still unadmitted.
       const rejection = expect(upload).rejects.toThrow();
       await enteredWrite.promise;
       await client.stopWithoutPersist();

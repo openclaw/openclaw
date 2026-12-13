@@ -69,7 +69,6 @@ export function createMatrixSdkCryptoTransport(
   const fetchFn = createMatrixGuardedFetch({
     ...params,
     beforeRequest: async (resource, init) => {
-      // Complete admitted key persistence before checking live wire authority.
       await params.recoveryKeyStore.drainPendingPersistence();
       await params.dispatchGuards.beforeRequest(resource, init);
       await persistMatrixKeyUploadIfNeeded({
