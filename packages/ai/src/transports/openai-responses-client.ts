@@ -13,7 +13,7 @@ import {
   getFirstStreamEventTimeoutHandler,
   getFirstStreamEventTimeoutMs,
 } from "../utils/stream-first-event-timeout.js";
-import { prepareModelRequestBody } from "./model-request-body.js";
+import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
 import { emitModelTransportDebug } from "./model-transport-debug.js";
 import { formatModelTransportDebugBaseUrl } from "./model-transport-url.js";
 import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
@@ -34,7 +34,11 @@ import {
   summarizeResponsesPayload,
 } from "./openai-responses-debug.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
-import { isTimingItem, recordResponsesInputReplay } from "./openai-responses-input-replay.js";
+import {
+  isTimingItem,
+  preserveCompactedWireTransition,
+  recordResponsesInputReplay,
+} from "./openai-responses-input-replay.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
 import {
   buildOpenAIResponsesParams,
@@ -382,14 +386,23 @@ function createResponsesTransportExecutor(config: {
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
         ): Promise<AsyncIterable<unknown>> => {
           requestSignal = firstEvent.signal;
+          const missingDeadline = responsesOptions?.missingCompactedDeadline;
+          const request = persistent
+            ? persistent.wireRequest(initialRequest, missingDeadline)
+            : initialRequest;
+          const finalizer =
+            persistent &&
+            missingDeadline &&
+            options &&
+            modelRequestBodyState(options).hasFinalPolicy
+              ? preserveCompactedWireTransition(request, missingDeadline)
+              : undefined;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
             client,
-            request: persistent
-              ? persistent.wireRequest(initialRequest, responsesOptions?.missingCompactedDeadline)
-              : initialRequest,
+            request,
             requestOptions,
             model,
-            encodeBody,
+            encodeBody: finalizer ? prepareModelRequestBody(options, finalizer) : encodeBody,
             observePrompt,
             initialAttemptKind,
             preserveReasoningChain: Boolean(persistentClaim),

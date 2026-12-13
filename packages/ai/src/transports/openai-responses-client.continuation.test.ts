@@ -356,6 +356,10 @@ describe("native OpenAI Responses SSE continuation", () => {
     "fixed reply followed by truncation",
     "fixed reply with late reminder",
     "fixed reply with developer preface",
+    "fixed reply with final policy preface",
+    "fixed reply with final policy redacting user",
+    "fixed reply with final policy moving activation",
+    "fixed reply with final policy restoring reminder",
     "fixed reply duplicated by hook",
     "fixed reply with copied payload",
     "fixed reply with second reminder moved",
@@ -622,6 +626,30 @@ describe("native OpenAI Responses SSE continuation", () => {
       persistent: true,
       readBranch: () => branch,
       effectiveContextTokenBudget: 272000,
+      transformPayload: scenario.startsWith("fixed reply with final policy")
+        ? async (payload) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected final Responses input");
+            }
+            const index = payload.input.findIndex((item) => item.type === "configuration_update");
+            expect(index).toBeGreaterThanOrEqual(0);
+            if (scenario === "fixed reply with final policy moving activation") {
+              payload.input.push(...payload.input.splice(index, 1));
+            } else if (scenario === "fixed reply with final policy restoring reminder") {
+              payload.input.push({
+                type: "current_time_reminder",
+                id: "ctr_two",
+                current_time: "2026-12-07T14:01:00Z",
+              });
+            } else if (scenario === "fixed reply with final policy redacting user") {
+              const lastUser = payload.input.findLast((item) => item.role === "user");
+              lastUser.content = [{ type: "input_text", text: "Redacted question" }];
+            } else {
+              payload.input.unshift({ role: "developer", content: "Use metric units." });
+            }
+            return payload;
+          }
+        : undefined,
       finalizePayload:
         scenario === "fixed reply removed from request"
           ? (payload) => {
@@ -691,12 +719,16 @@ describe("native OpenAI Responses SSE continuation", () => {
       "already retained",
       "yield and failed wakes",
       "fixed reply before return",
+      "fixed reply with final policy redacting user",
+      "fixed reply with final policy preface",
       "fixed reply with developer preface",
       "fixed reply with copied payload",
       "fixed reply followed by truncation",
     ].includes(scenario);
     if (!succeeds) {
       if (
+        scenario === "fixed reply with final policy restoring reminder" ||
+        scenario === "fixed reply with final policy moving activation" ||
         scenario === "fixed reply replaced in place" ||
         scenario === "fixed reply duplicated by hook" ||
         scenario === "fixed reply with second reminder moved" ||
@@ -722,7 +754,16 @@ describe("native OpenAI Responses SSE continuation", () => {
       throw new Error("Expected full history");
     }
     expect(convert).toHaveBeenCalledTimes(1);
-    if (scenario === "fixed reply with developer preface") {
+    if (scenario === "fixed reply with final policy redacting user") {
+      expect(input.at(-1)).toMatchObject({
+        role: "user",
+        content: [{ text: "Redacted question" }],
+      });
+    }
+    if (
+      scenario === "fixed reply with developer preface" ||
+      scenario === "fixed reply with final policy preface"
+    ) {
       expect(input[0]).toMatchObject({ role: "developer", content: "Use metric units." });
     }
     if (scenario.startsWith("fixed reply")) {

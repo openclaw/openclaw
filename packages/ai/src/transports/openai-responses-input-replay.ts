@@ -2,7 +2,7 @@ import type { AssistantHistoryMessage, AssistantMessage, Model, Context } from "
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { ResponseInput } from "openai/resources/responses/responses.js";
-import { projectJsonObject } from "./openai-responses-json-projection.js";
+import { projectJsonObject, projectedJsonEqual } from "./openai-responses-json-projection.js";
 import {
   buildProviderReplayContext,
   isProviderReplayContext,
@@ -225,6 +225,50 @@ function dialogueKey(item: unknown): string | undefined {
     return "user";
   }
   return item.role === "assistant" ? responsesInputFingerprint(projectJsonObject(item)) : undefined;
+}
+
+export function preserveCompactedWireTransition(
+  request: unknown,
+  evidence: CompactedDeadlineEvidence,
+): (payload: unknown) => unknown {
+  const replies = new Set(
+    evidence.dialogue.filter((entry) => entry.completed).map((entry) => entry.key),
+  );
+  const controls = (payload: unknown) => {
+    if (!isRecord(payload) || !Array.isArray(payload.input)) {
+      return undefined;
+    }
+    const input: unknown[] = [];
+    for (const item of payload.input) {
+      if (!isRecord(item)) {
+        return undefined;
+      }
+      if (item.type === "configuration_update" || isTimingItem(item)) {
+        input.push(projectJsonObject(item));
+      } else if (item.role === "system" || item.role === "developer") {
+        continue;
+      } else if (item.role === "assistant") {
+        const key = dialogueKey(item);
+        input.push(key && replies.has(key) ? key : "assistant");
+      } else {
+        input.push([item.role ?? item.type, item.call_id ?? null]);
+      }
+    }
+    return [
+      payload.previous_response_id ?? null,
+      projectJsonObject({ reasoning: payload.reasoning }),
+      input,
+    ];
+  };
+  const admitted = controls(request);
+  return (payload) => {
+    if (!admitted || !projectedJsonEqual(admitted, controls(payload))) {
+      throw new Error(
+        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+      );
+    }
+    return payload;
+  };
 }
 
 export function matchCompletedReplies(
