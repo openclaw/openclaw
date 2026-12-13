@@ -348,7 +348,6 @@ async function writeSystemdUnit(
 
         const backupSource = existingUnit ?? existingBackup;
         if (backupSource) {
-          // Recovery artifacts omit credentials and values moved to the generated env file.
           await mutation.publish(
             backupPath,
             removeSystemdInlineEnvironmentKeys(
@@ -641,7 +640,6 @@ export async function uninstallSystemdService({
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       throw error;
     }
-    // Unit file was already absent; still clean generated node env state below.
   }
   await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
   await removeNodeSystemdManagedEnvironmentKeys(env);

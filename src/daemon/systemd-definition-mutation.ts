@@ -196,7 +196,6 @@ async function inspect(
       if (directory && !actual.isDirectory()) {
         return result({ kind: "unknown", reason: "invalid-artifact", artifact });
       }
-      // loaded overrides and generated environment files are not legacy unit outputs.
       const repairableGeneratedFile = actual.isFile() && (file === unit || file === `${unit}.bak`);
       const repairableStateDirectory =
         directory &&

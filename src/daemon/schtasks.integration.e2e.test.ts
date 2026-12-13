@@ -661,7 +661,6 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
         await waitForRuntimeStatus(readRuntime, "running", hostedRestartPid);
         expect(readTaskPrincipal(taskName).taskState).toBe(TASK_STATE_RUNNING);
 
-        // Keep the generated failure policy enabled. A successful hosted exit
         expect(taskXml).toContain("<Interval>PT1M</Interval>");
         expect(readTaskPrincipal(taskName).enabled).toBe(true);
         const response = await fetch("http://127.0.0.1:" + gatewayPort + "/approved-stop", {
