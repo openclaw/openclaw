@@ -1,5 +1,4 @@
 import { createMemo, createStore, onCleanup } from "solid-js";
-import { cancelLayout, scheduleLayout } from "./layout-frame.ts";
 import { createPendingFocus } from "./reactive/pending-focus.ts";
 
 export function activeElementFor(element: Element): Element | null {
@@ -102,7 +101,6 @@ export function createTabList(
   };
 
   if (options.revealActive) {
-    onCleanup(() => cancelLayout(nodes));
     const layoutKey = createMemo(() =>
       JSON.stringify([active(), items().map((item) => item.value)]),
     );
@@ -123,7 +121,7 @@ export function createTabList(
             if (!selected?.isConnected) {
               return;
             }
-            scheduleLayout(nodes, revealTab);
+            revealTab(selected);
             if (focused === selected && focusNeedsRecovery(selected)) {
               selected.focus({ preventScroll: true });
             }
