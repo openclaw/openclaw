@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../llm/types.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { makeCompactionSuccess, makeOverflowError } from "./run.overflow-compaction.fixture.js";
 import {
@@ -48,6 +49,73 @@ describe("direct embedded retry lifecycle", () => {
   });
   afterEach(async () => {
     await session?.cleanup();
+  });
+
+  it("continues from settled tool results when degenerate-output retry status delivery fails", async () => {
+    useOpenAIPlatformAuthFixture();
+    const provider = "openai";
+    const model = "gpt-4.1";
+    const prompt = "Write once and summarize.";
+    const owner = { provider, model };
+    const written = makeAssistantMessageFixture({
+      ...owner,
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "write-once", name: "write", arguments: {} }],
+    });
+    const stopped = makeAssistantMessageFixture({
+      ...owner,
+      stopReason: "error",
+      errorCode: DEGENERATE_OUTPUT_ERROR_CODE,
+      errorMessage: "Degenerate output",
+      content: [],
+    });
+    const answer = makeAssistantMessageFixture({
+      ...owner,
+      stopReason: "stop",
+      content: [{ type: "text", text: "Written." }],
+    });
+    const messages = [
+      { role: "user" as const, content: prompt, timestamp: 1 },
+      written,
+      makeTextToolResult("write-once", "write", "receipt=37", false, 3),
+      stopped,
+    ];
+    mockedRunEmbeddedAttempt
+      .mockImplementationOnce(async () =>
+        session.makeAttemptResult({
+          lastAssistant: stopped,
+          currentAttemptAssistant: stopped,
+          messagesSnapshot: messages,
+          toolMetas: [{ toolName: "write", toolCallId: "write-once", replaySafe: false }],
+          itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+        }),
+      )
+      .mockImplementationOnce(async (attempt) => {
+        expect(attempt.skipPreparedUserTurnMessage).toBe(true);
+        expect(attempt.prompt).not.toBe(prompt);
+        return session.makeAttemptResult({
+          assistantTexts: ["Written."],
+          lastAssistant: answer,
+          currentAttemptAssistant: answer,
+          messagesSnapshot: [...messages, answer],
+        });
+      });
+    const retryReasons: unknown[] = [];
+    const result = await run({
+      ...session.runParams,
+      ...owner,
+      prompt,
+      agentHarnessRuntimeOverride: "openclaw",
+      onAgentEvent: async ({ stream, data }) => {
+        if (stream === "run_status" && data.phase === "retrying") {
+          retryReasons.push(data.reason);
+          throw new Error("Retry status delivery failed");
+        }
+      },
+    });
+    expect(retryReasons).toEqual([DEGENERATE_OUTPUT_ERROR_CODE]);
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
+    expect(result.meta.error).toBeUndefined();
   });
 
   it.each(
