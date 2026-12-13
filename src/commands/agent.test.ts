@@ -147,10 +147,15 @@ vi.mock("../agents/harness/hook-helpers.js", () => ({
   runAgentHarnessBeforeMessageWriteHook: ({ message }: { message: unknown }) => message,
 }));
 
-// mock-isolation: Thinking cases pin the runtime independently of installed harnesses.
+// Both direct selection and the candidate resolver's internal policy lookup use the fixture.
+const fixtureRuntime = vi.hoisted(() => vi.fn(() => "openclaw"));
+vi.mock("../agents/harness/availability.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/harness/availability.js")>()),
+  resolveAvailableAgentHarnessPolicy: () => ({ runtime: fixtureRuntime(), runtimeSource: "model" }),
+}));
 vi.mock("../agents/thinking-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/thinking-runtime.js")>()),
-  resolveEffectiveAgentRuntime: vi.fn(),
+  resolveEffectiveAgentRuntime: fixtureRuntime,
 }));
 
 vi.mock("../cli/command-secret-targets.js", () => ({
