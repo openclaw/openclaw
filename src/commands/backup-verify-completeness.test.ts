@@ -618,47 +618,48 @@ describe("archive PostgreSQL capsule verification", () => {
         ).toBe(false);
         return;
       }
-      if (damage === "SQLite snapshot") {
-        const dbPath = path.join(fixture.root, globalPath);
-        const bytes = await fs.readFile(dbPath);
-        bytes[100] = 0;
-        await fs.writeFile(dbPath, bytes);
-      } else if (damage === "manifest mismatch") {
-        manifest.assets[0]!.archivePath += "/missing";
-        await writeJson(archiveManifestPath, manifest);
-      } else if (damage === "truncated archive") {
-      } else if (walWriter) {
-        walWriter.exec(
-          damage === "database WAL"
-            ? "UPDATE notes SET body = 'unmanifested'"
-            : "UPDATE openclaw_engine_anchor SET schema = 'unmanifested'",
-        );
-      } else if (damage === "manifest binding") {
-        manifest.postgresSnapshots[0]!.manifestSha256 = "0".repeat(64);
-        await writeJson(archiveManifestPath, manifest);
-      } else if (damage === "unowned anchor") {
-        manifest.postgresSnapshots = [];
-        manifest.sqliteSnapshots = [{ sourcePath, role: "agent", agentId: "main" }];
-        manifest.paths = { stateDir: "/synthetic" };
-        manifest.assets[0]!.kind = "state";
-        await writeJson(archiveManifestPath, manifest);
-      } else if (damage === "pending capture") {
-        await fs.writeFile(path.join(directory, ".pending"), "");
-      } else if (damage === "image") {
-        await fs.appendFile(path.join(directory, "database.sqlite"), "corrupt");
-      } else if (damage === "manifest") {
-        await fs.writeFile(manifestPath, '{"source":{"engine":"postgres"}}');
-      } else {
-        const file = damage === "inner anchor" ? path.join(directory, "anchor.sqlite") : anchor;
-        {
-          using db = new DatabaseSync(file);
-          db.exec("UPDATE openclaw_engine_anchor SET schema = 'different'");
-        }
-        if (damage === "inner anchor") {
-          envelope.artifacts["anchor.sqlite"] = await artifact("anchor.sqlite");
-          await writeJson(manifestPath, envelope);
-          manifest.postgresSnapshots[0]!.manifestSha256 = await captureHash();
+      if (damage !== "truncated archive") {
+        if (damage === "SQLite snapshot") {
+          const dbPath = path.join(fixture.root, globalPath);
+          const bytes = await fs.readFile(dbPath);
+          bytes[100] = 0;
+          await fs.writeFile(dbPath, bytes);
+        } else if (damage === "manifest mismatch") {
+          manifest.assets[0]!.archivePath += "/missing";
           await writeJson(archiveManifestPath, manifest);
+        } else if (walWriter) {
+          walWriter.exec(
+            damage === "database WAL"
+              ? "UPDATE notes SET body = 'unmanifested'"
+              : "UPDATE openclaw_engine_anchor SET schema = 'unmanifested'",
+          );
+        } else if (damage === "manifest binding") {
+          manifest.postgresSnapshots[0]!.manifestSha256 = "0".repeat(64);
+          await writeJson(archiveManifestPath, manifest);
+        } else if (damage === "unowned anchor") {
+          manifest.postgresSnapshots = [];
+          manifest.sqliteSnapshots = [{ sourcePath, role: "agent", agentId: "main" }];
+          manifest.paths = { stateDir: "/synthetic" };
+          manifest.assets[0]!.kind = "state";
+          await writeJson(archiveManifestPath, manifest);
+        } else if (damage === "pending capture") {
+          await fs.writeFile(path.join(directory, ".pending"), "");
+        } else if (damage === "image") {
+          await fs.appendFile(path.join(directory, "database.sqlite"), "corrupt");
+        } else if (damage === "manifest") {
+          await fs.writeFile(manifestPath, '{"source":{"engine":"postgres"}}');
+        } else {
+          const file = damage === "inner anchor" ? path.join(directory, "anchor.sqlite") : anchor;
+          {
+            using db = new DatabaseSync(file);
+            db.exec("UPDATE openclaw_engine_anchor SET schema = 'different'");
+          }
+          if (damage === "inner anchor") {
+            envelope.artifacts["anchor.sqlite"] = await artifact("anchor.sqlite");
+            await writeJson(manifestPath, envelope);
+            manifest.postgresSnapshots[0]!.manifestSha256 = await captureHash();
+            await writeJson(archiveManifestPath, manifest);
+          }
         }
       }
       const damaged = await repack(fixture.root, fixture.archiveRoot, "damaged");
