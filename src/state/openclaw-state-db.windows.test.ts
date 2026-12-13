@@ -38,7 +38,6 @@ it.each([String.raw`C:\OpenClaw`, String.raw`\\Server\Share\OpenClaw`])(
     const namespaced = path.win32.toNamespacedPath(ordinary);
     const spellings = new Set([ordinary, namespaced]);
 
-    // Keep SQLite and the cache real; these exact synthetic locators refer to one host file.
     const nativePath = (value: unknown) => (spellings.has(String(value)) ? physical : value);
     const resolve = path.resolve;
     const win32Resolve = path.win32.resolve;

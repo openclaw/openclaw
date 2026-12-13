@@ -846,6 +846,33 @@ class ChatControllerStreamReplayTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun lateSideAnswerSettlesTheParkedSendWithoutHistory() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondChatSend(status = "started")
+      val controller = loadController(gateway)
+      assertTrue(controller.sendMessageAwaitAcceptance("/btw what changed?", "off", emptyList()))
+      val runId = requireNotNull(gateway.lastRunId)
+      advanceTimeBy(120_001)
+      runCurrent()
+      assertEquals(
+        ChatOutboxStatus.Failed,
+        controller.outboxItems.value
+          .single()
+          .status,
+      )
+
+      controller.handleGatewayEvent("chat.side_result", """{"kind":"btw","sessionKey":"main","runId":"$runId","text":"The build passed."}""")
+      controller.handleGatewayEvent("chat", chatTerminalPayload("main", runId, seq = 2))
+      runCurrent()
+      val question = controller.messages.value.single()
+      assertEquals("The build passed.", controller.sideAnswers.value[question.id])
+      assertTrue(controller.outboxItems.value.isEmpty())
+      assertNull(controller.errorText.value)
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun messageLessSuccessfulTerminalResolvesAfterUserPersists() =
     runTest {
       val gateway = ScriptedGateway(json)

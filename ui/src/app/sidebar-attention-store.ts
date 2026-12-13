@@ -23,6 +23,8 @@ export type SidebarAttentionStoreOwner = {
   readonly hasFailedAutomation: boolean;
   readonly mentions: MentionsCapability;
   dismiss(dismissal: SidebarAttentionDismissal): void;
+  isAutomationResultRead(jobId: string, atMs: number): boolean;
+  markAutomationResultRead(jobId: string, atMs: number): void;
   syncDismissals(): void;
   refreshOpenClawId(): void;
   dispose(): void;
@@ -38,7 +40,6 @@ export type SidebarAttentionStore = ReturnType<typeof createSidebarAttentionStor
 export function createSidebarAttentionStore(sources: SidebarAttentionStoreSources) {
   const listeners = createChangeListeners();
   let owner: SidebarAttentionStoreOwner | null = null;
-  // Reconcile account state before any lazy Inbox source can publish the new snapshot.
   const stopGateway = sources.gateway.subscribe(() => owner?.syncDismissals());
   return {
     get entries() {
@@ -56,6 +57,12 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
     },
     dismiss(dismissal: SidebarAttentionDismissal) {
       owner?.dismiss(dismissal);
+    },
+    isAutomationResultRead(jobId: string, atMs: number) {
+      return owner?.isAutomationResultRead(jobId, atMs) ?? true;
+    },
+    markAutomationResultRead(jobId: string, atMs: number) {
+      owner?.markAutomationResultRead(jobId, atMs);
     },
     subscribe: listeners.subscribe,
     dispose() {

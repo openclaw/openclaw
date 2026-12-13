@@ -65,7 +65,6 @@ it("lets task bursts finish and only schedules collection after heap or external
   await vi.advanceTimersByTimeAsync(1_000);
   expect(collect).toHaveBeenCalledTimes(2);
 
-  // Released buffers need collection even when the preceding JavaScript heap has shrunk.
   cancelWorkerIdleGc();
   heapUsed = 8 * 1024 * 1024;
   external = 64 * 1024 * 1024;
@@ -98,7 +97,6 @@ it("names a forced collection slow enough to delay requests posted to the worker
   }
   const MiB = 1024 * 1024;
   const memory = process.memoryUsage();
-  // Stay above any real heap a previous collection may have recorded.
   const baseline = 64 * 1024 * MiB;
   let heapUsed = baseline;
   vi.spyOn(process, "memoryUsage").mockImplementation(() => ({ ...memory, heapUsed }));

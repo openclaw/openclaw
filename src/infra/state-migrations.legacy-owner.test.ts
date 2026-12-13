@@ -128,7 +128,6 @@ it.each([
     fs.mkdirSync(path.dirname(source), { recursive: true });
     fs.writeFileSync(configPath, JSON.stringify(cfg));
     if (database) {
-      // A retained legacy schema with no owner must be inspected without adopting it.
       using db = new DatabaseSync(source);
       db.exec(
         "CREATE TABLE retained_payload (value TEXT); INSERT INTO retained_payload VALUES ('retained')",

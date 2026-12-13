@@ -1,5 +1,5 @@
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
-import { requestGoogleApi } from "./google-api.js";
+import { forEachGooglePage, requestGoogleApi } from "./google-api.js";
 
 const GOOGLE_MEET_API_BASE_URL = "https://meet.googleapis.com/v2";
 const GOOGLE_MEET_URL_HOST = "meet.google.com";
@@ -235,9 +235,7 @@ async function listGoogleMeetCollection<T extends { name?: string }>(params: {
   operation: string;
 }): Promise<T[]> {
   const items: T[] = [];
-  const seenPageTokens = new Set<string>();
-  let pageToken: string | undefined;
-  do {
+  await forEachGooglePage(`Google Meet ${params.operation}`, async (pageToken) => {
     const payload = await fetchGoogleMeetJson<Record<string, unknown>>({
       ...params,
       query: { ...params.query, pageToken },
@@ -250,17 +248,10 @@ async function listGoogleMeetCollection<T extends { name?: string }>(params: {
     const remaining =
       params.maxItems !== undefined ? Math.max(params.maxItems - items.length, 0) : undefined;
     items.push(...(remaining === undefined ? pageItems : pageItems.slice(0, remaining)));
-    if (params.maxItems !== undefined && items.length >= params.maxItems) {
-      break;
-    }
-    pageToken = typeof payload.nextPageToken === "string" ? payload.nextPageToken : undefined;
-    if (pageToken && seenPageTokens.has(pageToken)) {
-      throw new Error(`Google Meet ${params.operation} repeated nextPageToken; retry later.`);
-    }
-    if (pageToken) {
-      seenPageTokens.add(pageToken);
-    }
-  } while (pageToken);
+    return params.maxItems !== undefined && items.length >= params.maxItems
+      ? undefined
+      : payload.nextPageToken;
+  });
   return items;
 }
 

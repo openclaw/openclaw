@@ -1,5 +1,3 @@
-// Invites stay bounded without history: each lasts at most a week, a claw keeps at most
-// MAX_INVITES, spent records are deleted, and removing an owner device deletes its open invites.
 import { describe, expect, it } from "vitest";
 import { FIXTURE_INVITE_ID, inviteFixture } from "../acceptance/invite-fixture.js";
 import type { StatementSigner } from "../crypto.js";
@@ -14,7 +12,6 @@ import { CERT_CLOCK_SKEW_SECONDS, type AuthorityState } from "./state.js";
 
 type Fixture = Awaited<ReturnType<typeof inviteFixture>>;
 
-// Registers invite number `index` expiring at `expiresAt`, signed by `signer`, at `now`.
 async function register(
   f: Fixture,
   state: AuthorityState,

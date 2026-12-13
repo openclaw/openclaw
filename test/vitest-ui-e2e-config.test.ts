@@ -34,9 +34,11 @@ const qaLabFiles = [
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
 ] as const;
 const serialGatewayFiles =
-  `browser-pair-code browser-talk-end-detach chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter labs-graduation plugin-inline-view session-management.new-nested theme-startup template-upload`
+  `browser-dictation-recovery browser-pair-code browser-talk-end-detach chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-session-file-names chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter labs-graduation plugin-inline-view session-management.new-nested theme-startup template-upload`
     .split(/\s+/u)
     .concat(
+      "chat-attachment-reconnect",
+      "control-ui-plugin-cookie",
       "required-human-action",
       "model-provider-remove-offline",
       "model-setup-agent",
@@ -56,6 +58,7 @@ const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecyc
   chat-completed-assistant.real-gateway chat-daybreak.real-gateway chat-html-csp.real-gateway
   chat-session-companion-private.real-gateway config-form.real-gateway quiet-automations.real-gateway
   chat-agent-avatar.real-gateway chat-composer-websearch-kill-switch.real-gateway
+  chat-context-ring.real-gateway
   chat-flow.catalog-bootstrap chat-loading-performance.real-gateway chat-project-media.real-gateway
   chat-managed-media-order.real-gateway chat-session-diff-folding.real-gateway
   chat-tts-supplement.real-gateway
@@ -425,9 +428,13 @@ describe("Control UI E2E resource ownership", () => {
     );
     // These HTTP/plugin fixtures share the invocation's native worker build.
     const workerBorrowers = new Set([
+      "extensions/team-reports/browser/avatar.e2e.test.ts",
+      "extensions/team-reports/browser/navigation.e2e.test.ts",
+      "ui/src/e2e/chat-cli-history-redaction.e2e.test.ts",
       "ui/src/e2e/post-deploy-session-entry.e2e.test.ts",
       "ui/src/e2e/plugin-panel-icons.e2e.test.ts",
       "ui/src/e2e/route-asset-requests.e2e.test.ts",
+      "ui/src/e2e/sidebar-publication-tasks.e2e.test.ts",
       "ui/src/e2e/team-scale-cold-load.e2e.test.ts",
     ]);
     expect(
@@ -550,7 +557,7 @@ describe("Control UI E2E resource ownership", () => {
         ].toSorted((left, right) => left.file.localeCompare(right.file)),
       );
       const parallel = result.files.filter((entry) => entry.phase === 2);
-      expect(parallel).toHaveLength(65);
+      expect(parallel).toHaveLength(66);
       expect(parallel.every((entry) => entry.fileParallelism)).toBe(true);
       expect(parallel.every((entry) => entry.workers === result.rootWorkers)).toBe(true);
       for (const entry of parallel) {

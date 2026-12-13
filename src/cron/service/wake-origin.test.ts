@@ -43,7 +43,6 @@ describe("cron service wake() origin capture", () => {
   }
 
   it("forwards an agentId-only wake so the event reaches that agent's default lane", async () => {
-    // An agent-only origin must not fall back to the global default lane.
     const { state, enqueueSessionEvent } = makeStateWithMocks();
     const result = await wake(state, { mode: "now", text: "agent only", agentId: "ops" });
     expect(result).toEqual({ ok: true });

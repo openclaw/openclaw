@@ -25,7 +25,6 @@ import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
 import { isStrandedPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 
-/** Settles abort, lifecycle, and terminal failure state after fallback execution. */
 export async function settleAgentFallbackCycle(params: {
   cycle: AgentFallbackCycleParams;
   fallbackResult: AgentFallbackCandidatesResult;
@@ -36,8 +35,6 @@ export async function settleAgentFallbackCycle(params: {
   const fallbackProvider = fallbackResult.provider;
   const fallbackModel = fallbackResult.model;
   const fallbackExhausted = fallbackResult.outcome === "exhausted";
-  // run-entry owns the canonical reply/receipt facts. Carry them through the
-  // fallback backstop so downstream waiters never have to rederive them.
   const terminalMetadata = fallbackResult.terminal.metadata;
   const terminalOutcome = fallbackResult.terminal.outcome;
   const settledLifecycleTerminal =
@@ -77,7 +74,6 @@ export async function settleAgentFallbackCycle(params: {
     deferredLifecycleError,
     terminalMetadata,
   );
-  // The timeout owner distinguishes its diagnostic from earlier tool failures.
   const terminalErrorMessage =
     deferredTerminal.error ??
     (terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload) ??
@@ -119,16 +115,19 @@ export async function settleAgentFallbackCycle(params: {
       postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
     };
   }
-  const isCompactionFailure = embeddedError && isContextOverflowError(embeddedError.message);
-  if (isCompactionFailure || embeddedError?.kind === "role_ordering") {
+  const isContextOverflow =
+    embeddedError &&
+    embeddedError.kind !== "compaction_failure" &&
+    isContextOverflowError(embeddedError.message);
+  if (isContextOverflow || embeddedError?.kind === "role_ordering") {
     emitSettledLifecycleError(new Error(terminalErrorMessage ?? "Agent run failed"));
-    if (isCompactionFailure) {
+    if (isContextOverflow) {
       defaultRuntime.error(
         `Auto-compaction failed (${embeddedError.message}). Preserving existing session mapping for ${turn.sessionKey ?? turn.followupRun.run.sessionId}.`,
       );
     }
     turn.replyOperation?.fail("run_failed", embeddedError);
-    const text = isCompactionFailure
+    const text = isContextOverflow
       ? buildContextOverflowRecoveryText()
       : cycle.shouldSurfaceToControlUi
         ? renderControlUiAgentFailureCopy()
@@ -189,7 +188,12 @@ export async function settleAgentFallbackCycle(params: {
     ) {
       cycle.modelPatch.captureFailure(embeddedError ?? terminalError);
     }
-    emitSettledLifecycleError(terminalError, deferredTerminal.metadata);
+    emitSettledLifecycleError(
+      terminalError,
+      embeddedError?.notice
+        ? { errorNotice: embeddedError.notice, ...deferredTerminal.metadata }
+        : deferredTerminal.metadata,
+    );
     turn.replyOperation?.fail("run_failed", terminalError);
   } else {
     if (privateFinalTerminalReply) {

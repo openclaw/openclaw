@@ -27,8 +27,6 @@ export function hasSameSecretProviderDefinition(
   if (!definition || !("pluginIntegration" in definition)) {
     return true;
   }
-  // Plugin integration ownership is not fully normalized to one entry. Preserve a resolved value
-  // only across an unchanged plugin/channel snapshot, or rollback can pair it with rejected owner state.
   const dependency = (config: OpenClawConfig) => ({
     plugins: config.plugins,
     channels: config.channels,
@@ -62,7 +60,6 @@ function listLocatedSecretRefs(
   return refs;
 }
 
-/** Canonical store refs across config and auth profiles for one mutated team entry. */
 export function collectSecretStoreRefKeysInSnapshot(
   snapshot: {
     sourceConfig: OpenClawConfig;
@@ -78,7 +75,6 @@ export function collectSecretStoreRefKeysInSnapshot(
   );
 }
 
-/** Whether two configs resolve the same SecretRefs through the same provider contracts. */
 export function hasSameSecretReloadContract(left: OpenClawConfig, right: OpenClawConfig): boolean {
   const contract = (config: OpenClawConfig) => ({
     refs: listLocatedSecretRefs(config, config.secrets?.defaults),
@@ -88,7 +84,6 @@ export function hasSameSecretReloadContract(left: OpenClawConfig, right: OpenCla
   return isDeepStrictEqual(contract(left), contract(right));
 }
 
-/** Compare display inputs after the state owner verifies its live credential revisions. */
 export function isSecretsRuntimeDisplayChange(params: {
   config: OpenClawConfig;
   env?: Record<string, string | undefined>;

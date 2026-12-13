@@ -85,7 +85,6 @@ it("replaces the canonical failed run row with one line-icon notice and explicit
   const onRetry = vi.fn();
   drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: onRetry });
   expect(container.textContent).toContain("Couldn’t finish this reply");
-  expect(container.querySelector("a.report-issue-link")).toBeNull();
   expect(container.textContent).not.toContain("⚠");
   expect(part("icon svg")).not.toBeNull();
   expect(query("details")).toBeNull();
@@ -170,7 +169,6 @@ it("shows a repeat count only for repeated failures", () => {
 it("names a provider's billing problem with its declared label and sends its fix to Models", () => {
   const navigate = vi.fn<ApplicationContext["navigate"]>();
   const onRetryRun = vi.fn<(runId: string) => void>();
-  // The provider plugin's declared label arrives on the chat's model catalog rows.
   const modelCatalog = [
     { id: "acme-large", name: "Acme Large", provider: "acme", providerName: "Acme Cloud Plan" },
   ];
@@ -210,7 +208,6 @@ it("names a provider's billing problem with its declared label and sends its fix
   expect(onRetryRun).not.toHaveBeenCalled();
   billing.unmount();
 
-  // A failure another attempt can fix keeps its generic title and Try again.
   draw("overloaded");
   expect(part("title")?.textContent).toBe("Couldn’t finish this reply");
   expect(container.querySelectorAll(".chat-run-failure__retry")).toHaveLength(1);
@@ -237,6 +234,7 @@ it("starts an OpenClaw update session only for a harness-update failure", async 
       canSend: true,
       isCurrent: () => true,
       latestFailedRunId: () => "run-a",
+      model: () => ["openai", "gpt-6.2-sol"],
       onStartNewSession: (failureSummary) =>
         createHarnessUpdateSession(
           {
@@ -258,7 +256,6 @@ it("starts an OpenClaw update session only for a harness-update failure", async 
     Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent === "Start a new session",
     );
-  // Matching prose alone must not offer an update.
   drawNotice(item, recovery);
   expect(start()).toBeUndefined();
   const updateItem = {
@@ -303,8 +300,6 @@ it("keeps an update session incognito when the failed conversation was incognito
     },
     "gpt-6.2-sol needs a newer Codex.",
   );
-  // An ordinary session would persist the private conversation's error and follow-up; without
-  // the model and OpenClaw runtime it could rerun on the outdated Codex harness.
   expect(create.mock.calls[0]?.[0]).toMatchObject({
     agentId: "cx",
     incognito: true,

@@ -1,4 +1,3 @@
-// Zalo tests cover channelirectory plugin behavior.
 import {
   createDirectoryTestRuntime,
   expectDirectorySurface,
@@ -64,7 +63,7 @@ describe("zalo directory", () => {
     await expectPeersFromAllowFrom(["  zalo:123  ", "  zl:234  ", " 345 "]);
 
     expect(zaloPlugin.pairing?.normalizeAllowEntry?.("  zalo:123  ")).toBe("123");
-    expect(zaloPlugin.messaging?.normalizeTarget?.("  zl:234  ")).toBe("234");
+    expect(zaloPlugin.messaging?.normalizeTarget?.("  zl:234  ")).toBe("zalo:234");
   });
 
   it("recognizes opaque Bot API chat ids as direct targets", () => {

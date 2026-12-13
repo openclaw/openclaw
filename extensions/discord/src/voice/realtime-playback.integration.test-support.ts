@@ -36,7 +36,6 @@ export function createRealtimePlaybackFixture(
     selfMute: false,
   };
   const adapterCreator = () => ({ sendPayload: () => true, destroy: noop });
-  // A signalling-only connection supplies the session shape without opening Discord sockets.
   const connection = new voiceSdk.VoiceConnection(connectionOptions, { adapterCreator });
   const sdkOverride = vi.spyOn(sdkRuntime, "loadDiscordVoiceSdk").mockReturnValue({
     ...voiceSdk,
@@ -66,6 +65,7 @@ export function createRealtimePlaybackFixture(
     guildId: "guild",
     channelId: "voice",
     voiceSessionKey: "agent:main:discord:voice",
+    agentSessionContext: {},
     route: {
       agentId: "main",
       channel: "discord",
@@ -76,7 +76,6 @@ export function createRealtimePlaybackFixture(
       matchedBy: "default",
     },
     audio,
-    playbackQueue: Promise.resolve(),
     processingQueue: Promise.resolve(),
     conversations: new DiscordVoiceConversationQueue(),
     readAudioInputBudget: () => ({ enabled: false }),
@@ -184,7 +183,6 @@ export function createRealtimePlaybackFixture(
         closed = true;
         playback.close(preserveUnplayedSpeech);
         harness.close();
-        // The synthetic provider closes synchronously, including reentrant player callbacks.
         void bridge?.close();
         cancel.mockRestore();
       },

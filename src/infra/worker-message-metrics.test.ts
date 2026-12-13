@@ -11,7 +11,6 @@ import {
   type WorkerMessageDirection,
 } from "./worker-message-metrics.js";
 
-// Vitest runs this contract in a worker; model the Gateway's main endpoint.
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,

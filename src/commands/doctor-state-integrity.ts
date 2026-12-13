@@ -147,7 +147,6 @@ function dirPermissionHint(dir: string): string | null {
 function readGroupOrWorldAccessibleMode(targetPath: string): number | null {
   const linkStat = fs.lstatSync(targetPath);
   const isSymlink = linkStat.isSymbolicLink();
-  // Symlink permissions describe the link, not the target. Immutable stores cannot be repaired.
   const stat = isSymlink ? fs.statSync(targetPath) : linkStat;
   const resolvedPath = isSymlink ? fs.realpathSync(targetPath) : targetPath;
   return !resolvedPath.startsWith("/nix/store/") && (stat.mode & 0o077) !== 0 ? stat.mode : null;
@@ -227,8 +226,6 @@ function shouldRequireOAuthDir(cfg: OpenClawConfig, env: NodeJS.ProcessEnv): boo
   if ([...withPersistedAuth].some((channelId) => !withoutPersistedAuth.has(channelId))) {
     return true;
   }
-  // Legacy pairing allowlists lived under credentials/<channel>-allowFrom.json;
-  // only channels with an effective plugin owner need that directory's repair hint.
   for (const [channelId, channelCfg] of Object.entries(channels)) {
     const scopedChannelId = normalizeOptionalLowercaseString(channelId);
     if (!scopedChannelId || !withPersistedAuth.has(scopedChannelId)) {
@@ -293,10 +290,7 @@ export function detectStateIntegrityHealthIssues(
       if (mode !== null) {
         issues.push({ kind: "state-dir-too-open", path: stateDir, mode });
       }
-    } catch {
-      // Legacy noteStateIntegrity reports stat failures. Structured findings
-      // are limited to actionable state that can be inspected safely.
-    }
+    } catch {}
   }
 
   if (
@@ -309,9 +303,7 @@ export function detectStateIntegrityHealthIssues(
       if (mode !== null) {
         issues.push({ kind: "config-file-too-open", path: params.configPath, mode });
       }
-    } catch {
-      // See state-dir stat handling above.
-    }
+    } catch {}
   }
 
   if (stateDirExists) {
@@ -324,8 +316,6 @@ export function detectStateIntegrityHealthIssues(
           issues.push({ kind: "missing-runtime-dir", label, path: dir });
           continue;
         }
-        // Transcript-archive writers create session dirs lazily (session-accessor.sqlite-archive.ts),
-        // and readers tolerate ENOENT, so absence is healthy on fresh profiles.
         continue;
       }
       if (!canWriteDir(dir)) {
@@ -454,7 +444,6 @@ export function stateIntegrityIssueToRepairEffect(
   return issue satisfies never;
 }
 
-/** Emits state integrity warnings and applies selected runtime repairs. */
 export async function noteStateIntegrity(
   cfg: OpenClawConfig,
   prompter: Pick<DoctorPrompter, "confirmRuntimeRepair">,
@@ -674,7 +663,7 @@ export async function noteStateIntegrity(
     (left, right) =>
       left.agentId === compatibilityAgentId ? -1 : right.agentId === compatibilityAgentId ? 1 : 0,
   );
-  await preparePluginSessionStateDoctorScan({ cfg, env });
+  const pluginStateOwners = await preparePluginSessionStateDoctorScan({ cfg, env });
 
   const inspectAgentSessionIntegrity = async (
     target: SessionStoreTarget,
@@ -710,8 +699,18 @@ export async function noteStateIntegrity(
       mainKey: cfg.session?.mainKey,
       sessionScope: cfg.session?.scope,
     });
-    const sqlitePluginStateScanner = createPluginSessionStateDoctorScanner({ agentId, cfg, env });
-    const legacyPluginStateScanner = createPluginSessionStateDoctorScanner({ agentId, cfg, env });
+    const sqlitePluginStateScanner = createPluginSessionStateDoctorScanner({
+      agentId,
+      cfg,
+      env,
+      owners: pluginStateOwners,
+    });
+    const legacyPluginStateScanner = createPluginSessionStateDoctorScanner({
+      agentId,
+      cfg,
+      env,
+      owners: pluginStateOwners,
+    });
     let mainEntry: SessionEntry | undefined;
     const inspectMergedEntry = (sessionKey: string, entry: SessionEntry) => {
       if (sessionKey === mainKey) {
@@ -734,8 +733,6 @@ export async function noteStateIntegrity(
       inspectMergedEntry(sessionKey, entry);
     }
     const sessionPathOpts = resolveSessionFilePathOptions({ agentId, storePath });
-    // Session SQLite migration owns legacy transcript validation and archival.
-    // Repeating it here turns healthy pending imports into integrity warnings.
     if (sqliteEntryCount > 0 || legacyEntries.length > 0) {
       await runPluginSessionStateDoctorRepairs({
         scan: await sqlitePluginStateScanner.result(),
@@ -773,8 +770,6 @@ export async function noteStateIntegrity(
         changes,
       });
 
-      // SQLite-owned transcripts live in the agent DB after import.
-      // Do not require the archived legacy JSONL for those sessions.
       if (!heartbeatMainMoved && mainEntry?.sessionId && !sqliteSessionKeys.has(mainKey)) {
         const transcriptPath = resolveSessionFilePathCore(
           mainEntry.sessionId,
@@ -797,8 +792,6 @@ export async function noteStateIntegrity(
     }
   };
 
-  // A fixed store can map to several agent-owned SQLite targets but only one legacy JSON file.
-  // Scan that file once under the compatibility owner so full-store work is not repeated.
   const inspectedLegacyStores = new Set<string>();
   for (const target of sessionTargets) {
     if (
@@ -824,5 +817,3 @@ export async function noteStateIntegrity(
     note(changes.join("\n"), "Doctor changes");
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,4 +1,3 @@
-/** Tests Gemini CLI bundle-MCP system settings generation. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -130,6 +129,43 @@ describe("prepareCliBundleMcpConfig gemini", () => {
     } finally {
       await attempt.cleanup?.();
     }
+  });
+
+  it("does not restore the OpenClaw server that the selected Gemini settings removed", async () => {
+    const prepared = await prepareGemini({
+      config: { plugins: { enabled: false } },
+      additionalConfig: loopback(),
+    });
+    const dir = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-gemini-policy-");
+    const selectedPath = path.join(dir, "settings.json");
+    const selected = { tools: { core: [] }, mcp: { allowed: ["per-run-none"] }, mcpServers: {} };
+    await fs.writeFile(selectedPath, JSON.stringify(selected), "utf-8");
+    prepared.env = { ...prepared.env, GEMINI_CLI_SYSTEM_SETTINGS_PATH: selectedPath };
+    const attempt = await prepareCliBundleMcpCaptureAttempt({
+      preparedBackend: prepared,
+      captureKey: "attempt-123",
+    });
+
+    try {
+      expect(attempt.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH).not.toBe(selectedPath);
+      expect(await readSettings({ ...prepared, env: attempt.env })).toEqual(selected);
+    } finally {
+      await attempt.cleanup?.();
+    }
+  });
+
+  it("fails the attempt when the selected Gemini settings cannot be read", async () => {
+    const prepared = await prepareGemini({
+      config: { plugins: { enabled: false } },
+      additionalConfig: loopback(),
+    });
+    const dir = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-gemini-policy-");
+    const missingPath = path.join(dir, "missing.json");
+    prepared.env = { ...prepared.env, GEMINI_CLI_SYSTEM_SETTINGS_PATH: missingPath };
+
+    await expect(
+      prepareCliBundleMcpCaptureAttempt({ preparedBackend: prepared, captureKey: "attempt-123" }),
+    ).rejects.toThrow(missingPath);
   });
 
   it("preserves inherited Gemini auth selection in generated system settings", async () => {

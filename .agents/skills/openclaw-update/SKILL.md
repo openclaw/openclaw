@@ -1,6 +1,6 @@
 ---
 name: openclaw-update
-description: "Route routine updates of an existing local or remote OpenClaw Gateway to its installation owner, with automatic session recovery. Defer to deployment-specific skills when available."
+description: "Update an existing OpenClaw Gateway, including Linux systemd installations: identify the serving installation and follow its update owner. Use the deployment-specific workflow when present."
 ---
 
 # Update OpenClaw

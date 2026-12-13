@@ -12,6 +12,7 @@ import {
   hasConfiguredCommandOwners,
 } from "../commands/doctor-command-owner.js";
 import type { ChannelChoice } from "../commands/onboard-types.js";
+import { parseAccountQualifiedCommandOwner } from "../config/command-owner-selectors.js";
 import type { DmPolicy } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/session-key.js";
@@ -24,7 +25,6 @@ export function formatAccountLabel(accountId: string): string {
   return accountId === DEFAULT_ACCOUNT_ID ? "default (primary)" : accountId;
 }
 
-/** Separates the operator's administrative identity from channel chat access. */
 export async function maybeConfigureCommandOwner(params: {
   cfg: OpenClawConfig;
   channels: Array<{ id: ChannelChoice; label: string; accountId: string }>;
@@ -69,7 +69,11 @@ export async function maybeConfigureCommandOwner(params: {
           : undefined,
     })
   ).trim();
-  const owner = formatCommandOwnerFromChannelSender({ channel: channel.id, id });
+  const owner = formatCommandOwnerFromChannelSender({
+    channel: channel.id,
+    accountId: channel.accountId,
+    id,
+  });
   if (!owner) {
     return cfg;
   }
@@ -93,7 +97,7 @@ export async function maybeConfigureCommandOwner(params: {
     operatorProfile.onLink({
       channelId: channel.id,
       accountId: channel.accountId,
-      senderId: owner.slice(owner.indexOf(":") + 1),
+      senderId: parseAccountQualifiedCommandOwner(owner)!.senderId,
     });
   }
   return { ...cfg, commands: { ...cfg.commands, ownerAllowFrom: [owner] } };
@@ -193,7 +197,6 @@ export async function maybeConfigureDmPolicies(params: {
   let cfg = params.cfg;
   for (const policy of dmPolicies) {
     const accountId = accountIdsByChannel?.get(policy.channel);
-    // Multi-account channels can remap the policy keys for the selected account.
     const { policyKey, allowFromKey } = policy.resolveConfigKeys?.(cfg, accountId) ?? {
       policyKey: policy.policyKey,
       allowFromKey: policy.allowFromKey,

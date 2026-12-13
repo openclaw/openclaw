@@ -1,12 +1,10 @@
-/**
- * Session-owned browser tabs. Host-local durable ownership is canonical in
- * plugin SQLite; all other tabs remain process-local.
- */
 import {
   captureBrowserSessionTabAuthority,
   isBrowserStateRuntimeCurrent,
   type BrowserSessionTabAuthority,
 } from "../browser-runtime-state.js";
+import { BROWSER_TAB_UNREACHABLE_RETIRE_MS } from "./constants.js";
+import { BrowserControlUnavailableError } from "./errors.js";
 import {
   type CleanupKind,
   type CloseParams,
@@ -79,7 +77,6 @@ function selectStaleTrackedTabs(params: {
 
   for (const tab of params.tabs) {
     if (tab.kind === "durable" && tab.dashboard) {
-      // The dashboard lifetime reconciler owns these targets, including pending closes.
       continue;
     }
     const observedAt =
@@ -95,8 +92,6 @@ function selectStaleTrackedTabs(params: {
       tab.cleanupKind === "sweep" &&
       observedAt !== undefined &&
       observedAt >= (tab.cleanupRequestedAt ?? 0);
-    // A prior lifecycle failure remains mandatory even when normal periodic
-    // sweeps exclude that terminated session.
     if (tab.kind === "durable" && tab.cleanupAttemptToken && !activitySupersedesSweep) {
       if (tab.cleanupKind === "lifecycle" || isActiveDurable || isUnambiguousNative) {
         selected.set(trackedTabIdentity(tab), tab);
@@ -106,9 +101,6 @@ function selectStaleTrackedTabs(params: {
     if (params.sessionFilter && !params.sessionFilter(tab.sessionKey)) {
       continue;
     }
-    // Process-scoped handles and ambiguous native ids cannot prove which durable
-    // row was used after restart. Lifecycle cleanup can still verify ownership,
-    // but an idle sweep must wait for safe process-local activity evidence.
     if (
       tab.kind === "durable" &&
       !isActiveDurable &&
@@ -165,6 +157,7 @@ async function performVolatileCleanup(
   candidate: VolatileTab,
   params: CloseParams,
   cleanupKind: CleanupKind,
+  now: number,
 ): Promise<number> {
   const inFlight = volatileTabCleanupByTarget();
   const targetKey = volatileSessionTabTargetKey(candidate);
@@ -182,7 +175,6 @@ async function performVolatileCleanup(
   };
   for (let existing = inFlight.get(targetKey); existing; existing = inFlight.get(targetKey)) {
     const result = await existing;
-    // Activity cancels a sweep, but not lifecycle cleanup of the same registration.
     if (cleanupKind !== "lifecycle" || !result.cancelledByActivity || !resolveCurrent()) {
       return 0;
     }
@@ -244,6 +236,24 @@ async function performVolatileCleanup(
         return outcome.status === "closed" ? 1 : 0;
       }
     } catch (error) {
+      if (
+        tab.route.kind === "browser-control" &&
+        tab.route.baseUrl &&
+        error instanceof BrowserControlUnavailableError
+      ) {
+        const current = resolveCurrent();
+        if (current && now - current.lastUsedAt >= BROWSER_TAB_UNREACHABLE_RETIRE_MS) {
+          deleteVolatileRegistrations([current]);
+          params.onWarn?.(
+            `retired unreachable tracked browser tab ${tab.targetId}: browser control unavailable`,
+          );
+        } else if (current) {
+          params.onWarn?.(
+            `deferred tracked browser tab ${tab.targetId}: browser control unavailable`,
+          );
+        }
+        return 0;
+      }
       if (closeTab && tab.route.kind === "browser-control" && isIgnorableTabCloseError(error)) {
         deleteVolatileRegistrations(registrations);
         return 0;
@@ -273,7 +283,7 @@ async function closeTrackedTabs(
     closed +=
       tab.kind === "durable"
         ? await closeDurableTab(tab, params, now, params.cleanupKind)
-        : await performVolatileCleanup(tab, params, params.cleanupKind);
+        : await performVolatileCleanup(tab, params, params.cleanupKind, now);
   }
   return closed;
 }
@@ -282,8 +292,6 @@ async function withTrackedTabCleanup<T>(
   authority: BrowserSessionTabAuthority,
   cleanup: () => Promise<T>,
 ): Promise<T> {
-  // Whole cleanup lifetimes remain drainable without becoming dependencies of
-  // their nested per-tab or dashboard admissions.
   return authority.runtime
     ? await withBrowserSessionTabOperation(Symbol("cleanup"), authority, cleanup)
     : await cleanup();
@@ -336,7 +344,6 @@ export async function closeTrackedBrowserTabsForSessions(
     if (params.isCurrent?.() === false) {
       return 0;
     }
-    // Without durable state, preserve immediate dispatch of the captured registration.
     const { dashboardClosed, durable } = params.authority.runtime
       ? await prepareTrackedTabCleanup({ ...params, sessionKeys: [...sessionKeys] })
       : { dashboardClosed: 0, durable: [] };
@@ -358,7 +365,6 @@ export async function closeTrackedBrowserTabsForSessions(
   });
 }
 
-/** Closes and untracks stale, pending, or excess browser tabs. */
 export async function sweepTrackedBrowserTabs(
   input: CloseParams & {
     now?: number;
@@ -403,7 +409,6 @@ export async function sweepTrackedBrowserTabs(
   });
 }
 
-/** Browser dashboard lifetime changes reuse fingerprinted cleanup and its claim owner. */
 export async function closeBrowserDashboardTabs(
   tabs: Array<BrowserSessionTabRecord & { storageKey: string }>,
   params: CloseParams = {},

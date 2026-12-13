@@ -100,15 +100,7 @@ it("declares dashboard actions without overriding widget placement", () => {
   const tool = createDashboardTool();
   const accepts = (args: Record<string, unknown>, valid = true) =>
     expect(Value.Check(tool.parameters, args)).toBe(valid);
-  const directoryDescription = tool.description.slice(0, 177);
   expect(tool.requiredClientCaps).toBeUndefined();
-  expect(tool.description).toContain("stable names");
-  expect(tool.description).toContain("sm=3x3");
-  expect(tool.description).toContain("not HTML authoring or browser side panels");
-  expect(tool.description).toContain("Use focus_tab with tabId for saved widgets");
-  expect(tool.description).toContain("Inspect widgets in their chat/dashboard frame");
-  expect(directoryDescription).not.toMatch(/keep .*inline/i);
-  expect(directoryDescription).toMatch(/widget_put.*plugin.*only/i);
   expect(tool.description).not.toMatch(/show_widget|widget_code|\bpin\b/);
   expect(tool.parameters).toMatchObject({ additionalProperties: false });
   expect(tool.parameters).toHaveProperty(

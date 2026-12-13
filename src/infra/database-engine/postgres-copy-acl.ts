@@ -1,8 +1,6 @@
 import type { Client } from "pg";
 import { DatabasePortDataError } from "./postgres-store-metadata.js";
 
-// NULL ACLs mean built-in owner privileges, not an empty set. Column and
-// schema-local default ACLs instead start empty; global defaults stay in place.
 function objects(namespace: string) {
   return `
     SELECT 'SCHEMA' AS kind, '' AS name, '' AS column_name, n.nspowner AS owner,
@@ -45,7 +43,6 @@ function snapshot(namespace: string) {
       ORDER BY o.kind, o.name, o.column_name, o.owner), '[]'::jsonb) FROM objects o`;
 }
 
-/** Read-only admission; the transaction checks the live catalog again when it copies. */
 export async function preflightPostgresCopyAcl(client: Client, namespace: string) {
   const result = await client.query<{ reason: string }>(
     `WITH objects AS (${objects("$1")}), required_roles AS (
@@ -79,12 +76,9 @@ export async function preflightPostgresCopyAcl(client: Client, namespace: string
   }
 }
 
-/** Only the writable c2 clone attaches this SQL, never a frozen backup capture. */
 export function postgresCopyAclSql(client: Client, source: string, destination: string) {
   const sourceName = client.escapeLiteral(source);
   const destinationName = client.escapeLiteral(destination);
-  // SET ROLE makes PostgreSQL record the original grantor, not the carrier role.
-  // Rebuild grants from their dependency graph; never retry a partially granted ACL.
   const body = `DECLARE
     original_role text := current_user;
     source_acl jsonb;

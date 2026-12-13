@@ -280,6 +280,13 @@ export type PluginStateRegisterEntryParams = {
   createdAtMs?: number;
 };
 
+export type PluginStateNamespaceReplacement = Omit<
+  PluginStateRegisterEntryParams,
+  "createdAtMs" | "key" | "valueJson" | "ttlMs"
+> & {
+  entries: readonly Pick<PluginStateRegisterEntryParams, "key" | "valueJson" | "ttlMs">[];
+};
+
 /** The caller owns the write transaction, including expiry cleanup and quota eviction. */
 export function registerPluginStateEntry(
   store: PluginStateDatabase,

@@ -77,6 +77,33 @@ describe("npm project install env", () => {
     expect(createNpmFreshnessBypassArgs({}, FROZEN_NOW)).toEqual(["--min-release-age=0"]);
   });
 
+  it("resolves global config from the explicitly selected npm working directory", async () => {
+    await withTempDir("openclaw-npm-config-", async (dir) => {
+      const home = path.join(dir, "home");
+      const callerDir = path.join(dir, "caller");
+      const npmRoot = path.join(dir, "npm-root");
+      for (const entry of [home, callerDir, npmRoot]) {
+        fsSync.mkdirSync(entry);
+        fsSync.writeFileSync(path.join(entry, "package.json"), "{}");
+      }
+      const callerGlobalConfig = path.join(dir, "caller-global-npmrc");
+      writePolicy(callerGlobalConfig);
+      fsSync.writeFileSync(path.join(callerDir, ".npmrc"), `globalconfig=${callerGlobalConfig}\n`);
+      const callerCwd = process.cwd();
+      process.chdir(callerDir);
+      try {
+        expect(
+          createNpmFreshnessBypassArgs({ HOME: home }, FROZEN_NOW, { npmConfigCwd: npmRoot }),
+        ).toEqual(["--min-release-age=0"]);
+        expect(
+          createNpmFreshnessBypassArgs({ HOME: home }, FROZEN_NOW, { npmConfigCwd: callerDir }),
+        ).toEqual(BEFORE_ARGS);
+      } finally {
+        process.chdir(callerCwd);
+      }
+    });
+  });
+
   it.each([
     ["user", "~/.npmrc"],
     ["user", "${HOME}/.npmrc"],

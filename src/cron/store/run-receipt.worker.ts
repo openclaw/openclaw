@@ -19,8 +19,6 @@ export function bindCronRunReceiptExecutionInWorker(
 ): boolean {
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      // A callback delayed past receipt pruning may leave an orphan diagnostic link;
-      // this metadata never grants execution or delivery authority.
       if (!prepareCronRunReceiptWriteSchema(db).executionOwnerLifecycleBindings) {
         ensureExecutionOwnerLifecycleBindingSchema(db);
       }

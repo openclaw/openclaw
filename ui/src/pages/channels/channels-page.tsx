@@ -1,5 +1,7 @@
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { action, createMemo, createOptimisticStore, createSignal, onSettled } from "solid-js";
 import type { ChannelsPairingListResult, ChannelsPairingRequest } from "../../api/types.ts";
+import { openAgentMainChat, openDefaultAgentMainChat } from "../../app/agent-main-chat.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorAdminAccess, hasOperatorPairingAccess } from "../../app/operator-access.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
@@ -46,6 +48,7 @@ import {
 import { createChannelPluginPresentation } from "./plugin-presentation-loader.ts";
 import { ChannelsView, resolveChannelLabel, resolveChannelOrder } from "./view.tsx";
 import type { ChannelPairingPrompt, ChannelSaveFeedback, ChannelsProps } from "./view.types.ts";
+import { createWhatsAppSetupActions } from "./whatsapp-setup.tsx";
 import { createChannelSetup } from "./wizard-setup.ts";
 
 registerRouteSubtitlesEnglish();
@@ -67,7 +70,6 @@ export function ChannelsPage() {
   const [pairingChannelFilter, setPairingChannelFilter] = createSignal<string | null>(null);
   const [pairingAccountFilter, setPairingAccountFilter] = createSignal<string | null>(null);
   const [pairingNotice, setPairingNotice] = createSignal<string | null>(null);
-  // Prompt identity admits asynchronous mutations before Solid flushes.
   const operations: {
     prompt: ChannelPairingPrompt | null;
   } = { prompt: null };
@@ -87,7 +89,6 @@ export function ChannelsPage() {
   const people = projectPairingPeople(context.gateway);
   const settings = projectSource(context.theme, {
     read: () => loadSettings().showAdvancedSettings === true,
-    // The projection owns theme observation for the persisted advanced-settings preference.
     subscribe: (theme, notify) => theme?.subscribe(notify) ?? (() => {}),
     equality: "revision",
   });
@@ -109,7 +110,10 @@ export function ChannelsPage() {
       retireMutation("wizard");
       retireMutation("whatsapp");
     },
-    startWhatsApp,
+    startWhatsApp: (force, accountId): Promise<void> =>
+      whatsapp.controls.onWhatsAppStart(force, accountId),
+    openChat: (agentId) =>
+      agentId ? openAgentMainChat(context, agentId) : openDefaultAgentMainChat(context),
   });
 
   let schemaLoadStarted = false;
@@ -120,7 +124,6 @@ export function ChannelsPage() {
     getGateway: () => context.gateway,
     onSnapshot: handleGatewaySnapshot,
   });
-  // Presents admitted work without changing its owner's write or settlement policy.
   const epoch = createMemo(() => {
     gatewayProjection.read();
     return connection.epoch;
@@ -141,24 +144,23 @@ export function ChannelsPage() {
     whatsapp: Promise.withResolvers<void>(),
     wizard: Promise.withResolvers<void>(),
   };
-  const isCurrent = (view: ReturnType<typeof presentation>) =>
-    active && view.epoch === connection.epoch;
+  const isCurrent = (capturedEpoch: number) => active && capturedEpoch === connection.epoch;
   const present = action(function* (
     view: ReturnType<typeof presentation>,
     kind: ChannelMutation,
     pending: Promise<unknown>,
     retired: Promise<void>,
+    failureEpoch: number,
   ) {
     try {
-      if (isCurrent(view)) {
+      if (isCurrent(view.epoch)) {
         view.setBusy((busy) => {
           busy[kind] = true;
         });
       }
-      // Leaving the presentation never cancels an already admitted write.
       yield Promise.race([pending, retired]);
     } catch (error) {
-      if (isCurrent(view)) {
+      if (isCurrent(failureEpoch)) {
         showToast({ severity: "error", message: formatUiError(error) });
       }
     }
@@ -174,11 +176,11 @@ export function ChannelsPage() {
   async function runMutation(kind: ChannelMutation, pending: Promise<unknown>) {
     const view = presentation();
     const retired = lifetimes[kind].promise;
-    // Let owner publication and any newly opened modal mount before joining the action.
+    const failureEpoch = kind === "wizard" ? connection.epoch : view.epoch;
     await new Promise<void>((resolve) => {
       onSettled(resolve);
     });
-    return present(view, kind, pending, retired);
+    return present(view, kind, pending, retired, failureEpoch);
   }
 
   function handleGatewaySnapshot(change: GatewayPageChange) {
@@ -223,6 +225,7 @@ export function ChannelsPage() {
       pairingPoll.stop();
     }
     if (snapshot.phase === "connected" && snapshot.client) {
+      whatsapp.resume(change, adminAccess);
       if (!initial) {
         ensureInitialData();
       }
@@ -279,7 +282,7 @@ export function ChannelsPage() {
       snapshot.phase === "connected" &&
       hasOperatorPairingAccess(snapshot.hello?.auth ?? null)
     ) {
-      void channelCapability.refreshPairing();
+      void channelCapability.refreshPairing({ background: true });
     }
   }
 
@@ -292,7 +295,6 @@ export function ChannelsPage() {
     return Boolean(channelCapability.state.configEdits[channelId]);
   }
 
-  /** The one place these edits reach the config. Returns whether nothing is left unsaved. */
   async function saveChannelConfig(
     channelId: string,
     onSaved?: () => void,
@@ -316,14 +318,11 @@ export function ChannelsPage() {
       .patchFromSnapshot((snapshot) => {
         conflicts = findChannelConfigConflicts(bases, snapshot);
         if (conflicts.length > 0) {
-          // Lists go out whole and removed keys as deletions, so writing over a field that
-          // changed elsewhere would silently drop that change. Nothing is written.
           return { options: { raw: {}, note: "", canDispatch: () => false } };
         }
         const built = buildChannelConfigPatch({
           base: resolveChannelConfigValue(snapshot, channelId),
           channelId,
-          // A reference that arrived while editing is never written over, nor a secret emptied.
           edits: keptChannelEdits(config, channelId, snapshot, edits),
           schema: config.configSchema,
         });
@@ -341,7 +340,7 @@ export function ChannelsPage() {
       })
       .finally(() => setSavingChannel(null));
     if (patched) {
-      await finishChannelSave(channelId, edits, onSaved);
+      finishChannelSave(channelId, edits, onSaved);
       return true;
     }
     if (conflicts.length > 0) {
@@ -349,8 +348,6 @@ export function ChannelsPage() {
       return false;
     }
     if (client && !isCurrentConfigConnection(config, client, configEpoch)) {
-      // A dropped connection settles the request without an answer; only a fresh read says
-      // whether the write landed.
       if (sent) {
         interruptedSave = { channelId, edits };
         setSaveFeedback({ channelId, kind: "interrupted" });
@@ -361,8 +358,6 @@ export function ChannelsPage() {
       return false;
     }
     if (retry && config.configAutoSaveStatus === "conflict" && !config.configFormDirty) {
-      // The file moved on before this page heard of it. Re-read it; Save goes ahead only if
-      // none of the edited fields changed.
       await context.runtimeConfig.discardDraft({ reloadOnly: true });
       return saveChannelConfig(channelId, onSaved, false);
     }
@@ -372,7 +367,7 @@ export function ChannelsPage() {
     return false;
   }
 
-  async function finishChannelSave(
+  function finishChannelSave(
     channelId: string,
     edits: readonly ChannelConfigEdit[],
     onSaved?: () => void,
@@ -382,10 +377,9 @@ export function ChannelsPage() {
       setSavedChannel(channelId);
       onSaved?.();
     }
-    await channelCapability.refresh(true);
+    channelCapability.invalidateStatus();
   }
 
-  /** Once reconnected, a fresh read decides how an interrupted Save ended. */
   async function confirmInterruptedSave() {
     const pending = interruptedSave;
     if (!pending || !active || context.gateway.snapshot.phase !== "connected") {
@@ -397,12 +391,10 @@ export function ChannelsPage() {
     const previous = config.configSnapshot;
     await context.runtimeConfig.refresh();
     if (config.configSnapshot === previous || !config.connected) {
-      // The read failed; the next reconnect tries again.
       interruptedSave ??= pending;
       return;
     }
     const saved = resolveEditableSnapshotConfig(config.configSnapshot);
-    // Edited or discarded meanwhile: a later Save or Discard reports instead.
     if (!active || !saved || channelCapability.state.configEdits[channelId] !== edits) {
       return;
     }
@@ -415,11 +407,10 @@ export function ChannelsPage() {
       }) === null;
     setSaveFeedback(landed ? null : { channelId, kind: "notSaved" });
     if (landed) {
-      await finishChannelSave(channelId, edits);
+      finishChannelSave(channelId, edits);
     }
   }
 
-  /** Overwrite keeps the edits to fields changed elsewhere; Reload takes the newer values. */
   function resolveConfigConflict(channelId: string, choice: "keep" | "latest") {
     const edits = channelCapability.state.configEdits[channelId] ?? [];
     const bases = channelCapability.state.configEditBases[channelId] ?? [];
@@ -456,8 +447,6 @@ export function ChannelsPage() {
     setSavedChannel(null);
     setSaveFeedback(null);
     onDiscarded?.();
-    // Config changes elsewhere already refresh the form; a re-read is only left to clear what a
-    // rejected Save reported. Other pages' unsaved edits in the shared draft would not survive it.
     const config = context.runtimeConfig.state;
     if (config.lastError && !config.configFormDirty) {
       await context.runtimeConfig.discardDraft({ reloadOnly: true });
@@ -482,7 +471,6 @@ export function ChannelsPage() {
     setSelectedChannel(null);
   }
 
-  /** Setup reloads config when it finishes, so resolve every channel’s edits first. */
   async function startChannelSetup(channelId: string | null) {
     const open = selectedChannel();
     const edited = Object.keys(channelCapability.state.configEdits).toSorted(
@@ -517,7 +505,6 @@ export function ChannelsPage() {
             }),
       actionLabel: t("channels.config.review"),
       onAction: () => {
-        // One channel reopens with its edits; several return to the list, where each row says so.
         if (only !== undefined) {
           channelCapability.requestConfigReview(only);
         }
@@ -597,42 +584,62 @@ export function ChannelsPage() {
       accountId: prompt.request.accountId,
       requestId: prompt.request.requestId,
     };
-    if (prompt.kind === "dismiss") {
-      const dismissed = await channelCapability.dismissPairing(target);
-      if (dismissed && operations.prompt === prompt) {
-        updateOperations({ prompt: null });
-        setPairingNotice(t("channels.pairing.dismissedNotice"));
+    try {
+      if (prompt.kind === "dismiss") {
+        const dismissed = await channelCapability.dismissPairing(target);
+        if (dismissed && operations.prompt === prompt) {
+          updateOperations({ prompt: null });
+          setPairingNotice(t("channels.pairing.dismissedNotice"));
+        }
+        return;
       }
-      return;
+
+      const linked = prompt.linkProfileId
+        ? pairingLinkLabel(people.read(), prompt.linkProfileId)
+        : "";
+      const result = await channelCapability.approvePairing({
+        ...target,
+        notify: prompt.notify,
+        bootstrapCommandOwner: prompt.bootstrapCommandOwner,
+        ...(prompt.linkProfileId ? { linkProfileId: prompt.linkProfileId } : {}),
+      });
+      if (result && operations.prompt === prompt) {
+        updateOperations({ prompt: null });
+        setPairingNotice(formatPairingApprovalNotice(result, linked));
+      }
+    } catch (error) {
+      if (!active || operations.prompt?.request !== prompt.request) {
+        return;
+      }
+      const responseCode = isGatewayProtocolResponseError(error) ? error.gatewayCode : undefined;
+      const forbidden = responseCode === ErrorCodes.FORBIDDEN;
+      const rejected = forbidden || responseCode === ErrorCodes.INVALID_REQUEST;
+      showToast({
+        severity: "error",
+        message: t(
+          prompt.kind === "approve"
+            ? rejected
+              ? "channels.pairing.approveFailed"
+              : "channels.pairing.approveUnconfirmed"
+            : rejected
+              ? "channels.pairing.dismissFailed"
+              : "channels.pairing.dismissUnconfirmed",
+        ),
+        description: t(
+          forbidden
+            ? "channels.pairing.permissionDeniedNextStep"
+            : "channels.pairing.checkRequestBeforeRetry",
+        ),
+      });
     }
-
-    const linked = prompt.linkProfileId
-      ? pairingLinkLabel(people.read(), prompt.linkProfileId)
-      : "";
-    const result = await channelCapability.approvePairing({
-      ...target,
-      notify: prompt.notify,
-      bootstrapCommandOwner: prompt.bootstrapCommandOwner,
-      ...(prompt.linkProfileId ? { linkProfileId: prompt.linkProfileId } : {}),
-    });
-    if (!result || operations.prompt !== prompt) {
-      return;
-    }
-    updateOperations({ prompt: null });
-    setPairingNotice(formatPairingApprovalNotice(result, linked));
   }
 
-  function presentWhatsApp(pending: Promise<void>) {
-    void runMutation("whatsapp", pending).then(() => {
-      // Plugin views receive imperative snapshots, including the settled saving flag.
-      onSettled(() => pluginPresentation.details.sync());
-    });
-    return pending;
-  }
-
-  function startWhatsApp(force: boolean, accountId = wizardHost.whatsappAccountId()) {
-    return presentWhatsApp(channelCapability.startWhatsApp(force, accountId));
-  }
+  const whatsapp = createWhatsAppSetupActions(
+    channelCapability,
+    () => wizardHost,
+    (pending) => runMutation("whatsapp", pending),
+    () => pluginPresentation.details.sync(),
+  );
 
   function viewProps(): ChannelsProps {
     operationState.read();
@@ -654,7 +661,6 @@ export function ChannelsPage() {
       pairingNotice: pairingNotice(),
       canManagePairing,
       canAdmin,
-      // Only an administrator approving a request reads the people directory.
       pairingLinkTargets:
         canAdmin && operations.prompt?.kind === "approve"
           ? readPairingLinkTargets(people.read(), context.gateway.snapshot.selfUser?.id)
@@ -683,10 +689,7 @@ export function ChannelsPage() {
         updateOperations({ prompt: null });
       },
       onPairingPromptConfirm: () => void runMutation("pairing", confirmPairingPrompt()),
-      onWhatsAppStart: startWhatsApp,
-      onWhatsAppWait: () =>
-        presentWhatsApp(channelCapability.waitWhatsApp(wizardHost.whatsappAccountId())),
-      onWhatsAppLogout: (accountId) => presentWhatsApp(channelCapability.logoutWhatsApp(accountId)),
+      ...whatsapp.controls,
       onShowAdvancedSettings: setShowAdvancedSettings,
       onConfigPatch: (channelId, path, value) => {
         setSavedChannel(null);
@@ -700,9 +703,7 @@ export function ChannelsPage() {
       onConfigConflict: resolveConfigConflict,
     };
   }
-  // The application owns these services for this mounted page's lifetime.
   onSettled(() => {
-    // Gateway receipts retire plugin operations and pairing prompts synchronously.
     connection.connect();
     void context.runtimeConfig.ensureLoaded().catch(() => undefined);
     const applyChannels = () => {
@@ -714,18 +715,15 @@ export function ChannelsPage() {
       reconcilePairingFilter(channelCapability.state.pairingSnapshot);
       pluginPresentation.ensure(context.gateway.snapshot.client);
     };
-    // Channel receipts reconcile pairing selections and start presentation loads as channel identities arrive.
     const stopChannels = channelsProjection.subscribe(applyChannels);
     applyChannels();
     const applyConfig = () => {
       pluginPresentation.details.sync();
       ensureInitialData();
     };
-    // Configuration completion receipts drive the initial channel and schema loading state machine.
     const stopConfig = configProjection.subscribe(applyConfig);
     applyConfig();
     let location = context.router.getState().location;
-    // Navigation intent releases presentation before Solid parks the departing page.
     const stopNavigation = context.router.subscribe((state) => {
       if (state.location !== location) {
         setSelectedChannel((open) => linkedChannel(context, state.location, location, open));

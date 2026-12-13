@@ -145,7 +145,6 @@ function resolveLegacyProviderApiKeyCandidatesFromConfigAndStore(
     method: "resolveApiKeyFromConfigAndStore",
     replacement: "resolveApiKeyCandidatesFromConfigAndStore",
   });
-  // Only the deprecated synchronous plugin callback loads credentials here.
   if (params.state.allowAuthProfileStore && !params.state.store) {
     params.state.store = ensureAuthProfileStore(params.state.agentDir, {
       allowKeychainPrompt: false,
@@ -186,8 +185,6 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
     }
     let resolved: Awaited<ReturnType<typeof resolveApiKeyForProfile>>;
     try {
-      // Candidate classification must see SecretRef-backed values too; reading
-      // profile fields directly would silently skip the secure storage path.
       resolved = await resolveApiKeyForProfile({
         cfg: params.state.cfg,
         store,
@@ -197,7 +194,6 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
       params.state.signal?.throwIfAborted();
     } catch {
       params.state.signal?.throwIfAborted();
-      // Preserve the remaining credential candidates when one SecretRef fails.
       continue;
     }
     const value = normalizeSecretInput(resolved?.apiKey);
@@ -237,10 +233,8 @@ function isUsageProviderManifestEligible(params: {
   });
 }
 
-/** Runtime and model-ref provider ids that config routes agent turns through. */
 function collectConfiguredCliRuntimeIds(cfg: OpenClawConfig): ReadonlySet<string> {
   const ids = new Set(normalizeProviderIds(collectConfiguredAgentHarnessRuntimes(cfg)));
-  // Legacy `<backend>/<model>` refs select the backend by provider prefix.
   for (const ref of collectConfiguredModelRefValues(cfg)) {
     const parsed = parseModelCatalogRef(ref);
     if (parsed) {
@@ -273,8 +267,6 @@ async function resolveOAuthToken(params: {
     }
     try {
       const resolved = await resolveApiKeyForProfile({
-        // Reuse the already-resolved config snapshot for token/ref resolution so
-        // usage snapshots don't trigger a second ambient getRuntimeConfig() call.
         cfg: params.state.cfg,
         store,
         profileId,
@@ -297,17 +289,12 @@ async function resolveOAuthToken(params: {
           ? { authFlow: credential.authFlow }
           : {}),
         accountId: cred.type === "oauth" ? cred.accountId : undefined,
-        // Plan metadata is captured at external CLI sync time; runtime usage
-        // fetches must not re-read CLI keychains, so the stored profile is the
-        // only prompt-free source for plan labels.
         ...(cred.type === "oauth" && cred.subscriptionType
           ? { subscriptionType: cred.subscriptionType }
           : {}),
         ...(cred.type === "oauth" && cred.rateLimitTier
           ? { rateLimitTier: cred.rateLimitTier }
           : {}),
-        // Token credentials carry an email too; oauth-only gating would drop
-        // identity for static bearer profiles whose tokens expose no claims.
         ...(cred.email ? { email: cred.email } : {}),
       };
     } catch {
@@ -344,11 +331,6 @@ export async function resolveProviderAuths(params: {
     getStore: params.getStore,
     store: params.store,
   };
-  // Credential-source gate (#69479): resolving plugin usage auth imports the
-  // provider plugin's runtime, so a provider with no config/env/profile-store
-  // credential source must be skipped before that import — otherwise every
-  // usage read cold-loads plugin runtime just to learn there is nothing to auth.
-  // A caller-prepared store is itself the source; only probe disk without one.
   const hasAuthProfileStoreSource =
     params.store !== undefined ||
     params.getStore !== undefined ||
@@ -362,8 +344,6 @@ export async function resolveProviderAuths(params: {
       const directCredentialState = { ...stateBase, allowAuthProfileStore: false };
       const providerIds = new Set(normalizeProviderIds([provider]));
       const providerIdSet = new Set(providerIds);
-      // A configured CLI backend owns its login outside OpenClaw, so it is a
-      // credential source for its plugin's usage hook even with no env or profile.
       const configuredCliBackends: string[] = [];
       try {
         const snapshot = loadManifestMetadataSnapshot({
@@ -389,10 +369,7 @@ export async function resolveProviderAuths(params: {
             configuredCliBackends.push(...cliBackendIds.filter((id) => configured.has(id)));
           }
         }
-      } catch {
-        // Credential-source checks are an optimization gate; preserve usage fallback
-        // behavior if manifest discovery is unavailable in a constrained environment.
-      }
+      } catch {}
       const credentialProviderIds = [...providerIds];
       let hasDirectCredentialSource = Boolean(
         resolveProviderApiKeyFromConfig({
@@ -460,13 +437,7 @@ export async function resolveProviderAuths(params: {
           if (
             profileIds.some((profileId) => {
               const cred = store.profiles[profileId];
-              return (
-                cred?.type === "oauth" ||
-                cred?.type === "token" ||
-                // A provider hook may route an API key to a separate billing endpoint
-                // even when generic usage fallback for the provider stays OAuth-only.
-                cred?.type === "api_key"
-              );
+              return cred?.type === "oauth" || cred?.type === "token" || cred?.type === "api_key";
             })
           ) {
             allowAuthProfileStore = true;
@@ -479,7 +450,6 @@ export async function resolveProviderAuths(params: {
         allowAuthProfileStore,
       };
       if (allowAuthProfileStore || configuredCliBackends.length > 0) {
-        // Legacy callbacks are synchronous, so capture the caller-owned store before invocation.
         if (state.getStore) {
           await resolveUsageAuthStore(state);
         }
@@ -495,8 +465,6 @@ export async function resolveProviderAuths(params: {
             provider,
             configuredCliBackends,
             requiredAuthProfileId: state.requiredAuthProfileId,
-            // Provider-owned hooks may route API keys to a different billing endpoint
-            // even when generic fallback for this usage provider remains OAuth-only.
             resolveApiKeyFromConfigAndStore: (options) =>
               resolveLegacyProviderApiKeyCandidatesFromConfigAndStore({
                 state,

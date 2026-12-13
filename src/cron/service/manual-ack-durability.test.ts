@@ -47,7 +47,6 @@ async function admissionFixture(id: string, count: number, command = false) {
     name: command ? `manual-blocker-${index}` : job.name,
   }));
   await saveCronStore(storePath, { version: 1, jobs: [...blockers, job] });
-  // No spare memory, so the blockers fill exactly the default run slots.
   mockCronAvailableMemory(0);
   return { storePath, job, blockers };
 }

@@ -525,6 +525,23 @@ struct DashboardNativeBrowserHostTests {
         #expect(fixture.host.state.tabs.map(\.id) == ["mac-original", "mac-retry", "mac-blank-one", "mac-blank-two"])
     }
 
+    @Test func `media handoff leaves the reading tab and its original link available`() throws {
+        let fixture = self.fixture()
+        defer { fixture.host.dispose() }
+        let link = try #require(URL(string: "http://127.0.0.1:1/attachment"))
+        let media = try #require(URL(string: "http://127.0.0.1:1/video.mp4"))
+        try fixture.host.open(tabId: "mac-video", url: link, sessionKey: "")
+        let webView = try #require(fixture.host.webView(for: "mac-video"))
+        let browser = try #require(fixture.host.browserTab(for: webView))
+        fixture.host.navigationWillStart(media, in: webView)
+        fixture.host.navigationDidFail(nil, for: webView, error: NSError(domain: "WebKitErrorDomain", code: 204))
+        #expect(browser.failureView == nil)
+        #expect(try fixture.host.open(tabId: "mac-reopen", url: link, sessionKey: "") == "mac-video")
+
+        fixture.host.navigationDidFail(nil, for: webView, error: NSError(domain: "WebKitErrorDomain", code: 201))
+        #expect(browser.failureView != nil)
+    }
+
     @Test func `reading links and their redirect aliases are reused only within their session`() throws {
         let fixture = self.fixture()
         defer { fixture.host.dispose() }

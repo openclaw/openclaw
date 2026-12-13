@@ -22,11 +22,6 @@ export function panelToggleSessionKey(event: Event): string | undefined {
     : undefined;
 }
 
-/**
- * The application shell exists before a session pane finishes mounting. Keep
- * the newest panel intent (all reader opens in FIFO order) so early commands reach the pane rather
- * than disappearing during route startup.
- */
 export function rememberSessionPanelToggle(slot: SessionPanelToggleSlot, event: Event): void {
   const now = Date.now();
   for (const [key, queue] of pendingToggles) {
@@ -48,7 +43,6 @@ export function rememberSessionPanelToggle(slot: SessionPanelToggleSlot, event: 
   pendingToggles.set(key, queue);
 }
 
-/** Clear an intent that the active pane already handled directly. */
 export function clearSessionPanelToggle(slot: SessionPanelToggleSlot, event: Event): void {
   const key = toggleKey(
     slot,
@@ -63,7 +57,6 @@ export function clearSessionPanelToggle(slot: SessionPanelToggleSlot, event: Eve
   }
 }
 
-/** Claim an intent only after a mounted pane becomes its active owner. */
 export function takeSessionPanelToggle(
   slot: SessionPanelToggleSlot,
   sessionKey?: string,

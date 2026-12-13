@@ -1,4 +1,3 @@
-/** Shared ACP translator bridge request/event fixtures and assertions. */
 import type {
   LoadSessionRequest,
   NewSessionRequest,
@@ -102,7 +101,7 @@ export function expectConfigOption(options: unknown, id: string, fields: Record<
   }
 }
 
-export function sessionUpdatePayloads(source: MockCallSource, updateType?: string) {
+function sessionUpdatePayloads(source: MockCallSource, updateType?: string) {
   const payloads = source.mock.calls.map((call, index) => {
     const envelope = requireAcpObject(call[0], `session update envelope ${index}`);
     return {

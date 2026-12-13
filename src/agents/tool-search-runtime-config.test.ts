@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveAgentToolSurfacePlan } from "./tool-surface-plan.js";
+import { resolveAgentToolSurfacePlan } from "./tool-surface-model-plan.js";
 
 const secretMarker = () => ({ source: "exec", provider: "example", id: "example/value" });
 const pluginConfig = (marker: unknown) => ({

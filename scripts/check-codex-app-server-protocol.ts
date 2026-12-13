@@ -219,6 +219,7 @@ import type {
   CodexAppServerRequestResult,
   CodexDynamicToolSpec,
   CodexDynamicToolCallParams,
+  CodexDynamicToolCallResponse,
   CodexErrorNotification,
   CodexGetAccountResponse,
   CodexModelListResponse,
@@ -244,6 +245,7 @@ import type { ConfigEdit } from ${JSON.stringify(generatedImport("v2/ConfigEdit.
 import type { ConfigValueWriteParams } from ${JSON.stringify(generatedImport("v2/ConfigValueWriteParams.ts"))};
 import type { ConfigWriteResponse } from ${JSON.stringify(generatedImport("v2/ConfigWriteResponse.ts"))};
 import type { DynamicToolCallParams } from ${JSON.stringify(generatedImport("v2/DynamicToolCallParams.ts"))};
+import type { DynamicToolCallResult } from ${JSON.stringify(generatedImport("v2/DynamicToolCallResult.ts"))};
 import type { DynamicToolSpec } from ${JSON.stringify(generatedImport("v2/DynamicToolSpec.ts"))};
 import type { ErrorNotification } from ${JSON.stringify(generatedImport("v2/ErrorNotification.ts"))};
 import type { ConfigReadParams } from ${JSON.stringify(generatedImport("v2/ConfigReadParams.ts"))};
@@ -379,6 +381,11 @@ const openClawPluginReadResponse: CodexAppServerRequestResult<"plugin/read"> =
 declare const generatedDynamicToolCallParams: Omit<DynamicToolCallParams, "arguments">;
 const openClawDynamicToolCallParams: Omit<CodexDynamicToolCallParams, "arguments"> =
   generatedDynamicToolCallParams;
+// Check the content items OpenClaw emits, not the opaque fallback used to read history.
+declare const openClawDynamicToolCallResponse: Omit<CodexDynamicToolCallResponse, "contentItems"> & {
+  contentItems: Array<Extract<CodexDynamicToolCallResponse["contentItems"][number], { type: string }>>;
+};
+const generatedDynamicToolCallResult: DynamicToolCallResult = openClawDynamicToolCallResponse;
 declare const generatedErrorNotification: ErrorNotification;
 // Upstream uses an unknown-valued catch-all object; the JSON wire validator owns
 // codexErrorInfo while this probe checks the remaining error fields.

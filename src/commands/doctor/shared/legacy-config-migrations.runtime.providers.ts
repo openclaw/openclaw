@@ -7,6 +7,7 @@ const LEGACY_OPENAI_CODEX_PLUGIN_ID = "openai-codex";
 const OPENAI_PLUGIN_ID = "openai";
 const LEGACY_CODEX_SUPERVISOR_PLUGIN_ID = "codex-supervisor";
 const CODEX_PLUGIN_ID = "codex";
+const RETIRED_ACCESS_PLUGIN_ID = "openclaw-id-access";
 
 function normalizePluginIdForMigration(value: unknown): string | undefined {
   return typeof value === "string" ? value.trim().toLowerCase() : undefined;
@@ -109,8 +110,6 @@ function migrateLegacyCodexSupervisorEntry(
     Object.keys(entries).find((key) => normalizePluginIdForMigration(key) === CODEX_PLUGIN_ID) ??
     CODEX_PLUGIN_ID;
   const codexEntry = ensureRecord(entries, codexEntryKey);
-  // Top-level false disables the Codex harness too; inactive supervision must
-  // stay nested while active migrated supervision explicitly activates Codex.
   if (migratedEnabled && codexEntry.enabled === undefined) {
     codexEntry.enabled = true;
   }
@@ -165,14 +164,37 @@ function migrateLegacyCodexSupervisorPlugin(raw: Record<string, unknown>): strin
     changes.push("Rewrote plugins.allow codex-supervisor references to codex.");
   }
 
-  // A Supervisor deny must not become a Codex deny because that would disable
-  // the whole harness. The nested enabled flag now owns supervision policy.
   const rewrittenDeny = rewritePluginIdList(plugins.deny, LEGACY_CODEX_SUPERVISOR_PLUGIN_ID);
   if (rewrittenDeny.changed) {
     plugins.deny = rewrittenDeny.next;
     changes.push("Removed plugins.deny codex-supervisor references.");
   }
 
+  return changes;
+}
+
+function removeRetiredOpenClawIdAccessPolicy(raw: Record<string, unknown>): string[] {
+  const plugins = isRecord(raw.plugins) ? raw.plugins : undefined;
+  if (!plugins) {
+    return [];
+  }
+  const isAccessPlugin = (value: unknown) =>
+    normalizePluginIdForMigration(value) === RETIRED_ACCESS_PLUGIN_ID;
+  const changes: string[] = [];
+  for (const key of ["allow", "deny"] as const) {
+    const list = plugins[key];
+    if (Array.isArray(list) && list.some(isAccessPlugin)) {
+      plugins[key] = list.filter((entry) => !isAccessPlugin(entry));
+      changes.push(
+        `Removed openclaw-id-access from plugins.${key}; the Access page is part of the Control UI.`,
+      );
+    }
+  }
+  const entries = isRecord(plugins.entries) ? plugins.entries : undefined;
+  for (const key of Object.keys(entries ?? {}).filter(isAccessPlugin)) {
+    delete entries![key];
+    changes.push(`Removed plugins.entries.${key}; the Access page is part of the Control UI.`);
+  }
   return changes;
 }
 
@@ -202,6 +224,11 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_PROVIDERS: LegacyConfigMigrationSp
     "plugins.codex-supervisor->plugins.codex.config.supervision",
     'plugins.entries.codex-supervisor and related plugin policy references are retired; use plugins.entries.codex.config.supervision. Run "openclaw doctor --fix".',
     migrateLegacyCodexSupervisorPlugin,
+  ),
+  pluginPolicyMigration(
+    "plugins.openclaw-id-access->removed",
+    'plugins.openclaw-id-access references are retired; the Access page is part of the Control UI. Run "openclaw doctor --fix".',
+    removeRetiredOpenClawIdAccessPolicy,
   ),
   pluginPolicyMigration(
     "plugins.openai-codex->plugins.openai",

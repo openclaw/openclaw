@@ -169,8 +169,6 @@ export async function probeDiscord(
           username: json.username ?? null,
         };
         if (includeApplication) {
-          // Application metadata is optional. Keep its deadline inside the outer status budget so a
-          // stalled secondary response cannot discard the already-resolved bot identity.
           const elapsedMs = Math.max(0, Date.now() - startedAt);
           const completionReserveMs = Math.min(
             DISCORD_PROBE_COMPLETION_RESERVE_MAX_MS,
@@ -202,7 +200,6 @@ export async function probeDiscord(
   );
 }
 
-// Tokens start with base64(user_id). Keep snowflakes as strings to avoid precision loss.
 export function parseApplicationIdFromToken(token: string): string | undefined {
   const normalized = normalizeDiscordToken(token, "channels.discord.token");
   if (!normalized) {

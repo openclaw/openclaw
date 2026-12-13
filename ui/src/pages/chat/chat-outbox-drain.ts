@@ -41,14 +41,11 @@ import { isChatBusy } from "./run-lifecycle.ts";
 export type QueuedChatSendResult = "sent" | "pending" | "failed";
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
-  /** Fresh selected-session sends may let the Gateway resolve its effective active-run mode. */
   allowActiveRunSend?: boolean;
-  /** Confirmation-triggered sends retain their UI owner across preparation waits. */
+  queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
-  /** Exact submit-time leaf; restored drains omit it so intervening advances park the draft. */
   expectedLeafEntryId?: string | null;
   pendingSettings?: Promise<boolean>;
-  /** Recognized remote commands remain editable when the Gateway rejects them. */
   restoreOnTerminalFailure?: boolean;
   routingSessionKey?: string;
   storageMode?: QueuedChatStorageMode;
@@ -161,14 +158,12 @@ async function drainStoredChatOutbox(
     if (!outbox) {
       return;
     }
-    // Fresh active-run sends bypass older rows, including when the Gateway resolves the mode.
     const freshActiveRunItem = outbox.queue.find(
       (entry) =>
         lane.freshAdmissions.has(entry.id) &&
         (entry.queueMode ||
           (!entry.intent && lane.pendingOptions.get(entry.id)?.allowActiveRunSend)),
     );
-    // Rows parked by Stop leave only through Resume or an explicit send (retry, steer, edit).
     const parked = parkedChatQueueRows(host, scope);
     const storedItem =
       freshActiveRunItem ??
@@ -188,15 +183,10 @@ async function drainStoredChatOutbox(
       return;
     }
     if (
-      // Browser input still belongs to the foreground submitter. Only its fresh
-      // admission may deliver this version; passive wakes must not drop its fence.
       (!freshItem && chatOutboxOwner(host).hasPendingSubmission(outbox, storedItem)) ||
       item.sendState === "held" ||
       item.sendState === "executing-command" ||
       (item.sendState === "waiting-model" && !lane.pendingOptions.has(item.id)) ||
-      // An open edit owns this row: sending the superseded text would deliver a
-      // message the operator is visibly rewriting. The queue behind it waits,
-      // which is the same contract the row's held position promises.
       isQueuedMessageBeingEdited(host, item.id)
     ) {
       chatOutboxOwner(host).syncHost(host);
@@ -210,7 +200,6 @@ async function drainStoredChatOutbox(
           sendError,
           sendState,
         }));
-      // Local commands bypass server FIFO, so live accepted work still fences them.
       if (!visible || isChatBusy(host)) {
         lane.waitingForVisibleOwner = !visible;
         lane.freshAdmissions.delete(item.id);
@@ -267,7 +256,6 @@ async function drainStoredChatOutbox(
         }
         continue;
       }
-      // Consume the live admission token before command execution or manual retry.
       const freshAdmission = lane.freshAdmissions.delete(item.id);
       lane.pendingOptions.delete(item.id);
       if (!freshAdmission) {
@@ -282,7 +270,6 @@ async function drainStoredChatOutbox(
       if (chatSendHoldReason(host, outbox.sessionKey, false, outbox.agentId)) {
         return;
       }
-      // Claim before execution to preserve FIFO and crash-review state.
       const claimed = setCommandState("executing-command");
       if (!claimed) {
         return;
@@ -316,11 +303,6 @@ async function drainStoredChatOutbox(
           return;
         }
         if (dispatchResult === "failed") {
-          // A still-current scope already saw the dispatcher's inline error.
-          // After a route switch the dispatcher withholds it and the pane is
-          // gone, so the terminal failure must surface globally. A stale scope
-          // with the pane still visible (connection replaced) keeps the failed
-          // queue chip instead: the new connection owns the inline surface.
           const commandStillCurrent = commandScopeIsCurrent();
           const error =
             (commandStillCurrent ? host.lastError : null) ??
@@ -342,7 +324,6 @@ async function drainStoredChatOutbox(
             }))
           ) {
             setChatError(host, chatOfflineQueueStorageError());
-            // Keep the claimed clear row as the reload-safe barrier.
             return;
           }
         }
@@ -356,7 +337,6 @@ async function drainStoredChatOutbox(
           return;
         }
         if (dispatchResult === "uncertain") {
-          // /clear is not chat.send; its successor still requires explicit review.
           return;
         }
         if (commandScopeIsCurrent()) {
@@ -372,15 +352,11 @@ async function drainStoredChatOutbox(
       lane.pendingOptions.delete(item.id);
       return;
     }
-    // Consume provenance before await; only never-attempted rows need idle readiness.
     const freshAdmission = lane.freshAdmissions.delete(item.id);
     const pendingOptions = lane.pendingOptions.get(item.id);
     if (!freshAdmission || !visible) {
-      // Consume before await so passive reruns stay cheap and a new foreground
-      // request arriving during reconciliation retains its own wake.
       const reconcileActiveRun = lane.reconcileActiveRun;
       lane.reconcileActiveRun = false;
-      // History reconciles canonical stored versions, not the live row's transport alias.
       const reconciled = await reconcileStoredChatOutboxHead(
         host,
         outbox,
@@ -425,11 +401,8 @@ async function drainStoredChatOutbox(
           (current.sendAttempts ?? 0) === (item.sendAttempts ?? 0) &&
           !consumeChatOutboxRetry(host, storedChatOutboxScopeKey(scope), visible))
       ) {
-        // Reselect after removal, reordering, or concurrent Blob adoption, while
-        // preserving transport attempts and Gateway retry delays.
         continue;
       }
-      // A later submission still owns its wakeup if this row became stale while waiting.
       if (!pendingOptions?.pendingSettings && lane.freshAdmissions.size === 0) {
         lane.rerun = false;
       }
@@ -458,7 +431,6 @@ export async function scheduleStoredChatOutboxDrain(
   if (consumeChatOutboxRetry(host, key, candidateOwnsScope, itemId)) {
     return undefined;
   }
-  // Drain ownership follows the live client, never a disconnected pending RPC.
   const existing = lanes.get(key);
   if (existing) {
     existing.reconcileActiveRun ||= reconcileActiveRun;
@@ -467,7 +439,6 @@ export async function scheduleStoredChatOutboxDrain(
       !existing.owner.host.connected ||
       existing.owner.host.client !== client ||
       existing.owner.connectionEpoch !== existing.owner.host.connectionEpoch;
-    // Keep a connected visible owner for local commands across split-pane reruns.
     if (
       !existing.host.connected ||
       existing.host.client !== client ||

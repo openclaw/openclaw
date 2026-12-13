@@ -1,5 +1,9 @@
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
-import type { WorkerLiveEvent } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { Value } from "typebox/value";
+import {
+  WorkerLiveEventSchema,
+  type WorkerLiveEvent,
+} from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { type WorkerConnection, WorkerConnectionInterruptedError } from "./worker-connection.js";
 import { fenceForOwnershipError } from "./worker-rpc-client-shared.js";
@@ -23,6 +27,7 @@ type BufferedLiveEvent = {
 // Keep worker requests below the Gateway's 16-frame ingress ceiling while allowing
 // preview delivery to advance independently of any one cumulative ACK.
 const MAX_IN_FLIGHT = 8;
+const MAX_BUFFERED_PREVIEWS = 1_024;
 
 export class WorkerLiveEventClient {
   private readonly buffered: BufferedLiveEvent[] = [];
@@ -56,7 +61,17 @@ export class WorkerLiveEventClient {
     if (this.disposed || this.previewDegraded || this.connection.isTerminal()) {
       return false;
     }
-    if (this.buffered.length >= 1_024) {
+    if (event.kind === "exec_audit") {
+      // Best-effort observations only use the active send window. Drop them
+      // before allocating a sequence so they cannot leave an ACK gap.
+      if (this.buffered.length >= MAX_IN_FLIGHT || !Value.Check(WorkerLiveEventSchema, event)) {
+        return false;
+      }
+    } else if (
+      this.buffered.length >= MAX_BUFFERED_PREVIEWS &&
+      this.buffered.filter((entry) => entry.event.kind !== "exec_audit").length >=
+        MAX_BUFFERED_PREVIEWS
+    ) {
       this.degradePreviews();
       return false;
     }

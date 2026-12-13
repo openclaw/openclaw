@@ -87,7 +87,6 @@ describe("on-demand prepared worker admission", () => {
     });
     try {
       const result = await f.service.prepare(f.request);
-      // Provider entry follows the committed provisioning transition; hold it during reads.
       await entered.promise;
       const baseCommit = await requireGit(f.projectPath, ["rev-parse", "HEAD"]);
       const record = support.testState.store.get(result.environmentId)!;

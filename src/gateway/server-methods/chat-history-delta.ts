@@ -140,13 +140,7 @@ async function projectChatHistoryDelta(
     ? await displayProjector.project(entryMessages)
     : entryMessages;
   subagentCoordination.assertCurrent?.();
-  const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(
-    result.events.flatMap((row) =>
-      row.messageSeq === undefined
-        ? []
-        : [projectTranscriptEntryMessage(row.event, row.messageSeq, row.displayPosition)],
-    ),
-  );
+  const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(entryMessages);
   subagentCoordination.assertCurrent?.();
   let projectionState: SessionMessageProjectionState = {
     assistantErrorPending: false,
@@ -157,7 +151,6 @@ async function projectChatHistoryDelta(
   );
   const messages: Record<string, unknown>[] = [];
   const activityMessages: Array<{ messageId: string; message: unknown }> = [];
-  // Include array brackets and separators without serializing the whole page.
   let messagesBytes = 2;
   const envelopeBytes =
     result.events.length > 1
@@ -176,11 +169,9 @@ async function projectChatHistoryDelta(
       asOptionalRecord(asOptionalRecord(entryMessage)?.openclawDeliveryMirror)?.kind ===
         "channel-final"
     ) {
-      // Mirror suppression needs the preceding reply, which can be before this cursor.
       return { kind: "reset" as const };
     }
     if (isAssistantTtsSupplementMessage(entryMessage)) {
-      // Full history owns merging audio into a reply that can precede this cursor.
       return { kind: "reset" as const };
     }
     const messageId = asOptionalRecord(row.event)?.id;
@@ -205,8 +196,6 @@ async function projectChatHistoryDelta(
       return { kind: "reset" as const };
     }
     projectionState = projected.projectionState;
-    // Recovery can remove this row from history, which an append-only delta cannot express.
-    // Keep the last accepted cursor before the error and let a full tail own reconciliation.
     if (projectionState.assistantErrorPending) {
       return { kind: "reset" as const };
     }

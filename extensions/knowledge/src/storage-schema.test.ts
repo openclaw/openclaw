@@ -11,10 +11,8 @@ import { useTestTempDirs } from "./test-support.js";
 
 const tempDirs = useTestTempDirs();
 
-// Native header application IDs earlier Knowledge releases stamped.
 const STATE_APPLICATION_ID = 0x4b4e4f57;
 const REGISTRY_APPLICATION_ID = 0x4b4e5247;
-// Schema steps exactly as earlier Knowledge releases wrote them, header fields included.
 const LEGACY_STATE_STEPS = [
   `PRAGMA application_id=${STATE_APPLICATION_ID}; PRAGMA user_version=1;
    CREATE TABLE identities (agent_key TEXT PRIMARY KEY, manifest TEXT NOT NULL) STRICT;`,
@@ -81,13 +79,14 @@ it.each([1, 2, 3, 4, 5])(
 
     expect(await new SqliteIdentityStore(file).lookup("store:legacy")).toStrictEqual(value);
     const after = inspect(file);
-    // The native header is untouched; a store already at version 5 stays readable by the last standalone release.
     expect(after.userVersion).toBe(version);
     expect(after.stamp).toEqual([{ store: "state", version: 5 }]);
     expect(after.agentColumn).toBeDefined();
     expect(after.tables).toStrictEqual([
       "attachment_chunks",
       "attachment_uploads",
+      "claim_git_originals_v1",
+      "claim_publications_v1",
       "git_files",
       "git_jobs",
       "history",
@@ -100,6 +99,7 @@ it.each([1, 2, 3, 4, 5])(
       "observations",
       "recent_records_v1",
       "recent_requests_v1",
+      "scribe_checkpoints_v1",
       "session_activity",
     ]);
   },
@@ -110,8 +110,6 @@ it("a legacy database written into an already admitted inode is admitted again",
   const file = path.join(dir, "state.sqlite");
   const store = new SqliteIdentityStore(file);
   await store.registerIfAbsent("store:new", manifest());
-  // copyFile truncates and rewrites the destination in place, keeping its
-  // inode: the same identity a recycled inode presents after delete/recreate.
   const legacy = path.join(dir, "legacy.sqlite");
   const value = manifest();
   legacyState(legacy, 1, value);
@@ -132,7 +130,6 @@ it("a new state database has the full schema and durable connection defaults", a
     journal: db.prepare("PRAGMA journal_mode").get()?.journal_mode,
     synchronous: db.prepare("PRAGMA synchronous").get()?.synchronous,
   }));
-  // Rollback journal with synchronous=FULL, as every earlier release configured explicitly.
   expect(pragmas).toStrictEqual({ busyTimeout: 5000, journal: "delete", synchronous: 2 });
   expect(inspect(file).stamp).toEqual([{ store: "state", version: 5 }]);
 });
@@ -164,8 +161,6 @@ it("a database that is not a current Knowledge state store is refused", async ()
     "identity checkpoint unavailable",
   );
 
-  // Admission runs once per physical database per thread, so a newer release's
-  // store is written without admitting it here first.
   const newer = path.join(dir, "newer.sqlite");
   legacyState(newer, 5, manifest());
   const stamped = new DatabaseSync(newer);
@@ -179,7 +174,6 @@ it("a database that is not a current Knowledge state store is refused", async ()
 });
 
 it("schema and tables are admitted once per physical database; a replaced file is admitted again", async () => {
-  // Prior fixtures may have freed inodes still remembered by their module's admission set.
   vi.resetModules();
   const { SqliteIdentityStore: IsolatedIdentityStore } = await import("./identity-store.js");
   const file = path.join(tempDirs.make("knowledge-schema-"), "state.sqlite");

@@ -39,7 +39,6 @@ function deferIdentityFingerprint() {
 
 const tokenParams = { deviceId: "00", gatewayUrl: "wss://gateway.test", role: "operator" };
 
-// Keep all required fields so malformed cases fail at the intended validation boundary.
 const grant = {
   deviceId: tokenParams.deviceId,
   role: tokenParams.role,
@@ -98,7 +97,6 @@ describe("current browser device token", () => {
 });
 
 it("reads the stored device id without minting or fingerprint-verifying an identity", () => {
-  // A hanging digest catches accidental verification on the synchronous render path.
   const { digestMock } = deferIdentityFingerprint();
   storeIdentity();
   expect(peekStoredDeviceIdentityId()).toBe("00");
@@ -123,7 +121,6 @@ it.each([
   expect(localStorage.length).toBe(before);
 });
 describe("device token request lifecycle", () => {
-  // Rotation kills the previous token, so reconnects must not discard its replacement.
   it.each(["before RPC success", "during fingerprinting"])(
     "persists rotation retired %s",
     async (stage) => {
@@ -165,7 +162,6 @@ describe("device token request lifecycle", () => {
     },
   );
 
-  // Reject contradictory delivery and malformed/mismatched grants before reporting success.
   it.each([
     ["in-band without a token", { ...grant, tokenDelivery: "in-band" }],
     [

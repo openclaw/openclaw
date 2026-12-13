@@ -29,10 +29,6 @@ import type {
 } from "./session-sharing-store.types.js";
 export type { SessionSharingExpectedEntry } from "./session-sharing-authority.types.js";
 
-// Membership is bound to a live session entry, never a transcript placeholder.
-// Authorization is rechecked before these transactions, but a reset/recreate
-// can replace the row under the same key in between; the optional expected id
-// adds a caller snapshot check after the canonical node/entry check.
 function assertAuthorizedSessionInstance(
   database: OpenClawAgentDatabase,
   sessionKey: string,
@@ -105,7 +101,6 @@ export function addSessionMember(
   );
 }
 
-/** Transcript invitations borrow the existing writer so a posted tag and access cannot diverge. */
 export function addSessionMemberInTransaction(
   database: OpenClawAgentDatabase,
   scope: Pick<ResolvedSqliteScope, "agentId" | "sessionKey">,
@@ -223,11 +218,13 @@ export function setSessionMemberAccess(
         ),
       );
       if (params.access !== "send") {
-        revokeSessionParticipationQueueInTransaction(database, {
-          sessionKey,
-          sessionId,
-          profileId: identityId,
-        });
+        for (const profileId of new Set([identityId, params.revokedProfileId ?? identityId])) {
+          revokeSessionParticipationQueueInTransaction(database, {
+            sessionKey,
+            sessionId,
+            profileId,
+          });
+        }
       }
       const actor = readSessionActorTransactionState(database, { sessionKey, sessionId });
       if (actor) {
@@ -258,6 +255,7 @@ export function removeSessionMember(
   expected?: Pick<SessionMember, "addedBy" | "addedAt">,
   expectedSessionId?: string,
   expectedEntry?: SessionSharingExpectedEntry,
+  revokedProfileId?: string,
 ): SessionMember | null {
   const normalizedIdentityId = identityId.trim();
   if (!normalizedIdentityId) {
@@ -274,7 +272,6 @@ export function removeSessionMember(
         expectedEntry,
       );
       const db = getSessionMemberKysely(database);
-      // SQLite replaces lone surrogates at binding; the expected grant uses decoded row values.
       if (expected && expected.addedBy !== toUSVString(expected.addedBy)) {
         return null;
       }
@@ -296,11 +293,16 @@ export function removeSessionMember(
       if (!row) {
         return null;
       }
-      revokeSessionParticipationQueueInTransaction(database, {
-        sessionKey,
-        sessionId,
-        profileId: normalizedIdentityId,
-      });
+      for (const profileId of new Set([
+        normalizedIdentityId,
+        revokedProfileId ?? normalizedIdentityId,
+      ])) {
+        revokeSessionParticipationQueueInTransaction(database, {
+          sessionKey,
+          sessionId,
+          profileId,
+        });
+      }
       const actor = readSessionActorTransactionState(database, { sessionKey, sessionId });
       if (actor) {
         actor.hot.members = actor.hot.members.filter(

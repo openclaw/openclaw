@@ -38,7 +38,6 @@ const target = row("target", wakeAt);
 const after = row("after");
 const ordinary = row("ordinary", wakeAt);
 const entries = (...rows: { key: string }[]) => rows.map(({ key }) => `session:${key}`);
-// The paired browser follows its writable profile, not a native capability advertisement.
 const hello = gatewayHelloForMethods(SESSION_MUTATION_TEST_METHODS);
 const signed = { hello, selfUser: { id: "reader" } };
 const negotiated = {
@@ -127,7 +126,6 @@ it.each([-60_000, 60_000])(
     await settleRoster(sidebar);
     expect(selectedRowKeys(sidebar)).toEqual([before.key, target.key, after.key]);
 
-    // Edit the saved references without a new list: the previously ordinary row now uses Gateway time.
     sidebar.sidebarEntries = entries(after, ordinary, before);
     await settleRoster(sidebar);
     expect(pinnedKeys(sidebar)).toEqual([after.key, ordinary.key, before.key]);
@@ -158,6 +156,7 @@ it("wakes a cross-agent pin on the all-agent roster read, not a primary sidebar 
   );
   sidebar.sidebarEntries = entries(before, crossAgent, rosterAnchor);
   sidebar.sidebarAgentsMode = "roster";
+  await sidebar.sessionData.refreshSidebarSessions();
   await settleRoster(sidebar);
   await publish(wakeAt);
   await vi.advanceTimersByTimeAsync(19);
@@ -200,7 +199,6 @@ it.each([false, true])(
     expect(reads()).toBe(beforeWake);
     ts = wakeAt;
     if (stall) {
-      // A brief Gateway stall fails the wake read and any immediate repeat.
       unavailableUntil = Date.now() + 1_000;
     }
     await vi.advanceTimersByTimeAsync(2);
@@ -208,7 +206,6 @@ it.each([false, true])(
     expect(reads()).toBe(beforeWake + 1);
     if (stall) {
       expect(pinnedKeys(sidebar)).not.toContain(target.key);
-      // The window's wake retry owns the next attempt and its pacing.
       await vi.advanceTimersByTimeAsync(5_000);
       await settleRoster(sidebar);
       expect(reads()).toBe(beforeWake + 2);

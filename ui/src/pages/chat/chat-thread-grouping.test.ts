@@ -433,8 +433,6 @@ it("retains prepared tool outcomes without content blocks as activity", () => {
   ]);
 });
 
-// One completed turn folds its preamble, narration and tool work into a single
-// rollup above the answer; the transcript itself keeps every envelope intact.
 describe("completed-turn rollup", () => {
   const run = { runId: "rollup-run" };
   const ask = message("user", "Inspect the layout", 1, run);
@@ -665,7 +663,6 @@ it.each([
 ] as const)(
   "frames completed work by its run when earlier runs keep replies: %s",
   (_name, tagged, laterWork, frameRunIds) => {
-    // CLI runtimes import tool rows without a run id; only the persisted reply carries one.
     const meta = (runId: string) =>
       tagged ? { __openclaw: { runId } } : { __openclaw: { importedFrom: "claude-cli" } };
     const items = coalesceAgentRunFrames(
@@ -685,7 +682,6 @@ it.each([
     );
     const frames = items.filter((item) => item.kind === "agent-run-frame");
     if (frameRunIds) {
-      // The rollup stays in the frame of the run that did the work.
       expect(items.map((item) => item.kind)).toEqual([
         "group",
         "agent-run-frame",
@@ -694,7 +690,6 @@ it.each([
       expect(frames.map((frame) => frame.runId)).toEqual(frameRunIds);
       expect(frames[0]?.parts.map((part) => part.kind)).toEqual(["work-group", "group"]);
     } else {
-      // Work across runs has no single owner, with or without run ids.
       expect(items.map((item) => item.kind)).toEqual([
         "group",
         "work-group",
@@ -724,7 +719,6 @@ it("times completed work only against the run that owns it", () => {
       runWorking: false,
       session: { key: sessionKey, lastRunId, status: "done", runtimeMs: 7_000 },
     }).find((item) => item.kind === "work-group")?.durationMs;
-  // The rollup belongs to the user's run; a later completion run's runtime is not its time.
   expect(durationFor("run-user")).toBe(7_000);
   expect(durationFor("announce:v1:child-a")).toBe(7_000);
 });

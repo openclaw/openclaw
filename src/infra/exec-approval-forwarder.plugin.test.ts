@@ -1,4 +1,3 @@
-// Plugin approval fallback routing and durable queue eligibility.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/config.js";

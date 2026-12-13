@@ -40,6 +40,15 @@ import {
   type PublicReplyParams,
 } from "./reply-options.js";
 export {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  projectChannelCommandText,
+  replaceChannelCommandSource,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
+  type CommandSourceRange,
+} from "../auto-reply/command-source.js";
+export {
   hasFinalChannelTurnDispatch as hasFinalInboundReplyDispatch,
   hasVisibleChannelTurnDispatch as hasVisibleInboundReplyDispatch,
   resolveChannelTurnDispatchCounts as resolveInboundReplyDispatchCounts,
@@ -144,8 +153,12 @@ export {
   runChannelFeedbackReflection,
   type ChannelFeedbackReflectionResult,
 } from "../channels/feedback-reflection.js";
+/**
+ * @deprecated Bundled channels build contexts through `runtime.channel.inbound.buildContext`.
+ * Third-party plugins should move to that host builder.
+ */
+export { buildChannelInboundEventContext };
 export {
-  buildChannelInboundEventContext,
   // @deprecated Prefer `buildChannelInboundEventContext`.
   finalizeChannelInboundContext,
   filterChannelInboundQuoteContext,
@@ -192,8 +205,6 @@ export function buildChannelTurnContext(
   params: BuildChannelTurnContextParams,
 ): BuiltChannelTurnContext {
   const inboundEventKind = params.message.inboundEventKind ?? params.message.inboundTurnKind;
-  // Normalize the legacy turn-kind field before delegating so downstream context builders
-  // only need to preserve the current inbound-event contract.
   const ctx = buildChannelInboundEventContext({
     ...params,
     message: {
@@ -213,8 +224,6 @@ export function buildChannelTurnContext(
  * @deprecated Use `filterChannelInboundSupplementalContext`.
  */
 export const filterChannelTurnSupplementalContext = filterChannelInboundSupplementalContext;
-// Public inbound vocabulary binds to internal channel-turn vocabulary here and only here.
-// Keep internal defining modules free of SDK compatibility names.
 export type ChannelInboundEventRunnerParams<
   TRaw,
   TDispatchResult = DispatchFromConfigResult,

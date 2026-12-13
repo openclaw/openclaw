@@ -1,5 +1,3 @@
-// OpenClaw-authored rich block subset plus size accounting and the plain-text
-// projection shared by the emitter, splitter, and fallback paths.
 import type { RichTextDateTime, User } from "grammy/types";
 
 export type TelegramRichBlocksDegradationReason = "list-limit" | "table-ascii" | "nesting-limit";
@@ -131,9 +129,6 @@ export type InputRichBlock =
 
 const TELEGRAM_USER_MENTION_HREF_RE = /^tg:\/\/user\?id=(\d+)$/i;
 
-// Telegram HTML turns tg://user?id= links into mentions server-side; rich
-// blocks are already structured, so the mention has to be explicit here.
-// Only the ID comes from the link; is_bot and first_name fill the wire type.
 export function richTextLink(text: RichText, url: string): RichText {
   const id = Number(TELEGRAM_USER_MENTION_HREF_RE.exec(url)?.[1]);
   return Number.isSafeInteger(id)
@@ -173,7 +168,6 @@ export function countRichTextChars(text: RichText): number {
 }
 
 type RichBlockMeasurement = { chars: number; blocks: number; media: number; nesting: number };
-// Telegram accepts 15 nested containers plus the leaf, but rejects 16 containers.
 export const MAX_RICH_BLOCK_NESTING = 15;
 
 function measureRichBlockText(text: RichText, size: RichBlockMeasurement, depth: number): void {
@@ -212,13 +206,11 @@ function measureRichBlockCaption(
   }
 }
 
-/** Bot API budgets: UTF-16 text, nested blocks/items/rows, media, and formatting edges. */
 export function measureInputRichBlocks(blocks: readonly InputRichBlock[]) {
   const size = { chars: 0, blocks: 0, media: 0, nesting: 0 };
   const pending = [{ children: blocks, depth: 0 }];
   while (pending.length > 0) {
     const { children, depth } = pending.pop()!;
-    // Empty containers still contribute their nesting edge; plain text leaves do not add one.
     size.nesting = Math.max(size.nesting, depth);
     for (const block of children) {
       size.blocks += 1;
@@ -281,7 +273,6 @@ export function measureInputRichBlocks(blocks: readonly InputRichBlock[]) {
           measureRichBlockCaption(block.caption, size, depth + 1);
           break;
         case "map":
-          // Live-verified: maps do not consume the 50-attachment budget.
           measureRichBlockCaption(block.caption, size, depth + 1);
           break;
         case "anchor":
@@ -412,8 +403,6 @@ export function inputRichBlocksToPlainText(blocks: readonly InputRichBlock[]): s
           push(row.map((cell) => richTextToPlainString(cell.text ?? "")).join(" | "));
         }
         break;
-      // Fallback text keeps BOTH caption and source so a degraded delivery
-      // still lets the user reach the media.
       case "photo":
         push(`${captionToPlainText(block.caption)} ${block.photo.media}`.trim());
         break;
@@ -449,7 +438,6 @@ function normalizeRichCaption(caption: RichBlockCaption, depth: number): RichBlo
   };
 }
 
-/** Bound caller-supplied blocks before recursive splitting or wire serialization. */
 export function normalizeInputRichBlocks(
   blocks: readonly InputRichBlock[],
   depth = 0,
