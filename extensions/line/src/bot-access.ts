@@ -8,7 +8,6 @@ export function normalizeLineAllowEntry(value: string | number): string {
 
 export const lineIngressIdentity = {
   key: "line-user-id",
-  // Webhooks are HMAC-checked (X-Line-Signature) before the user id is read.
   authentication: "verified",
   normalize: (value: string) => normalizeLineAllowEntry(value) || null,
   sensitivity: "pii",
