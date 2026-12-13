@@ -1873,9 +1873,7 @@ update_candidate() {
     update_json="${update_json}.settled"
     installed_version="$(read_installed_version)" || return "$?"
   fi
-  node -e 'const steps = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).steps ?? [];
-    console.log(`update steps: ${steps.map((s) => `${s.name}=${Math.round(s.durationMs / 1000)}s`).join(", ")}`);' \
-    "$update_json" >&3 2>/dev/null || true
+  node scripts/e2e/lib/upgrade-survivor/update-step-timings.mjs "$update_json" >&3 2>/dev/null || true
   # A nonzero command never runs the JSON assertion and must not be labeled as one.
   if [ "$after_repair" = "1" ] && [ "$update_status" -eq 0 ]; then
     CURRENT_PHASE="recovery-update-result-assertion"
@@ -2379,6 +2377,7 @@ repair_fixture_plugin_consent() {
       openclaw_e2e_print_log "$REPAIR_JSON" >&2
       return 1
     fi
+    node scripts/e2e/lib/upgrade-survivor/update-step-timings.mjs "$REPAIR_JSON" >&3 2>/dev/null || true
     node scripts/e2e/lib/upgrade-survivor/assertions.mjs assert-repair-json "$REPAIR_JSON" || return "$?"
     node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
       assert-recovered-plugin-installs "$UPDATE_JSON" "$candidate_version" "$initial_update_observation_root" "$baseline_version" || return "$?"
