@@ -567,7 +567,7 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
   });
 }, 30_000);
 
-it.each(["queued", "direct", "details", "busy"] as const)(
+it.each(["queued", "direct", "details", "mixed", "busy"] as const)(
   "reports the survivor as incomplete when another transcript disappears (%s)",
   async (mode) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -581,7 +581,9 @@ it.each(["queued", "direct", "details", "busy"] as const)(
       await Promise.all([a, b].map((file) => fs.writeFile(file, usageLine("priced"))));
       const published = vi.fn();
       sessionCostUsageNotifications.onUpdated = published;
-      const queued = mode === "queued" || mode === "details";
+      const details = mode === "details" || mode === "mixed";
+      const selected = mode === "mixed" ? [path.join(dir, "absent.jsonl"), a, b] : [a, b];
+      const queued = mode === "queued" || details;
       const extra = queued ? 0 : USAGE_COST_REFRESH_BATCH_SIZE - 1;
       await Promise.all(
         Array.from({ length: extra }, (_, i) =>
@@ -593,28 +595,30 @@ it.each(["queued", "direct", "details", "busy"] as const)(
       const entered = createDeferred();
       const release = createDeferred();
       const run = costRefreshLane.pool.run;
-      using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, taskOptions) => {
-        const onRequest = taskOptions.onRequest;
-        if (!onRequest) {
-          return run(input, taskOptions);
-        }
-        return run(input, {
-          ...taskOptions,
-          onRequest: async (value, context) => {
-            if (
-              isRecord(value) &&
-              value.kind === "refresh-session" &&
-              isRecord(value.input) &&
-              value.input.sessionFile === a
-            ) {
-              entered.resolve();
-              await release.promise;
-              await fs.rm(a);
-            }
-            return onRequest(value, context);
-          },
+      using scan = vi
+        .spyOn(costRefreshLane.pool, "run")
+        .mockImplementation((input, taskOptions) => {
+          const onRequest = taskOptions.onRequest;
+          if (!onRequest) {
+            return run(input, taskOptions);
+          }
+          return run(input, {
+            ...taskOptions,
+            onRequest: async (value, context) => {
+              if (
+                isRecord(value) &&
+                value.kind === "refresh-session" &&
+                isRecord(value.input) &&
+                value.input.sessionFile === a
+              ) {
+                entered.resolve();
+                await release.promise;
+                await fs.rm(a);
+              }
+              return onRequest(value, context);
+            },
+          });
         });
-      });
       let held: Awaited<ReturnType<typeof acquireUsageLock>> | undefined;
       const prepare = usageCacheSqlite.prepareSessionCostUsageRefreshLock;
       using lockSpy =
@@ -629,23 +633,28 @@ it.each(["queued", "direct", "details", "busy"] as const)(
       }
       try {
         if (queued) {
-          scope.run(() => requestCostUsageCacheRefresh(request));
-          await entered.promise;
           scope.run(() =>
-            requestCostUsageCacheRefresh({ ...request, sessionFiles: [b], coalesce: true }),
+            requestCostUsageCacheRefresh(
+              mode === "mixed" ? { ...request, sessionFiles: selected } : request,
+            ),
           );
+          await entered.promise;
+          if (mode !== "mixed") {
+            scope.run(() =>
+              requestCostUsageCacheRefresh({ ...request, sessionFiles: [b], coalesce: true }),
+            );
+          }
         }
         using timer = vi.spyOn(globalThis, "setTimeout");
-        const reading =
-          mode === "details"
-            ? loadSessionCostSummariesFromCache({
-                ...options,
-                sessions: [{ sessionFile: a }, { sessionFile: b }],
-                maxPublicationWaitMs: 10_000,
-              })
-            : queued
-              ? loadCostUsageSummaryFromCache(options)
-              : loadCostUsageSummary(options);
+        const reading = details
+          ? loadSessionCostSummariesFromCache({
+              ...options,
+              sessions: selected.map((sessionFile) => ({ sessionFile })),
+              maxPublicationWaitMs: 10_000,
+            })
+          : queued
+            ? loadCostUsageSummaryFromCache(options)
+            : loadCostUsageSummary(options);
         try {
           if (queued) {
             await vi.waitFor(() =>
@@ -660,8 +669,8 @@ it.each(["queued", "direct", "details", "busy"] as const)(
           release.resolve();
         }
         await expect(reading).resolves.toMatchObject({
-          ...(mode === "details"
-            ? { summaries: [null, { totalCost: 1 }] }
+          ...(details
+            ? { summaries: selected.map((file) => (file === b ? { totalCost: 1 } : null)) }
             : { totals: { totalCost: mode === "busy" ? extra : 1 + extra } }),
           cacheStatus: { status: "partial" },
         });
@@ -677,12 +686,30 @@ it.each(["queued", "direct", "details", "busy"] as const)(
           totals: { totalCost: 1 + extra },
           cacheStatus: { status: "fresh" },
         });
+        if (mode === "mixed") {
+          const failures = await openUsageCostRefreshFailures(state.env).entries();
+          expect(failures.map(({ value }) => value.sessionFile)).toEqual([a]);
+        }
         if (mode === "direct") {
           expect(published).toHaveBeenLastCalledWith(
             expect.objectContaining({ usageRefreshFailed: true }),
           );
+          const failures = openUsageCostRefreshFailures(state.env);
+          expect((await failures.entries()).map(({ value }) => value.sessionFile)).toEqual([a]);
+          note.mockClear();
+          await maybeRepairLegacyRuntimeFiles(false, state.env);
+          expect(note).toHaveBeenCalledWith(expect.stringContaining(a), "Usage cost cache");
           await fs.appendFile(b, usageLine("later"));
           await refresh(agentId, [b]);
+          expect(await failures.entries()).toHaveLength(1);
+          scan.mockRestore();
+          await fs.writeFile(a, usageLine("restored"));
+          await refresh(agentId, [a]);
+          expect(await failures.entries()).toEqual([]);
+          await expect(loadCostUsageSummaryFromCache(options)).resolves.toMatchObject({
+            totals: { totalCost: 3 + extra },
+            cacheStatus: { status: "fresh" },
+          });
           expect(published).toHaveBeenLastCalledWith({
             agentId,
             usageUpdatedAt: expect.any(Number),

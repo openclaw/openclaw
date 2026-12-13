@@ -195,6 +195,7 @@ export type UsageCostWorkerReply =
 
 type UsageCostPreparedRollup = {
   key: string;
+  sourcePath?: string;
   value: Uint8Array;
   blob: Uint8Array;
   updatedAt: number;

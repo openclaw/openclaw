@@ -858,6 +858,7 @@ async function runQueuedUsageCostRefresh(
             state.fullRefreshRequested = false;
           }
           state.runningSessionFiles = fullRefreshRequested ? "all" : new Set(sessionFiles);
+          const missing: string[] = [];
           const result = await refreshCostUsageCacheForAgent({
             config: state.config,
             agentId: state.agentId,
@@ -867,7 +868,7 @@ async function runQueuedUsageCostRefresh(
             background: true,
             maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
             onMissingTranscripts: (files) => {
-              state.lastMissing = new MissingUsageTranscriptsError(files);
+              missing.push(...files);
               state.fullRefreshRequested = true;
             },
             onRemaining: (files) => {
@@ -885,7 +886,7 @@ async function runQueuedUsageCostRefresh(
             if (!(error instanceof MissingUsageTranscriptsError)) {
               throw error;
             }
-            state.lastMissing = error;
+            missing.push(...error.sessionFiles);
             if (partialBatch) {
               state.fullRefreshRequested = true;
             }
@@ -899,6 +900,9 @@ async function runQueuedUsageCostRefresh(
           });
           if (signal?.aborted) {
             return;
+          }
+          if (missing.length > 0) {
+            state.lastMissing = new MissingUsageTranscriptsError(missing);
           }
           if (result === "busy") {
             if (fullRefreshRequested) {
