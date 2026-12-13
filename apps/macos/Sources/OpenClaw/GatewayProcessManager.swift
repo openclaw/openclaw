@@ -740,24 +740,30 @@ final class GatewayProcessManager {
             return
         }
         let port = GatewayEnvironment.gatewayPort()
-        if let recovery = self.externalRecovery, let previous = recovery.server,
-           self.reportsActiveGateway, previous.connection === connection,
-           !lease.route.hasSameEndpointSettings(as: previous.lease.route),
+        let candidate = ExternalGatewayOrigin(connection: connection, route: lease.route)
+        if let recovery = self.externalRecovery, let previous = recovery.origin,
+           previous.connection === connection, previous != candidate,
            !Task.isCancelled, self.isCurrentGatewayStart(recovery.generation),
            self.isLocalExternalConnection(connection), self.allowsExternalGatewayAttachment(on: port),
            connection.selectedEndpointRevision != nil, connection.serverLeaseMatchesCurrentState(lease)
         {
-            // The selected endpoint's new hello retires the old display, not its no-launch restriction.
-            // Different settings still need explicit Retry; do not adopt or probe this server here.
-            self.existingGatewayDetails = nil
-            self.status = .stopped
-            return
+            // A selected hello retires the old configured client, not its no-launch restriction.
+            if self.reportsActiveGateway {
+                self.existingGatewayDetails = nil
+                self.status = .stopped
+            }
+            // Different settings need explicit Retry. For the same destination, keep only the
+            // candidate origin: the new socket must earn readiness and listener attribution below.
+            guard recovery.port == port, self.isLocalReadinessRoute(lease.route, port: port),
+                  lease.route.hasSameEndpointSettings(as: previous.route) else { return }
+            self.externalRecovery = ExternalGatewayRecovery(
+                port: port, generation: recovery.generation, origin: candidate, server: nil)
         }
         if self.externalRecovery?.origin == nil {
             // The admitted hello proves a responder even if this socket retires before its first health reply.
             // Leave that first read to startup or HealthStore; the hello itself cannot publish readiness.
             guard self.externalSnapshotIsCurrent(receipt, connection: connection, port: port),
-                  self.admitExternalResponder(.init(connection: connection, route: lease.route), port: port)
+                  self.admitExternalResponder(candidate, port: port)
             else { return }
             self.pendingExternalSnapshot = PendingExternalSnapshot(receipt: receipt)
             return
@@ -812,6 +818,9 @@ final class GatewayProcessManager {
             self.setLaunchAgentReadinessState(candidate: nil, failure: nil)
             self.existingGatewayDetails = nil
             self.status = .stopped
+            if pending.hasUncheckedRejection {
+                self.reconcileExternalGateway(receipt, connection: connection)
+            }
             return true
         }
         if self.pendingExternalSnapshot?.receipt != receipt {
@@ -869,18 +878,18 @@ final class GatewayProcessManager {
     }
 
     private func externalListenerDescriptor(
-        _ receipt: ExternalGatewaySnapshot, connection: GatewayConnection, port: Int) async -> PortGuardian.Descriptor?
+        _ receipt: ExternalGatewaySnapshot, connection: GatewayConnection, port: Int,
+        forProfileRejectionCheck: Bool = false) async -> PortGuardian.Descriptor?
     {
         guard let host = receipt.lease.route.url.host,
               self.externalSnapshotIsCurrent(receipt, connection: connection, port: port) else { return nil }
         let listener = await self.readinessListenerDescriptor(port, host)
         guard await connection.isCurrentServerLease(receipt.lease),
               self.externalSnapshotIsCurrent(receipt, connection: connection, port: port) else { return nil }
-        if let previous = self.externalRecovery?.server, previous.lease == receipt.lease,
+        if !forProfileRejectionCheck, let previous = self.externalRecovery?.server, previous.lease == receipt.lease,
            previous.listenerPID != listener?.pid
         {
-            // The old socket can keep answering after another PID takes over LISTEN.
-            // Only a fresh attachment can associate that listener with a different socket.
+            // A new listener matters for profile custody, but an old socket cannot certify its readiness.
             return nil
         }
         return listener
@@ -941,7 +950,8 @@ final class GatewayProcessManager {
                 let presence = useObservedPresence ? .present : await self.recoveryListenerPresence(port)
                 guard evidenceIsCurrent() else { return }
                 if presence == .present,
-                   let current = await self.externalListenerDescriptor(receipt, connection: connection, port: port)
+                   let current = await self.externalListenerDescriptor(
+                       receipt, connection: connection, port: port, forProfileRejectionCheck: pending.hasUncheckedRejection)
                 {
                     guard evidenceIsCurrent() else { return }
                     listener = current

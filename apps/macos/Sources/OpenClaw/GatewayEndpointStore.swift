@@ -769,7 +769,8 @@ actor GatewayEndpointStore {
             url: url,
             connectionMode: mode,
             configuredFingerprint: mode == .local ? nil : source.remoteTLSFingerprint)
-        let changed = self.resolvedEndpoint.map { endpoint in
+        let previous = self.resolvedEndpoint
+        let changed = previous.map { endpoint in
             endpoint.config.url != url ||
                 endpoint.config.token != source.token ||
                 endpoint.config.password != source.password ||
@@ -785,6 +786,7 @@ actor GatewayEndpointStore {
         let endpoint = GatewayConnection.EndpointSnapshot(
             config: (url, source.token, source.password),
             tls: tls,
+            previousReadyRevision: changed ? previous?.revision : previous?.previousReadyRevision,
             routeAuthority: routeAuthority,
             deviceAuthGatewayID: source.deviceAuthGatewayID,
             revision: self.routeRevision)
