@@ -5,9 +5,10 @@ import { requireRecord, requireString } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 const suite = createControlUiE2eSuite({ name: "Knowledge uncertain settings outcomes" });
 suite.define(() => {
-  it.each(["assignment", "access"])(
-    "reads back an uncertain %s without resubmission",
+  it.each(["assignment", "access", "applied-access"])(
+    "reads back a saved %s without resubmission",
     async (kind) => {
+      const committedMessage = "Access saved. Stopping previously started work is unconfirmed.";
       await suite.withPage(
         {
           viewport: { width: 1280, height: 1000 },
@@ -27,7 +28,7 @@ suite.define(() => {
                 {
                   sessionKey,
                   agent: "main",
-                  access: applied && kind === "access" ? "read-write" : "read",
+                  access: applied && kind !== "assignment" ? "read-write" : "read",
                 },
               ],
             },
@@ -103,6 +104,12 @@ suite.define(() => {
                   if (action === (kind === "assignment" ? "stores_change" : "stores_grant")) {
                     applied = true;
                     mutations += 1;
+                    if (kind === "applied-access") {
+                      return {
+                        ok: true,
+                        result: { outcome: "applied", message: committedMessage },
+                      };
+                    }
                     return {
                       __mockError: { code: "UNAVAILABLE", message: "Response interrupted" },
                     };
@@ -156,7 +163,9 @@ suite.define(() => {
             .toContain(
               kind === "assignment"
                 ? "Couldn’t confirm the assignment."
-                : "Couldn’t confirm the access change.",
+                : kind === "applied-access"
+                  ? committedMessage
+                  : "Couldn’t confirm the access change.",
             );
           expect(await feedback.textContent()).not.toContain("Response interrupted");
           expect(mutations).toBe(1);
@@ -189,6 +198,9 @@ suite.define(() => {
                 root.getByLabel("Access for Team discussion", { exact: true }).inputValue(),
               )
               .toBe("read-write");
+          }
+          if (kind === "applied-access") {
+            await expect.poll(() => feedback.textContent()).toBe(committedMessage);
           }
           expect(mutations).toBe(1);
         },

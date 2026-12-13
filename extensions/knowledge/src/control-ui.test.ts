@@ -325,60 +325,69 @@ it.each([true, false])(
   },
 );
 
-it("keeps an applied access result visible after refreshing the grants", async () => {
-  const sessionKey = "agent:main:discord:channel:team";
-  const message = "Access saved. Stopping previously started work is unconfirmed.";
-  const snapshot: StoresSnapshot = {
-    revision: "a".repeat(64),
-    grants: {
+it.each([true, false])(
+  "keeps an applied access result visible after refreshing the grants (snapshot: %s)",
+  async (includeSnapshot) => {
+    const sessionKey = "agent:main:discord:channel:team";
+    const message = "Access saved. Stopping previously started work is unconfirmed.";
+    const snapshot: StoresSnapshot = {
       revision: "a".repeat(64),
-      entries: [{ sessionKey, agent: "main", access: "read-write" }],
-    },
-    defaultAgent: "main",
-    canChange: true,
-    issues: [],
-    agents: [],
-    stores: [],
-  };
-  const { request, agents, notify } = mount(
-    [],
-    [],
-    { view: "settings" },
-    {
-      actions: { stores_snapshot: snapshot },
-      page: { sessions: [{ key: sessionKey, chatType: "channel", label: "Team" }], hasMore: false },
-      roster: [],
-    },
-  );
-  await shows("Session access");
-  const original = request.getMockImplementation()!;
-  request.mockImplementation(async (method, params) => {
-    if (params?.actionId === "stores_grant") {
-      snapshot.grants = {
-        revision: "b".repeat(64),
-        entries: [{ sessionKey, agent: "main", access: "read" }],
-      };
-      return { ok: true, result: { outcome: "applied", message, snapshot } };
-    }
-    return original(method, params);
-  });
-  const selector = '.knowledge-grants select[aria-label="Access for Team"]';
-  const mode = document.querySelector<HTMLSelectElement>(selector)!;
-  mode.value = "read";
-  mode.dispatchEvent(new Event("change", { bubbles: true }));
-  await vi.waitFor(() => {
-    expect(document.querySelector<HTMLSelectElement>(selector)?.value).toBe("read");
+      grants: {
+        revision: "a".repeat(64),
+        entries: [{ sessionKey, agent: "main", access: "read-write" }],
+      },
+      defaultAgent: "main",
+      canChange: true,
+      issues: [],
+      agents: [],
+      stores: [],
+    };
+    const { request, agents, notify } = mount(
+      [],
+      [],
+      { view: "settings" },
+      {
+        actions: { stores_snapshot: snapshot },
+        page: {
+          sessions: [{ key: sessionKey, chatType: "channel", label: "Team" }],
+          hasMore: false,
+        },
+        roster: [],
+      },
+    );
+    await shows("Session access");
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method, params) => {
+      if (params?.actionId === "stores_grant") {
+        snapshot.grants = {
+          revision: "b".repeat(64),
+          entries: [{ sessionKey, agent: "main", access: "read" }],
+        };
+        return {
+          ok: true,
+          result: { outcome: "applied", message, ...(includeSnapshot ? { snapshot } : {}) },
+        };
+      }
+      return original(method, params);
+    });
+    const selector = '.knowledge-grants select[aria-label="Access for Team"]';
+    const mode = document.querySelector<HTMLSelectElement>(selector)!;
+    mode.value = "read";
+    mode.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(document.querySelector<HTMLSelectElement>(selector)?.value).toBe("read");
+      expect($(".knowledge-grants .knowledge-dialog-feedback")?.textContent).toBe(message);
+      expect($(".knowledge-grants .knowledge-error")).toBeNull();
+    });
+    agents[0]!.name = "Renamed";
+    notify();
+    await shows("Renamed");
     expect($(".knowledge-grants .knowledge-dialog-feedback")?.textContent).toBe(message);
-    expect($(".knowledge-grants .knowledge-error")).toBeNull();
-  });
-  agents[0]!.name = "Renamed";
-  notify();
-  await shows("Renamed");
-  expect($(".knowledge-grants .knowledge-dialog-feedback")?.textContent).toBe(message);
-  expect(
-    request.mock.calls.filter(([, params]) => params?.actionId === "stores_grant"),
-  ).toHaveLength(1);
-});
+    expect(
+      request.mock.calls.filter(([, params]) => params?.actionId === "stores_grant"),
+    ).toHaveLength(1);
+  },
+);
 
 it("checks status beside store facts and shows both tab counts at once", async () => {
   const { calls, release, request } = mount(["stores_snapshot", "status", "scribes"]);

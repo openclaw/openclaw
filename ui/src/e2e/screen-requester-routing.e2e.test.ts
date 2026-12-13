@@ -23,6 +23,7 @@ import {
   createChatFlowE2eSuite,
   expectDefined,
   installMockGateway,
+  requireRecord,
 } from "./chat-flow.test-support.ts";
 import { observe } from "./desktop-panel.test-support.ts";
 import { createRfbRawFrame, installScriptedRfbServer } from "./desktop-rfb-test-support.ts";
@@ -196,6 +197,7 @@ suite.define(() => {
                   const report = await browser.gateway.waitForRequest("ui.command.result", {
                     match: { requestId: payload.requestId },
                   });
+                  const reportParams = requireRecord(report.params);
                   const respond = vi.fn();
                   await expectDefined(
                     uiCommandHandlers["ui.command.result"],
@@ -205,9 +207,9 @@ suite.define(() => {
                       type: "req",
                       id: report.id,
                       method: "ui.command.result",
-                      params: report.params,
+                      params: reportParams,
                     },
-                    params: report.params,
+                    params: reportParams,
                     client: browser.client,
                     isWebchatConnect: () => false,
                     respond,

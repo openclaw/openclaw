@@ -8,7 +8,7 @@ import { sessionActions, storeFixture, useTestTempDirs } from "./test-support.js
 const tempDirs = useTestTempDirs();
 
 async function fixture() {
-  const { api, config } = await storeFixture(tempDirs.make("knowledge-workflows-"), {
+  const { api, config, workAccess } = await storeFixture(tempDirs.make("knowledge-workflows-"), {
     policy: { writesEnabled: true, operatorRead: true },
   });
   const actions = new Map<string, any>();
@@ -27,9 +27,11 @@ async function fixture() {
   });
   async function call(name: keyof typeof contract.operations, payload = {}) {
     expect(Check(contract.operations[name].input, payload), `${name} input`).toBeTruthy();
-    const response = await actions
-      .get(name)
-      .handler({ payload, client: { connId: "workflow-trial", scopes: ["operator.write"] } });
+    const response = await workAccess.run(async () =>
+      actions
+        .get(name)
+        .handler({ payload, client: { connId: "workflow-trial", scopes: ["operator.write"] } }),
+    );
     expect(response.ok, response.error).toBe(true);
     expect(Check(contract.operations[name].output, response.result), `${name} output`).toBeTruthy();
     return response.result;

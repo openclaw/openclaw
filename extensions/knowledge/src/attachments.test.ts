@@ -10,11 +10,11 @@ import { expect, it, vi } from "vitest";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_DOWNLOAD_CHUNK_BYTES } from "./attachment-contract.js";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
-import { createKnowledgeService } from "./service.js";
 import { KnowledgeStorage } from "./storage.js";
 import {
   accessFor,
   apiFor,
+  createKnowledgeServiceForTest as createKnowledgeService,
   createVault,
   jsonRoundTrip,
   operatorContext,

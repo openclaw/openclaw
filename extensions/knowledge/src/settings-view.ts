@@ -439,18 +439,20 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
               access,
             });
             if (
-              result.snapshot &&
               !state.disposed &&
               viewedAgent() === viewedId &&
               (state.storesSnapshot?.grants.revision === expectedRevision ||
-                state.storesSnapshot?.grants.revision === result.snapshot.grants.revision)
+                (result.snapshot &&
+                  state.storesSnapshot?.grants.revision === result.snapshot.grants.revision))
             ) {
-              state.storesSnapshot = result.snapshot;
-              renderStoreContext();
+              if (result.snapshot) {
+                state.storesSnapshot = result.snapshot;
+                renderStoreContext();
+              }
               if (result.outcome === "applied") {
                 state.grantResult = {
                   agentId: viewedId,
-                  revision: result.snapshot.grants.revision,
+                  revision: result.snapshot?.grants.revision,
                   message: result.message,
                 };
               }
@@ -468,7 +470,8 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
           }
         },
         state.grantResult?.agentId === viewedId &&
-          state.grantResult.revision === storesSnapshot.grants.revision
+          (state.grantResult.revision === undefined ||
+            state.grantResult.revision === storesSnapshot.grants.revision)
           ? state.grantResult.message
           : "",
       ),
