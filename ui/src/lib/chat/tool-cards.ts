@@ -32,7 +32,7 @@ import { readLiveToolOutput } from "./tool-live-output.ts";
 
 export type ToolPreview = NonNullable<ToolCard["preview"]>;
 export type CanvasToolPreview = Extract<ToolPreview, { kind: "canvas" }>;
-export type ToolCardOutput = Pick<ToolCard, "outputText" | "liveOutput">;
+export type { ToolCardOutput } from "./tool-live-output.ts";
 
 const projectedStopNames = Symbol("projectedStopNames");
 type ProjectedToolMessage = Record<string, unknown> & {
@@ -56,24 +56,6 @@ function readToolStreamResult(message: Record<string, unknown>) {
       ? message.content.find((item) => isToolResultContentType(readRecord(item)?.type))
       : undefined,
   );
-}
-
-/** Only running invocations replace output; reconciliation owns terminal results. */
-export function readLiveToolStreamOutput(
-  message: Record<string, unknown>,
-): ToolCardOutput | undefined {
-  if (
-    message["__openclawToolStreamLive"] !== true ||
-    message["__openclawToolStreamResultReceived"] === true ||
-    message["__openclawToolStreamItemEnded"] === true
-  ) {
-    return undefined;
-  }
-  const result = readToolStreamResult(message);
-  return {
-    outputText: result ? extractToolText(result) : undefined,
-    liveOutput: readLiveToolOutput(message["__openclawToolStreamLiveOutput"]),
-  };
 }
 
 /** Canonical stream messages have one invocation and at most one captured result. */

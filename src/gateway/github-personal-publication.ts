@@ -406,7 +406,9 @@ export function createPersonalGitHubPublicationCoordinator(
           branch: target.branch,
           base_branch: target.baseBranch,
           source_head_commit: snapshot.sourceHeadCommit,
-          source_index_tree: snapshot.sourceIndexTree,
+          // Retained NOT NULL column and digest input; nothing reads it. Mirroring the
+          // workspace tree keeps older Gateways' accepted-index check satisfiable.
+          source_index_tree: snapshot.workspaceTree,
           workspace_tree: snapshot.workspaceTree,
           head_commit: null,
           pull_request_url: null,

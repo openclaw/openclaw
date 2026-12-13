@@ -5,6 +5,7 @@
  */
 import fs from "node:fs";
 import type { FetchLike } from "@modelcontextprotocol/client";
+import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import {
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
@@ -35,6 +36,7 @@ type McpHttpFetchParams = {
   requestTimeoutMs?: number;
   beforeRequest?: () => void;
   observeAuthorization?: (value: string) => void;
+  dedicatedConnection?: boolean;
 };
 
 type McpOAuthHttpFetchParams = McpHttpFetchParams & {
@@ -76,6 +78,7 @@ function buildMcpHttpFetchWithRedirectPolicy(
   const policy = params.resourceUrl
     ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.resourceUrl)
     : undefined;
+  const guardedFetch = params.dedicatedConnection ? fetchWithSsrFGuard : fetchWithProviderHttpGuard;
 
   let customConnect: Record<string, unknown> | undefined;
   const resolveCustomDispatcherPolicy = (url: URL): PinnedDispatcherPolicy | undefined => {
@@ -123,8 +126,7 @@ function buildMcpHttpFetchWithRedirectPolicy(
       ...(policy ? { policy } : {}),
       ...(needsCustomDispatcher ? { resolveDispatcherPolicy: resolveCustomDispatcherPolicy } : {}),
     };
-    const { response, release, refreshTimeout } =
-      await fetchWithProviderHttpGuard(guardedFetchOptions);
+    const { response, release, refreshTimeout } = await guardedFetch(guardedFetchOptions);
     if (!response.body) {
       void release();
     }

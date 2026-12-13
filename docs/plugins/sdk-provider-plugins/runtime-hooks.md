@@ -269,6 +269,14 @@ prefix separately, and consume the marker before sending any payload.
 Use `stripSystemPromptCacheBoundary` when caching is disabled. By default,
 OpenClaw strips the marker before invoking a custom transport.
 
+Set `transportIgnoresBaseUrl: true` on a provider registration only when its
+`createStreamFn` transport never dials the configured `baseUrl` (native IPC,
+a local SDK, or another non-HTTP transport). The configured address may then
+be a placeholder, so cron endpoint preflight skips its reachability probe and
+any cached probe failure for that provider and leaves reachability to
+inference. HTTP-backed custom transports (for example ollama or LM Studio)
+must leave this unset so local endpoint checks keep running.
+
 Google-family transports can use `buildGoogleSimpleThinking` and
 `buildGoogleGenerationConfig` from the same runtime entrypoint. They share the
 Gemini/Vertex thinking policy, including the output-token reservation; pass the

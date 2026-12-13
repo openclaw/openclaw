@@ -28,7 +28,10 @@ vi.mock("../../daemon/service.js", async (importOriginal) => ({
 }));
 
 // mock-isolation: The service audit reads host unit files that this fixture does not provide.
-vi.mock("../../daemon/service-audit.js", () => ({
+vi.mock("../../daemon/service-audit.js", async (importOriginal) => ({
+  reportableDefinitionError: (
+    await importOriginal<typeof import("../../daemon/service-audit.js")>()
+  ).reportableDefinitionError,
   auditGatewayServiceConfig: async () => ({ ok: true, issues: [] }),
 }));
 

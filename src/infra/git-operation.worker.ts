@@ -159,7 +159,6 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             case "worktree.eviction-repositories":
             case "worktree.git-size":
             case "worktree.checkout-transition-size":
-            case "worktree.directory-size":
               return import("../agents/worktrees/git-worktree-operations.runtime.js").then(
                 ({ executeGitWorktreeOperation }) => executeGitWorktreeOperation(command),
               );

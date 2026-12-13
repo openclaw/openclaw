@@ -340,9 +340,29 @@ A session gets prewarms only when all of these hold:
   such as Codex or Agents API get none).
 - Fast mode is not `auto`: auto mode picks the service tier from each run's own
   clock, so a prewarm cannot match the tier of the session's last request.
+- The request would not ask for OpenAI's `ultrafast` service tier: OpenAI rejects
+  a prewarm on that tier, and a model without Ultrafast refuses the request
+  rather than sending Fast, so such a session is skipped before any request is
+  sent and other sessions on the provider keep their prewarms. Routes that send
+  no OpenAI service tier, such as Anthropic, still get prewarms in ultrafast mode.
 - The last reply settled on the session's current route, with no compaction,
   reset or model change after it, its prompt was at least 50,000 tokens, and it
-  still has headroom below the model's compaction threshold.
+  still has headroom below the model's compaction threshold. A turn that handed
+  off to subagents with `sessions_yield` also counts as settled once the yield
+  succeeded and every tool call in that batch has its result (a yield that found
+  nothing to wait on, deferred or failed does not count), so the cache stays warm while the parent
+  waits for its children. A yield that found an earlier wake still armed counts
+  once its run finished there; one that left the turn open, or found only paused
+  children, does not. Peer mail that was still queued when the turn yielded is
+  saved after the yield's results and stays part of the handoff; any other
+  message after the results starts a new turn. A handoff gets prewarms only, never an idle summary,
+  and none when a scheduled job or another session started the turn. When a
+  child's completion report starts the turn, the handoff takes the origin of the
+  turn that spawned the children still awaited. Ambiguous, missing or retired
+  attribution gets none, as does any handoff still awaiting a child that a
+  restart retired, or that no child or wake-armed background command can
+  resume any more (a child paused for a message does not count). A report never moves the 12-hour stop below past the person's delegation. A message
+  steered into a running turn does not change who started it. A tool call that is still running gets none.
 - A person used the session within one cache lifetime of its last request.
   Automation runs, subagents and ACP sessions get none. With
   [idle summaries](#idle-summary) turned on, sessions that get one are the
@@ -359,6 +379,20 @@ more than it read), after an error (the provider pauses for 15 minutes), after
 one cache rewrite: `(write − read) / (2 × read)` prices relative to input, at
 most 24, or 3 when the route has no prices. A wake that arrives after the cache
 may have expired sends nothing.
+
+When a session whose last settled reply had a prompt of at least 50,000 tokens
+is ruled out by one of these reasons, the Gateway logs
+`Prompt cache keep-warm skipped` at info with the reason and a hash of the
+session key. Each session logs a reason once until it changes; the Gateway
+remembers the last 256 skipped sessions in memory, so with more, or after a
+restart or keep-warm is turned off and on, the same reason can log again:
+`route changed`,
+`fast mode auto`, `model unavailable`, `near context limit`,
+`no known warmable lifetime`, `prewarm unsupported on the ultrafast tier` or
+`not interactive`. No settled reply (including a tool call still running), a
+non-embedded runtime and a lapsed wake log at debug only. A used-up prewarm
+budget and a provider backoff send nothing without a log line; the failed
+prewarm that starts a backoff logs a warning.
 
 The schedule comes from stored facts: the transcript's last reply and the
 session row's `promptCacheKeepWarm` record of the last prewarm (its time, route,

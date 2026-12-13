@@ -114,13 +114,17 @@ async function prepareResourceRootIdentity(skill: Skill): Promise<Skill["resourc
  * Mirrors `copySkillTree` selection: an unchanged digest proves a sandbox copy is still current.
  * Any read failure yields no digest, which the owner treats as a change.
  */
-async function digestSyncedSkillTree(root: string): Promise<string | undefined> {
+async function digestSyncedSkillTree(
+  root: string,
+): Promise<{ digest: string; stamp: string } | undefined> {
   const hash = createHash("sha256");
+  const stamp = createHash("sha256");
   const visit = async (file: string, relative: string): Promise<void> => {
     if (!shouldSyncSkillPath(file)) {
       return;
     }
-    const stat = await fs.lstat(file);
+    const stat = await fs.lstat(file, { bigint: true });
+    stamp.update(`${stat.dev}\0${stat.ino}\0${stat.ctimeNs}\0`);
     if (stat.isDirectory()) {
       hash.update(`directory\0${relative}\0${stat.mode}\0`);
       for (const name of (await fs.readdir(file)).toSorted()) {
@@ -129,13 +133,13 @@ async function digestSyncedSkillTree(root: string): Promise<string | undefined> 
     } else if (stat.isSymbolicLink()) {
       hash.update(`link\0${relative}\0${await fs.readlink(file)}\0`);
     } else if (stat.isFile()) {
-      const { digest } = await sha256File(file, { maxBytes: stat.size });
+      const { digest } = await sha256File(file, { maxBytes: Number(stat.size) });
       hash.update(`file\0${relative}\0${stat.mode}\0${digest}\0`);
     }
   };
   try {
     await visit(root, "");
-    return hash.digest("hex");
+    return { digest: hash.digest("hex"), stamp: stamp.digest("hex") };
   } catch {
     return undefined;
   }
@@ -271,7 +275,7 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   // Share physical inventory facts across workspaces, then discard them for the next pass.
   const pluginCache = createPluginCache();
   const sourceReads = new Map<string, SkillSourceReadBatch>();
-  const syncedTreeDigests = new Map<string, Promise<string | undefined>>();
+  const syncedTreeDigests = new Map<string, ReturnType<typeof digestSyncedSkillTree>>();
   const plans = new Map<string, ReturnType<typeof resolveInputPlan>>();
   const selectPlan = (sourceInput: SkillsSourcePlanInput) => {
     const key = JSON.stringify(sourceInput);
@@ -346,14 +350,19 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
           .filter(({ skill }) => !skill.filePath.startsWith("node://"))
           .map((entry) => entry.syncSourceDir ?? entry.skill.baseDir),
       );
-      const syncedDigests: Array<[string, string | undefined]> = [];
+      const syncedDigests: Array<[string, string]> = [];
+      const syncedStamps: string[] = [];
       for (const root of [...syncedRoots].toSorted()) {
         let digest = syncedTreeDigests.get(root);
         if (!digest) {
           digest = digestSyncedSkillTree(root);
           syncedTreeDigests.set(root, digest);
         }
-        syncedDigests.push([root, await digest]);
+        const observed = await digest;
+        if (observed) {
+          syncedDigests.push([root, observed.digest]);
+          syncedStamps.push(observed.stamp);
+        }
       }
       results.push({
         key,
@@ -361,8 +370,11 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
         watchDirectories: [...watchDirectories],
         plan: selection.plan ? resolvedPlan : undefined,
         fingerprint: sha256Hex(JSON.stringify([entries, sources.runtime])),
-        ...(syncedDigests.every(([, digest]) => digest !== undefined)
-          ? { syncedContentDigest: sha256Hex(JSON.stringify(syncedDigests)) }
+        ...(syncedDigests.length === syncedRoots.size
+          ? {
+              syncedContentDigest: sha256Hex(JSON.stringify(syncedDigests)),
+              syncedContentStamp: sha256Hex(JSON.stringify(syncedStamps)),
+            }
           : {}),
       });
     }

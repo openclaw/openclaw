@@ -118,6 +118,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "chat-notices-runtime";
     case "ui/src/pages/chat/components/chat-transcript-search-content.tsx":
       return "chat-search-runtime";
+    case "ui/src/pages/chat/composer-library-session.ts":
     case "ui/src/pages/chat/components/chat-composer-plus-menu-content.tsx":
     case "ui/src/pages/chat/components/chat-composer-plus-menu-body.tsx":
     case "ui/src/pages/chat/components/chat-composer-plus-menu-frame.tsx":
@@ -128,8 +129,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
       // Root and subviews share chrome; keep it in the root's compressed chunk.
       return "chat-composer-plus-menu-content";
     case "ui/src/pages/chat/chat-composer-capability-host.tsx":
-    case "ui/src/pages/chat/composer-library-session.ts":
-      // Opened composer controls share the preloaded interaction runtime.
       return "chat-interaction-runtime";
     case "ui/src/pages/chat/components/chat-ci-automation-control.tsx":
     case "ui/src/pages/chat/components/chat-ci-automation.tsx":
