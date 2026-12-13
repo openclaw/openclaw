@@ -27,7 +27,6 @@ export async function runWindowsBootPluginCommand(
   });
   let force: NodeJS.Timeout | undefined;
   using _ = addAbortListener(signal, () => {
-    // Keep the same five-second bound if shutdown arrives before the Job publishes stdin.
     void started.then(
       (run) => run.stdin?.end(),
       () => {},

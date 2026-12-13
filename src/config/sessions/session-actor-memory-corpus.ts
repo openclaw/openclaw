@@ -8,7 +8,6 @@ import type {
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
 import { readSessionActorMemoryTranscriptStats } from "./session-actor-memory-usage.js";
 
-/** Select once from owned windows, retaining only the Memory projection requested by the caller. */
 export function readSessionActorMemoryCorpus(
   context: SessionActorMemoryStorageContext,
   query: SessionActorMemoryCorpusQuery,

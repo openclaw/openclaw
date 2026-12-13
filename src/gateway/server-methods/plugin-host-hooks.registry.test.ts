@@ -135,7 +135,6 @@ describe("plugin host hook registry ownership", () => {
             api.session.controls.registerSessionAction({
               id: "describe",
               requiredScopes: [requiredScope],
-              // The roster changes while the action awaits; the started action stays admitted.
               handler: async ({ client }) => {
                 const before = client?.isSharedGateway?.();
                 client?.assertCurrent?.();

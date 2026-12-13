@@ -60,8 +60,6 @@ export function resetSessionEntryInWorker(
         })
       : undefined,
     async run(worker, commit) {
-      // Cold restoration only changes transcript rows; the reset transaction still
-      // compares this complete entry snapshot before applying its mutation.
       const prepared =
         preparedTarget ??
         (await worker.execute({

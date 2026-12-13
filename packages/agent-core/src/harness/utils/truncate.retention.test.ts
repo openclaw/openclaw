@@ -19,7 +19,6 @@ it.for([64, 4096])(
     expect(result.status, result.stderr).toBe(0);
     const observed = JSON.parse(result.stdout);
     expect(observed.results).toHaveLength(8);
-    // Eight small outputs may allocate, but must not retain eight 2MiB sources.
     expect(observed.heapUsedIncrease).toBeLessThan(1024 * 1024);
     expect(observed.externalIncrease).toBeLessThan(1024 * 1024);
   },

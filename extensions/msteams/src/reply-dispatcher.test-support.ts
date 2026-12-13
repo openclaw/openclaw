@@ -7,7 +7,6 @@ type ChunkActivity = {
   channelData?: { streamType?: string };
 };
 
-/** Mock for the SDK's reply stream, including acknowledged typing chunks. */
 export type StreamMock = {
   update: ReturnType<typeof vi.fn>;
   emit: ReturnType<typeof vi.fn>;

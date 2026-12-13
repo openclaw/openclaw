@@ -98,6 +98,13 @@ function compaction(
   };
 }
 
+function startRetryCompaction(completed: boolean) {
+  const host = createTimedHost();
+  emitEvent(host, "run-1", 1, "compaction", { phase: "start" });
+  emitEvent(host, "run-1", 2, "compaction", { phase: "end", willRetry: true, completed });
+  return host;
+}
+
 function expectCompactionCompleteAndRetained(host: ReturnType<typeof createHost>, itemId?: string) {
   expect(host.compactionStatus).toEqual(compaction("complete", "run-1", itemId ? { itemId } : {}));
   const status = host.compactionStatus;
@@ -231,7 +238,6 @@ describe("app-tool-stream fallback lifecycle handling", () => {
       expect(request).toHaveBeenCalledWith("sessions.list", expect.objectContaining({ agentId }));
       expect(sessions.state.modelOverrides).toEqual({});
 
-      // Replaying an old tool result reads today's row, without replacing a newer UI intent.
       result.sessions = [{ ...row, model: "gpt-5-mini" }];
       const patch = sessions.patch(key, { model: "openai/gpt-5.6-luna" });
       handleAgentEvent(sessionHost(), event);
@@ -470,24 +476,14 @@ describe("app-tool-stream fallback lifecycle handling", () => {
   });
 
   it("auto-clears active compaction after the stale timeout", () => {
-    useToolStreamFakeTimers();
-    const host = createHost();
+    const host = createTimedHost();
+    const active = compaction("active", "run-1");
 
     emitEvent(host, "run-1", 1, "compaction", { phase: "start" });
 
-    expect(host.compactionStatus).toEqual({
-      phase: "active",
-      runId: "run-1",
-      startedAt: TOOL_STREAM_TEST_NOW,
-      completedAt: null,
-    });
+    expect(host.compactionStatus).toEqual(active);
     vi.advanceTimersByTime(5 * 60_000 - 1);
-    expect(host.compactionStatus).toEqual({
-      phase: "active",
-      runId: "run-1",
-      startedAt: TOOL_STREAM_TEST_NOW,
-      completedAt: null,
-    });
+    expect(host.compactionStatus).toEqual(active);
 
     vi.advanceTimersByTime(1);
 
@@ -525,16 +521,9 @@ describe("app-tool-stream fallback lifecycle handling", () => {
   });
 
   it("ignores manual session operation compaction for other sessions", () => {
-    useToolStreamFakeTimers();
-    const host = createHost({ sessionKey: "agent:main:main" });
+    const host = createTimedHost({ sessionKey: "agent:main:main" });
 
-    handleSessionOperationEvent(host, {
-      operationId: "operation-1",
-      operation: "compact",
-      phase: "start",
-      sessionKey: "agent:other:main",
-      ts: TOOL_STREAM_TEST_NOW,
-    });
+    emitOperation(host, "operation-1", "start", "agent:other:main");
 
     expect(host.compactionStatus).toBeNull();
     expect(host.compactionClearTimer).toBeNull();
@@ -589,23 +578,8 @@ describe("app-tool-stream fallback lifecycle handling", () => {
   });
 
   it("treats lifecycle error as terminal for retry-pending compaction", () => {
-    useToolStreamFakeTimers();
-    const host = createHost();
-
-    emitEvent(host, "run-1", 1, "compaction", { phase: "start" });
-
-    emitEvent(host, "run-1", 2, "compaction", {
-      phase: "end",
-      willRetry: true,
-      completed: true,
-    });
-
-    expect(host.compactionStatus).toEqual({
-      phase: "retrying",
-      runId: "run-1",
-      startedAt: TOOL_STREAM_TEST_NOW,
-      completedAt: null,
-    });
+    const host = startRetryCompaction(true);
+    expect(host.compactionStatus).toEqual(compaction("retrying", "run-1"));
 
     emitEvent(host, "run-1", 3, "lifecycle", { phase: "error", error: "boom" });
 
@@ -613,16 +587,7 @@ describe("app-tool-stream fallback lifecycle handling", () => {
   });
 
   it("does not surface retrying or complete when retry compaction failed", () => {
-    const host = createTimedHost();
-
-    emitEvent(host, "run-1", 1, "compaction", { phase: "start" });
-
-    emitEvent(host, "run-1", 2, "compaction", {
-      phase: "end",
-      willRetry: true,
-      completed: false,
-    });
-
+    const host = startRetryCompaction(false);
     expect(host.compactionStatus).toBeNull();
     expect(host.compactionClearTimer).toBeNull();
 

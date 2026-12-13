@@ -31,7 +31,6 @@ import { installNativeWebChrome } from "./native-nav.test-support.ts";
 const suite = createChatFlowE2eSuite();
 const callGateway = vi.spyOn(gatewayTransport, "callInProcessGatewayTool");
 
-// The nested suite owns browser teardown before this transport is restored.
 afterAll(() => callGateway.mockRestore());
 
 suite.define(() => {
@@ -294,7 +293,6 @@ suite.define(() => {
     await requester.gateway.waitForRequest("tools.github.status", {
       match: { agentId: "main", selectedScope: "agent" },
     });
-    // Every agent's account is reconnected in Profile, on that agent's row.
     const identity = requester.page.locator(
       '#settings-profile-github-connections [data-agent-id="main"]',
     );
@@ -389,7 +387,6 @@ suite.define(() => {
       "human-control-preserved.png",
     );
     await requester.gateway.setMethodResponse("desktop.observe", observe("synthetic"));
-    // The Gateway revokes the human controller when the agent explicitly takes over.
     await rfb.disconnect("control-taken:Agent", 4000);
     await desktop.getByText("Agent took control", { exact: true }).waitFor();
     await expect.poll(rfb.events).toContain("authenticated:3");

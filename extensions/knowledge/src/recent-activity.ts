@@ -12,7 +12,6 @@ import { recordSummary } from "./record-summary.js";
 import { withinBudget, compactSummary } from "./response-budget.js";
 import type { StorageTables } from "./storage-tables.js";
 
-/** SQL value json_extract yields for a JSON value: containers stay JSON text. */
 function extracted(value: unknown): string | number | null {
   if (value === null || value === undefined) {
     return null;
@@ -22,23 +21,19 @@ function extracted(value: unknown): string | number | null {
   }
   return typeof value === "string" || typeof value === "number" ? value : JSON.stringify(value);
 }
-// One object member, or undefined when the value is not an object.
 const jsonMember = (value: unknown, key: string): unknown =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)[key] // SAFETY: a non-array object is checked above.
     : undefined;
 const firstPresent = (...values: unknown[]) =>
   values.map(extracted).find((value) => value !== null) ?? null;
-// json_extract yields INTEGER for whole JSON numbers; node:sqlite binds every number as REAL.
 const integerClass = (value: string | number | null) =>
   typeof value === "number" && Number.isSafeInteger(value) ? BigInt(value) : value;
-// TEXT-affinity columns store extracted numbers as their text.
 const firstText = (...values: unknown[]) => {
   const value = firstPresent(...values);
   return value === null ? null : String(value);
 };
 
-/** Recent projection rows for one published mutation: one per published record. */
 function projectRequest(scope: string, request: string, plan: unknown, receipt: unknown) {
   const listed = jsonMember(plan, "records") ?? [jsonMember(plan, "record") ?? null];
   const records = (Array.isArray(listed) ? listed : [listed]).map((r: unknown, ordinal) => {
@@ -75,10 +70,6 @@ function projectRequest(scope: string, request: string, plan: unknown, receipt: 
   };
 }
 
-/** Bring the recent_* projection in line with this scope's published mutations.
- * Plans are parsed once per request, not on every read; the key comparisons
- * stop before the plan column. A projection written before an older plugin
- * version published (or removed) requests is repaired here. */
 function syncRecentProjection(db: DatabaseSync, scope: string) {
   const published = "SELECT request FROM mutations WHERE scope=? AND state='published'";
   const fresh = `FROM mutations m WHERE m.scope=? AND m.state='published' AND NOT EXISTS (SELECT 1 FROM recent_requests_v1 r WHERE r.scope=m.scope AND r.request=m.request)`;
@@ -123,7 +114,6 @@ function syncRecentProjection(db: DatabaseSync, scope: string) {
   );
 }
 
-/** One logical recent event: a published correction/withdrawal or a history snapshot. */
 type RecentEvent = {
   sequence: number;
   id: string;
@@ -139,7 +129,6 @@ const isLifecycleEvent = (change: string) => change === "corrected" || change ==
 const nullableText = (value: SQLOutputValue | undefined) =>
   value === null || value === undefined ? null : String(value);
 
-/** Group visible events by source, newest first, as the Recent "by source" view pages them. */
 function groupBySource(
   events: RecentEvent[],
   sourceIds: Record<string, string>,
@@ -147,7 +136,6 @@ function groupBySource(
   before: number,
   limit: number,
 ) {
-  // Only the newest event per record (or per lifecycle event) represents it.
   const seen = new Set<string>();
   const groups = new Map<string, RecentEvent[]>();
   for (const event of events) {
@@ -177,10 +165,6 @@ function groupBySource(
     .map((members) => ({ row: members[0]!, members }));
 }
 
-/** Project exact published snapshots into logical events BEFORE cursor paging.
- * No timestamp heuristics or independently paginated receipt/history merging.
- * Earlier snapshots of inactive/dependency-hidden records stay in history only.
- */
 export function recentActivity(
   db: DatabaseSync,
   scope: string,
@@ -203,9 +187,6 @@ export function recentActivity(
       .filter(([, id]) => typeof id === "string" && byId.has(id)),
   );
   syncRecentProjection(db, scope);
-  // Reuse this history join in both event branches. The projection holds the
-  // plan and receipt fields, so no publication plan is parsed per read. Record
-  // eligibility is applied while streaming, newest first.
   const statement = db.prepare(`
     WITH published AS MATERIALIZED (
       SELECT p.request, q.operation, q.target_id, q.at, q.reason, q.replacement_id, p.id AS record_id, p.kind, p.type, p.title,
@@ -242,7 +223,6 @@ export function recentActivity(
   const limit = (input.limit ?? 20) + 1,
     before = input.beforeSequence ?? upperSequence + 1;
   const visible: RecentEvent[] = [];
-  // Grouping ranks every visible event; the flat list stops at its page.
   for (const row of statement.iterate(
     scope,
     scope,
@@ -272,7 +252,6 @@ export function recentActivity(
     ? groupBySource(visible, sourceIds, input.sourceId, before, limit)
     : visible.map((row) => ({ row }));
   const items = rows.slice(0, input.limit ?? 20).map(({ row, members }) => {
-    // Newest member first: it supplies the row, and later counts iterate in this order.
     const current = byId.get(row.id);
     const item: RecentItem = {
       sequence: row.sequence,
@@ -284,8 +263,6 @@ export function recentActivity(
       change: row.change as RecentItem["change"],
     };
     if (item.change === "corrected" || item.change === "withdrawn") {
-      // Identify the historical item under an explicit lifecycle label, without
-      // resurfacing its body or evidence as current knowledge.
       if (row.title) {
         item.title = row.title;
       }
@@ -364,7 +341,6 @@ export function recentActivity(
     nextBefore: rows.length > entries.length ? entries.at(-1)!.sequence : null,
   });
   for (const item of items) {
-    // Do not shrink later groups to fill the page: resume them intact on Older.
     if (!withinBudget(response([...bounded, item])) && bounded.length) {
       break;
     }
@@ -382,8 +358,6 @@ export function recentActivity(
         }
       }
       if (!withinBudget(response([item]))) {
-        // A single unusually rich record still needs to be reachable. Return its
-        // clickable summary; full content and evidence remain on record detail.
         group.source = compactSummary(group.source);
         group.records = group.records.map(({ card: _card, ...record }) => compactSummary(record));
         if (group.endpoints) {

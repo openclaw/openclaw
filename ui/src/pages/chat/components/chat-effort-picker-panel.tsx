@@ -9,7 +9,6 @@ import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 import { ChatAccessProgramControl } from "./chat-access-program-control.tsx";
 import { formatEffortLabel, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 
-/** Speed radio behavior; the session preference remains the caller's state. */
 function ChatPreferenceSegments<T extends string>(props: {
   label: string;
   options: readonly { value: T; label: string; disabled?: boolean }[];
@@ -114,8 +113,6 @@ type ChatEffortPickerPanelProps = Pick<
     sliderUnanchored: boolean;
     reasoningValueText: string;
     reasoningValueLabel: string;
-    speedOptions: { value: ChatFastModeSelectValue; label: string; disabled?: boolean }[];
-    selectedSpeed: string | undefined;
     onlyStop: ChatEffortPickerParams["thinking"]["options"][number] | undefined;
     onlyStopSelected: boolean;
   };
@@ -123,6 +120,38 @@ type ChatEffortPickerPanelProps = Pick<
 
 export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
   const view = () => props.view;
+  const speed = createMemo(() => {
+    const mode = props.fastMode;
+    const ultrafast = mode.currentOverride === "ultrafast";
+    const speedOptions: { value: ChatFastModeSelectValue; label: string; disabled?: boolean }[] = [
+      {
+        value: "off",
+        label: t("chat.modelControls.standard"),
+      },
+      ...(mode.fastUnavailable || mode.nextValue === ""
+        ? []
+        : [{ value: "on" as const, label: t("chat.modelControls.fast") }]),
+      ...(mode.ultrafastSupported === true || ultrafast
+        ? [
+            {
+              value: "ultrafast" as const,
+              label: t("chat.modelControls.ultrafast"),
+              disabled: !mode.ultrafastSupported,
+            },
+          ]
+        : []),
+    ];
+    const selectedSpeed = mode.selectionUnavailable
+      ? undefined
+      : mode.currentOverride === "auto"
+        ? "auto"
+        : ultrafast
+          ? "ultrafast"
+          : mode.active
+            ? "on"
+            : "off";
+    return { options: speedOptions, selected: selectedSpeed };
+  });
   const previewLabels = new Set<HTMLSpanElement>();
   const notchElements = new Set<HTMLSpanElement>();
   let committedLabel: HTMLSpanElement | undefined;
@@ -149,7 +178,6 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
       if (!element || !animation || animation.playState === "finished") {
         return undefined;
       }
-      // Freeze the current light and halo before fading; cancelling first would snap to zero.
       const { opacity, transform, boxShadow } = getComputedStyle(element);
       animation.cancel();
       return element.animate(
@@ -216,7 +244,6 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
       );
     }
   };
-  // Catalog and status refreshes must not overwrite an uncommitted native drag.
   const committedSliderValue = createMemo(() => String(view().sliderIndex));
   const sliderFraction = (index: number, count: number) => (count > 1 ? index / (count - 1) : 0);
   const syncSliderPreview = (
@@ -501,8 +528,8 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
           <span class="oc-menu-heading__label">{t("chat.modelControls.speed")}</span>
           <ChatPreferenceSegments
             label={t("chat.modelControls.speed")}
-            options={view().speedOptions}
-            selected={view().selectedSpeed}
+            options={speed().options}
+            selected={speed().selected}
             disabled={props.fastMode.disabled}
             onSelect={(value) => {
               if (value !== props.fastMode.persistedOverride) {

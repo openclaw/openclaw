@@ -1,7 +1,6 @@
 import type { Readable, Writable } from "node:stream";
 import { parentPort, type MessagePort } from "node:worker_threads";
 
-// Describe the public artifact without pulling plugin source into core's type graph.
 type MemoryWorkerApi = {
   serveLocalMemoryWatches: (port: MessagePort) => Promise<void>;
   serveMemoryFiles: (options: {
@@ -13,7 +12,6 @@ type MemoryWorkerApi = {
 };
 
 try {
-  // Stdout belongs to file IPC, including during plugin initialization.
   console.log = console.info = (...values: unknown[]) => console.error(...values);
   const { loadBundledPluginPublicArtifactModuleSync } =
     await import("../plugins/public-surface-loader.js");

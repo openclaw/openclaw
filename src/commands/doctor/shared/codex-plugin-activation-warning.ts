@@ -1,7 +1,6 @@
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isNativeSessionCatalogOptOutOnly } from "../../../plugins/native-session-catalog-config.js";
 
-/** Historical auto-enable writes cannot be distinguished from explicit plugin selection. */
 export function collectCodexPluginActivationWarnings(config: OpenClawConfig): string[] {
   const entry = config.plugins?.entries?.codex;
   const allow = config.plugins?.allow;

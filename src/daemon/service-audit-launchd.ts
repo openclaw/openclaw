@@ -41,7 +41,6 @@ function isRetiredLaunchAgentCommand(value: unknown, env: GatewayServiceEnv): bo
   if (!/\/(node|bun)$/u.test(args[0] ?? "")) {
     return false;
   }
-  // Recognize the released command shape, not arbitrary runtime or Gateway flags.
   let entry = 1;
   if (/^--max-old-space-size=\d+$/u.test(args[entry] ?? "") || args[entry] === "--no-install") {
     entry++;
@@ -59,7 +58,6 @@ function isRetiredLaunchAgentCommand(value: unknown, env: GatewayServiceEnv): bo
   );
 }
 
-/** Native decoding keeps XML and binary plists on the same read-only audit path. */
 export async function auditLaunchdDefinition(
   env: GatewayServiceEnv,
   issues: ServiceConfigIssue[],
@@ -159,15 +157,11 @@ export async function auditLaunchdDefinition(
     "Comment",
   ]);
   const legacyLogs = resolveGatewayLogPaths(env);
-  // Stable releases used 60s/1s throttles and state-directory logs.
-  // Installation age alone does not attribute arbitrary explicit values to the installer.
   const released: Record<string, readonly (string | number)[]> = {
     ThrottleInterval: [60, 1],
     StandardOutPath: [legacyLogs.stdoutPath],
     StandardErrorPath: [legacyLogs.stderrPath, "/dev/null"],
   };
-  // A 20s value alone is ambiguous. Even an installer comment can survive an
-  // operator edit, so require the rest of the released template before migrating.
   const retiredTemplate =
     installed.Label === resolveGatewayLaunchAgentLabel(env.OPENCLAW_PROFILE) &&
     isInstallerServiceDescription(installed.Comment, env) &&

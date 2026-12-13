@@ -21,7 +21,6 @@ const {
 } = cli;
 
 describe("update-cli", () => {
-  // Reuse native reader imports; each request still captures fresh state and admission.
   const inspectionWorkers = createSqliteReadOnlyWorkerScope();
   aroundEach((runTest) => inspectionWorkers.run(runTest));
   afterAll(() => inspectionWorkers.close());

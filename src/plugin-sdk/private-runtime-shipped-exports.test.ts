@@ -1,5 +1,3 @@
-// Published plugins link these named imports from JavaScript-only SDK facades; a missing
-// name fails ESM linking and the whole plugin fails to load.
 import { readFileSync } from "node:fs";
 import { readApprovalReactionDeliveryMetadata } from "openclaw/plugin-sdk/approval-reaction-runtime";
 import { describe, expect, it } from "vitest";
@@ -8,7 +6,6 @@ import { PLUGIN_SDK_PRIVATE_RUNTIME_EXPORT_COMPAT_RECORD } from "../plugins/comp
 
 const SURFACE_PREFIX = "openclaw/plugin-sdk/";
 
-/** Runtime value exports declared directly by a facade; type-only exports never link at runtime. */
 function readFacadeValueExports(subpath: string): Set<string> {
   const source = readFileSync(new URL(`./${subpath}.ts`, import.meta.url), "utf8")
     .replace(/\/\*[\s\S]*?\*\//gu, "")

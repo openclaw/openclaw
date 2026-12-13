@@ -162,7 +162,6 @@ export function observeAdmissionFixture(fixture: AdmissionFixture) {
         args[0].snapshot.profileId === c.profileId
       ) {
         c.preparedHeld = true;
-        // Revoke inside the held preparation, without requiring replay's ACK to finish first.
         await revokeAdmissionSource(fixture, c);
       }
       return facts;
@@ -266,7 +265,6 @@ export function observeAdmissionFixture(fixture: AdmissionFixture) {
     }
     return EventEmitter.prototype.emit.call(this, event, ...args);
   });
-  // Fixed daemon I/O only: production attribution still verifies the forwarded identity.
   const whois = vi.spyOn(tailscale, "readTailscaleWhoisIdentity").mockResolvedValue({
     login: PROXY_USER,
     name: "Synthetic operator",
@@ -386,7 +384,6 @@ export async function prepareAdmissionOperator(
     return binding;
   }
   const device = credential !== "trusted-proxy" && credential !== "plugin-grant";
-  // Identity-only approvals must disappear when the identity grant narrows.
   const deviceScopes =
     credential === "tailscale-device" || c.scenario === "live-ocid-grant" ? WRITER : initialScopes;
   if (device) {
@@ -516,7 +513,6 @@ export async function revokeAdmissionSource(fixture: AdmissionFixture, c: Admiss
         }),
       ).toMatchObject({ ok: true, entry: { revokedAtMs: expect.any(Number) } });
     } else {
-      // Change only approval, not the key, token, scopes or record's existence.
       const state = loadDevicePairingStoreState();
       const device = state.pairedByDeviceId[c.identity.deviceId];
       assert(device);

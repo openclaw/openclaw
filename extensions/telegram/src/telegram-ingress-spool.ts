@@ -32,7 +32,6 @@ export function openTelegramIngressQueue(params: {
   });
 }
 
-/** Backoff for irrevocable-adoption completion retries (bot-message only). */
 export function resolveSpooledUpdatePersistenceRetryDelayMs(attempt: number): number {
   return computeBackoff(TELEGRAM_SPOOLED_COMPLETION_RETRY_POLICY, attempt);
 }

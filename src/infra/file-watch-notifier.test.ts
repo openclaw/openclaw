@@ -21,7 +21,7 @@ function fixture(onWrite?: () => void) {
   const resume = () => drain.resolve(undefined);
   onTestFinished(async () => {
     resume();
-    await writer.close().catch(() => {}); // Every test asserts its close outcome before cleanup.
+    await writer.close().catch(() => {});
     output.destroy();
   });
   return { writer, output, entered, lines, failed, resume, fail: drain.resolve };
@@ -41,7 +41,7 @@ it("bounds blocked notification bursts and preserves the last availability order
   expect(f.writer.close()).toBe(f.writer.close());
   await Promise.resolve();
   expect(settled).not.toHaveBeenCalled();
-  f.writer.send("unavailable"); // Retired producers cannot append more work.
+  f.writer.send("unavailable");
   f.resume();
   await closed;
   expect(f.lines).toEqual(["change", "unavailable", "available", "change"]);

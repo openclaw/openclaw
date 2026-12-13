@@ -195,7 +195,6 @@ it("borrows the admitted native turn inside a mutation without admitting its que
   void first.catch(() => {});
   try {
     await entered.promise;
-    // Request outside the owner's async context: matching IDs cannot borrow it.
     competitor = withSessionTurn(
       { sessionKey: key, sessionId, target, abortSignal: abort.signal },
       async () => {
@@ -218,7 +217,6 @@ it("borrows the admitted native turn inside a mutation without admitting its que
     mutate.resolve();
     leaveMutation.resolve();
     finish.resolve();
-    // Unwind a self-wait regression too, preserving the assertion failure.
     owner?.complete();
     if (claim) {
       releaseSessionControllerClaim(claim);

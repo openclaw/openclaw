@@ -34,7 +34,6 @@ type PendingPresentation = {
   portalId?: string;
   finish: (presentation: UiPortalPresentation) => void;
 };
-// Only in-flight observations are retained; never reuse another browser’s result.
 const presentations = new Map<string, PendingPresentation>();
 
 function waitForPresentation(
@@ -114,7 +113,6 @@ export function dispatchUiCommandToRequester({
       ? runtimeIdentity.gatewayUiCommandTarget
       : (getGatewayToolCallerIdentity()?.gatewayUiCommandTarget ??
         captureGatewayUiCommandTarget(client));
-  // A session identifies what to open, never whose browser to move.
   let selectedRecipient: GatewayClient | undefined;
   const connIds =
     context.getClientConnIds?.((recipient) => {
@@ -189,7 +187,6 @@ export const uiCommandHandlers: GatewayRequestHandlers = {
       let observation: Promise<UiPortalPresentation> | undefined;
       const result = dispatchUiCommandToRequester({
         ...options,
-        // Correlation is assigned here, never accepted from a caller.
         params: {
           command,
           ...(options.params.sessionKey ? { sessionKey: options.params.sessionKey } : {}),
@@ -212,7 +209,6 @@ export const uiCommandHandlers: GatewayRequestHandlers = {
         resolveGatewayPersonalToolParticipant(
           options.client?.internal?.agentRuntimeIdentity,
         )?.assertCurrent();
-        // Portal feedback is additive; unrelated UI commands retain their response contract.
         const reply: UiCommandResult = {
           ok: true,
           ...(presentation ? { delivery: "dispatched", presentation } : {}),

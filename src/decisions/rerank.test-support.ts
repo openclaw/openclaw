@@ -1,5 +1,3 @@
-// Shared /rerank fixture: a local HTTP server behind the real bundled rerank
-// plugin, prepared model runtime and Decision registry.
 import path from "node:path";
 import {
   activateDecisionRegistry,
@@ -25,7 +23,6 @@ function rerankConfig(root: string, origin: string, apiKey?: string) {
         rerank: {
           baseUrl: origin + "/v1",
           ...(apiKey ? { apiKey } : {}),
-          // The row authors no inference block; the plugin declares Decision facts.
           models: [
             {
               id: "bge-reranker-v2-m3",
@@ -46,7 +43,6 @@ function rerankConfig(root: string, origin: string, apiKey?: string) {
 type Recorded = { path?: string; auth?: string; body: Record<string, unknown> };
 type Run = Awaited<ReturnType<typeof prepareDecisionRuntime>>;
 
-/** A /rerank fixture server behind the real bundled plugin, prepared model runtime and registry. */
 export async function withRerank(
   field: "documents" | "texts",
   apiKey: string | undefined,
@@ -128,7 +124,6 @@ export async function withRerank(
           },
         );
       } finally {
-        // Retire native catalog workers before the fixture deletes their capture root.
         await resetDecisionTestRuntime();
       }
     },

@@ -319,8 +319,6 @@ export const worktreeTemplateOperations = {
         return undefined;
       }
       const unpublish = "id" in input && input.unpublish;
-      // Read-only validation may run beside a newer generation's build. Atomic
-      // ready selection still excludes retirement before acquiring this reader.
       if (
         "selection" in input &&
         input.selection.validatedId !== row.id &&

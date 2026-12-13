@@ -45,7 +45,6 @@ export function projectChatSessionStateSnapshot(
   const { tokens: limit, fromLastPrompt } = resolveSessionContextLimit(session);
   return {
     runActive: isSessionRunStateActive(session) || session.hasActiveSubagentRun === true,
-    // Omitted enrichment retains display; an unavailable measurement clears it.
     contextUsage:
       used === undefined && session.totalTokensFresh === false
         ? undefined
@@ -54,7 +53,6 @@ export function projectChatSessionStateSnapshot(
           : { used, limit, approximate: session.totalTokensFresh === false, fromLastPrompt },
     chrome: previous?.chrome,
     archived: session.archived,
-    // Display only; the composer still requires current live mutation authority.
     unarchiveAllowed: readSessionMethodAccess(
       {
         client: state.client,

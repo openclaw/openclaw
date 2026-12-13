@@ -1,4 +1,3 @@
-/** Loads capability providers through the canonical scoped plugin loader. */
 import { withBundledPluginEnablementCompat } from "./bundled-compat.js";
 import { getGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
 import { discoverOpenClawPlugins, type PluginDiscoveryResult } from "./discovery.js";
@@ -59,7 +58,6 @@ function prepareBundledCapabilityRuntime(params: BundledCapabilityRuntimeParams)
 } {
   const { pluginIds: requestedPluginIds, ...loadOptions } = params;
   const env = params.env ?? process.env;
-  // Only the speech owner may opt into legacy global-disable compatibility before capture.
   const config =
     params.config?.plugins?.enabled === false
       ? params.config
@@ -106,14 +104,11 @@ function prepareBundledCapabilityRuntime(params: BundledCapabilityRuntimeParams)
       onlyPluginIds: [...requestedPluginIds],
       cache: false,
       activate: false,
-      // Channel setup entries cannot register providers; keep their runtime entry in discovery mode.
       channelPluginLoadIntent: "full",
       manifestRegistry: scopedManifestRegistry,
       logger: pluginRuntimeLoaderLogger,
     },
     overrides: {
-      // Discovery needs the current config, but not the full host runtime graph. The registry
-      // still supplies its scoped lazy methods around this narrow base runtime.
       runtime: createCapabilityRegistrationRuntime(config),
       moduleLoader: {
         installNativeSdkResolver: false,

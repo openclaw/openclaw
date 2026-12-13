@@ -11,23 +11,15 @@ export function attachmentWorkspace(
 
 const denied = () =>
   new Error("Knowledge access unavailable: trusted agent/session authority is required.");
-// The host mints no audience for several reasons (stale or ineligible lineage,
-// unverifiable storage). Only the Gateway log names which, so this message
-// points there without guessing a repair or naming other sessions.
 const noAudience = () =>
   new Error(
     'Knowledge access unavailable: the host granted this session no memory audience. The Gateway log entry "memory_audience_denied" for this session names the reason and its repair.',
   );
-// A read-only grant lets the conversation read the private partition but never
-// save; falling back to its own conversation partition would be a silent save
-// the owner did not grant.
 const readOnly = () =>
   new Error(
     "Knowledge is read-only in this conversation: its owner granted it read access to the agent's private knowledge, not saves. Nothing was saved.",
   );
-/** A store partition: the store's private knowledge or one trusted conversation. */
 export type Partition = Exclude<Scope, { visibility: "sample" }>;
-/** Who is asking, and for which partition of their effective store. */
 export type Principal = { agentId: string; scope: Partition };
 export type KnowledgeAccessFacts = { sessionKey: string; access: GrantAccess };
 export type PrincipalResolver<P extends Principal = Principal> = (() => P) & {
@@ -35,20 +27,16 @@ export type PrincipalResolver<P extends Principal = Principal> = (() => P) & {
   assertActive?(): void;
   facts?(principal: P): KnowledgeAccessFacts | undefined;
 };
-/** Resolved, live-checked access. `agentId` is the effective agent (reader and
- * writer); the store is chosen by membership, never by the caller. */
 export type VaultAccess = Principal & {
   assertCurrent: () => void;
+  signal?: AbortSignal;
+  onWorkerCheck?: () => void;
   activity?: import("./session-activity.js").ActivityOrigin;
 };
 type MemoryAudience = NonNullable<
   Extract<MemoryCallerContext["authority"], { kind: "session" }>["audience"]
 >;
-/** Owner grant covering a conversation session key, read live from configuration. */
 export type GrantLookup = (sessionKey: string) => GrantAccess | undefined;
-/** Provider principals also say whether the lease may release content at all
- * (host readiness checks may not) and whether a session reads the private
- * partition: the owner's own audience, or a conversation the owner granted it to. */
 export type MemoryPrincipal = Principal & { healthOnly: boolean; sessionPrivate: boolean };
 const OPERATOR_READ = new Set(["operator.read", "operator.write", "operator.admin"]),
   OPERATOR_WRITE = new Set(["operator.write", "operator.admin"]);
@@ -79,16 +67,11 @@ export function featurePrincipal(
       if (write && !client.scopes.some((s) => OPERATOR_WRITE.has(s))) {
         throw denied();
       }
-      // Operators browse an agent's private partition, which session turns
-      // reach only with the owner's audience. On a shared Gateway that is an
-      // administrator; a role's agent ceiling bounds every operator.
       if (client.isSharedGateway?.() === true && !client.scopes.includes("operator.admin")) {
         throw new Error(
           "Knowledge access unavailable: on a shared Gateway, browsing an agent's private knowledge requires an administrator.",
         );
       }
-      // Operators inspect an agent's private store; a session target would be
-      // conversation impersonation.
       if (sessionKey) {
         throw denied();
       }
@@ -149,7 +132,6 @@ export function featurePrincipal(
   });
 }
 
-/** The owner's grant for a tool invocation's conversation, if any. */
 export function toolGrant(
   context: FeatureInvocationContext,
   grants: GrantLookup,
@@ -169,9 +151,6 @@ function audiencePrincipal(
   if (audience.kind === "owner-private") {
     return { agentId: audience.agentId, scope: { visibility: "private" } };
   }
-  // Every grant reads the private partition; only read-write also saves there.
-  // There is no write-only grant: saves run against the private partition, so
-  // their results would reveal private records to a conversation that cannot read.
   const grant = grants(audience.sessionKey);
   if (grant && write && grant !== "read-write") {
     throw readOnly();
@@ -185,7 +164,6 @@ function audiencePrincipal(
   };
 }
 
-/** Provider runtime access is host-issued, not a fabricated feature/tool invocation. */
 export function memoryPrincipal(
   context: MemoryCallerContext,
   requestedAgent: string,
@@ -226,7 +204,6 @@ export function memoryPrincipal(
   const resolve = (): MemoryPrincipal => {
     assertActive();
     if (caller.kind === "host") {
-      // The scope is internal to validation; this lease cannot release content.
       return {
         agentId: requestedAgent,
         scope: { visibility: "private" },
@@ -268,8 +245,6 @@ export function maintenancePrincipal(scope: Partition): Principal {
   return { agentId: MAINTENANCE_AGENT, scope };
 }
 
-/** Whether a feature caller may change store assignments (spec §7). A host that
- * cannot confirm the caller live at publication cannot accept assignment changes. */
 export function canChangeAssignments(context: FeatureInvocationContext): boolean {
   return (
     context.source === "session-action" &&
@@ -279,8 +254,6 @@ export function canChangeAssignments(context: FeatureInvocationContext): boolean
   );
 }
 
-/** Live: throws once the operator's request authority has ended. Assignment
- * writes pass this to the config writer, which checks it at publication. */
 export function assertCallerCurrent(context: FeatureInvocationContext): void {
   if (context.source !== "session-action" || !context.action.client?.assertCurrent) {
     throw new Error("Knowledge can't confirm the operator's access; nothing was changed.");

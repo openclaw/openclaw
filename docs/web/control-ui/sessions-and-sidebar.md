@@ -41,6 +41,10 @@ device folder.
 The session stays bound to that device and displays its folder path. Files stay
 on the device rather than being copied to or reconciled with the Gateway. See
 [session hosting](/nodes/session-hosting#work-in-an-existing-device-folder).
+If the Gateway refuses the first message, the session keeps its device folder
+and the message shows **Not sent · Retry · Discard**. **Discard** deletes only
+the unsent local copy, so you can write a corrected message and send it in the
+same session. Refer to files already in the folder by path.
 
 ## Navigation rail
 

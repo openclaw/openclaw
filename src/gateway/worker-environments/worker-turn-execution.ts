@@ -7,6 +7,7 @@ import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-cont
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
+import { applyFinalEffectiveToolPolicy } from "../../agents/embedded-agent-runner/effective-tool-policy.js";
 import { resolveEmbeddedAttemptMemoryAudience } from "../../agents/embedded-agent-runner/run/attempt-memory-audience.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
@@ -15,6 +16,7 @@ import { assertAgentHarnessRunAdmission } from "../../agents/embedded-agent-runn
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { listsFixedToolSet } from "../../agents/tool-search-config.js";
+import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { createSkillLibraryTool } from "../../agents/tools/skill-library-tool.js";
 import { registerAgentRunDelegatedAuthorityClosedHandler } from "../../infra/agent-run-registry.js";
 import {
@@ -23,8 +25,10 @@ import {
   getExecRequestAccessLossLineage,
   type ExecRequestWorkerTarget,
 } from "../../infra/exec-request-context.js";
+import { logWarn } from "../../logger.js";
 import { resolveLoadedMemoryProviderKind } from "../../plugins/memory-state.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
 import { parseWorkerLaunchPlan } from "../../worker/launch-descriptor.js";
 import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "../../worker/transcript-message.js";
@@ -40,6 +44,11 @@ import {
   assertWorkerTurnInputAdmitted,
   getWorkerTurnToolSurface,
 } from "./placement-turn-claim-events.js";
+import {
+  loadWorkerConfiguredMcpTools,
+  selectWorkerMcpAppGrant,
+  type WorkerConfiguredMcpTools,
+} from "./worker-configured-mcp.js";
 import { prepareWorkerDesktopLaunchPlan } from "./worker-desktop-launch-plan.js";
 import { prepareWorkerExecApproval } from "./worker-exec-approval.js";
 import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js";
@@ -133,7 +142,6 @@ export async function executeWorkerTurn(
     }
     params.assertRunCurrent();
     turn.abortSignal?.throwIfAborted();
-    // Keep credential discovery independent of the brokered publication request tool.
     readGitHubPublicationFact(placement);
 
     const startedAt = Date.now();
@@ -170,7 +178,6 @@ export async function executeWorkerTurn(
         blocked = true;
       },
     };
-    // Project the wire handshake; the receipt also carries storage-only provenance.
     const { bundleHash, openclawVersion, protocolFeatures } = bootstrapReceipt;
     const workerAdmission = protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE);
     let blockedResult: Awaited<ReturnType<typeof gateWorkerTurnInput>>;
@@ -229,8 +236,6 @@ export async function executeWorkerTurn(
         placement.environmentId,
         placement.activeOwnerEpoch,
       )) === true;
-    // The receipt identifies the installed bundle, while the reconnect-scoped
-    // declaration identifies the process supervisor actually parsing this plan.
     const {
       requesterProcessStop: supervisorSupportsRequesterProcessStop,
       toolNames: launchToolNames,
@@ -261,7 +266,6 @@ export async function executeWorkerTurn(
       model,
       placement,
       turn,
-      // Retained skill tools run in RPC callbacks outside this turn's async context.
       assertCurrent: assertSourceCurrent,
       computerAvailable: Boolean(computer),
     });
@@ -323,8 +327,6 @@ export async function executeWorkerTurn(
       ? AbortSignal.any([turn.abortSignal, authorityAbort.signal])
       : authorityAbort.signal;
     const cancel = () => authorityAbort.abort(new Error("Worker turn authority closed"));
-    // Keep exact closure wired through transfer and launch dispatch, including awaited
-    // node readiness. The workspace/tunnel lifetime alone outlives this admitted turn.
     const stopWatchingRun = registerAgentRunDelegatedAuthorityClosedHandler((closed) => {
       if (closed === authority) {
         cancel();
@@ -336,6 +338,12 @@ export async function executeWorkerTurn(
       }
     });
     let toolRuntime: WorkerGatewayToolRuntime | undefined;
+    let activeConfiguredMcp: WorkerConfiguredMcpTools | undefined;
+    const releaseConfiguredMcp = async () => {
+      const current = activeConfiguredMcp;
+      activeConfiguredMcp = undefined;
+      await current?.dispose();
+    };
     const toolIdentity = {
       sessionId: placement.sessionId,
       runId: turn.runId,
@@ -383,8 +391,6 @@ export async function executeWorkerTurn(
           return false;
         }
       };
-      // These turn-local inputs do not depend on tools or prompt assembly. Keep fresh
-      // resource reads and credential preparation off the end of the serial launch path.
       const identityTokenSigner = prepareAgentRuntimeIdentityTokenSigner();
       const skillResourcePreparation = prepareSkillResourceDelivery(
         turn.skillsSnapshot,
@@ -396,16 +402,13 @@ export async function executeWorkerTurn(
         turn.explicitSkillSelections,
         turn.workspaceDir,
       );
-      // Preserve the original error if another preparation fails before these are consumed.
       void identityTokenSigner.catch(() => {});
       void skillResourcePreparation.catch(() => {});
-      // Worker turns author only the personal library, never Workshop.
       const skillLibraryAuthoring = turn.skillLibraryAuthoring && {
         ...turn.skillLibraryAuthoring,
         defaultTarget: "personal" as const,
       };
       const skillLibrary = skillLibraryAuthoring && createSkillLibraryTool(skillLibraryAuthoring);
-      // Launch authority covers the tools this turn may call, not every listed definition.
       let callableToolNames: ReadonlySet<string> = new Set();
       toolRuntime = createWorkerGatewayToolRuntime({
         assertCurrent: assertToolSurfaceCurrent,
@@ -431,7 +434,7 @@ export async function executeWorkerTurn(
               skillLibrary,
               portalAvailable,
               prepareTools: async (adapters) => {
-                const prepared = await createOpenClawCodingToolsInternalAsync(
+                const codingTools = await createOpenClawCodingToolsInternalAsync(
                   {
                     ...turn,
                     memoryAudience: audience.memoryAudience,
@@ -453,10 +456,8 @@ export async function executeWorkerTurn(
                     modelId: modelRef.model,
                     modelContextWindowTokens: toolPolicy.modelContextWindowTokens,
                     runtimeToolAllowlist: turn.toolsAllow,
-                    // Suppresses Workshop; the skill_library adapter replaces this tool by name.
                     skillLibraryAuthoring,
                     computerTransport: null,
-                    // Plugin tools recheck the turn's tool surface, as worker gateway tools do.
                     assertInvocationCurrent: assertToolSurfaceCurrent,
                   },
                   undefined,
@@ -466,13 +467,71 @@ export async function executeWorkerTurn(
                 );
                 if (turn.disableTools || turn.modelRun || turn.promptMode === "none") {
                   additionalInheritedToolNamesRef.length = 0;
+                  await releaseConfiguredMcp();
                   return [];
                 }
-                // A session lists one tool set; the turn allowlist refuses calls instead.
+                const sessionKey = turn.sandboxSessionKey ?? placement.sessionKey;
+                const fixedListing = listsFixedToolSet(sessionKey);
+                const listedCodingTools = fixedListing
+                  ? gateEmbeddedAttemptToolsAllow(codingTools, turn.toolsAllow)
+                  : applyEmbeddedAttemptToolsAllow(codingTools, turn.toolsAllow);
+                const configuredMcp = await loadWorkerConfiguredMcpTools({
+                  config: turn.config,
+                  agentId: placement.agentId,
+                  sessionId: turn.sessionId,
+                  sessionKey,
+                  workspaceDir: turn.workspaceDir,
+                  agentDir: turn.agentDir,
+                  toolsAllow: turn.toolsAllow,
+                  fixedListing,
+                  toolOverrides: turn.toolOverrides,
+                  toolDenylist: fixedListing
+                    ? capabilityProfile.policy.sessionToolDenylist
+                    : capabilityProfile.policy.explicitToolDenylist,
+                  explicitToolDenylist: capabilityProfile.policy.explicitToolDenylist,
+                  requesterSenderId: turn.senderId,
+                  agentAccountId: turn.agentAccountId,
+                  messageChannel: turn.messageChannel ?? turn.messageProvider,
+                  senderIsOwner: turn.senderIsOwner,
+                  chatType: turn.chatType,
+                  reservedToolNames: codingTools.map((tool) => tool.name),
+                  signal,
+                });
+                const previousMcp = activeConfiguredMcp;
+                activeConfiguredMcp = configuredMcp;
+                await previousMcp?.dispose();
+                let listedMcpTools: AnyAgentTool[] = [];
+                if (configuredMcp) {
+                  const listed = fixedListing
+                    ? gateEmbeddedAttemptToolsAllow(configuredMcp.tools, turn.toolsAllow, {
+                        toolMeta: getPluginToolMeta,
+                      })
+                    : applyEmbeddedAttemptToolsAllow(configuredMcp.tools, turn.toolsAllow, {
+                        toolMeta: getPluginToolMeta,
+                      });
+                  listedMcpTools = applyFinalEffectiveToolPolicy({
+                    bundledTools: listed,
+                    config: turn.config,
+                    workspaceDir: turn.workspaceDir,
+                    conversationCapabilityProfile: capabilityProfile,
+                    warn: (message) => logWarn(message),
+                    fixedListing,
+                  });
+                  configuredMcp.restrictAppTools?.(
+                    applyFinalEffectiveToolPolicy({
+                      bundledTools: selectWorkerMcpAppGrant(
+                        configuredMcp.appTools,
+                        turn.toolsAllow,
+                      ),
+                      config: turn.config,
+                      workspaceDir: turn.workspaceDir,
+                      conversationCapabilityProfile: capabilityProfile,
+                      warn: (message) => logWarn(message),
+                    }),
+                  );
+                }
                 return filterWorkerPlacementTools(
-                  listsFixedToolSet(turn.sandboxSessionKey ?? placement.sessionKey)
-                    ? gateEmbeddedAttemptToolsAllow(prepared, turn.toolsAllow)
-                    : applyEmbeddedAttemptToolsAllow(prepared, turn.toolsAllow),
+                  [...listedCodingTools, ...listedMcpTools],
                   new Set(placementTools.map((tool) => tool.name)),
                   launchToolNames,
                 );
@@ -559,16 +618,10 @@ export async function executeWorkerTurn(
           contextEngineAdmission.contextEngineLogicalTurnLease.effectiveEnginePluginId,
         assertCurrent: assertActive,
       };
-      // Stale-worker recovery may retry preparation. Check compatibility before running prompt
-      // hooks, even when a later prompt restriction could remove the last matching tool.
       bindWorkerTurnPlacementToolAdmission(params, promptPreparation, runPrepared, signal);
       const promptContext = await runPrepared(() => prepareWorkerTurnPrompt(promptPreparation));
       using mcpQuestions = new DisposableStack();
-      // Prompt hooks may refuse more tools after construction; launch only what stays callable.
-      const launchRuntime = toolRuntime;
-      const launchCallableNames = new Set(
-        [...callableToolNames].filter((name) => launchRuntime.isToolCallable(name)),
-      );
+      const launchCallableNames = toolRuntime.filterCallableToolNames(callableToolNames);
       const { allowedToolNames, issueAuthority, bindAuthority } = await prepareWorkerLaunchTools({
         ...turnOwner,
         surface,
@@ -775,8 +828,6 @@ export async function executeWorkerTurn(
         mcpQuestions.dispose();
         await handoffPending;
       }
-      // Node launches return only after the exact launch journal receipt is terminal,
-      // including any admission re-arms. Transport failures never reach this fact.
       if (environment.nodeDeviceId && environment.sshEndpoint === null) {
         params.onTerminal();
       }
@@ -808,11 +859,15 @@ export async function executeWorkerTurn(
         await githubGrant?.revoke();
       } finally {
         try {
-          await toolRuntime?.close();
+          await releaseConfiguredMcp();
         } finally {
-          releaseMemoryAudience?.();
-          stopWatchingClaim();
-          stopWatchingRun();
+          try {
+            await toolRuntime?.close();
+          } finally {
+            releaseMemoryAudience?.();
+            stopWatchingClaim();
+            stopWatchingRun();
+          }
         }
       }
     }

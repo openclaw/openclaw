@@ -3,7 +3,6 @@ import { listExistingRetiredStateFiles } from "./state-migrations.retired-files.
 import { backupLegacyStateSource } from "./state-migrations.source-backup.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
 
-/** Doctor preserves retired bytes through the same backup owner as supported imports. */
 export async function archiveRetiredStateFiles(params: {
   label: string;
   paths: readonly string[];
@@ -25,7 +24,6 @@ export async function archiveRetiredStateFiles(params: {
   return result;
 }
 
-/** Parsing may reject input; persistence failures must leave the live source retryable. */
 export async function importRetiredStateSource<T>(params: {
   source: Awaited<ReturnType<typeof backupLegacyStateSource>>;
   label: string;

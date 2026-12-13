@@ -210,6 +210,11 @@ Omitting the ID retains the legacy single-observer behavior.
 Older clients remain compatible with the updated Gateway; the updated SDK's
 ownership fields require an updated Gateway.
 
+The OpenClaw ACP bridge advertises `session-scoped-events` and subscribes to the
+sessions opened by its editor. It restores those subscriptions after a reconnect
+so an in-flight prompt can continue. The MCP channel bridge also advertises this
+capability and keeps its separate roster subscription for message notifications.
+
 Clients that need final chat states for sessions they have not subscribed to can
 advertise `session-scoped-stream-deltas` instead of `session-scoped-events`. The
 Gateway then sends `agent` frames and `chat` deltas only for sessions subscribed
@@ -517,6 +522,8 @@ or protocol-version change.
   still publish `scheduled` when they advance the schedule without a completion.
 - `cron.inventory.changed`: payload-free notice after a committed cron definition
   change, including add, update, retarget, remove, and enable/disable changes.
+  Creating, redirecting, or canceling a transfer offer also invalidates inventory
+  without changing the job's configuration revision or session bindings.
   It reaches every operator connection admitted to read cron, including readers
   who can no longer see a retargeted job. It contains no job ID, session, or job
   content; clients refresh only their own authorized inventory. Normal runtime

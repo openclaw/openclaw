@@ -1,4 +1,3 @@
-// All public plugin SDK contracts are experimental; see docs/plugins/sdk-overview.md#api-stability.
 import { emptyPluginConfigSchema } from "../plugins/config-schema.js";
 import type {
   OpenClawPluginConfigSchema,
@@ -129,7 +128,6 @@ export type {
   ProviderNormalizeResolvedModelContext,
   ProviderNormalizeToolSchemasContext,
   ProviderNormalizeTransportContext,
-  // The plugin-authoring scaffold imports ProviderPlugin from this entrypoint.
   ProviderPlugin,
   ProviderPrepareDynamicModelContext,
   ProviderPrepareExtraParamsContext,
@@ -182,8 +180,6 @@ export type {
   WorkerSshIdentityRequest,
 } from "../plugins/types.js";
 
-// A direct re-export would inherit upstream @deprecated metadata, while this
-// entrypoint's established surface exposes the same type without deprecating it.
 export type ProviderBuiltInModelSuppressionContext = ProviderBuiltInModelSuppressionContextType;
 
 export type {
@@ -228,7 +224,6 @@ export {
   emptyPluginConfigSchema,
 } from "../plugins/config-schema.js";
 
-/** Options for a plugin entry that registers providers, tools, commands, or services. */
 type DefinePluginEntryOptions = {
   id: string;
   name: string;
@@ -246,7 +241,6 @@ type DefinePluginEntryOptions = {
   register: NonNullable<OpenClawPluginDefinition["register"]>;
 };
 
-/** Normalized object shape that OpenClaw loads from a plugin entry module. */
 type DefinedPluginEntry = Omit<DefinePluginEntryOptions, "configSchema"> & {
   configSchema: OpenClawPluginConfigSchema;
 };

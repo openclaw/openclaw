@@ -15,7 +15,6 @@ type PluginApiFacadeSource = OpenClawPluginApi["session"]["state"] &
   OpenClawPluginApi["runContext"] &
   Pick<OpenClawPluginApi["lifecycle"], "registerRuntimeLifecycle">;
 
-/** Host implementations used to construct the public API and its namespaces. */
 export type OpenClawPluginApiWithoutFacades = Omit<OpenClawPluginApi, keyof PluginApiFacadeFields> &
   PluginApiFacadeSource;
 
@@ -38,7 +37,6 @@ const identitySensitiveRegistrations = new Set([
   "registerWebSearchProvider",
 ]);
 
-/** Construct public namespaces without exposing retired flat aliases. */
 export function attachPluginApiFacades(api: OpenClawPluginApiWithoutFacades): OpenClawPluginApi {
   const {
     emitAgentEvent,
@@ -82,7 +80,6 @@ export function attachPluginApiFacades(api: OpenClawPluginApiWithoutFacades): Op
   };
 }
 
-/** Apply registration ownership and closure guards to each public method namespace. */
 export function proxyPluginApiMethods(
   api: OpenClawPluginApi,
   handler: Pick<ProxyHandler<object>, "get">,
@@ -104,7 +101,6 @@ export function proxyPluginApiMethods(
   });
 }
 
-/** Registration callbacks and their API retain the exact admitted instance. */
 export function instrumentPluginInstanceApi(
   api: OpenClawPluginApi,
   instance?: PluginInstanceHandle,
@@ -133,8 +129,6 @@ export function instrumentPluginInstanceApi(
                     import("./cli-service-scheduler.js"),
                     import("../cli/failure-output.js"),
                   ]);
-                // Commander retains callbacks beyond this registrar's invocation.
-                // Bind at the typed host boundary, without proxying its native objects.
                 return withPluginCliServiceScheduler(instance, () => {
                   bindPluginCliProgram(context.program, toPluginCommandFailure);
                   return registrar(context);
@@ -149,7 +143,6 @@ export function instrumentPluginInstanceApi(
           Reflect.apply(
             value,
             target,
-            // The tool registrar binds its inspected factory and executable results once.
             key === "registerTool"
               ? args
               : args.map((arg) =>

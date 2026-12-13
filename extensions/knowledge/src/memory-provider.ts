@@ -12,8 +12,6 @@ import type { StoreRuntime } from "./store-runtime.js";
 import type { Stores } from "./stores.js";
 import { digest } from "./vault.js";
 const revision = (r: Pick<LoadedRecord, "revision" | "hash">) => `${r.revision}:${r.hash}`;
-// References carry their store: a reference from a former store never
-// resolves against a coincidentally matching ID in another store.
 const reference = (
   r: Pick<LoadedRecord, "id" | "revision" | "hash">,
   vaultId: string,
@@ -34,8 +32,6 @@ const integer = (n: number | undefined, fallback: number, max: number) => {
 const attribution = (origin?: string, who?: string) =>
   `Origin: ${origin || "not recorded"}; attribution: ${who || "not recorded"}.`;
 
-/** Resolves every provider call through the same store resolution as native
- * tools, so an agent's provider and tools always share one store runtime. */
 export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRuntime {
   let retiring = false;
   const generations = new Map<string, number>();
@@ -56,14 +52,13 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           ? stores.prepareStorageCode()
           : undefined;
       try {
-        await stores.ensure();
+        await stores.ensure(context.signal);
         stores.assertLive(incarnation);
         resolvePrincipal.prepareAgent?.();
       } catch (error) {
         await releaseCode?.();
         throw error;
       }
-      // Host readiness leases may validate storage but never release its content.
       const assertContentAccess = () => {
         if (context.authority.kind === "host") {
           throw new Error(
@@ -79,23 +74,23 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           throw new Error("Knowledge memory lease is closed or retiring.");
         }
       };
-      // Each call re-resolves: an assignment change moves the next call, and a
-      // call already bound to the former store fails its live checks.
       const run = async <T>(
         provision: boolean,
         operation: (runtime: StoreRuntime, access: VaultAccess) => Promise<T>,
         whenEmpty?: () => NoInfer<T>,
         content = true,
+        useLane = true,
       ): Promise<T> => {
         lease();
-        // Content access is decided by the lease, before any store resolution.
         if (content) {
           assertContentAccess();
         }
-        // Operator inspection never creates storage; only an agent session's own use does.
         const opened = await stores.open(
           resolvePrincipal,
-          { provision: provision && context.authority.kind === "session" },
+          {
+            provision: provision && context.authority.kind === "session",
+            signal: context.signal,
+          },
           incarnation,
         );
         if (opened.kind !== "ready") {
@@ -104,9 +99,10 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           }
           throw new Error(opened.message);
         }
-        return opened.runtime.admit(opened.admit, async (access) => {
+        const execute = async (access: VaultAccess) => {
           const guarded: VaultAccess = {
             ...access,
+            signal: context.signal,
             assertCurrent: () => {
               lease();
               access.assertCurrent();
@@ -116,7 +112,10 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           const result = await operation(opened.runtime, guarded);
           guarded.assertCurrent();
           return result;
-        });
+        };
+        return useLane
+          ? opened.runtime.admit(opened.admit, execute, { signal: context.signal })
+          : execute(opened.admit());
       };
       return {
         provider: {
@@ -140,7 +139,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
               if (request.minScore !== undefined && !Number.isFinite(request.minScore)) {
                 throw new Error("minScore must be finite.");
               }
-              // Cursors bind to the store and partition; another store rejects them.
               const binding = digest(
                 JSON.stringify([
                   vaultId,
@@ -231,7 +229,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                             reference: reference(h.citation, vaultId),
                           },
                         ],
-                        // Evidence-backed is not synonymous with trusted automatic instruction/selection.
                         automaticRecall: { eligible: false as const },
                       },
                     ),
@@ -327,7 +324,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     reference: reference(record, runtime.vaultId),
                     excerpt: record.recall.summary,
                     source: "memory",
-                    // Citation framing is stable metadata; no unapproved title/path text enters the prompt.
                     citations: [
                       {
                         label: `knowledge:${record.id}`,
@@ -351,7 +347,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   warning:
                     "Approved private candidates only; partial coverage means validation issues, the requested limit or the response budget omitted candidates.",
                 };
-                // References/citations add framing absent from the worker result.
                 while (!withinBudget(result) && result.hits.length) {
                   result.hits.pop();
                   result.coverage = "partial";
@@ -363,6 +358,8 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 coverage: "complete" as const,
                 warning: "No approved private candidates in this unprovisioned store.",
               }),
+              true,
+              false,
             ),
           health: async () => {
             const healthOnly = context.authority.kind === "host";
@@ -412,7 +409,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
               if (!healthOnly) {
                 throw error;
               }
-              // Preserve caller/lifecycle fencing while withholding storage error details.
               lease();
               resolvePrincipal.assertActive?.();
               return {
@@ -441,7 +437,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
         },
       };
     },
-    // Closing one agent's leases never disposes a store another agent uses.
     async closeMemorySearchManager({ agentId }) {
       generations.set(agentId, (generations.get(agentId) ?? 0) + 1);
       const vaultId = stores.vaultFor(agentId);

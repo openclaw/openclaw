@@ -51,7 +51,6 @@ function expectPresence(findings: SecurityAuditFinding[], checkId: string, prese
 }
 
 describe("security audit exec surface findings", () => {
-  // Redirect every home source so approvals never touch the real host state.
   const tempDirs = useAutoCleanupTempDirTracker(afterAll);
   let envSnapshot: ReturnType<typeof captureEnv> | undefined;
 
@@ -126,8 +125,6 @@ describe("security audit exec surface findings", () => {
     }
   });
 
-  // The audit must judge host exec the way the runtime runs it. An
-  // unsandboxed agent with unset security runs security=full, ask=off.
   const defaultFullAgents = (
     researcher?: { tools: { exec: { ask: "off" } } },
     sandbox?: { mode: "non-main" | "all" },

@@ -115,7 +115,6 @@ export function createRuntimeFixture() {
         if (!accessAllowed) {
           return { type: "error", seq: msg.seq, message: "tab access was revoked" };
         }
-        // V8 reports existing contexts only on the physical disabled -> enabled transition.
         if (!enabled.has(key)) {
           enabled.add(key);
           event(

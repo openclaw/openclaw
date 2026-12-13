@@ -1,12 +1,3 @@
-/**
- * Shared CJK-aware character counting for approximate token estimates.
- *
- * This is a provider-independent budget heuristic, not an exact tokenizer.
- * Weighting common CJK, rare BMP characters, width-compatibility forms, and
- * supplementary ideographs separately keeps current tokenizers within a
- * conservative budget range while preserving the existing Latin behavior.
- */
-
 export const CHARS_PER_TOKEN_ESTIMATE = 4;
 
 export type StringCharBudgetOptions = { minimumRawWeight?: number };
@@ -57,7 +48,6 @@ const WEIGHTED_CJK_RANGES = [
   ],
 ] as const;
 
-// Consumers of only the constants do not need the static character tables.
 const WEIGHTED_CJK_RE = /* @__PURE__ */ (() =>
   new RegExp(
     `[${WEIGHTED_CJK_RANGES.flatMap((ranges) =>
@@ -66,7 +56,6 @@ const WEIGHTED_CJK_RE = /* @__PURE__ */ (() =>
     "u",
   ))();
 
-// A fixed 205 KiB lookup avoids rescanning multilingual text for each weight.
 const CJK_CATEGORY: Readonly<ArrayLike<number>> = /* @__PURE__ */ (() => {
   const maxCodePoint = Math.max(
     ...WEIGHTED_CJK_RANGES.flatMap((ranges) => ranges.map(([, end]) => end)),
@@ -84,7 +73,6 @@ export function estimateStringChars(text: string): number {
   return estimateStringCharsWithMinimumRawWeight(text);
 }
 
-/** Apply a raw-text safety floor without multiplying CJK adjustments twice. */
 export function estimateStringCharsWithMinimumRawWeight(
   text: string,
   options: StringCharBudgetOptions = DEFAULT_BUDGET_OPTIONS,
@@ -92,7 +80,6 @@ export function estimateStringCharsWithMinimumRawWeight(
   const minimumRawWeight = Math.max(1, options.minimumRawWeight ?? 1);
   if (minimumRawWeight !== 1 && minimumRawWeight !== 2) {
     let chars = 0;
-    // Other floors retain per-ASCII-run rounding and left-to-right numeric behavior.
     for (const match of text.matchAll(ASCII_RUN_OR_NON_ASCII_CODE_POINT_RE)) {
       const segment = match[0];
       const minimumChars = Math.ceil(segment.length * minimumRawWeight);
@@ -164,8 +151,6 @@ export function estimateStringTokenPressure(
   charsPerToken = CHARS_PER_TOKEN_ESTIMATE,
 ) {
   let tokens = estimateStringChars(text) / charsPerToken;
-  // Encoded runs, numeric groups and JSON delimiters have lexical boundaries
-  // that prose character averages miss, regardless of the message's tool role.
   TOKEN_PRESSURE_RUN_RE.lastIndex = 0;
   let previousEnd = 0;
   while (TOKEN_PRESSURE_RUN_RE.test(text)) {
@@ -174,7 +159,6 @@ export function estimateStringTokenPressure(
     let numericStart = end;
     let hasLetter = false;
     let hasDigit = false;
-    // Recover the match bounds without allocating a match array or substring.
     while (start > previousEnd) {
       const code = text.charCodeAt(start - 1);
       const digit = code >= 48 && code <= 57;
@@ -198,7 +182,6 @@ export function estimateStringTokenPressure(
       }
     }
     previousEnd = end;
-    // A short match is either a delimiter or a word-bounded numeric suffix.
     if (start === end) {
       start--;
     } else if (end - start < 16) {

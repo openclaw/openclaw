@@ -41,8 +41,6 @@ suite.define(() => {
     await editor.fill("Please check the mobile layout.");
     const initialAvatar = await page.locator(".agent-chat__welcome-avatar").boundingBox();
 
-    // Safari resizes VisualViewport, not the layout viewport/media queries.
-    // It may also pan the whole layout to the caret, which keeps the shell tall.
     for (const offsetTop of [0, 48, 874 - 380]) {
       await page.evaluate((offset) => {
         for (const [key, value] of Object.entries({ height: 380, offsetTop: offset })) {
@@ -61,7 +59,6 @@ suite.define(() => {
         const box = (await composer.boundingBox())!;
         expect(box.y).toBeGreaterThanOrEqual(offsetTop);
         expect(box.y + box.height).toBeLessThanOrEqual(380 + offsetTop);
-        // Docked on the keyboard with the mobile chat composer's bottom gap.
         expect(380 + offsetTop - (box.y + box.height)).toBe(10);
         expect(
           await send.evaluate((element) => {
@@ -74,7 +71,6 @@ suite.define(() => {
       }
     }
 
-    // Exercise the roomy layout just above its 500px breakpoint as well as at 600px.
     for (const height of [501, 600]) {
       const offsetTop = 874 - height;
       await page.evaluate(
