@@ -80,7 +80,6 @@ it.each(["replaced", "preparation"] as const)(
             ...worker,
             run<T>(...runArgs: Parameters<typeof worker.run<T>>): Promise<T> {
               const pending = worker.run<T>(...runArgs);
-              // The real run queues synchronously behind the held transcript writer.
               applicationQueued.resolve();
               return pending;
             },

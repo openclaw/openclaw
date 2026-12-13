@@ -334,7 +334,6 @@ it("reports cleanup failure and reclaims the inputs before the next turn without
   expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
 });
 
-// Two worktrees cover concurrent publication; the upload barrier orders stale retention.
 it.each([1, 2])(
   "reconciles %i completed turns when an older retention snapshot arrives after upload",
   async (count) => {
@@ -364,8 +363,6 @@ it.each([1, 2])(
     await fs.writeFile(path.join(payload, "result.bin"), bytes);
     const current = await captureWorkspaceManifest({ root: payload, baseCommit });
     const node = new NodeWorkerWorkspaceRuntime({ root: path.join(root, "node") });
-    // Model HTTP delivery only; command serialization, manifest verification, retention,
-    // claims, journals, and managed-worktree application all use their real owners.
     vi.mocked(runNodeWorkerWorkspaceTransfer).mockImplementation(async (input) => {
       await fs.mkdir(input.workspaceDir, { recursive: true });
       await git(input.workspaceDir, "init", "--quiet");

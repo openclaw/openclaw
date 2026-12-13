@@ -1,4 +1,3 @@
-// Keep GitHub transport synthetic while exercising real Git, session custody and durable receipts.
 // oxfmt-ignore
 import { publicationCheckpoint as checkpoint } from "./github-publication-actions.test-support.js";
 import fs from "node:fs/promises";
@@ -426,7 +425,6 @@ describe("shared publication to a prepared original PR", () => {
   it("publishes accepted newer source instead of selecting an older publication receipt", async () => {
     const f = await fixture(true);
     expect(await f.publish("before-refresh")).toMatchObject({ status: "published" });
-    // The preparation owner is qualified separately; this consumer receives its completed binding.
     const accepted = await f.acceptNewerSource();
     await fs.writeFile(path.join(f.local.cwd, "continued.txt"), "Work after accepted refresh\n");
     f.expectPublished(await f.publish("after-refresh"));

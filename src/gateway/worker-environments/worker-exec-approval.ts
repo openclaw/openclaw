@@ -35,7 +35,6 @@ import type { WorkerTurnRpcOptions } from "./worker-turn-rpc.types.js";
 type Registration = { id: string; expiresAtMs: number; decision?: "allow-once" | "deny" | null };
 type Decision = { decision: "allow-once" | "deny" | null; terminalReason?: string };
 
-/** Retained by the admitted turn, with the same configured reviewer as local exec. */
 export function createWorkerExecApprovalOwner(params: {
   exec: WorkerToolAuthority["exec"];
   config: OpenClawConfig;
@@ -46,7 +45,6 @@ export function createWorkerExecApprovalOwner(params: {
 }): WorkerExecApprovalOwner {
   const pending = new Map<string, { binding: string; toolCallId: string }>();
   params.signal.addEventListener("abort", () => pending.clear(), { once: true });
-  // Retain model/plugin preparation without replacing the approval RPC's caller scope.
   const review = AsyncLocalStorage.bind(
     createModelExecAutoReviewer({
       cfg: params.config,
