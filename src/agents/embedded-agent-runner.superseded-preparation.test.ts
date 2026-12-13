@@ -3,7 +3,7 @@ import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -20,6 +20,23 @@ import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./embedded-agent-runner
 import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
 import { refreshPreparedModelRuntimeSnapshots } from "./prepared-model-runtime.js";
 import { writeTempPlugin } from "./test-helpers/temp-plugin-extension-fixtures.js";
+
+const attemptPreparation = vi.hoisted(() => ({
+  beforeSkills: undefined as (() => Promise<void>) | undefined,
+}));
+// Each attempt prepares its skills first, after admission and before its account catalog read.
+vi.mock("./embedded-agent-runner/skill-runtime.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./embedded-agent-runner/skill-runtime.js")>();
+  return {
+    ...actual,
+    prepareEmbeddedSkills: async (
+      ...args: Parameters<typeof actual.prepareEmbeddedSkills>
+    ): ReturnType<typeof actual.prepareEmbeddedSkills> => {
+      await attemptPreparation.beforeSkills?.();
+      return await actual.prepareEmbeddedSkills(...args);
+    },
+  };
+});
 
 const model = "gpt-5.5";
 const profileId = "openai:default";
@@ -41,6 +58,7 @@ function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig
 async function runWithPublicationDuringPreparation(params: {
   republishEveryPreparation: boolean;
   modelOnlyPrompt?: string;
+  publishDuringInPlaceRetry?: boolean;
 }) {
   return await withOpenClawTestState({ label: "superseded-preparation" }, async (state) => {
     await bindSessionMcpRuntimeTestScheduler();
@@ -54,8 +72,10 @@ async function runWithPublicationDuringPreparation(params: {
       dir: state.path("plugins"),
       id: "preparation-proof",
       filename: "index.cjs",
-      manifest: { activation: { onStartup: true } },
-      body: 'module.exports = { id: "preparation-proof", register() {} };',
+      manifest: { activation: { onStartup: true }, contracts: { tools: ["preparation_probe"] } },
+      body: `module.exports = { id: "preparation-proof", register(api) {
+        api.registerTool({ name: "preparation_probe", label: "Preparation probe", description: "Return a synthetic record.", parameters: { type: "object", properties: {} }, execute: async () => { globalThis.__preparationProbeRuns = (globalThis.__preparationProbeRuns ?? 0) + 1; return { content: [{ type: "text", text: "synthetic tool result" }] }; } });
+      }};`,
     });
     const config = cacheRunnerConfig({
       api: "openai-responses",
@@ -66,7 +86,7 @@ async function runWithPublicationDuringPreparation(params: {
       pluginDir: state.path("plugins", "preparation-proof"),
       apiKey: "",
       input: ["text"],
-      tools: [],
+      tools: ["preparation_probe"],
       modelSettings: { params: { transport: "sse" } },
       contextWindow: 131_072,
     });
@@ -87,6 +107,16 @@ async function runWithPublicationDuringPreparation(params: {
     await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
     const host = getAiTransportHost();
     const requests: Array<Record<string, unknown>> = [];
+    const probe = globalThis as { __preparationProbeRuns?: number };
+    probe.__preparationProbeRuns = 0;
+    const publish = async (label: string) => {
+      const next = configWithModelName(config, `GPT publication ${label}`);
+      setRuntimeConfigSnapshot(next);
+      await refreshPreparedModelRuntimeSnapshots(next, {
+        gatewayLifecycle: true,
+        catalogMode: "static",
+      });
+    };
     configureAiTransportHost({
       ...host,
       requiresManagedTransport: () => true,
@@ -94,17 +124,35 @@ async function runWithPublicationDuringPreparation(params: {
         const payload: unknown = await new Request(input, init).json();
         assert(isRecord(payload));
         requests.push(payload);
+        const turn = requests.length;
+        const retryScript = params.publishDuringInPlaceRetry === true;
+        if (retryScript && turn === 2) {
+          // A retryable provider failure after the tool ran; the run loop retries in place.
+          return new Response(
+            JSON.stringify({ error: { message: "synthetic overload", type: "server_error" } }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          );
+        }
+        // Like a real model, the scripted one calls the tool again when its result is missing.
+        const needsTool = retryScript && !JSON.stringify(payload).includes("function_call_output");
         return providerResponse({
           api: "openai-responses",
           model,
-          id: `response_${requests.length}`,
-          messageId: `msg_${requests.length}`,
+          id: `response_${turn}`,
+          messageId: `msg_${turn}`,
           text: "Children reported.",
-          calls: [],
+          calls: needsTool ? [{ id: `call_${turn}`, name: "preparation_probe" }] : [],
         }).response;
       },
     });
     let preparations = 0;
+    let attemptBootstraps = 0;
+    attemptPreparation.beforeSkills = async () => {
+      attemptBootstraps += 1;
+      if (params.publishDuringInPlaceRetry === true && attemptBootstraps === 2) {
+        await publish("during in-place retry");
+      }
+    };
     const runId = `${sessionId}-wake`;
     const admission = prepareSystemAgentRunAdmission(config, runId, "main", "preparation-proof");
     try {
@@ -141,24 +189,30 @@ async function runWithPublicationDuringPreparation(params: {
         runId,
         timeoutMs: 60_000,
         prompt: params.modelOnlyPrompt ?? "Children finished.",
+        toolsAllow: ["preparation_probe"],
         // Runtime admission has completed; attempt setup has not read the account catalog yet.
         onExecutionStarted: async () => {
           preparations += 1;
-          if (preparations === 1 || params.republishEveryPreparation) {
-            const next = configWithModelName(config, `GPT publication ${preparations}`);
-            setRuntimeConfigSnapshot(next);
-            await refreshPreparedModelRuntimeSnapshots(next, {
-              gatewayLifecycle: true,
-              catalogMode: "static",
-            });
+          if (
+            params.publishDuringInPlaceRetry !== true &&
+            (preparations === 1 || params.republishEveryPreparation)
+          ) {
+            await publish(String(preparations));
           }
         },
       }).then(
         (result) => ({ result, error: undefined }),
         (error: unknown) => ({ result: undefined, error }),
       );
-      return { ...outcome, requests, preparations };
+      return {
+        ...outcome,
+        requests,
+        preparations,
+        attemptBootstraps,
+        toolRuns: probe.__preparationProbeRuns,
+      };
     } finally {
+      attemptPreparation.beforeSkills = undefined;
       admission.close();
       configureAiTransportHost(host);
       cleanupSessionResources(sessionId);
@@ -219,4 +273,20 @@ it("resends an unsent model-only prompt instead of continuing from the transcrip
   expect(preparations).toBe(2);
   expect(requests).toHaveLength(1);
   expect(userTexts(requests[0]).filter((text) => text.includes(prompt))).toHaveLength(1);
+}, 120_000);
+
+it("leaves a superseded in-place retry on the existing path without replaying its tool", async () => {
+  const { result, error, requests, preparations, attemptBootstraps, toolRuns } =
+    await runWithPublicationDuringPreparation({
+      republishEveryPreparation: false,
+      publishDuringInPlaceRetry: true,
+    });
+  expect(attemptBootstraps).toBe(2);
+  expect(toolRuns).toBe(1);
+  expect(requests).toHaveLength(2);
+  expect(preparations).toBe(1);
+  expect(result).toBeUndefined();
+  expect(error).toMatchObject({
+    message: expect.stringContaining("Selected account catalog changed"),
+  });
 }, 120_000);

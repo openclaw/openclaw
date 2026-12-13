@@ -400,6 +400,9 @@ export async function runPreparedEmbeddedLoop(
         providerReview.failure(error);
         if (
           error instanceof PreparedModelRuntimeSupersededBeforeRequestError &&
+          runRetryBudget.attemptsDispatched === 1 &&
+          transcriptContinuation === undefined &&
+          params.pluginRuntimeRefreshContinuation !== true &&
           refresh.supersededRuntimeRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES
         ) {
           input.laneController.throwIfAborted();
