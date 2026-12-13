@@ -366,6 +366,19 @@ function renderTtsSystemPromptHint(
 export async function buildTtsSystemPromptHintAsync(
   cfg: OpenClawConfig,
   agentId?: string,
+  options?: Pick<TtsSettingsSnapshotParams, "preparedTtsPreferences"> & {
+    messageToolOnly?: boolean;
+  },
+): Promise<string | undefined> {
+  return buildScopedTtsSystemPromptHintAsync(cfg, agentId, {
+    preparedTtsPreferences: options?.preparedTtsPreferences,
+    messageToolOnly: options?.messageToolOnly,
+  });
+}
+
+export async function buildScopedTtsSystemPromptHintAsync(
+  cfg: OpenClawConfig,
+  agentId?: string,
   options?: Pick<
     TtsSettingsSnapshotParams,
     "channelId" | "accountId" | "preparedTtsPreferences"

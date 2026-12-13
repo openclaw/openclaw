@@ -39,6 +39,7 @@ vi.mock("../agents/node-exec-availability.js", () => ({
 }));
 vi.mock("../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../tts/tts-settings.js")>()),
+  buildScopedTtsSystemPromptHintAsync: async () => undefined,
   buildTtsSystemPromptHintAsync: async () => undefined,
 }));
 

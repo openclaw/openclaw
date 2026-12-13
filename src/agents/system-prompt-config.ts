@@ -13,7 +13,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { describeSystemAgentConfigConflict } from "../system-agent/setup-config-snapshot.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
-import { buildTtsSystemPromptHintAsync } from "../tts/tts-settings.js";
+import {
+  buildScopedTtsSystemPromptHintAsync,
+  buildTtsSystemPromptHintAsync,
+} from "../tts/tts-settings.js";
 import { resolveMainSessionDelegationMode } from "./delegation-guidance.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
@@ -117,11 +120,16 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
       sessionKey: renderParams.runtimeInfo?.sessionKey,
     }),
     ttsHint: includeFullSections
-      ? await buildTtsSystemPromptHintAsync(config, agentId, {
-          ...voiceScope,
-          preparedTtsPreferences,
-          messageToolOnly: renderParams.sourceReplyDeliveryMode === "message_tool_only",
-        })
+      ? voiceScope?.channelId || voiceScope?.accountId
+        ? await buildScopedTtsSystemPromptHintAsync(config, agentId, {
+            ...voiceScope,
+            preparedTtsPreferences,
+            messageToolOnly: renderParams.sourceReplyDeliveryMode === "message_tool_only",
+          })
+        : await buildTtsSystemPromptHintAsync(config, agentId, {
+            preparedTtsPreferences,
+            messageToolOnly: renderParams.sourceReplyDeliveryMode === "message_tool_only",
+          })
       : undefined,
     modelAliasLines: includeFullSections ? buildModelAliasLines(preparedModelRuntime) : [],
     memoryCitationsMode: config.memory?.citations,

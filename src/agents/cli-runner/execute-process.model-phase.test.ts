@@ -27,6 +27,7 @@ vi.mock("../../plugins/hook-runner-global.js", async (importOriginal) => ({
 
 vi.mock("../../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../tts/tts-settings.js")>()),
+  buildScopedTtsSystemPromptHintAsync: vi.fn(async () => undefined),
   buildTtsSystemPromptHintAsync: vi.fn(async () => undefined),
 }));
 

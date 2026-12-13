@@ -304,6 +304,7 @@ vi.mock("../../../infra/net/undici-global-dispatcher.js", () => ({
 
 vi.mock("../../../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../tts/tts-settings.js")>()),
+  buildScopedTtsSystemPromptHintAsync: async () => undefined,
   buildTtsSystemPromptHintAsync: async () => undefined,
 }));
 

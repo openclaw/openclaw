@@ -21,6 +21,7 @@ import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.
 
 vi.mock("../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../tts/tts-settings.js")>()),
+  buildScopedTtsSystemPromptHintAsync: vi.fn(async () => undefined),
   buildTtsSystemPromptHintAsync: vi.fn(async () => undefined),
 }));
 
@@ -631,10 +632,14 @@ describe("buildConfiguredAgentSystemPrompt", () => {
   ])(
     "scopes TTS prompt hints for %s",
     async (_name, sessionPromptDelivery, runtimeAccountId, expected) => {
-      const hint = vi
+      const scoped = vi
+        .spyOn(ttsSettings, "buildScopedTtsSystemPromptHintAsync")
+        .mockResolvedValue(undefined);
+      const unscoped = vi
         .spyOn(ttsSettings, "buildTtsSystemPromptHintAsync")
         .mockResolvedValue(undefined);
-      hint.mockClear();
+      scoped.mockClear();
+      unscoped.mockClear();
       await buildPrompt({
         config: {},
         agentId: "main",
@@ -642,9 +647,15 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         sessionPromptDelivery,
         runtimeAccountId,
       });
-      expect(hint).toHaveBeenCalledOnce();
-      const options = hint.mock.calls[0]?.[2];
-      expect({ channelId: options?.channelId, accountId: options?.accountId }).toEqual(expected);
+      if (expected.channelId || expected.accountId) {
+        expect(scoped).toHaveBeenCalledOnce();
+        expect(unscoped).not.toHaveBeenCalled();
+        const options = scoped.mock.calls[0]?.[2];
+        expect({ channelId: options?.channelId, accountId: options?.accountId }).toEqual(expected);
+      } else {
+        expect(unscoped).toHaveBeenCalledOnce();
+        expect(scoped).not.toHaveBeenCalled();
+      }
     },
   );
 });
