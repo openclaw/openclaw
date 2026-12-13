@@ -1,5 +1,6 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
   isActiveCall,
   isActiveCallStatus,
@@ -28,6 +29,8 @@ import {
   updateCallStatus,
   type FaceTimeCallRegistry,
 } from "./runtime-state.js";
+
+const PROVIDER_PICKUP_GRACE_MS = 4_000;
 
 export function createFaceTimeCallEventHandler(params: {
   calls: FaceTimeCallRegistry;
@@ -155,7 +158,19 @@ export function createFaceTimeCallEventHandler(params: {
     let answerAttempted = false;
     try {
       await params.callControl.startCallTalk(call);
-      await call.talk?.providerConnected();
+      const providerReady = call.talk
+        ? await raceWithTimeout(
+            call.talk.providerConnected().then(() => true),
+            PROVIDER_PICKUP_GRACE_MS,
+            () => false,
+            { ref: false },
+          )
+        : true;
+      if (!providerReady) {
+        params.logger.info(
+          "[facetime] answering muted while the realtime provider is still connecting",
+        );
+      }
       if (
         call.lifecycleAbort.signal.aborted ||
         params.calls.active !== call ||
@@ -185,7 +200,10 @@ export function createFaceTimeCallEventHandler(params: {
       params.logger.info("[facetime] answered authorized FaceTime call");
     } catch (error) {
       params.logger.warn(`[facetime] failed to answer FaceTime call: ${formatErrorMessage(error)}`);
-      if (answerAttempted || (call.talk && call.carrierHangupPending)) {
+      if (call.talk && call.carrierHangupPending) {
+        return;
+      }
+      if (answerAttempted) {
         await params.callControl.attemptCarrierHangup(call, "answer-failed");
         return;
       }

@@ -138,6 +138,53 @@ describe("FaceTime runtime call sequencing", () => {
     await runtime.stop();
   });
 
+  it("answers muted when the provider is still connecting after the pickup grace", async () => {
+    try {
+      let releaseProvider = () => {};
+      let releaseReadiness = () => {};
+      const talk = createTalkDriver({
+        providerConnected: () => {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          return new Promise<void>((resolve) => {
+            releaseProvider = resolve;
+          });
+        },
+        readyForAudio: () =>
+          new Promise<void>((resolve) => {
+            releaseReadiness = resolve;
+          }),
+      });
+      mocks.startTalk.mockResolvedValueOnce(talk);
+      const runtime = await createRuntime();
+
+      void mocks.helperParams?.onMessage(incomingCall());
+      while (!talk.providerConnected.mock.calls.length) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(talk.readyForAudio).toHaveBeenCalledOnce();
+      expect(mocks.helper.answerCall).toHaveBeenCalledOnce();
+      expect(mocks.helper.setMuted).not.toHaveBeenCalled();
+      expect(talk.activate).not.toHaveBeenCalled();
+
+      releaseProvider();
+      releaseReadiness();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(talk.activate).toHaveBeenCalledOnce();
+      expect(mocks.helper.answerCall).toHaveBeenCalledOnce();
+      expect(mocks.helper.leaveCall).not.toHaveBeenCalled();
+      vi.useRealTimers();
+      await runtime.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps carrier cleanup pending when the provider fails to connect while ringing", async () => {
     let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
     try {
@@ -170,7 +217,7 @@ describe("FaceTime runtime call sequencing", () => {
       expect(talk.providerConnected).toHaveBeenCalledOnce();
       expect(mocks.helper.answerCall).not.toHaveBeenCalled();
       expect(talk.readyForAudio).not.toHaveBeenCalled();
-      expect(mocks.helper.leaveCall).toHaveBeenCalled();
+      expect(mocks.helper.leaveCall).toHaveBeenCalledOnce();
       expect(talk.close).not.toHaveBeenCalled();
       expect((await runtime.status()).calls).toMatchObject([
         { callUUID: "call-1", carrierHangupPending: true },
