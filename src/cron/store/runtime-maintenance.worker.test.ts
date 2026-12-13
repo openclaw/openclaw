@@ -66,7 +66,6 @@ it.each(["empty", "retained", "expired"] as const)(
           },
         });
         expect(reads.counts).toEqual({ history: 1, receipts: 0 });
-        // At most one recovery identity and retention partition per row, including pruning sweeps.
         for (const discriminator of ["run", false]) {
           expect(
             stringify.mock.calls.filter(
@@ -116,10 +115,8 @@ it("plans without retained payloads and reconciles with the full payloads of aff
     const retainedPayload = "x".repeat(2_000_000);
     const outcomeDetail = detail({ summary: "done", output: "y".repeat(1_000) });
     add("retained", "other", "run-0", retainedPayload, detail({ output: retainedPayload }));
-    // The finished outcome precedes its stale active marker, so recovery adopts its payload.
     add("outcome", "job", "run-1", "done", outcomeDetail);
     add("marker", "job", "run-1", null, detail({ marker: true }), true, startedAt + 2);
-    // Without a recovery candidate a stale active row becomes lost and keeps its own payload.
     const staleDetail = detail({ note: "partial output" });
     add("stale", "job-2", "run-2", "partial", staleDetail, true);
     add("unkeyed", "job-3", null, "unkeyed partial", staleDetail, true);
@@ -129,7 +126,6 @@ it("plans without retained payloads and reconciles with the full payloads of aff
         reconciled: 3,
         pruned: 0,
       });
-      // Planning plus one payload read for the reconciled runs; the retained payload stays put.
       expect(reads.textBytes.history).toBeLessThan(retainedPayload.length / 10);
       expect(reads.counts.history).toBe(2);
     } finally {

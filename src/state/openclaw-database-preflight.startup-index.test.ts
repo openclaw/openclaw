@@ -50,8 +50,6 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.js";
 
-// The startup FTS-attempt latch outlives each test and keys on dev:ino alone on Linux.
-// Keep every agent file until the suite ends so a freed inode cannot alias a latched one.
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 const repairMessage = "Rebuilt canonical agent SQLite indexes";
 
@@ -78,7 +76,6 @@ async function createFixture(
   const logPath = path.join(stateDir, "startup.log");
   const configPath = path.join(stateDir, "openclaw.json");
   const config = {
-    // Keep unrelated age-based reclamation from reopening writers during fixture shutdown.
     session: { maintenance: { mode: "warn" as const } },
     agents: {
       ownership: "explicit" as const,
@@ -147,7 +144,6 @@ function activateStartup(
   config: OpenClawConfig,
 ) {
   const activate = admission.activate.bind(admission);
-  // Keep real worker opening and session preparation; model publication is unrelated.
   vi.spyOn(admission, "activate").mockImplementation((activation) =>
     activate({ ...activation, publishAgent: async () => {} }),
   );
@@ -237,7 +233,6 @@ it.for(["missing", "drifted"] as const)(
       }
       expect(loadSessionEntry(agent.session)).toEqual(agent.entry);
     }
-    // Worker-local log queues drain on close; the parent logger cannot flush them.
     await closeOpenClawAgentDatabasesAsync();
     await flushLogger();
     const repairs = () =>
@@ -372,8 +367,6 @@ function expectRefusal(env: NodeJS.ProcessEnv) {
 async function createFtsFixture(
   failure?: "mixed" | "backup" | "rebuild" | "writer" | "background",
 ) {
-  // A missing canonical index keeps the real pre-admission repair path; exact
-  // schemas instead admit before their background integrity verdict.
   const fixture = await createFixture(
     ["main"],
     failure === "background" ? undefined : "missing",

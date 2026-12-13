@@ -7,7 +7,6 @@ type CodexAsyncDelivery = Parameters<
   NonNullable<CodexAppServerEventProjectorOptions["onAsyncDelivery"]>
 >[0];
 
-/** Owns authorization, exactly-once settlement, and terminal retry for async user messages. */
 export class CodexAsyncDeliveryProjection {
   private readonly settledItemIds = new Set<string>();
   private readonly pendingDeliveries = new Map<string, CodexAsyncDelivery>();

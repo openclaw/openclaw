@@ -20,8 +20,6 @@ export function createEmbeddedRunProgressController(params: {
   startedAtMs: number;
 }) {
   const fastModeStartedAtMs = params.attempt.fastModeStartedAtMs ?? params.startedAtMs;
-  // Embedded callers may set only `fastMode: "auto"`; preserve the selected
-  // model's cutoff instead of silently falling back to the global default.
   const fastModeAutoOnSeconds =
     params.attempt.fastModeAutoOnSeconds ??
     resolveFastModeModelAutoOnSeconds({

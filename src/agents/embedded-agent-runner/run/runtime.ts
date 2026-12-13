@@ -30,7 +30,6 @@ import { log } from "../logger.js";
 import { prepareEmbeddedRunTransport } from "./runtime-preparation.js";
 import { resolveRequestStreamTransportOverrides } from "./runtime-resolution.js";
 
-/** Admission and request policy survive replacement of a failed configured transport. */
 export async function prepareEmbeddedRunRuntime(
   input: Parameters<typeof prepareEmbeddedRunTransport>[0],
 ) {
@@ -244,7 +243,6 @@ export async function prepareEmbeddedRunRuntime(
                 authHeader: nextModel.authHeader,
                 requestTimeoutMs: nextModel.requestTimeoutMs,
               },
-              // An empty current override clears any admitted transport symbol.
               getModelProviderRequestTransport(nextModel) ?? {},
             ),
           );
@@ -252,7 +250,6 @@ export async function prepareEmbeddedRunRuntime(
           transport = candidate;
           transportConfig = fresh.config;
           publication = fresh;
-          // A replaced auth callback may still be settling; the run retains its lease.
           leases.push(lease);
         } catch (error) {
           input.assertCurrent();

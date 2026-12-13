@@ -31,9 +31,6 @@ export async function canonicalTargetForSymlinkError(
   error: FsSafeError,
   targetPath: string,
 ): Promise<string | undefined> {
-  // fs-safe may attach the canonical target to the error cause; when it does
-  // not, resolve it here: realpath covers a final-component symlink, and the
-  // existing-ancestor walk covers a symlinked parent of a missing leaf.
   const causeCanonical =
     error.cause &&
     typeof error.cause === "object" &&

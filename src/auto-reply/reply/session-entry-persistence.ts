@@ -23,9 +23,7 @@ type PersistReplySessionEntryParams = {
   storePath: string;
   touchedFields?: ReadonlyArray<keyof SessionEntry>;
   commitGuard?: SessionSourceAssertion;
-  /** Released SDK validators retain their synchronous native transaction contract. */
   nativeCommitValidation?: true;
-  /** Prepared model/account checks only; session source checks travel in commitGuard. */
   validateCommit?: () => string | undefined;
 };
 
@@ -37,7 +35,6 @@ type PersistReplySessionEntryResult =
 
 class SessionCommitRejectedError extends Error {}
 
-/** Persists reply-owned state without reverting concurrent session management. */
 export async function persistReplySessionEntry(
   params: PersistReplySessionEntryParams,
 ): Promise<PersistReplySessionEntryResult> {
@@ -98,8 +95,6 @@ export async function persistReplySessionEntry(
         if (sessionSnapshotTouchedFieldsConflict(changes)) {
           return null;
         }
-        // Reply flows persist broad snapshots. Project only reply-owned changes
-        // so concurrent lifecycle, policy, and privacy updates remain authoritative.
         return mergeSessionSnapshotChanges(changes);
       },
       {

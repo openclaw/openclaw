@@ -267,7 +267,6 @@ describe("Browser panel", () => {
     persistedDock();
     const dock = document.createElement("openclaw-browser-panel");
     const embedded = document.createElement("openclaw-browser-panel");
-    // Chat side panels mount their Browser with the static `embedded` attribute.
     embedded.setAttribute("embedded", "");
     dock.available = embedded.available = true;
     mountSolid(() => [dock, embedded]);
@@ -512,7 +511,6 @@ describe("Browser panel", () => {
         if (envelope.path === "/tabs/focus") {
           return { ok: true };
         }
-        // The panel's background takeover check; this node-routed tab carries no connection.
         if (envelope.path === "/control") {
           return { available: false, controlled: false, byYou: false };
         }
@@ -629,7 +627,6 @@ describe("Browser panel", () => {
         path: "/operator/input",
         target: "node",
         node: "browser-node",
-        // Typed text is the person using the page, so the panel marks it as operator input.
         query: { operatorInput: true, profile: "work" },
         body: { targetId: "form-tab", inputs: [{ kind: "insertText", text }] },
       });
@@ -741,7 +738,6 @@ describe("Browser panel", () => {
         await panel.updateComplete;
         const bursts = request.mock.calls.map(([, envelope]) => envelope?.body?.inputs);
         if (navigated) {
-          // Keys typed before the user saw the new document never reach it.
           expect(bursts).toEqual([[{ kind: "press", key: "a" }]]);
           expect(panel.querySelector('[role="status"]')?.textContent).toContain(
             "input typed before it loaded was not sent",
@@ -924,7 +920,6 @@ describe("Browser panel", () => {
       key(input, { key: "b", cancelable: true });
       key(input, { key: "c", cancelable: true });
       const fallbackB = createDeferred<unknown>();
-      // Burst [a] meets the unsupported profile and falls back; burst [b, c] follows.
       first.reject(unsupported());
       request.mockImplementationOnce(async () => ({ ok: true }));
       request.mockImplementationOnce(async () => fallbackB.promise);

@@ -22,7 +22,6 @@ function normalizeProviderForMatch(
   return normalized && normalizeProviderId ? normalizeProviderId(normalized) : normalized;
 }
 
-/** Orders configured provider defaults, keeping the preferred provider and aliases first. */
 export function buildCapabilityProviderDefaultRefs(params: {
   providers: readonly CapabilityModelProviderCandidate[];
   preferredProvider: string | undefined;
@@ -44,7 +43,6 @@ export function buildCapabilityProviderDefaultRefs(params: {
   const preferred = normalizeProviderForMatch(params.preferredProvider, params.normalizeProviderId);
   const prioritized: string[] = [];
   const remaining: string[] = [];
-  // Preserve the original default string sort's UTF-16 ordering.
   for (const [providerId, entry] of [...defaults].toSorted(([left], [right]) =>
     left < right ? -1 : left > right ? 1 : 0,
   )) {
@@ -59,7 +57,6 @@ export function buildCapabilityProviderDefaultRefs(params: {
   return [...prioritized, ...remaining];
 }
 
-/** Finds a provider by id or alias using the caller's provider-id normalization rules. */
 export function findCapabilityProviderById<T extends CapabilityModelProviderCandidate>(params: {
   providers: readonly T[];
   providerId?: string;
@@ -81,7 +78,6 @@ export function findCapabilityProviderById<T extends CapabilityModelProviderCand
   });
 }
 
-/** Resolves a bare model name to the provider that advertises it for this capability. */
 export function resolveCapabilityProviderModelOnlyRef(params: {
   providers: readonly CapabilityModelProviderCandidate[];
   raw?: string;
@@ -97,7 +93,6 @@ export function resolveCapabilityProviderModelOnlyRef(params: {
   return provider ? { provider: provider.id, model } : null;
 }
 
-/** Resolves provider/model refs first, then falls back to model-only catalog matching. */
 export function resolveCapabilityModelRefForProviders(params: {
   providers: readonly CapabilityModelProviderCandidate[];
   raw?: string;

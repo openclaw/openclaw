@@ -18,7 +18,6 @@ import {
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { discordRealtimeVoiceSecretOwnerId } from "../secret-config-contract.js";
 
-/** Prepare shared provider credentials once before any speaker starts capturing audio. */
 export async function prepareDiscordRealtimeProvider(params: {
   accountId: string;
   agentId: string;
@@ -38,8 +37,6 @@ export async function prepareDiscordRealtimeProvider(params: {
     if (canonicalProviderId) {
       ownerProviderIds.add(canonicalProviderId);
     }
-    // Secret collection keys owners by configured provider blocks, while selection also accepts
-    // aliases. Gate both identities before provider config normalization can read an unresolved ref.
     for (const providerId of ownerProviderIds) {
       assertSecretOwnerAvailable(
         "capability",
@@ -82,7 +79,6 @@ export async function prepareDiscordRealtimeProvider(params: {
   return resolved;
 }
 
-/** Build per-speaker policy from the room-owned provider preparation. */
 export function resolveDiscordRealtimeSpeakerConfig(params: {
   accountId: string;
   agentId: string;

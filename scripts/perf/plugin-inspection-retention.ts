@@ -1,4 +1,3 @@
-// Run with an isolated HOME/OPENCLAW_STATE_DIR and node --expose-gc --import ./scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -115,7 +114,6 @@ try {
     const { startGatewayServer } = await import("../../src/gateway/server.js");
     gateway = await startGatewayServer(port, { bind: "loopback", controlUiEnabled: false });
   }
-  // Warm the loader independently of the generations whose handles remain reachable.
   await (await acquire()).release();
   caches.length = 0;
   const heapBefore = await collect();
@@ -175,7 +173,6 @@ try {
       2,
     ),
   );
-  // Keep handles alive through the final collection and observations.
   assert.equal(held.length, generations + 2);
 } finally {
   await gateway?.close();

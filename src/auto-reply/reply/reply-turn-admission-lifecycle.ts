@@ -9,6 +9,7 @@ import {
   getGatewayContextResolver,
   withPluginRuntimeGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import type { SessionEffectAwait } from "../../sessions/session-controller.contracts.js";
 import {
   registerReplyOperationSuccessorBarrier,
   runAfterReplyOperationClear,
@@ -33,14 +34,14 @@ export function bindReplyAdmissionRelease(params: {
   sessionId: string;
   sessionKey: string;
   workSignal?: AbortSignal;
-}): void {
+}): () => SessionEffectAwait | undefined {
   const { operation, admission, databaseClaim, sessionId, sessionKey } = params;
   let handoff: Promise<void> | undefined;
   let releasing: Promise<void> | undefined;
+  let releasePhase: "reply-actor-release" | "reply-database-release" | undefined;
   let sessionActor: Promise<SessionActor | undefined> | undefined;
   const assertReaderOperation = () => {
     operation.abortSignal.throwIfAborted();
-    // Terminal settlement can freeze reply abort while restart still retires its work owner.
     if (releasing) {
       params.workSignal?.throwIfAborted();
     }
@@ -65,7 +66,6 @@ export function bindReplyAdmissionRelease(params: {
       await installed.release();
       return;
     }
-    // Acquisition failures already belong to their caller; release only accepted custody.
     const actor = await pending?.catch(() => undefined);
     await actor?.release();
   };
@@ -121,7 +121,6 @@ export function bindReplyAdmissionRelease(params: {
         operationAdmission.databaseClaim = next;
         operationAdmission.reader = next.reader;
         operationAdmission.sessionTarget = next.target;
-        // Revoke the old view synchronously, then join its accepted work before returning.
         try {
           await releaseSessionActor();
         } finally {
@@ -137,14 +136,26 @@ export function bindReplyAdmissionRelease(params: {
     },
   };
   lifecycleAdmissionByOperation.set(operation, operationAdmission);
+  const releaseDatabase = async () => {
+    releasePhase = "reply-database-release";
+    try {
+      await operationAdmission.databaseClaim?.release();
+    } finally {
+      releasePhase = undefined;
+    }
+  };
   const releaseWorkerDatabaseClaim =
     databaseClaim && "kind" in databaseClaim
       ? () => {
           if (!releasing) {
-            const actorSettlement = sessionActor ? releaseSessionActor() : undefined;
-            const settlement = actorSettlement
-              ? undefined
-              : operationAdmission.databaseClaim?.release();
+            let actorSettlement: Promise<void> | undefined;
+            if (sessionActor) {
+              releasePhase = "reply-actor-release";
+              actorSettlement = releaseSessionActor().finally(() => {
+                releasePhase = undefined;
+              });
+            }
+            const settlement = actorSettlement ? undefined : releaseDatabase();
             releasing = (async () => {
               await Promise.allSettled([handoff, settlement, actorSettlement]);
               if (settlement) {
@@ -153,7 +164,7 @@ export function bindReplyAdmissionRelease(params: {
                 try {
                   await actorSettlement;
                 } finally {
-                  await operationAdmission.databaseClaim?.release();
+                  await releaseDatabase();
                 }
               }
             })();
@@ -169,7 +180,6 @@ export function bindReplyAdmissionRelease(params: {
       }
       releasingForRestart = true;
       const runId = getAttachedBackend(operation)?.runId ?? "unbound";
-      // Release rejects later phases and joins requests already accepted by this borrow.
       void releaseWorkerDatabaseClaim().then(
         () =>
           log.info(`lease released: reason=restart-abort runId=${runId} kind=reply-admission`, {
@@ -181,7 +191,6 @@ export function bindReplyAdmissionRelease(params: {
           ),
       );
     };
-    // Work cancellation can follow terminal settlement, when reply abort is already frozen.
     const restartReleases = [...new Set([operation.abortSignal, params.workSignal])].flatMap(
       (signal) => (signal ? [addAbortListener(signal, () => releaseForRestart(signal))] : []),
     );
@@ -199,12 +208,8 @@ export function bindReplyAdmissionRelease(params: {
     });
   }
   if (admission) {
-    // The lifecycle fence spans hooks, media, execution, and final delivery;
-    // reset/delete waits for the owner to clear before mutating the session.
     runAfterReplyOperationClear(operation, () => {
-      // Keep immutable store correlation after releasing only this admission's lease.
       operationAdmission.lease = undefined;
-      // Release the database borrow before reset/delete can mutate the session.
       void Promise.resolve(releaseWorkerDatabaseClaim?.()).then(
         () => {
           admission.release();
@@ -218,9 +223,9 @@ export function bindReplyAdmissionRelease(params: {
   if (databaseClaim && !("kind" in databaseClaim)) {
     runAfterReplyOperationClear(operation, databaseClaim.release);
   }
+  return () => releasePhase ?? (handoff ? "reply-session-handoff" : undefined);
 }
 
-/** Runs owner work with its admission marked as the initiating lifecycle context. */
 export async function runWithReplyOperationLifecycleAdmission<T>(
   operation: ReplyOperation,
   run: () => Promise<T>,

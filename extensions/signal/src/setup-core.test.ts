@@ -24,24 +24,18 @@ function validate(input: SetupInput, cfg: OpenClawConfig = {}, accountId = "work
 }
 
 const phone = "+15555550123";
+const workPhone = "+15555550124";
 const url = "http://signal:8080";
 const container = (endpoint: string) => ({ kind: "container", url: endpoint }) as const;
-const externalConfig = (kind: "container" | "external-native" = "container") =>
-  signalConfig({ account: "+15555550124", transport: { kind, url } });
 const invalidPhone =
   "Invalid E.164 phone number (must start with + and country code, e.g. +15555550123)";
-function workTransport(transport?: Transport) {
-  return named({ work: account(transport, workPhone) });
-}
 
 type Transport = Parameters<typeof writeSignalAccountTransport>[0]["transport"];
 const native = (options: Omit<Extract<Transport, { kind: "managed-native" }>, "kind"> = {}) =>
   ({ kind: "managed-native", ...options }) as const;
 const external = (endpoint: string) => ({ kind: "external-native", url: endpoint }) as const;
-const account = (transport?: Transport, number = "+15555550123") => ({
-  account: number,
-  transport,
-});
+const account = (transport?: Transport, number = phone) => ({ account: number, transport });
+const secondAccount = (transport?: Transport) => account(transport, workPhone);
 const prepare = (
   cfg: OpenClawConfig,
   accountId = "work",
@@ -49,19 +43,17 @@ const prepare = (
 ) => prepareSignalManagedNativeTransport({ cfg, accountId, overrides });
 const write = (cfg: OpenClawConfig, transport: Transport, accountId = "work") =>
   writeSignalAccountTransport({ cfg, accountId, transport });
-const workPhone = "+15555550124";
 const bound = (httpPort: number) => account(native({ httpPort }));
 const named = (accounts: Signal["accounts"]) => signalConfig({ accounts });
 const root = (transport: Transport) => signalConfig({ transport });
-const splitConfig = signalConfig({
-  ...bound(8080),
-  accounts: { work: account(undefined, workPhone) },
-});
+const withWork = (transport?: Transport, rootConfig: Signal = {}) =>
+  signalConfig({ ...rootConfig, accounts: { work: secondAccount(transport) } });
+const splitConfig = withWork(undefined, bound(8080));
 const local = (port = 8080) => `http://127.0.0.1:${port}`;
 const prepared = (httpPort: number, httpHost = "127.0.0.1", endpoint = local(httpPort)) =>
   native({ url: endpoint, httpHost, httpPort });
 const updateWork = (input: SetupInput, transport?: Transport) =>
-  apply(input, transport ? workTransport(transport) : {}, "work")?.accounts?.work?.transport;
+  apply(input, transport ? withWork(transport) : {}, "work")?.accounts?.work?.transport;
 
 const detectSignalTransportMock = vi.hoisted(() => vi.fn());
 
@@ -98,14 +90,14 @@ it("uses setup-time container detection for a bare HTTP URL", async () => {
 
 it("requires an explicit kind when bare HTTP URL detection is unreachable", async () => {
   detectSignalTransportMock.mockRejectedValue(new Error("unreachable"));
-  await expect(prepareInput({ httpUrl: "http://signal:8080" })).rejects.toThrow(
+  await expect(prepareInput({ httpUrl: url })).rejects.toThrow(
     "Signal could not detect the HTTP transport; start the endpoint or pass --signal-transport external-native|container.",
   );
 });
 
 it("preserves an existing container account when detection is unreachable", async () => {
   detectSignalTransportMock.mockRejectedValue(new Error("unreachable"));
-  const cfg = signalConfig({ account: phone, transport: container("http://signal-old:8080") });
+  const cfg = signalConfig(account(container("http://signal-old:8080")));
   const input = await prepareInput({ httpUrl: "http://signal-new:8080" }, cfg);
   const next = apply(input, cfg);
   expect(input.signalTransport).toBeUndefined();
@@ -114,9 +106,9 @@ it("preserves an existing container account when detection is unreachable", asyn
 
 it("skips setup-time detection for an explicit transport kind", async () => {
   const input = await prepareInput({
-    signalNumber: "+15555550123",
+    signalNumber: phone,
     signalTransport: "container",
-    httpUrl: "http://signal:8080",
+    httpUrl: url,
   });
   expect(input.signalTransport).toBe("container");
   expect(detectSignalTransportMock).not.toHaveBeenCalled();
@@ -147,7 +139,7 @@ it.each<[SetupInput, Transport | undefined, Transport]>([
 });
 
 it("makes a new default transport update authoritative over accounts.default", () => {
-  const cfg = named({ default: account(external("http://old-signal:8080"), workPhone) });
+  const cfg = named({ default: secondAccount(external("http://old-signal:8080")) });
   const next = apply({ cliPath: "/opt/new-signal-cli" }, cfg);
   expect(next?.transport).toEqual(
     native({ cliPath: "/opt/new-signal-cli", httpHost: "127.0.0.1", httpPort: 8080 }),
@@ -177,19 +169,23 @@ it("rejects an invalid replacement without overwriting an existing container acc
 });
 
 it("allows a container transport to reuse the configured Signal account", () => {
-  expect(validate({ httpUrl: url, signalTransport: "container" }, workTransport())).toBeNull();
+  expect(validate({ httpUrl: url, signalTransport: "container" }, withWork())).toBeNull();
 });
 
 it("does not materialize a CLI path for an external transport", async () => {
   const input = createSignalCliPathTextInput(async () => false);
-  const context = { cfg: externalConfig(), accountId: "default", credentialValues: {} };
+  const context = {
+    cfg: signalConfig(secondAccount(container(url))),
+    accountId: "default",
+    credentialValues: {},
+  };
   expect(await input.currentValue?.(context)).toBeUndefined();
   const wizardInput = signalSetupWizard.textInputs?.find((entry) => entry.inputKey === "cliPath");
   expect(await wizardInput?.shouldPrompt?.(context)).toBe(false);
 });
 
 it("reports an external transport as configured without checking signal-cli", async () => {
-  const cfg = externalConfig("external-native");
+  const cfg = signalConfig(secondAccount(external(url)));
   const { status } = signalSetupWizard;
   const configured = await status.resolveConfigured({ cfg, accountId: "default" });
   const params = { cfg, accountId: "default", configured };
@@ -231,7 +227,7 @@ it("rejects an explicitly requested port owned by another account", () => {
 });
 
 it("keeps sibling implicit allocation stable while updating an existing target", () => {
-  const cfg = named({ a: bound(8080), b: account(native(), workPhone) });
+  const cfg = named({ a: bound(8080), b: secondAccount(native()) });
   const transport = prepare(cfg, "a", { cliPath: "/opt/signal-cli" });
   const next = write(cfg, transport, "a");
 
@@ -244,12 +240,7 @@ it("keeps sibling implicit allocation stable while updating an existing target",
 it.each([
   [
     "aligned connection",
-    signalConfig({
-      ...bound(8080),
-      accounts: {
-        work: account(native({ url: local(), httpHost: "0.0.0.0" }), workPhone),
-      },
-    }),
+    withWork(native({ url: local(), httpHost: "0.0.0.0" }), bound(8080)),
     "work",
     undefined,
     prepared(8081, "0.0.0.0"),
@@ -275,9 +266,7 @@ it.each([
   ["loopback alias", external("http://localhost.:8080")],
   ["bind and connection ports", native({ url: "http://localhost:8080", httpPort: 8181 })],
 ] as const)("reserves %s", (_name, transport) => {
-  expect(
-    prepare(named({ proxy: account(transport), work: account(undefined, workPhone) })).httpPort,
-  ).toBe(8081);
+  expect(prepare(named({ proxy: account(transport), work: secondAccount() })).httpPort).toBe(8081);
 });
 
 it("rejects invalid preferred ports", () => {

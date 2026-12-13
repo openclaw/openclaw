@@ -1,4 +1,3 @@
-/** Resolves the optional agent workspace enrichment used by plugin control-plane inventory. */
 import {
   resolveAgentWorkspaceDir,
   tryResolveAmbientOwnerAgentId,
@@ -15,10 +14,6 @@ type PluginControlPlaneWorkspaceResolution = {
   diagnostic?: PluginDiagnostic;
 };
 
-/**
- * Resolve workspace discovery without inventing ownership for an explicit roster.
- * Shared roots remain safe to inspect when no system owner can be proven.
- */
 export function resolvePluginControlPlaneWorkspace(params: {
   config: OpenClawConfig;
   workspaceDir?: string;

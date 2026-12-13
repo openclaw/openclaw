@@ -561,7 +561,6 @@ it("preserves retirement commits when combined facts or the recovery result exce
   });
   onTestFinished(unsubscribe);
   const lostReply = loseReplies(["worktrees.retireMissing"]);
-  // The command stays small: large values are persisted fixture data, not retirement inputs.
   for (const bytes of [
     SQLITE_WORKER_MAX_MESSAGE_BYTES / 2 + 1024,
     SQLITE_WORKER_MAX_MESSAGE_BYTES + 1024,

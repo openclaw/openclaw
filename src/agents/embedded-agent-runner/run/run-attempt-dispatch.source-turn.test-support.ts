@@ -9,7 +9,6 @@ import type { AgentHarness } from "../../harness/types.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { createEmbeddedRunHandle } from "../runs.test-support.js";
 
-/** Assertions stay on the real dispatcher -> registered harness -> host binding path. */
 export function createSourceTurnDispatchAssertions(
   originalSourceTurnId = "synthetic-original-source",
 ) {

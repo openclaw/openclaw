@@ -20,8 +20,6 @@ import {
 } from "./managed-gateway-bindings.js";
 import { readGatewayServiceState, resolveGatewayService } from "./service.js";
 
-// Native command observations are controlled; discovery, plist decoding,
-// binding selection, physical layout and publication admission are real.
 afterEach(() => vi.restoreAllMocks());
 
 it.each([

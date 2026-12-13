@@ -40,7 +40,6 @@ export async function runQaCli(
       maxOutputBytes: QA_CHILD_STDERR_TAIL_BYTES,
       outputCapture: "tail",
       terminateOnOutputError: true,
-      // Parse the full JSON head on success; the runner retains bounded tails through cleanup.
       onOutputChunk: (chunk, stream) => {
         if (stream === "stdout") {
           appendQaChildOutput(stdout, chunk);

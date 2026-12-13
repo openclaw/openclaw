@@ -19,7 +19,6 @@ import { disableWorkshopWhenIdle } from "./skill-workshop-plugin-enable.test-sup
 
 const PLUGIN_ID = "skill-workshop";
 
-// One disabled plugin behind a restrictive allowlist proves both settings are updated.
 let instance: OpenClawTestInstance;
 let admin: GatewayClient;
 const suite = createControlUiE2eSuite({
@@ -28,7 +27,6 @@ const suite = createControlUiE2eSuite({
   async startServer() {
     const owner = await createOpenClawTestInstance({
       name: "skill-workshop-off",
-      // Plugin lifecycle (enable, publish, method catalog refresh) needs the full Gateway.
       env: { OPENCLAW_TEST_MINIMAL_GATEWAY: "0" },
       config: {
         gateway: { controlUi: { enabled: true } },
@@ -177,16 +175,13 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         await openWorkshop(page);
 
-        // Off: the page explains it, offers the switch, and never calls missing methods.
         const enable = page.getByRole("button", { name: "Turn on Skill Workshop" });
         await enable.waitFor();
         await expect.poll(() => page.getByText("Skill Workshop is off").count()).toBe(1);
         expect(workshopRequests()).toEqual([]);
 
         await enable.click();
-        // The Gateway publishes the plugin and the open page loads it in place.
         await page.getByText("No learned skills yet").waitFor({ timeout: 60_000 });
-        // Focus moves from the departed button to the panel, not the page body.
         await expect
           .poll(() =>
             page.evaluate(() =>
@@ -196,7 +191,6 @@ suite.define(() => {
           .toBe(true);
         expect(workshopRequests().map((frame) => frame.method)).toContain("skills.workshop.list");
         expect(await pluginEnabled()).toBe(true);
-        // The Gateway persisted the switch (and any allowlist entry) to the authored config.
         const config = JSON.parse(await readFile(instance.state.configPath, "utf8"));
         expect(config.plugins?.allow).toEqual(["memory-core", PLUGIN_ID]);
         expect(config.plugins?.entries?.[PLUGIN_ID]?.enabled).toBe(true);
@@ -204,19 +198,16 @@ suite.define(() => {
           admin.request("skills.workshop.list", { agentId: "main" }),
         ).resolves.toMatchObject({ agentId: "main", skills: [] });
 
-        // Publication precedes lifecycle cleanup; join the mutation before the next write.
         await expect
           .poll(() => enableWrites().map((frame) => responses.has(frame.id)), { timeout: 60_000 })
           .toEqual([true]);
 
-        // The choice is durable: a fresh load serves the Workshop directly.
         await page.reload();
         await waitForControlUiGatewayReady(page);
         await openWorkshop(page);
         await page.getByText("No learned skills yet").waitFor({ timeout: 30_000 });
         expect(await page.getByRole("button", { name: "Turn on Skill Workshop" }).count()).toBe(0);
 
-        // Turned off elsewhere, the open page switches back to the off state.
         await disableWorkshopWhenIdle(admin);
         await page
           .getByRole("button", { name: "Turn on Skill Workshop" })

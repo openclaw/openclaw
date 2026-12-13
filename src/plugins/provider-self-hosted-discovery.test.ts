@@ -318,7 +318,6 @@ describe("discoverOpenAICompatibleLocalModels raw discovery", () => {
           1_000,
           "initial eight property probes did not start",
         );
-        // Advance only after the first wave: elapsed time stops work; wall-clock changes do not.
         offset = advanceMs;
         release.resolve();
         const result = await withTestTimeout(resultPromise, 1_000, "discovery did not finish");
@@ -363,7 +362,6 @@ describe("discoverOpenAICompatibleLocalModels raw discovery", () => {
         1_000,
         "initial eight property probes did not start",
       );
-      // Finish later models first so completion order cannot stand in for model identity.
       releases[7]!.resolve();
       await withTestTimeout(
         started[8]!.promise,
@@ -562,12 +560,9 @@ describe("self-hosted model listing outcomes", () => {
       });
     }
 
-    // Only the HTTP error is a failed listing; an answered empty list is a real answer.
     expect(listings).toEqual(["success", "success", "http-error"]);
   });
 
-  // The catalog hook and the publisher are one behavior: a listing outcome decides
-  // whether a refresh replaces the provider's rows or keeps the last good ones.
   it.each(providers)(
     "$id keeps the last good rows when a refresh listing fails",
     async ({ id, label, defaultBaseUrl }) => {
@@ -632,12 +627,10 @@ describe("self-hosted model listing outcomes", () => {
       const accepted = publish(listed, undefined);
       expect(accepted.catalog.entries.map((entry) => entry.id)).toEqual(["model-a", "model-b"]);
 
-      // The refresh cannot list models; the endpoint answers an error instead.
       fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded(new Response(null, { status: 503 })));
       const failedListing = await runCatalog();
       const published = publish(failedListing, { ...accepted, providers: new Map() });
 
-      // A cached read serves the last good rows and names the provider that could not refresh.
       expect(published.catalog.entries.map((entry) => entry.id)).toEqual(["model-a", "model-b"]);
       expect(published.catalog.providerOutcomes).toEqual([{ provider: id, status: "unavailable" }]);
     },

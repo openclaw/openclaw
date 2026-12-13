@@ -65,13 +65,11 @@ it.each(["external", "logs", "tmp", "npm", "node_modules", "git-install", "deep"
       using db = new DatabaseSync(shared);
       db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1}`);
     }
-    // Upgrading shared state does not copy or restrict an unchanged agent store.
     await preflightStateUpgrade(env, {});
     {
       using db = new DatabaseSync(file);
       db.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1}`);
     }
-    // The derived nullable-column steps since v43 retain the agent's existing floor.
     await preflightStateUpgrade(env, {});
     {
       using db = new DatabaseSync(file);
@@ -154,7 +152,6 @@ it("inspects current stores on ordinary boot without allocating a private whole-
   expect(prepare).not.toHaveBeenCalled();
 });
 
-// Every configured catalog exists, so discovery never needs the fresh-catalog source scan.
 function openCurrentStores(root: string, sql: string) {
   function open(id: string) {
     const file =
@@ -181,7 +178,6 @@ function openCurrentStores(root: string, sql: string) {
 
 it("inventories live stores in place during the update check while a writer commits", async () => {
   const root = dirs.make("state-boundary-in-place-");
-  // Only the live WAL holds the schemas and versions, so a stale image would miss them.
   const sql = "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE rig (v)";
   const { stores, main, expected } = openCurrentStores(root, sql);
   try {
@@ -223,7 +219,6 @@ it.each([
     main.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64)
     INSERT INTO rig SELECT zeroblob(4096) FROM n`);
     stores.forEach((db) => db.close());
-    // A writer killed mid-transaction after spilling pages leaves a hot journal.
     const crash = `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(main.file)});
     db.exec("PRAGMA cache_size = 1; BEGIN; UPDATE rig SET b = randomblob(4096)");
     process.kill(process.pid, "SIGKILL");`;
@@ -321,8 +316,6 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
     const held = [{ length: 510, pid: process.pid, start: 1073741826, type: "read" }];
     expect(readMainDatabasePosixLocks(shared)).toEqual(held);
     await discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root });
-    // A raw close of any descriptor of this file releases the process's POSIX locks,
-    // while SQLite still believes the reader holds them.
     expect(readMainDatabasePosixLocks(shared)).toEqual(held);
   },
 );

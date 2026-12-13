@@ -74,7 +74,6 @@ function createLegacyPlugin(): ChannelSetupPlugin {
   });
   return {
     ...plugin,
-    // Credentials own applySet; retain the undeclared legacy setup capability for promotion.
     setup: { applyAccountConfig: ({ cfg }) => cfg },
   };
 }

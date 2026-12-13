@@ -1,4 +1,3 @@
-// Terminal Core tests cover terminal hyperlink formatting behavior.
 import { describe, expect, it } from "vitest";
 import { formatTerminalLink } from "./terminal-link.js";
 

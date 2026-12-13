@@ -1,4 +1,3 @@
-// Discovery API v1 contract.
 export * from "./api.js";
 export * from "./descriptor.js";
 export * from "./mailbox.js";

@@ -50,6 +50,7 @@ const POOL_OWNERS = [
   "summary",
   "content",
   "workspace",
+  "workspaceReconciliationOutput",
   "worktrees",
   "worktreeMaintenance",
   "worktreeAdmissionEviction",
@@ -86,7 +87,6 @@ const SPAWN_OPERATIONS = {
   "worktree.provisioning-inspection": "worktree.provision",
   "worktree.git-size": "worktree.inspect",
   "worktree.checkout-transition-size": "worktree.inspect",
-  "worktree.directory-size": "worktree.inspect",
   "workspace.artifacts": "workspace.inventory",
   "workspace.inventory.select": "workspace.inventory",
   "workspace.inventory.existing": "workspace.inventory",
@@ -95,7 +95,6 @@ const SPAWN_OPERATIONS = {
   "workspace.manifest.local": "workspace.manifest",
   "workspace.manifest.capture": "workspace.manifest",
   "workspace.manifest.base-refresh": "workspace.manifest",
-  "workspace.manifest.equal": "workspace.manifest",
   "workspace.manifest.snapshot": "workspace.manifest",
   "workspace.manifest.document": "workspace.manifest",
   "workspace.manifest.initial": "workspace.manifest",
@@ -129,7 +128,6 @@ function runtime(): GitWorkerRuntime {
     (state) => {
       state.closing ??= (async () => {
         await Promise.all(POOL_OWNERS.map((owner) => state[owner]?.close() ?? Promise.resolve()));
-        // Worker termination alone does not settle its parent-owned Git processes.
         await Promise.allSettled(state.pending);
         for (const owner of POOL_OWNERS) {
           state[owner] = undefined;
@@ -165,15 +163,14 @@ function poolFor(
             command.type === "github.profile-stage" ||
             command.type === "github.profile-refresh"
           ? "worktrees"
-          : command.type.startsWith("workspace.")
-            ? "workspace"
-            : contentRead
-              ? "content"
-              : "reads";
-  // Preparation can hold the allocation lease; unrelated maintenance must not block it.
-  // Each worktree lane stays serial; host allocation and shared-ref guards still own writes.
-  // Metadata likewise stays responsive while diffs or snapshots await slow Git work.
-  // Summary polls and their revision scans share one worker outside the full-content queue.
+          : command.type === "workspace.reconcile.patch" ||
+              command.type === "workspace.reconcile.diff"
+            ? "workspaceReconciliationOutput"
+            : command.type.startsWith("workspace.")
+              ? "workspace"
+              : contentRead
+                ? "content"
+                : "reads";
   return (state[owner] ??= createOwnedWorkerTaskPool(
     {
       workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.gitOperations),
@@ -185,32 +182,28 @@ function poolFor(
             : owner === "workspace"
               ? "compute"
               : "writer",
-      // Summary's singleton keeps the reader heap bound; overlay retains three manifests.
       workerOptions:
-        owner === "summary" || owner === "workspace"
+        owner === "summary" || owner === "workspace" || owner === "workspaceReconciliationOutput"
           ? { resourceLimits: { maxOldGenerationSizeMb: owner === "summary" ? 512 : 1024 } }
           : undefined,
-      // Discovery refreshes and PR polls can leave readers idle for just over a minute.
       idleTimeoutMs: owner === "reads" ? 120_000 : undefined,
       sharedCompute: owner === "workspace",
     },
-    // Other owners retain checkout observations whose lifetime includes idle expiry.
-    owner === "content" || owner === "workspace" ? { retainOneIdleWorker: true } : undefined,
+    owner === "content" || owner === "workspace" || owner === "workspaceReconciliationOutput"
+      ? { retainOneIdleWorker: true }
+      : undefined,
   ));
 }
 
 export type GitWorkerOperationOptions = {
   idleIoPriority?: boolean;
-  /** Snapshot and purge for slot admission must not wait behind maintenance ranking. */
   foregroundWorktreeEviction?: boolean;
   diffTiming?: DiffReadTiming;
   inputBytes?: number;
-  /** Move task-owned inputs at admission and again when the worker receives them. */
   transferList?: (command: GitWorkerCommand) => readonly Transferable[];
   signal?: AbortSignal;
   assertCurrent?: () => void;
   onNotification?: () => boolean;
-  /** Host-owned Git policy; the broker still owns authority and process settlement. */
   git?: {
     text: typeof runGitBytes;
     buffered: typeof runGitBuffered;
@@ -226,7 +219,6 @@ export type GitWorkerOperationOptions = {
   ) => Promise<GitWorktreeEffectResult> | GitWorktreeEffectResult;
 };
 
-/** The host retains processes and authority; workers own bounded inventory and projection work. */
 export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
   command: Command,
   options: GitWorkerOperationOptions = {},
@@ -240,7 +232,6 @@ export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
   }
   options.signal?.throwIfAborted();
   options.assertCurrent?.();
-  // Capture inputs and environment at admission; neither queued callers nor reused workers own them.
   const transferList = options.transferList?.(command);
   const admitted = transferList
     ? structuredClone(command, { transfer: [...new Set(transferList)] })
@@ -248,8 +239,6 @@ export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
   const filesystemOnly =
     admitted.type.startsWith("github.profile-") || admitted.type === "checkout.bootstrap-workspace";
   const baseEnv = filesystemOnly ? {} : { ...process.env };
-  // Pooled workers do not inherit later environment changes. Git discovery
-  // overrides must disable direct metadata reads for this admission too.
   admitted.filesystemRefs =
     !filesystemOnly &&
     options.git === undefined &&
@@ -304,7 +293,6 @@ async function executeOperation(
     command.type === "worktree.snapshot" || command.type === "worktree.snapshot-verify-exact";
   const contentGit = contentRead || snapshot;
   if (snapshot) {
-    // Missing snapshot objects must preserve the checkout, never start a promisor fetch.
     baseEnv.GIT_NO_LAZY_FETCH = "1";
     baseEnv.GIT_ALLOW_PROTOCOL = "";
   }
@@ -362,7 +350,6 @@ async function executeOperation(
       let result: unknown;
       const transferList: Transferable[] = [];
       if (effect.type === "git.text" || effect.type === "git.buffer") {
-        // The parent owns the operation identity; worker batches cannot relabel their launches.
         const queuedAt = measure ? performance.now() : 0;
         const execute = async () => {
           const startedAt = measure ? performance.now() : 0;
@@ -434,7 +421,6 @@ async function executeOperation(
                 }
                 const name = args[i] ?? "";
                 slowestGitCommand = {
-                  // Only fixed command names may escape; never paths, refs, config, or stderr.
                   command:
                     /^(diff|ls-files|rev-parse|rev-list|merge-base|cat-file|symbolic-ref|for-each-ref|version|log|show|hash-object)$/.test(
                       name,
@@ -497,7 +483,6 @@ async function executeOperation(
         timeoutMs: WORKER_PHASE_TIMEOUT_MS,
       };
     } catch (error) {
-      // Cancellation can discard this reply, even after hostWork forgets the settled batch.
       if (hasCommandProcessCleanupError(error)) {
         cleanupFailure ??=
           error instanceof Error ? error : new CommandProcessCleanupError({ cause: error });
@@ -541,7 +526,6 @@ async function executeOperation(
       signal: options.signal,
       timeoutMs: WORKER_PHASE_TIMEOUT_MS,
       onNotification: authority?.onNotification ?? options.onNotification,
-      // Host exchanges retain the command's own deadline and process-tree cleanup.
       onRequest: (value, context) => {
         if (firstHostRequest) {
           firstHostRequest = false;
@@ -589,10 +573,8 @@ async function executeOperation(
     authority?.dispose();
     let cleanupSucceeded = false;
     try {
-      // A cancellation may terminate the worker before its host callback completes.
       await Promise.allSettled(hostWork).then(() => {
         if (cleanupFailure) {
-          // Unconfirmed native work may still use these artifacts; leave them for recovery.
           throw cleanupFailure;
         }
         return Promise.all(

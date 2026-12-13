@@ -3,15 +3,23 @@ import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { listAgentEntries } from "../agents/agent-scope-config.js";
+import { listAgentEntries, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { resolveConfiguredToolPolicies } from "../agents/agent-tools.policy.js";
-import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
+import {
+  isLocalSandboxWorkspaceBackend,
+  resolveSandboxConfigForAgent,
+} from "../agents/sandbox/config.js";
 import { isDangerousNetworkMode, normalizeNetworkMode } from "../agents/sandbox/network-mode.js";
-import { getBlockedBindReason } from "../agents/sandbox/validate-sandbox-security.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import {
+  getBlockedBindReason,
+  iterateSandboxBindRefusals,
+} from "../agents/sandbox/validate-sandbox-security.js";
 import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { describeBinding } from "../commands/agents.binding-format.js";
 import { mergeAccountConfig } from "../config/channel-account-config.js";
+import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
@@ -23,18 +31,15 @@ import {
   resolveNodePairingCommandAllowlist,
 } from "../gateway/node-command-policy.js";
 import { listEffectiveGroupRouteBindings } from "../routing/resolve-route.js";
+import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
+import { isAuditGatewayRemotelyExposed } from "./audit-gateway-bind.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { GATEWAY_CONTROL_PLANE_TOOLS } from "./dangerous-tools.js";
-import {
-  resolveGatewayDiagnosticBind,
-  type GatewayDiagnosticBind,
-} from "./gateway-diagnostic-bind.js";
 
-type GatewayExposureAuditOptions = {
+type GatewayAuthAuditOptions = {
   gatewayAuthOverride?: Pick<GatewayAuthConfig, "mode" | "token" | "password">;
-  gatewayBind?: GatewayDiagnosticBind;
 };
 
 type GatewayAuthSharedSecretLabel = "gateway auth token" | "gateway auth password";
@@ -52,14 +57,6 @@ function isProbablySyncedPath(p: string): boolean {
     s.includes("googledrive") ||
     s.includes("onedrive")
   );
-}
-
-function isGatewayRemotelyExposed(cfg: OpenClawConfig, bind: GatewayDiagnosticBind): boolean {
-  if (bind.mode !== "loopback") {
-    return true;
-  }
-  const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
-  return tailscaleMode === "serve" || tailscaleMode === "funnel";
 }
 
 function findHooksTokenGatewayAuthReuse(params: {
@@ -168,7 +165,6 @@ function looksLikeNodeCommandPattern(value: string): boolean {
 }
 
 function suggestKnownNodeCommands(needle: string, known: Set<string>): string[] {
-  // Fast path: prefix-ish suggestions.
   const prefix = needle.includes(".") ? needle.split(".").slice(0, 2).join(".") : needle;
   const prefixHits = Array.from(known)
     .filter((cmd) => cmd.startsWith(prefix))
@@ -177,7 +173,6 @@ function suggestKnownNodeCommands(needle: string, known: Set<string>): string[] 
     return prefixHits;
   }
 
-  // Fuzzy: Levenshtein over a small-ish known set.
   const ranked = Array.from(known)
     .map((cmd) => ({ cmd, d: levenshteinDistance(needle, cmd) }))
     .toSorted((a, b) => a.d - b.d || a.cmd.localeCompare(b.cmd));
@@ -352,7 +347,7 @@ export function collectSyncedFolderFindings(params: {
 export function collectHooksHardeningFindings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
-  options: GatewayExposureAuditOptions = {},
+  options: GatewayAuthAuditOptions = {},
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   if (cfg.hooks?.enabled !== true) {
@@ -415,26 +410,13 @@ export function collectHooksHardeningFindings(
   }
 
   const allowRequestSessionKey = cfg.hooks?.allowRequestSessionKey === true;
-  const defaultSessionKey = normalizeOptionalString(cfg.hooks?.defaultSessionKey) ?? "";
   const allowedAgentIds = resolveAllowedAgentIds(cfg.hooks?.allowedAgentIds);
   const allowedPrefixes = Array.isArray(cfg.hooks?.allowedSessionKeyPrefixes)
     ? cfg.hooks.allowedSessionKeyPrefixes
         .map((prefix) => prefix.trim())
         .filter((prefix) => prefix.length > 0)
     : [];
-  const gatewayBind = options.gatewayBind ?? resolveGatewayDiagnosticBind(cfg.gateway);
-  const remoteExposure = isGatewayRemotelyExposed(cfg, gatewayBind);
-
-  if (!defaultSessionKey) {
-    findings.push({
-      checkId: "hooks.default_session_key_unset",
-      severity: "warn",
-      title: "hooks.defaultSessionKey is not configured",
-      detail:
-        "Hook agent runs without explicit sessionKey use generated per-request keys. Set hooks.defaultSessionKey to keep hook ingress scoped to a known session.",
-      remediation: 'Set hooks.defaultSessionKey (for example, "hook:ingress").',
-    });
-  }
+  const remoteExposure = isAuditGatewayRemotelyExposed(cfg.gateway);
 
   if (allowedAgentIds === undefined) {
     findings.push({
@@ -442,8 +424,7 @@ export function collectHooksHardeningFindings(
       severity: remoteExposure ? "critical" : "warn",
       title: "Hook agent routing allows any configured agent",
       detail:
-        "hooks.allowedAgentIds is unset or includes '*', so authenticated hook callers may route to any configured agent id, including the default agent when agentId is omitted." +
-        gatewayBind.assumption,
+        "hooks.allowedAgentIds is unset or includes '*', so authenticated hook callers may route to any configured agent id, including the default agent when agentId is omitted.",
       remediation:
         'Set hooks.allowedAgentIds to an explicit allowlist (for example, ["hooks", "main"]) or [] to deny hook agent routing.',
     });
@@ -455,8 +436,7 @@ export function collectHooksHardeningFindings(
       severity: remoteExposure ? "critical" : "warn",
       title: "External hook payloads may override sessionKey",
       detail:
-        "hooks.allowRequestSessionKey=true allows `/hooks/agent` callers to choose the session key. Treat hook token holders as full-trust unless you also restrict prefixes." +
-        gatewayBind.assumption,
+        "hooks.allowRequestSessionKey=true allows `/hooks/agent` callers to choose the session key. Treat hook token holders as full-trust unless you also restrict prefixes.",
       remediation:
         "Set hooks.allowRequestSessionKey=false (recommended) or constrain hooks.allowedSessionKeyPrefixes.",
     });
@@ -468,8 +448,7 @@ export function collectHooksHardeningFindings(
       severity: remoteExposure ? "critical" : "warn",
       title: "Request sessionKey override is enabled without prefix restrictions",
       detail:
-        "hooks.allowRequestSessionKey=true and hooks.allowedSessionKeyPrefixes is unset/empty, so request payloads can target arbitrary session key shapes." +
-        gatewayBind.assumption,
+        "hooks.allowRequestSessionKey=true and hooks.allowedSessionKeyPrefixes is unset/empty, so request payloads can target arbitrary session key shapes.",
       remediation:
         'Set hooks.allowedSessionKeyPrefixes (for example, ["hook:"]) or disable request overrides.',
     });
@@ -508,7 +487,7 @@ export function collectGatewayHttpSessionKeyOverrideFindings(
 export function collectGatewayHttpNoAuthFindings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  options: GatewayExposureAuditOptions = {},
+  options: GatewayAuthAuditOptions = {},
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
@@ -532,16 +511,14 @@ export function collectGatewayHttpNoAuthFindings(
     adminHttpRpcEnabled ? "/api/v1/admin/rpc" : null,
   ].filter((entry): entry is string => Boolean(entry));
 
-  const gatewayBind = options.gatewayBind ?? resolveGatewayDiagnosticBind(cfg.gateway);
-  const remoteExposure = isGatewayRemotelyExposed(cfg, gatewayBind);
+  const remoteExposure = isAuditGatewayRemotelyExposed(cfg.gateway);
   findings.push({
     checkId: "gateway.http.no_auth",
     severity: remoteExposure ? "critical" : "warn",
     title: "Gateway HTTP APIs are reachable without auth",
     detail:
       `gateway.auth.mode="none" leaves ${enabledEndpoints.join(", ")} callable without a shared secret. ` +
-      "Treat this as trusted-local only and avoid exposing the gateway beyond loopback." +
-      gatewayBind.assumption,
+      "Treat this as trusted-local only and avoid exposing the gateway beyond loopback.",
     remediation:
       "Set gateway.auth.mode to token/password (recommended). If you intentionally keep mode=none, keep gateway.bind=loopback and disable optional HTTP endpoints/plugins.",
   });
@@ -603,12 +580,23 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
   const findings: SecurityAuditFinding[] = [];
   const agents = listAgentEntries(cfg);
 
-  const configs: Array<{ source: string; docker: Record<string, unknown> }> = [];
-  const defaultDocker = cfg.agents?.defaults?.sandbox?.docker;
+  const configs: Array<{
+    source: string;
+    docker: Record<string, unknown>;
+    backend: string;
+    network: unknown;
+    networkSource: string;
+  }> = [];
+  const defaultSandbox = cfg.agents?.defaults?.sandbox;
+  const defaultBackend = defaultSandbox?.backend?.trim() || "docker";
+  const defaultDocker = defaultSandbox?.docker;
   if (defaultDocker && typeof defaultDocker === "object") {
     configs.push({
       source: "agents.defaults.sandbox.docker",
+      networkSource: "agents.defaults.sandbox.docker",
       docker: defaultDocker as Record<string, unknown>,
+      backend: defaultBackend,
+      network: defaultDocker.network,
     });
   }
   for (const entry of agents) {
@@ -616,15 +604,22 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
       continue;
     }
     const agentDocker = entry.sandbox?.docker;
-    if (agentDocker && typeof agentDocker === "object") {
+    const backend = entry.sandbox?.backend?.trim() || defaultBackend;
+    if (agentDocker || (backend === "podman" && backend !== defaultBackend)) {
+      const resolved =
+        backend === "podman" ? resolveSandboxConfigForAgent(cfg, entry.id) : undefined;
+      const source = `agents.entries.${entry.id}.sandbox.docker`;
       configs.push({
-        source: `agents.entries.${entry.id}.sandbox.docker`,
-        docker: agentDocker as Record<string, unknown>,
+        source,
+        networkSource: resolved?.scope === "shared" ? "agents.defaults.sandbox.docker" : source,
+        docker: agentDocker ?? {},
+        backend,
+        network: resolved?.docker.network ?? agentDocker?.network,
       });
     }
   }
 
-  for (const { source, docker } of configs) {
+  for (const { source, docker, backend, network: configuredNetwork, networkSource } of configs) {
     const binds = Array.isArray(docker.binds) ? docker.binds : [];
     for (const bind of binds) {
       if (typeof bind !== "string") {
@@ -646,9 +641,6 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
         });
         continue;
       }
-      if (blocked.kind !== "covers" && blocked.kind !== "targets") {
-        continue;
-      }
       const verb = blocked.kind === "covers" ? "covers" : "targets";
       findings.push({
         checkId: "sandbox.dangerous_bind_mount",
@@ -661,22 +653,26 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
       });
     }
 
-    const network = typeof docker.network === "string" ? docker.network : undefined;
+    const network = typeof configuredNetwork === "string" ? configuredNetwork : undefined;
     const normalizedNetwork = normalizeNetworkMode(network);
-    if (isDangerousNetworkMode(network)) {
+    if (isDangerousNetworkMode(network, backend)) {
       const modeLabel = normalizedNetwork === "host" ? '"host"' : `"${network}"`;
       const detail =
         normalizedNetwork === "host"
-          ? `${source}.network is "host" which bypasses container network isolation entirely.`
-          : `${source}.network is ${modeLabel} which joins another container namespace and can bypass sandbox network isolation.`;
+          ? `${networkSource}.network is "host" which bypasses container network isolation entirely.`
+          : normalizedNetwork?.startsWith("container:")
+            ? `${networkSource}.network is ${modeLabel} which joins another container namespace and can bypass sandbox network isolation.`
+            : `${networkSource}.network resolves to ${modeLabel} on Podman, which can reach services on the host.`;
       findings.push({
         checkId: "sandbox.dangerous_network_mode",
         severity: "critical",
         title: "Dangerous network mode in sandbox config",
         detail,
         remediation:
-          `Set ${source}.network to "bridge", "none", or a custom bridge network name.` +
-          ` Use ${source}.dangerouslyAllowContainerNamespaceJoin=true only as a break-glass override when you fully trust this runtime.`,
+          `Set ${networkSource}.network to "bridge", "none", or a custom bridge network name.` +
+          (normalizedNetwork === "host" || normalizedNetwork?.startsWith("container:")
+            ? ` Use ${networkSource}.dangerouslyAllowContainerNamespaceJoin=true only as a break-glass override when you fully trust this runtime.`
+            : ` To allow it, set ${networkSource.replace(/\.docker$/, "")}.dangerous_network_mode=true.`),
       });
     }
 
@@ -701,6 +697,49 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
         title: "AppArmor unconfined in sandbox config",
         detail: `${source}.apparmorProfile is "unconfined" which disables AppArmor enforcement.`,
         remediation: `Remove ${source}.apparmorProfile or use a named AppArmor profile.`,
+      });
+    }
+  }
+
+  const bindAgents = agents.length > 0 ? agents : [{ id: DEFAULT_AGENT_ID, sandbox: undefined }];
+  for (const agent of bindAgents) {
+    if (!defaultDocker?.binds?.length && !agent.sandbox?.docker?.binds?.length) {
+      continue;
+    }
+    const sandbox = resolveSandboxConfigForAgent(cfg, agent.id);
+    if (
+      sandbox.mode === "off" ||
+      !isLocalSandboxWorkspaceBackend(sandbox.backend) ||
+      !sandbox.docker.binds?.length
+    ) {
+      continue;
+    }
+    const layout = resolveSandboxWorkspaceLayoutPaths({
+      cfg: sandbox,
+      agentId: agent.id,
+      rawSessionKey: resolveAgentMainSessionKey({ cfg, agentId: agent.id }),
+      workspaceDir: resolveAgentWorkspaceDir(cfg, agent.id),
+    });
+    for (const refusal of iterateSandboxBindRefusals(
+      {
+        ...sandbox.docker,
+        allowedSourceRoots: [layout.workspaceDir, layout.agentWorkspaceDir],
+      },
+      sandbox.backend,
+    )) {
+      if (
+        refusal.kind !== "outside_allowed_roots" &&
+        refusal.kind !== "reserved_target" &&
+        refusal.kind !== "podman_init_target"
+      ) {
+        continue;
+      }
+      findings.push({
+        checkId: "sandbox.refused_bind_mount",
+        severity: "warn",
+        title: "Configured sandbox bind mount is refused",
+        detail: `Agent "${agent.id}" (configured main-session layout, no session overrides): ${refusal.message}`,
+        remediation: `Remove the bind or adjust its source or target. Run openclaw sandbox explain --agent ${agent.id} --session <key> to check a specific sandboxed session.`,
       });
     }
   }
@@ -769,7 +808,6 @@ export function collectNodeDenyCommandPatternFindings(cfg: OpenClawConfig): Secu
 
 export function collectNodeDangerousAllowCommandFindings(
   cfg: OpenClawConfig,
-  gatewayBind = resolveGatewayDiagnosticBind(cfg.gateway),
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   const allowRaw = cfg.gateway?.nodes?.commands?.allow;
@@ -793,12 +831,11 @@ export function collectNodeDangerousAllowCommandFindings(
 
   findings.push({
     checkId: "gateway.nodes.allow_commands_dangerous",
-    severity: isGatewayRemotelyExposed(cfg, gatewayBind) ? "critical" : "warn",
+    severity: isAuditGatewayRemotelyExposed(cfg.gateway) ? "critical" : "warn",
     title: "Dangerous node commands explicitly enabled",
     detail:
       `gateway.nodes.commands.allow includes: ${dangerousAllowed.join(", ")}. ` +
-      "These commands can trigger high-impact device actions or read sensitive data (desktop input/camera/screen/contacts/calendar/reminders/health/SMS/file)." +
-      gatewayBind.assumption,
+      "These commands can trigger high-impact device actions or read sensitive data (desktop input/camera/screen/contacts/calendar/reminders/health/SMS/file).",
     remediation:
       "Remove these entries from gateway.nodes.commands.allow (recommended). " +
       "If you keep them, treat gateway auth as full operator access and keep gateway exposure local/tailnet-only.",
