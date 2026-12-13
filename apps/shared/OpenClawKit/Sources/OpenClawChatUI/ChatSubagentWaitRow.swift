@@ -6,6 +6,7 @@ struct ChatSubagentWaitRow: View {
     @Binding var sheet: ChatActivitySheet?
     @Environment(\.openClawOpenChildChat) private var openChildChat
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .callout) private var labelSize: CGFloat = 16
 
     var body: some View {
         if let wait = self.viewModel.transcriptSubagentWait {
@@ -22,7 +23,8 @@ struct ChatSubagentWaitRow: View {
                     self.sheet = .subagents
                 }
             } label: {
-                HStack(spacing: 10) {
+                let halfCap = OpenClawChatTypography.bodyUIFont.withSize(self.labelSize).capHeight / 2
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Group {
                         if let child = wait.child {
                             OpenClawSubagentAvatar(key: child.key, size: 20)
@@ -34,8 +36,9 @@ struct ChatSubagentWaitRow: View {
                         }
                     }
                     .frame(width: 22, height: 22)
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + halfCap }
                     .accessibilityHidden(true)
-                    HStack(spacing: 6) {
+                    HStack(alignment: .lastTextBaseline, spacing: 6) {
                         label
                             .font(OpenClawChatTypography.callout)
                             .lineLimit(self.typeSize.isAccessibilitySize ? nil : 1)
