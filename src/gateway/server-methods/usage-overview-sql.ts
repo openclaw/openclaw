@@ -33,7 +33,6 @@ import { projectUsageCreator } from "./usage-session-selection.js";
 
 type AgentOverview = Extract<UsageOverviewSqlLoad, { report: unknown }> & { agentId: string };
 
-/** Sums and groups of the unfiltered overview, decided in SQL per agent. */
 export type UsageOverviewSqlSummary = {
   usage: Array<NonNullable<SessionUsageEntry["usage"]>>;
   attribution: SessionsUsageAggregates;
@@ -44,27 +43,16 @@ export type UsageOverviewSqlSummary = {
   filterOptionCounts: UsageFilterOptionCounts;
   creatorOptions: Array<SessionUsageCreator & { sessionCount: number }>;
   cachedFiles: number;
-  /** Report rows without usage rows yet; their usage is not in the sums. */
   pending: number;
-  /** Transcripts queued in the usage refresh of the summed agents. */
   queued: number;
   refreshedAt: number;
-  /**
-   * Rows of the table page (`offset` to `offset + limit`) as `usageOverviewRowKey`, in table
-   * order; with a date and a session selection, every row the dates match.
-   */
   pageKeys: string[];
-  /** Sums and groups over the rows a date selection matches, without a session selection. */
   matched?: Pick<
     UsageOverviewSqlSummary,
     "usage" | "attribution" | "population" | "tableTotals" | "durationMs" | "durationCount"
   >;
 };
 
-/**
- * The table page over every agent's page candidates, in table order (`usageOverviewPage`):
- * the row metric, then `updatedAt`, then the session key, in one direction.
- */
 function usageOverviewSqlPageKeys(
   agents: readonly AgentOverview[],
   page: UsageOverviewSqlPageOrder & { offset: number; limit: number },
@@ -75,8 +63,6 @@ function usageOverviewSqlPageKeys(
       rows.set(usageOverviewRowKey({ agentId: agent.agentId, key: row.sessionKey }), row);
     }
   }
-  // A date and a session selection return every row the dates match; the overview pages them
-  // by their usage on the selected days.
   if (page.days && page.selected.length > 0) {
     return [...rows.keys()];
   }
@@ -93,10 +79,6 @@ function usageOverviewSqlPageKeys(
     .map(([id]) => id);
 }
 
-/**
- * Every requested agent's overview summed in SQL, with the newest sessions for the page,
- * or `undefined` when one agent's sessions need per-session rows.
- */
 export async function loadUsageOverviewSqlAgents(params: {
   config: OpenClawConfig;
   agentId?: string;
@@ -106,7 +88,6 @@ export async function loadUsageOverviewSqlAgents(params: {
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
   viewer?: UsageOverviewSqlViewer;
-  /** Stored creator keys (`usageCreatorKey`) whose sessions the overview keeps. */
   creatorKeys?: string[];
   includeUntimestamped?: boolean;
 }): Promise<AgentOverview[] | undefined> {
@@ -155,7 +136,6 @@ const totalsOf = (
   ...(missingCostByModel ? { missingCostByModel } : {}),
 });
 
-// One projection per stored creator group; groups can share a projected key.
 function projectSqlCreator(
   group: UsageOverviewSqlCreator,
   agentId: string,
@@ -166,8 +146,6 @@ function projectSqlCreator(
   const id = JSON.stringify([group.actor, group.channel, group.accountId]);
   let creator = creatorKeys.get(id);
   if (!creator) {
-    // projectUsageCreator reads only `createdActor` and external delivery, which carry
-    // the stored entry's actor, channel, and account as the worker decoded them.
     const entry = {
       ...(group.actor ? { createdActor: JSON.parse(group.actor) } : {}),
       ...(group.channel
@@ -198,17 +176,12 @@ function projectSqlCreator(
   return creator;
 }
 
-/**
- * Combine per-agent SQL overviews. Creators project once per distinct stored actor,
- * channel, and account, the inputs `projectUsageCreator` reads.
- */
 export function summarizeUsageOverviewSql(params: {
   agents: readonly AgentOverview[];
   config: OpenClawConfig;
   page: UsageOverviewSqlPageOrder & { offset: number; limit: number };
 }): UsageOverviewSqlSummary {
   const profiles = new Map<string, SessionActorProfileIdentity | undefined>();
-  // Maps, so option names such as `constructor` never meet inherited properties.
   const counts = {
     agent: new Map<string, number>(),
     channel: new Map<string, number>(),
@@ -246,11 +219,9 @@ export function summarizeUsageOverviewSql(params: {
   const { attribution } = summary;
   let longest = 0;
   const creatorOptions = new Map<string, SessionUsageCreator & { sessionCount: number }>();
-  // Groups enter in order of their newest session, as rows sorted newest first add them.
   const channels: Array<{ latest: number; channel: string; totals: CostUsageTotals }> = [];
   const creatorGroups: Array<{ latest: number; creator: SessionUsageCreator; sessions: number }> =
     [];
-  // An agent enters with its newest session, as rows sorted newest first add agents.
   const newest = (agent: AgentOverview) =>
     Math.max(0, ...agent.report.creators.map((creator) => creator.latest));
   const agents = params.agents.toSorted((left, right) => newest(right) - newest(left));

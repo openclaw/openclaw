@@ -5,13 +5,11 @@ import type {
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveProviderPresentation } from "../provider-presentation.js";
 
-/** Apply current presentation after model visibility policy, not to inference catalogs. */
 export function projectModelsProviderPresentation(
   result: ModelsListResult,
   cfg: OpenClawConfig,
   includeConfiguredProviders = false,
 ): ModelsListResult {
-  // Rows carry their provider plugin's declared label; the user's configured name replaces it.
   const declaredNames = new Map<string, string>();
   for (const model of result.models) {
     if (model.providerName && !declaredNames.has(model.provider)) {
