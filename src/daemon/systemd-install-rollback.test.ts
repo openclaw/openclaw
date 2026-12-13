@@ -5,7 +5,6 @@ import { setTimeout } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { resolveGatewayNativeServiceIdentityConflict } from "./constants.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
 import {
   assertGatewayServiceUpdateCurrent,
@@ -181,8 +180,7 @@ it("reinstalls a legacy profile twice using the selected unit throughout", async
     expect(result.unitPath).toBe(legacy);
     expect(await fs.readFile(`${legacy}.bak`, "utf8")).toBe(before);
     const saved = parseSystemdInlineEnvironment(await fs.readFile(legacy, "utf8"));
-    expect(saved.OPENCLAW_SYSTEMD_UNIT).toBe(name);
-    expect(resolveGatewayNativeServiceIdentityConflict(saved, "linux")).toBeNull();
+    expect(saved).toMatchObject({ OPENCLAW_PROFILE: "work", OPENCLAW_SYSTEMD_UNIT: name });
     env = { ...profile, ...saved };
   }
   const restarts = native.exec.mock.calls.filter(([, args]) => args[0] === "restart");

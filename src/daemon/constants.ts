@@ -108,11 +108,7 @@ export function resolveGatewayNativeServiceIdentityConflict(
     const actual = env[envKey]?.trim();
     const normalizedActual = actual?.endsWith(".service") ? actual : actual && `${actual}.service`;
     const expected = `${resolveGatewaySystemdServiceName(profile)}.service`;
-    return normalizedActual &&
-      normalizedActual !== expected &&
-      normalizedActual !== resolveLegacyGatewayProfileUnit(profile)
-      ? { envKey, expected }
-      : null;
+    return normalizedActual && normalizedActual !== expected ? { envKey, expected } : null;
   }
   if (platform === "win32") {
     const envKey = "OPENCLAW_WINDOWS_TASK_NAME";

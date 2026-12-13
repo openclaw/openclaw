@@ -205,7 +205,7 @@ On macOS and Windows, native service-managed profile names must be lowercase. Ru
 
 For named profiles, use the service name OpenClaw derives from `OPENCLAW_PROFILE`. Unset custom overrides in `OPENCLAW_LAUNCHD_LABEL`, `OPENCLAW_SYSTEMD_UNIT`, or `OPENCLAW_WINDOWS_TASK_NAME` before managing the service. Custom names are supported for the default profile and for services you manage outside OpenClaw.
 
-On Linux, an existing `openclaw-work.service` is also a valid name for the `work` profile. You can keep that name in `OPENCLAW_SYSTEMD_UNIT`. Run `openclaw --profile work gateway install --force` to reinstall it in place. OpenClaw checks both the legacy and current names for a competing system service. This exception does not cover names shared with a Node host or another Gateway profile.
+On Linux, leave `OPENCLAW_SYSTEMD_UNIT` unset when managing a named profile. For example, `openclaw --profile work gateway install --force` can verify and refresh an existing `openclaw-work.service` in place. It checks both the legacy and current names for a competing system service. This does not allow you to set the legacy name as an override for `gateway uninstall` or other service commands. Names shared with a Node host or another Gateway profile are excluded from this refresh.
 
 A custom system unit can belong to the default installation when its OpenClaw launcher, service account, profile, and state/config paths identify that installation. Discovery uses systemd's effective command and environment, including drop-ins and environment files. If multiple custom units match or a wrapper makes their identity unclear, specify the intended unit with `OPENCLAW_SYSTEMD_UNIT`; OpenClaw does not choose the first unit carrying its marker.
 
