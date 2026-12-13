@@ -14,8 +14,16 @@ import {
   resolveCronAuthenticatedChannelRequester,
 } from "../tools-allow-provenance.js";
 import type { CronJob, CronStoredJob } from "../types.js";
-import { findJobOrThrow, isJobEnabled, isTimeScheduledJob } from "./jobs-scheduling.js";
-import { cronJobMessageActionAuthorityInputsEqual } from "./jobs-tool-policy.js";
+import {
+  findJobOrThrow,
+  isJobEnabled,
+  isRecurringTimeSchedule,
+  isTimeScheduledJob,
+} from "./jobs-scheduling.js";
+import {
+  cronJobMessageActionAuthorityInputsEqual,
+  resolveCronJobRunRevision,
+} from "./jobs-tool-policy.js";
 import {
   discardCommittedJobNotices,
   emit,
@@ -102,28 +110,17 @@ export async function persistUpdatedJob(params: {
       if (messageSourceAuthorityChanged) {
         noteActiveCronJobMessageSourceAuthorityMutation(nextJob.id);
       }
-      if (scheduleChanged || ownerChanged) {
-        const patch = params.jobMutation.kind === "update" ? params.jobMutation.patch : undefined;
+      const runningOnce =
+        previousJob.trigger?.once &&
+        previousJob.state.runningAtMs !== undefined &&
+        isRecurringTimeSchedule(previousJob.schedule);
+      if (scheduleChanged || ownerChanged || runningOnce) {
         const committedJob = findJobOrThrow(state, nextJob.id);
         const oldSource = previousJob.operatorSource?.source;
         const newSource = committedJob.operatorSource?.source;
-        const schedule = committedJob.schedule;
-        const cadenceOnly =
+        const sameWatcher =
+          runningOnce &&
           !ownerChanged &&
-          previousJob.trigger?.once &&
-          ((previousJob.schedule.kind === "every" &&
-            patch?.schedule?.kind === "every" &&
-            patch.schedule.everyMs !== previousJob.schedule.everyMs &&
-            patch.schedule.anchorMs === undefined) ||
-            (previousJob.schedule.kind === "cron" &&
-              patch?.schedule?.kind === "cron" &&
-              schedule.kind === "cron" &&
-              schedule.expr !== previousJob.schedule.expr &&
-              schedule.tz === previousJob.schedule.tz &&
-              (patch.schedule.staggerMs === undefined ||
-                schedule.staggerMs === previousJob.schedule.staggerMs))) &&
-          patch.state === undefined &&
-          previousJob.state.runningScheduleChangeId === undefined &&
           // A browser save can attach the first source or reseal the same device for the new schedule.
           // A replacement or removed source still belongs to the newer edit.
           (!oldSource ||
@@ -132,11 +129,35 @@ export async function persistUpdatedJob(params: {
               newSource?.kind === "gateway"
                 ? { ...newSource, sourceRunId: oldSource.sourceRunId }
                 : newSource,
-            ));
-        noteActiveCronJobScheduleMutation(
-          nextJob.id,
-          cadenceOnly ? committedJob.state.runningScheduleChangeId : undefined,
-        );
+            )) &&
+          resolveCronJobRunRevision({
+            ...committedJob,
+            name: previousJob.name,
+            schedule: previousJob.schedule,
+          }) === resolveCronJobRunRevision(previousJob);
+        if (scheduleChanged || !sameWatcher) {
+          const patch = params.jobMutation.kind === "update" ? params.jobMutation.patch : undefined;
+          const schedule = committedJob.schedule;
+          const cadenceOnly =
+            sameWatcher &&
+            ((previousJob.schedule.kind === "every" &&
+              patch?.schedule?.kind === "every" &&
+              patch.schedule.everyMs !== previousJob.schedule.everyMs &&
+              patch.schedule.anchorMs === undefined) ||
+              (previousJob.schedule.kind === "cron" &&
+                patch?.schedule?.kind === "cron" &&
+                schedule.kind === "cron" &&
+                schedule.expr !== previousJob.schedule.expr &&
+                schedule.tz === previousJob.schedule.tz &&
+                (patch.schedule.staggerMs === undefined ||
+                  schedule.staggerMs === previousJob.schedule.staggerMs))) &&
+            patch.state === undefined &&
+            previousJob.state.runningScheduleChangeId === undefined;
+          noteActiveCronJobScheduleMutation(
+            nextJob.id,
+            cadenceOnly ? committedJob.state.runningScheduleChangeId : undefined,
+          );
+        }
       }
       try {
         if (ownerChanged) {

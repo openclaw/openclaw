@@ -29,7 +29,6 @@ import {
   resolveNextRunAtMsOrDisable,
   resolveCronRestartRetryAtMs,
 } from "./jobs-scheduling.js";
-import { resolveCronJobRunRevision } from "./jobs-tool-policy.js";
 import { cronNotificationJob, resolveCronNotificationQueueOwner } from "./notification-intents.js";
 import {
   isCronOneShotContinuationJob,
@@ -798,12 +797,7 @@ export function applyOutcomeToAuthoritativeJob(
   const ownsOnceDisarm =
     scheduleOwnership === "current" ||
     (result.onceIntervalChangeId !== undefined &&
-      result.onceIntervalChangeId === job.state.runningScheduleChangeId &&
-      resolveCronJobRunRevision({
-        ...job,
-        name: result.job.name,
-        schedule: result.job.schedule,
-      }) === resolveCronJobRunRevision(result.job));
+      result.onceIntervalChangeId === job.state.runningScheduleChangeId);
   const shouldDelete = applyJobResult(state, job, result, {
     primaryDelivery: opts.primaryDelivery,
     scheduleMode:

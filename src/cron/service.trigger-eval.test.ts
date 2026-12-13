@@ -601,14 +601,19 @@ describe("cron trigger evaluation", () => {
   );
 
   const editedCron = { kind: "cron", expr: "*/2 * * * * *", tz: "UTC", staggerMs: 0 } as const;
+  const originalCron = { ...editedCron, expr: "* * * * * *" };
   const messageEdit = { payload: { kind: "agentTurn", message: "replacement" } } as const;
   it.each([
     { first: { schedule: { ...editedCron, tz: "Europe/Paris" } } },
     { first: { schedule: { ...editedCron, staggerMs: 500 } } },
     { first: { schedule: editedCron }, second: messageEdit },
     { first: messageEdit, second: { schedule: editedCron } },
+    {
+      first: { schedule: editedCron, ...messageEdit },
+      second: { payload: { kind: "agentTurn", message: "base message" } as const },
+    },
   ])("preserves a replacement cron schedule after a run (%j)", async ({ first, second }) => {
-    const pending = await pendingWatcher({ schedule: { ...editedCron, expr: "* * * * * *" } });
+    const pending = await pendingWatcher({ schedule: originalCron });
     const { h, jobId } = pending;
     await h.cron.update(jobId, first);
     if (second) {
@@ -618,6 +623,34 @@ describe("cron trigger evaluation", () => {
     expect(h.cron.getJob(jobId)).toMatchObject({
       ...first,
       ...second,
+      enabled: true,
+      state: { nextRunAtMs: expect.any(Number) },
+    });
+  });
+
+  it("keeps a watcher armed when a later save replaces its execution source", async () => {
+    const pending = await pendingWatcher({ schedule: originalCron });
+    const { h, jobId } = pending;
+    const operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision({
+      ...h.cron.getJob(jobId)!,
+      schedule: editedCron,
+    });
+    for (const device of ["first", "replacement"]) {
+      const patch = device === "first" ? { schedule: editedCron } : {};
+      const saved = await h.cron.update(jobId, patch, {
+        operatorSource: {
+          version: 1,
+          kind: "gateway",
+          agentId: "main",
+          sourceRunId: device,
+          snapshot: operatorRecoverySnapshotFixture("owner", device),
+        },
+        operatorSourceExecutionRevision,
+      });
+      expect(saved.operatorSource?.source.sourceRunId).toBe(device);
+    }
+    await finishWatcherRun({ ...pending, recover: false });
+    expect(h.cron.getJob(jobId)).toMatchObject({
       enabled: true,
       state: { nextRunAtMs: expect.any(Number) },
     });
