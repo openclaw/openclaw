@@ -523,12 +523,12 @@ describe("createAgent", () => {
     expect(mocks.transformConfigFileWithRetry).not.toHaveBeenCalled();
   });
 
-  it("claims a recovered completed tombstone only once for an existing roster entry", async () => {
+  it("rejects a duplicate roster entry without claiming its completed tombstone", async () => {
     mocks.config = roster({ main: {}, researcher: {} });
     deletion(true);
 
     await expectError("already-exists");
-    expect(mocks.claimCompletedAgentDeletion).toHaveBeenCalledTimes(1);
+    expect(mocks.claimCompletedAgentDeletion).not.toHaveBeenCalled();
   });
 
   it("parses binding specs from the locked winning snapshot", async () => {

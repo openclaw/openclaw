@@ -420,6 +420,11 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           const currentEntries = bootstrappingFirstAgent ? [] : listAgentEntries(currentConfig);
           const existingIndex = findAgentEntryIndex(currentEntries, agentId);
           const existingEntry = currentEntries[existingIndex];
+          // Reject ordinary duplicate adds before touching retained stores or the
+          // deletion journal: a refused add must leave the recovery state retryable.
+          if (existingIndex >= 0 && !isBootstrapMain && recoveryPaths.length === 0) {
+            throw new DuplicateAgentError();
+          }
           if (existingIndex >= 0 && restoringRetained) {
             await migrateRetainedAgentStores({
               agentId,
@@ -446,9 +451,6 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             !currentEntries.some((entry) => normalizeAgentId(entry.id) === BOOTSTRAP_AGENT_ID)
           ) {
             // Never inject implicit bootstrap main into a concurrently authored fleet.
-            throw new DuplicateAgentError();
-          }
-          if (existingIndex >= 0 && !isBootstrapMain && recoveryPaths.length === 0) {
             throw new DuplicateAgentError();
           }
 
