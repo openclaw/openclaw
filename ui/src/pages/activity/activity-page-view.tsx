@@ -96,6 +96,11 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
                 result={state().sessionActivity.result}
                 read={state().sessionActivity.read}
                 loading={pending()}
+                reserveProfile={
+                  profile() &&
+                  (state().sessionActivity.loading ||
+                    state().context.gateway.snapshot.phase === "connecting")
+                }
                 retrying={state().sessionActivity.retrying}
                 error={state().sessionActivity.error}
                 denied={state().sessionActivity.denied}
