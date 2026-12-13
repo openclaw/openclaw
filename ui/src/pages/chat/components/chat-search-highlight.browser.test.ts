@@ -78,6 +78,13 @@ it("updates changed text without replacing other blocks or panes and retires clo
   expect(inBlock(added).map((range) => (range instanceof Range ? range.toString() : null))).toEqual(
     ["Needle"],
   );
+  first.prepend(added);
+  await Promise.resolve();
+  await nextFrame();
+  expect(inBlock(added).map((range) => (range instanceof Range ? range.toString() : null))).toEqual(
+    ["Needle"],
+  );
+  expect(inBlock(stable)[0]).toBe(stableRange);
   added.remove();
   await Promise.resolve();
   await nextFrame();
