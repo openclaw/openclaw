@@ -22,7 +22,6 @@ const PACKAGE_LIFECYCLE_LOCK_POLL_MS = 100;
 const PACKAGE_LIFECYCLE_LOCK_WAIT_GRACE_MS = 20 * 60_000;
 const lifecycleLocks = createFileLockManager("openclaw.package-lifecycle");
 
-/** Ownership is uncertain: callers must preserve the package until its writers settle. */
 export class PackageLifecycleOwnershipError extends Error {
   readonly packageRoot: string;
 
@@ -153,7 +152,6 @@ async function acquireLifecycleLock(
   waitForOwner = true,
   lockRoot?: LifecycleRoot,
 ) {
-  // Preserve the shipped admission envelope without timing or expiring healthy script work.
   const waitBudgetMs =
     scriptTimeoutMs * PACKAGE_LIFECYCLE_SCRIPTS.length + PACKAGE_LIFECYCLE_LOCK_WAIT_GRACE_MS;
   if (!Number.isFinite(scriptTimeoutMs) || scriptTimeoutMs < 0 || !Number.isFinite(waitBudgetMs)) {
@@ -173,7 +171,6 @@ async function acquireLifecycleLock(
         retry: { retries: 0 },
         staleRecovery: "fail-closed",
         shouldReclaim: () => false,
-        // A parent can exit while a script still writes. Never release implicitly on exit.
         retainOnExit: true,
         payload: () => ({
           kind: "openclaw-package-lifecycle",
@@ -191,9 +188,6 @@ async function acquireLifecycleLock(
         if (lockRoot) {
           await assertLifecycleRoot(paths.packageRoot, lockRoot);
         }
-        // The provider preserves operational errors. Retain an observed or unreadable
-        // lock, but keep ordinary creation failures removable when no lock exists
-        // and the retained root, if any, is still valid.
         try {
           await fs.lstat(paths.lock);
         } catch (inspectionError) {
@@ -215,8 +209,6 @@ async function acquireLifecycleLock(
         );
       }
       const owner = observation.owner;
-      // Identity permits waiting only. Dead, reused, partial and legacy records never
-      // authorize takeover: neither this PID nor this callback owns all descendants.
       if (
         !owner ||
         !isPidAlive(owner.pid) ||
@@ -226,8 +218,6 @@ async function acquireLifecycleLock(
           await fs.lstat(paths.lock);
         } catch (inspectionError) {
           if (hasErrorCode(inspectionError, "ENOENT")) {
-            // Release can precede even the provider's first payload read. Retry
-            // exclusive creation, never reclamation, within the original deadline.
             continue;
           }
         }
@@ -288,7 +278,6 @@ async function assertLifecycleLockOwnership(
   throw new PackageLifecycleOwnershipError(packageRoot, "lock generation changed");
 }
 
-/** Retire discarded private candidates without dispatching their pending scripts. */
 export async function discardPendingPackageLifecycle(params: {
   packageRoots: readonly string[];
   discard: () => Promise<void>;
@@ -301,8 +290,6 @@ export async function discardPendingPackageLifecycle(params: {
   }> = [];
   let failure: { error: unknown } | undefined;
   try {
-    // An isolated pnpm stage can contain several install directories, including
-    // an unlinked failed replacement. Admit every removed package before mutation.
     for (const packageRoot of params.packageRoots) {
       const paths = resolveLifecyclePaths(path.resolve(packageRoot));
       const packageDirectory = await bindLifecycleRoot(paths.packageRoot);
@@ -316,8 +303,6 @@ export async function discardPendingPackageLifecycle(params: {
       );
       owned.push({ paths, packageDirectory, lock, retiredWork: false });
     }
-    // Recursive removal can unlink a lock before the scripts. Retire both markers
-    // while held, so even a waiting completer dispatches nothing during removal.
     for (const entry of owned) {
       for (const marker of [entry.paths.pending, entry.paths.legacyGuard]) {
         await assertLifecycleAuthority(entry.paths, entry.packageDirectory, entry.lock);
@@ -336,7 +321,6 @@ export async function discardPendingPackageLifecycle(params: {
     failure = { error };
     for (const entry of owned) {
       try {
-        // A removal error is ordinary only while the original authority remains.
         await assertLifecycleAuthority(entry.paths, entry.packageDirectory, entry.lock);
         if (entry.retiredWork) {
           await ensurePendingMarker(entry.paths, entry.packageDirectory, entry.lock);
@@ -357,7 +341,6 @@ export async function discardPendingPackageLifecycle(params: {
   }
   for (const { paths, lock } of owned.toReversed()) {
     try {
-      // Successful disposal removed this path. Matching release tolerates that.
       await lock.release();
     } catch (error) {
       failure = {
@@ -378,15 +361,12 @@ export async function completePendingPackageLifecycle(params: {
   const packageRoot = path.resolve(params.packageRoot);
   const scriptTimeoutMs = params.timeoutMs ?? DEFAULT_PACKAGE_LIFECYCLE_SCRIPT_TIMEOUT_MS;
   const paths = resolveLifecyclePaths(packageRoot);
-  // Bind before observing work, and retain that directory across every retry.
   const packageDirectory = await bindLifecycleRoot(packageRoot);
   if (!packageDirectory) {
     return;
   }
   if (!(await isPackageLifecyclePending(paths))) {
     try {
-      // Postinstall can clear its marker before its invocation settles. A lock
-      // still requires admission before callers may verify or activate this package.
       await fs.lstat(paths.lock);
     } catch (error) {
       if (hasErrorCode(error, "ENOENT")) {
@@ -409,8 +389,6 @@ export async function completePendingPackageLifecycle(params: {
     const finalizeLegacyMarker = !(await pathExists(
       path.join(packageRoot, PACKAGE_LIFECYCLE_MARKER_CONTRACT_RELATIVE_PATH),
     ));
-    // Promote the shipped 2026.8.1 dist guard before preinstall removes it.
-    // Modern postinstall clears the canonical marker after all lifecycle work succeeds.
     await ensurePendingMarker(paths, packageDirectory, lock);
     const runScript =
       params.runScript ??
@@ -421,8 +399,6 @@ export async function completePendingPackageLifecycle(params: {
     }
     await assertOwnership();
     if (finalizeLegacyMarker) {
-      // Legacy postinstall cannot clear this marker. Package capability survives
-      // interrupted promotion, so successful retries can still finalize it.
       await fs.rm(paths.pending, { force: true });
     }
     if (await isPackageLifecyclePending(paths)) {
@@ -436,12 +412,10 @@ export async function completePendingPackageLifecycle(params: {
     failure = { error };
   }
   try {
-    // A failed script is safely removable only while this generation still owns it.
     await assertOwnership();
   } catch (error) {
     failure = { error };
   }
-  // A no-work caller must not recreate markers retired before its admission.
   if (failure && observedPendingWork) {
     try {
       await ensurePendingMarker(paths, packageDirectory, lock);
@@ -449,8 +423,6 @@ export async function completePendingPackageLifecycle(params: {
       if (error instanceof PackageLifecycleOwnershipError) {
         failure = { error };
       } else {
-        // A marker write failure does not make settled work uncertain while
-        // this invocation still owns the same directory and lock generation.
         try {
           await assertOwnership();
         } catch (ownershipError) {
@@ -465,7 +437,6 @@ export async function completePendingPackageLifecycle(params: {
     if (observedPendingWork) {
       await ensurePendingMarker(paths, packageDirectory, lock).catch(() => undefined);
     }
-    // Uncertain release must preserve the stage even if the script itself failed.
     throw new PackageLifecycleOwnershipError(packageRoot, "lock release failed", error);
   }
   if (failure) {
