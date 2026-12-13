@@ -768,6 +768,11 @@ extension OpenClawChatMessage {
         return phase != "commentary" && (phase != nil || !self.stoppedForToolUse)
     }
 
+    var isInterruptedReply: Bool {
+        self.role.lowercased() == "assistant" && (self.isOwnerAborted ||
+            ["aborted", "canceled", "cancelled"].contains(self.stopReason?.lowercased() ?? ""))
+    }
+
     /// The row that ended its run in failure: an error, or an interruption by its owner, a cancel,
     /// or a timeout (web groupEndsRunInFailure and assistantMessageIsInterrupted,
     /// chat-assistant-reply.ts:35-44,111-116).

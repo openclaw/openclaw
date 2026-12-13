@@ -668,6 +668,11 @@ extension OpenClawChatViewModel {
         let settlesBooleanOnlyRun =
             matchesCurrentSession && explicitRunID == nil && self.pendingRuns.isEmpty &&
             self.activeSessionRunIDs.isEmpty && self.hasActiveSessionRunWithoutChatSnapshot
+        #if os(iOS)
+        if chat.state == "aborted", !Self.isTimeout(chat.stopReason), let run = terminalRunID {
+            self.appendInterruptedReply(run: run, event: chat)
+        }
+        #endif
         if isTerminal {
             self.invalidateHistorySnapshots()
             if settlesAdvertisedRun, !ownsTerminalRun {
@@ -746,7 +751,7 @@ extension OpenClawChatViewModel {
         let decoded = chat.message.flatMap {
             try? GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.self)
         }
-        var message = if let decoded,
+        let message = if let decoded,
                          Self.isAssistantMessage(decoded)
         {
             Self.messageWithTimestampIfNeeded(decoded)
@@ -762,7 +767,45 @@ extension OpenClawChatViewModel {
                 stopReason: "stop")
         }
 
-        let runId = ChatPayloadDecoding.trimmedNonEmptyString(chat.runId)
+        self.appendTerminalReply(message, runId: ChatPayloadDecoding.trimmedNonEmptyString(chat.runId))
+    }
+
+    #if os(iOS)
+    private static func isTimeout(_ reason: String?) -> Bool {
+        reason == "timeout" || reason == "timed_out"
+    }
+
+    private func appendInterruptedReply(run: String, event: OpenClawChatEventPayload? = nil) {
+        let received = event?.message.flatMap { try? GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.self) }
+        let words = event.flatMap(OpenClawChatEventText.assistantText(from:)) ??
+            (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
+        let content = received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil } ??
+            words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
+        let message = OpenClawChatMessage(
+            role: "assistant",
+            content: content,
+            timestamp: received?.timestamp ?? Date().timeIntervalSince1970 * 1000,
+            transcriptRunID: run,
+            stopReason: "aborted")
+        if let index = self.messages.lastIndex(where: { $0.isInterruptedReply && $0.workRunID == run }) {
+            let existing = self.messages[index]
+            if self.provisionalFinalMessagesByID[existing.id] != nil, !content.isEmpty,
+               message.rawText.hasPrefix(existing.rawText), message.rawText != existing.rawText
+            {
+                var updated = self.messages
+                updated[index].content = content
+                self.replaceMessages(updated)
+                self.provisionalFinalMessagesByID[existing.id]?.reconciliationKey =
+                    Self.finalMessageReconciliationKey(for: updated[index]) ?? "interrupted:\(run)"
+            }
+            return
+        }
+        self.appendTerminalReply(message, runId: run)
+    }
+    #endif
+
+    private func appendTerminalReply(_ terminal: OpenClawChatMessage, runId: String?) {
+        var message = terminal
         let scope = runMessageScope(for: runId)
         guard self.isCurrentSession(scope.session) else { return }
         guard let reconciliationKey = Self.finalMessageReconciliationKey(for: message) else { return }
@@ -1015,6 +1058,13 @@ extension OpenClawChatViewModel {
         }
         guard acceptedLifecycle else { return nil }
 
+        #if os(iOS)
+        let interrupted = (aborted || [phase, status].contains("aborted") || status == "cancelled" ||
+            status == "canceled") && !Self.isTimeout(Self.lowercasedAgentEventString(evt.data["stopReason"]))
+        if interrupted, !isLegacySessionStream { self.appendInterruptedReply(run: evt.runId) }
+        #else
+        let interrupted = false
+        #endif
         self.invalidateHistorySnapshots()
         if isPendingRun, isFailure, !aborted {
             self.lifecycleFailedLocalRunIDs.append(evt.runId)
@@ -1023,7 +1073,7 @@ extension OpenClawChatViewModel {
         if isPendingRun {
             self.retirePendingRun(
                 evt.runId,
-                hapticEvent: isFailure || aborted ? .runFailed : .runCompleted)
+                hapticEvent: interrupted ? nil : (isFailure || aborted ? .runFailed : .runCompleted))
         } else if !isLegacySessionStream || evt.seq == nil {
             // Sequenced legacy streams carry a session ID.
             self.retireTerminalRun(evt.runId)
@@ -1034,7 +1084,7 @@ extension OpenClawChatViewModel {
         }
 
         self.updateActiveSessionRunWithoutChatSnapshot(false)
-        if isFailure || aborted {
+        if !interrupted, isFailure || aborted {
             self.errorText = Self.agentLifecycleErrorMessage(evt, aborted: aborted)
         }
         let context = self.beginHistoryRequest()

@@ -168,6 +168,11 @@ extension OpenClawChatViewModel {
         // chat.final and session.message can serialize the same final row with
         // different timestamps/content ids. Reconciliation prefers the durable
         // gateway run key, with user-turn scope as a legacy fallback.
+        #if os(iOS)
+        if message.isInterruptedReply, message.content.isEmpty, let run = message.workRunID {
+            return "interrupted:\(run)"
+        }
+        #endif
         let contentFingerprint = Self.finalMessageContentFingerprint(for: message)
         let toolCallId = (message.toolCallId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let toolName = (message.toolName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

@@ -3362,6 +3362,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/systemagent/SystemAgentChatController.kt","kind":"ui-call","surface":"android","id":"native.android.7e2a03fbc978ec8e","source":"OpenClaw request failed."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/systemagent/SystemAgentChatController.kt","kind":"ui-call","surface":"android","id":"native.android.b0d49c3b10e0e131","source":"Skip for now"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/systemagent/SystemAgentChatController.kt","kind":"ui-call","surface":"android","id":"native.android.fa3616321660a4b2","source":"The Gateway connection changed. Restart OpenClaw to reconnect."},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewRowSupport.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.466852cb2348753c","source":"Interrupted"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarContent.kt","kind":"conditional-branch","surface":"android","id":"native.android.722b9e16837b77e7","source":"Hide search"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarContent.kt","kind":"conditional-branch","surface":"android","id":"native.android.7766c730cfecad64","source":"Load more sessions"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarContent.kt","kind":"conditional-branch","surface":"android","id":"native.android.ccc5760f719f1aac","source":"Loading"},
