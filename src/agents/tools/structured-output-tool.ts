@@ -23,6 +23,23 @@ const COMPOSITE_TYPE_MISMATCH_MESSAGES = new Set([
   "must match exactly one schema in oneOf",
 ]);
 
+function validationErrorSpecificity(
+  errors: ReadonlyArray<{ path: string; message: string }>,
+): number {
+  return Math.max(
+    0,
+    ...errors.map((error) => {
+      if (error.path !== "<root>") {
+        return 2;
+      }
+      return ROOT_TYPE_ERROR_MESSAGES.has(error.message) ||
+        COMPOSITE_TYPE_MISMATCH_MESSAGES.has(error.message)
+        ? 0
+        : 1;
+    }),
+  );
+}
+
 export function peekSwarmStructuredOutput(runId: string): SwarmStructuredOutputState | undefined {
   return states.get(runId);
 }
@@ -106,24 +123,13 @@ export function createStructuredOutputTool(params: {
                 ...input,
                 value: parseJsonPreservingUnsafeIntegers(input.value),
               });
-              const rawSchemaError = validation.errors.map((error) => error.text).join("; ");
-              const decodedSchemaError = decoded.ok
-                ? undefined
-                : decoded.errors.map((error) => error.text).join("; ");
-              const hasRootTypeError = validation.errors.some(
-                (error) => error.path === "<root>" && ROOT_TYPE_ERROR_MESSAGES.has(error.message),
-              );
-              const rawIsRootTypeMismatch =
-                hasRootTypeError &&
-                validation.errors.every(
-                  (error) =>
-                    error.path === "<root>" &&
-                    (ROOT_TYPE_ERROR_MESSAGES.has(error.message) ||
-                      COMPOSITE_TYPE_MISMATCH_MESSAGES.has(error.message)),
-                );
-              // A decoded field error is more useful than root type/union mismatches, but
-              // decoding a string to another JSON scalar must not hide its constraint error.
-              if (decoded.ok || (rawIsRootTypeMismatch && decodedSchemaError !== rawSchemaError)) {
+              const rawSpecificity = validationErrorSpecificity(validation.errors);
+              const decodedSpecificity = decoded.ok
+                ? Number.POSITIVE_INFINITY
+                : validationErrorSpecificity(decoded.errors);
+              // Field errors beat root constraints, which beat root type/union errors.
+              // Equal specificity keeps the original diagnostic (including oneOf overlaps).
+              if (decoded.ok || decodedSpecificity > rawSpecificity) {
                 validation = decoded;
               }
             } catch {

@@ -157,6 +157,31 @@ describe("structured_output", () => {
     expect(retry.details).toMatchObject({ schemaError: expected });
   });
 
+  it("keeps a nested oneOf overlap diagnostic", async () => {
+    const { submit } = makeTool({
+      schema: {
+        oneOf: [
+          {
+            oneOf: [
+              { type: "string", minLength: 4 },
+              { type: "string", maxLength: 10 },
+            ],
+          },
+          { type: "null" },
+        ],
+      },
+    });
+    const expected = "<root>: must match exactly one schema in oneOf";
+    const firstError = await submit("123456").catch((error: unknown) => error);
+    expect(String(firstError)).toContain(expected);
+    expect(String(firstError)).not.toContain("must be string");
+    const retry = await submit("123456");
+    expectRejected(retry);
+    const schemaError = (retry.details as { schemaError: string }).schemaError;
+    expect(schemaError).toContain(expected);
+    expect(schemaError).not.toContain("must be string");
+  });
+
   it("keeps the root type error for a malformed string result", async () => {
     const schema = {
       type: "object",
