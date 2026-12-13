@@ -1,5 +1,3 @@
-// External attribution probe. Never include its samples in timing acceptance.
-// Reuses the owner-registration boundary from control-ui-cold-load-probes.ts.
 export function installInlineCommandRenderCounters() {
   const owners = new Map();
   const runOwners = new Map();
@@ -81,7 +79,6 @@ export function installInlineCommandRenderCounters() {
       if (active || owners.size === 0) {
         throw new Error("Expected captured pane owner before counters start");
       }
-      // Existing registration maps must stop capturing before the measured work.
       window.WeakMap = NativeWeakMap;
       Object.defineProperty(
         RegistrationWeakMap.prototype,
