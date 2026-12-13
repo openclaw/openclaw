@@ -192,7 +192,7 @@ export function reconcileCronOperatorSource(params: {
       : undefined;
   if (params.captured && !captured) {
     throw new TypeError(
-      "This automation changed before your edits could be saved. Review its latest settings before trying again.",
+      "This automation was updated while you were editing. Review its latest settings before trying again.",
     );
   }
   const previous = previousJob?.operatorSource;
