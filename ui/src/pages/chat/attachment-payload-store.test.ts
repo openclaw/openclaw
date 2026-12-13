@@ -17,8 +17,8 @@ import {
   getChatAttachmentVideoPosterUrl,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
-  replaceChatAttachmentsFromEditor,
 } from "./attachment-payload-store.ts";
+import { restoreChatEditorDraft } from "./chat-history-actions.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import type { ChatWorkContext } from "./chat-work-context.ts";
 import { AssistantAttachments } from "./components/chat-message-attachments-solid.tsx";
@@ -210,23 +210,28 @@ it("retains a pending video poster when a local message projects the same payloa
   expect(new Set(revoked)).toEqual(new Set(created.keys()));
 });
 
-it.each([
-  ["image/png", 0],
-  ["image/png", 1],
-  ["application/pdf", 0],
-  ["application/pdf", 1],
-] as const)("restores %s within the 5 MiB cap (extra bytes: %i)", (mimeType, extra) => {
-  const data = Buffer.alloc(5 * 1024 * 1024 + extra, 0xab).toString("base64");
-  const restored = replaceChatAttachmentsFromEditor(
-    [],
-    [{ mimeType, data, fileName: "attachment.bin" }],
-  );
+it("restores a 6 MiB PDF with its name and contents", () => {
+  const data = Buffer.alloc(6 * 1024 * 1024, 0xab).toString("base64");
+  const {
+    attachments: [restored],
+  } = restoreChatEditorDraft({
+    editorAttachments: [{ mimeType: "application/pdf", data, fileName: "notes.pdf" }],
+  });
+  owned.push(restored!);
+  expect(restored?.fileName).toBe("notes.pdf");
+  expect(getChatAttachmentDataUrl(restored!)).toBe(`data:application/pdf;base64,${data}`);
+});
+
+it("preserves the restored-image ceiling even when upload admits a larger image", () => {
+  const image = Buffer.alloc(5 * 1024 * 1024, 0x41).toString("base64");
+  const larger = Buffer.alloc(5 * 1024 * 1024 + 1, 0x41).toString("base64");
+  const { attachments: restored } = restoreChatEditorDraft({
+    editorAttachments: [
+      { mimeType: "image/png", data: image, fileName: "within.png" },
+      { mimeType: "image/png", data: larger, fileName: "above.png" },
+    ],
+  });
   owned.push(...restored);
-  if (extra) {
-    expect(restored).toEqual([]);
-  } else {
-    expect(restored).toHaveLength(1);
-    expect(restored[0]!.fileName).toBe("attachment.bin");
-    expect(getChatAttachmentDataUrl(restored[0]!)).toBe(`data:${mimeType};base64,${data}`);
-  }
+  expect(restored.map(({ fileName }) => fileName)).toEqual(["within.png"]);
+  expect(getChatAttachmentDataUrl(restored[0]!)).toBe(`data:image/png;base64,${image}`);
 });
