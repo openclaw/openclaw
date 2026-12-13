@@ -239,16 +239,16 @@ async function archiveSessionColdBatch(
             assertCurrent,
           );
           const unit = swept.sweep!;
-          if (unit.rows === 0) {
+          if (unit.rows === 0 || unit.phaseComplete) {
             if (afterSeq === undefined) {
               complete = true;
               break;
             }
             afterSeq = undefined;
-          } else {
-            if (afterSeq !== undefined) {
-              afterSeq = unit.afterSeq;
-            }
+          } else if (afterSeq !== undefined) {
+            afterSeq = unit.afterSeq;
+          }
+          if (unit.rows > 0) {
             // A row ceiling bounds each admission; feedback leaves headroom below 50 ms.
             maxRows = Math.max(
               1,

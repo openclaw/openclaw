@@ -31,7 +31,7 @@ export function retainSessionColdNavigationInTransaction(
   sessionId: string,
   afterSeq: number,
   maxRows: number,
-): { rows: number; afterSeq: number } {
+): { rows: number; afterSeq: number; phaseComplete?: true } {
   const db = getNodeSqliteKysely<DB>(database.db);
   const rows = [];
   let bytes = 0;
@@ -105,6 +105,9 @@ export function retainSessionColdNavigationInTransaction(
       seq: row.seq,
       ...prepareColdTranscriptPayload(database.db, readTranscriptPayload(row)),
     });
+  }
+  if (rows.length < maxRows && bytes < TRANSCRIPT_PAYLOAD_SLICE_BYTES) {
+    return { rows: rows.length, afterSeq: lastSeq, phaseComplete: true };
   }
   return { rows: rows.length, afterSeq: lastSeq };
 }
