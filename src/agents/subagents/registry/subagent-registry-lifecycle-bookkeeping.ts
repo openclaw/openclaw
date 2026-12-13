@@ -132,7 +132,10 @@ export async function completeCleanupBookkeeping(
   // live custody retires at settle as before; a kept row falls to the archive sweep, which also
   // waits while continuation work is live.
   const continuationRetainsRow =
-    cleanupParams.cleanup === "delete" && (await hasLiveContinuationCustody(entry.childSessionKey));
+    cleanupParams.cleanup === "delete" &&
+    ((entry.execution.outcome?.status === "ok" &&
+      entry.continuationBracketResolvedAt === undefined) ||
+      (await hasLiveContinuationCustody(entry.childSessionKey)));
   let decision!: ReturnType<typeof subagentTerminalTransition.cleanup>;
   const assertPublishedOwner = () => {
     assertSubagentRegistryWriteSourceCurrent(stateContext);

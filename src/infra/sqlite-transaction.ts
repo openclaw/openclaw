@@ -428,7 +428,17 @@ function settleSqliteTransactionSync<T>(
     assertTransactionUsable(db);
     commitStarted = true;
     if (options?.withCommit) {
-      assertSyncTransactionResult(options.withCommit(commit));
+      assertSyncTransactionResult(
+        options.withCommit(() => {
+          try {
+            commit();
+          } catch (commitError) {
+            // Roll back while withCommit's cross-DB fence is still held.
+            abortImmediateTransaction(db, commitError, true);
+            throw commitError;
+          }
+        }),
+      );
     } else {
       commit();
     }

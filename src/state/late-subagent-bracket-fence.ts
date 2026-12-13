@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isIntermediateAssistantTranscriptMessage } from "../agents/embedded-agent-runner/message-visibility.js";
 import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
@@ -7,7 +7,12 @@ import { defaultRuntime } from "../runtime.js";
 import { isDeliveryMirrorAssistantMessage } from "../sessions/transcript-visible-record.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 
-const stagedLateBracketRunIdsByAgentDb = new WeakMap<object, Set<string>>();
+/**
+ * Stack of staged bracket runId sets per agent.db connection so nested savepoint
+ * transactions merge into their parent on success and never wipe the outer
+ * transaction's staged IDs on savepoint release.
+ */
+const stagedLateBracketFramesByAgentDb = new WeakMap<object, Array<Set<string>>>();
 
 function assistantMessageHasDelegateBracket(message: Record<string, unknown>): boolean {
   if (typeof message.text === "string") {
@@ -71,28 +76,57 @@ function isSubagentRunCleanupCompletedInStateDb(
   );
 }
 
+export function enterLateSubagentBracketTransactionFrame(agentDb: DatabaseSync | object): void {
+  let stack = stagedLateBracketFramesByAgentDb.get(agentDb);
+  if (!stack) {
+    stack = [];
+    stagedLateBracketFramesByAgentDb.set(agentDb, stack);
+  }
+  stack.push(new Set<string>());
+}
+
+export function exitLateSubagentBracketTransactionFrame(
+  agentDb: DatabaseSync | object,
+  committed: boolean,
+): void {
+  const stack = stagedLateBracketFramesByAgentDb.get(agentDb);
+  if (!stack || stack.length === 0) {
+    return;
+  }
+  const frame = stack.pop()!;
+  if (committed && stack.length > 0 && frame.size > 0) {
+    const parent = stack[stack.length - 1]!;
+    for (const runId of frame) {
+      parent.add(runId);
+    }
+  }
+  if (stack.length === 0) {
+    stagedLateBracketFramesByAgentDb.delete(agentDb);
+  }
+}
+
 export function stageLateSubagentBracketRunIdsForAgentDb(
   agentDb: DatabaseSync | object,
   rawRunIds: Iterable<string>,
 ): void {
-  let set = stagedLateBracketRunIdsByAgentDb.get(agentDb);
+  let stack = stagedLateBracketFramesByAgentDb.get(agentDb);
   for (const runId of rawRunIds) {
-    if (!set) {
-      set = new Set<string>();
-      stagedLateBracketRunIdsByAgentDb.set(agentDb, set);
+    if (!stack) {
+      stack = [new Set<string>()];
+      stagedLateBracketFramesByAgentDb.set(agentDb, stack);
     }
-    set.add(runId);
+    if (stack.length === 0) {
+      stack.push(new Set<string>());
+    }
+    stack[stack.length - 1]!.add(runId);
   }
-}
-
-export function clearStagedLateSubagentBracketRunIds(agentDb: DatabaseSync | object): void {
-  stagedLateBracketRunIdsByAgentDb.delete(agentDb);
 }
 
 /**
  * Shared cross-process fence using state.db's IMMEDIATE write lock.
  * Fixed lock order: agent.db write lock (if any) -> state.db BEGIN IMMEDIATE.
  * Cleanup only acquires state.db BEGIN IMMEDIATE, so lock order is acyclic.
+ * Missing subagent_runs schema or an unusable snapshot ALWAYS refuses (never reads as empty).
  */
 export function withLateSubagentBracketRunIdsStateFence<T>(
   rawRunIds: Iterable<string>,
@@ -102,31 +136,28 @@ export function withLateSubagentBracketRunIdsStateFence<T>(
   if (runIds.size === 0) {
     return run();
   }
-  let stateDb: ReturnType<typeof openOpenClawStateDatabase>["db"];
+  let stateHandle: ReturnType<typeof openOpenClawStateDatabase>;
   try {
-    stateDb = openOpenClawStateDatabase().db;
+    stateHandle = openOpenClawStateDatabase();
   } catch (err) {
     const msg = String(err);
-    if (msg.includes("no such table") || msg.includes("not open")) {
-      return run();
-    }
     defaultRuntime.log(`[warn] Failed to open state DB for subagent_runs check: ${msg}`);
-    throw err;
+    throw new Error(`Cannot verify subagent_runs cleanup state: ${msg}`, { cause: err });
   }
-  const checkAndRun = (): T => {
+  const runChecksOn = (db: DatabaseSync): T => {
     for (const runId of runIds) {
       let completed: boolean;
       try {
-        completed = isSubagentRunCleanupCompletedInStateDb(stateDb, runId);
+        completed = isSubagentRunCleanupCompletedInStateDb(db, runId);
       } catch (err) {
         const msg = String(err);
-        if (msg.includes("no such table") || msg.includes("not open")) {
-          return run();
-        }
         defaultRuntime.log(
           `[warn] Failed to check subagent_runs cleanup state for ${runId}: ${msg}`,
         );
-        throw err;
+        throw new Error(
+          `Cannot verify subagent_runs cleanup state for subagent run ${runId}: ${msg}`,
+          { cause: err },
+        );
       }
       if (completed) {
         defaultRuntime.log(
@@ -139,10 +170,18 @@ export function withLateSubagentBracketRunIdsStateFence<T>(
     }
     return run();
   };
-  if (stateDb.isTransaction) {
-    return checkAndRun();
+  // If the shared state.db handle already has an open transaction (e.g. a BEGIN DEFERRED
+  // read snapshot), open a fresh short-lived connection so we ALWAYS acquire a real
+  // BEGIN IMMEDIATE write lock and read the freshest committed snapshot.
+  if (stateHandle.db.isTransaction) {
+    const fenceDb = new DatabaseSync(stateHandle.path, { timeout: 5_000 });
+    try {
+      return runSqliteImmediateTransactionSync(fenceDb, () => runChecksOn(fenceDb));
+    } finally {
+      fenceDb.close();
+    }
   }
-  return runSqliteImmediateTransactionSync(stateDb, checkAndRun);
+  return runSqliteImmediateTransactionSync(stateHandle.db, () => runChecksOn(stateHandle.db));
 }
 
 export function withLateSubagentBracketStateFence<T>(events: readonly unknown[], run: () => T): T {
@@ -157,18 +196,28 @@ export function withLateSubagentBracketStateFence<T>(events: readonly unknown[],
 }
 
 /**
- * Wraps an outer agent.db COMMIT with the shared state.db IMMEDIATE fence when
- * any raw continuation delegate bracket was staged during this agent transaction.
+ * Wraps an OUTERMOST agent.db COMMIT/ROLLBACK with the shared state.db IMMEDIATE fence
+ * when any raw continuation delegate bracket was staged during this outer transaction
+ * (including across nested savepoints).
  */
 export function withStagedLateSubagentBracketCommitFence(
   agentDb: DatabaseSync | object,
   commit: () => void,
 ): void {
-  const staged = stagedLateBracketRunIdsByAgentDb.get(agentDb);
-  if (!staged || staged.size === 0) {
+  const stack = stagedLateBracketFramesByAgentDb.get(agentDb);
+  if (!stack || stack.length === 0) {
     commit();
     return;
   }
-  stagedLateBracketRunIdsByAgentDb.delete(agentDb);
+  const staged = new Set<string>();
+  for (const frame of stack) {
+    for (const runId of frame) {
+      staged.add(runId);
+    }
+  }
+  if (staged.size === 0) {
+    commit();
+    return;
+  }
   withLateSubagentBracketRunIdsStateFence(staged, commit);
 }
