@@ -562,43 +562,71 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
   });
 }, 30_000);
 
-it("prunes a cached transcript after its queued selection disappears", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const agentId = "usage-missing-transcript";
-    const sessionFile = state.path("disappearing.jsonl");
-    const sessions = [{ sessionFile }];
-    await fs.writeFile(sessionFile, usageLine("selected"));
-    await refresh(agentId, [sessionFile]);
-    expectFresh(await readSession(agentId, sessionFile), 10);
-    await fs.rm(sessionFile);
-    const work = new AsyncWorkScope();
-    const published = vi.fn();
-    sessionCostUsageNotifications.onUpdated = published;
-    try {
-      expect(
-        await work.track(() => loadSessionCostSummariesFromCache({ config, agentId, sessions })),
-      ).toMatchObject({ summaries: [null], cacheStatus: { status: "refreshing" } });
-      await work.runWhenIdle(() => undefined);
-      expect(published).toHaveBeenNthCalledWith(1, {
-        agentId,
-        usageUpdatedAt: expect.any(Number),
-        usageRefreshFailed: true,
-      });
-      expect(published).toHaveBeenNthCalledWith(2, { agentId, usageUpdatedAt: expect.any(Number) });
-      expect(readSessionCostUsageRollupRows(agentId).some((row) => row.key === sessionFile)).toBe(
-        false,
-      );
-      await fs.writeFile(sessionFile, usageLine("restored"));
+it.each([false, true])(
+  "refreshes surviving queued transcripts and prunes a disappeared transcript (survivor: %s)",
+  async (survives) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const agentId = "usage-missing-transcript";
+      const sessionFile = state.path("disappearing.jsonl");
+      const sessionsDir = state.sessionsDir(agentId);
+      const survivingFile = path.join(sessionsDir, "surviving.jsonl");
+      const sessions = [{ sessionFile }, ...(survives ? [{ sessionFile: survivingFile }] : [])];
+      await fs.mkdir(sessionsDir, { recursive: true });
+      await fs.writeFile(sessionFile, usageLine("selected"));
       await refresh(agentId, [sessionFile]);
-      expect(published).toHaveBeenCalledTimes(3);
-      expect(published).toHaveBeenLastCalledWith({ agentId, usageUpdatedAt: expect.any(Number) });
-      await refresh(agentId, [sessionFile]);
-      expect(published).toHaveBeenCalledTimes(3);
-    } finally {
-      await work.drain();
-    }
-  });
-});
+      expectFresh(await readSession(agentId, sessionFile), 10);
+      await fs.rm(sessionFile);
+      if (survives) {
+        await fs.writeFile(survivingFile, usageLine("surviving"));
+      }
+      const work = new AsyncWorkScope();
+      const published = vi.fn();
+      sessionCostUsageNotifications.onUpdated = published;
+      try {
+        expect(
+          await work.track(() => loadSessionCostSummariesFromCache({ config, agentId, sessions })),
+        ).toMatchObject({
+          summaries: sessions.map(() => null),
+          cacheStatus: { status: "refreshing" },
+        });
+        await work.runWhenIdle(() => undefined);
+        expect(published).toHaveBeenNthCalledWith(1, {
+          agentId,
+          usageUpdatedAt: expect.any(Number),
+        });
+        const publications = survives ? 2 : 1;
+        expect(published).toHaveBeenCalledTimes(publications);
+        expect(published.mock.calls.every(([event]) => !event.usageRefreshFailed)).toBe(true);
+        if (survives) {
+          expectFresh(await readSession(agentId, survivingFile), 10);
+        }
+        expect(readSessionCostUsageRollupRows(agentId).some((row) => row.key === sessionFile)).toBe(
+          false,
+        );
+        const summary = () =>
+          loadCostUsageSummaryFromCache({
+            config,
+            agentId,
+            startMs: Date.UTC(2026, 8, 18),
+            endMs: Date.UTC(2026, 8, 19),
+            requestRefresh: false,
+          });
+        expect((await summary()).totals.totalTokens).toBe(survives ? 10 : 0);
+        await refresh(agentId);
+        expect((await summary()).totals.totalTokens).toBe(survives ? 10 : 0);
+        expect(published).toHaveBeenCalledTimes(publications);
+        await fs.writeFile(sessionFile, usageLine("restored"));
+        await refresh(agentId, [sessionFile]);
+        expect(published).toHaveBeenCalledTimes(publications + 1);
+        expect(published).toHaveBeenLastCalledWith({ agentId, usageUpdatedAt: expect.any(Number) });
+        await refresh(agentId, [sessionFile]);
+        expect(published).toHaveBeenCalledTimes(publications + 1);
+      } finally {
+        await work.drain();
+      }
+    });
+  },
+);
 
 it("propagates an original host pricing error through exact report replay", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
