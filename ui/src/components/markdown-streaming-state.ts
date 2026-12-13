@@ -1,4 +1,5 @@
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
+import type { StreamingRows } from "./markdown-streaming-rows.ts";
 
 export type FenceMarker = { length: number; marker: "`" | "~"; container: boolean };
 const STREAMING_CACHE_LIMIT = 8;
@@ -21,6 +22,7 @@ export type StreamingMarkdownCursor = {
 };
 
 type StreamingMarkdownState = {
+  rows?: StreamingRows;
   input?: { source: string; normalized: string };
   split?: {
     cursor: StreamingMarkdownCursor;
