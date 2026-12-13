@@ -5,6 +5,7 @@ import path from "node:path";
 import type { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { LEGACY_MISSING_TOOL_RESULT_TEXT } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptEvent,
@@ -67,52 +68,63 @@ function fingerprint(scope: Parameters<typeof SessionManager.open>[0]) {
   return hash.digest("hex");
 }
 
-it("reports context queue overload without losing context and completes every admitted read", async () => {
+it("reports context queue overload without losing context and completes every admitted read", async ({
+  signal,
+}) => {
   await withSessionState("context-pressure", async ({ scope }) => {
     const source = SessionManager.open(scope);
     source.appendMessage(makeUserMessage("retain this context", 1));
     await waitForSessionTranscriptProjection(scope);
     const expected = source.buildSessionContext();
     const release = createDeferredCore();
-    const completed: number[] = [];
-    const spy = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(function (
+    const refusal = createDeferredCore<unknown>();
+    const run = Object.getOwnPropertyDescriptors(WorkerTaskPool.prototype).run.value;
+    assert.ok(run);
+    const spy = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(function (
       this: WorkerTaskPool<unknown, unknown>,
       input,
       options,
     ) {
-      spy.mockRestore();
-      return this.run(async () => {
-        await release.promise;
-        return typeof input === "function" ? await input() : input;
-      }, options);
+      return run.call(
+        this,
+        async () => {
+          await release.promise;
+          return typeof input === "function" ? await input() : input;
+        },
+        options,
+      );
     });
-    const accepted = Array.from({ length: 128 }, (_, index) =>
-      SessionManager.openModelContextAsync(scope).then((context) => {
-        completed.push(index);
-        return context.buildSessionContext();
+    const overload = { name: "WorkerTaskError", code: "overloaded" };
+    let completed = 0;
+    const reads = Promise.allSettled(
+      Array.from({ length: 129 }, async () => {
+        try {
+          const context = await SessionManager.openModelContextAsync(scope);
+          completed++;
+          return context.buildSessionContext();
+        } catch (error) {
+          refusal.resolve(error);
+          throw error;
+        }
       }),
     );
-    let reported: unknown;
-    const excess = SessionManager.openModelContextAsync(scope).catch((error: unknown) => {
-      reported = error;
-    });
     try {
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
-      expect(reported).toMatchObject({ name: "WorkerTaskError", code: "overloaded" });
-      expect(completed).toEqual([]);
+      expect(await withinTest(refusal.promise, signal)).toMatchObject(overload);
+      expect(completed).toBe(0);
       expect(source.buildSessionContext()).toEqual(expected);
       release.resolve();
-      expect(await Promise.all(accepted)).toEqual(Array.from({ length: 128 }, () => expected));
-      expect(completed.toSorted((a, b) => a - b)).toEqual(
-        Array.from({ length: 128 }, (_, index) => index),
-      );
+      const results = await reads;
+      expect(results.filter((result) => result.status === "rejected")).toEqual([
+        { status: "rejected", reason: expect.objectContaining(overload) },
+      ]);
+      expect(
+        results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])),
+      ).toEqual(Array.from({ length: 128 }, () => expected));
       expect(await readModelAsync(scope)).toEqual(expected);
     } finally {
       release.resolve();
       spy.mockRestore();
-      await Promise.allSettled([...accepted, excess]);
+      await reads;
     }
   });
 });
