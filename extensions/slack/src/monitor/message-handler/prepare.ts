@@ -8,7 +8,6 @@ import {
   classifyChannelInboundEvent,
   formatInboundEnvelope,
   matchesMentionWithExplicit,
-  resolveInboundMentionDecision,
   resolveGroupThreadMentionFacts,
   resolveGroupThreadConfig,
   isGroupThreadRouteExclusive,
@@ -93,7 +92,10 @@ import { resolveSlackRoomHistory } from "./prepare-room-history.js";
 import { resolveSlackRoutingContext } from "./prepare-routing.js";
 import { resolveSlackGroupSessionSubject } from "./prepare-session-presentation.js";
 import { resolveSlackThreadContextData } from "./prepare-thread-context.js";
-import { resolveSlackThreadMentionPolicy } from "./prepare-thread-mentions.js";
+import {
+  resolveSlackMentionDecision,
+  resolveSlackThreadMentionPolicy,
+} from "./prepare-thread-mentions.js";
 import {
   collectSlackMentionIds,
   isSlackSubteamMentionForBot,
@@ -773,9 +775,13 @@ export async function prepareSlackMessage(params: {
     return seededMentionRouting;
   };
 
+  const requireExplicitBotMention =
+    channelConfig?.requireExplicitBotMention ?? account.config.requireExplicitBotMention ?? false;
   const resolveMentionDecision = () =>
-    resolveInboundMentionDecision({
+    resolveSlackMentionDecision({
       facts: {
+        explicitBotMention: explicitlyMentionedBotUser || opts.source === "app_mention",
+        explicitSubteamMention: explicitlyMentionedBotSubteam,
         canDetectMention,
         wasMentioned,
         hasAnyMention,
@@ -900,21 +906,18 @@ export async function prepareSlackMessage(params: {
   const effectiveWasMentioned = mentionDecision.effectiveWasMentioned;
   const shouldBypassMention = mentionDecision.shouldBypassMention;
   const matchedImplicitMentionKinds = mentionDecision.matchedImplicitMentionKinds;
-  const mentionSource: NonNullable<FinalizedMsgContext["MentionSource"]> =
-    explicitlyMentionedBotUser || opts.source === "app_mention"
-      ? "explicit_bot"
-      : explicitlyMentionedBotSubteam
-        ? "subteam"
-        : shouldBypassMention
-          ? "command_bypass"
-          : wasMentioned
-            ? "mention_pattern"
-            : matchedImplicitMentionKinds.length > 0
-              ? "implicit_thread"
-              : "none";
 
   if (isBotMessage && allowBotsMode === "mentions") {
-    const botMentioned = isDirectMessage || effectiveWasMentioned || shouldBypassMention;
+    // Strict bot activation must never add a command bypass. Preserve authorized
+    // commands that the existing implicit mention policy already admitted.
+    const isPreviouslyAdmittedCommand =
+      effectiveWasMentioned && allowTextCommands && hasControlCommandInMessage && commandAuthorized;
+    const botMentioned =
+      isDirectMessage ||
+      (requireExplicitBotMention
+        ? wasMentioned || isPreviouslyAdmittedCommand
+        : effectiveWasMentioned) ||
+      shouldBypassMention;
     if (!botMentioned) {
       return drop("bot-missing-mention");
     }
@@ -1396,7 +1399,7 @@ export async function prepareSlackMessage(params: {
               mentionedSubteamIds.length > 0 ? [...mentionedSubteamIds] : undefined,
             ImplicitMentionKinds:
               matchedImplicitMentionKinds.length > 0 ? [...matchedImplicitMentionKinds] : undefined,
-            MentionSource: mentionSource,
+            MentionSource: mentionDecision.mentionSource,
           }
         : {}),
     },
@@ -1429,7 +1432,7 @@ export async function prepareSlackMessage(params: {
 
   const updateLastRouteSessionKey = resolveInboundLastRouteSessionKey({ route, sessionKey });
   slackInboundLog.info(
-    `Slack inbound admitted: source=${opts.source} channel=${message.channel} ts=${message.ts} chat=${chatType} mention=${mentionSource}`,
+    `Slack inbound admitted: source=${opts.source} channel=${message.channel} ts=${message.ts} chat=${chatType} mention=${mentionDecision.mentionSource}`,
   );
 
   return {
