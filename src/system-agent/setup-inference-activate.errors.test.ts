@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import { WizardNavigationError } from "../wizard/prompts.js";
 import { fixture } from "./setup-inference-activate.test-support.js";
 import {
@@ -95,4 +96,35 @@ describe("setup activation error boundaries", () => {
       expect(transition).toHaveBeenCalledOnce();
     },
   );
+
+  it("re-prepares the verification probe when its publication is superseded", async () => {
+    const setup = await fixture({ authMethod: "api_key" });
+    setup.run.mockRejectedValueOnce(
+      new PreparedModelRuntimePublicationSupersededError(
+        `prepared model runtime publication was superseded for ${setup.agentDir}`,
+      ),
+    );
+    const result = await setup.activate("api-key", true, { apiKey: "synthetic-retry-key" });
+    expect(result, result.ok ? undefined : result.error).toMatchObject({ ok: true });
+    expect(setup.run).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports the actionable state when supersession escapes the probe", async () => {
+    const setup = await fixture({ authMethod: "api_key" });
+    vi.spyOn(activationTransition, "commitSetupInferenceActivation").mockImplementation(
+      async () => {
+        throw new PreparedModelRuntimePublicationSupersededError(
+          `prepared model runtime publication was superseded for ${setup.agentDir}`,
+        );
+      },
+    );
+    const result = await setup.activate("api-key", true, { apiKey: "synthetic-superseded-key" });
+    expect(result).toMatchObject({
+      ok: false,
+      status: "unavailable",
+      error: "Setup was interrupted by a configuration change. Check again to retry.",
+    });
+    expect(JSON.stringify(result)).not.toContain("prepared model runtime publication");
+    expect(JSON.stringify(result)).not.toContain(setup.agentDir);
+  });
 });
