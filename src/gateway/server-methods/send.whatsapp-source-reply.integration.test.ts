@@ -137,11 +137,13 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
         handler: expectDefined(sendHandlers[name], `${name} handler`),
       })),
     );
+    const warnLog = vi.fn();
     const context = {
       dedupe: new Map(),
       getRuntimeConfig: () => cfg,
       validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
       getGatewayMethodRegistry: () => methods,
+      logGateway: { warn: warnLog },
       trackExecution: <T>(run: () => Promise<T>) => run(),
     } as unknown as GatewayRequestContext;
 
@@ -244,6 +246,7 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
       expect(await readAssistantMessages(otherSessionKey, otherEntry.sessionId)).toMatchObject([
         { role: "assistant", content: [{ type: "text", text: "WA-OTHER-99" }] },
       ]);
+      expect(warnLog).not.toHaveBeenCalled();
       expect(await readAssistantMessages(sourceSessionKey, sessionId)).toMatchObject([
         {
           role: "assistant",
