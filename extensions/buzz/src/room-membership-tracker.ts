@@ -154,6 +154,7 @@ export async function createBuzzRoomMembershipTracker(params: {
           relay: params.relay,
           relayPublicKey: params.relayPublicKey,
           channelIds: [channelId],
+          onTimeout: params.onFatalError,
           signal,
         })
       ).get(channelId);
@@ -337,10 +338,11 @@ export async function createBuzzRoomMembershipTracker(params: {
     );
   }
 
+  const opening = new Map<string, Promise<void>>();
   const subscribeRoom = (room: Room): Promise<void> => {
     const { channelId, signal } = room;
     signal.throwIfAborted();
-    return new Promise<void>((resolve, reject) => {
+    const ready = new Promise<void>((resolve, reject) => {
       let settled = false;
       const finish = (error?: unknown) => {
         if (settled) {
@@ -361,8 +363,9 @@ export async function createBuzzRoomMembershipTracker(params: {
       };
       const onAbort = () => finish(params.signal.reason);
       const timeout = setTimeout(() => {
-        finish(new Error(`Timed out loading Buzz room membership changes for ${channelId}`));
-        params.relay.close();
+        const error = new Error(`Timed out loading Buzz room membership changes for ${channelId}`);
+        finish(error);
+        reportSystemEventError(error);
       }, MEMBERSHIP_READY_TIMEOUT_MS);
       params.signal.addEventListener("abort", onAbort, { once: true });
       // System changes precede message history so revoked senders cannot enter the queue.
@@ -419,7 +422,7 @@ export async function createBuzzRoomMembershipTracker(params: {
                 `Buzz membership subscription closed for ${channelId}: ${reason}`,
               );
               if (!settled) {
-                finish(error);
+                finish(signal.aborted ? undefined : error);
               } else if (
                 reason !== "shutdown" &&
                 reason !== "relay connection closed by us" &&
@@ -433,9 +436,7 @@ export async function createBuzzRoomMembershipTracker(params: {
           filters.map((filter) => Object.assign({}, filter, { "#h": [channelId] })),
         );
         room.close = () => {
-          if (!settled) {
-            finish();
-          } else if (!subscription.closed) {
+          if (settled && !subscription.closed) {
             subscription.close("Buzz room archived");
           }
         };
@@ -443,20 +444,23 @@ export async function createBuzzRoomMembershipTracker(params: {
         finish(error);
       }
     });
+    opening.set(channelId, ready);
+    return ready.finally(() => opening.delete(channelId));
   };
 
-  // Initial readiness has a fixed denominator; later grants own their own EOSE waiter.
-  const initialSubscriptions: Promise<void>[] = [];
-  try {
-    for (const room of initialRooms) {
-      initialSubscriptions.push(subscribeRoom(room));
+  const start = async () => {
+    const subscriptions: Promise<void>[] = [];
+    try {
+      for (const room of initialRooms) {
+        subscriptions.push(subscribeRoom(room));
+      }
+      await Promise.all(subscriptions);
+    } catch (error) {
+      params.relay.close();
+      await Promise.allSettled(subscriptions);
+      throw error;
     }
-    await Promise.all(initialSubscriptions);
-  } catch (error) {
-    params.relay.close();
-    await Promise.allSettled(initialSubscriptions);
-    throw error;
-  }
+  };
 
   const historyTails = new Map<string, Promise<void>>();
   const catchUpHistory = async (targets: Room[], recovery?: RecoveryRange): Promise<void> => {
@@ -508,6 +512,7 @@ export async function createBuzzRoomMembershipTracker(params: {
                       abortMessage: "Buzz room history query aborted",
                       failureMessage: "Buzz room history query failed",
                       closeReason: HISTORY_PAGE_COMPLETE_REASON,
+                      onTimeout: params.onFatalError,
                       closeMessage: (reason) =>
                         `Buzz room history query closed for ${channelId}: ${reason}`,
                       onEvent: (event) => {
@@ -675,6 +680,10 @@ export async function createBuzzRoomMembershipTracker(params: {
   const restorations = new Map<Room, Restoration>();
   const restoreRoom = async (room: Room, state: Restoration): Promise<void> => {
     const { channelId, signal } = room;
+    const retiring = opening.get(channelId);
+    if (retiring) {
+      await retiring;
+    }
     while (!signal.aborted) {
       const generation = state.generation;
       let refreshed = await queryMembership(room);
@@ -756,6 +765,7 @@ export async function createBuzzRoomMembershipTracker(params: {
   };
 
   return {
+    start,
     memberships: effectiveMemberships,
     catchUpHistory: () => catchUpHistory(initialRooms),
     recoverHistory: async (channelId: string, range: { since: number; until: number }) => {

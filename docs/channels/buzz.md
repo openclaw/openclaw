@@ -277,7 +277,9 @@ read can leave fallback labels until the next selection change or reconnect.
 When you archive a Buzz room, OpenClaw stops work in that room, removes it from
 the directory, and closes its subscription. Replies in other rooms continue on
 the same connection. When you restore the room, OpenClaw checks the relay's
-signed roster for the Bot role before subscribing again.
+signed roster for the Bot role before subscribing again. If the previous
+subscription is still loading history, the new one waits for it to close.
+A missing end-of-history signal still triggers the 10-second connection timeout.
 
 Each configured room uses one room-scoped relay subscription. OpenClaw reserves
 four of Buzz's 1,024 connection subscriptions for membership notifications and

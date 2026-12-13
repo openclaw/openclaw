@@ -597,11 +597,7 @@ export async function startBuzzBus(options: {
             signal,
           })
         : undefined;
-    for (const channelId of activeChannelIds) {
-      if (directory.isRoomArchived(channelId)) {
-        membershipTracker?.setArchived(channelId, true);
-      }
-    }
+    await membershipTracker?.start();
     directory.replaceMemberships(membershipTracker?.memberships() ?? new Map());
     directoryRelay.replaceProfilePublicKeys(directory.profilePublicKeys());
     droppedEvents.start();

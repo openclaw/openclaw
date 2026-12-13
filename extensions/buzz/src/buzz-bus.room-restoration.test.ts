@@ -142,6 +142,33 @@ it("delivers a running reply when another Buzz room is archived", async () => {
   expect(fatal).toEqual([]);
 });
 
+it("retires an archived room while another room is still loading history", async () => {
+  const other = randomUUID();
+  publishBotRole(other, "bot", skipped.createdAt);
+  const history = fixture.pauseNextRoomHistory();
+  const started = Promise.withResolvers<AbortSignal>();
+  const changed = Promise.withResolvers<void>();
+  fixture.sendMessage("retained", skipped.createdAt);
+  const starting = startBus({
+    channelIds: [other, fixture.roomId],
+    since: () => skipped.createdAt,
+    onMessage: async (_message, _bus, signal) => {
+      started.resolve(signal);
+    },
+    onRoomDirectoryChanged: () => changed.resolve(),
+  });
+  await history.started;
+  const signal = await started.promise;
+  publishArchive(fixture.roomId);
+  await changed.promise;
+  const retiredBeforeEose = signal.aborted;
+  history.release();
+  const bus = await starting;
+  expect(retiredBeforeEose).toBe(true);
+  expect(bus.directory.activeRoomIds()).toEqual([other]);
+  expect(fatal).toEqual([]);
+});
+
 it("restores a skipped room without replacing healthy subscriptions", async () => {
   const unavailable = vi.fn<(error: Error) => void>();
   const replies: string[] = [];
@@ -348,11 +375,11 @@ it.each(["live downgrade", "shutdown during reconciliation", "archive before EOS
   },
 );
 
-it.each(["closed", "missing EOSE"] as const)(
+it.each(["closed", "missing EOSE", "archived without EOSE"] as const)(
   "fails the account when restored room history is %s",
   async (failure) => {
     const bus = await startBus();
-    if (failure === "missing EOSE") {
+    if (failure !== "closed") {
       await bus.sendText({ channelId: fixture.roomId, text: "restoration startup barrier" });
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     }
@@ -365,6 +392,23 @@ it.each(["closed", "missing EOSE"] as const)(
       await vi.waitFor(() => expect(fatal).toHaveLength(1), { timeout: 11000 });
       expect(fatal[0]?.message).toContain("closed");
     } else {
+      if (failure === "archived without EOSE") {
+        publishArchive(skipped.roomId);
+        await bus.refreshDirectory();
+        expect(bus.directory.activeRoomIds()).toEqual([fixture.roomId]);
+        fixture.events.push(
+          fixture.signRelay({
+            kind: 39000,
+            created_at: skipped.createdAt + 2,
+            content: "",
+            tags: [["d", skipped.roomId]],
+          }),
+        );
+        await bus.refreshDirectory();
+        await bus.sendText({ channelId: fixture.roomId, text: "healthy during restore" });
+        await bus.refreshDirectory();
+        expect(roomSubscriptionIds(skipped.roomId)).toHaveLength(1);
+      }
       expect(fatal).toEqual([]);
       await vi.advanceTimersByTimeAsync(10_000);
       expect(fatal).toHaveLength(1);
