@@ -2349,6 +2349,66 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16_000 * 4);
   });
 
+  const handoffInput = (contextTokenBudget?: number) => {
+    const history: AgentMessage = { role: "user", content: "OLD-HISTORY", timestamp: 1 };
+    const admitted = {
+      role: "user",
+      content: "ADMITTED-ASK",
+      timestamp: 2,
+      idempotencyKey: "admitted-key",
+    } as unknown as AgentMessage;
+    const refresh: AgentMessage = { role: "user", content: "REFRESH-NOTE", timestamp: 3 };
+    const tool = {
+      role: "toolResult",
+      toolCallId: "call-1",
+      toolName: "read",
+      content: [{ type: "text", text: `TOOL-START ${"r".repeat(100_000)} TOOL-END` }],
+      isError: false,
+      timestamp: 4,
+    } as unknown as AgentMessage;
+    const input = makeInput({
+      prompt: "CONTINUE-PROMPT",
+      ...(contextTokenBudget ? { contextTokenBudget } : {}),
+      pluginRuntimeRefreshMessages: [refresh],
+      continuation: { prompt: "CONTINUE-PROMPT", messages: [tool] },
+      userTurnTranscriptRecorder: {
+        ...makeRecorder(),
+        getAdmissionReceipt: () => ({ entryId: "user-entry-1", idempotencyKey: "admitted-key" }),
+      },
+    });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareBoundedSeed: async () => [
+        history,
+        admitted,
+        ...(input.pluginRuntimeRefreshMessages ?? []),
+        ...(input.continuation?.messages ?? []),
+      ],
+    };
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    return input;
+  };
+
+  it("sends the active handoff whole after history with the admitted user once", async () => {
+    await runAttempt(handoffInput());
+    const text = sent();
+    expect(text).toContain(`TOOL-START ${"r".repeat(100_000)} TOOL-END`);
+    expect(text.match(/ADMITTED-ASK/gu)).toHaveLength(1);
+    expect(text.indexOf("OLD-HISTORY")).toBeLessThan(text.indexOf("Active turn context (JSON):"));
+    expect(text.indexOf("ADMITTED-ASK")).toBeLessThan(text.indexOf("REFRESH-NOTE"));
+    expect(text.indexOf("REFRESH-NOTE")).toBeLessThan(text.indexOf("TOOL-START"));
+    expect(text.endsWith("Current turn:\nCONTINUE-PROMPT")).toBe(true);
+  });
+
+  it("fails explicitly when the active handoff cannot fit", async () => {
+    const result = await runAttempt(handoffInput(16_000));
+    expect(result.terminal).toMatchObject({ kind: "failed" });
+    expect((result.terminal as { error: Error }).error.message).toContain(
+      "Active ACP turn context exceeds the prompt limit",
+    );
+    expect(streamMock.consume).not.toHaveBeenCalled();
+  });
+
   it("clips an oversized compaction summary inside its frame ahead of the current turn", async () => {
     const runtime = missed([
       {
@@ -2580,7 +2640,9 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
         ...input.hostCapabilities,
         prepareContextMedia: async ({ message }) => ({
           images:
-            typeof message.content === "string" && message.content.startsWith("OLDER")
+            message.role === "user" &&
+            typeof message.content === "string" &&
+            message.content.startsWith("OLDER")
               ? [
                   {
                     type: "image" as const,
@@ -2654,7 +2716,9 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       ...input.hostCapabilities,
       prepareContextMedia: async ({ message }) => ({
         images:
-          typeof message.content === "string" && message.content.startsWith("OLDER")
+          message.role === "user" &&
+          typeof message.content === "string" &&
+          message.content.startsWith("OLDER")
             ? [{ type: "image" as const, mimeType: "image/png", data: "x".repeat(700_000) }]
             : [],
       }),
@@ -2678,7 +2742,9 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     input.hostCapabilities = {
       ...input.hostCapabilities,
       prepareContextMedia: async ({ message }) =>
-        typeof message.content === "string" && message.content.startsWith("OLDER")
+        message.role === "user" &&
+        typeof message.content === "string" &&
+        message.content.startsWith("OLDER")
           ? { text: "[Image attachment]", images: [] }
           : { images: [] },
     };
@@ -2958,6 +3024,42 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(text).toContain("[Earlier attachment contents omitted to fit the model context]");
     expect(text).not.toContain("F".repeat(1_000));
     expect(text).toContain("NEWEST-TURN");
+  });
+
+  it("keeps measured occupancy inside the byte budget for multibyte history", async () => {
+    const runtime = missed(
+      [
+        { role: "user", content: `ACCENTED ${"é".repeat(10_000)}`, timestamp: 10 },
+        { role: "user", content: "NEWEST-SMALL", timestamp: 11 },
+      ],
+      12_000,
+    );
+    await runAttempt(makeInput({ contextTokenBudget: 16_000 }), runtime);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(4_000 * 4);
+    expect(text).toContain("[User]: NEWEST-SMALL");
+  });
+
+  it("keeps a tiny correction and the attachment notice after oversized history", async () => {
+    const runtime = missed([
+      { role: "user", content: `ATTACHED ${"a".repeat(120_000)}`, timestamp: 10 },
+      { role: "user", content: `${"b".repeat(120_000)} OVERSIZED`, timestamp: 11 },
+      { role: "user", content: "Use B", timestamp: 12 },
+    ]);
+    const input = makeInput({ contextTokenBudget: 1_000_000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async () => ({ text: "F".repeat(50_000), images: [] }),
+    };
+    await runAttempt(input, runtime, ["fixture"], "fixture", 40_000);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40_000);
+    const notice = "[Earlier attachment contents omitted to fit the model context]";
+    const parts = replayParts(text);
+    expect(text.split(notice)).toHaveLength(2);
+    expect(parts.filter((part) => part === "[User]: Use B")).toHaveLength(1);
+    expect(parts.findLast((part) => part !== notice)).toBe("[User]: Use B");
+    expect(text.endsWith("Current turn:\nhello")).toBe(true);
   });
 
   it("keeps a dense newest turn when sparser history ahead of it is dropped", async () => {

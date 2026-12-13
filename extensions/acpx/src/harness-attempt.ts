@@ -93,6 +93,7 @@ const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
 
 const PART_SEPARATOR = "\n\n";
 const CONTEXT_HEADER = "Conversation context before this turn:\n";
+const ACTIVE_HEADER = "Active turn context (JSON):\n";
 const HISTORY_OMITTED = "[Earlier conversation omitted to fit the prompt limit]";
 const ATTACHMENT_EXCERPT = "[Attachment excerpt: the rest was omitted to fit the prompt limit]";
 const SUMMARY_EXCERPT = "[Summary excerpt: the rest was omitted to fit the prompt limit]";
@@ -722,49 +723,10 @@ export async function runAcpHarnessAttempt(params: {
       ? `Conversation instructions:\n${built.developerInstructions}`
       : undefined;
     const currentTurn = `Current turn:\n${built.prompt}`;
-    const fixedText = [instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR);
     const inputImages = input.images ?? [];
     const windowTokens =
       input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS;
     const separatorBytes = Buffer.byteLength(PART_SEPARATOR);
-    const mediaOmittedNotice = "[Earlier attachment contents omitted to fit the model context]";
-    const noticeBytes = input.hostCapabilities.prepareContextMedia
-      ? Buffer.byteLength(mediaOmittedNotice) + separatorBytes
-      : 0;
-    const noticeTokens = input.hostCapabilities.prepareContextMedia
-      ? estimateTextTokens(`${PART_SEPARATOR}${mediaOmittedNotice}`)
-      : 0;
-    const textAllowanceBytes =
-      Math.min(
-        (windowTokens - inputImages.length * IMAGE_BLOCK_TOKENS) * 4,
-        params.promptTextLimitBytes ?? Number.POSITIVE_INFINITY,
-      ) -
-      Buffer.byteLength(fixedText) -
-      separatorBytes -
-      Buffer.byteLength(CONTEXT_HEADER);
-    const historyBytes = Math.max(0, textAllowanceBytes - noticeBytes);
-    const textAllowanceTokens = (occupiedTokens: number) =>
-      windowTokens -
-      occupiedTokens -
-      inputImages.length * IMAGE_BLOCK_TOKENS -
-      estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
-    const historyTokens = (occupiedTokens: number) =>
-      Math.max(0, textAllowanceTokens(occupiedTokens) - noticeTokens);
-    const seedUnusable =
-      (textAllowanceBytes <= 0 || textAllowanceTokens(0) <= 0) &&
-      !input.continuation &&
-      !input.pluginRuntimeRefreshMessages?.length;
-    const previous = (
-      !lastRequestId && input.hostCapabilities.prepareBoundedSeed
-        ? seedUnusable
-          ? []
-          : await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
-        : buildReplayMessages(entries, previousIndex, admission?.entryId)
-    ).filter(
-      (message) =>
-        !admission?.idempotencyKey ||
-        Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey,
-    );
     const previousAssistant = entries[previousAssistantIndex];
     const measured =
       previousAssistant?.type === "message" && previousAssistant.message.role === "assistant"
@@ -773,11 +735,90 @@ export async function runAcpHarnessAttempt(params: {
     const sameNativeContext =
       Boolean(lastRequestId) && lastRequestId === prepared.status.lastRequestId;
     const occupiedTokens = measured?.state === "available" ? measured.promptTokens : 0;
-    const replayTokens = historyTokens(occupiedTokens);
+    const promptTokenRoom = windowTokens - occupiedTokens - inputImages.length * IMAGE_BLOCK_TOKENS;
+    const promptByteRoom = Math.min(
+      promptTokenRoom * 4,
+      params.promptTextLimitBytes ?? Number.POSITIVE_INFINITY,
+    );
+    const handoff = [
+      ...(input.pluginRuntimeRefreshMessages ?? []),
+      ...(input.continuation?.messages ?? []),
+    ];
+    const seedUnusable =
+      !handoff.length &&
+      (promptByteRoom -
+        Buffer.byteLength([instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR)) -
+        separatorBytes -
+        Buffer.byteLength(CONTEXT_HEADER) <=
+        0 ||
+        promptTokenRoom -
+          estimateTextTokens(
+            `${CONTEXT_HEADER}${PART_SEPARATOR}${[instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR)}`,
+          ) <=
+          0);
+    const seeded =
+      !lastRequestId && input.hostCapabilities.prepareBoundedSeed
+        ? seedUnusable
+          ? []
+          : await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
+        : undefined;
+    const admittedKey = admission?.idempotencyKey ?? recorder?.message?.idempotencyKey;
+    const isAdmittedUser = (message: AgentMessage | undefined) =>
+      message?.role === "user" &&
+      Boolean(admittedKey) &&
+      Reflect.get(message, "idempotencyKey") === admittedKey;
+    let activeCount = 0;
+    if (seeded && handoff.length) {
+      const suffix = seeded.slice(-handoff.length);
+      if (
+        suffix.length !== handoff.length ||
+        suffix.some((message, index) => message !== handoff[index])
+      ) {
+        throw new Error("ACP seed did not return the active turn context");
+      }
+      activeCount =
+        handoff.length +
+        (input.pluginRuntimeRefreshMessages?.length &&
+        !handoff.some(isAdmittedUser) &&
+        isAdmittedUser(seeded.at(-handoff.length - 1))
+          ? 1
+          : 0);
+    }
+    const active = seeded && activeCount ? seeded.slice(-activeCount) : [];
+    const activeText = active.length ? `${ACTIVE_HEADER}${JSON.stringify(active)}` : undefined;
+    const fixedText = [instructions, activeText, currentTurn].filter(Boolean).join(PART_SEPARATOR);
+    if (
+      active.length &&
+      (Buffer.byteLength(fixedText) > promptByteRoom ||
+        estimateTextTokens(fixedText) > promptTokenRoom)
+    ) {
+      throw new Error("Active ACP turn context exceeds the prompt limit");
+    }
+    const mediaOmittedNotice = "[Earlier attachment contents omitted to fit the model context]";
+    const noticeBytes = input.hostCapabilities.prepareContextMedia
+      ? Buffer.byteLength(mediaOmittedNotice) + separatorBytes
+      : 0;
+    const noticeTokens = input.hostCapabilities.prepareContextMedia
+      ? estimateTextTokens(`${PART_SEPARATOR}${mediaOmittedNotice}`)
+      : 0;
+    const textAllowanceBytes =
+      promptByteRoom -
+      Buffer.byteLength(fixedText) -
+      separatorBytes -
+      Buffer.byteLength(CONTEXT_HEADER);
+    const historyBytes = Math.max(0, textAllowanceBytes - noticeBytes);
+    const textAllowanceTokens =
+      promptTokenRoom - estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
+    const replayTokens = Math.max(0, textAllowanceTokens - noticeTokens);
+    const previous = (
+      seeded
+        ? seeded.slice(0, seeded.length - activeCount)
+        : buildReplayMessages(entries, previousIndex, admission?.entryId)
+    ).filter((message) => !isAdmittedUser(message));
     const serializedReplay = previous.length ? serializeReplay(previous) : undefined;
     const newestText = serializedReplay?.turns.at(-1)?.text;
-    const hasNewest = (text: string | undefined) =>
-      newestText === undefined || (text !== undefined && text.endsWith(newestText));
+    const hasNewest = (candidate: string | undefined) =>
+      newestText === undefined || (candidate !== undefined && candidate.endsWith(newestText));
     const reserveReplay = serializedReplay
       ? boundReplayContext(serializedReplay, historyBytes, replayTokens)
       : undefined;
@@ -786,13 +827,14 @@ export async function runAcpHarnessAttempt(params: {
         ? boundReplayContext(
             serializedReplay,
             Math.max(0, textAllowanceBytes),
-            Math.max(0, textAllowanceTokens(occupiedTokens)),
+            Math.max(0, textAllowanceTokens),
           )
         : undefined;
-    const replay = hasNewest(fullReplay) && fullReplay !== undefined ? fullReplay : reserveReplay;
+    const replay = fullReplay !== undefined && hasNewest(fullReplay) ? fullReplay : reserveReplay;
     const promptParts = [
       instructions,
       replay === undefined ? undefined : `${CONTEXT_HEADER}${replay}`,
+      activeText,
       currentTurn,
     ].filter((part) => part !== undefined);
     const images = [...inputImages];
@@ -800,10 +842,10 @@ export async function runAcpHarnessAttempt(params: {
       previous.length > 0 &&
       input.hostCapabilities.prepareContextMedia &&
       textAllowanceBytes > 0 &&
-      textAllowanceTokens(occupiedTokens) > 0
+      textAllowanceTokens > 0
     ) {
       const mediaHeader = "Earlier attachment context:\n";
-      const historyIndex = promptParts.length - 1;
+      const historyIndex = promptParts.length - (activeText ? 2 : 1);
       const windowBytes =
         (windowTokens - occupiedTokens) * 4 -
         Buffer.byteLength(promptParts.join(PART_SEPARATOR)) -
@@ -811,7 +853,7 @@ export async function runAcpHarnessAttempt(params: {
       let remainingBytes = Math.max(0, windowBytes - noticeBytes);
       const reservedWindowBytes = Math.max(0, windowBytes) - remainingBytes;
       const reservedTextBytes = Math.max(0, textAllowanceBytes) - historyBytes;
-      const reservedTokens = Math.max(0, textAllowanceTokens(occupiedTokens)) - replayTokens;
+      const reservedTokens = Math.max(0, textAllowanceTokens) - replayTokens;
       let textBytes = historyBytes - (replay ? Buffer.byteLength(replay) : 0);
       let remainingTokens = replayTokens - (replay === undefined ? 0 : estimateTextTokens(replay));
       let mediaOmitted = false;
@@ -879,8 +921,9 @@ export async function runAcpHarnessAttempt(params: {
         textBytes + reservedTextBytes >= noticeBytes &&
         remainingTokens + reservedTokens >= noticeTokens;
       const replayHasNewest = hasNewest(replay);
+      const noticeWanted = mediaOmitted && noticeFits();
       let noticeIndex = historyIndex;
-      if (serializedReplay && !(mediaOmitted && noticeFits() && replayHasNewest)) {
+      if (serializedReplay && !(replayHasNewest && noticeWanted)) {
         const replaySize = replay === undefined ? 0 : Buffer.byteLength(replay);
         const replayCost = replay === undefined ? 0 : estimateTextTokens(replay);
         const frameBytes =
@@ -896,9 +939,8 @@ export async function runAcpHarnessAttempt(params: {
         );
         if (
           reclaimed !== undefined &&
-          (hasNewest(reclaimed) !== replayHasNewest
-            ? hasNewest(reclaimed)
-            : Buffer.byteLength(reclaimed) > replaySize)
+          ((!replayHasNewest && hasNewest(reclaimed)) ||
+            (!noticeWanted && Buffer.byteLength(reclaimed) > replaySize))
         ) {
           promptParts.splice(
             replay === undefined ? historyIndex : historyIndex - 1,
