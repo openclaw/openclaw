@@ -116,7 +116,6 @@ export function invalidateSessionEntryCaches(databaseIdentity: string): void {
   );
 }
 
-/** Retire all facts in a failed installation, including pending older worker receipts. */
 function invalidateSessionEntryPublication(
   database: SessionEntryCacheDatabase,
   sessionKey: string,
@@ -128,7 +127,6 @@ function invalidateSessionEntryPublication(
   publishRetainedSessionEntryChange(database, sessionKey, undefined, undefined, false);
 }
 
-/** A committed metadata-only worker write invalidates caches without changing retained identity. */
 export function publishSessionEntryWorkerMetadataInvalidation(params: {
   agentId: string;
   storePath: string;
@@ -167,7 +165,6 @@ function creationMatchesDatabase(creation: CreationRecord, database: SessionEntr
         findOpenClawAgentDatabaseIdentity(database)?.identity === creation.source.databaseIdentity;
 }
 
-/** Canonical creation scopes provenance only; caller and target guards still authorize each write. */
 export async function withSessionEntryCreationPublication<T>(
   params: {
     agentId: string;
@@ -184,7 +181,6 @@ export async function withSessionEntryCreationPublication<T>(
   ),
   run: (operation: SessionEntryCreationOperation) => Promise<T>,
 ): Promise<T> {
-  // Creation must reach the replica even before its first reader or after lifecycle cleanup.
   const { ensureReplicaSubscription } = await import("./session-actor-replica.js");
   ensureReplicaSubscription();
   const operation = createSessionEntryCreationOperation();
@@ -206,7 +202,6 @@ export async function withSessionEntryCreationPublication<T>(
   }
 }
 
-/** Reenter only this operation's provenance after another owner restores its own context. */
 export function runWithSessionEntryCreationPublication<T>(
   operation: SessionEntryCreationOperation,
   run: () => Promise<T>,
@@ -222,7 +217,6 @@ export function assertSessionEntryCreationPublication(
   assertSessionEntryCreationTarget(preparedSharingChanges.operations.get(operation), target);
 }
 
-/** Only the actual inserted-placeholder producer supplies these known row facts. */
 export function publishSessionEntryPlaceholderInsertion(
   database: SessionEntryCacheDatabase & { path: string },
   params: { sessionKey: string; sessionId: string },
@@ -273,20 +267,17 @@ export function publishSessionEntryPlaceholderInsertion(
   });
 }
 
-/** Install a committed field from either a native transaction or a worker receipt. */
 export function commitSessionSharingFieldChange(
   database: SessionEntryCacheDatabase | string,
   sessionKey: string,
   change: Extract<SessionRowFacts, { kind: "member" | "owner" | "category" }>,
 ): void {
-  // A newer write invalidates a delayed cache receipt; the next read reloads it.
   recordCommittedSessionMetadataPublication(database, sessionKey, change);
   for (const read of retainedSharingReads(database, sessionKey) ?? []) {
     if (read.acquisition) {
       if (change.kind === "member") {
         recordAcquiringSessionMember(read.acquisition, change);
       } else {
-        // A pending worker snapshot cannot establish which field assignment it read.
         recordAcquiringSessionEntry(read.acquisition, undefined, undefined);
       }
     } else if (read.facts) {
@@ -322,7 +313,6 @@ export function publishSessionSharingMemberChange(
   publishSessionSharingFieldChange(database, sessionKey, member);
   emitPreparedSessionSharingChange(database, sessionKey, agentId, member);
 }
-/** Publish sharing state before the listing projection and its public change event. */
 export function publishSessionSharingEntryChange(
   database: SessionEntryCacheDatabase & { path: string },
   update: {

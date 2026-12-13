@@ -12,6 +12,8 @@ export function splitMediaFromOutput(
     extractMediaDirectives?: boolean;
     preserveTrailingWhitespace?: boolean;
     markdownImageAllowlist?: readonly string[];
+    /** Keeps selected file links, including any nested image, as authored text. */
+    keepFileLink?: (destination: string) => boolean;
     /** Observes accepted audio directives after media extraction. */
     onAudioDirective?: () => void;
   } = {},
@@ -34,6 +36,7 @@ export function splitMediaFromOutput(
                     end: link.end,
                     destination: link.destination,
                     fileLink: true as const,
+                    keep: options.keepFileLink?.(link.destination) === true,
                   }))
                 : []),
             ].toSorted((left, right) => left.start - right.start);

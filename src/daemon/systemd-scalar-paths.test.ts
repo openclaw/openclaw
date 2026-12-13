@@ -21,14 +21,12 @@ vi.mock(import("./systemd-exec.js"), async (importOriginal) => ({
   ...(await importOriginal()),
   execBusctlUser,
 }));
-// Manager responses below are fixtures, independent of the host user-manager transport.
 vi.mock("./systemd-user-transport.js", () => ({
   resolveSystemdUserTransport: vi.fn(async () => undefined),
 }));
 
 const programArguments = ["/usr/bin/openclaw", "gateway", "run"];
 
-// These are Linux unit contracts using POSIX filenames, including characters Windows cannot create.
 describe.skipIf(process.platform === "win32")("systemd scalar paths", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   let home: string;
@@ -85,7 +83,6 @@ describe.skipIf(process.platform === "win32")("systemd scalar paths", () => {
     const prefix = `${directive}=`;
     const entries = splitSystemdLogicalLines(unit).filter((line) => line.startsWith(prefix));
     expect(entries).toHaveLength(1);
-    // Scalar directives do not unquote words. Strip only systemd's surrounding syntax whitespace.
     return entries
       .join("")
       .slice(prefix.length)
@@ -116,7 +113,6 @@ describe.skipIf(process.platform === "win32")("systemd scalar paths", () => {
     const nativePath = encoded.replaceAll("%%", "%");
     expect(nativePath.startsWith(`${home}/`)).toBe(true);
     expect(path.relative(home, nativePath).split(path.sep)).not.toContain("..");
-    // Accept equivalent native directory spellings (for example a trailing /.) without prescribing one.
     await expect(fs.realpath(nativePath)).resolves.toBe(workingDirectory);
     const command = await readCommand();
     expect(command?.workingDirectory).toBe(workingDirectory);
@@ -182,7 +178,6 @@ describe.skipIf(process.platform === "win32")("systemd scalar paths", () => {
       const encoded = scalarValue(unit, "EnvironmentFile");
       expect(encoded.startsWith("-/")).toBe(true);
       expect(encoded.replaceAll("%%", "")).not.toContain("%");
-      // Independently check native-compatible literal selection, allowing either glob escape spelling.
       const matcher = new Minimatch(encoded.slice(1).replaceAll("%%", "%"), {
         nobrace: true,
         noext: true,

@@ -388,37 +388,7 @@ describe("snapshot write serialization and scheduling", () => {
     },
   );
 
-  it("coalesces repeated flushes behind one active database write", async () => {
-    const database = await openSessionSnapshotDatabase();
-    const held = createDeferred<IDBDatabase | null>();
-    const opening = vi
-      .spyOn(snapshotDatabase, "openSessionSnapshotDatabase")
-      .mockReturnValueOnce(held.promise);
-    writeSnapshotFixture(store, sessionKey, snapshot());
-    const first = store.flush();
-    await vi.waitFor(() => expect(opening).toHaveBeenCalledOnce());
-    const values = Array.from({ length: 60 }, (_, index) => ({
-      ...snapshot(),
-      messages: [`revision-${index}`],
-    }));
-    const stringify = vi.spyOn(JSON, "stringify");
-    const flushes = values.map((value) => {
-      writeSnapshotFixture(store, sessionKey, value);
-      return store.flush();
-    });
-    try {
-      expect(
-        stringify.mock.calls.filter(([value]) => values.includes(value as (typeof values)[number])),
-      ).toHaveLength(0);
-    } finally {
-      stringify.mockRestore();
-      held.resolve(database);
-      await Promise.all([first, ...flushes]);
-    }
-    expect(await store.read(sessionKey)).toEqual(values.at(-1));
-  });
-
-  it("keeps whenIdle pending until a successor write settles", async () => {
+  it("coalesces repeated flushes and keeps whenIdle pending through the successor write", async () => {
     const firstDatabase = await openSessionSnapshotDatabase();
     const nextDatabase = await openSessionSnapshotDatabase();
     const firstOpening = createDeferred<IDBDatabase | null>();
@@ -434,20 +404,30 @@ describe("snapshot write serialization and scheduling", () => {
     const idle = store.whenIdle().then(() => {
       idleSettled = true;
     });
-    const latest = { ...snapshot(), messages: ["successor"] };
-    writeSnapshotFixture(store, sessionKey, latest);
-    const next = store.flush();
+    const values = Array.from({ length: 60 }, (_, index) => ({
+      ...snapshot(),
+      messages: [`revision-${index}`],
+    }));
+    const stringify = vi.spyOn(JSON, "stringify");
+    const flushes = values.map((value) => {
+      writeSnapshotFixture(store, sessionKey, value);
+      return store.flush();
+    });
     try {
+      expect(
+        stringify.mock.calls.filter(([value]) => values.includes(value as (typeof values)[number])),
+      ).toHaveLength(0);
       firstOpening.resolve(firstDatabase);
       await vi.waitFor(() => expect(opening).toHaveBeenCalledTimes(2));
       expect(idleSettled).toBe(false);
       nextOpening.resolve(nextDatabase);
       await idle;
-      expect(await store.read(sessionKey)).toEqual(latest);
+      expect(await store.read(sessionKey)).toEqual(values.at(-1));
     } finally {
+      stringify.mockRestore();
       firstOpening.resolve(firstDatabase);
       nextOpening.resolve(nextDatabase);
-      await Promise.all([first, next, idle]);
+      await Promise.all([first, ...flushes, idle]);
     }
   });
 

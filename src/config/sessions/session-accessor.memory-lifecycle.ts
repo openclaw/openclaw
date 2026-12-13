@@ -27,7 +27,6 @@ export function resetMemorySessionEntryLifecycle(
     {
       authority,
       lifetime: { assertCurrent, assertReadable: assertCurrent },
-      // The reset API also creates its replacement when the prior entry is absent.
       create: true,
     },
     async (memory) => {

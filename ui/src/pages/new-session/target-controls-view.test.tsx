@@ -6,15 +6,12 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { CatalogBar } from "./catalog-target-view.tsx";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { createNewSessionRouteData } from "./location.test-support.ts";
 import type { NewSessionRouteData } from "./location.ts";
 import { NewSessionPlaceControls } from "./target-controls-view.tsx";
 
-afterEach(() => {
-  localStorage.clear();
-  sessionStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 it("retains catalog retry readiness through coalesced requests and host completion", async () => {
   const first = createDeferred();
