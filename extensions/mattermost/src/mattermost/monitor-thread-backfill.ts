@@ -1,3 +1,4 @@
+import { channelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
@@ -166,15 +167,19 @@ export function createMattermostThreadBackfill(params: {
       ),
     );
     signal.throwIfAborted();
+    const edits = turn.kind === "direct" ? undefined : channelHistoryEdits(monitor, turn.channelId);
     return candidates
       .filter((post) => allowed.get(post.user_id!))
       .toSorted((a, b) => a.create_at! - b.create_at! || a.id.localeCompare(b.id))
-      .map((post) => ({
-        sender: names.get(post.user_id!) ?? post.user_id!,
-        body: post.message?.trim() || "[attachment]",
-        timestamp: post.create_at!,
-        messageId: post.id,
-      }));
+      .map((post) => {
+        const entry = {
+          sender: names.get(post.user_id!) ?? post.user_id!,
+          body: post.message?.trim() || "[attachment]",
+          timestamp: post.create_at!,
+          messageId: post.id,
+        };
+        return edits?.track(entry, post.user_id!) ?? entry;
+      });
   };
 
   return async (turn: ThreadTurn): Promise<BackfillResult> => {

@@ -1509,7 +1509,12 @@ describe("runReplyAgent active steering", () => {
       ...(kind === "history"
         ? {
             InboundHistory: buildInboundHistoryFromEntries({
-              entries: [edits.track({ ...entry, messageId: "1" }, "ada")],
+              entries: [
+                edits.track({ ...entry, messageId: "2" }, "ada", [
+                  { messageId: "1", body: entry.body },
+                  { messageId: "2", body: "Dock 3" },
+                ]),
+              ],
               limit: 1,
             }),
           }
@@ -1543,7 +1548,7 @@ describe("runReplyAgent active steering", () => {
       await expect(run()).resolves.toBeUndefined();
 
       expect(state.backendQueueMessageMock).toHaveBeenCalledOnce();
-      expect(submitted).toContain("Ada: Friday");
+      expect(submitted).toContain(kind === "history" ? "Ada: Friday Dock 3" : "Ada: Friday");
       expect(submitted).not.toContain("Thursday");
       expect(state.beforeAgentReplyRunMock).not.toHaveBeenCalled();
       expect(parkedSteer.fallback).toHaveBeenCalledOnce();
@@ -1553,7 +1558,11 @@ describe("runReplyAgent active steering", () => {
       expect(onAdopted).toHaveBeenCalledOnce();
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
       expect(state.runEmbeddedAgentMock.mock.calls[0]?.[0]).toMatchObject({
-        currentInboundContext: { text: expect.stringContaining("Ada: Saturday") },
+        currentInboundContext: {
+          text: expect.stringContaining(
+            kind === "history" ? "Ada: Saturday Dock 3" : "Ada: Saturday",
+          ),
+        },
       });
     } finally {
       active.complete();

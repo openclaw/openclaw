@@ -17,6 +17,7 @@ import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { prepareMatrixReplyPayload } from "../../outbound.js";
+import { resolveMatrixReplacementContent } from "../media-text.js";
 import { isPollEventType } from "../poll-types.js";
 import type { LocationMessageEventContent } from "../sdk.js";
 import { RelationType } from "../send/types.js";
@@ -144,21 +145,25 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         const relates = asOptionalRecord(locationContent["m.relates_to"]);
         let replacedEventId: string | undefined;
         let current = locationContent;
-        if (relates?.rel_type === RelationType.Replace) {
-          const replacement = asOptionalRecord(locationContent["m.new_content"]);
+        const bundled = hasBundledMatrixReplacementRelation(event);
+        if (bundled || relates?.rel_type === RelationType.Replace) {
+          const target = bundled ? event.event_id : relates?.event_id;
+          const replacement = bundled
+            ? resolveMatrixReplacementContent(event)
+            : asOptionalRecord(locationContent["m.new_content"]);
           if (
             historyLimit <= 0 ||
             eventType !== EventType.RoomMessage ||
             event.state_key !== undefined ||
-            typeof relates.event_id !== "string" ||
-            !relates.event_id.trim() ||
+            typeof target !== "string" ||
+            !target.trim() ||
             typeof replacement?.body !== "string" ||
             (replacement.formatted_body !== undefined &&
               typeof replacement.formatted_body !== "string")
           ) {
             return undefined;
           }
-          replacedEventId = relates.event_id;
+          replacedEventId = target;
           current = replacement;
         }
         const content = resolveMatrixCurrentContent(current);
@@ -179,9 +184,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
           content,
         });
 
-        if (hasBundledMatrixReplacementRelation(event)) {
-          return undefined;
-        }
         const directMessage = await directTracker.isDirectMessage({
           roomId,
           senderId,

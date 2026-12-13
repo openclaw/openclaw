@@ -12,23 +12,37 @@ const released = new FinalizationRegistry<{ readers: Readers; key: string; ref: 
 );
 
 export function channelHistoryEdits(owner: object, scope: string) {
-  return {
-    track<T extends Row>(entry: T, senderId: string | undefined): T {
-      const id = entry.messageId ?? entry.message_id;
-      if (!id || !senderId || !scope) {
-        return entry;
+  function track<T extends Row>(entry: T, senderId: string | undefined, parts?: readonly Row[]): T {
+    if (parts?.length) {
+      for (const part of parts) {
+        track(part, senderId);
       }
-      const readers = owners.get(owner) ?? new Map<string, Set<WeakRef<Row>>>();
-      owners.set(owner, readers);
-      const key = JSON.stringify([scope, id, senderId]);
-      const rows = readers.get(key) ?? new Set<WeakRef<Row>>();
-      readers.set(key, rows);
-      const ref = new WeakRef(entry);
-      rows.add(ref);
-      released.register(entry, { readers, key, ref });
-      Object.defineProperty(entry, source, { value: () => entry.body });
+      const read = () =>
+        parts
+          .map((part) => part.body)
+          .filter(Boolean)
+          .join("\n");
+      Object.defineProperty(entry, "body", { get: read });
+      Object.defineProperty(entry, source, { value: read });
       return entry;
-    },
+    }
+    const id = entry.messageId ?? entry.message_id;
+    if (!id || !senderId || !scope) {
+      return entry;
+    }
+    const readers = owners.get(owner) ?? new Map<string, Set<WeakRef<Row>>>();
+    owners.set(owner, readers);
+    const key = JSON.stringify([scope, id, senderId]);
+    const rows = readers.get(key) ?? new Set<WeakRef<Row>>();
+    readers.set(key, rows);
+    const ref = new WeakRef(entry);
+    rows.add(ref);
+    released.register(entry, { readers, key, ref });
+    Object.defineProperty(entry, source, { value: () => entry.body });
+    return entry;
+  }
+  return {
+    track,
     edit(messageId: string | undefined, senderId: string | undefined, body: string): boolean {
       const rows = owners.get(owner)?.get(JSON.stringify([scope, messageId, senderId]));
       let changed = false;

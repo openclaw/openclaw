@@ -22,7 +22,7 @@ import {
 } from "./monitor-ingress.js";
 import { registerMattermostInteractions } from "./monitor-interactions.js";
 import { createMattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
-import { createMattermostPostHandler } from "./monitor-posts.js";
+import { createMattermostPostHandler, editMattermostPostHistory } from "./monitor-posts.js";
 import { createMattermostReactionHandler } from "./monitor-reactions.js";
 import { createMattermostMonitorResources } from "./monitor-resources.js";
 import { registerMattermostMonitorSlashCommands } from "./monitor-slash.js";
@@ -278,7 +278,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
               mergedPost,
               last.payload,
               admissionLifecycle,
-              entries.length > 1 ? entries.map((entry) => entry.post.id) : undefined,
+              entries.map((entry) => entry.post),
             );
           }
           if (shutdown.signal.aborted || admissionLifecycle.abortSignal.aborted) {
@@ -335,6 +335,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     nextSeq: () => sequence++,
     getBotUpdateAt: async () => (await fetchMattermostMe(client)).update_at ?? 0,
     onPosted: ingress.receive,
+    onPostEdited: (payload) => editMattermostPostHistory(monitor, payload),
     onReaction: handleReactionEvent,
   });
 

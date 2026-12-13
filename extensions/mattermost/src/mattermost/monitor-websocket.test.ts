@@ -245,7 +245,8 @@ it("dispatches reaction events to the reaction handler", async () => {
 it("hands posted envelopes to ingress raw without duplicate decoding", async () => {
   const socket = new FakeWebSocket();
   const onPosted = vi.fn(async () => {});
-  const connectOnce = createConnection(socket, { onPosted });
+  const onPostEdited = vi.fn();
+  const connectOnce = createConnection(socket, { onPosted, onPostEdited });
   const post = { id: "post-raw", channel_id: "channel-raw", unexpected_transport_field: true };
   const raw = postEnvelope(post);
   const frame = Buffer.from(raw);
@@ -257,6 +258,7 @@ it("hands posted envelopes to ingress raw without duplicate decoding", async () 
     queueMicrotask(resolve);
   });
   expect(onPosted).not.toHaveBeenCalled();
+  expect(onPostEdited).toHaveBeenCalledWith(expect.objectContaining({ event: "post_edited" }));
   socket.emit("message", frame);
   await vi.waitFor(() => expect(onPosted).toHaveBeenCalledTimes(1));
   await closeConnection(socket, connected);

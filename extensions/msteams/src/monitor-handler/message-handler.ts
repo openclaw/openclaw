@@ -89,7 +89,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
   const resolveDebounceMs = () =>
     core.channel.debounce.resolveInboundDebounceMs({ cfg: readConfig(), channel: "msteams" });
 
-  const handleTeamsMessageNow = async (params: MSTeamsDebounceEntry) => {
+  const handleTeamsMessageNow = async (
+    params: MSTeamsDebounceEntry,
+    batch?: readonly MSTeamsDebounceEntry[],
+  ) => {
     const facts = assembleMSTeamsInboundFacts(params);
     const {
       context,
@@ -324,6 +327,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
                 messageId: activity.id,
               },
               senderId,
+              batch?.map((part) => ({ messageId: part.context.activity.id, body: part.text })),
             ),
           });
         }
@@ -673,16 +677,19 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
                   .join("\n");
                 const wasMentioned = entries.some((entry) => entry.wasMentioned);
                 const implicitMentionKinds = entries.flatMap((entry) => entry.implicitMentionKinds);
-                await handleTeamsMessageNow({
-                  context: last.context,
-                  rawText: combinedRawText,
-                  text: combinedText,
-                  commandSource: combinedCommandSource,
-                  attachments: [],
-                  wasMentioned,
-                  implicitMentionKinds,
-                  turnAdoptionLifecycle: admissionLifecycle,
-                });
+                await handleTeamsMessageNow(
+                  {
+                    context: last.context,
+                    rawText: combinedRawText,
+                    text: combinedText,
+                    commandSource: combinedCommandSource,
+                    attachments: [],
+                    wasMentioned,
+                    implicitMentionKinds,
+                    turnAdoptionLifecycle: admissionLifecycle,
+                  },
+                  entries,
+                );
               }
             }
             await settle();
