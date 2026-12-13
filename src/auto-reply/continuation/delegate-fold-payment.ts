@@ -53,6 +53,7 @@ export type ContinuationFoldPayment = {
 export type ContinuationFoldChargeTarget = {
   sessionId: string;
   chainId?: string;
+  lifecycleRevision?: string;
 };
 
 export type ContinuationFoldChargeRefusalReason =
@@ -99,11 +100,15 @@ export function continuationFoldReceiptId(params: {
   cohortId: string;
   sessionId: string;
   chainId?: string;
+  lifecycleRevision?: string;
   amount: number;
 }): string {
+  const revSuffix = params.lifecycleRevision ? `\0${params.lifecycleRevision}` : "";
   const binding = crypto
     .createHash("sha256")
-    .update(`${params.sessionId}\0${params.chainId ?? ""}\0${params.cohortId}\0${params.amount}`)
+    .update(
+      `${params.sessionId}\0${params.chainId ?? ""}${revSuffix}\0${params.cohortId}\0${params.amount}`,
+    )
     .digest("hex")
     .slice(0, 24);
   return `${params.cohortId}#${binding}`;
@@ -157,14 +162,15 @@ function effectiveReceiptChainId(
 }
 
 function targetMatchesEntry(
-  entry: Pick<SessionEntry, "sessionId" | "continuationChainId">,
+  entry: Pick<SessionEntry, "sessionId" | "continuationChainId" | "lifecycleRevision">,
   expectedTarget: ContinuationFoldChargeTarget,
   cohortIds?: readonly string[],
 ): boolean {
   if (
     !entry.sessionId ||
     !expectedTarget.sessionId ||
-    entry.sessionId !== expectedTarget.sessionId
+    entry.sessionId !== expectedTarget.sessionId ||
+    (entry.lifecycleRevision ?? undefined) !== (expectedTarget.lifecycleRevision ?? undefined)
   ) {
     return false;
   }
@@ -183,7 +189,7 @@ type ReceiptMatch = "exact" | "conflicting" | "absent";
 
 function classifyReceipt(
   receipts: readonly string[],
-  entry: Pick<SessionEntry, "sessionId" | "continuationChainId">,
+  entry: Pick<SessionEntry, "sessionId" | "continuationChainId" | "lifecycleRevision">,
   cohort: Pick<ContinuationFoldCohort, "cohortId" | "amount">,
   targetChainId?: string,
 ): ReceiptMatch {
@@ -191,6 +197,7 @@ function classifyReceipt(
     cohortId: cohort.cohortId,
     sessionId: entry.sessionId,
     chainId: effectiveReceiptChainId(entry, cohort.cohortId, targetChainId),
+    ...(entry.lifecycleRevision ? { lifecycleRevision: entry.lifecycleRevision } : {}),
     amount: cohort.amount,
   });
   if (receipts.includes(exact)) {
@@ -262,6 +269,7 @@ export async function chargeContinuationChainFold(
             cohort.cohortId,
             options?.expectedTarget?.chainId,
           ),
+          ...(current.lifecycleRevision ? { lifecycleRevision: current.lifecycleRevision } : {}),
           amount: cohort.amount,
         });
       const conflicting: Pick<ContinuationFoldCohort, "cohortId" | "amount">[] = [];
@@ -325,13 +333,16 @@ function receiptVerdict(
   ) {
     return "ambiguous";
   }
-  // Validate exact session AND chain identity BEFORE accepting any receipt.
+  // Validate exact session, chain, AND lifecycle incarnation BEFORE accepting any receipt.
   if (
     !targetMatchesEntry(
       entry,
       {
         sessionId: cohort.targetSessionId,
         chainId: cohort.targetChainId,
+        ...(cohort.targetLifecycleRevision
+          ? { lifecycleRevision: cohort.targetLifecycleRevision }
+          : {}),
       },
       [cohort.cohortId],
     )
@@ -457,6 +468,9 @@ export async function payContinuationFoldCohorts(params: {
   const targetChainId = params.expectedTarget
     ? params.expectedTarget.chainId
     : currentEntry?.continuationChainId;
+  const targetLifecycleRevision = params.expectedTarget
+    ? params.expectedTarget.lifecycleRevision
+    : currentEntry?.lifecycleRevision;
   const payer = crypto.randomUUID();
   payersInFlight.add(payer);
   try {
@@ -466,6 +480,7 @@ export async function payContinuationFoldCohorts(params: {
       currentEntry,
       targetSessionId,
       targetChainId,
+      targetLifecycleRevision,
     });
   } finally {
     payersInFlight.delete(payer);
@@ -481,8 +496,9 @@ async function payClaimedCohorts(params: {
   currentEntry: SessionEntry | undefined;
   targetSessionId: string | undefined;
   targetChainId: string | undefined;
+  targetLifecycleRevision: string | undefined;
 }): Promise<ContinuationFoldPayment> {
-  const { scope, payer, targetSessionId, targetChainId } = params;
+  const { scope, payer, targetSessionId, targetChainId, targetLifecycleRevision } = params;
   let sampledEntry = params.currentEntry;
   const { claimed: cohorts, skipped } = await claimContinuationFoldPayment({
     ownerSessionKey: scope.sessionKey,
@@ -492,6 +508,7 @@ async function payClaimedCohorts(params: {
     payer,
     ...(targetSessionId ? { targetSessionId } : {}),
     ...(targetChainId ? { targetChainId } : {}),
+    ...(targetLifecycleRevision ? { targetLifecycleRevision } : {}),
     now: Date.now(),
   });
   // If another payer committed AND settled a cohort between our entry read and claim, re-read
@@ -508,6 +525,9 @@ async function payClaimedCohorts(params: {
           {
             sessionId: cohort.targetSessionId,
             chainId: cohort.targetChainId,
+            ...(cohort.targetLifecycleRevision
+              ? { lifecycleRevision: cohort.targetLifecycleRevision }
+              : {}),
           },
           [cohort.cohortId],
         ) &&
@@ -531,7 +551,11 @@ async function payClaimedCohorts(params: {
       entry &&
       targetSessionId &&
       targetChainId &&
-      targetMatchesEntry(entry, { sessionId: targetSessionId, chainId: targetChainId }),
+      targetMatchesEntry(entry, {
+        sessionId: targetSessionId,
+        chainId: targetChainId,
+        ...(targetLifecycleRevision ? { lifecycleRevision: targetLifecycleRevision } : {}),
+      }),
     );
   const committedFrom = (entry: SessionEntry | undefined) =>
     entryMatchesTarget(entry) ? (entry?.continuationChainTokens ?? 0) : undefined;
@@ -545,6 +569,9 @@ async function payClaimedCohorts(params: {
         {
           sessionId: cohort.targetSessionId,
           chainId: cohort.targetChainId,
+          ...(cohort.targetLifecycleRevision
+            ? { lifecycleRevision: cohort.targetLifecycleRevision }
+            : {}),
         },
         [cohort.cohortId],
       ) &&
@@ -583,15 +610,17 @@ async function payClaimedCohorts(params: {
       : NO_PAYMENT;
   }
   logUncertainCharges(cohorts);
-  // Group claimed cohorts by their bound `(targetSessionId, targetChainId)`. A cohort missing
-  // EITHER sessionId or chainId is NEVER charged (it goes straight to decideFromEntry -> held).
+  // Group claimed cohorts by their bound `(targetSessionId, targetChainId, targetLifecycleRevision)`.
+  // A cohort missing EITHER sessionId or chainId is NEVER charged (it goes straight to decideFromEntry -> held).
   const byTarget = new Map<
     string,
     { target?: ContinuationFoldChargeTarget; list: ContinuationFoldCohort[] }
   >();
   for (const cohort of cohorts) {
     const bound = Boolean(cohort.targetSessionId && cohort.targetChainId);
-    const key = bound ? `${cohort.targetSessionId}\0${cohort.targetChainId}` : "";
+    const key = bound
+      ? `${cohort.targetSessionId}\0${cohort.targetChainId}\0${cohort.targetLifecycleRevision ?? ""}`
+      : "";
     const existing = byTarget.get(key);
     if (existing) {
       existing.list.push(cohort);
@@ -602,6 +631,9 @@ async function payClaimedCohorts(params: {
               target: {
                 sessionId: cohort.targetSessionId,
                 chainId: cohort.targetChainId,
+                ...(cohort.targetLifecycleRevision
+                  ? { lifecycleRevision: cohort.targetLifecycleRevision }
+                  : {}),
               },
             }
           : {}),

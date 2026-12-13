@@ -670,13 +670,14 @@ export async function annotateQueuedDelegatesChainTokensFold(
   chainTokensFold: number,
   cutoff: QueuedDelegateCutoff,
   cohortId: string,
-  target?: { sessionId?: string; chainId?: string },
+  target?: { sessionId?: string; chainId?: string; lifecycleRevision?: string },
 ): Promise<readonly string[]> {
   if (!(chainTokensFold > 0)) {
     return [];
   }
   let targetSessionId = target?.sessionId;
   let targetChainId = target?.chainId;
+  let targetLifecycleRevision = target?.lifecycleRevision;
   if (targetSessionId === undefined) {
     try {
       const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
@@ -690,6 +691,7 @@ export async function annotateQueuedDelegatesChainTokensFold(
       });
       targetSessionId = currentEntry?.sessionId;
       targetChainId = currentEntry?.continuationChainId;
+      targetLifecycleRevision = currentEntry?.lifecycleRevision;
     } catch {
       // Best-effort target capture; callers with an already-loaded entry pass `target`.
     }
@@ -707,6 +709,7 @@ export async function annotateQueuedDelegatesChainTokensFold(
     })),
     ...(targetSessionId !== undefined ? { targetSessionId } : {}),
     ...(targetChainId !== undefined ? { targetChainId } : {}),
+    ...(targetLifecycleRevision !== undefined ? { targetLifecycleRevision } : {}),
     now: Date.now(),
   });
   return result.outcome === "minted" ? result.annotatedRecordIds : [];

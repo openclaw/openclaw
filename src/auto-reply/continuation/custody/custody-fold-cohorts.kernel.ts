@@ -98,6 +98,7 @@ type CohortRow = {
   payer: string | null;
   target_session_id: string | null;
   target_chain_id: string | null;
+  target_lifecycle_revision: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -113,6 +114,9 @@ function decodeCohortRow(row: CohortRow): ContinuationFoldCohort {
     ...(row.payer !== null ? { payer: row.payer } : {}),
     ...(row.target_session_id !== null ? { targetSessionId: row.target_session_id } : {}),
     ...(row.target_chain_id !== null ? { targetChainId: row.target_chain_id } : {}),
+    ...(row.target_lifecycle_revision !== null
+      ? { targetLifecycleRevision: row.target_lifecycle_revision }
+      : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -133,7 +137,13 @@ function insertCohort(
   db: EngineConnection,
   cohort: Pick<
     ContinuationFoldCohort,
-    "cohortId" | "ownerSessionKey" | "amount" | "origin" | "targetSessionId" | "targetChainId"
+    | "cohortId"
+    | "ownerSessionKey"
+    | "amount"
+    | "origin"
+    | "targetSessionId"
+    | "targetChainId"
+    | "targetLifecycleRevision"
   > & { initialState?: "unpaid" | "held"; initialPayer?: string },
   now: number,
 ): void {
@@ -151,6 +161,7 @@ function insertCohort(
         payer: initialState === "held" ? (cohort.initialPayer ?? "witness-lookup-failed") : null,
         target_session_id: cohort.targetSessionId ?? null,
         target_chain_id: cohort.targetChainId ?? null,
+        target_lifecycle_revision: cohort.targetLifecycleRevision ?? null,
         created_at: now,
         updated_at: now,
       })
@@ -319,6 +330,9 @@ export function annotateFoldCohortInDatabase(
         origin: "event",
         ...(input.targetSessionId !== undefined ? { targetSessionId: input.targetSessionId } : {}),
         ...(input.targetChainId !== undefined ? { targetChainId: input.targetChainId } : {}),
+        ...(input.targetLifecycleRevision !== undefined
+          ? { targetLifecycleRevision: input.targetLifecycleRevision }
+          : {}),
         ...(input.initialState !== undefined ? { initialState: input.initialState } : {}),
         ...(input.initialPayer !== undefined ? { initialPayer: input.initialPayer } : {}),
       },
@@ -337,6 +351,9 @@ export function annotateFoldCohortInDatabase(
             : {}),
           ...(input.requesterCohort.targetChainId !== undefined
             ? { targetChainId: input.requesterCohort.targetChainId }
+            : {}),
+          ...(input.requesterCohort.targetLifecycleRevision !== undefined
+            ? { targetLifecycleRevision: input.requesterCohort.targetLifecycleRevision }
             : {}),
         },
         input.now,
@@ -415,6 +432,12 @@ export function claimFoldPaymentInDatabase(
         : cohort.targetSessionId !== undefined
           ? cohort.targetChainId
           : input.targetChainId;
+    const boundTargetLifecycleRevision =
+      cohort.origin === "event"
+        ? cohort.targetLifecycleRevision
+        : cohort.targetSessionId !== undefined
+          ? cohort.targetLifecycleRevision
+          : input.targetLifecycleRevision;
     executeSqliteQuerySync(
       db,
       custodyDb(db)
@@ -424,6 +447,7 @@ export function claimFoldPaymentInDatabase(
           payer: input.payer,
           target_session_id: boundTargetSessionId ?? null,
           target_chain_id: boundTargetChainId ?? null,
+          target_lifecycle_revision: boundTargetLifecycleRevision ?? null,
           updated_at: input.now,
         })
         .where("cohort_id", "=", cohortId)
@@ -452,6 +476,9 @@ export function claimFoldPaymentInDatabase(
       payer: input.payer,
       ...(boundTargetSessionId !== undefined ? { targetSessionId: boundTargetSessionId } : {}),
       ...(boundTargetChainId !== undefined ? { targetChainId: boundTargetChainId } : {}),
+      ...(boundTargetLifecycleRevision !== undefined
+        ? { targetLifecycleRevision: boundTargetLifecycleRevision }
+        : {}),
       updatedAt: input.now,
       olderBuildCopies,
     });
@@ -673,11 +700,15 @@ export function listFoldCohortsInDatabase(
   }
   if (query.staleUnpaidOnly) {
     // Hold unpaid cohorts whose carriers all went stale under an older writer, AND any unpaid
-    // requester cohort whose paired child cohort ended `held`.
+    // requester cohort whose paired child cohort ended `held` OR is absent (e.g. an orphaned
+    // prior-format R7 requester cohort whose digest cannot be paired to a durable child debit).
     return rows.filter((cohort) => {
       const childId = pairedChildCohortId(cohort.cohortId);
-      if (childId !== undefined && readCohort(db, childId)?.state === "held") {
-        return true;
+      if (childId !== undefined) {
+        const pairedChild = readCohort(db, childId);
+        if (pairedChild === undefined || pairedChild.state === "held") {
+          return true;
+        }
       }
       return !hasLiveBoundMember(db, cohort.cohortId) && hasStaleMember(db, cohort.cohortId);
     });

@@ -36,6 +36,7 @@ export type ContinuationChainSource = {
 
 type ChainTokenEntry = ContinuationChainSource & {
   sessionId?: string;
+  lifecycleRevision?: string;
   continuationChainFoldReceipts?: string[];
   inputTokens?: number;
   outputTokens?: number;
@@ -133,6 +134,29 @@ export async function prepareSubagentContinuationAccounting(params: {
     const accumulatedChildTokens =
       (typeof childEntry?.inputTokens === "number" ? childEntry.inputTokens : 0) +
       (typeof childEntry?.outputTokens === "number" ? childEntry.outputTokens : 0);
+    if (
+      accumulatedChildTokens === 0 &&
+      !(params.childSessionIdentity?.sessionId && params.childSessionIdentity.continuationChainId)
+    ) {
+      // Even when a rewind cleared usage to 0, a replay with no durable child identity must
+      // atomically hold any existing unpaid cohort + paired requester cohort.
+      const cohortId = continuationFoldEventCohortId(params.childSessionKey, params.childRunId);
+      const reqCohortId = continuationFoldRequesterCohortId(
+        params.childSessionKey,
+        params.childRunId,
+      );
+      try {
+        await releaseContinuationFoldPayment({
+          cohortIds: [cohortId, reqCohortId],
+          from: "unpaid",
+          to: "held",
+          payer: "missing-child-identity",
+          now: Date.now(),
+        });
+      } catch {
+        // Best-effort hold when zero-usage replay lacks durable binding.
+      }
+    }
     if (accumulatedChildTokens > 0) {
       const configuredSessionStore =
         typeof params.cfg.session?.store === "string" ? params.cfg.session.store : undefined;
@@ -156,6 +180,9 @@ export async function prepareSubagentContinuationAccounting(params: {
         ? {
             sessionId: requesterEntry.sessionId,
             chainId: requesterEntry.continuationChainId || UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+            ...(requesterEntry.lifecycleRevision
+              ? { lifecycleRevision: requesterEntry.lifecycleRevision }
+              : {}),
           }
         : undefined;
       const requesterCohort = requesterTarget
@@ -164,6 +191,9 @@ export async function prepareSubagentContinuationAccounting(params: {
             ownerSessionKey: params.requesterSessionKey,
             targetSessionId: requesterTarget.sessionId,
             targetChainId: requesterTarget.chainId,
+            ...(requesterTarget.lifecycleRevision
+              ? { targetLifecycleRevision: requesterTarget.lifecycleRevision }
+              : {}),
           }
         : undefined;
 
@@ -202,13 +232,16 @@ export async function prepareSubagentContinuationAccounting(params: {
         cohortId: continuationFoldEventCohortId(params.childSessionKey, params.childRunId),
         amount: accumulatedChildTokens,
       };
-      // Original child/chain identity MUST come from the run's own durable completion record,
-      // never re-derived from the current occupant of `childSessionKey`.
+      // Original child/chain/incarnation identity MUST come from the run's own durable completion
+      // record, never re-derived from the current occupant of `childSessionKey`.
       const expectedTarget =
         params.childSessionIdentity?.sessionId && params.childSessionIdentity.continuationChainId
           ? {
               sessionId: params.childSessionIdentity.sessionId,
               chainId: params.childSessionIdentity.continuationChainId,
+              ...(params.childSessionIdentity.lifecycleRevision
+                ? { lifecycleRevision: params.childSessionIdentity.lifecycleRevision }
+                : {}),
             }
           : undefined;
       let lookupFailed = false;
@@ -259,6 +292,9 @@ export async function prepareSubagentContinuationAccounting(params: {
             records: [],
             targetSessionId: expectedTarget.sessionId,
             targetChainId: expectedTarget.chainId,
+            ...(expectedTarget.lifecycleRevision
+              ? { targetLifecycleRevision: expectedTarget.lifecycleRevision }
+              : {}),
             ...(requesterCohort ? { requesterCohort } : {}),
             now: Date.now(),
           });
@@ -274,6 +310,9 @@ export async function prepareSubagentContinuationAccounting(params: {
               cohortId: cohort.cohortId,
               sessionId: expectedTarget.sessionId,
               chainId: expectedTarget.chainId,
+              ...(expectedTarget.lifecycleRevision
+                ? { lifecycleRevision: expectedTarget.lifecycleRevision }
+                : {}),
               amount: accumulatedChildTokens,
             }),
           );
@@ -287,6 +326,9 @@ export async function prepareSubagentContinuationAccounting(params: {
               initialPayer: "witness-lookup-failed",
               targetSessionId: expectedTarget.sessionId,
               targetChainId: expectedTarget.chainId,
+              ...(expectedTarget.lifecycleRevision
+                ? { targetLifecycleRevision: expectedTarget.lifecycleRevision }
+                : {}),
               now: Date.now(),
             });
             if (holdResult.outcome === "exists" && holdResult.existingState === "paid") {
@@ -333,14 +375,18 @@ export async function prepareSubagentContinuationAccounting(params: {
               !expectedTarget?.sessionId ||
               !expectedTarget.chainId ||
               existingCohort.targetSessionId !== expectedTarget.sessionId ||
-              existingCohort.targetChainId !== expectedTarget.chainId)
+              existingCohort.targetChainId !== expectedTarget.chainId ||
+              (existingCohort.targetLifecycleRevision ?? undefined) !==
+                (expectedTarget.lifecycleRevision ?? undefined))
           ) {
             // If the original target entry ALREADY carries the exact bound receipt for
             // `existingCohort`, settle it to `paid` (and settle paired requester if any).
             const sameOriginalTarget =
               Boolean(existingCohort.targetSessionId && existingCohort.targetChainId) &&
               expectedTarget?.sessionId === existingCohort.targetSessionId &&
-              expectedTarget?.chainId === existingCohort.targetChainId;
+              expectedTarget?.chainId === existingCohort.targetChainId &&
+              (expectedTarget?.lifecycleRevision ?? undefined) ===
+                (existingCohort.targetLifecycleRevision ?? undefined);
             const hasOriginalReceipt =
               sameOriginalTarget &&
               (childEntry?.continuationChainFoldReceipts ?? []).includes(
@@ -348,6 +394,9 @@ export async function prepareSubagentContinuationAccounting(params: {
                   cohortId: existingCohort.cohortId,
                   sessionId: existingCohort.targetSessionId!,
                   chainId: existingCohort.targetChainId!,
+                  ...(existingCohort.targetLifecycleRevision
+                    ? { lifecycleRevision: existingCohort.targetLifecycleRevision }
+                    : {}),
                   amount: existingCohort.amount,
                 }),
               );
