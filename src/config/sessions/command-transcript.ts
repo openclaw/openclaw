@@ -225,14 +225,21 @@ async function runAfterActiveTurnSettles(
 /** Orders deferred Gateway exchanges per physical session: one settles before the next writes. */
 const deferredGatewayExchangeTail = new Map<string, Promise<unknown>>();
 
+function deferredGatewayExchangeKey(
+  params: CommandExchangeOwnerParams,
+  target: SessionTarget | undefined,
+): string {
+  return target
+    ? `${target.storeScope}\u0000${target.sessionKey}\u0000${target.agentId ?? ""}`
+    : `${params.storePath ?? ""}\u0000${params.sessionKey.trim()}`;
+}
+
 export function deferGatewayTranscriptAppendAfterActiveTurn(
   params: DeferredTranscriptRunParams,
   append: () => Promise<unknown>,
 ): void {
   const target = resolveExchangeTarget(params);
-  const queueKey = target
-    ? `${target.storeScope}\u0000${target.sessionKey}\u0000${target.agentId ?? ""}`
-    : `${params.storePath ?? ""}\u0000${params.sessionKey.trim()}`;
+  const queueKey = deferredGatewayExchangeKey(params, target);
   const previous = deferredGatewayExchangeTail.get(queueKey) ?? Promise.resolve();
   const run = previous
     .catch(() => undefined)
@@ -261,7 +268,13 @@ export function deferGatewayTranscriptAppendAfterActiveTurn(
 }
 
 export function shouldDeferDeliveredCommandExchange(params: CommandExchangeOwnerParams): boolean {
-  return shouldDeferUntilActiveTurnSettles(params, resolveExchangeTarget(params));
+  const target = resolveExchangeTarget(params);
+  if (shouldDeferUntilActiveTurnSettles(params, target)) {
+    return true;
+  }
+  // An exchange that is still settling keeps this command behind it even after the turn ends,
+  // so an inline write cannot land between another command's input and its acknowledgement.
+  return deferredGatewayExchangeTail.has(deferredGatewayExchangeKey(params, target));
 }
 
 /**

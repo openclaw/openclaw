@@ -587,3 +587,60 @@ it("settles deferred command exchanges on one turn in transcript order", async (
     );
   });
 });
+
+it("keeps an inline command behind a deferred exchange that is still settling", async () => {
+  await withActiveFixture(async (fixture, activeRun) => {
+    const before = await readMessages(fixture);
+    let releaseFirstPersist: () => void = () => {};
+    const firstPersistGate = new Promise<void>((resolve) => {
+      releaseFirstPersist = resolve;
+    });
+    const persistCommand = (commandText: string, gate?: Promise<void>) =>
+      vi.fn(async () => {
+        if (gate) {
+          await gate;
+        }
+        await appendTranscriptMessage(
+          {
+            agentId: fixture.scope.agentId,
+            sessionKey: fixture.scope.sessionKey,
+            sessionId: fixture.scope.sessionId,
+            storePath: fixture.scope.storePath,
+          },
+          { message: { role: "user", content: commandText, timestamp: Date.now() } },
+        );
+        return persistedCommandInput(fixture, commandText);
+      });
+    await finalizeCommand(
+      fixture,
+      setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
+      "/think ultra",
+      persistCommand("/think ultra", firstPersistGate),
+      { clientRunId: "settling-command-a" },
+    );
+    // The turn ends before the first exchange's input write; the second command now finalizes
+    // with no active turn while the first deferred write is still settling.
+    activeRun.complete();
+    await finalizeCommand(
+      fixture,
+      setReplyPayloadMetadata({ text: "Reasoning effort set to off." }, { commandReply: true }),
+      "/reasoning off",
+      persistCommand("/reasoning off"),
+      { clientRunId: "settling-command-b" },
+    );
+    releaseFirstPersist();
+    await vi.waitFor(
+      async () => {
+        const messages = await readMessages(fixture);
+        expect(messages.length).toBe(before.length + 4);
+        expect(messages.slice(-4)).toMatchObject([
+          { role: "user", content: "/think ultra" },
+          { role: "assistant", model: "gateway-injected" },
+          { role: "user", content: "/reasoning off" },
+          { role: "assistant", model: "gateway-injected" },
+        ]);
+      },
+      { timeout: 20_000 },
+    );
+  });
+});
