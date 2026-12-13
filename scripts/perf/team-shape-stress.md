@@ -316,6 +316,76 @@ policy construction for the explicit allow/deny fixture. Timing passes remain
 uninstrumented. Attribute sampled bytes to the policy stacks in
 `stress-allocation.heapprofile`; sampled bytes are estimates, not exact allocation.
 
+## Usability targets and fault modes
+
+`--sre-targets` adds one probe connection that calls `health` and a Stop
+(`chat.abort` with a run id that matches no run, so no real turn is stopped)
+every 5 s, and reads open root requests from `status` once a minute and once
+more after the run, following a 60 s quiet wait. After each run it prints, and
+saves under `usabilityTargets` and `usabilityMeasurements` in `campaign.json`,
+one verdict per target from `scripts/perf/team-shape-usability-targets.ts`, the
+judge shared by every fault script.
+
+Latency targets are relative to S0, a no-fault run of the same harness, build
+and host with `--sre-targets`. Pass its `campaign.json` as `--sre-baseline` to
+every faulted run. A faulted run fails a latency target when its p99 exceeds
+max(2 x S0 p99, S0 p99 + 25 ms). The 25 ms floor is the Gateway's
+`LOAD_DEGRADATION_DELAY_COEVIDENCE_MS`; the factor 2 is provisional until an
+A/A control (`--aa-pairs`) measures run-to-run noise. Without `--sre-baseline`
+the run is the baseline and its latency rows say BASELINE.
+
+| id  | target                                                                                                                              | source of the line                                                                    |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| T1  | `chat.send` p99 within the S0 rule                                                                                                  | S0. The Gateway's 1,000 ms slow-call log line is printed as a reference, not a target |
+| T2a | main-thread CPU < 95 % over the measured window                                                                                     | `EVENT_LOOP_UTILIZATION_WARN` in src/gateway/server/event-loop-health.ts              |
+| T2b | event loop delay p99 within the S0 rule                                                                                             | S0                                                                                    |
+| T3  | `health` and Stop p99 within the S0 rule                                                                                            | S0                                                                                    |
+| T4  | every restart exits 0 before the Gateway's own `status.shutdownBudget.timeoutMs`                                                    | restart scenarios only                                                                |
+| T5  | after a 60 s quiet wait, open roots <= the first in-load sample + 5, and their slope during the run <= 0.5 per minute (provisional) | to be checked against S0                                                              |
+
+T2 covers the whole measured window, not each minute. Probes run in every run
+with this option, faulted or not, so they are part of the steady state. Run S0 on
+a quiet host: a slow S0 loosens every relative limit.
+
+A refused-call storm adds N connections that lack the scope the named methods
+need. Each connection sends each method, waits for the answer, sleeps the
+interval and repeats until the window ends, like a client that retries a
+permanent refusal on a fixed timer. The preset `workboard-forbidden` is 27
+connections calling `workboard.boards.list` and `workboard.cards.list` with a
+2,000 ms interval and only `operator.sessions.read`.
+`--refused-call-storm-multiplier N` multiplies the connection count. Explicit
+`--refused-call-storm-connections`, `-methods`, `-interval-ms` and `-scopes`
+define other storms. Storm calls keep their own counts in `sre-faults.json` and
+are not workload failures. If any storm call gets a different answer than a
+missing-scope FORBIDDEN, the run reports INVALID FAULT instead of judging the
+targets.
+
+```bash
+node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
+  --candidate /path/to/built-main --output "$PWD/.local/sre-storm" \
+  --mode timing --sre-targets --refused-call-storm-preset workboard-forbidden
+```
+
+`--operator-token-auth` runs the Gateway with token auth and sends the token in
+every harness connect, so harness operators are authenticated. Since #215545
+every direct Gateway requester must retain an operator recovery snapshot for an
+automation, and an `auth: none` operator has none ("unauthenticated"): `cron.add`
+is refused with "The original authenticated authority could not be retained for
+this automation." and the run ends before measurement. Use the option the same
+way on every arm. `--no-stress-cron` remains as a last resort: it skips the
+synthetic cron job and so removes part of the workload.
+
+Fault mode heap-limit: `--gateway-preload scripts/perf/sre-heap-ballast-preload.mjs`
+fills the Gateway's main heap with retained ballast to 80 % of its limit (the
+product's own memory warning ratio) before startup, keeping 256 MiB for the
+young generation. It prints `SRE_HEAP_BALLAST {...}` with the reached ratio.
+
+Fault mode root-pileup: `--gateway-preload scripts/perf/sre-root-leak-preload.mjs`
+opens one Gateway root work admission every 3 s from the start of the measured
+window and never releases it, so open roots grow by about 20 per minute (T5) and
+a later restart must drain or time out on them (T4). It is synthetic: it names no
+real holder. Counts go to `sre-root-leak.jsonl` in the run's output.
+
 ## Restart chaos with model traffic
 
 This opt-in scenario extends the same controller with real Gateway processes,

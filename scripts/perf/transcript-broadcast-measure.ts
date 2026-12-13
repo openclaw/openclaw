@@ -167,6 +167,7 @@ import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { startGitHubVolumeFixture } from "./github-volume-fixture.ts";
 import { attachGitHubVolumeUi } from "./github-volume-ui.ts";
 import { startLiveRunHeapProbe } from "./live-run-heap-probe.ts";
+import { resolveRefusedCallStormOptions, startSreFaultModes } from "./team-shape-sre.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
 import { createTeamStressFanoutReceipts } from "./team-shape-stress-receipts.ts";
 import { observeTurnStartReceipt, type TurnStartSample } from "./turn-start-report.ts";
@@ -209,6 +210,18 @@ const { values } = parseArgs({
     "stress-shell-words": { type: "string", default: "0" },
     "stress-tools": { type: "boolean", default: false },
     "exec-io-storm": { type: "boolean", default: false },
+    // SRE fault modes (team-shape-sre.ts); off unless named.
+    "refused-call-storm-preset": { type: "string" },
+    "refused-call-storm-connections": { type: "string" },
+    "refused-call-storm-methods": { type: "string" },
+    "refused-call-storm-interval-ms": { type: "string" },
+    "refused-call-storm-scopes": { type: "string" },
+    "refused-call-storm-multiplier": { type: "string" },
+    "usability-probes": { type: "boolean", default: false },
+    // Skips the --stress-tools cron job when a build refuses it (team-shape-stress.md).
+    "no-stress-cron": { type: "boolean", default: false },
+    // Authenticated operators (Gateway token auth) instead of auth none; see team-shape-stress.md.
+    "operator-token-auth": { type: "boolean", default: false },
     "worktree-tool-churn": { type: "boolean", default: false },
     "stress-tool-search": { type: "boolean", default: false },
     "oldgen-workload": { type: "boolean", default: false },
@@ -489,6 +502,17 @@ if (
 }
 const idleScenario = scenario === "session-idle-retention";
 const soakScenario = scenario === "memory-soak";
+const refusedCallStorm = resolveRefusedCallStormOptions({
+  preset: values["refused-call-storm-preset"],
+  connections: values["refused-call-storm-connections"],
+  methods: values["refused-call-storm-methods"],
+  intervalMs: values["refused-call-storm-interval-ms"],
+  scopes: values["refused-call-storm-scopes"],
+  multiplier: values["refused-call-storm-multiplier"],
+});
+if ((refusedCallStorm || values["usability-probes"]) && !soakScenario) {
+  throw new Error("SRE fault modes need --scenario memory-soak");
+}
 if (values["node-policy-churn"] && (!soakScenario || !values["mixed-rpc"] || !pluginCount)) {
   throw new Error("--node-policy-churn requires memory-soak --mixed-rpc --plugins > 0");
 }
@@ -2402,6 +2426,15 @@ const toolPaths = Array.from({ length: retentionScenario ? 3 : 1 }, (_, index) =
 const configPath = values["default-state-dir"]
   ? path.join(root, `${path.basename(output)}.json`)
   : path.join(output, "openclaw.json");
+// Current main retains a recovery snapshot for automations and spawned work only for an
+// authenticated operator; with auth none the harness operator has none ("unauthenticated").
+const operatorToken = values["operator-token-auth"] ? randomUUID() : undefined;
+if (operatorToken) {
+  if (proxyViewers || trustedProxyScenario) {
+    throw new Error("--operator-token-auth cannot be combined with trusted-proxy scenarios");
+  }
+  cfg.gateway = { ...cfg.gateway, auth: { mode: "token", token: operatorToken } };
+}
 writeFileSync(configPath, JSON.stringify(cfg));
 const chunk = values["answer-chunk"];
 function createTextResponse(chunks: string[], phase?: "commentary") {
@@ -2567,10 +2600,12 @@ async function stressSubagentEvents(body: unknown, input: unknown, purpose: stri
         item.call_id === state.spawnCallId,
     );
     const receipt: unknown = JSON.parse(contentText(spawnOutput?.output));
-    const accepted = isRecord(receipt) ? receipt.value : undefined;
+    // Older builds wrap the tool result as { status: "completed", value }; current main
+    // returns the accepted spawn record itself.
+    const accepted =
+      isRecord(receipt) && receipt.status === "completed" ? receipt.value : receipt;
     if (
       !isRecord(receipt) ||
-      receipt.status !== "completed" ||
       !isRecord(accepted) ||
       accepted.status !== "accepted" ||
       accepted.context !== "isolated" ||
@@ -2579,7 +2614,9 @@ async function stressSubagentEvents(body: unknown, input: unknown, purpose: stri
       typeof accepted.childSessionKey !== "string" ||
       !accepted.childSessionKey.startsWith("agent:main:subagent:")
     ) {
-      throw new Error("stress subagent spawn did not return an accepted native child");
+      throw new Error(
+        `stress subagent spawn did not return an accepted native child: ${JSON.stringify(receipt).slice(0, 800)}`,
+      );
     }
     state.accepted = { runId: accepted.runId, childSessionKey: accepted.childSessionKey };
     teamStressFanout?.trackForeground([accepted.childSessionKey], false);
@@ -4124,6 +4161,7 @@ const connectParams = {
   },
   role: "operator",
   scopes: ["operator.read", "operator.admin"],
+  ...(operatorToken ? { auth: { token: operatorToken } } : {}),
   caps: [
     "session-scoped-events",
     "chat-only-assistant-text",
@@ -5953,7 +5991,7 @@ try {
         ? ["--import", "./scripts/perf/github-options-measure-preload.ts"]
         : []),
     ],
-    proxyViewers || trustedProxyScenario ? "trusted-proxy" : "none",
+    proxyViewers || trustedProxyScenario ? "trusted-proxy" : operatorToken ? "token" : "none",
   );
   const gitTraceDirectory = path.join(output, "git-trace");
   if (values["git-trace"]) {
@@ -6403,7 +6441,7 @@ try {
     );
   }
   capturingColdSetup = false;
-  if (soakScenario && values["stress-tools"]) {
+  if (soakScenario && values["stress-tools"] && !values["no-stress-cron"]) {
     const job = await rpc(sender, "cron.add", {
       name: "Synthetic allocation stress cron",
       agentId: "main",
@@ -6994,6 +7032,19 @@ try {
   const wholeSoakResourcesBefore =
     soakScenario || values["turn-start-phases"]
       ? await readGatewayResources(gateway, { includeWorkers: true })
+      : undefined;
+  const sreFaults =
+    refusedCallStorm || values["usability-probes"]
+      ? await startSreFaultModes({
+          createClient: () => createGatewayWsClient(clientConnection),
+          connectParams,
+          storm: refusedCallStorm,
+          probes: values["usability-probes"]
+            ? { intervalMs: 5_000, stopSessionKey: parentKey }
+            : undefined,
+          paramsFor: (method) =>
+            method === "workboard.cards.list" ? { sessionKey: parentKey } : {},
+        })
       : undefined;
   const measurementStartedAt = Date.now();
   const wholeSoakCpuBefore = soakScenario ? await readGatewayCpuUsage(gateway) : undefined;
@@ -8271,6 +8322,7 @@ try {
     // Keep equal work counts without shortening the continuous GC/allocation window.
     await delay(Math.max(0, durationMs - (Date.now() - measurementStartedAt)));
   }
+  await sreFaults?.stop();
   const wholeSoakResourcesAfter =
     soakScenario || values["turn-start-phases"]
       ? await readGatewayResources(gateway, { includeWorkers: true })
@@ -8333,6 +8385,13 @@ try {
     teamStressTelemetryActive = false;
     flushTeamStressRpcMinute();
     await controlTeamStressTelemetry(gateway, "stop");
+  }
+  if (sreFaults) {
+    // After telemetry stops, so the quiet wait never dilutes the measured CPU figures.
+    writeFileSync(
+      path.join(output, "sre-faults.json"),
+      JSON.stringify(await sreFaults.summarize(60_000), null, 2),
+    );
   }
   const execIoAfter = values["exec-io-storm"] ? readExecIoProgress() : [];
   if (

@@ -21,12 +21,19 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runManagedCommand } from "../lib/managed-child-process.mts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
+import { resolveRefusedCallStormOptions, usabilityMeasurementsForRun } from "./team-shape-sre.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
 import {
   summarizeStressRun,
   compareStressRuns,
   type StressRun,
 } from "./team-shape-stress-report.ts";
+import {
+  formatUsabilityTargets,
+  judgeUsabilityTargets,
+  type UsabilityMeasurements,
+  type UsabilityTargetRow,
+} from "./team-shape-usability-targets.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const headlineMetrics = new Set([
@@ -78,6 +85,16 @@ export function parseStressOptions(args: string[]) {
       "oldgen-workload": { type: "boolean" },
       "auth-availability-storm": { type: "boolean" },
       "exec-io-storm": { type: "boolean" },
+      "sre-targets": { type: "boolean" },
+      "no-stress-cron": { type: "boolean" },
+      "operator-token-auth": { type: "boolean" },
+      "sre-baseline": { type: "string" },
+      "refused-call-storm-preset": { type: "string" },
+      "refused-call-storm-connections": { type: "string" },
+      "refused-call-storm-methods": { type: "string" },
+      "refused-call-storm-interval-ms": { type: "string" },
+      "refused-call-storm-scopes": { type: "string" },
+      "refused-call-storm-multiplier": { type: "string" },
       port: { type: "string" },
       help: { type: "boolean" },
     },
@@ -145,6 +162,18 @@ export function parseStressOptions(args: string[]) {
     oldgenWorkload: values["oldgen-workload"] ?? false,
     authAvailabilityStorm: values["auth-availability-storm"] ?? false,
     execIoStorm: values["exec-io-storm"] ?? false,
+    sreTargets: values["sre-targets"] ?? false,
+    noStressCron: values["no-stress-cron"] ?? false,
+    operatorTokenAuth: values["operator-token-auth"] ?? false,
+    sreBaseline: values["sre-baseline"] ? path.resolve(values["sre-baseline"]) : undefined,
+    refusedCallStorm: resolveRefusedCallStormOptions({
+      preset: values["refused-call-storm-preset"],
+      connections: values["refused-call-storm-connections"],
+      methods: values["refused-call-storm-methods"],
+      intervalMs: values["refused-call-storm-interval-ms"],
+      scopes: values["refused-call-storm-scopes"],
+      multiplier: values["refused-call-storm-multiplier"],
+    }),
     port,
     help: values.help,
   };
@@ -203,6 +232,13 @@ async function main() {
   [--warmup-ms 60000 --seed 1711 --transcript-mib 128]
   [--aa-pairs 0: insert a baseline/baseline control after each of the first N pairs]
   [--operator-model-policy --auth-availability-storm --oldgen-workload]
+  [--operator-token-auth: authenticated operators via Gateway token auth (needed on current main)]
+  [--no-stress-cron: skip the synthetic cron job when the build refuses it]
+  [--sre-baseline <S0 campaign.json>: judge latency targets against that no-fault run]
+  [--sre-targets: probe health and Stop, print usability targets T1 to T5 with PASS or FAIL]
+  [--refused-call-storm-preset workboard-forbidden --refused-call-storm-multiplier 1
+   or --refused-call-storm-connections N --refused-call-storm-methods a,b
+   --refused-call-storm-interval-ms 2000 --refused-call-storm-scopes operator.sessions.read]
   --smoke-seconds 30 is setup proof only, never performance evidence.
 Timing and allocation are separate fresh-fixture passes. Pairs run AB then BA.
 Without --base, run candidate once per mode. See team-shape-stress.md.`);
@@ -237,6 +273,21 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
   mkdirSync(path.dirname(options.output), { recursive: true });
   mkdirSync(options.output, { mode: 0o700 });
   const runs: StressRun[] = [];
+  const targets: Record<string, UsabilityTargetRow[]> = {};
+  const measurements: Record<string, UsabilityMeasurements> = {};
+  // The S0 run of the same harness, build and host anchors every latency target.
+  const baseline: UsabilityMeasurements | undefined = options.sreBaseline
+    ? Object.values(
+        (
+          JSON.parse(readFileSync(options.sreBaseline, "utf8")) as {
+            usabilityMeasurements?: Record<string, UsabilityMeasurements>;
+          }
+        ).usabilityMeasurements ?? {},
+      )[0]
+    : undefined;
+  if (options.sreBaseline && !baseline) {
+    throw new Error("--sre-baseline must name a campaign.json written with --sre-targets");
+  }
   const manifest = {
     format: "openclaw-team-stress-v1",
     options,
@@ -245,6 +296,8 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
       [
         "team-shape-stress.ts",
         "team-shape-stress-fixture.ts",
+        "team-shape-sre.ts",
+        "team-shape-usability-targets.ts",
         "transcript-broadcast-measure.ts",
         "2312-oldgen-fixture.ts",
         "2312-oldgen-preload.mjs",
@@ -258,6 +311,9 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
     node: process.version,
     order: "serial counterbalanced AB/BA; no CPU affinity on macOS",
     runs,
+    ...(options.sreTargets
+      ? { usabilityMeasurements: measurements, usabilityTargets: targets }
+      : {}),
   };
   writeFileSync(path.join(options.output, "campaign.json"), JSON.stringify(manifest, null, 2));
   const modes = options.mode === "both" ? ["timing", "allocation"] : [options.mode];
@@ -329,6 +385,26 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             ...(options.oldgenWorkload ? ["--oldgen-workload", "--stress-tool-search"] : []),
             "--stress-subagents",
             ...(options.execIoStorm ? ["--exec-io-storm"] : []),
+            ...(options.sreTargets ? ["--usability-probes"] : []),
+            ...(options.noStressCron ? ["--no-stress-cron"] : []),
+            ...(options.operatorTokenAuth ? ["--operator-token-auth"] : []),
+            ...(options.refusedCallStorm
+              ? [
+                  "--refused-call-storm-connections",
+                  String(options.refusedCallStorm.baseConnections),
+                  "--refused-call-storm-multiplier",
+                  String(options.refusedCallStorm.multiplier),
+                  "--refused-call-storm-methods",
+                  options.refusedCallStorm.methods.join(","),
+                  "--refused-call-storm-interval-ms",
+                  String(options.refusedCallStorm.intervalMs),
+                  "--refused-call-storm-scopes",
+                  options.refusedCallStorm.scopes.join(","),
+                  ...(options.refusedCallStorm.preset
+                    ? ["--refused-call-storm-preset", options.refusedCallStorm.preset]
+                    : []),
+                ]
+              : []),
             ...(options.authAvailabilityStorm ? ["--auth-availability-storm"] : []),
             ...(options.worktreeToolChurn ? ["--worktree-tool-churn"] : []),
             ...(options.operatorModelPolicy ? ["--operator-model-policy"] : []),
@@ -400,6 +476,15 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             .filter(([metric]) => headlineMetrics.has(metric))
             .map(([metric, value]) => ({ metric, value: rounded(value) })),
         );
+        if (options.sreTargets) {
+          measurements[runName] = usabilityMeasurementsForRun(runs.at(-1)!);
+          targets[runName] = judgeUsabilityTargets(measurements[runName], baseline);
+          writeFileSync(
+            path.join(options.output, "campaign.json"),
+            JSON.stringify(manifest, null, 2),
+          );
+          console.log(formatUsabilityTargets(`USABILITY TARGETS ${runName}`, targets[runName]));
+        }
       }
     }
   }
