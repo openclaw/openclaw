@@ -32,6 +32,7 @@ import * as userProfileReads from "../../state/user-profile-reads.js";
 import { setDisplayName, setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createBoardViewTicket } from "../board-view-ticket.js";
+import * as memberProfiles from "../session-member-profile.js";
 import {
   bindSessionRowProjection,
   getSessionRowProjection,
@@ -46,6 +47,7 @@ import {
   initializeSessionReadContext,
   identifiedClient as preparedClient,
 } from "./sessions-read-cache.test-support.js";
+import * as sharingIdentities from "./sessions-sharing-identities.js";
 import {
   createSharingState,
   seedSharingSession as seed,
@@ -82,6 +84,47 @@ async function sharingSession(sessionKey: string, manager = preparedClient("owne
 const withState = createSharingState(() => setRuntimeConfigSnapshot({}));
 const seedOwned = (key: string, owner = "owner") =>
   seed(key, key, { createdActor: { type: "human", source: "profile", id: owner } });
+
+it("indexes known identities once and appends each missing member once", () =>
+  withState(async () => {
+    const sessionKey = "agent:main:sharing-identity-index";
+    await seedOwned(sessionKey);
+    const { invoke } = await sharingSession(sessionKey);
+    const ids = Array.from({ length: 64 }, (_, index) => `profile-${index}`);
+    let reads = 0;
+    vi.spyOn(sharingIdentities, "knownSessionIdentities").mockReturnValueOnce(
+      ids.map((id) => ({
+        type: "human",
+        get id() {
+          reads++;
+          return id;
+        },
+        identity: { type: "profile", id },
+        label: `User ${id}`,
+      })),
+    );
+    vi.spyOn(memberProfiles, "projectSessionMemberProfiles").mockReturnValueOnce(
+      [...ids, "former", "former"].map((identityId) => ({
+        identityId,
+        addedBy: "owner",
+        addedAt: 1,
+      })),
+    );
+    const response = await invoke("session.members.listEvidence");
+    expect(reads).toBeLessThanOrEqual(ids.length * 6);
+    const listed = Value.Decode(SessionMembersListEvidenceResultSchema, response[0]?.[1]);
+    expect(listed.identities).toEqual([
+      { type: "human", id: "former" },
+      ...ids
+        .toSorted((a, b) => a.localeCompare(b))
+        .map((id) => ({
+          type: "human",
+          id,
+          identity: { type: "profile", id },
+          label: `User ${id}`,
+        })),
+    ]);
+  }));
 
 it("admits current profiles and non-human creators, rejecting orphan human provenance", () =>
   withState(async () => {
