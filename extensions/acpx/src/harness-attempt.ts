@@ -904,7 +904,7 @@ export async function runAcpHarnessAttempt(params: {
     if (
       (!text.trim() ||
         (text === SILENT_REPLY_TOKEN &&
-          input.trigger === "cron" &&
+          (input.trigger === "cron" || cancelled) &&
           toolFacts?.didSendViaMessagingTool)) &&
       toolMetas.some((tool) => tool.isError) &&
       !toolFacts?.didDeliverSourceReplyViaMessageTool
