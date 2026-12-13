@@ -78,10 +78,11 @@ export function createSteeredCliMessageInjection(params: {
           })
         : [];
       const inbound = options?.currentInboundContext;
-      const draft =
-        inbound && (gate || !inbound.consumeForSubmission) ? projectContext(inbound) : undefined;
+      const readContext = () =>
+        inbound ? projectContext(inbound.consumeForSubmission?.() ?? inbound) : undefined;
+      let preview = gate ? readContext() : undefined;
       let steeredText = text;
-      let promptContext = draft;
+      let promptContext = preview;
       if (gate) {
         const request = await gate(
           toCliModelRequestPayload(steeredText, promptContext),
@@ -94,7 +95,13 @@ export function createSteeredCliMessageInjection(params: {
         ...(isHostGeneratedInputProvenance(message?.provenance)
           ? { promptOrigin: "host" as const }
           : {}),
-        ...(promptContext ? { promptContext } : {}),
+        get promptContext() {
+          if (!gate && !promptContext) {
+            preview = readContext();
+            promptContext = preview;
+          }
+          return promptContext;
+        },
         ...(images.length > 0 ? { images } : {}),
       };
       const nativeInput = await injection.queueMessage(
@@ -106,14 +113,14 @@ export function createSteeredCliMessageInjection(params: {
               assertInjectionCurrent();
               if (inbound?.consumeForSubmission) {
                 const current = projectContext(inbound.consumeForSubmission());
-                if (gate && current.prependContext !== draft?.prependContext) {
+                if (preview && current.prependContext !== preview.prependContext) {
                   throw new MessageInjectionTargetUnavailableError(
                     "Group history changed before CLI submission.",
                     "turn_not_steerable",
                   );
                 }
                 if (!gate) {
-                  nativeOptions.promptContext = current;
+                  promptContext = current;
                 }
               }
               submit();
