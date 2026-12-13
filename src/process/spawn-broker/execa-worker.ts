@@ -24,7 +24,12 @@ async function createExecaOutput(): Promise<{ receiver: Socket; transform: Trans
   let directory = await mkdtemp(path.join(tmpdir(), "oc-spawn-"));
   if (!fitsBrokerSocketPath(directory, "out")) {
     await rm(directory, { recursive: true, force: true });
-    directory = await mkdtemp("/tmp/oc-spawn-");
+    directory = await mkdtemp("/tmp/oc-spawn-").catch((error: unknown) => {
+      throw new Error(
+        `TMPDIR ${tmpdir()} is too long for a command socket path, and the /tmp fallback failed: ${String(error)}. Set TMPDIR to a shorter directory.`,
+        { cause: error },
+      );
+    });
   }
   const server = createServer({ pauseOnConnect: true });
   let writer: Socket | undefined;
