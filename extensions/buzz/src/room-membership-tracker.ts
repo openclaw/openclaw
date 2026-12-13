@@ -56,6 +56,7 @@ export async function createBuzzRoomMembershipTracker(params: {
   onHistoryError?: (error: Error) => void;
   onRoomUnavailable?: (error: Error) => void;
   onMembershipsChanged?: (memberships: ReadonlyMap<string, BuzzRoomMembership>) => void;
+  onDirectoryError?: (error: Error) => void;
   onRoomMetadataChanged?: (channelId: string) => Promise<void>;
   signal: AbortSignal;
 }) {
@@ -275,6 +276,16 @@ export async function createBuzzRoomMembershipTracker(params: {
     }
   };
 
+  const reportDirectoryError = (error: unknown) => {
+    if (!params.signal.aborted) {
+      params.onDirectoryError?.(
+        error instanceof Error
+          ? error
+          : new Error("Buzz room directory refresh failed", { cause: error }),
+      );
+    }
+  };
+
   const handleSystemEvent = (room: Room, event: Event): Promise<void> | undefined => {
     const { channelId, restoring } = room;
     const confirming = restoring?.phase === "confirming";
@@ -283,7 +294,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       return undefined;
     }
     if (event.kind === BUZZ_ROOM_METADATA_EDIT_KIND) {
-      return params.onRoomMetadataChanged?.(channelId);
+      return params.onRoomMetadataChanged?.(channelId).catch(reportDirectoryError);
     }
     const membership = memberships.get(channelId);
     if (!membership) {
@@ -744,6 +755,33 @@ export async function createBuzzRoomMembershipTracker(params: {
     params.onMembershipsChanged?.(effectiveMemberships());
   };
 
+  const waitForRetry = async (
+    channelId: string,
+    attempt: number,
+    limit?: BuzzRelayRateLimitError,
+  ) => {
+    const room = rooms.get(channelId);
+    const delayMs = MEMBERSHIP_REFRESH_DELAYS_MS[attempt];
+    if (delayMs !== undefined) {
+      await sleepWithAbort(limit?.retryAfterMs ?? delayMs, room?.signal ?? params.signal);
+      return true;
+    }
+    if (!room && !limit) {
+      return false;
+    }
+    const error = new Error(
+      limit
+        ? `Rate limit persisted while restoring Buzz room ${channelId}`
+        : `Could not confirm a current Buzz roster for room ${channelId}`,
+    );
+    if (room?.restoring) {
+      retireRoom(room, error);
+      trackRoom(channelId);
+    }
+    params.onRoomUnavailable?.(error);
+    return false;
+  };
+
   type Restoration = { generation: number; promise: Promise<void> };
   const restorations = new Map<Room, Restoration>();
   const restoreRoom = async (room: Room, state: Restoration): Promise<void> => {
@@ -752,24 +790,6 @@ export async function createBuzzRoomMembershipTracker(params: {
     if (retiring) {
       await retiring;
     }
-    const waitForRetry = async (attempt: number, limit?: BuzzRelayRateLimitError) => {
-      const delayMs = MEMBERSHIP_REFRESH_DELAYS_MS[attempt];
-      if (delayMs !== undefined) {
-        await sleepWithAbort(limit?.retryAfterMs ?? delayMs, signal);
-        return true;
-      }
-      const error = new Error(
-        limit
-          ? `Rate limit persisted while restoring Buzz room ${channelId}`
-          : `Could not confirm a current Buzz roster for room ${channelId}`,
-      );
-      if (room.restoring) {
-        retireRoom(room, error);
-        trackRoom(channelId);
-      }
-      params.onRoomUnavailable?.(error);
-      return false;
-    };
     let attempt = 0;
     while (!signal.aborted) {
       const refresh = refreshes.get(room);
@@ -798,7 +818,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       const newerRoster =
         current && refreshed && isNewerBuzzRevision(current, refreshed) ? current : undefined;
       if (!refreshed || (!restoring && newerRoster)) {
-        if (!(await waitForRetry(attempt++, limit))) {
+        if (!(await waitForRetry(channelId, attempt++, limit))) {
           return;
         }
         continue;
@@ -851,7 +871,7 @@ export async function createBuzzRoomMembershipTracker(params: {
           if (!(error instanceof BuzzRelayRateLimitError) || signal.aborted) {
             throw error;
           }
-          if (!(await waitForRetry(retry, error))) {
+          if (!(await waitForRetry(channelId, retry, error))) {
             return;
           }
         }
@@ -874,14 +894,22 @@ export async function createBuzzRoomMembershipTracker(params: {
   };
   const metadataRefreshes = new Map<string, Promise<void>>();
   const refreshArchivedRoom = async (channelId: string) => {
-    await params.onRoomMetadataChanged?.(channelId);
-    for (const delayMs of MEMBERSHIP_REFRESH_DELAYS_MS) {
-      if (rooms.has(channelId)) {
+    for (let attempt = 0; !rooms.has(channelId); attempt++) {
+      let limit: BuzzRelayRateLimitError | undefined;
+      try {
+        await params.onRoomMetadataChanged?.(channelId);
+      } catch (error) {
+        if (error instanceof BuzzRelayRateLimitError) {
+          limit = error;
+        } else {
+          reportDirectoryError(error);
+        }
+      }
+      if (params.signal.aborted || rooms.has(channelId)) {
         return;
       }
-      await sleepWithAbort(delayMs, params.signal);
-      if (!rooms.has(channelId)) {
-        await params.onRoomMetadataChanged?.(channelId);
+      if (!(await waitForRetry(channelId, attempt, limit))) {
+        return;
       }
     }
   };

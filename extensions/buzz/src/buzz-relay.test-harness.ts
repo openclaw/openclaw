@@ -301,6 +301,10 @@ export async function createBuzzRelayFixture() {
       [...sessions.values()].some((session) => session.subscriptions.has(id)),
     events,
     authenticatedSessions: () => authenticatedSessions,
+    pauseNextRoomMetadata: () =>
+      pauseNextSnapshot(
+        (filters) => filters.length === 1 && filters[0]?.kinds?.includes(39000) === true,
+      ),
     pauseNextMembershipQuery: () =>
       pauseNextSnapshot(
         (filters) => filters.length === 1 && filters[0]?.kinds?.includes(39002) === true,

@@ -572,17 +572,8 @@ export async function startBuzzBus(options: {
                 directoryRelay?.replaceProfilePublicKeys(directory.profilePublicKeys());
               }
             },
-            onRoomMetadataChanged: async (channelId) => {
-              await directoryRelay?.refreshRooms([channelId]).catch((error: unknown) => {
-                if (!signal.aborted) {
-                  options.onDirectoryError?.(
-                    error instanceof Error
-                      ? error
-                      : new Error("Buzz room directory refresh failed", { cause: error }),
-                  );
-                }
-              });
-            },
+            onRoomMetadataChanged: async (channelId) => directoryRelay?.refreshRooms([channelId]),
+            onDirectoryError: options.onDirectoryError,
             signal,
           })
         : undefined;

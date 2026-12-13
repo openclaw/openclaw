@@ -69,11 +69,7 @@ function publishArchive(roomId: string, offset = 1) {
   fixture.broadcast(fixture.signRelay({ ...edit, kind: 9002, tags: [["h", roomId]] }));
 }
 
-async function restoreDirectoryRoom(
-  bus: Awaited<ReturnType<typeof startBus>>,
-  roomId: string,
-  offset = 2,
-) {
+function stageRestoredRoom(roomId: string, offset = 2) {
   fixture.events.push(
     fixture.signRelay({
       kind: 39000,
@@ -82,6 +78,14 @@ async function restoreDirectoryRoom(
       tags: [["d", roomId]],
     }),
   );
+}
+
+async function restoreDirectoryRoom(
+  bus: Awaited<ReturnType<typeof startBus>>,
+  roomId: string,
+  offset?: number,
+) {
+  stageRestoredRoom(roomId, offset);
   await bus.refreshDirectory();
 }
 
@@ -482,7 +486,7 @@ it.each(["delayed grant", "sender removal"] as const)(
   },
 );
 
-it.each(["roster", "subscription"])(
+it.each(["metadata", "roster", "subscription"] as const)(
   "honors a %s rate limit without disconnecting other rooms",
   async (step) => {
     const { roomId } = fixture;
@@ -492,17 +496,24 @@ it.each(["roster", "subscription"])(
     publishArchive(roomId);
     await bus.refreshDirectory();
     fixture.sendMessage("held", skipped.createdAt + 2);
-    const pause =
-      step === "roster" ? fixture.pauseNextMembershipQuery : fixture.pauseNextRoomHistory;
+    const pause = {
+      metadata: fixture.pauseNextRoomMetadata,
+      roster: fixture.pauseNextMembershipQuery,
+      subscription: fixture.pauseNextRoomHistory,
+    }[step];
     const snapshot = step === "roster" ? await restoreToReconciliation(bus) : pause();
-    if (step === "subscription") {
+    if (step === "metadata") {
+      notifyBotMembership(roomId, 44100, skipped.createdAt + 2);
+      await snapshot.started;
+      stageRestoredRoom(roomId);
+    } else if (step === "subscription") {
       await restoreDirectoryRoom(bus, roomId);
       await snapshot.started;
     }
     const retry = pause();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     snapshot.close("rate-limited: retry after 250ms");
-    await bus.refreshDirectory();
+    await bus.sendText({ channelId: healthy, text: "waiting for retry" });
     expect(fatal).toEqual([]);
     await vi.advanceTimersByTimeAsync(249);
     await bus.sendText({ channelId: healthy, text: "still online" });
