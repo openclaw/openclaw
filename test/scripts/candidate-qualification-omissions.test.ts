@@ -19,12 +19,18 @@ const workflow = readWorkflow(".github/workflows/full-release-validation.yml");
 const targetSha = "a".repeat(40);
 
 it.each([
-  { reuseStatus: 3, workflowStatus: 91 },
-  { reuseStatus: 1, workflowStatus: 1 },
-  { reuseStatus: 4, workflowStatus: 4 },
+  { kind: "ci", reuseStatus: 3, workflowStatus: 91, dispatched: "ci.yml" },
+  { kind: "ci", reuseStatus: 1, workflowStatus: 1, dispatched: "" },
+  { kind: "ci", reuseStatus: 4, workflowStatus: 4, dispatched: "" },
+  {
+    kind: "plugin-npm-preflight",
+    reuseStatus: 1,
+    workflowStatus: 91,
+    dispatched: "plugin-npm-release.yml",
+  },
 ])(
-  "only starts fresh CI dispatch on a reuse miss (exit $reuseStatus)",
-  ({ reuseStatus, workflowStatus }) => {
+  "only starts fresh $kind dispatch on a reuse miss (exit $reuseStatus)",
+  ({ kind, reuseStatus, workflowStatus, dispatched }) => {
     const root = tempDirs.make("waived-normal-ci-reuse-");
     const bin = join(root, "bin");
     mkdirSync(bin);
@@ -39,7 +45,7 @@ it.each([
       `#!/bin/sh
 case "$1:$2" in
   api:*/commits/*) echo "$PARENT_WORKFLOW_SHA" ;;
-  api:*/actions/workflows/ci.yml) echo 11 ;;
+  api:*/actions/workflows/*) echo 11 ;;
   workflow:run) printf '%s\n' "$3" > "$CALLS"; exit 91 ;;
   *) exit 92 ;;
 esac
@@ -63,7 +69,12 @@ esac
         GITHUB_WORKSPACE: root,
         GITHUB_STEP_SUMMARY: join(root, "summary"),
         CHILD_EVIDENCE_REUSE: "true",
-        CHILD_WORKFLOW_KIND: "ci",
+        CHILD_WORKFLOW_KIND: kind,
+        NPM_DIST_TAG: "default",
+        PLUGIN_PUBLISH_SCOPE: "all-publishable",
+        PLUGINS: "",
+        PUBLISHER_SHA: "c".repeat(40),
+        PUBLICATION_ROUTE: "normal",
         CHILD_WORKFLOW_REF: "release-ci/fixture",
         PARENT_WORKFLOW_SHA: "b".repeat(40),
         GH_TRANSIENT_SERVER_OR_NETWORK_PATTERN: "HTTP 5[0-9][0-9]",
@@ -71,8 +82,8 @@ esac
       },
     });
     expect(result.status, result.stderr).toBe(workflowStatus);
-    if (reuseStatus === 3) {
-      expect(readFileSync(calls, "utf8").trim()).toBe("ci.yml");
+    if (workflowStatus === 91) {
+      expect(readFileSync(calls, "utf8").trim()).toBe(dispatched);
     } else {
       expect(result.stderr).toContain("refusing fresh dispatch");
       expect(() => readFileSync(calls)).toThrow(/ENOENT/u);

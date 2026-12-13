@@ -89,11 +89,6 @@ export function createEmbeddedFallbackEntryRunner({
           sessionKey,
           preparation: { kind: "direct" },
           resolveRuntimeOverride: () => undefined,
-          resolveContextEngineHost: (provider, model) => ({
-            id: `embedded-e2e:${provider}/${model}`,
-            label: "embedded runner e2e",
-            capabilities: [],
-          }),
         },
         behavior: options.behavior ?? { kind: "maintenance" },
         sessionOverride: { kind: "preserve" },

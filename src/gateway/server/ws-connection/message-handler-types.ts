@@ -191,6 +191,7 @@ export type AuthenticatedGatewayConnect = {
   hasTokenAuth: boolean;
   hasPasswordAuth: boolean;
   bootstrapTokenCandidate?: string;
+  authenticatedDeviceToken?: string;
   deviceTokenSharedGatewaySessionGeneration?: string;
   authResult: GatewayAuthResult;
   authMethod: GatewayAuthResult["method"];
@@ -211,6 +212,7 @@ export type DeviceAuthorizedGatewayConnect = AuthenticatedGatewayConnect & {
   prepareDeviceTokens?: (
     subject: import("../../operator-role-enforcement.js").OperatorRoleSubject,
     isSubjectCurrent: () => boolean,
+    finalScopes?: string[],
   ) => Promise<Pick<DeviceAuthorizedGatewayConnect, "deviceToken" | "bootstrapDeviceTokens">>;
   deviceToken: DeviceAuthToken | null;
   bootstrapDeviceTokens: Array<{

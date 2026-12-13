@@ -5,6 +5,7 @@ import { getLocale, t } from "../lib/reactive/i18n.ts";
 import { SidebarPanelFilter } from "./app-sidebar-panel-headers.tsx";
 import { SidebarNewSessionAction } from "./app-sidebar-render.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
+import { SidebarCollapseToggle } from "./sidebar-collapse-toggle.tsx";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
@@ -167,7 +168,9 @@ export function countSidebarSessionFilters(host: Pick<SessionListHost, "sessions
   return Number(host.sessionsStatusFilter !== "active");
 }
 
-export function renderSessionListToolbar(host: SessionListHost) {
+export function renderSessionListToolbar(
+  host: SessionListHost & { readonly onToggleSidebar?: (() => void) | undefined },
+) {
   const statusLabel = () =>
     host.sessionsStatusFilter === "active"
       ? t("common.active")
@@ -183,6 +186,7 @@ export function renderSessionListToolbar(host: SessionListHost) {
         label={`${t("chat.sidebar.sortSessions")} · ${statusLabel()}`}
         description={`${t("sessionsView.status")}: ${statusLabel()}`}
       />
+      <SidebarCollapseToggle onToggle={() => host.onToggleSidebar?.()} />
       <SidebarNewSessionAction
         host={host}
         class="sidebar-session-toolbar__button sidebar-new-session"

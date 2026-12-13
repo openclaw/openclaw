@@ -50,7 +50,7 @@ import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
 import type { AgentRuntimeTransport } from "../runtime-plan/types.js";
-import type { StreamFn } from "../runtime/index.js";
+import type { AgentOptions, StreamFn } from "../runtime/index.js";
 import type { SettingsManager } from "../sessions/index.js";
 import { log } from "./logger.js";
 import {
@@ -520,7 +520,7 @@ const MIMO_REASONING_OPENAI_COMPATIBLE_MODEL_IDS = new Set([
 const MIMO_REASONING_AS_VISIBLE_TEXT_MODEL_IDS = new Set(["mimo-v2-pro", "mimo-v2-omni"]);
 
 export function applyExtraParamsToAgent(
-  agent: { streamFn?: StreamFn },
+  agent: { streamFn?: StreamFn; repetitionGuard?: AgentOptions["repetitionGuard"] },
   cfg: OpenClawConfig | undefined,
   provider: string,
   modelId: string,
@@ -605,6 +605,15 @@ export function applyExtraParamsToAgent(
       ? stripRequestScopedExtraParams(effectiveExtraParams)
       : effectiveExtraParams;
   const streamParams = override ? { ...baseExtraParams, ...override } : baseExtraParams;
+  const repetitionGuard = streamParams?.repetitionGuard;
+  agent.repetitionGuard = repetitionGuard === "aggressive" ? "aggressive" : "standard";
+  if (
+    repetitionGuard !== undefined &&
+    repetitionGuard !== "standard" &&
+    repetitionGuard !== "aggressive"
+  ) {
+    log.warn('ignoring invalid repetitionGuard param; expected "standard" or "aggressive"');
+  }
   const wrappedStreamFn = createStreamFnWithExtraParams(agent.streamFn, streamParams, provider);
 
   if (wrappedStreamFn) {

@@ -4274,6 +4274,9 @@ jobs:
                 run_check test-temp-creations node scripts/report-test-temp-creations.mjs --base "$CHECKOUT_BASE_SHA" --head HEAD --no-merge-base
               fi
               run_check dependency-patches pnpm deps:patches:check
+              if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]]; then
+                time run_check database-first-legacy-stores pnpm check:database-first-legacy-stores --base "$CHECKOUT_BASE_SHA"
+              fi
               run_check webhook-body-read pnpm lint:webhook:no-low-level-body-read
               run_check pairing-store-group pnpm lint:auth:no-pairing-store-group
               run_check pairing-account-scope pnpm lint:auth:pairing-account-scope

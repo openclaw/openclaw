@@ -34,6 +34,7 @@ import { PluginsHubHeader } from "../plugins/plugins-hub-header.tsx";
 import { pluginsHubPanel } from "../plugins/plugins-hub.ts";
 import { preloadTemplateArtwork, TemplateArtwork } from "./template-artwork.tsx";
 import { TemplateUpload } from "./template-upload.tsx";
+import type { TemplateAddFailure } from "./templates-add-agent.ts";
 import "../../styles/templates-catalog.css";
 import "../../styles/carapace-control-ui.css";
 import "../../styles/plugins.css";
@@ -81,16 +82,15 @@ function firstScreenArtwork(catalog: TemplateCatalog): string[] {
 export type TemplatesExploreSelection = { query: string; category: string };
 
 type TemplateAddProps = {
-  onAdd: (entry: TemplateCatalogEntry) => void;
   addingPackageName: string | null;
   addDisabled: boolean;
-  /** The last Add that left nothing behind, shown on that Template's card. */
-  addFailure?: { entry: Pick<TemplateCatalogEntry, "packageName">; message: string } | null;
 };
 
 function TemplateCard(
   props: TemplateAddProps & {
     entry: TemplateCatalogEntry;
+    addError?: string;
+    onAdd: (entry: TemplateCatalogEntry) => void;
     onSelect?: (entry: TemplateCatalogEntry) => void;
   },
 ) {
@@ -148,9 +148,9 @@ function TemplateCard(
             </button>
           </div>
         </div>
-        <Show when={props.addFailure?.entry.packageName === props.entry.packageName}>
+        <Show when={props.addError}>
           <p class="agents-home__template-error" role="alert">
-            {props.addFailure?.message}
+            {props.addError}
           </p>
         </Show>
       </div>
@@ -216,6 +216,8 @@ function TemplateCatalogSkeleton(props: { overview: boolean }) {
 
 export function TemplatesExplore(
   props: TemplateAddProps & {
+    onAdd: (entry: TemplateCatalogEntry, shelf: string) => void;
+    addFailure?: Pick<TemplateAddFailure, "entry" | "message" | "catalogShelf"> | null;
     onSelect?: (entry: TemplateCatalogEntry) => void;
     selection: Readonly<TemplatesExploreSelection>;
     onSelectionChange: (change: Partial<TemplatesExploreSelection>) => void;
@@ -458,6 +460,45 @@ export function TemplatesExplore(
                       }
                     })();
                   });
+                  const failureShelf = createMemo(
+                    () => {
+                      const failure = props.addFailure;
+                      if (!failure) {
+                        return undefined;
+                      }
+                      if (!overview) {
+                        return "results";
+                      }
+                      const matches = (entry: TemplateCatalogEntry) =>
+                        entry.packageName === failure.entry.packageName;
+                      const catalog = result();
+                      let first = catalog.featured.some(matches) ? "featured" : undefined;
+                      if (first && failure.catalogShelf === first) {
+                        return first;
+                      }
+                      for (const {
+                        category: [shelf],
+                        entries,
+                      } of catalog.sections) {
+                        if (entries.some(matches)) {
+                          if (shelf === failure.catalogShelf) {
+                            return shelf;
+                          }
+                          first ??= shelf;
+                        }
+                      }
+                      return first;
+                    },
+                    { lazy: true },
+                  );
+                  const addError = (entry: TemplateCatalogEntry, shelf: string) => {
+                    const failure = props.addFailure;
+                    return failure &&
+                      entry.packageName === failure.entry.packageName &&
+                      shelf === failureShelf()
+                      ? failure.message
+                      : undefined;
+                  };
                   return (
                     <Errored
                       fallback={(error) => (
@@ -498,10 +539,10 @@ export function TemplatesExplore(
                                   <TemplateCard
                                     entry={entry()}
                                     onSelect={openOverviewCard}
-                                    onAdd={props.onAdd}
+                                    onAdd={(item) => props.onAdd(item, "featured")}
                                     addingPackageName={props.addingPackageName}
                                     addDisabled={props.addDisabled}
-                                    addFailure={props.addFailure}
+                                    addError={addError(entry(), "featured")}
                                   />
                                 )}
                               </For>
@@ -541,10 +582,10 @@ export function TemplatesExplore(
                                       <TemplateCard
                                         entry={entry()}
                                         onSelect={openOverviewCard}
-                                        onAdd={props.onAdd}
+                                        onAdd={(item) => props.onAdd(item, section().category[0])}
                                         addingPackageName={props.addingPackageName}
                                         addDisabled={props.addDisabled}
-                                        addFailure={props.addFailure}
+                                        addError={addError(entry(), section().category[0])}
                                       />
                                     )}
                                   </For>
@@ -572,10 +613,10 @@ export function TemplatesExplore(
                                   <TemplateCard
                                     entry={entry()}
                                     onSelect={props.onSelect}
-                                    onAdd={props.onAdd}
+                                    onAdd={(item) => props.onAdd(item, "results")}
                                     addingPackageName={props.addingPackageName}
                                     addDisabled={props.addDisabled}
-                                    addFailure={props.addFailure}
+                                    addError={addError(entry(), "results")}
                                   />
                                 )}
                               </For>

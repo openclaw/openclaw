@@ -201,10 +201,11 @@ async function executeCompact(
       };
     }
     if (typeof result?.reason === "string" && result.reason.trim()) {
+      const reason = formatUiExternalText(result.reason);
       return {
-        content: t("chat.commandResults.compaction.skippedWithReason", {
-          reason: formatUiExternalText(result.reason),
-        }),
+        content: result.result?.details?.pending
+          ? t("chat.commandResults.compaction.sentWithReason", { reason })
+          : t("chat.commandResults.compaction.skippedWithReason", { reason }),
         action: "refresh",
       };
     }

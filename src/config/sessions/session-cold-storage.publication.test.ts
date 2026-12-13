@@ -7,7 +7,6 @@ import {
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
 import type { runSqliteTranscriptArchiveWorkerOperation as ArchiveWorker } from "./session-accessor.sqlite-archive.js";
-import type { withSqliteReclamationAuthorization as ReclamationAuthorization } from "./session-accessor.sqlite-reclamation-commit.js";
 import type { runExclusiveSqliteSessionWrite as ExclusiveWrite } from "./session-accessor.sqlite-scope.js";
 import type { withSqliteMutationWorkerLifetime as WorkerLifetime } from "./session-accessor.sqlite-worker-request.js";
 import type { SessionColdReadPreparation } from "./session-cold-storage-read.js";
@@ -30,7 +29,10 @@ vi.mock("../../state/openclaw-agent-db-readonly.js", async (importOriginal) => (
   withOpenClawAgentDatabaseReadOnly: observed.native,
   retainOpenClawAgentDatabaseReadOnly: (options: OpenClawAgentDatabaseOptions) => ({
     found: true,
-    database: { path: options.path, db: { prepare: observed.native } },
+    database: {
+      path: options.path,
+      db: { location: () => options.path, prepare: observed.native },
+    },
     claim: {
       identity: "1:1",
       assertCurrent() {
@@ -46,8 +48,6 @@ vi.mock("../../state/openclaw-agent-db-readonly.js", async (importOriginal) => (
 // mock-isolation: exercise restoration admission and publication without native SQLite.
 vi.mock("./session-accessor.sqlite-scope.js", async () => ({
   toDatabaseOptions: (await import("./session-accessor.sqlite-scope-helpers.js")).toDatabaseOptions,
-  prepareSqliteTranscriptReadScope: vi.fn(),
-  resolveSqliteTranscriptReadScope: vi.fn(),
   runExclusiveSqliteSessionWrite: (async (
     _options,
     run,
@@ -69,11 +69,6 @@ vi.mock("./session-accessor.sqlite-worker-request.js", () => ({
       signal: callerSignal ?? new AbortController().signal,
     })) satisfies typeof WorkerLifetime,
 }));
-vi.mock("./session-accessor.sqlite-reclamation-commit.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./session-accessor.sqlite-reclamation-commit.js")>()),
-  withSqliteReclamationAuthorization: (async (_gate, _database, assertCurrent, run) =>
-    await run(assertCurrent)) satisfies typeof ReclamationAuthorization,
-}));
 vi.mock("./session-accessor.sqlite-archive.js", () => ({
   runSqliteTranscriptArchiveWorkerOperation: observed.worker,
 }));
@@ -82,24 +77,11 @@ vi.mock("../../state/openclaw-agent-db.js", async () => ({
     .resolveOpenClawAgentSqlitePath,
 }));
 
-vi.mock("../../state/openclaw-state-worker-context.js", () => ({
-  captureOpenClawStateReadWorkerContext: vi.fn(),
-}));
-vi.mock("./session-accessor.sqlite-page-reclamation.js", () => ({
-  withSqliteSessionPageReclamation: vi.fn(),
-}));
 vi.mock("./session-history-archive-pruning.js", () => ({ reclaimSqliteFreePages: vi.fn() }));
 // mock-isolation: This suite retains native maintenance publication; the conformance suite exercises runtime worker custody.
 vi.mock("../../state/openclaw-agent-execution.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/openclaw-agent-execution.js")>()),
   supportsOpenClawAgentDatabaseExecution: () => false,
-}));
-
-vi.mock("./session-transcript-worker-runtime.js", () => ({
-  withSessionHistoryWorkerDatabase: vi.fn(),
-}));
-vi.mock("./targets.js", () => ({
-  resolveSessionStoreTargets: vi.fn(),
 }));
 
 const preparation: SessionColdReadPreparation = {

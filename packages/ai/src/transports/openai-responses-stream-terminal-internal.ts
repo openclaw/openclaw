@@ -5,7 +5,7 @@ import type {
   ResponseOutputMessage,
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
-import { calculateCost } from "../model-utils.js";
+import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
 import {
   extendResponsesMessageText,
   renderResponsesMessageText,
@@ -58,6 +58,20 @@ export type TextBlockReference = {
 export type ResponsesThinkingBlock = ThinkingContent & {
   [OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY]?: OpenAIResponsesReasoningReplayMetadata;
 };
+
+// The wire can report newer reasons than the installed SDK declares.
+function diagnosticIncompleteReason(reason: string | undefined) {
+  switch (reason) {
+    case "max_output_tokens":
+    case "max_messages":
+    case "content_filter":
+    case "reasoning_deadline_exceeded":
+    case "steered":
+      return reason;
+    default:
+      return "unknown";
+  }
+}
 
 function splitToolCallId(id: string): [string, string | undefined] {
   const separator = id.indexOf("|");
@@ -405,6 +419,10 @@ export function createResponsesTerminalController(params: {
         : (response.service_tier ?? options.serviceTier);
       options.applyServiceTierPricing(output.usage, tier);
     }
+    const billedTicks = asOptionalRecord(response.usage)?.cost_in_usd_ticks;
+    if (typeof billedTicks === "number") {
+      applyProviderReportedUsageCost(output.usage, billedTicks / 1e10);
+    }
   };
   const finalizeResponse = (
     response: Extract<
@@ -451,15 +469,7 @@ export function createResponsesTerminalController(params: {
         stopReason: terminal.stopReason,
         ...(incompleteToolCallId ? { incompleteToolCallId } : {}),
         ...(terminalEventType === "response.incomplete"
-          ? {
-              incompleteReason:
-                incompleteReason === "max_output_tokens" ||
-                incompleteReason === "max_messages" ||
-                incompleteReason === "content_filter" ||
-                incompleteReason === "steered"
-                  ? incompleteReason
-                  : "unknown",
-            }
+          ? { incompleteReason: diagnosticIncompleteReason(incompleteReason) }
           : {}),
         endTurn:
           typeof response.end_turn === "boolean"

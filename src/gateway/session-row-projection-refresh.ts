@@ -51,9 +51,9 @@ export function createSessionRowRefresh(
       prepare: () => Promise<void>;
       needsPreparation: boolean;
       needsPreparationIn: (paths: Iterable<string>) => boolean;
-      needsPreparationFor: (
-        ids: Iterable<string>,
-        resolve: (id: string) => records.Row | undefined,
+      needsPreparationFor: <T>(
+        candidates: Iterable<T>,
+        resolve: (candidate: T) => records.Row | undefined,
       ) => boolean;
     };
     metadataReady: () => boolean;
@@ -194,7 +194,7 @@ export function createSessionRowRefresh(
         (records.ready(row) &&
           prepared?.has(id) &&
           prepared.get(id) !== row.databaseFactsRevision &&
-          rowNeedsDatabaseRead(id))
+          rowNeedsDatabaseRead(row))
       ) {
         continue;
       }
@@ -314,12 +314,6 @@ export function createSessionRowRefresh(
       }
     }
   }
-  function selectCandidates(
-    keys: SessionRowSelectionPreparationOptions["keys"],
-    exactIds?: () => Iterable<string>,
-  ) {
-    return keys ? () => logicalIds(keys) : exactIds;
-  }
   function needsSelectionMembership(
     scope: ReturnType<typeof owner.selectScope> | undefined,
     candidateIds?: () => Iterable<string>,
@@ -349,9 +343,8 @@ export function createSessionRowRefresh(
   }
   function selectionNeedsPreparation(
     options: SessionRowSelectionPreparationOptions = {},
-    exactIds?: () => Iterable<string>,
+    exactRows?: readonly (records.Row | undefined)[],
   ) {
-    const candidateIds = selectCandidates(options.keys, exactIds);
     const metadataOnly = options.metadataOnly === true;
     const includeCatalog = !metadataOnly || options.includeCatalog === true;
     const state = owner.state();
@@ -365,23 +358,33 @@ export function createSessionRowRefresh(
     ) {
       return true;
     }
+    if (exactRows) {
+      return (
+        owner.membership.needsPreparationFor(exactRows, (row) =>
+          row?.privateSource ? undefined : row,
+        ) || exactRows.some((row) => rowNeedsDatabaseRead(row, metadataOnly))
+      );
+    }
+    const { keys } = options;
+    const candidateIds = keys && (() => logicalIds(keys));
     const scope = options.scope && owner.selectScope(options.scope);
     if (needsSelectionMembership(scope, candidateIds)) {
       return true;
     }
     // Accepted database facts already own selection metadata, even while display is dirty.
     for (const id of selectionDirtyIds(scope, candidateIds)) {
-      if (rowNeedsDatabaseRead(id, metadataOnly)) {
+      if (rowNeedsDatabaseRead(owner.rows.get(id), metadataOnly)) {
         return true;
       }
     }
     return false;
   }
   // Selection and its read loop must agree on this predicate, or preparation never settles.
-  function rowNeedsDatabaseRead(id: string, metadataOnly = false) {
-    const row = owner.rows.get(id);
+  function rowNeedsDatabaseRead(row: records.Row | undefined, metadataOnly = false) {
     if (metadataOnly) {
-      return row && (!row.storedEntry || records.hasPendingSessionRowMetadata(row));
+      return (
+        row && !row.privateSource && (!row.storedEntry || records.hasPendingSessionRowMetadata(row))
+      );
     }
     const facts = row?.retainedDatabaseFacts;
     return (
@@ -407,9 +410,8 @@ export function createSessionRowRefresh(
   }
   function prepareSelection(
     options: SessionRowSelectionPreparationOptions & { yieldForCatalog?: boolean } = {},
-    exactIds?: () => Iterable<string>,
+    exactRows?: readonly (records.Row | undefined)[],
   ): Promise<void> | undefined {
-    const candidateIds = selectCandidates(options.keys, exactIds);
     const metadataOnly = options.metadataOnly === true;
     const includeCatalog = !metadataOnly || options.includeCatalog === true;
     if (includeCatalog && !owner.state().disposed && !owner.catalog.needsInitialRead) {
@@ -418,16 +420,19 @@ export function createSessionRowRefresh(
     if (options.yieldForCatalog && owner.catalog.isRefreshing) {
       // Adopt completed catalog publications without waiting for a pending renewal.
       return yieldSessionListWork().then(() =>
-        prepareSelection({ ...options, yieldForCatalog: false }, exactIds),
+        prepareSelection({ ...options, yieldForCatalog: false }, exactRows),
       );
     }
     // Committed metadata can serve a picker while full-row readiness is still pending.
-    if (!selectionNeedsPreparation(options, exactIds)) {
+    if (!selectionNeedsPreparation(options, exactRows)) {
       if (!owner.state().disposed) {
         owner.prepare();
       }
       return undefined;
     }
+    const { keys } = options;
+    const exactIds = exactRows?.flatMap((row) => (row ? [records.identity(row)] : []));
+    const candidateIds = keys ? () => logicalIds(keys) : exactIds && (() => exactIds);
     const mode = metadataOnly ? (includeCatalog ? "metadata-catalog" : "metadata") : "full";
     const preparationKey = options.scope
       ? JSON.stringify([mode, options.scope.agentId, options.scope.configuredAgentsOnly])
@@ -488,7 +493,7 @@ export function createSessionRowRefresh(
           const selected = new Set<string>();
           for (let next = candidates.next(); !next.done; next = candidates.next()) {
             const id = next.value;
-            if (attempted.has(id) || !rowNeedsDatabaseRead(id, metadataOnly)) {
+            if (attempted.has(id) || !rowNeedsDatabaseRead(owner.rows.get(id), metadataOnly)) {
               continue;
             }
             const pending = bulkReads.get(id) ?? exactReads.get(id)?.completion.promise;

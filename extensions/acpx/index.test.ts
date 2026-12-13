@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { inspectAgentModels } from "acpx/runtime";
+import { createAcpRuntime } from "acpx/runtime";
 import {
   getAcpRuntimeBackend,
   unregisterAcpRuntimeBackend,
@@ -71,9 +71,8 @@ vi.mock("acpx/agent-registry", async (importActual) => {
 });
 
 vi.mock("acpx/runtime", async (importActual) => {
-  const { createAcpRuntime, inspectAgentModels: inspect } =
-    await importActual<typeof import("acpx/runtime")>();
-  return { createAcpRuntime, inspectAgentModels: vi.fn(inspect) };
+  const actual = await importActual<typeof import("acpx/runtime")>();
+  return { ...actual, createAcpRuntime: vi.fn(actual.createAcpRuntime) };
 });
 
 // mock-isolation: native catalog inspection must not start the lazy runtime service.
@@ -272,7 +271,7 @@ describe("acpx plugin", () => {
     await expect(missing.loadModelCatalog(catalogInput(undefined, config))).resolves.toEqual({
       entries: [],
     });
-    expect(inspectAgentModels).not.toHaveBeenCalled();
+    expect(createAcpRuntime).not.toHaveBeenCalled();
     nativePrograms.add("pi");
     const pluginConfig = {
       nativeAgents: {
@@ -316,21 +315,21 @@ describe("acpx plugin", () => {
     await expect(
       getHarness("antigravity").loadModelCatalog(catalogInput(undefined, config)),
     ).resolves.toEqual({ entries: [] });
-    expect(inspectAgentModels).not.toHaveBeenCalled();
+    expect(createAcpRuntime).not.toHaveBeenCalled();
     expect(config.acp?.allowedAgents).toEqual(["codex"]);
     expect(createServiceMock).not.toHaveBeenCalled();
   });
 
   it.for([
-    { agent: "opencode", provider: "acp-opencode", lifecycle: "enabled" },
-    { agent: "opencode", provider: "acp-opencode", lifecycle: "disposed" },
-    { agent: "grok-build", provider: "acp-grok-build", lifecycle: "enabled" },
-    { agent: "qoder", provider: "acp-qoder", lifecycle: "enabled" },
-    { agent: "antigravity", provider: "acp-antigravity", lifecycle: "enabled" },
-    { agent: "antigravity", provider: "acp-antigravity", lifecycle: "disposed" },
+    { agent: "opencode", provider: "acp-opencode", lifecycle: "enabled", image: true },
+    { agent: "opencode", provider: "acp-opencode", lifecycle: "disposed", image: true },
+    { agent: "grok-build", provider: "acp-grok-build", lifecycle: "enabled", image: false },
+    { agent: "qoder", provider: "acp-qoder", lifecycle: "enabled", image: false },
+    { agent: "antigravity", provider: "acp-antigravity", lifecycle: "enabled", image: true },
+    { agent: "antigravity", provider: "acp-antigravity", lifecycle: "disposed", image: true },
   ] as const)(
     "inspects $agent's real native catalog without runtime state when $lifecycle",
-    async ({ agent, provider, lifecycle }, { signal }) => {
+    async ({ agent, provider, lifecycle, image }, { signal }) => {
       const directory = await fs.mkdtemp(path.join(os.tmpdir(), "acpx-native-catalog-"));
       const peerDirectory = path.join(directory, "peer");
       await fs.mkdir(peerDirectory);
@@ -353,6 +352,7 @@ export { sendReceipt };`,
                 peerDirectory,
                 "--model-controls",
                 "--hold-new-session",
+                ...(image ? ["--image-prompts"] : []),
                 `--receipt-module=${receiptModule}`,
               ],
             },
@@ -387,20 +387,25 @@ export { sendReceipt };`,
         if (lifecycle === "disposed") {
           expect(result.error).toMatchObject({ name: "AbortError" });
         } else {
+          const input = image ? ["text", "image"] : ["text"];
           expect(result.models).toEqual({
             entries: [
-              { provider, id: "initial", name: "Initial", nativeRuntime: provider },
+              {
+                provider,
+                id: "initial",
+                name: "Initial",
+                nativeRuntime: provider,
+                input,
+                reasoning: false,
+              },
               {
                 provider,
                 id: "selected",
                 name: "Selected",
                 nativeRuntime: provider,
-                ...(agent === "antigravity"
-                  ? {
-                      reasoning: true,
-                      compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
-                    }
-                  : {}),
+                input,
+                reasoning: true,
+                compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
               },
             ],
             outcomes: [{ provider, status: "ready" }],
@@ -429,17 +434,26 @@ export { sendReceipt };`,
     "applies env policy and reports native discovery %s without forwarding error data",
     async (message, status) => {
       nativePrograms.add("copilot");
-      if (message) {
-        vi.mocked(inspectAgentModels).mockRejectedValueOnce(
-          Object.assign(new Error(message), {
+      const error = message
+        ? Object.assign(new Error(message), {
             name: "RequestError",
             code: -32000,
             data: { privateFixture: "not-for-catalog" },
-          }),
-        );
-      } else {
-        vi.mocked(inspectAgentModels).mockResolvedValueOnce(undefined);
-      }
+          })
+        : undefined;
+      vi.mocked(createAcpRuntime).mockImplementationOnce(
+        () =>
+          ({
+            ensureSession: async () => {
+              if (error) {
+                throw error;
+              }
+              return {};
+            },
+            getStatus: async () => ({}),
+            shutdown: async () => {},
+          }) as never,
+      );
       const pluginConfig = {
         agentProcessEnvAllow: ["GH_TOKEN"],
         agentProcessEnvBlock: ["OPENCLAW_GATEWAY_TOKEN"],
@@ -451,7 +465,7 @@ export { sendReceipt };`,
           { provider: "acp-copilot", status, ...(message ? { rejectionScope: "catalog" } : {}) },
         ],
       });
-      expect(inspectAgentModels).toHaveBeenCalledWith(expect.objectContaining(pluginConfig));
+      expect(createAcpRuntime).toHaveBeenCalledWith(expect.objectContaining(pluginConfig));
     },
   );
 });
