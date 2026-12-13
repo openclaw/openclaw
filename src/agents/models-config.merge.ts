@@ -14,7 +14,10 @@ import type {
 } from "../config/types.models.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
-import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
+import {
+  hasDeclaredModelReasoningEfforts,
+  resolveCatalogOwnedModelCompat,
+} from "./model-thinking-compat.js";
 
 export function normalizeProviderMapKeys<T>(
   providers: Record<string, T> | null | undefined,
@@ -203,11 +206,7 @@ export function mergeProviderModels(
     // Authored effort metadata owns the row: catalog provenance may not survive
     // a configured declaration, or a runtime capability refresh could replace
     // the operator's own thinking map, effort tiers, or effort mapping (#160758).
-    const configDeclaresEfforts =
-      explicitModel.thinkingLevelMap !== undefined ||
-      explicitModel.compat?.supportedReasoningEfforts !== undefined ||
-      explicitModel.compat?.supportsReasoningEffort !== undefined ||
-      explicitModel.compat?.reasoningEffortMap !== undefined;
+    const configDeclaresEfforts = hasDeclaredModelReasoningEfforts(explicitModel);
     return Object.assign(
       {},
       implicitMetadata,

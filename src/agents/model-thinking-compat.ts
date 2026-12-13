@@ -6,6 +6,18 @@ import {
 } from "../plugins/provider-manifest-defaults.js";
 import { modelTransportRoutesMatch, type ModelTransportRoute } from "./model-compat-catalog.js";
 
+export function hasDeclaredModelReasoningEfforts(model: {
+  thinkingLevelMap?: unknown;
+  compat?: ModelCompatConfig;
+}): boolean {
+  return (
+    model.thinkingLevelMap !== undefined ||
+    model.compat?.supportedReasoningEfforts !== undefined ||
+    model.compat?.supportsReasoningEffort !== undefined ||
+    model.compat?.reasoningEffortMap !== undefined
+  );
+}
+
 /**
  * Configured effort facts (list, map or support flag) replace a profile the catalog row owns,
  * unless config states its own ladder or default, so the provider derives the ladder from them.

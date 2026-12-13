@@ -6,7 +6,10 @@ import {
 } from "../plugins/provider-thinking-catalog.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { modelTransportRoutesMatch, normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
-import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
+import {
+  hasDeclaredModelReasoningEfforts,
+  resolveCatalogOwnedModelCompat,
+} from "./model-thinking-compat.js";
 
 function mergeCatalogFields<T extends object>(
   base: T | undefined,
@@ -116,11 +119,7 @@ export function overlayCatalogMetadata(
   } = routeBase;
   // An overlay that declares effort metadata makes those fields operator-owned;
   // only catalog-derived effort metadata stays replaceable.
-  const overlayDeclaresEfforts =
-    overlay.thinkingLevelMap !== undefined ||
-    overlay.compat?.supportedReasoningEfforts !== undefined ||
-    overlay.compat?.supportsReasoningEffort !== undefined ||
-    overlay.compat?.reasoningEffortMap !== undefined;
+  const overlayDeclaresEfforts = hasDeclaredModelReasoningEfforts(overlay);
   const replacesContextWindows = overlay.contextWindows !== undefined;
   const contextWindows = replacesContextWindows ? overlay.contextWindows : routeBase.contextWindows;
   const contextWindowDefault = replacesContextWindows

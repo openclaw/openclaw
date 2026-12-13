@@ -467,7 +467,7 @@ export default defineSingleProviderPluginEntry({
         // prices. When the registry already prepared a row for this model, decline so the
         // host keeps that usable metadata instead of the fallback (#160758).
         if (
-          !getLoadedOpenRouterModelCapabilities(apiModelId) &&
+          !getLoadedCatalogCapabilities(apiModelId) &&
           (ctx.modelRegistry.find(ctx.provider, ctx.modelId) ??
             (apiModelId !== ctx.modelId
               ? ctx.modelRegistry.find(ctx.provider, apiModelId)
