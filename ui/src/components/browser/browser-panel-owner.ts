@@ -179,6 +179,16 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       return typeof actionError === "object" ? actionError : null;
     },
 
+    get emptyErrorRetry(): BrowserPanelState["errorRetry"] {
+      if (panel.closeRecovery) {
+        return null;
+      }
+      return (
+        panel.errorRetry ??
+        (panel.running === false && !host.fixedTab ? panel.startBrowserNow : null)
+      );
+    },
+
     async retryEmptyError(): Promise<void> {
       if (!panel.errorText || !host.available || !host.isConnected || !host.browserPanelIsOpen()) {
         return;
@@ -187,8 +197,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (!recovery) {
         actionError = null;
       }
-      if (panel.errorRetry) {
-        await panel.errorRetry();
+      const retry = panel.emptyErrorRetry;
+      if (retry) {
+        await retry();
         return;
       }
       await panel.refreshAll();
@@ -432,7 +443,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
               panel.syncUrlDraft("");
             }
           }
-          panel.reportError(error);
+          if (invocation.isCurrent() && !actionError) {
+            panel.reportError(error);
+          }
         }
       } finally {
         if (invocation.isCurrent()) {

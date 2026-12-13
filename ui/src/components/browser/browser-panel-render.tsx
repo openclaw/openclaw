@@ -174,10 +174,11 @@ function ErrorActions(props: ControllerProps & { inline?: boolean }) {
     if (props.controller.closeRecovery) {
       return t("browser.refreshTabs");
     }
-    if (props.controller.errorRetry === props.controller.startBrowserNow) {
+    const retry = props.controller.emptyErrorRetry;
+    if (retry === props.controller.startBrowserNow) {
       return t("browser.start");
     }
-    return t(props.controller.errorRetry ? "common.retry" : "common.refresh");
+    return t(retry ? "common.retry" : "common.refresh");
   };
   return (
     <span

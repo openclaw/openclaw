@@ -493,6 +493,39 @@ describe("Browser panel streaming", () => {
     },
   );
 
+  it("can start a stopped browser after a list error", async () => {
+    let offline = false;
+    const { controller, calls } = setup(async ({ path }) => {
+      if (path === "/tabs" && offline) {
+        throw new Error("Offline");
+      }
+      return { running: false, tabs: [] };
+    });
+    await controller.refreshAll();
+    offline = true;
+    await controller.refreshAll();
+    await controller.retryEmptyError();
+    expect(calls("/start")).toHaveLength(1);
+  });
+
+  it("settles an older navigation without replacing close recovery", async () => {
+    const navigation = createDeferred();
+    const { controller } = setup(async ({ path }) => {
+      if (path === "/tabs/tab-b") {
+        throw new Error("Close unconfirmed");
+      }
+      return path === "/navigate" ? navigation.promise : path === "/tabs" ? both : undefined;
+    });
+    await start(controller);
+    const pending = controller.openUrl(NEXT_URL, { newTab: false });
+    await flush();
+    await controller.closeTab("tab-b");
+    navigation.reject(new Error("Navigation failed"));
+    await pending;
+    expect(controller.loading).toBe(false);
+    expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
+  });
+
   it("retires a pending close when a newer action uses the same view", async () => {
     const close = createDeferred();
     const { controller } = setup(async () => close.promise);
