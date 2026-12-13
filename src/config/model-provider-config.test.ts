@@ -229,6 +229,8 @@ it.each([
   [{ thinkingLevels: ["off", "custom"] }, "present"],
   [{ thinkingLevels: ["high", false] }, "present"],
   [{ defaultThinkingLevel: "custom" }, "present"],
+  [{ thinkingLevels: ["low", "x-high"] }, "present"],
+  [{ defaultThinkingLevel: "x-high" }, "present"],
   [{ defaultThinkingLevel: "" }, "present"],
   [{ supportsTemperature: false }, "none"],
   [{ codeMode: "preferred" }, "none"],
