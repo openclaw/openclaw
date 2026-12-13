@@ -120,6 +120,24 @@ export function prepareInstalledSkillCatalog(params: {
           : skill.contentHash;
       return {
         instructionDelivery: params.instructionDelivery,
+        pluginId: skill.pluginId,
+        clawhubLink:
+          skill.source === "openclaw-workspace" || skill.source === "openclaw-managed"
+            ? async () => {
+                const { resolveClawHubSkillStatusLinkSync } =
+                  await import("../skills/lifecycle/clawhub-status.js");
+                const managed = skill.source === "openclaw-managed";
+                const link = resolveClawHubSkillStatusLinkSync({
+                  workspaceDir: managed
+                    ? path.dirname(path.dirname(skill.baseDir))
+                    : params.workspaceDir,
+                  skillDir: skill.baseDir,
+                  skillKey: keys.get(skill.name) ?? skill.name,
+                  lockfileScope: managed ? "managed" : "workspace",
+                });
+                return link?.valid ? link : undefined;
+              }
+            : undefined,
         catalogRevision: contentHash,
         name: skill.name,
         promptListed: promptListed.has(skill.name),

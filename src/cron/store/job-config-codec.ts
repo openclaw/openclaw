@@ -65,13 +65,20 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
     // Follow the command-schedule envelope: older readers quarantine an unknown kind
     // instead of silently running an Access-constrained job with inherited Access.
     ...(payload?.kind === "agentTurn" &&
-    (payload.toolsAllowExact === true || rest.cyberAccessProgram !== undefined) &&
+    (payload.scribeReaders !== undefined ||
+      payload.toolsAllowExact === true ||
+      rest.cyberAccessProgram !== undefined) &&
     rest.pluginCommand === undefined
       ? {
           payload: {
             ...payload,
             ...(storedToolsAllow ? { toolsAllow: storedToolsAllow } : {}),
-            kind: payload.toolsAllowExact === true ? "exactAgentTurn" : "accessAgentTurn",
+            kind:
+              payload.scribeReaders !== undefined
+                ? "readerAgentTurn"
+                : payload.toolsAllowExact === true
+                  ? "exactAgentTurn"
+                  : "accessAgentTurn",
           },
         }
       : {}),
@@ -128,6 +135,7 @@ export function decodeStoredCronJobConfig(
       ? { schedule: { ...schedule, kind: "stream" }, streamSandbox }
       : {}),
     ...((payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined) ||
+    (payload?.kind === "readerAgentTurn" && isRecord(payload.scribeReaders)) ||
     (payload?.kind === "exactAgentTurn" && payload.toolsAllowExact === true)
       ? { payload: { ...payload, kind: "agentTurn" } }
       : {}),

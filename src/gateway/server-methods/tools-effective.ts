@@ -465,6 +465,9 @@ async function projectMcpCatalog(params: {
                 ? {
                     mcpServer: mcp.serverName,
                     mcpToolName: mcp.toolName,
+                    ...(mcp.codexApproval?.annotations?.readOnlyHint === true
+                      ? { mcpReadOnly: true }
+                      : {}),
                     ...(mcp.deniedBySession ? { deniedBySession: true } : {}),
                   }
                 : {}),

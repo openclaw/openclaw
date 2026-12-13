@@ -11,6 +11,7 @@ export const MCP_LISTED_INPUT_SCHEMA = Symbol("mcpListedInputSchema");
 
 /** MCP bridge metadata attached to plugin tools surfaced through agent tool lists. */
 export type PluginToolMcpMeta = {
+  ownerPluginId?: string;
   [MCP_LISTED_INPUT_SCHEMA]?: AnyAgentTool["parameters"] | null;
   serverName: string;
   safeServerName: string;

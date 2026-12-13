@@ -3,7 +3,7 @@ import {
   asSafeIntegerInRange,
   MAX_DATE_TIMESTAMP_MS,
 } from "@openclaw/normalization-core/number-coercion";
-import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { compileSafeRegex } from "../security/safe-regex.js";
 import { assertCronActiveHours } from "./active-hours.js";
 import { parseAbsoluteTimeMs } from "./parse.js";
@@ -112,6 +112,7 @@ export function getInvalidPersistedCronJobReason(
   const agentTurn =
     storedKind === "agentTurn" ||
     storedKind === "accessAgentTurn" ||
+    storedKind === "readerAgentTurn" ||
     storedKind === "exactAgentTurn";
   if (
     candidate.cyberAccessProgram !== undefined &&
@@ -266,6 +267,9 @@ export function getInvalidPersistedCronJobReason(
   const payloadRecord = payload as Record<string, unknown>;
   if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
     return "invalid-execution-policy";
+  }
+  if (storedKind === "readerAgentTurn" && !isRecord(payloadRecord.scribeReaders)) {
+    return "invalid-payload";
   }
   if (storedKind === "exactAgentTurn" && payloadRecord.toolsAllowExact !== true) {
     return "invalid-payload";

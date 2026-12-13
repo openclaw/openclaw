@@ -77,6 +77,7 @@ export const ToolsEffectiveEntrySchema = closedObject({
   channelId: Type.Optional(NonEmptyString),
   mcpServer: Type.Optional(NonEmptyString),
   mcpToolName: Type.Optional(NonEmptyString),
+  mcpReadOnly: Type.Optional(Type.Literal(true)),
   deniedBySession: Type.Optional(Type.Literal(true)),
 });
 

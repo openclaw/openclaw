@@ -86,7 +86,21 @@ it("round-trips Access changes beside an existing job without rewriting its sele
         toolsAllowExact: true,
       };
       const exact = await cron.add({ ...input(), cyberAccessProgram: "standard", payload });
+      const restricted = {
+        ...payload,
+        toolsAllow: ["skills_read"],
+        scribeReaders: { pluginId: "notes", skills: ["notes"] },
+      };
+      const draft = await cron.add({
+        ...input(),
+        declarationKey: "knowledge:scribe:knowledge:p-notes",
+        payload: restricted,
+      });
       const { configJobs, store } = await loadCronJobsStoreWithConfigJobs(state.deps.storePath);
+      expect(configJobs.find((row) => row.id === draft.id)?.payload).toMatchObject({
+        kind: "readerAgentTurn",
+      });
+      expect(store.jobs.find((row) => row.id === draft.id)?.payload).toEqual(restricted);
       expect(configJobs.find((row) => row.id === exact.id)?.payload).toMatchObject({
         kind: "exactAgentTurn",
       });
