@@ -497,7 +497,7 @@ describe("scheduled session execution custody", () => {
       expect(triggerTimeout).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(triggerTimeout).toHaveBeenCalledExactlyOnceWith(
-        "cron: agent setup timed out before runner start",
+        "cron: agent setup timed out before runner start — run openclaw logs --follow to inspect Gateway setup errors.",
       );
     } finally {
       terminal.resolve({ status: "cancelled", executionStarted: false, delivered: false });

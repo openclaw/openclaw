@@ -24,7 +24,7 @@ export function timeoutErrorMessage(execution?: CronAgentExecutionStarted): stri
 }
 
 export function setupTimeoutErrorMessage(execution?: CronAgentExecutionStarted): string {
-  return formatCronTimeoutMessage(CRON_SETUP_TIMEOUT_ERROR, execution);
+  return `${formatCronTimeoutMessage(CRON_SETUP_TIMEOUT_ERROR, execution)} — run openclaw logs --follow to inspect Gateway setup errors.`;
 }
 
 export function isSetupTimeoutErrorText(error: string): boolean {
@@ -32,7 +32,7 @@ export function isSetupTimeoutErrorText(error: string): boolean {
 }
 
 export function preExecutionTimeoutErrorMessage(execution?: CronAgentExecutionStarted): string {
-  return formatCronTimeoutMessage(CRON_PRE_EXECUTION_TIMEOUT_ERROR, execution);
+  return `${formatCronTimeoutMessage(CRON_PRE_EXECUTION_TIMEOUT_ERROR, execution)} — run openclaw logs --follow to inspect the last reported phase.`;
 }
 
 export function resolveCronAbortReasonText(reason: unknown): string | undefined {

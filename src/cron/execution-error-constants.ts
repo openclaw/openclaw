@@ -9,7 +9,6 @@ const CRON_TIMEOUT_ERROR_PREFIXES = [
   CRON_JOB_EXECUTION_TIMEOUT_ERROR,
   CRON_SETUP_TIMEOUT_ERROR,
   CRON_PRE_EXECUTION_TIMEOUT_ERROR,
-  // Older receipts used the isolated-agent wording for every session target.
   "cron: isolated agent setup timed out before runner start",
   "cron: isolated agent run stalled before execution start",
 ] as const;
