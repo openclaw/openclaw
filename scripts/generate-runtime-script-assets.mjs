@@ -93,7 +93,6 @@ for (const entry of Object.values(runtimeProcessScriptEntrypoints)) {
   }
 }
 
-/** Build complete, self-contained programs without reflecting on runtime functions. */
 async function generateRuntimeScriptAssets(rootDir = ROOT) {
   const programs = new Map();
   const assets = ASSETS.map((asset) => {
@@ -116,7 +115,6 @@ async function generateRuntimeScriptAssets(rootDir = ROOT) {
       format: asset.program ? "esm" : "iife",
       globalName: asset.program || browserScript ? undefined : "__openclawRuntimeScript",
       legalComments: "none",
-      // Drop esbuild's source-path comments so dependency store locations cannot enter assets.
       minifyWhitespace: true,
       logLevel: "silent",
       metafile: true,

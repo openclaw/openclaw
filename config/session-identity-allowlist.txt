@@ -173,7 +173,6 @@ extensions/memory-wiki/src/compiled-cache.ts	1
 extensions/memory-wiki/src/import-runs-state.ts	6
 extensions/msteams/src/approval-card-submit.ts	1
 extensions/msteams/src/token.ts	1
-extensions/muse/src/runtime.ts	1
 extensions/nostr/src/gateway.ts	1
 extensions/onepassword/src/broker.ts	1
 extensions/openai/realtime-quicksilver-delegation-controller.ts	2
