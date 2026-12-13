@@ -580,7 +580,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (!operations.isLive(epoch, client)) {
           return;
         }
-        if (panel.activeTargetId !== targetId) {
+        const active = panel.activeTargetId;
+        const missing =
+          snapshot === "accepted" &&
+          active !== null &&
+          !panel.tabs.some((tab) => tab.id === active || tab.targetId === active);
+        if (active !== targetId && !missing) {
           if (snapshot !== "rejected" && !operations.hasPendingCapture) {
             panel.setState("loading", false);
           }
