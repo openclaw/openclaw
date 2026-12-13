@@ -567,7 +567,7 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
   });
 }, 30_000);
 
-it.each(["queued", "direct"] as const)(
+it.each(["queued", "direct", "details", "busy"] as const)(
   "reports the survivor as incomplete when another transcript disappears (%s)",
   async (mode) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -581,7 +581,8 @@ it.each(["queued", "direct"] as const)(
       await Promise.all([a, b].map((file) => fs.writeFile(file, usageLine("priced"))));
       const published = vi.fn();
       sessionCostUsageNotifications.onUpdated = published;
-      const extra = mode === "direct" ? USAGE_COST_REFRESH_BATCH_SIZE - 1 : 0;
+      const queued = mode === "queued" || mode === "details";
+      const extra = queued ? 0 : USAGE_COST_REFRESH_BATCH_SIZE - 1;
       await Promise.all(
         Array.from({ length: extra }, (_, i) =>
           fs.writeFile(path.join(dir, `extra-${i}.jsonl`), usageLine("priced")),
@@ -614,8 +615,20 @@ it.each(["queued", "direct"] as const)(
           },
         });
       });
+      let held: Awaited<ReturnType<typeof acquireUsageLock>> | undefined;
+      const prepare = usageCacheSqlite.prepareSessionCostUsageRefreshLock;
+      using lockSpy =
+        mode === "busy"
+          ? vi.spyOn(usageCacheSqlite, "prepareSessionCostUsageRefreshLock")
+          : undefined;
+      if (lockSpy) {
+        lockSpy.mockImplementationOnce(prepare).mockImplementationOnce(async (...args) => {
+          held = await acquireUsageLock(agentId);
+          return prepare(...args);
+        });
+      }
       try {
-        if (mode === "queued") {
+        if (queued) {
           scope.run(() => requestCostUsageCacheRefresh(request));
           await entered.promise;
           scope.run(() =>
@@ -624,11 +637,17 @@ it.each(["queued", "direct"] as const)(
         }
         using timer = vi.spyOn(globalThis, "setTimeout");
         const reading =
-          mode === "queued"
-            ? loadCostUsageSummaryFromCache(options)
-            : loadCostUsageSummary(options);
+          mode === "details"
+            ? loadSessionCostSummariesFromCache({
+                ...options,
+                sessions: [{ sessionFile: a }, { sessionFile: b }],
+                maxPublicationWaitMs: 10_000,
+              })
+            : queued
+              ? loadCostUsageSummaryFromCache(options)
+              : loadCostUsageSummary(options);
         try {
-          if (mode === "queued") {
+          if (queued) {
             await vi.waitFor(() =>
               expect(
                 timer.mock.calls.some(([, ms]) => ms !== undefined && ms > 5000 && ms <= 10000),
@@ -641,9 +660,18 @@ it.each(["queued", "direct"] as const)(
           release.resolve();
         }
         await expect(reading).resolves.toMatchObject({
-          totals: { totalCost: 1 + extra },
+          ...(mode === "details"
+            ? { summaries: [null, { totalCost: 1 }] }
+            : { totals: { totalCost: mode === "busy" ? extra : 1 + extra } }),
           cacheStatus: { status: "partial" },
         });
+        if (mode === "busy") {
+          expect(held).toBeDefined();
+          expect(published).toHaveBeenLastCalledWith(
+            expect.objectContaining({ usageRefreshFailed: true }),
+          );
+          return;
+        }
         await scope.runWhenIdle(() => undefined);
         await expect(loadCostUsageSummaryFromCache(options)).resolves.toMatchObject({
           totals: { totalCost: 1 + extra },
@@ -662,6 +690,7 @@ it.each(["queued", "direct"] as const)(
         }
       } finally {
         release.resolve();
+        await held?.release();
         await scope.drain();
         await closeStateDatabaseForTest();
       }

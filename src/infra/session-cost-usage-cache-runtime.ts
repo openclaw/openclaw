@@ -133,6 +133,19 @@ function usageCostRefreshQueueSize(databasePath: string): number {
   return files.size + (state.fullRefreshRequested && files.size === 0 ? 1 : 0);
 }
 
+function collectMissingTranscripts() {
+  const missing = new Set<string>();
+  const handleMissing = (error: unknown) => {
+    if (!(error instanceof MissingUsageTranscriptsError)) {
+      throw error;
+    }
+    for (const file of error.sessionFiles) {
+      missing.add(file);
+    }
+  };
+  return { missing, handleMissing };
+}
+
 async function flushPendingUsageCostRefresh(
   prepared: PreparedUsageCostWorker,
   sessionFiles?: string[],
@@ -173,7 +186,11 @@ async function flushPendingUsageCostRefresh(
       pending.push(
         onPublicationError
           ? completion.promise.then(() => {
-              if (state.lastMissing && state.lastMissing !== previous) {
+              if (
+                state.lastMissing &&
+                state.lastMissing !== previous &&
+                (!sessionFiles || state.lastMissing.sessionFiles.includes(file))
+              ) {
                 onPublicationError(state.lastMissing);
               }
             }, onPublicationError)
@@ -257,15 +274,9 @@ async function loadAggregateCostUsageSummary(
     return result;
   };
   let busy = false;
-  let partial = false;
+  const { missing, handleMissing } = collectMissingTranscripts();
   let result: Awaited<ReturnType<typeof run>>;
   if (refreshFirst || params.requestRefresh === false) {
-    const handleMissing = (error: unknown) => {
-      if (!(error instanceof MissingUsageTranscriptsError)) {
-        throw error;
-      }
-      partial = true;
-    };
     await flushPendingUsageCostRefresh(prepared, undefined, undefined, handleMissing);
     if (refreshFirst) {
       const refresh = await refreshCostUsageCacheForAgent({
@@ -309,7 +320,7 @@ async function loadAggregateCostUsageSummary(
   ) {
     cacheStatus.status = "refreshing";
   }
-  if (partial) {
+  if (missing.size > 0) {
     cacheStatus.status = "partial";
   }
   summary.updatedAt = Date.now();
@@ -342,15 +353,7 @@ export async function runUsageReportAfterRefresh<
       env: prepared.location.env,
       sessionActor: prepared.sessionActor,
     });
-  const missing = new Set<string>();
-  const handleMissing = (error: unknown) => {
-    if (!(error instanceof MissingUsageTranscriptsError)) {
-      throw error;
-    }
-    for (const file of error.sessionFiles) {
-      missing.add(file);
-    }
-  };
+  const { missing, handleMissing } = collectMissingTranscripts();
   const read = async () => {
     const result = await run();
     if (missing.size > 0) {
@@ -419,10 +422,12 @@ export async function loadCapturedSessionCostSummariesFromCache(
   prepared: PreparedUsageCostWorker,
 ): Promise<Extract<UsageCostWorkerResult, { kind: "sessions" }>> {
   const { databasePath, storePath } = prepared.location;
+  const { missing, handleMissing } = collectMissingTranscripts();
   await flushPendingUsageCostRefresh(
     prepared,
     params.sessions.map((session) => session.sessionFile),
     params.maxPublicationWaitMs,
+    handleMissing,
   );
   const pricingFingerprint = await resolveUsageCostPricingFingerprint(
     prepared.config,
@@ -440,6 +445,10 @@ export async function loadCapturedSessionCostSummariesFromCache(
   });
   if (result.kind !== "sessions") {
     throw new Error("Usage worker returned an invalid session summary");
+  }
+  if (missing.size > 0) {
+    result.staleSessionFiles = result.staleSessionFiles.filter((file) => !missing.has(file));
+    result.cacheStatus.status = "partial";
   }
   const { cacheStatus, staleSessionFiles } = result;
   const refreshRequested =

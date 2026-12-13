@@ -58,6 +58,9 @@ export async function refreshCostUsageCacheForAgent(params: {
       } satisfies Parameters<typeof runUsageCostWorker>[1];
       const result = await runUsageCostWorker(prepared, operation, params.waitForRefresh);
       if (result.kind === "busy") {
+        if (missing.length > 0) {
+          break;
+        }
         return "busy";
       }
       if (result.kind !== "refresh") {
