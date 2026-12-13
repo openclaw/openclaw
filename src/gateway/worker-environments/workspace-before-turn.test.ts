@@ -60,7 +60,6 @@ async function fixture(quiescenceError?: Error) {
   const base = await capture(local);
   const manifests = new Map([[base.manifestRef, base.manifest]]);
   let failPublication = false;
-  // The transport exchanges real snapshots and bytes; production reconciliation owns merging.
   const tunnel: WorkerWorkspaceTunnelHandle = {
     environmentId: ENVIRONMENT_ID,
     ownerEpoch: OWNER_EPOCH,
