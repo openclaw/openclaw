@@ -3433,18 +3433,22 @@ class ChatController internal constructor(
     return key
   }
 
-  internal fun selectedTalkSessionKey(): String =
+  internal fun selectedTalkTarget(): Pair<String?, String> =
     synchronized(gatewayScopeApplyLock) {
-      val key = _sessionKey.value
-      val routing = sessionRouting()
-      if (key.equals("unknown", true) || (key.equals("global", true) && routing?.mainSessionKey != "global")) return@synchronized key
-      if (resolveAgentIdFromMainSessionKey(key) != null) return@synchronized key
-      val owner = _sessionOwnerAgentId.value ?: effectiveDefaultAgentId() ?: return@synchronized if (key == "main") routing?.mainSessionKey ?: key else key
-      // Bind the owner before Gateway alias resolution, even when the store is global.
-      val mainKey = routing?.mainKey?.takeIf { it.isNotBlank() } ?: "main"
-      val suffix = if (key == "global" || key == "main") mainKey else key
-      "agent:$owner:$suffix"
+      currentCacheScope()?.gatewayId to selectedTalkSessionKey()
     }
+
+  private fun selectedTalkSessionKey(): String {
+    val key = _sessionKey.value
+    val routing = sessionRouting()
+    if (key.equals("unknown", true) || (key.equals("global", true) && routing?.mainSessionKey != "global")) return key
+    if (resolveAgentIdFromMainSessionKey(key) != null) return key
+    val owner = _sessionOwnerAgentId.value ?: effectiveDefaultAgentId() ?: return if (key == "main") routing?.mainSessionKey ?: key else key
+    // Bind the owner before Gateway alias resolution, even when the store is global.
+    val mainKey = routing?.mainKey?.takeIf { it.isNotBlank() } ?: "main"
+    val suffix = if (key == "global" || key == "main") mainKey else key
+    return "agent:$owner:$suffix"
+  }
 
   private fun normalizeSessionSelectionOwner(
     sessionKey: String,

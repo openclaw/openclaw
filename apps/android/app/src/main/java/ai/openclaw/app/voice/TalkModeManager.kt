@@ -286,6 +286,10 @@ class TalkModeManager internal constructor(
     }
   }
 
+  internal fun reportUnsupportedConversation() {
+    setTalkFailure(nativeText("Select an agent conversation to start Talk."))
+  }
+
   private fun setTalkFailure(text: NativeText) {
     setStatus(text, state = TalkStatusState.TalkFailure)
   }
@@ -342,7 +346,7 @@ class TalkModeManager internal constructor(
 
   @Volatile private var enabledSessionKey: String? = null
 
-  private val activeSessionKey get() = if (_isEnabled.value) enabledSessionKey ?: mainSessionKey else mainSessionKey
+  private val activeSessionKey get() = if (_isEnabled.value && finishingPttCaptureId == null) enabledSessionKey ?: mainSessionKey else mainSessionKey
   private val speechLocale get() = configCache.get().value.speechLocale
   private val realtimeRelayModelSupported get() = configCache.get().value.realtimeRelayModelSupported
 
@@ -1007,8 +1011,11 @@ class TalkModeManager internal constructor(
           if (sessionKey != "agent:${parts[1]}:${routing.mainKey}") return
         }
 
-        // Only ordinary names fold unconditionally. Structured keys can contain opaque peer IDs.
-        ':' in suffix || runId != pendingRunId || sessionKey != activeSession.lowercase() -> {
+        // Keep opaque Signal group, Matrix room and thread identifiers byte-exact.
+        runId != pendingRunId || sessionKey != activeSession.lowercase() ||
+          activeSession.contains(":signal:group:", ignoreCase = true) ||
+          activeSession.contains(":matrix:", ignoreCase = true) ||
+          activeSession.contains(":thread:$", ignoreCase = true) -> {
           return
         }
       }

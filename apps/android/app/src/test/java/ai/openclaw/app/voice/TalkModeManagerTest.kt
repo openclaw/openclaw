@@ -346,6 +346,7 @@ class TalkModeManagerTest {
   fun microphoneMuteDuringPushToTalkReleaseKeepsTheFinalTranscript() =
     runBlocking {
       withNativeTalk { proof, sends ->
+        setPrivateField(proof.manager, "enabledSessionKey", "agent:scout:custom")
         val beginning = proof.scope.async { proof.manager.beginPushToTalk(allowNewCapture = true) }
         awaitTalkWork(proof) { beginning.isCompleted }
         val capture = beginning.await()
@@ -364,6 +365,8 @@ class TalkModeManagerTest {
         assertEquals("book tomorrow", ended.transcript)
         awaitTalkWork(proof) { sends.isNotEmpty() }
         assertEquals(1, sends.size)
+        val destination = sends.single().getValue("sessionKey")
+        assertEquals("main", destination.jsonPrimitive.content)
         assertEquals(
           "book tomorrow",
           sends
@@ -598,6 +601,32 @@ class TalkModeManagerTest {
     assertFalse(final.isCompleted)
     manager.handleGatewayEvent("chat", """{"sessionKey":"agent:scout:custom","runId":"mine","state":"final"}""")
     assertTrue(final.isCompleted)
+  }
+
+  @Test
+  fun nativeReplyMatchesStructuredKeyForPendingRunOnly() {
+    val manager = createManager()
+    manager.setMainSessionKey("agent:scout:Custom:topic")
+    val final = CompletableDeferred<Boolean>()
+    setPrivateField(manager, "pendingRunId", "mine")
+    setPrivateField(manager, "pendingFinal", final)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:writer:custom:topic","runId":"mine","state":"final"}""")
+    assertFalse(final.isCompleted)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:scout:custom:topic","runId":"mine","state":"final"}""")
+    assertTrue(final.isCompleted)
+  }
+
+  @Test
+  fun nativeReplyPreservesOpaquePeerId() {
+    val manager = createManager()
+    manager.setMainSessionKey("agent:scout:signal:group:AbC")
+    val final = CompletableDeferred<Boolean>()
+    setPrivateField(manager, "pendingRunId", "mine")
+    setPrivateField(manager, "pendingFinal", final)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:writer:signal:group:abc","runId":"mine","state":"final"}""")
+    assertFalse(final.isCompleted)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:scout:signal:group:abc","runId":"mine","state":"final"}""")
+    assertFalse(final.isCompleted)
   }
 
   @Test

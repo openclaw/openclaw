@@ -98,7 +98,7 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): () -> U
     )
   }
   val scope = rememberCoroutineScope()
-  val pendingSession = rememberSaveable(viewModel) { mutableStateOf<String?>(null) }
+  val pendingSession = rememberSaveable(viewModel) { mutableStateOf<Pair<String?, String>?>(null) }
   val requestMicPermission =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
       val requested = pendingSession.value
@@ -106,7 +106,7 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): () -> U
       // An empty result is a canceled prompt. Only an explicit denial can offer Settings.
       when (result[Manifest.permission.RECORD_AUDIO]) {
         true -> {
-          if (requested != null && requested == viewModel.selectedTalkSessionKey()) {
+          if (requested != null && requested == viewModel.selectedTalkTarget()) {
             if (currentTalkSetup.requiresSetup) showSetupMessage() else viewModel.startTalkAfterPermission(requested)
           }
         }
@@ -130,7 +130,7 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): () -> U
     ) {
       ChatRealtimeTalkLaunch.RequestPermission -> {
         if (pendingSession.value == null) {
-          pendingSession.value = viewModel.selectedTalkSessionKey()
+          pendingSession.value = viewModel.selectedTalkTarget()
           requestMicPermission.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
         }
       }

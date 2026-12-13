@@ -112,6 +112,35 @@ class ChatRealtimeTalkTest {
   }
 
   @Test
+  fun microphoneGrantAfterGatewaySwitchDoesNotStartTalk() {
+    runBlocking { gateway.connect(methods = setOf("agents.list", "talk.session.create", "talk.session.appendAudio")) }
+    runtime.switchChatSession("custom", "scout")
+    requestMicrophone()
+    runBlocking {
+      gateway.connect(methods = setOf("agents.list", "talk.session.create", "talk.session.appendAudio"), endpoint = gateway.addGateway())
+    }
+    composeRule.runOnUiThread {
+      runtime.switchChatSession("custom", "scout")
+      shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+      deliverMicrophoneResult(PackageManager.PERMISSION_GRANTED)
+    }
+    composeRule.waitForIdle()
+    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
+    assertFalse(gateway.requests.any { it.method == "talk.session.create" })
+  }
+
+  @Test
+  fun legacyGlobalExplainsHowToStartTalkWithoutSending() {
+    runBlocking { gateway.connect(methods = setOf("agents.list", "talk.session.create", "talk.session.appendAudio")) }
+    runtime.switchChatSession("global", "scout")
+    shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+    runtime.setTalkModeEnabled(true)
+    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
+    assertFalse(gateway.requests.any { it.method == "talk.session.create" || it.method == "chat.send" })
+    assertEquals("Select an agent conversation to start Talk.", runtime.talkFailureNotice.value?.text)
+  }
+
+  @Test
   fun canceledMicrophonePromptLeavesTalkOffWithoutOfferingSettings() {
     requestMicrophone()
     deliverMicrophoneResult(null)

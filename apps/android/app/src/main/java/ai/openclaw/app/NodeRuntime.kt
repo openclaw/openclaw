@@ -3793,7 +3793,7 @@ class NodeRuntime internal constructor(
 
   fun setTalkModeEnabled(value: Boolean): Unit = setVoiceCaptureMode(if (value) VoiceCaptureMode.TalkMode else VoiceCaptureMode.Off, userEndedTalk = !value)
 
-  internal fun startTalkAfterPermission(sessionKey: String): Unit = setVoiceCaptureMode(VoiceCaptureMode.TalkMode, expectedTalkSession = sessionKey)
+  internal fun startTalkAfterPermission(target: Pair<String?, String>): Unit = setVoiceCaptureMode(VoiceCaptureMode.TalkMode, expectedTalkTarget = target)
 
   fun setTalkMicrophoneMuted(value: Boolean): Unit = talkMode.setMicrophoneMuted(value)
 
@@ -4252,12 +4252,16 @@ class NodeRuntime internal constructor(
     mode: VoiceCaptureMode,
     persistManualMic: Boolean = true,
     userEndedTalk: Boolean = false,
-    expectedTalkSession: String? = null,
+    expectedTalkTarget: Pair<String?, String>? = null,
   ) {
     // Microphone handoff can suspend while the user switches chats.
-    val talkSessionKey = if (mode == VoiceCaptureMode.TalkMode) chat.selectedTalkSessionKey() else null
-    if (talkSessionKey.equals("unknown", true) || talkSessionKey.equals("global", true)) return
-    if (expectedTalkSession != null && expectedTalkSession != talkSessionKey) return
+    val target = if (mode == VoiceCaptureMode.TalkMode) chat.selectedTalkTarget() else null
+    if (expectedTalkTarget != null && expectedTalkTarget != target) return
+    val talkSessionKey = target?.second
+    if (talkSessionKey.equals("unknown", true) || talkSessionKey.equals("global", true)) {
+      talkMode.reportUnsupportedConversation()
+      return
+    }
     var startAfterSuppression: VoiceCaptureMode? = null
     var ownershipEpoch = 0L
     val suppressionUpdate =
