@@ -615,8 +615,10 @@ const scribePlugins = () =>
   );
 
 // Readiness and account tokens by plugin id, leaving out what could not be read.
-async function detectPlugins(host: ScribeReader) {
-  const plugins = scribePlugins();
+async function detectPlugins(
+  host: ScribeReader,
+  plugins: ScribePlugin[],
+): Promise<ScribeDetection> {
   const states = await Promise.all(plugins.map((plugin) => pluginReadiness(host, plugin)));
   const readiness: Record<string, PluginReadiness> = {};
   const tokens: Record<string, AccountTokens> = {};
@@ -629,16 +631,29 @@ async function detectPlugins(host: ScribeReader) {
       tokens[plugin.id] = state.tokens;
     }
   });
-  return { readiness, tokens };
+  const detection: ScribeDetection = {};
+  if (Object.keys(readiness).length) {
+    detection.plugins = readiness;
+  }
+  if (Object.keys(tokens).length) {
+    detection.tokens = tokens;
+  }
+  return detection;
 }
 
-/** Facts the Available rows can show honestly. Failed reads leave their fields out. */
-export async function detectSources(host: ScribeReader, agentId: string): Promise<ScribeDetection> {
+export async function detectSources(
+  host: ScribeReader,
+  agentId: string,
+  selected?: ScribeDefinition,
+): Promise<ScribeDetection> {
+  if (selected) {
+    return selected.plugin ? detectPlugins(host, [selected.plugin]) : {};
+  }
   const [active, archived, files, plugins] = await Promise.allSettled([
     conversationCount(host, agentId, false),
     conversationCount(host, agentId, true),
     host.request<{ files?: unknown[] }>("agents.files.list", { agentId }),
-    detectPlugins(host),
+    detectPlugins(host, scribePlugins()),
   ]);
   const detection: ScribeDetection = {};
   if (active.status === "fulfilled" && active.value !== undefined) {
@@ -661,13 +676,7 @@ export async function detectSources(host: ScribeReader, agentId: string): Promis
     }
   }
   if (plugins.status === "fulfilled") {
-    const { readiness, tokens } = plugins.value;
-    if (Object.keys(readiness).length) {
-      detection.plugins = readiness;
-    }
-    if (Object.keys(tokens).length) {
-      detection.tokens = tokens;
-    }
+    Object.assign(detection, plugins.value);
   }
   return detection;
 }
