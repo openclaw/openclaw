@@ -23,6 +23,10 @@ try {
   const cert = await generateLocalProxyLeaf({ certDir: directory, ca, hostname: "127.0.0.1" });
   setDefaultCACertificates([...getCACertificates(), await readFile(ca.certPath, "utf8")]);
   const server = createServer({ ...cert, keepAliveTimeout: 60_000 }, (request, response) => {
+    if (request.url === "/upload") {
+      request.pipe(response);
+      return;
+    }
     request.resume();
     response.end("fixture response");
   });
@@ -79,6 +83,34 @@ try {
     assert.equal(turn.deref(), undefined, "the open connection retained its first request context");
     await request(true);
     assert.equal(connections, 1, "the original connection must survive collection");
+
+    const upload = {};
+    await storage.run(upload, async () => {
+      const init = {
+        method: "POST",
+        duplex: "half",
+        body: new ReadableStream<Uint8Array>({
+          type: "bytes",
+          pull(controller) {
+            assert.equal(storage.getStore(), upload, "stream upload lost its request context");
+            controller.enqueue(new TextEncoder().encode("fixture upload"));
+            controller.close();
+          },
+        }),
+      };
+      const result = await fetchWithProviderHttpGuard({
+        url: `${url}/upload`,
+        policy: { allowPrivateNetwork: true },
+        capture: false,
+        init,
+      });
+      try {
+        assert.equal(await result.response.text(), "fixture upload");
+        assert.equal(result.dispatcherReused, undefined);
+      } finally {
+        await result.release();
+      }
+    });
   } finally {
     await closeProviderTransportDispatcherPool();
     server.close();
