@@ -32,7 +32,6 @@ import {
   resolveOperatorRoleSelection,
 } from "./operator-role-policy.js";
 
-/** One-shot CLI owners retain the grant while checking their original installation's state. */
 export function resolveChannelOperatorAdminAuthority(
   cfg: OpenClawConfig,
   identity: UserChannelIdentity,
@@ -45,7 +44,6 @@ export function resolveChannelOperatorAdminAuthority(
   return typeof captured === "object" ? captured.authority : undefined;
 }
 
-/** The update owner must prove accepted native custody before using identity-only checks. */
 export function resolveUpdateChannelOperatorAdminIdentityAuthority(
   cfg: OpenClawConfig,
   identity: UserChannelIdentity,
@@ -98,7 +96,6 @@ function resolveChannelOperatorIdentityFacts(
   };
 }
 
-/** As on a socket: the verified login's identity scopes, capped by role; else the role's scopes. */
 function resolveLinkedOperatorPolicy(
   cfg: OpenClawConfig,
   linked: UserChannelIdentityAuthorityFacts,
@@ -193,8 +190,6 @@ function captureLinkedOperatorAdmin(
       : undefined;
   } catch (error) {
     if (error instanceof GatewayOperatorAccessDeniedError) {
-      // A required access-policy plugin that is missing or still starting refuses this turn,
-      // but the person can retry: it is not a decision about them.
       return error.accessCause === "policy-unavailable"
         ? ("access-check-unavailable" as const)
         : undefined;
@@ -208,7 +203,6 @@ export type ResolvedChannelOperatorIdentity = {
   prepared: Awaited<ReturnType<typeof prepareUserChannelIdentityAuthority>>;
 };
 
-/** A linked sender whose role or access refuses them; their turn never starts. */
 export type ChannelOperatorDenial = Readonly<{
   state: "denied";
   refusal: Extract<
@@ -217,7 +211,6 @@ export type ChannelOperatorDenial = Readonly<{
   >;
 }>;
 
-/** No operator profile binds this sender: roles are off, or the sender has no link. */
 const UNLINKED = Object.freeze({ state: "unlinked" as const });
 
 async function prepareChannelOperatorIdentity(
@@ -240,7 +233,6 @@ async function prepareChannelOperatorIdentity(
   if ("version" in identity && !reference) {
     return UNLINKED;
   }
-  // An admitted ingress carries even an absent result; never reread an unlinked sender.
   const prepared =
     "identity" in input
       ? input.prepared
@@ -254,14 +246,11 @@ async function prepareChannelOperatorIdentity(
   const linked = prepared.linked;
   const { role, scopes } = resolveLinkedOperatorPolicy(cfg, linked);
   const captured = captureLinkedOperatorAdmin(cfg, linked, prepared.isCurrent, requireAdmin);
-  // An admin query answers only "admin or not". For the turn's ceiling, a role that applies to
-  // this link and refuses it is a decision, never the absence of a link.
   if (requireAdmin) {
     if (!captured || typeof captured === "string") {
       return UNLINKED;
     }
   } else if (!captured || typeof captured === "string" || role?.modelPolicy?.allow?.length === 0) {
-    // No role applies and no identity grant: the link carries no ceiling, as before.
     if (!role && !scopes.length) {
       return UNLINKED;
     }
@@ -312,7 +301,6 @@ async function prepareChannelOperatorIdentity(
   };
 }
 
-/** Personal operator scope is independent from command-owner/admin status. */
 export function prepareChannelOperatorAuthority(
   cfg: OpenClawConfig,
   input: UserChannelIdentity | UserChannelAuthorizationReference | ResolvedChannelOperatorIdentity,
@@ -321,7 +309,6 @@ export function prepareChannelOperatorAuthority(
   return prepareChannelOperatorIdentity(cfg, input, stateOptions, false);
 }
 
-/** Only a linked admin; any other sender is not an admin. */
 export async function prepareChannelOperatorAdmin(
   cfg: OpenClawConfig,
   input: UserChannelIdentity | UserChannelAuthorizationReference | ResolvedChannelOperatorIdentity,
