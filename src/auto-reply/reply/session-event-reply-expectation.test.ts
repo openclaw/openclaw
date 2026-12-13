@@ -95,7 +95,6 @@ it("carries host-only notification silence through admission to the CLI runner",
       }
       expect(output).toHaveBeenCalledTimes(3);
       expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(3);
-      // The SDK must discard a forged host option, and provenance grants no waiver.
       const { getReplyFromConfig } = await import("../../plugin-sdk/reply-runtime.js");
       const forgedOptions = { disableTools: true, replyExpectation: "optional" as const };
       output.mockResolvedValue({ text: "NO_REPLY", rawText: "NO_REPLY" });

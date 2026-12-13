@@ -122,7 +122,6 @@ it("filters real project, suggestion and metadata replies using current invited 
         );
         await membership("remove");
         release.resolve();
-        // The projects owner retries a changed listing and returns a freshly scoped result.
         expect(paths(await projectRead)).not.toContain(repo);
         expect((await suggestionRead).suggestions.map(({ id }) => id)).not.toContain(taskId);
       } finally {
@@ -172,7 +171,6 @@ it("filters real project, suggestion and metadata replies using current invited 
         metadataRelease.resolve();
         await Promise.allSettled([pendingMetadata]);
       }
-      // Metadata consumes the published catalog; inference has a separate transport proof.
       expect(providerRequests).toEqual([]);
     },
   );

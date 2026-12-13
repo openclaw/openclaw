@@ -1,4 +1,3 @@
-// Channels status command-flow tests cover gateway calls, config fallback, and timeout validation.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { retainGatewayResponsePayload } from "../../packages/gateway-client/src/protocol-request.js";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";

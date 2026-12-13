@@ -82,7 +82,6 @@ afterEach(async () => {
   await Promise.all(activeOwners.splice(0).map((close) => close()));
 });
 
-/** Publish through the same admitted attempt owner as the runtime under test. */
 export async function setSessionsSendTestActiveRun(
   sessionId: string,
   handle: EmbeddedAgentQueueHandle,
@@ -150,7 +149,6 @@ export async function setSessionsSendTestActiveRun(
       admission.close();
     }
   })();
-  // The owner stays open through the test; cleanup joins any late failure.
   void completion.catch(() => {});
   const close = async () => {
     closed.resolve();
@@ -305,7 +303,6 @@ export function registerSessionsSendActiveSteeringTests({
     }
   });
 
-  // Supervised children (hidden, ACP or visible) name their parent as completion owner.
   it.each([false, true])(
     "a supervised child's send to its parent starts no parent turn (busy=%s)",
     async (busy) => {
@@ -372,7 +369,6 @@ export function registerSessionsSendActiveSteeringTests({
     const creatorKey = "agent:main:dashboard:independent-creator";
     const sessionKey = "agent:main:dashboard:independent-session";
     await seedSession(creatorKey);
-    // sessions_create records lineage without a completion owner.
     await upsertSessionEntryCore(
       { agentId: "main", sessionKey },
       {
@@ -454,7 +450,6 @@ export function registerSessionsSendActiveSteeringTests({
         mode,
         timeoutSeconds,
       });
-      // Zero-wait mail (the default) to a busy session joins its running turn instead of starting another.
       const waits = (timeoutSeconds ?? 0) > 0;
       const joins = busy && mode === undefined && !waits;
       expect(result.details).toMatchObject(
@@ -476,7 +471,6 @@ export function registerSessionsSendActiveSteeringTests({
       }
       if (busy) {
         expect(queueMessage).toHaveBeenCalledTimes(joins ? 1 : 0);
-        // Only an inline wait observes the reply; a zero-wait send leaves no detached waiter.
         expect(gatewayCalls("agent.wait")).toHaveLength(waits ? 1 : 0);
       }
       await settleContinuations();
@@ -520,7 +514,6 @@ export function registerSessionsSendActiveSteeringTests({
       timeoutSeconds: 0,
     });
 
-    // Uncertain commitment stays with the receiver and cannot be replayed.
     expect(result.details).toMatchObject({
       status: "error",
       sessionKey: ordinaryActiveKey,

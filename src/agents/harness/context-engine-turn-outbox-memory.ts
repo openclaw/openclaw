@@ -12,7 +12,6 @@ import { readSessionActorStorageResult } from "../../config/sessions/session-act
 import { IncognitoSessionMissingError } from "../../state/incognito-session-error.js";
 import type { ContextEngineTurnOutboxWorkerStore } from "./context-engine-turn-outbox.js";
 
-/** Plugin callbacks run outside the FIFO; only their intent acknowledgments reenter it. */
 export function openMemoryContextEngineTurnOutboxStore(
   scope: {
     agentId: string;

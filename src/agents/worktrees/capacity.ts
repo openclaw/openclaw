@@ -21,7 +21,6 @@ export const WORKTREE_SETUP_HEADROOM_BYTES = 4 * 1024 ** 3;
 type CapacityRelease = { context: OpenClawStateWorkerContext; retry: () => Promise<void> };
 const pendingCapacityReleases = new Set<CapacityRelease>();
 
-/** Failed exact-token releases stay owned until a later admission or maintenance pass succeeds. */
 export async function retryWorktreeCapacityReleases(env: NodeJS.ProcessEnv): Promise<unknown[]> {
   if (pendingCapacityReleases.size === 0) {
     return [];
@@ -75,7 +74,6 @@ export async function requireAllocationSpace(
   );
 }
 
-/** Byte debt survives lease expiry until its native work settles, like existing worktree run custody. */
 export function createWorktreeDiskAdmission(params: {
   env: NodeJS.ProcessEnv;
   workerAuthority: WorktreeWorkerAuthority & { leaseSet: WorktreeLeaseSet };
@@ -150,7 +148,6 @@ export function createWorktreeDiskAdmission(params: {
       signal?.throwIfAborted();
       params.assertCurrent();
       if (pendingCapacityReleases.size > 0) {
-        // Failed retries still count against admission; unrelated writes can use remaining space.
         await racePromiseWithAbortSignal(retryWorktreeCapacityReleases(params.env), signal);
         params.assertCurrent();
       }
@@ -200,7 +197,6 @@ export async function estimateWorktreeGitBytes(
   );
 }
 
-/** Budget a full snapshot checkout or the destination blobs written over a source clone. */
 export async function estimateWorktreeCheckoutTransitionBytes(
   repoRoot: string,
   baseRef: string,

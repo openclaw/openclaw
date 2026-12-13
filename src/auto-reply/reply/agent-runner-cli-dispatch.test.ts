@@ -1,4 +1,3 @@
-// Tests CLI dispatch arguments and runtime selection for agent runner turns.
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
@@ -247,9 +246,6 @@ describe("runCliAgentWithLifecycle", () => {
       runParams: createRunParams("run-activity-reasoning-progress"),
     });
 
-    // A run in a long pure-reasoning stretch must keep stamping activity, or
-    // stale-takeover reclaims it while it is visibly thinking. Stamps are
-    // per-event (delivery-independent), so dedupe downstream does not matter.
     expect(onReasoningProgress).toHaveBeenCalledTimes(2);
     expect(onActivity).toHaveBeenCalledTimes(3);
   });
@@ -290,9 +286,6 @@ describe("runCliAgentWithLifecycle", () => {
       runParams: createRunParams("run-activity-suppressed"),
     });
 
-    // silentExpected runs suppress deliveries, but their events are still real
-    // liveness evidence — without these stamps a healthy silent run would be
-    // reclaimed as run_stalled at the takeover window.
     expect(onAssistantText).not.toHaveBeenCalled();
     expect(onCompletedReply).not.toHaveBeenCalled();
     expect(onReasoningProgress).not.toHaveBeenCalled();
@@ -333,7 +326,6 @@ describe("runCliAgentWithLifecycle", () => {
       stop();
     }
 
-    // Every real event stamps, independent of which callbacks are registered.
     expect(onAssistantText).toHaveBeenCalledTimes(1);
     expect(onActivity).toHaveBeenCalledTimes(2);
     expect(assistantEvents).toEqual([
