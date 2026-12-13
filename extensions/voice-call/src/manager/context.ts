@@ -17,7 +17,6 @@ export type CallManagerContext = {
   activeCalls: Map<CallId, CallRecord>;
   providerCallIdMap: Map<string, CallId>;
   processedEventIds: Set<string>;
-  /** Provider call IDs reserved for reject hangup; avoids duplicate hangup calls. */
   rejectedProviderCallIds: Set<string>;
   provider: VoiceCallProvider | null;
   config: VoiceCallConfig;

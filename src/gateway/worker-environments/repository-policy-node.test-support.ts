@@ -14,7 +14,6 @@ import { captureWorkspaceManifest } from "./workspace-manifest-worker.js";
 import { serializeWorkerWorkspaceManifest } from "./workspace-manifest.js";
 import { requireWorkspaceResultGit } from "./workspace-result-git.js";
 
-/** Synthetic credentials in the native managed-profile file contract, shared by source and image proof. */
 export async function createManagedRepositoryProfile(params: {
   agentId: string;
   profileId: string;
@@ -33,7 +32,6 @@ export async function createManagedRepositoryProfile(params: {
   });
 }
 
-/** Unprepared node runtime and real HTTP transfer, with the durable environment owner. */
 export async function createRepositoryNodeFixture({
   nodeHome,
   store,
@@ -61,7 +59,6 @@ export async function createRepositoryNodeFixture({
   return { runtime, workspaceTransfer, gatewayUrl: server.gatewayUrl };
 }
 
-/** Actual prepared-node storage and HTTP checkpoint transport; no caller authority is fabricated here. */
 export async function createPreparedRepositoryNodeFixture(params: {
   nodeHome: string;
   workspaceDir: string;

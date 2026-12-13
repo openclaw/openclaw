@@ -1,14 +1,3 @@
-/**
- * Selected transcript read owners over synthetic SQLite rows, not Gateway transport.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-selected-payload-measure.ts
- *   --iterations 2000 --mode timing [--request checkpoint|rows|storage]
- * Repeat separately with --mode allocation; alternate base/candidate launch order.
- * Each request class reads a 64-row transcript containing identity and compressed assistant,
- * tool-call/result and compaction records. Fixtures, verification and warmup are unmeasured.
- * Acceptance: identical response digests, lower allocated bytes/op, no material CPU rise.
- * Timing reports thread CPU, GC counts/total/max and host load; allocation samples include
- * objects collected by minor and major GC. Allocation-pass timing is context only.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

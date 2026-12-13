@@ -1,5 +1,3 @@
-// Run with node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-proxy-frame-decode.ts
-// Pass counts, allocation, or timing, followed by an optional git-show snapshot of inference-dispatch.ts.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

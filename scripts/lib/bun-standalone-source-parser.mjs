@@ -12,7 +12,6 @@ function eraseTypesForAnalysis(contents) {
   if (typeof nodeModule.stripTypeScriptTypes === "function") {
     return nodeModule.stripTypeScriptTypes(contents, { mode: "strip" });
   }
-  // The experimental Bun host lacks this Node API. Node is already a build prerequisite.
   const result = spawnSync("node", ["--input-type=module", "--eval", stripSource], {
     input: contents,
     encoding: "utf8",
@@ -53,7 +52,6 @@ export function standaloneSourceLoader(filename) {
   return /\.[cm]?ts$/.test(filename) ? "ts" : "js";
 }
 
-/** Keep source offsets and TypeScript annotations while the packaging adapters edit syntax. */
 export function createStandaloneSourceParser() {
   return createStandaloneParser((contents, options = {}) => {
     try {
@@ -69,8 +67,6 @@ export function createStandaloneSourceParser() {
         throw error;
       }
       try {
-        // Babel cannot parse typed async arrows in conditional consequents. Analyze
-        // an offset-preserving copy; the compiler still receives the original types.
         const erased = eraseTypesForAnalysis(contents);
         assertAnalysisOffsets(contents, erased);
         return parseJavaScript(erased, {

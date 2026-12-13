@@ -542,7 +542,6 @@ it("makes required and serialized properties optional", async () => {
     schema: {
       properties: {
         components: Type.Array(Type.String()),
-        // Serialization loses TypeBox's non-enumerable optional marker.
         chatRef: structuredClone(Type.Optional(Type.String())),
         media: Type.Optional(Type.String()),
       },

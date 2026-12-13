@@ -85,7 +85,6 @@ it("renders bounded dev commit details only when supplied", () => {
       },
     }),
   );
-  // The commit subjects describe the old upstream; the comparison follows the new one.
   expect(commits()).toBeNull();
   expect(compare()).toBe(
     `https://github.com/openclaw/openclaw/compare/${"a".repeat(40)}...${"c".repeat(40)}`,

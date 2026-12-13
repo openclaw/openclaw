@@ -74,7 +74,6 @@ const ownershipAdmission: SqliteDatabaseAdmissionKey<OpenClawExternalStateOwners
   },
 };
 
-/** The ownership writer publishes at its outer commit; lease loss remains a live authority check. */
 export function publishOpenClawStateOwnership(
   database: EngineConnection,
   ownership: OpenClawExternalStateOwnership,
@@ -138,7 +137,6 @@ export function parseExternalOwnership(
   };
 }
 
-/** Inspect the reserved ownership row without entering the shared-state lifecycle. */
 export function inspectOpenClawStateOwnershipFromDatabase(
   database: EngineConnection,
   databasePath: string,
@@ -148,7 +146,6 @@ export function inspectOpenClawStateOwnershipFromDatabase(
     if (!configMachineStateTableReady && !tableExists(database, "config_machine_state")) {
       return null;
     }
-    // Raw admission must not mistake a damaged ownership index for an unclaimed store.
     const ownershipSql =
       configMachineStateTableReady || isPostgresSqlConnection(database)
         ? "SELECT value_json FROM config_machine_state WHERE state_key = ? LIMIT 1"
@@ -192,7 +189,6 @@ export function inspectOwnershipThroughConnection(
   }
 }
 
-/** Inspect one resolved state database path without mutating its state tree. */
 export function inspectOpenClawStateOwnershipAtPath(
   databasePath: string,
 ): OpenClawExternalStateOwnership | null {
@@ -208,7 +204,6 @@ export function inspectOpenClawStateOwnershipAtPath(
   }
 }
 
-/** Runs only in an isolated child: closing a source must not release a live writer's locks. */
 export function inspectOpenClawStateOwnershipInProcess(
   databasePath: string,
 ): OpenClawExternalStateOwnership | null {
@@ -230,7 +225,6 @@ export function inspectOpenClawStateOwnershipInProcess(
       );
     });
   }
-  // Incomplete and recovery-required families retain private artifact-preserving inspection.
   const prepared = prepareSqliteReadOnlyLocationSyncInProcess(databasePath);
   try {
     return inspectOwnershipThroughConnection(prepared.location, databasePath);
@@ -249,15 +243,11 @@ export function assertOwnershipAllowsWrite(
   }
 }
 
-/** Fence shared-state writes once an external manager has claimed ownership. */
 export function assertOpenClawStateWriteAllowed(options: {
   database: EngineConnection;
   databasePath: string;
   env?: NodeJS.ProcessEnv;
-  // Only the shared-state lifecycle owner may carry this positive schema fact.
-  // Close/reopen and replacement bootstrap a new owner before setting it again.
   schemaReady?: boolean;
-  /** Doctor and explicit repair inspect durable ownership before their mutations. */
   inspectOwnership?: true;
 }): void {
   const resolvedPath = path.resolve(options.databasePath);
@@ -282,7 +272,6 @@ export function assertOpenClawStateWriteAllowed(options: {
   assertOwnershipAllowsWrite(status, resolvedPath, options.env ?? process.env);
 }
 
-/** Startup alone recovers an admitted hot journal after config and live-owner guards pass. */
 export function recoverOpenClawStateRollbackJournal(
   databasePath: string,
   privatePath: string,
@@ -295,7 +284,6 @@ export function recoverOpenClawStateRollbackJournal(
       databasePath,
       env,
     );
-    // Recovery writes before canonical ownership can be read, so private admission must come first.
     assertCurrent();
     assertStateDatabaseAccessAllowed(databasePath);
     const database = openNodeSqliteDatabase(databasePath);

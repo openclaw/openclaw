@@ -486,7 +486,6 @@ describe("user turn transcript persistence", () => {
       expect(readModelPromptProjection(replacement)).toBeUndefined();
     });
 
-    // Every harness attempt runs through the lifecycle owner, which records its declaration.
     it.each([
       ["built-in embedded", BUILTIN_AGENT_HARNESS_METADATA.promptProjection],
       ["undeclared plugin", undefined],
@@ -506,10 +505,8 @@ describe("user turn transcript persistence", () => {
       });
       const capture = sent.captureModelPromptProjection!("too late", () => {});
       if (kind === "captures") {
-        // A capturing harness can never have sent this turn without a projection.
         await expect(capture).rejects.toThrow("before provider dispatch");
       } else {
-        // An external runtime built its own prompt: the turn stays at its transcript text.
         await expect(capture).resolves.toMatchObject({ content: "already sent" });
         expect(await sent.prepareModelPromptProjection!("too late", () => {})).toBeUndefined();
       }
@@ -519,7 +516,6 @@ describe("user turn transcript persistence", () => {
     it("does not apply a declaration from an attempt that never sent to a later send", async () => {
       const sent = record({ text: "sent by a worker" });
       await sent.persistApproved();
-      // The capturing harness's attempt ends before dispatch; a send outside the lifecycle follows.
       await runAgentHarnessLifecycleAttempt(
         createLifecycleHarness({ promptProjection: "captures" }),
         { ...createAttemptParams(), userTurnTranscriptRecorder: sent },
@@ -691,7 +687,6 @@ describe("user turn transcript persistence", () => {
         sender: { id: "operator-1", name: "Operator" },
       };
       const recorder = record(input, target);
-      // Steering resolves its message at enqueue, before acceptance names the target run.
       await recorder.resolveMessage();
       await recorder.confirmSteerTargetRunIdForPersistence?.("active-run");
       const persisted = await persistUserTurnTranscript({ ...target, input });

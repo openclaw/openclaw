@@ -13,7 +13,6 @@ import type {
   OpenClawDatabaseSchemaPreflight,
 } from "./openclaw-database-preflight.types.js";
 
-// Slow disks keep their full inspection budget without holding the Gateway listener.
 const AGENT_DATABASE_STARTUP_WAIT_MS = 5_000;
 
 export async function preflightAgentDatabasesBounded<T>(
@@ -29,7 +28,6 @@ export async function preflightAgentDatabasesBounded<T>(
   startup?: {
     signal: AbortSignal;
     canDefer: (target: T) => boolean;
-    /** Clean-closed stores admit in-process; unsealed ones need a cold reader process. */
     cleanClose?: (target: T) => boolean;
     track: (work: Promise<unknown>) => void;
     defer: (
@@ -54,9 +52,6 @@ export async function preflightAgentDatabasesBounded<T>(
     return true;
   };
 
-  // Inspect cheap clean-closed stores first so slow unsealed stores at the head of the list
-  // cannot hold both slots past the startup wait and defer the whole fleet. The partition is
-  // stable, so targets sharing a path keep their claim order and results keep list order.
   const sealed = startup?.cleanClose;
   const inspectionOrder = targets.map((_, index) => index);
   if (sealed) {
@@ -195,8 +190,6 @@ export async function preflightAgentDatabasesBounded<T>(
     clearTimeout(timer);
   }
 
-  // Workers are fully joined before propagating failure or cancellation so
-  // every started database close and snapshot cleanup has completed.
   for (let index = 0; index < targets.length; index += 1) {
     if (failures.has(index) && (!deferred.has(index) || deferredRefusals.length === 0)) {
       throw failures.get(index);
@@ -204,7 +197,6 @@ export async function preflightAgentDatabasesBounded<T>(
   }
   inspectionSignal?.throwIfAborted();
 
-  // Preserve serial-result ordering even when inspections finish out of order.
   for (const [index, inspection] of inspections.entries()) {
     if (inspection === undefined || deferred.has(index)) {
       continue;

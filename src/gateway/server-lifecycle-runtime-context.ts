@@ -8,19 +8,15 @@ let activeRuntime: { runtime: GatewayLifecycleRuntime } | undefined;
 
 function lifecycleUnavailable(method: string): Error {
   const message = `Gateway instance lifecycle dispatch unavailable for ${method}`;
-  // Losing a read-only observer is not evidence that its agent run failed.
   return method === "agent.wait"
     ? new GatewayClientRequestError({ code: "UNAVAILABLE", message, retryable: true })
     : new Error(message);
 }
 
-/** Registers the lifecycle principal owned by the latest process-global Gateway instance. */
 export function registerGatewayLifecycleRuntime(runtime: GatewayLifecycleRuntime): () => void {
   const registration = { runtime };
   activeRuntime = registration;
   return () => {
-    // An older Gateway may finish closing after its replacement has registered.
-    // Never let that stale close clear the replacement's lifecycle authority.
     if (activeRuntime === registration) {
       activeRuntime = undefined;
     }
@@ -31,7 +27,6 @@ export function getGatewayLifecycleRuntime(): GatewayLifecycleRuntime | undefine
   return activeRuntime?.runtime;
 }
 
-/** Capture the lifecycle owner without retaining a completed tool invocation's authority. */
 export function bindGatewayLifecycleRequest(
   explicitResolver?: GatewayContextResolver,
 ): typeof callGateway {
@@ -39,8 +34,6 @@ export function bindGatewayLifecycleRequest(
   const resolver = explicitResolver ?? scope?.resolveGatewayContext;
   const context = resolver ? resolver() : scope?.context;
   const runtime = context?.lifecycleRuntime;
-  // Local contexts carry a lifecycle runtime too, so lifecycle reads stay in-process. Tool
-  // routing (`in-process-gateway.ts`) still treats them as unhosted: it chooses a transport.
   const hosted = Boolean(resolver || context);
   return async <T>(request: Parameters<typeof callGateway>[0]): Promise<T> => {
     const assertCurrent = () => {

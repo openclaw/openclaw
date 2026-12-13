@@ -358,8 +358,6 @@ it("does not reuse a cached composer owner while reconnect authentication is unr
   state.connected = true;
   state.chatMessage = "unresolved reconnect draft";
   persistence.persistChangedState();
-  // Let a wrongly admitted fire-and-forget write open its transaction,
-  // then commit a later transaction in the same object store as a barrier.
   await Promise.resolve();
   await draftStore.seed(
     { ...scope, recoveryScope: "credential-b", scopeKey: "reconnect-barrier" },
@@ -438,7 +436,6 @@ it("migrates identifiable attachment drafts and atomically retains failed or con
   );
   const recovered = await store.read(destination);
   const sourceAfter = await store.read(ambiguous);
-  // A downgraded reader can start a new draft behind the source tombstone.
   const oldFence = await store.read(qualified);
   if (oldFence.status !== "not-found" || oldFence.revision === undefined) {
     throw new Error("Missing legacy fence");
@@ -592,7 +589,6 @@ it("keeps question drafts scoped, bounded, and retired with their conversation",
     { ...payload, revision: 2 },
     { expectedRevision: 1, writeId: "late" },
   );
-  // Distinct timestamps make eviction independent of IndexedDB key tie order.
   const boundedScopes = Array.from({ length: 21 }, (_, index) => ({
     ...scope,
     scopeKey: `questions:v1:chat:v3:agent:main:bounded-${index}\u0000agent:main`,
@@ -767,7 +763,6 @@ it("fences stale writes and expires or evicts bounded durable drafts", async () 
   const oversizedState = { ...draftState(), mentions };
   const oversizedPersistence = activate(oversizedScope, oversizedState);
   await waitFor(async () => oversizedState.message === "@Alex oversized");
-  // The live composer retains the payload even though storage kept only text.
   oversizedState.attachments =
     await chatPersistence.hydrateDurableComposerAttachments(oversizedAttachments);
   const oversizedSubmission = oversizedPersistence.captureSubmission();

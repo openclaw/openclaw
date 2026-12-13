@@ -44,7 +44,6 @@ beforeEach(() => {
 
 function createPreflightState(stateDir: string) {
   const fixture = databaseFixture(stateDir);
-  // Reader lifecycle fixtures need known empty deletion history; missing history holds stores.
   const statePath = fs.realpathSync.native(fixture.state().path);
   closeOpenClawStateDatabaseForTest();
   return { ...fixture, statePath };
@@ -202,7 +201,6 @@ it.each([
         ),
       ).toHaveLength(source === "snapshot" ? 2 : 0);
       expect(cleanedSnapshots.size).toBe(0);
-      // Snapshot-copy workers use spawn; this counts the two schema-reader children.
       expect(fork).toHaveBeenCalledTimes(2);
       expect(fs.existsSync(marker("close-2"))).toBe(false);
       const readLocations = source === "snapshot" ? locations : sources;
@@ -252,7 +250,6 @@ it.each([
               "failed-close child snapshot did not clean up after exit",
             );
           }
-          // Drain the first child's result before checking the still-owned peer.
           await setImmediate();
           expect(settled()).toBe(false);
           if (source === "snapshot") {
@@ -315,7 +312,6 @@ function createSnapshotCandidates() {
   const directory = tempDirs.make("openclaw-preflight-lifecycle-agents-");
   const paths = [0, 1, 2].map((index) => path.join(directory, `agent-${index}.sqlite`));
 
-  // Closed WAL families retain the private snapshot recovery path.
   for (const pathname of paths) {
     execSql(
       pathname,

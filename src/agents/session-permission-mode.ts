@@ -1,6 +1,5 @@
 import type { SessionPermissionMode } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 
-/** A retained mode is a ceiling; unset mode keeps config and host approval policy. */
 export function intersectSessionPermissionModes(
   retained: SessionPermissionMode | undefined,
   current: SessionPermissionMode | undefined,

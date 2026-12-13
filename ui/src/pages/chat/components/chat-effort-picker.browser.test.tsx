@@ -127,7 +127,6 @@ async function fixture(
       details.addEventListener("toggle", () => resolve(), { once: true });
     });
     details.open = true;
-    // The details toggle commits its native top-layer surface.
     await opened;
   }
   expect(host.querySelector("[data-anchored-overlay]")!.matches(":popover-open")).toBe(open);
@@ -174,10 +173,8 @@ describe("effort selection", () => {
     await userEvent.keyboard("{Escape}");
     await expect.poll(() => details.open).toBe(false);
     await userEvent.keyboard("{Enter}");
-    // A visible slider proves the reopen and waits out the lazy panel chunk before Tab.
     const range = () => host!.querySelector<HTMLInputElement>("input[type=range]");
     await expect.poll(() => range()?.checkVisibility()).toBe(true);
-    // macOS WebKit uses Option-Tab to traverse controls inside the open picker.
     await userEvent.keyboard(
       navigator.platform.includes("Mac") &&
         navigator.userAgent.includes("AppleWebKit") &&
@@ -265,8 +262,11 @@ describe("effort selection", () => {
     await speedFixture(speedState("ultrafast", ["priority", "ultrafast"], false));
     expect(host!.querySelector(".chat-controls__speed-panel")).toBeNull();
     const standardOnly = await speedFixture(speedState("ultrafast", ["default"], false));
-    expect(host!.querySelector(".chat-controls__speed-panel")).toBeNull();
+    expect(speed("on")).toBeNull();
+    expect(speed("off").getAttribute("aria-checked")).toBe("false");
     expect(standardOnly.onFastModeSelect).not.toHaveBeenCalled();
+    speed("off").click();
+    expect(standardOnly.onFastModeSelect).toHaveBeenCalledWith("off", "effort-preview");
     expect(standardOnly.input.disabled).toBe(false);
     expect(host!.querySelector(".chat-controls__effort-zap")).toBeNull();
     await speedFixture(speedState(true, undefined, false, true));
@@ -282,6 +282,27 @@ describe("effort selection", () => {
     expect(speed("ultrafast").getAttribute("aria-checked")).toBe("true");
     expect(speed("off").getAttribute("tabindex")).toBe("0");
     expect(speed("ultrafast").getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("leaves a withdrawn speed unselected until the user chooses or access returns", async () => {
+    const blocked = speedState("ultrafast", ["default", "priority"]);
+    const { onFastModeSelect } = await speedFixture(blocked);
+    expect(speed("ultrafast")).toBeNull();
+    expect(speed("off").getAttribute("aria-checked")).toBe("false");
+    expect(speed("on").getAttribute("aria-checked")).toBe("false");
+    expect(summary().getAttribute("data-chat-fast-mode")).toBe("false");
+    expect(summary().title).not.toContain("Fast");
+    expect(speed("off").tabIndex).toBe(0);
+    expect(onFastModeSelect).not.toHaveBeenCalled();
+    speed("off").focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(onFastModeSelect).toHaveBeenCalledWith("on", "effort-preview");
+    const restored = await speedFixture(speedState("ultrafast", ["priority", "ultrafast"]));
+    expect(speed("ultrafast").getAttribute("aria-checked")).toBe("true");
+    expect(restored.onFastModeSelect).not.toHaveBeenCalled();
+    await speedFixture(blocked);
+    expect(speed("ultrafast")).toBeNull();
+    expect(speed("on").getAttribute("aria-checked")).toBe("false");
   });
 
   it("draws the composer lightning inside its own icon box", async () => {
@@ -402,7 +423,6 @@ it("plays Ultra feedback only when entering Ultra, including an uncommitted drag
   await emulateOverlayMedia({ reducedMotion: "reduce" });
   onTestFinished(() => emulateOverlayMedia({ reducedMotion: "no-preference" }));
   await expect.poll(() => matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(true);
-  // WebKit delivers changes to existing MediaQueryLists after the emulation response.
   await expect
     .poll(() => host!.querySelector(".chat-controls__effort-value")!.getAnimations().length)
     .toBe(0);

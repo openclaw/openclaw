@@ -3,7 +3,6 @@ import { isImageMediaFact, readPersistedMediaFacts } from "../media/media-facts.
 
 export type TuiImageSource = { source: string; artifactId?: string };
 
-/** Keep structured image references intact instead of recovering paths from rendered prose. */
 export function extractTuiImageSources(message: unknown): TuiImageSource[] {
   const value = record(message);
   if (!value) {
@@ -50,7 +49,6 @@ export function extractTuiImageSources(message: unknown): TuiImageSource[] {
       });
     }
   }
-  // Facts can retain images omitted from content, including mixed live/history representations.
   for (const fact of readPersistedMediaFacts(value) ?? []) {
     const source = fact.url || fact.path;
     if (source && isImageMediaFact(fact) && !sources.has(source)) {

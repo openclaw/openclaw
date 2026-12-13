@@ -221,8 +221,6 @@ export async function withProxyFixture(
           client.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
         },
         buffer.subarray(7 + length),
-        // A protocol refusal settles the client immediately; closing alone leaves
-        // Undici's SOCKS CONNECT waiter pending until its separate timeout.
         () => client.end(Buffer.from([5, 2, 0, 1, 0, 0, 0, 0, 0, 0])),
       );
     };

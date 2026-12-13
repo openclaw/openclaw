@@ -65,7 +65,6 @@ it("preserves shared database bytes without creating a WAL when custom restore r
     totals: { removedFiles: 2 },
   });
   closeOpenClawStateDatabaseForTest();
-  // A new CLI process has neither a live connection nor a warm registry memo.
   invalidateRegisteredAgentDatabasesMemo({ env: store.env });
   const shared = resolveOpenClawStateSqlitePath(store.env);
   const readArtifacts = () =>

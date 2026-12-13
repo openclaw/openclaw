@@ -17,7 +17,6 @@ function deny(error: ErrorShape): never {
   throw new SessionMutationAuthorizationChangedError(error);
 }
 
-/** Retain the selected facts owner through reads, commit grants, and mirror settlement. */
 export async function withSessionReactionAccess(
   params: Pick<GatewayRequestHandlerOptions, "client" | "context" | "respond"> & {
     sessionKey: string;

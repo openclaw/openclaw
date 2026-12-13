@@ -105,10 +105,8 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
   const hasInventory = createMemo(() => page().state.result !== null);
   const pluginSettingsLocation = (pluginId: string) => ({
     pathname: pathForPluginSettings(pluginId, page().context.basePath),
-    // Settings returns to the Plugins workspace it was opened from.
     search: "?view=settings&from=plugins",
   });
-  // The owner mutates in place; publish fresh props for each page revision.
   const discovery = createMemo(() => ({
     ...page().discovery.read(),
   }));
@@ -130,7 +128,6 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
       if (!saved || !viewport) {
         return undefined;
       }
-      // The loading skeleton can scroll too, but would clamp the saved position.
       const stop = observeResize([catalogPanel], () => {
         if (saved.selection !== catalogSelection()) {
           stop();
@@ -168,7 +165,6 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
     },
     selectInstalledDetailTab: (tab: InstalledPluginDetailTab) => {
       const pluginId = page().state.detail?.pluginId;
-      // Plugin settings live in Settings; the Plugins workspace links there, never embeds them.
       if (tab === "configuration" && page().surface === "discovery" && pluginId) {
         page().context.navigate("plugin-settings", pluginSettingsLocation(pluginId));
         return;
@@ -270,7 +266,6 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
   }));
 
   function CatalogInventory() {
-    // Observe the page owner's read while retaining accepted inventory during refresh.
     const catalogRead = createMemo(() => props.page.catalogRead());
     const loading = () => {
       latest(catalogRead);
@@ -509,7 +504,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                     installBlockedReason={page().accessBlockedReason(
                       page().state.result?.mutationAllowed,
                     )}
-                    onInstall={() => void page().installCatalogEntry(catalogId())}
+                    onInstall={(detail) => void page().installCatalogEntry(catalogId(), detail)}
                     busy={Boolean(page().state.busy[`install:${catalogId()}`])}
                     installProgress={page()
                       .consent.read()
@@ -555,7 +550,8 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                       pathname: pathForPluginCatalogEntry(id, page().context.basePath),
                     });
                   }}
-                  onInstall={(id) => void page().installCatalogEntry(id)}
+                  client={page().gateway.client}
+                  onInstall={(id, detail) => void page().installCatalogEntry(id, detail)}
                   onRetryInstall={(id) => void page().consent.retryInstall(`install:${id}`)}
                   onSignIn={
                     canCallGatewayMethod(page().gateway.snapshot, "mcp.authLogin", "operator.admin")
