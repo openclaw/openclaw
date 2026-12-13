@@ -110,14 +110,18 @@ export function isWebSearchProviderConfigured(params: {
 /** Lists web_search providers after applying runtime config snapshots. */
 export function listWebSearchProviders(params?: {
   config?: OpenClawConfig;
+  includeUnloadedCandidates?: boolean;
 }): PluginWebSearchProviderEntry[] {
   const config = resolveWebSearchRuntimeConfig({ config: params?.config });
-  return resolvePluginWebSearchProviders({ config });
+  return resolvePluginWebSearchProviders(
+    params?.includeUnloadedCandidates ? { config, includeUnloadedCandidates: true } : { config },
+  );
 }
 
 /** Prepare machine-owned discovery policy before enumerating runtime providers. */
 export async function listWebSearchProvidersAsync(params?: {
   config?: OpenClawConfig;
+  includeUnloadedCandidates?: boolean;
 }): Promise<PluginWebSearchProviderEntry[]> {
   await prepareBundledDiscoveryMode();
   return listWebSearchProviders(params);
