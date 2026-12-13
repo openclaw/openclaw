@@ -256,6 +256,10 @@ it.skipIf(process.platform === "win32")(
         expectsCompletionMessage: true,
       });
     await register("followup");
+    const bindings = await import("../../../infra/outbound/session-binding-service.js");
+    using _ = vi
+      .spyOn(bindings, "listSessionBindingsBySessionAsync")
+      .mockRejectedValueOnce(new Error("Binding lookup unavailable"));
     const owned = await startChildProcesses(childSessionKey, "followup");
     const other: number[] = [];
     try {

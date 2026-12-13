@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
+import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { SessionAcpMeta, SessionEntry } from "../../config/sessions/types.js";
@@ -485,8 +486,17 @@ export async function finishSessionsSendReply(params: {
     ) {
       return accepted();
     }
-    const commands = await describeEndedSubagentCommands(entry);
-    if (params.signal?.aborted || Date.now() >= params.deadlineAtMs) {
+    const noticeBudgetMs = params.deadlineAtMs - Date.now();
+    const commands =
+      noticeBudgetMs > 0
+        ? await raceWithTimeout(
+            () => describeEndedSubagentCommands(entry),
+            noticeBudgetMs,
+            () => undefined,
+            { signal: params.signal, onAbort: () => undefined },
+          )
+        : undefined;
+    if (params.signal?.aborted) {
       return accepted();
     }
     if (commands) {

@@ -244,7 +244,7 @@ export async function captureSubagentProcessTask(
   ) {
     return undefined;
   }
-  if (entry.spawnMode === "session" && (await hasActiveBinding(entry.childSessionKey)) !== false) {
+  if (entry.spawnMode === "session" && (await hasActiveBinding(entry.childSessionKey))) {
     return undefined;
   }
   return entry.taskRunId ?? entry.runId;
