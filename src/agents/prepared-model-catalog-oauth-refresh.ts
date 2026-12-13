@@ -3,7 +3,7 @@ import { resolveLoadedProviderRuntimePlugin } from "../plugins/provider-hook-run
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import type { PreparedModelCatalogWorkerInput } from "./prepared-model-catalog-worker.types.js";
 
-/** Publish only refresh capabilities that require no additional plugin-owned configuration. */
+/** Publish only refresh capabilities confirmed on the resolved provider owner. */
 export function listCatalogOAuthRefreshProviders(
   scope: Parameters<typeof withPluginRuntimeGenerationScope>[0],
   input: Pick<PreparedModelCatalogWorkerInput, "config" | "workspaceDir">,
@@ -24,7 +24,7 @@ export function listCatalogOAuthRefreshProviders(
             config: input.config,
             workspaceDir: input.workspaceDir,
           });
-          return typeof owner?.refreshOAuth === "function" && !owner.isOAuthRefreshConfigured;
+          return typeof owner?.refreshOAuth === "function";
         } catch {
           return false;
         }

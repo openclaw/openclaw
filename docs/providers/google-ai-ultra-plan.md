@@ -204,12 +204,9 @@ If your subscription ended or Google finds no eligible plan, check that you sign
 
 ## Sign out or disconnect
 
-In **Models → Providers**, select the account:
+In **Models → Providers**, sign out of the account to remove the sign-in from this Gateway.
 
-- **Sign out on this device** removes the sign-in from this Gateway only.
-- **Disconnect Google Account** also asks Google to remove OpenClaw's access. If Google cannot do that right now, the sign-in stays saved and OpenClaw shows the error so you can try again.
-
-You can also remove OpenClaw at [Google Account Connections](https://myaccount.google.com/connections). OpenClaw notices the next time it renews access and asks you to sign in again.
+To also revoke OpenClaw's access at Google, remove OpenClaw at [Google Account Connections](https://myaccount.google.com/connections). OpenClaw notices the next time it renews access and asks you to sign in again.
 
 ## Privacy
 
@@ -246,10 +243,6 @@ You can also remove OpenClaw at [Google Account Connections](https://myaccount.g
 
   <Accordion title="Sign-in fails early with invalid_grant or invalid_dpop_proof">
     Enable automatic clock synchronization with Network Time Protocol (NTP) on the Gateway host or VM, then sign in again there. Don't copy credentials from another computer.
-  </Accordion>
-
-  <Accordion title="Google could not revoke access right now">
-    The Gateway could not reach Google, so the sign-in stays saved. Select **Disconnect Google Account** again later, or remove OpenClaw at [Google Account Connections](https://myaccount.google.com/connections) and then select **Sign out on this device**.
   </Accordion>
 
   <Accordion title="A Gemini model is missing on the plan">
