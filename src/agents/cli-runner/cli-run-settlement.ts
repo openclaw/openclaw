@@ -542,7 +542,10 @@ export function buildCliRunResult(params: {
   const finalAssistantVisibleText = preparedReply.finalMessageText ?? preparedReply.text;
   const parts = preparedReply.textParts ?? [preparedReply.text];
   const deliveryParts =
-    runParams.preferFinalResult && output.preservedToolSplit && preparedReply.finalMessageText
+    runParams.preferFinalResult &&
+    output.preservedToolSplit &&
+    !output.toolMediaUrls?.length &&
+    preparedReply.finalMessageText
       ? parts.with(parts.length - 1, preparedReply.finalMessageText)
       : parts;
   const payloads =

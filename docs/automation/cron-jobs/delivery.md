@@ -111,10 +111,11 @@ A cron job can use the `message` tool with its agent’s own Telegram bots, shar
 
 This applies to every cron session target, implicit bot selection, and each destination in a broadcast. Event-triggered runs follow the same rule in isolation or in a session without a saved external chat destination. Configured announcements use the job’s delivery settings.
 
-For Claude CLI runs, a text announcement uses Claude's nonempty final result
-when it matches the message after a tool call. Text before the tool call stays
-out of the announcement, even on channels without a progress view. Silence and
-structured-media delivery keep their existing rules.
+For text-only Claude CLI announcements, a new answer after a tool call omits
+earlier progress text when the final message matches Claude's nonempty result.
+If Claude repeats an already completed answer, the announcement keeps that
+answer intact and sends it once. Silence and structured media delivery keep
+their existing rules.
 
 A send to the delivery target does not end the job's turn unless it sets `final: true`, so steps after the send, such as updating a state file, still run.
 
