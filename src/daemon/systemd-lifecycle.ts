@@ -26,6 +26,7 @@ import {
   isRunningAsRoot,
   isSystemctlAvailable,
   reloadSystemdUserManager,
+  stopSystemdUserUnitForRemoval,
   systemdInspectionError,
 } from "./systemd-exec.js";
 import {
@@ -161,8 +162,10 @@ type LegacySystemdUnit = {
 
 async function findLegacySystemdUnits(
   env: GatewayServiceEnv,
-): Promise<Array<LegacySystemdUnit & { backupOnly: boolean; owned: boolean }>> {
-  const results: Array<LegacySystemdUnit & { backupOnly: boolean; owned: boolean }> = [];
+): Promise<Array<LegacySystemdUnit & { present: boolean; backupOnly: boolean; owned: boolean }>> {
+  const results: Array<
+    LegacySystemdUnit & { present: boolean; backupOnly: boolean; owned: boolean }
+  > = [];
   for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
     const unitPath = resolveSystemdUnitPathForName(env, name);
     const contents = await fs.readFile(unitPath, "utf8").catch(ignoreMissingPath);
@@ -170,14 +173,13 @@ async function findLegacySystemdUnits(
     const definition = backupOnly
       ? await fs.readFile(`${unitPath}.bak`, "utf8").catch(ignoreMissingPath)
       : contents;
-    if (definition !== undefined) {
-      results.push({
-        name,
-        unitPath,
-        backupOnly,
-        owned: Boolean(detectSystemdGatewayServiceMarker(definition)),
-      });
-    }
+    results.push({
+      name,
+      unitPath,
+      present: definition !== undefined,
+      backupOnly,
+      owned: definition !== undefined && Boolean(detectSystemdGatewayServiceMarker(definition)),
+    });
   }
   return results;
 }
@@ -197,8 +199,9 @@ export async function uninstallLegacySystemdUnits({
     return units;
   }
 
-  if (!(await isSystemctlAvailable(env))) {
-    throw legacySystemdOwnershipError(`${units[0]!.name}.service`);
+  const existing = units.find((unit) => unit.present);
+  if (existing && !(await isSystemctlAvailable(env))) {
+    throw legacySystemdOwnershipError(`${existing.name}.service`);
   }
   const removedUnits: LegacySystemdUnit[] = [];
   let removedAny = false;
@@ -230,6 +233,7 @@ export async function uninstallLegacySystemdUnits({
       { ...env, OPENCLAW_SYSTEMD_UNIT: unitName },
       {
         requireEffective: true,
+        ...(!unit.present ? { requireLoaded: true } : {}),
         systemdReadTarget: { scope: "user", unitName, unitPath: unit.unitPath },
       },
     );
@@ -256,6 +260,7 @@ export async function uninstallLegacySystemdUnits({
     const backup = await fs.readFile(backupPath, "utf8").catch(ignoreMissingPath);
     const ownedBackup = backup !== undefined && detectSystemdGatewayServiceMarker(backup);
     await disableSystemdUserUnitForRemoval(env, unitName);
+    await stopSystemdUserUnitForRemoval(env, unitName);
 
     try {
       await fs.unlink(unit.unitPath);

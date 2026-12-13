@@ -314,6 +314,21 @@ export async function disableSystemdUserUnitForRemoval(
   throw new Error(`systemctl disable failed: ${detail || "unknown error"}`);
 }
 
+export async function stopSystemdUserUnitForRemoval(
+  env: GatewayServiceEnv,
+  unitName: string,
+): Promise<void> {
+  const result = await execSystemctlUser(env, ["stop", unitName]);
+  const detail = readSystemctlDetail(result);
+  if (
+    result.termination === "exit" &&
+    (result.code === 0 || isSystemdUnitAlreadyMissingOrInactive(detail, unitName))
+  ) {
+    return;
+  }
+  throw new Error(`systemctl stop failed: ${detail || "unknown error"}`);
+}
+
 export async function reloadSystemdUserManager(
   env: GatewayServiceEnv,
   timeoutMs?: number,
