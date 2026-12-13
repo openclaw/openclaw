@@ -181,6 +181,9 @@ export class ChatAppNotificationsState {
     this.publish();
     try {
       const status = await client.request<ChannelsStatusResult>("channels.status", {});
+      if (generation !== this.generation) {
+        return false;
+      }
       const linked = await Promise.all(
         status.channelOrder.map(async (channelId) => {
           const result = await client.request<UsersChannelIdentityResult>("users.channelIdentity", {
@@ -203,6 +206,9 @@ export class ChatAppNotificationsState {
           );
         }),
       );
+      if (generation !== this.generation) {
+        return false;
+      }
       const prefs = await client.request<UsersPrefsGetResult>("users.prefs.get", {
         keys: [CHAT_APP_NOTIFICATIONS_KEY],
       });
