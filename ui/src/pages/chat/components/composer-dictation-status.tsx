@@ -89,7 +89,7 @@ export function ActiveDictationStatus(props: {
             aria-label={t("chat.dictation.retrySelected", {
               number: String(props.readDictation()?.failedRecording?.recordingNumber ?? 1),
             })}
-            disabled={props.readDictation()?.failedRecording?.retrying}
+            disabled={!props.readDictation()?.canRetry}
             onClick={() => void props.readDictation()?.retry()}
           >
             {t("chat.dictation.retry")}

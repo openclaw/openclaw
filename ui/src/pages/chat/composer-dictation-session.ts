@@ -76,7 +76,10 @@ export class ComposerDictationCommits {
   }
 
   get recovery(): ComposerDictationSession | undefined {
-    return [...this.sessions].find((session) => session.recovery);
+    const sessions = [...this.sessions];
+    return (
+      sessions.find((session) => session.retrying) ?? sessions.find((session) => session.recovery)
+    );
   }
 
   retireRecoveries(): void {

@@ -152,9 +152,15 @@ export class ComposerDictationOwner extends EventTarget {
     }
   }
 
+  get canRetry(): boolean {
+    return Boolean(
+      this.failedRecording && !this.failedRecording.retrying && !this.active && this.canStart(),
+    );
+  }
+
   async retry(): Promise<boolean> {
     const session = this.failedRecording;
-    if (!session || session.retrying || this.active || !this.canStart()) {
+    if (!session || !this.canRetry) {
       return false;
     }
     return (
@@ -176,6 +182,7 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   update(options: ComposerDictationOwnerOptions): void {
+    const couldRetry = this.canRetry;
     if (
       this.options.client !== options.client ||
       this.options.sessionKey !== options.sessionKey ||
@@ -190,6 +197,9 @@ export class ComposerDictationOwner extends EventTarget {
     const disconnected = this.options.connected && !options.connected;
     this.options = options;
     this.syncRecovery();
+    if (couldRetry !== this.canRetry) {
+      this.dispatchEvent(new Event("change"));
+    }
     if (!options.connected) {
       const recovering =
         this.commits?.markGatewayDisconnected() || Boolean(this.session?.recoveryRecordingId);

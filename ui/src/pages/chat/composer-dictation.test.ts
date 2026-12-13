@@ -1279,6 +1279,38 @@ describe("ComposerDictationOwner", () => {
     expect(getUserMedia).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps an in-flight retry selected when an earlier recording fails", async () => {
+    let created = 0;
+    recordRequests(async () => sessionResult(`dictation-${++created}`));
+    const { controller, onCommit } = createHarness();
+    await startDirect(controller);
+    captureAudio();
+    const first = controller.finishActive();
+    await startDirect(controller);
+    captureAudio();
+    const second = controller.finishActive();
+    emit({ transcriptionSessionId: "dictation-2", type: "error", message: "Second failed" });
+    await vi.advanceTimersByTimeAsync(0);
+    const selected = controller.failedRecording;
+    const retry = controller.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    emit({ transcriptionSessionId: "dictation-1", type: "error", message: "First failed" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.failedRecording).toBe(selected);
+    expect(controller.failedRecording?.retrying).toBe(true);
+    await expect(controller.retry()).resolves.toBe(false);
+    expect(created).toBe(3);
+    controller.discardRecovery();
+    await expect(first).resolves.toBe(false);
+    await expect(second).resolves.toBe(false);
+    await expect(retry).resolves.toBe(false);
+    expect(selected?.hasRecording).toBe(false);
+    expect(controller.failedRecording?.recordingNumber).toBe(1);
+    expect(controller.failedRecording?.hasRecording).toBe(true);
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+  });
+
   it("retires only the retained recording recovered by the Gateway", async () => {
     let created = 0;
     const pending = new Set<string>();
