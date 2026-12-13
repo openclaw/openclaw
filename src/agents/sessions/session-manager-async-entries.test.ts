@@ -243,7 +243,9 @@ it("bills only the first compaction appended under one summary's usage", async (
         const first = await manager.appendCompactionAsync("Summary", seed, 120);
         const second = await manager.appendCompactionAsync("Nested", first, 100);
         deferred = Promise.resolve().then(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 0));
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 0);
+          });
           return await manager.appendCompactionAsync("Deferred", second, 90);
         });
         return [first, second] as const;

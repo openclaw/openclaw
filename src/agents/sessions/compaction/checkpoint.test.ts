@@ -184,7 +184,9 @@ describe("checkpoint summary usage", () => {
 
   it("never settles failed usage for a produced checkpoint", async () => {
     const warm = vi.fn<CheckpointRequest>(async () => billed("", callUsage(5, 0.05), "error"));
-    const cold = vi.fn<CheckpointRequest>(async () => billed(checkpointText({}), callUsage(10, 0.1)));
+    const cold = vi.fn<CheckpointRequest>(async () =>
+      billed(checkpointText({}), callUsage(10, 0.1)),
+    );
     const onFailedUsage = vi.fn(async () => {});
 
     const { summaryUsage } = await run({ warm, cold, onFailedUsage });

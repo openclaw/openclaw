@@ -78,9 +78,9 @@ async function withCompactedSession(
     const recount = async () => {
       const { db } = openOpenClawAgentDatabase({ agentId: "main" });
       const sources = "SELECT source_id FROM session_usage_sources WHERE session_id = ?";
-      db.prepare(
-        "UPDATE session_usage_sources SET applied_seq = NULL WHERE session_id = ?",
-      ).run(sessionId);
+      db.prepare("UPDATE session_usage_sources SET applied_seq = NULL WHERE session_id = ?").run(
+        sessionId,
+      );
       db.prepare(
         `UPDATE session_usage_quarters SET total_tokens = -1, total_cost = -1 WHERE source_id IN (${sources})`,
       ).run(sessionId);
