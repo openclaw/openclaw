@@ -3440,7 +3440,7 @@ NATIVE
       node -e 'const h=process.env.HOME; require("fs").writeFileSync("service-env.json", JSON.stringify({OPENCLAW_STATE_DIR:h+"/service state",OPENCLAW_CONFIG_PATH:"./gateway.json",OPENCLAW_INCLUDE_ROOTS:h+"/allow-includes",TMPDIR:h+"/service-tmp"}))'
       printf '#!/bin/sh\\necho "$1 $2" >> "$HOME/runtime-calls"\\nexec "%s" "$@"\\n' "$(type -P node)" > saved/node
       chmod +x saved/node
-      printf '{"config":{"daemon":{"path":"%s/settings/gateway.json","exists":true}},"service":{"loaded":false,"targetRole":"target","command":{"sourcePath":"saved.plist","environment":{"OPENCLAW_CONFIG_PATH":"%s/settings/gateway.json"},"programArguments":["openclaw-gateway","%s/openclaw-launcher.mjs","--log-level","info","--","gateway"]},"layout":{"entrypoint":"%s/state-alias/git-install/lib/node_modules/openclaw/dist/index.js","packageRootReal":"%s"}}}' "$PWD" "$PWD" "$prefix" "$PWD" "$release" > status.json
+      printf '{"config":{"daemon":{"path":"%s/settings/gateway.json","exists":true}},"service":{"loaded":false,"targetRole":"target","command":{"sourcePath":"saved.plist","environment":{"OPENCLAW_CONFIG_PATH":"%s/settings/gateway.json"},"programArguments":["openclaw-gateway","%s/openclaw-launcher.mjs","--log-level","info","--","gateway"]},"layout":{"entrypoint":"%s/state-alias/git-install/lib/node_modules/openclaw/dist/index.js","packageRootReal":"%s"}}}' "$PWD" "$PWD" "$PWD/state-alias/git-install" "$PWD" "$release" > status.json
       cat > linked/dist/entry.js <<'CLI'
 (async () => {
   const fs = await import("node:fs");
@@ -3583,7 +3583,7 @@ CLI
       rm prepared "$prefix/releases/.trial"
       ln -sfn "$PWD/linked" "$GIT_DIR"
       EXPECT_PROFILE=1 OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)" main > fallback.log || { cat fallback.log; exit 1; }
-      grep -Fxq "$release/dist/entry.js update" runtime-calls
+      grep -Fxq "$release/dist/entry.js update" runtime-calls || { cat fallback.log; exit 1; }
       test "$(cat prepared)" = "$(git -C linked rev-parse HEAD)"
       grep -Fq "Skipping gateway health check" fallback.log
       printf '{"commit":"%s","buildId":"selected-build"}' "$(git -C linked rev-parse HEAD)" > "$release/dist/build-info.json"
