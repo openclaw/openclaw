@@ -8,6 +8,7 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
 import type {
   TemplateLifecyclePlanResult,
+  TemplatesAddApplyResult,
   TemplatesAddStatusParams,
 } from "../../packages/gateway-protocol/src/schema/templates.js";
 import {
@@ -280,6 +281,9 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
       );
       const toolName = `${allowed.dependencyId.replaceAll("-", "_")}_tool`;
       let providerRequests = 0;
+      const followUp = "What can you help me with after import?";
+      let greetingToolCount: number | undefined;
+      let followUpToolCount: number | undefined;
       const providerErrors: unknown[] = [];
       if (kind === "plugin") {
         provider = await reserveTestPortListener({
@@ -315,9 +319,15 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
                   !JSON.stringify(body.input).includes("Report the synthetic probe status.") &&
                   !body.input.some((item: { type: string }) => item.type === "function_call_output")
                 ) {
-                  expect(JSON.stringify(body.input)).toContain(
-                    "This ordinary conversation was just created from a Template.",
-                  );
+                  const input = JSON.stringify(body.input);
+                  if (input.includes(followUp)) {
+                    followUpToolCount = body.tools?.length ?? 0;
+                  } else {
+                    expect(input).toContain(
+                      "This ordinary conversation was just created from a Template.",
+                    );
+                    greetingToolCount = body.tools?.length ?? 0;
+                  }
                   writeOpenAiResponsesText(response, {
                     text: "Your Template agent is ready.",
                     messageId: "template-greeting",
@@ -571,14 +581,31 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         }),
       ).rejects.toThrow("changed since review");
       await fs.writeFile(`${localProject}/CLAW.md`, localManifest);
-      const localResult = await admin.client.request("templates.add.apply", {
-        source: localSource,
-        planIntegrity: localReview.planIntegrity,
-      });
+      const localResult = await admin.client.request<TemplatesAddApplyResult>(
+        "templates.add.apply",
+        {
+          source: localSource,
+          planIntegrity: localReview.planIntegrity,
+        },
+      );
       expect(localResult, JSON.stringify(localResult)).toMatchObject({
         agentId: localAgentId,
         status: "complete",
       });
+      if (kind === "plugin") {
+        expect(greetingToolCount).toBe(0);
+        const { runId } = await admin.client.request<{ runId: string }>("chat.send", {
+          sessionKey: localResult.sessionKey,
+          message: followUp,
+          idempotencyKey: "template-follow-up",
+        });
+        expect(
+          await admin.client.request("agent.wait", { runId, timeoutMs: 20_000 }),
+        ).toMatchObject({
+          status: "ok",
+        });
+        expect(followUpToolCount).toBeGreaterThan(0);
+      }
       expect(recoveryRestart).not.toHaveBeenCalled();
 
       const creator =

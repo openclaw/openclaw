@@ -123,6 +123,22 @@ export function parseSystemPromptRouteKey(
   return route;
 }
 
+export function readSessionPromptSurface(
+  state: EmbeddedSessionPromptState,
+  entries: SessionEntry[],
+) {
+  let routeKey: unknown = state.systemPrompt?.routeKey;
+  if (!routeKey) {
+    const marker = entries.findLast(
+      (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
+    );
+    routeKey =
+      marker?.type === "custom" && isRecord(marker.data) ? marker.data.routeKey : undefined;
+  }
+  const surface = parseSystemPromptRouteKey(routeKey)?.surface;
+  return typeof surface === "string" ? surface : undefined;
+}
+
 function sameSystemPromptRoute(previous: unknown, current: string): boolean {
   if (previous === current) {
     return true;
@@ -162,6 +178,7 @@ export async function prepareSessionToolUsageRanking(params: {
   entries: SessionEntry[];
   historyBoundaryCount?: number;
   enabled: boolean;
+  toolFree?: boolean;
   catalogIds: readonly string[];
   inherited?: ToolUsageRankingSnapshot;
   now: number;
@@ -198,6 +215,12 @@ export async function prepareSessionToolUsageRanking(params: {
       ? previous.snapshot
       : params.state.persistedUsageRanking
     : undefined;
+  if (params.toolFree) {
+    params.state.usageRanking = sameBoundary
+      ? { routeKey: params.routeKey, historyId, snapshot }
+      : undefined;
+    return snapshot;
+  }
   const frozen = snapshot;
   if (!sameBoundary && params.enabled) {
     const inherited = !data && !historyId ? params.inherited : undefined;
@@ -379,9 +402,16 @@ function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): s
  * A turn that builds a pinned tool differently is served the pinned bytes on every listing.
  */
 export function prepareSessionToolSurface(
-  params: ToolSurfaceInput & { sessionId?: string; requesterMcpListingKey?: string },
+  params: ToolSurfaceInput & {
+    sessionId?: string;
+    requesterMcpListingKey?: string;
+    toolFree?: boolean;
+  },
 ): AnyAgentTool[] {
   const { known, historyId } = resolveSessionToolSurface(params);
+  if (params.toolFree) {
+    return [];
+  }
   // A turn without a requester has no new account observation. Keep declarations, not executors.
   const requesterMcpListingKey = params.requesterMcpListingKey ?? known?.requesterMcpListingKey;
   let pinned = requesterMcpListingKey === known?.requesterMcpListingKey ? known?.tools : undefined;
