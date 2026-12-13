@@ -75,9 +75,7 @@ async function sandboxHostLayouts(
       return resolveSandboxMountSelection({
         ...params,
         binds: sandbox.docker.binds,
-        ...(sandbox.workspaceAccess === "none"
-          ? { readOnlyWorkspaceSkillMounts: resolveWorkspaceSkillMountTargets(params) }
-          : {}),
+        readOnlyWorkspaceSkillMounts: resolveWorkspaceSkillMountTargets(params),
       }).mounts;
     };
     const selections = workspaceDirs.size
