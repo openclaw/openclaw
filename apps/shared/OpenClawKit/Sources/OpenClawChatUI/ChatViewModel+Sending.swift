@@ -383,13 +383,16 @@ extension OpenClawChatViewModel {
         let isDraftStored: Bool
         var onLocalAcceptance: (@MainActor () -> Void)?
         var isRecalled = false
-        /// People picked in the composer; spans are found in the text that is actually sent.
         var isSeparateAttachment = false
         var attachmentSourceMessageID: String?
         var mentionPicks: [ChatMentionPick] = []
 
         var outgoingMentions: [OpenClawChatHumanMention] {
-            ChatMentionPick.mentions(in: self.outgoingMessageText, picks: self.mentionPicks)
+            guard !self.mentionPicks.isEmpty else { return [] }
+            let leading = self.input.prefix(while: \.isWhitespace).utf16.count
+            let text = self.outgoingMessageText
+            let offset = text.utf16.count - self.trimmed.utf16.count - leading
+            return ChatMentionPick.mentions(in: text, picks: self.mentionPicks, offset: offset)
         }
 
         /// An attachment-only send carries empty text, as the Control UI sends it. A reply to a recorded
@@ -540,7 +543,7 @@ extension OpenClawChatViewModel {
         if !draft.isDraftStored, self.visibleComposerKey == draft.composerSessionKey,
            let composer = self.composerDraftSync.replacementComposer?()
         {
-            composer.input = OpenClawChatComposerDraft.appending(composer.input, to: draft.input)
+            composer.restorePickedDraft(draft)
             return
         }
         guard self.isCurrentSession(draft.session), self.visibleComposerKey == draft.composerSessionKey else {
@@ -554,14 +557,21 @@ extension OpenClawChatViewModel {
         if self.input.isEmpty, self.composerRevision(for: self.sessionKey) == draft.composerRevision {
             // Nothing typed since the tap, so the stored draft still matches.
             self.isApplyingRecalledInput = true
-            self.input = draft.input
+            self.restorePickedDraft(draft)
             self.isApplyingRecalledInput = false
         } else if !draft.input.isEmpty {
-            self.editComposerDraft { current in
-                current.utf8.elementsEqual(draft.input.utf8)
-                    ? current : OpenClawChatComposerDraft.appending(current, to: draft.input)
-            }
+            self.restorePickedDraft(draft)
         }
+    }
+
+    private func restorePickedDraft(_ draft: SendDraft) {
+        _ = self.cancelInputRecall()
+        guard !self.input.utf8.elementsEqual(draft.input.utf8) else { return }
+        let combined = OpenClawChatComposerDraft.appending(self.input, to: draft.input)
+        let offset = combined.utf16.count - self.input.utf16.count
+        let picks = draft.mentionPicks + self.composerMentionPicks.map { $0.shifted(by: offset) }
+        self.input = combined
+        self.sessionPresence.mentionPicks = picks
     }
 
     private func captureSendDraft(
@@ -1022,12 +1032,8 @@ extension OpenClawChatViewModel {
     }
 
     private func restoreDraftAfterLiveSendFailure(_ attempt: LiveSendAttempt) {
-        let rejected = attempt.draft.input
-        if !rejected.isEmpty {
-            _ = self.cancelInputRecall()
-            if !self.input.utf8.elementsEqual(rejected.utf8) {
-                self.input = OpenClawChatComposerDraft.appending(self.input, to: rejected)
-            }
+        if !attempt.draft.input.isEmpty {
+            self.restorePickedDraft(attempt.draft)
         }
         if !attempt.encodedAttachments.isEmpty {
             let currentAttachmentIDs = Set(attachments.map(\.id))

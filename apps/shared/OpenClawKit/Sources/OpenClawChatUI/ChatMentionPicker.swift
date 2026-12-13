@@ -6,38 +6,29 @@ import SwiftUI
 struct ChatMentionPick: Equatable, Sendable {
     let profileID: String
     let name: String
+    let start: Int
 
-    /// UTF-16 spans of each picked "@Name" in the text being sent, in order. A pick whose name was
-    /// edited away names nobody; "@Name" typed by hand without a pick stays text.
-    static func mentions(in text: String, picks: [ChatMentionPick]) -> [OpenClawChatHumanMention] {
-        let units = Array(text.utf16)
-        var found: [OpenClawChatHumanMention] = []
-        var taken: [Range<Int>] = []
-        for pick in picks {
-            let token = Array(("@" + pick.name).utf16)
-            guard !token.isEmpty, token.count <= units.count else { continue }
-            var start = 0
-            while start + token.count <= units.count {
-                let range = start..<(start + token.count)
-                if Array(units[range]) == token, !taken.contains(where: { $0.overlaps(range) }),
-                   start == 0 || !Self.isWordUnit(units[start - 1])
-                {
-                    taken.append(range)
-                    found.append(OpenClawChatHumanMention(
-                        profileId: pick.profileID,
-                        start: range.lowerBound,
-                        end: range.upperBound))
-                    break
-                }
-                start += 1
-            }
-        }
-        return found.sorted { $0.start < $1.start }
+    var token: String {
+        "@" + self.name
     }
 
-    private static func isWordUnit(_ unit: UInt16) -> Bool {
-        guard let scalar = Unicode.Scalar(unit) else { return true }
-        return CharacterSet.alphanumerics.contains(scalar) || "_@.%+-".unicodeScalars.contains(scalar)
+    func shifted(by offset: Int) -> Self {
+        Self(profileID: self.profileID, name: self.name, start: self.start + offset)
+    }
+
+    static func mentions(in text: String, picks: [ChatMentionPick], offset: Int = 0) -> [OpenClawChatHumanMention] {
+        guard !picks.isEmpty else { return [] }
+        let units = Array(text.utf16)
+        var previousEnd = 0
+        return picks.compactMap { pick in
+            let start = pick.start + offset
+            let end = start + pick.token.utf16.count
+            let mention = OpenClawChatHumanMention(profileId: pick.profileID, start: start, end: end)
+            guard ChatHumanMentions.isValid(mention, in: units, after: previousEnd),
+                  units[start..<end].elementsEqual(pick.token.utf16) else { return nil }
+            previousEnd = end
+            return mention
+        }
     }
 }
 
@@ -56,6 +47,11 @@ extension OpenClawChatViewModel {
     /// The "@query" being typed at the end of the composer, if any.
     var composerMentionQuery: String? {
         guard self.gatewayHasMultiplePeople, let at = self.input.lastIndex(of: "@") else { return nil }
+        if let last = self.composerMentionPicks.last,
+           at.utf16Offset(in: self.input) < last.start + last.token.utf16.count
+        {
+            return nil
+        }
         if at > self.input.startIndex {
             let before = self.input[self.input.index(before: at)]
             guard before.isWhitespace else { return nil }
@@ -95,10 +91,14 @@ extension OpenClawChatViewModel {
     /// Replaces the "@query" with "@Name " and remembers who was picked.
     public func pickMention(_ candidate: OpenClawChatMentionCandidate) {
         guard let query = self.composerMentionQuery else { return }
-        self.input = String(self.input.dropLast(query.count + 1)) + "@" + candidate.displayName + " "
-        self.sessionPresence.mentionPicks.append(ChatMentionPick(
+        let prefix = String(self.input.dropLast(query.count + 1))
+        let pick = ChatMentionPick(
             profileID: candidate.profileId,
-            name: candidate.displayName))
+            name: candidate.displayName,
+            start: prefix.utf16.count)
+        let picks = self.composerMentionPicks + [pick]
+        self.input = prefix + pick.token + " "
+        self.sessionPresence.mentionPicks = picks
         self.sessionPresence.mentionCandidates = []
     }
 
