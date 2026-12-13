@@ -463,10 +463,8 @@ suite.define(() => {
     const logoPath = () =>
       logo.evaluate((img) => new URL((img as HTMLImageElement).currentSrc).pathname);
 
-    // Initial load: the <picture> media source must already select the still artwork.
     await expect.poll(logoPath).toMatch(/\/favicon-still\.svg$/);
 
-    // Live preference changes re-select the source without any app code.
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await expect.poll(logoPath).toMatch(/\/favicon\.svg$/);
     await page.emulateMedia({ reducedMotion: "reduce" });

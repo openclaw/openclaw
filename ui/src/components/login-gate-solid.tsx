@@ -585,8 +585,6 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
         <header class="login-gate__brand">
           {brandIcon() === "claw" ? (
             <picture>
-              {/* SMIL inside <img> ignores CSS motion preferences; let the browser
-                  pick the still artwork natively, including live preference changes. */}
               <source
                 media="(prefers-reduced-motion: reduce)"
                 srcset={controlUiPublicAssetPath(
