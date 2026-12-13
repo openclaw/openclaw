@@ -180,6 +180,7 @@ export type CliSecretInput = SpawnSecretInput & {
 };
 
 type CliPreparedBackend = Awaited<ReturnType<typeof prepareCliBundleMcpConfig>> & {
+  backendPreparedEnv?: Record<string, string>;
   /** Per-run resets happen before prepared overlays; they are not credential exclusions. */
   resetEnv?: readonly string[];
   /** Exact process cleanup retained across attempt copies and natural registry removal. */
