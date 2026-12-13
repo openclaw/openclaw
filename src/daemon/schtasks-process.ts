@@ -264,7 +264,7 @@ async function resolveLegacyScheduledTaskOwnedGatewayPids(
   if (!installedArguments?.length) {
     return [];
   }
-  const snapshot = readWindowsProcessSnapshot();
+  const snapshot = readWindowsProcessSnapshot(undefined, captured ? "ancestors" : "inspect");
   if (process.platform === "win32" && snapshot) {
     const supervisorPid = findInstalledProcessPid(
       snapshot,

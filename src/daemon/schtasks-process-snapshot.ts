@@ -223,6 +223,7 @@ export function isCompleteWindowsProcessSnapshot(
 
 export function readWindowsProcessSnapshot(
   timeoutMs?: number,
+  purpose: "inspect" | "ancestors" = "inspect",
 ): WindowsProcessSnapshotEntry[] | null {
   if (
     process.platform !== "win32" ||
@@ -234,6 +235,7 @@ export function readWindowsProcessSnapshot(
     timeoutMs,
     WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
   );
+  const detail = purpose === "ancestors" ? "ParentProcessId" : "Name";
   const processSnapshot = spawnSync(
     getWindowsPowerShellExePath(),
     [
@@ -241,7 +243,7 @@ export function readWindowsProcessSnapshot(
       "-Command",
       [
         "$ErrorActionPreference='Stop'",
-        "$json = Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,ParentProcessId,CommandLine,Name | ConvertTo-Json -Compress",
+        `$json = Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine,${detail} | ConvertTo-Json -Compress`,
         "$bytes = [Text.Encoding]::UTF8.GetBytes($json)",
         "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)",
       ].join("; "),
@@ -249,6 +251,7 @@ export function readWindowsProcessSnapshot(
     {
       env: resolveServiceManagerEnv(),
       encoding: "utf8",
+      ...(purpose === "ancestors" ? { maxBuffer: 2 * 1024 * 1024 } : {}),
       timeout: processTimeoutMs,
       windowsHide: true,
     },

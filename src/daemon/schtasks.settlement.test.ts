@@ -69,13 +69,14 @@ function mockProcessCommands(
 }
 function mockOwnerlessInstalledGateway() {
   readGatewayOwnerLease.mockReturnValue(undefined);
-  mockProcessCommands((exe) => {
+  mockProcessCommands((exe, args) => {
     if (exe.endsWith("taskkill.exe")) {
       return spawnSyncResult("");
     }
     if (exe.endsWith("tasklist.exe")) {
       return spawnSyncResult(killedOwner() ? "No tasks" : processList());
     }
+    expect(args?.join(" ")).not.toContain("ParentProcessId");
     return jsonResult(
       killedOwner()
         ? []
@@ -286,10 +287,11 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
           const pid = Number(args?.[1]?.split(" ").at(-1));
           return spawnSyncResult(alive.has(pid) ? processList(pid) : "No tasks");
         }
+        const parentPid = layout === "forwarded" ? 5353 : 5151;
         return jsonResult([
           {
             ProcessId: 4242,
-            ParentProcessId: layout === "forwarded" ? 5353 : 5151,
+            ParentProcessId: args?.join(" ").includes("ParentProcessId") ? parentPid : undefined,
             CommandLine: serving,
           },
           {
