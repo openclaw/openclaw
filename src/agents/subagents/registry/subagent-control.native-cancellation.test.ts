@@ -1,4 +1,3 @@
-// Load the fixture mocks before their consumers.
 // oxfmt-ignore
 import { installSpawnBoundaryFixture } from "../spawn/subagent-spawn.production-boundary.fixture.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -178,7 +177,6 @@ describe("native subagent cancellation", () => {
         });
         return { handled: true };
       });
-      // Another session takes control of the ancestor: a plugin run is controlled by its requester.
       const takeover = "agent:main:main";
       const takeoverContext = expectDefined(
         createPluginSubagentRequesterContext({
@@ -235,7 +233,6 @@ describe("native subagent cancellation", () => {
         restoreNativeControl = () => nativeKillSpy.mockRestore();
         const tool = createSubagentsTool({ config: bound.cfg, agentSessionKey: requester });
         pending = tool.execute("native-cancel", { action: "cancel", runId: targetRunId });
-        // Observe refusal immediately while the fixture controls the publication boundary.
         pendingSettled = Promise.allSettled([pending]);
         await wait(
           awaitGateBeforeSettlement(
@@ -329,10 +326,8 @@ describe("native subagent cancellation", () => {
           options.assertNoModelExecution();
         } else {
           if (interrupted) {
-            // The kill scope admitted this Stop before control changed; it finishes and reports.
             expect((await wait(pending)).details).toMatchObject({ found: true, killed: true });
           } else {
-            // Control changed before the kill scope admitted the Stop, so nothing stops.
             await wait(expect(pending).rejects.toThrow("Subagent cancellation owner changed"));
           }
           expect(target.input.abortSignal.aborted).toBe(interrupted);
@@ -350,7 +345,6 @@ describe("native subagent cancellation", () => {
         try {
           releaseFixtureWork();
           await vi.advanceTimersByTimeAsync(20);
-          // Pre-interruption cleanup produces the terminal response that the other cases observed.
           if (pending && !signal.aborted) {
             const { completion } = await wait(targetWait.promise);
             await wait(completion);

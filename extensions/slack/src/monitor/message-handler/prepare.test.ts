@@ -1136,7 +1136,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
   ])("$name", async ({ options, cached, channel, message, expected }) => {
     const { account, conversationsInfo, ctx } = createMissingChannelInfoBotCtx(options);
     if (cached) {
-      // The real message ingress boundary records this before preparation starts.
       ctx.rememberSlackChannelType(channel, "mpim");
     }
     const prepared = await prepareInbound(

@@ -9,7 +9,6 @@ import {
 } from "./session-row-serialization.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
-// Selection and presentation have separate keys: 512 slots cover 256 complete queries.
 const MAX_VIEWS = 512;
 const MAX_ESTIMATED_BYTES = 32 * 1024 * 1024;
 const ROW_HISTORY_LIMIT = 32;
@@ -74,8 +73,6 @@ export function retainCurrentSessionListPartitions(
   partitions: Iterable<{ revision: object; invitedRevision?: object; entries: { size: number } }>,
   invited?: boolean,
 ) {
-  // Only current nonempty partitions can be reused. Retire obsolete values and
-  // their charges together, without waiting for revision tokens to be collected.
   const revisions = new Set<object>();
   for (const partition of partitions) {
     if (partition.entries.size) {
@@ -89,7 +86,6 @@ export function retainCurrentSessionListPartitions(
   }
 }
 
-/** Aggregate count and runtime-membership facts from admitted partitions. */
 export function mergeSessionListOwnerCounts(parts: SessionListFilteredEntries[]) {
   const counts = new Map<
     string,
@@ -138,7 +134,6 @@ function hasRowBaseline(view: SessionListView): boolean {
   return view.conditional === true && (view.rows !== undefined || Boolean(view.rowHistory?.length));
 }
 
-/** The publication owns admission, recency, accounting and retirement of every list view. */
 export class SessionListViewCache {
   private readonly lists = new Map<string, SessionListView>();
   private readonly selections = new Set<SessionListView>();
@@ -159,7 +154,6 @@ export class SessionListViewCache {
   }
 
   invalidateSelections(invitedOnly = false) {
-    // Release obsolete entries even without another read; each populated view retires once.
     for (const view of this.selections) {
       if (invitedOnly && !view.invited) {
         continue;
@@ -248,8 +242,6 @@ export class SessionListViewCache {
   }
 
   private releaseRowKeys(view: SessionListView) {
-    // Membership must retire with rows, including replacement and eviction;
-    // otherwise the reverse index retains dead views and repeats invalidation.
     for (const key of view.rowKeys ?? []) {
       const views = this.rowViews.get(key);
       views?.delete(view);
@@ -271,15 +263,12 @@ export class SessionListViewCache {
       let encoding = this.rowEncodings.get(row);
       if (encoding) {
         encoding.refs++;
-        // Each view reports its full cost; the cache charges shared row strings once.
         this.bytes -= encoding.bytes;
         retainedBytes -= encoding.bytes;
       } else {
         encoding = { refs: 1, bytes: sessionRowEncodingBytes(row), extraBytes: 0, factBytes: 0 };
         this.rowEncodings.set(row, encoding);
       }
-      // Keep the per-view charge fixed. Later row/fact encodings belong to the
-      // shared lifetime, including after the view that prepared them retires.
       encoding.factBytes = extraBytes?.(row) ?? encoding.factBytes;
       const extra = encoding.factBytes + sessionRowEncodingBytes(row) - encoding.bytes;
       const added = extra - encoding.extraBytes;
@@ -328,8 +317,6 @@ export class SessionListViewCache {
   }
 
   update(view: SessionListView) {
-    // A single oversized response is served but not retained, including later work
-    // on its ephemeral view. This also covers admission evicting the view itself.
     if (this.lists.get(view.key) !== view) {
       return;
     }
@@ -344,14 +331,10 @@ export class SessionListViewCache {
     const pairRefs =
       (view.selection ? selectionEntryRefs(view.selection) : 0) + (view.partitions?.entryRefs ?? 0);
     const refs = rowRefs + entryRefs;
-    // Selection vectors reference pairs owned by the selection index; charge their
-    // slots, not another pair per view. Facet/map records retain the larger estimate.
-    // Shared current row strings are discounted separately.
     const bytes =
       1024 +
       view.key.length * 2 +
       rowRefs * 8 +
-      // Charge both membership directions, conservatively including shared key buckets.
       (view.rowKeys?.size ?? 0) * 96 +
       pairRefs * 8 +
       (entryRefs - pairRefs) * 48 +
@@ -369,7 +352,6 @@ export class SessionListViewCache {
       view.selection?.ownerSessionCounts &&
       view.partitions?.size
     ) {
-      // Retire count acceleration before displacing conditional sidebar baselines.
       view.partitions = undefined;
       this.update(view);
       return;
@@ -386,8 +368,6 @@ export class SessionListViewCache {
       this.remove(view);
     }
     while (this.lists.size > MAX_VIEWS || this.bytes > MAX_ESTIMATED_BYTES) {
-      // Retire optional count partitions, then old comparison witnesses, before whole views.
-      // Keep its newest generation even while current rows await reconstruction.
       let history: SessionListView | undefined;
       if (this.lists.size <= MAX_VIEWS) {
         for (const candidate of this.lists.values()) {
@@ -446,9 +426,7 @@ export class SessionListViewCache {
   }
 }
 
-/** Immutable row identities own field preparation; fact indexes stay response-local. */
 function createSessionRowFactSharing<T extends GatewaySessionRow>() {
-  // Negative numbers encode a leading run [0, -rows); nonnegative numbers are singletons.
   type Fact = { encoded: string; fact: Partial<T>; rows: number | number[] };
   const prepared = new WeakMap<
     T,
@@ -464,7 +442,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
     }
   >();
   const share = (sessions: T[]) => {
-    // Empty and single-row deltas cannot share facts; keep their prepared wire rows.
     if (sessions.length < 2) {
       return { sessions, sharedFacts: [] };
     }
@@ -479,7 +456,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
       const { key, kind, updatedAt, sessionId, rowMode } = row;
       return { key, kind, updatedAt, sessionId, rowMode };
     };
-    // Capture aliases before any occurrence publishes a new packing layout.
     const previousRows = sessions.map((row, index) => {
       let retained = prepared.get(row);
       rows[index] = retained?.packed?.row ?? required(row);
@@ -489,7 +465,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
         let bytes = 0;
         for (const field in row) {
           const value = row[field];
-          // Keep required fields and the projection marker readable without expanding the table.
           if (
             value === undefined ||
             ["key", "kind", "updatedAt", "sessionId", "rowMode"].includes(field)
@@ -502,8 +477,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
           facts.push({ encoded, fact, rows: 0 });
           bytes += encoded.length * 2;
         }
-        // Reserve a possible singleton delta without retaining its unused raw JSON.
-        // Each optional one-field object contributes its property and one comma.
         const rawBytes = JSON.stringify(rows[index]).length * 2 + bytes - facts.length * 2;
         retained = { facts, bytes, rawBytes };
         prepared.set(row, retained);
@@ -533,8 +506,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
       }
       return retained?.packed;
     });
-    // Compare each response-local layout against the immutable source's last packed row.
-    // Copy only the matching singleton prefix when that layout actually changes.
     const writable = (index: number, complete = false) => {
       const previous = previousRows[index];
       let row = rows[index]!;
@@ -552,11 +523,9 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
       }
       return row;
     };
-    // Facts with the same recipients share one reference, including common scalar defaults.
     const groups = new Map<number | string, SharedFact>();
     for (const candidate of candidates.values()) {
       let recipients = candidate.rows;
-      // Recipient scratch belongs to this response, never to the retained row facts.
       candidate.rows = 0;
       if (typeof recipients === "number" && recipients >= -1) {
         recipients = Math.max(0, recipients);
@@ -572,7 +541,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
         fieldCounts[recipients]!++;
         continue;
       }
-      // Sparse recipients cannot cover a leading run without a gap.
       const key = typeof recipients === "number" ? recipients : recipients.join(",");
       const group = groups.get(key);
       if (group) {
@@ -624,8 +592,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
           Boolean(row.sharedFacts) === Boolean(previous.row.sharedFacts);
         let prefix: NonNullable<typeof previous>["prefix"];
         if (sameKeys && row.sharedFacts) {
-          // Packing appends numeric fact indexes last. All preceding fields and their
-          // order still belong to the same immutable source; only replace that array.
           if (previous.prefix === undefined) {
             const encoded = serializeSessionRow(previous.row);
             const json = encoded.slice(0, encoded.lastIndexOf("["));

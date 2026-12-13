@@ -456,7 +456,6 @@ export function registerRequesterRestartDeliveryTests<Response>({
     await createRequesterYieldTool(requesterSessionKey, parentRunId).execute("yield", {});
     await settleTurn(parentRunId, [child]);
     const entry = getFixture().sessionStore[child.childSessionKey]!;
-    // The child's own awaited completion disappeared with the previous Gateway.
     getLifecycleHandler()!({
       stream: "lifecycle",
       runId: child.runId,

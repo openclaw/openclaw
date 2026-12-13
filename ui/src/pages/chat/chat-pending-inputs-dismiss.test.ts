@@ -99,7 +99,6 @@ async function setup(
     currentSessionId: sessionId,
     requestHandlers: {
       "chat.pendingInputs.dismiss": dismiss,
-      // An overlapping refresh may still return the pre-dismissal page.
       "chat.history": () => ({ sessionId, pendingInputs: initial }),
     },
   });
@@ -204,7 +203,6 @@ describe("cancelled pending input dismissal", () => {
     view.rerender();
     expect(view.hasRow("first-input")).toBe(false);
     expect(view.hasRow("cancelled-input")).toBe(true);
-    // Wait for RPC admission after the cold action import, independently of its load time.
     await requested.promise;
     view.expectDismiss(["first-input"]);
     reply.resolve(dismissed(["first-input"]));

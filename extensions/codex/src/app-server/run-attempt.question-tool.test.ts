@@ -69,8 +69,6 @@ it.each([true, false])(
 
 type AdditionalContext = Record<string, { value?: string } | undefined>;
 
-// A fixed tool listing keeps a refused tool's definition; only a callable tool enables
-// native questions or adds message and session_status guidance to the turn.
 it.each([false, true])(
   "reads question and reply affordances from callable tools (refused=%s)",
   async (refused) => {

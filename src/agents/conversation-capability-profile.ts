@@ -1,8 +1,3 @@
-/**
- * Resolves the conversation-scoped runtime facts that tool and harness policy
- * hot paths share. Keep this internal: it prepares existing config/state, not a
- * new public access-profile config surface.
- */
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { getChannelPlugin } from "../channels/plugins/registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -67,22 +62,16 @@ export type ConversationCapabilityProfileParams = {
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   requesterOrigin?: RequesterOrigin;
   operatorProfileId?: string;
-  /** Captured policy owner; null excludes ambient request authority. */
   operatorAuthority?: AdmittedRunOperatorAuthority | null;
-  /** Original authenticated conversation, independent of the execution session route. */
   conversationId?: string | null;
   chatType?: string;
   messageThreadId?: string | number | null;
   memberRoleIds?: readonly string[];
   config?: OpenClawConfig;
   sessionKey?: string;
-  /** Live conversation key when a sandbox/policy key is used for tool filtering. */
   runSessionKey?: string;
-  /** Session key used for subagent capability inheritance when it differs from sessionKey. */
   sandboxSessionKey?: string;
-  /** Owner-read session metadata consumed synchronously during policy preparation. */
   preparedSessionEntry?: PreparedSessionCapabilityEntry;
-  /** Complete owner-prepared lineage; no database reads during policy projection. */
   preparedSessionCapabilityStore?: SessionCapabilityStore;
   sessionId?: string;
   runId?: string;
@@ -107,18 +96,14 @@ export type ConversationCapabilityProfileParams = {
   spawnWorkspaceDir?: string;
   sandboxToolPolicy?: SandboxToolPolicy;
   runtimeToolAllowlist?: string[];
-  /** Persist the runtime allowlist as real parent authority on spawned children. */
   inheritRuntimeToolAllowlist?: boolean;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
   pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">;
   inputProvenance?: InputProvenance;
-  /** Consumed in-process completion capability; public callers cannot set this fact. */
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
-  /** Trusted server-stamped authority for an explicitly capped scheduled run. */
   scheduledToolPolicy?: ScheduledToolPolicyContext;
 };
 
-/** Prepare the authoritative inbound surface once for each tool catalog. */
 export function resolveConversationQuestionInputMode(
   params: Pick<ConversationCapabilityProfileParams, "messageChannel" | "messageProvider">,
 ): "native" | "buttons" | "none" {
@@ -129,12 +114,10 @@ export function resolveConversationQuestionInputMode(
   return getChannelPlugin(channel)?.agentPrompt?.questionInputMode ?? "none";
 }
 
-/** Prepare standalone worker reads before running the shared synchronous policy. */
 export function prepareConversationCapabilityProfile(params: ConversationCapabilityProfileParams) {
   return withPreparedSessionCapabilityRead(() => resolveConversationCapabilityProfile(params));
 }
 
-/** Resolve live tool policy without constructing descriptive catalog metadata. */
 export function resolveConversationCapabilityPolicy(params: ConversationCapabilityProfileParams) {
   const messageProvider = params.messageProvider;
   const senderIsOwner = params.senderIsOwner;
@@ -158,8 +141,6 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     ...params,
     subagentSessionKey,
     agentId: effective.agentId,
-    // Local scheduled creators use the execution channel only for account lookup.
-    // Keep the run's provider unchanged for independent reply and event routing.
     messageProvider: callerContext.local
       ? (messageProvider ?? params.messageChannel)
       : callerContext.channel,
@@ -250,7 +231,6 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     explicitToolAllowlist: collectExplicitAllowlist(explicitToolAllowlistPolicies),
     explicitToolOverrideAllowlist: collectExplicitAllowlist(explicitOverridePolicies),
     explicitToolDenylist: collectExplicitDenylist(explicitToolAllowlistPolicies),
-    // A fixed listing builds plugins past sender, group and run denies; the turn policy gates calls.
     sessionToolDenylist: collectExplicitDenylist(
       explicitToolAllowlistPolicies.filter(
         (policy) => ![groupPolicy, senderPolicy, runtimeToolPolicy].includes(policy),
@@ -304,7 +284,6 @@ export type ResolvedConversationCapabilityProfile = ReturnType<
   typeof resolveConversationCapabilityProfile
 >;
 
-/** Prepare before flattening: duplicate nonlocal denies survive the local exception. */
 export function prepareDelegatedToolDenyFloor(
   profile: ResolvedConversationCapabilityProfile,
   additionalDeny: readonly string[] = [],

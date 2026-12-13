@@ -7,10 +7,6 @@ import {
 } from "../../sessions/input-provenance.js";
 import type { AgentMessage } from "../runtime/index.js";
 
-/**
- * Keep internal messages in the audit/model transcript without
- * projecting them into user-facing chat history.
- */
 export function projectAgentHarnessTranscriptMessageForDisplay<T extends AgentMessage>(params: {
   hidden: boolean;
   inputProvenance?: InputProvenance;
@@ -26,7 +22,6 @@ export function projectAgentHarnessTranscriptMessageForDisplay<T extends AgentMe
   const toolCall =
     params.message.role === "assistant" &&
     params.message.content.some((block) => block.type === "toolCall");
-  // Cron final delivery mirrors meaningful output; keep execution prose audit-only.
   const scheduledAssistant =
     params.message.role === "assistant" &&
     params.message.stopReason !== "error" &&

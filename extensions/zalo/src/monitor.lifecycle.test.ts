@@ -121,8 +121,6 @@ describe("monitorZaloProvider lifecycle", () => {
     getUpdatesMock.mockReset();
     getUpdatesMock.mockImplementation(pendingPoll);
     setActivePluginRegistry(createEmptyPluginRegistry());
-    // Agent close releases leases through shared state; closing shared state first
-    // can reopen it during teardown and leave Windows handles under the state dir.
     closeOpenClawAgentDatabasesForTest();
     closeOpenClawStateDatabaseForTest();
     resetPluginStateStoreForTests({ closeDatabase: false });
@@ -182,7 +180,6 @@ describe("monitorZaloProvider lifecycle", () => {
 
       abort.abort();
       await run;
-      // The shared ingress database owns its worker's idle-retirement timer.
       await closeOpenClawStateDatabaseAsync();
       expect(vi.getTimerCount()).toBe(0);
       await vi.advanceTimersByTimeAsync(5_000);

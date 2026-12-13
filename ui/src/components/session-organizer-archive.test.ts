@@ -239,7 +239,6 @@ describe("session organizer nested archive choice", () => {
     expect(harness.request).not.toHaveBeenCalled();
     expect(lastToast().message).toBe(t("sessionsView.sessionsArchived", { count: "3" }));
 
-    // The page retires, but the same connection still owns the held archive.
     vi.mocked(harness.host.sessionData.isSessionMutationScopeCurrent).mockReturnValue(false);
     await endArchiveUndoWindow(harness);
     expect(harness.request.mock.calls.map(([, params]) => params)).toEqual([
@@ -360,7 +359,6 @@ describe("held archive Undo window", () => {
     expect(held.message).toBe(t("sessionsView.sessionArchived"));
     expect(harness.patch).not.toHaveBeenCalled();
 
-    // The toast dismisses itself before it runs the action.
     held.onDismiss?.("action");
     held.onAction?.();
     expect(harness.finishArchive).toHaveBeenCalledOnce();
@@ -380,7 +378,6 @@ describe("held archive Undo window", () => {
       const held = lastToast();
       held.onDismiss?.(reason);
       held.onDismiss?.(reason);
-      // Once sending, the archive can no longer be cancelled from the session.
       expect(isArchiveHeld(sessionRow(1).key)).toBe(false);
       await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledOnce());
       expect(harness.patch).toHaveBeenCalledExactlyOnceWith(

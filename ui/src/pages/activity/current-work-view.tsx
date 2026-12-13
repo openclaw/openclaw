@@ -89,7 +89,6 @@ function CurrentSession(props: {
 
 export function renderCurrentWork(props: CurrentWorkProps) {
   const request = createMemo(() => props.read);
-  // Readiness may lag while live rows and scope retirement continue immediately.
   const read = createDeferred(() => request()?.promise);
   const agentLabels = createMemo(() => {
     const labels = new Map<string, string>();

@@ -322,9 +322,7 @@ export function createPersonalGitHubPublicationCoordinator(
       if (isAbortError(error) || error instanceof GitHubPublicationRecoveryPendingError) {
         try {
           await execution.interrupt();
-        } catch {
-          /* Permanent deletion or a newer execution already fenced this operation. */
-        }
+        } catch {}
         throw error;
       }
       const failure = resolveGitHubPublicationFailure(error);
@@ -406,8 +404,6 @@ export function createPersonalGitHubPublicationCoordinator(
           branch: target.branch,
           base_branch: target.baseBranch,
           source_head_commit: snapshot.sourceHeadCommit,
-          // Retained NOT NULL column and digest input; nothing reads it. Mirroring the
-          // workspace tree keeps older Gateways' accepted-index check satisfiable.
           source_index_tree: snapshot.workspaceTree,
           workspace_tree: snapshot.workspaceTree,
           head_commit: null,
