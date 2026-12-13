@@ -78,9 +78,11 @@ export async function readSubagentRunAnnounceResultUsing(
   const capturedResult = resolveSubagentCompletionResultText(child);
   const continuationEnabled =
     deps.getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
+  const isLegacyResultWithoutTerminalReply = !terminalReply && Boolean(capturedResult);
   const inspectRawReply =
     child.execution.outcome?.status === "ok" &&
     ((terminalReply?.disposition === "visible" && Boolean(capturedResult)) ||
+      isLegacyResultWithoutTerminalReply ||
       (continuationEnabled &&
         (terminalReply?.disposition === "empty" || terminalReply?.disposition === "silent")));
   if (!inspectRawReply) {
@@ -97,6 +99,11 @@ export async function readSubagentRunAnnounceResultUsing(
     }
   });
   if (!answer && !continuationParts?.length) {
+    if (terminalReply?.disposition === "silent") {
+      // visible-final intentionally excludes genuine NO_REPLY messages; do not loop forever
+      // when a silent final has no visible transcript record.
+      return { text: capturedResult, isCurrent };
+    }
     return {
       text:
         terminalReply?.disposition === "visible"

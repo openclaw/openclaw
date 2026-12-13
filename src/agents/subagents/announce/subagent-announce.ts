@@ -71,6 +71,7 @@ import {
   createSubagentAnnounceEntryReaders,
   formatSubagentAnnounceOwnerFailure,
 } from "./subagent-announce-owner-coordination.js";
+import { SubagentAnnouncePreparationConflictError } from "./subagent-announce-result.js";
 import type { PreparedAnnounceResult } from "./subagent-announce-result.js";
 import {
   callSubagentLifecycleGateway,
@@ -343,7 +344,9 @@ async function runSubagentAnnounceFlowBound(
       const candidateOwnResult = prepared.ownResult;
       const candidateText = prepared.reply;
       if (
-        cfg.agents?.defaults?.continuation?.enabled === true &&
+        (cfg.agents?.defaults?.continuation?.enabled === true ||
+          params.hasPendingContinuationElection ||
+          initialChildRun?.continuationBracketPresence === "present") &&
         candidateOwnResult?.authoritativeSourceUnavailable
       ) {
         shouldDeleteChildSession = false;
@@ -395,54 +398,59 @@ async function runSubagentAnnounceFlowBound(
       childCompletionFindings?.trim() &&
       subagentRegistryRuntime
     ) {
-      if (bracketCheckNeeded()) {
-        // Read and coordinate the authoritative transcript parts BEFORE runDescendantWake
-        // replaces/removes params.childRunId from subagentRuns. If the authoritative source
-        // is unavailable or the bracket election cannot be durably resolved, stop before
-        // runDescendantWake so the old run row and its pending obligation remain intact.
-        preWakePreparedReply = await prepareChildAnnounceReply(params, {
-          reply,
-          outcome,
-          legacySilent,
-          allowFailedOutputCapture,
-          completionDeliveryAllowed,
-          prepareChildSessionEffects,
-          childSessionEffectsAllowed,
-          followUpActive,
-        });
-        const preWakeRawHasDelegateBracket =
-          !preWakePreparedReply.silent &&
-          (
-            preWakePreparedReply.ownResult?.continuationParts ??
-            (preWakePreparedReply.reply ? [preWakePreparedReply.reply] : [])
-          ).some((part) => stripContinuationSignal(part).signal?.kind === "delegate");
-        const mustResolveBeforeWake =
-          Boolean(params.hasPendingContinuationElection) ||
-          initialChildRun?.continuationBracketPresence === "present" ||
-          preWakeRawHasDelegateBracket;
-        if (preWakePreparedReply.silent) {
-          if (mustResolveBeforeWake) {
-            shouldDeleteChildSession = false;
-            await params.onContinuationElectionUnresolved?.();
-            return "election_unresolved";
-          }
-        } else {
-          preWakeContinuation = await coordinatePreparedReply(preWakePreparedReply);
-          if (
-            preWakeContinuation.kind === "unavailable" ||
-            preWakeContinuation.continuation.bracketElectionUnresolved
-          ) {
-            shouldDeleteChildSession = false;
-            return "election_unresolved";
-          }
-          if (preWakeContinuation.continuation.bracketElectionResolved) {
-            continuationCoordinated = true;
-            params.onContinuationElectionResolved?.();
-          } else if (mustResolveBeforeWake) {
-            shouldDeleteChildSession = false;
-            await params.onContinuationElectionUnresolved?.();
-            return "election_unresolved";
-          }
+      // Always read the authoritative raw parts BEFORE runDescendantWake retires/replaces
+      // params.childRunId, regardless of the current continuation.enabled setting — an
+      // election obligation created while continuation was enabled survives a later disable.
+      preWakePreparedReply = await prepareChildAnnounceReply(params, {
+        reply,
+        outcome,
+        legacySilent,
+        allowFailedOutputCapture,
+        completionDeliveryAllowed,
+        prepareChildSessionEffects,
+        childSessionEffectsAllowed,
+        followUpActive,
+      });
+      const preWakeRawHasDelegateBracket =
+        !preWakePreparedReply.silent &&
+        (
+          preWakePreparedReply.ownResult?.continuationParts ??
+          (preWakePreparedReply.reply ? [preWakePreparedReply.reply] : [])
+        ).some((part) => stripContinuationSignal(part).signal?.kind === "delegate");
+      const preWakeUnavailable =
+        !preWakePreparedReply.silent &&
+        preWakePreparedReply.ownResult?.authoritativeSourceUnavailable === true;
+      const mustResolveBeforeWake =
+        Boolean(params.hasPendingContinuationElection) ||
+        initialChildRun?.continuationBracketPresence === "present" ||
+        preWakeRawHasDelegateBracket ||
+        preWakeUnavailable;
+      if (preWakePreparedReply.silent) {
+        if (mustResolveBeforeWake) {
+          shouldDeleteChildSession = false;
+          await params.onContinuationElectionUnresolved?.();
+          return "election_unresolved";
+        }
+      } else if (preWakeUnavailable) {
+        shouldDeleteChildSession = false;
+        await params.onContinuationElectionUnresolved?.();
+        return "election_unresolved";
+      } else if (bracketCheckNeeded() || mustResolveBeforeWake) {
+        preWakeContinuation = await coordinatePreparedReply(preWakePreparedReply);
+        if (
+          preWakeContinuation.kind === "unavailable" ||
+          preWakeContinuation.continuation.bracketElectionUnresolved
+        ) {
+          shouldDeleteChildSession = false;
+          return "election_unresolved";
+        }
+        if (preWakeContinuation.continuation.bracketElectionResolved) {
+          continuationCoordinated = true;
+          params.onContinuationElectionResolved?.();
+        } else if (mustResolveBeforeWake) {
+          shouldDeleteChildSession = false;
+          await params.onContinuationElectionUnresolved?.();
+          return "election_unresolved";
         }
       }
       const woke = await runDescendantWake({
@@ -857,9 +865,12 @@ async function prepareChildAnnounceReply(
 
   const childRun = subagentRuns.get(params.childRunId);
   const continuationEnabled = getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
+  const hasLegacyResultText =
+    !params.terminalReply && Boolean(reply?.trim() || childRun?.completion?.resultText?.trim());
   const requiresAuthoritativeReply =
     outcome.status === "ok" &&
     (params.terminalReply?.disposition === "visible" ||
+      hasLegacyResultText ||
       (continuationEnabled &&
         (params.terminalReply?.disposition === "empty" ||
           params.terminalReply?.disposition === "silent")));
@@ -869,8 +880,23 @@ async function prepareChildAnnounceReply(
       params.hasPendingContinuationElection ||
       params.suppressRequesterPost)
   ) {
-    ownResult = await readSubagentRunAnnounceResult(childRun);
-    reply = ownResult.text;
+    try {
+      ownResult = await readSubagentRunAnnounceResult(childRun);
+      reply = ownResult.text;
+    } catch (err) {
+      if (err instanceof SubagentAnnouncePreparationConflictError) {
+        throw err;
+      }
+      if (requiresAuthoritativeReply || params.hasPendingContinuationElection) {
+        ownResult = {
+          text: reply,
+          isCurrent: () => false,
+          authoritativeSourceUnavailable: true,
+        };
+      } else {
+        throw err;
+      }
+    }
   } else if (requiresAuthoritativeReply) {
     ownResult = {
       text: reply,
