@@ -1,38 +1,204 @@
 import { parseJsonPreservingUnsafeIntegers } from "@openclaw/ai/transports";
+import type { TypeBoxValidationError } from "@openclaw/normalization-core/json-schema";
 import { Type } from "typebox";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
-import { validateJsonSchemaValue } from "../../plugins/schema-validator.js";
+import {
+  validateJsonSchemaValueDetailed,
+  type DetailedJsonSchemaValidationError,
+  type JsonSchemaValidationError,
+} from "../../plugins/schema-validator.js";
 import type { JsonSchemaObject } from "../../shared/json-schema.types.js";
 import type { SwarmStructuredOutputState } from "../subagents/registry/subagent-registry.types.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, ToolInputError } from "./common.js";
 
-const states = new Map<string, SwarmStructuredOutputState>();
-const pendingExecutions = new KeyedAsyncQueue();
-const ROOT_TYPE_ERROR_MESSAGES = new Set([
-  "must be object",
-  "must be array",
-  "must be string",
-  "must be number",
-  "must be integer",
-  "must be boolean",
-  "must be null",
-]);
-const COMPOSITE_TYPE_MISMATCH_MESSAGES = new Set([
-  "must match a schema in anyOf",
-  "must match exactly one schema in oneOf",
-]);
+function resolveDecodedJsonTypes(value: unknown): readonly string[] {
+  if (value === null) {
+    return ["null"];
+  }
+  if (Array.isArray(value)) {
+    return ["array"];
+  }
+  switch (typeof value) {
+    case "object":
+      return ["object"];
+    case "boolean":
+      return ["boolean"];
+    case "number":
+      return Number.isInteger(value) ? ["number", "integer"] : ["number"];
+    default:
+      return [];
+  }
+}
 
-function isActionableDecodedError(error: {
-  valuePath?: readonly string[];
-  message: string;
-}): boolean {
-  return (
-    (error.valuePath?.length ?? 0) > 0 ||
-    (!ROOT_TYPE_ERROR_MESSAGES.has(error.message) &&
-      !COMPOSITE_TYPE_MISMATCH_MESSAGES.has(error.message))
+function hasChildSchemaError(
+  rawErrors: readonly TypeBoxValidationError[],
+  endIndex: number,
+  prefix: string,
+): boolean {
+  for (let i = 0; i < endIndex; i += 1) {
+    if (rawErrors[i]?.schemaPath?.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function shouldPreferDecodedValidationErrors(
+  rawErrors: readonly TypeBoxValidationError[],
+  decodedValue: unknown,
+): boolean {
+  const decodedTypes = resolveDecodedJsonTypes(decodedValue);
+  if (decodedTypes.length === 0 || rawErrors.length === 0) {
+    return false;
+  }
+  let matchedDecodedRootType = false;
+  for (const [index, error] of rawErrors.entries()) {
+    if ((error.instancePath ?? "") !== "") {
+      return false;
+    }
+    if (error.keyword === "type") {
+      const rawType = error.params?.type;
+      const expected = Array.isArray(rawType)
+        ? rawType.filter((entry): entry is string => typeof entry === "string")
+        : typeof rawType === "string"
+          ? [rawType]
+          : [];
+      if (expected.length === 0 || expected.includes("string")) {
+        return false;
+      }
+      if (expected.some((type) => decodedTypes.includes(type))) {
+        matchedDecodedRootType = true;
+      }
+      continue;
+    }
+    if (error.keyword === "boolean") {
+      continue;
+    }
+    if (
+      error.keyword === "const" &&
+      error.params !== undefined &&
+      Object.hasOwn(error.params, "allowedValue") &&
+      typeof error.params.allowedValue !== "string"
+    ) {
+      continue;
+    }
+    if (
+      error.keyword === "enum" &&
+      Array.isArray(error.params?.allowedValues) &&
+      error.params.allowedValues.length > 0 &&
+      error.params.allowedValues.every((entry) => typeof entry !== "string")
+    ) {
+      continue;
+    }
+    if (
+      error.keyword === "anyOf" &&
+      typeof error.schemaPath === "string" &&
+      hasChildSchemaError(rawErrors, index, `${error.schemaPath}/anyOf/`)
+    ) {
+      continue;
+    }
+    if (
+      error.keyword === "oneOf" &&
+      typeof error.schemaPath === "string" &&
+      Array.isArray(error.params?.passingSchemas) &&
+      error.params.passingSchemas.length === 0 &&
+      hasChildSchemaError(rawErrors, index, `${error.schemaPath}/oneOf/`)
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return matchedDecodedRootType;
+}
+
+function isUnderRejectedRootTypeBranch(
+  schemaPath: string | undefined,
+  rejectedBranchPaths: readonly string[],
+): boolean {
+  if (!schemaPath) {
+    return false;
+  }
+  return rejectedBranchPaths.some(
+    (branchPath) => schemaPath === branchPath || schemaPath.startsWith(`${branchPath}/`),
   );
 }
+
+function isNonMatchingUnionBranchEntry(
+  entry: DetailedJsonSchemaValidationError,
+  rejectedBranchPaths: readonly string[],
+): boolean {
+  const raw = entry.rawError;
+  if (!raw) {
+    return false;
+  }
+  if (isUnderRejectedRootTypeBranch(raw.schemaPath, rejectedBranchPaths)) {
+    return true;
+  }
+  if ((raw.instancePath ?? "") !== "" || entry.error.path !== "<root>") {
+    return false;
+  }
+  if (raw.keyword === "boolean" || raw.keyword === "anyOf") {
+    return true;
+  }
+  if (
+    raw.keyword === "oneOf" &&
+    Array.isArray(raw.params?.passingSchemas) &&
+    raw.params.passingSchemas.length === 0
+  ) {
+    return true;
+  }
+  if (
+    raw.keyword === "const" &&
+    raw.params !== undefined &&
+    Object.hasOwn(raw.params, "allowedValue")
+  ) {
+    return true;
+  }
+  if (raw.keyword === "enum" && Array.isArray(raw.params?.allowedValues)) {
+    return true;
+  }
+  return false;
+}
+
+function prioritizeValidationErrors(
+  errorEntries: readonly DetailedJsonSchemaValidationError[],
+  evaluatedValue: unknown,
+): readonly JsonSchemaValidationError[] {
+  const valueTypes = resolveDecodedJsonTypes(evaluatedValue);
+  if (valueTypes.length === 0 || errorEntries.length <= 1) {
+    return errorEntries.map((entry) => entry.error);
+  }
+  const rejectedBranchPaths: string[] = [];
+  for (const entry of errorEntries) {
+    const raw = entry.rawError;
+    if (
+      raw?.keyword === "type" &&
+      (raw.instancePath ?? "") === "" &&
+      typeof raw.schemaPath === "string"
+    ) {
+      rejectedBranchPaths.push(raw.schemaPath);
+    }
+  }
+  const primary: JsonSchemaValidationError[] = [];
+  const secondary: JsonSchemaValidationError[] = [];
+  const seenPrimaryTexts = new Set<string>();
+  for (const entry of errorEntries) {
+    if (
+      !isNonMatchingUnionBranchEntry(entry, rejectedBranchPaths) &&
+      !seenPrimaryTexts.has(entry.error.text)
+    ) {
+      seenPrimaryTexts.add(entry.error.text);
+      primary.push(entry.error);
+    } else {
+      secondary.push(entry.error);
+    }
+  }
+  return [...primary, ...secondary];
+}
+
+const states = new Map<string, SwarmStructuredOutputState>();
+const pendingExecutions = new KeyedAsyncQueue();
 
 export function peekSwarmStructuredOutput(runId: string): SwarmStructuredOutputState | undefined {
   return states.get(runId);
@@ -102,45 +268,29 @@ export function createStructuredOutputTool(params: {
             error: `structured_output retry budget exhausted: this call was not evaluated and the run completes without a structured result. Last validation error: ${prior.schemaError}`,
           });
         }
-        let validation: ReturnType<typeof validateJsonSchemaValue>;
+        let validation: ReturnType<typeof validateJsonSchemaValueDetailed>;
+        let evaluatedValue: unknown = (args as { result: unknown }).result;
         try {
           const input = {
             schema: params.schema as JsonSchemaObject,
             cacheKey: `swarm-structured-output:${params.runId}`,
-            value: (args as { result: unknown }).result,
+            value: evaluatedValue,
           };
-          validation = validateJsonSchemaValue(input);
+          validation = validateJsonSchemaValueDetailed(input);
           // Preserve valid string results; decode only a rejected nested JSON string.
           if (!validation.ok && typeof input.value === "string") {
             try {
               const decodedValue = parseJsonPreservingUnsafeIntegers(input.value);
-              const decoded = validateJsonSchemaValue({
+              const decoded = validateJsonSchemaValueDetailed({
                 ...input,
                 value: decodedValue,
               });
-              const rawErrors = validation.errors;
-              if (decoded.ok) {
+              if (
+                decoded.ok ||
+                shouldPreferDecodedValidationErrors(validation.rawErrors, decodedValue)
+              ) {
                 validation = decoded;
-              } else if (typeof decodedValue !== "string") {
-                const additionalError = decoded.errors.find(
-                  (error) =>
-                    isActionableDecodedError(error) &&
-                    !rawErrors.some(
-                      (rawError) =>
-                        rawError.path === error.path && rawError.message === error.message,
-                    ),
-                );
-                if (additionalError) {
-                  const retainedRawErrors = rawErrors.filter(
-                    (error) => !ROOT_TYPE_ERROR_MESSAGES.has(error.message),
-                  );
-                  // Keep raw constraints and union aggregates; append at most one decoded
-                  // diagnostic so the three-error limit cannot hide a genuine overlap.
-                  validation = {
-                    ...validation,
-                    errors: [additionalError, ...retainedRawErrors],
-                  };
-                }
+                evaluatedValue = decodedValue;
               }
             } catch {
               // Keep the original validation error when the string is not JSON.
@@ -156,7 +306,11 @@ export function createStructuredOutputTool(params: {
           return jsonResult({ status: "recorded" });
         }
         const invalidAttempts = (prior?.invalidAttempts ?? 0) + 1;
-        const schemaError = validation.errors
+        const prioritizedErrors = prioritizeValidationErrors(
+          validation.errorEntries,
+          evaluatedValue,
+        );
+        const schemaError = prioritizedErrors
           .slice(0, 3)
           .map((error) => error.text)
           .join("; ");

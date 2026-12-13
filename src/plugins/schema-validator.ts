@@ -177,6 +177,11 @@ export type JsonSchemaValidationError = {
   allowedValuesHiddenCount?: number;
 };
 
+export type DetailedJsonSchemaValidationError = {
+  error: JsonSchemaValidationError;
+  rawError?: TypeBoxValidationError;
+};
+
 export function parseJsonSchemaIssuePath(
   path: JsonSchemaValidationError["path"],
 ): Array<string | number> {
@@ -265,11 +270,15 @@ function formatAdditionalPropertiesMessage(error: TypeBoxValidationError): strin
   return `must not have additional properties: ${quoted}`;
 }
 
-function formatValidationErrors(
+function formatValidationErrorEntries(
   errors: TypeBoxValidationError[] | null | undefined,
-): JsonSchemaValidationError[] {
+): DetailedJsonSchemaValidationError[] {
   if (!errors || errors.length === 0) {
-    return [{ path: "<root>", message: "invalid config", text: "<root>: invalid config" }];
+    return [
+      {
+        error: { path: "<root>", message: "invalid config", text: "<root>: invalid config" },
+      },
+    ];
   }
   const seenDependencyConditions = new Set<string>();
   return errors.flatMap((error) => {
@@ -317,7 +326,7 @@ function formatValidationErrors(
         formattedError.allowedValues = allowedValuesSummary.values;
         formattedError.allowedValuesHiddenCount = allowedValuesSummary.hiddenCount;
       }
-      return formattedError;
+      return { error: formattedError, rawError: error };
     });
   });
 }
@@ -342,14 +351,23 @@ export function validatePluginSchemaValue(
   }
 }
 
-export function validateJsonSchemaValue(params: {
+export type JsonSchemaValidationInput = {
   schema: JsonSchemaValue;
   cacheKey?: string;
   value: unknown;
   sourceValue?: unknown;
   applyDefaults?: boolean;
   cache?: boolean;
-}): { ok: true; value: unknown } | { ok: false; errors: JsonSchemaValidationError[] } {
+};
+
+export function validateJsonSchemaValueDetailed(params: JsonSchemaValidationInput):
+  | { ok: true; value: unknown }
+  | {
+      ok: false;
+      errors: JsonSchemaValidationError[];
+      rawErrors: readonly TypeBoxValidationError[];
+      errorEntries: readonly DetailedJsonSchemaValidationError[];
+    } {
   const schemaObject =
     params.cache !== false && typeof params.schema === "object" ? params.schema : undefined;
   let cached = schemaObject ? immutableSchemaValidators.get(schemaObject) : undefined;
@@ -405,7 +423,13 @@ export function validateJsonSchemaValue(params: {
       cached.validate.Check(originalValue)
     )
   ) {
-    return { ok: false, errors: formatValidationErrors(errors) };
+    const errorEntries = formatValidationErrorEntries(errors);
+    return {
+      ok: false,
+      errors: errorEntries.map((entry) => entry.error),
+      rawErrors: errors,
+      errorEntries,
+    };
   }
   if (originalValue === params.value) {
     return { ok: true, value };
@@ -417,6 +441,13 @@ export function validateJsonSchemaValue(params: {
         ? params.value
         : applyValidatedSourceDefaults(structuredClone(params.value), originalValue, value),
   };
+}
+
+export function validateJsonSchemaValue(
+  params: JsonSchemaValidationInput,
+): { ok: true; value: unknown } | { ok: false; errors: JsonSchemaValidationError[] } {
+  const result = validateJsonSchemaValueDetailed(params);
+  return result.ok ? result : { ok: false, errors: result.errors };
 }
 
 export function validatePluginConfig(params: {

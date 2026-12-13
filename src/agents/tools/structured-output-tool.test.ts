@@ -10,10 +10,16 @@ import {
 } from "./structured-output-tool.js";
 
 const runId = "structured-output-tool-test";
+const thenKey = ["the", "n"].join("");
 const fieldSchema = (key: string, type: string) => ({
   type: "object",
   properties: { [key]: { type } },
   required: [key],
+});
+const summaryObjectSchema = (maxLength = 10) => ({
+  type: "object",
+  properties: { summary: { type: "string", maxLength } },
+  required: ["summary"],
 });
 type ToolOptions = Parameters<typeof createStructuredOutputTool>[0];
 const countSchema = fieldSchema("count", "number");
@@ -82,107 +88,161 @@ describe("structured_output", () => {
   });
 
   it.each([
-    ["direct object", { summary: "longer than ten characters" }],
-    ["JSON-encoded object", JSON.stringify({ summary: "longer than ten characters" })],
-  ])("reports the field-level maxLength error for a %s result", async (_kind, result) => {
-    const schema = {
-      type: "object",
-      properties: { summary: { type: "string", maxLength: 10 } },
-      required: ["summary"],
-    };
+    ["object schema", summaryObjectSchema()],
+    ["nullable type-array object schema", { ...summaryObjectSchema(), type: ["object", "null"] }],
+    ["null-first type-array object schema", { ...summaryObjectSchema(), type: ["null", "object"] }],
+    ["anyOf nullable object schema", { anyOf: [summaryObjectSchema(), { type: "null" }] }],
+    ["anyOf object schema with disabled false branch", { anyOf: [summaryObjectSchema(), false] }],
+    [
+      "anyOf object schema with leading disabled false branch",
+      { anyOf: [false, summaryObjectSchema()] },
+    ],
+    [
+      "anyOf object schema with const null branch",
+      { anyOf: [summaryObjectSchema(), { const: null }] },
+    ],
+    [
+      "object-last four-branch anyOf schema",
+      {
+        anyOf: [
+          { type: "null" },
+          { type: "boolean" },
+          { type: "array", items: { type: "string" } },
+          summaryObjectSchema(),
+        ],
+      },
+    ],
+    ["oneOf nullable object schema", { oneOf: [summaryObjectSchema(), { type: "null" }] }],
+    ["oneOf object schema with disabled false branch", { oneOf: [summaryObjectSchema(), false] }],
+    [
+      "object-last four-branch oneOf schema",
+      {
+        oneOf: [
+          { type: "null" },
+          { type: "boolean" },
+          { type: "array", items: { type: "string" } },
+          summaryObjectSchema(),
+        ],
+      },
+    ],
+  ])("matches direct and JSON-encoded field diagnostics for %s", async (label, schema) => {
+    const invalid = { summary: "longer than ten characters" };
+    const directTool = createStructuredOutputTool({ runId: `${runId}-direct-${label}`, schema });
+    const encodedTool = createStructuredOutputTool({ runId: `${runId}-encoded-${label}`, schema });
+    let directFirstError = "";
+    let encodedFirstError = "";
+    try {
+      await directTool.execute("first", { result: invalid });
+    } catch (error) {
+      directFirstError = String(error);
+    }
+    try {
+      await encodedTool.execute("first", { result: JSON.stringify(invalid) });
+    } catch (error) {
+      encodedFirstError = String(error);
+    }
+    expect(directFirstError).toContain("summary: must not have more than 10 characters");
+    expect(encodedFirstError).toBe(directFirstError);
+
+    const directRetry = await directTool.execute("retry", { result: invalid });
+    const encodedRetry = await encodedTool.execute("retry", { result: JSON.stringify(invalid) });
+    expectRejected(directRetry);
+    expectRejected(encodedRetry);
+    expect(encodedRetry.details).toEqual(directRetry.details);
+    expect((encodedRetry.details as { schemaError?: string }).schemaError).toContain(
+      "summary: must not have more than 10 characters",
+    );
+    consume(`${runId}-direct-${label}`);
+    consume(`${runId}-encoded-${label}`);
+
     const { submit } = makeTool({ schema });
-    const expected = "summary: must not have more than 10 characters";
-    await expect(submit(result)).rejects.toThrow(expected);
-    const retry = await submit(result);
-    expectRejected(retry);
-    expect(retry.details).toMatchObject({ schemaError: expected });
+    await expect(submit(JSON.stringify(invalid))).rejects.toThrow(
+      "summary: must not have more than 10 characters",
+    );
+    expect((await submit(JSON.stringify({ summary: "short" }))).details).toEqual({
+      status: "recorded",
+    });
+    expect(consume(runId)).toEqual({ structured: { summary: "short" }, invalidAttempts: 0 });
   });
 
   it.each([
     [
-      "nullable type",
-      {
-        type: ["object", "null"],
-        properties: { summary: { type: "string", maxLength: 10 } },
-        required: ["summary"],
-      },
+      "malformed JSON for object schema",
+      summaryObjectSchema(),
+      "not JSON",
+      "<root>: must be object",
     ],
     [
-      "oneOf object/null",
-      {
-        oneOf: [
-          {
-            type: "object",
-            properties: { summary: { type: "string", maxLength: 10 } },
-            required: ["summary"],
-          },
-          { type: "null" },
-        ],
-      },
+      "numeric JSON scalar for string minLength schema",
+      { type: "string", minLength: 4 },
+      "12",
+      "<root>: must not have fewer than 4 characters",
     ],
-  ])("matches the direct diagnostic for a JSON-encoded %s", async (_kind, schema) => {
-    const result = { summary: "longer than ten characters" };
-    const direct = makeTool({ schema });
-    await expect(direct.submit(result)).rejects.toThrow(
-      "summary: must not have more than 10 characters",
-    );
-    const directRetry = await direct.submit(result);
-    expectRejected(directRetry);
-    consume(runId);
-
-    const encoded = makeTool({ schema });
-    await expect(encoded.submit(JSON.stringify(result))).rejects.toThrow(
-      "summary: must not have more than 10 characters",
-    );
-    const encodedRetry = await encoded.submit(JSON.stringify(result));
-    expectRejected(encodedRetry);
-    const encodedSchemaError = (encodedRetry.details as { schemaError: string }).schemaError;
-    expect(encodedSchemaError).toContain("summary: must not have more than 10 characters");
-    expect(encodedSchemaError).not.toContain("<root>: must be object");
-    if ("oneOf" in schema) {
-      expect(encodedSchemaError).toContain("must match exactly one schema in oneOf");
-    }
+    [
+      "numeric JSON scalar for nullable string minLength schema",
+      { type: ["string", "null"], minLength: 4 },
+      "12",
+      "<root>: must not have fewer than 4 characters",
+    ],
+    [
+      "JSON object string for string minLength schema",
+      { type: "string", minLength: 20 },
+      '{"a":1}',
+      "<root>: must not have fewer than 20 characters",
+    ],
+    [
+      "overlapping string oneOf inside outer anyOf with object branch",
+      {
+        anyOf: [
+          { oneOf: [{ type: "string" }, { type: "string", minLength: 1 }] },
+          summaryObjectSchema(2),
+        ],
+      },
+      '{"summary":"abc"}',
+      "<root>: must match exactly one schema in oneOf",
+    ],
+    [
+      "failed conditional then string constraint inside outer anyOf with object branch",
+      {
+        anyOf: [
+          { if: { type: "string" }, [thenKey]: { minLength: 20 }, else: false },
+          summaryObjectSchema(2),
+        ],
+      },
+      '{"summary":"abc"}',
+      '<root>: must match "then" schema',
+    ],
+    [
+      "string const branch inside outer anyOf with object branch",
+      { anyOf: [{ const: "NONE" }, summaryObjectSchema(2)] },
+      '{"summary":"abc"}',
+      '<root>: must be equal to constant (allowed: "NONE")',
+    ],
+  ])("preserves raw validation diagnostic for %s", async (_label, schema, input, expected) => {
+    const { submit } = makeTool({ schema });
+    await expect(submit(input)).rejects.toThrow(expected);
+    const retry = await submit(input);
+    expectRejected(retry);
+    expect((retry.details as { schemaError?: string }).schemaError).toContain(expected);
   });
 
-  it("keeps a oneOf overlap aggregate when the string decodes to a scalar", async () => {
+  it("keeps same-type constant branches from hiding the field error", async () => {
     const { submit } = makeTool({
       schema: {
-        oneOf: [
-          { type: "string", minLength: 4 },
-          { type: "string", maxLength: 10 },
+        anyOf: [
+          { const: { kind: "a" } },
+          { const: { kind: "b" } },
+          { const: { kind: "c" } },
+          summaryObjectSchema(),
         ],
       },
     });
-    const expected = "<root>: must match exactly one schema in oneOf";
-    await expect(submit("123456")).rejects.toThrow(expected);
-    const retry = await submit("123456");
+    const result = JSON.stringify({ summary: "hello world" });
+    const expected = "summary: must not have more than 10 characters";
+    await expect(submit(result)).rejects.toThrow(expected);
+    const retry = await submit(result);
     expectRejected(retry);
-    expect(retry.details).toMatchObject({ schemaError: expected });
-  });
-
-  it("keeps a nested oneOf overlap diagnostic", async () => {
-    const { submit } = makeTool({
-      schema: {
-        oneOf: [
-          {
-            oneOf: [
-              { type: "string", minLength: 4 },
-              { type: "string", maxLength: 10 },
-            ],
-          },
-          { type: "null" },
-        ],
-      },
-    });
-    const expected = "<root>: must match exactly one schema in oneOf";
-    const firstError = await submit("123456").catch((error: unknown) => error);
-    expect(String(firstError)).toContain(expected);
-    expect(String(firstError)).not.toContain("must be string");
-    const retry = await submit("123456");
-    expectRejected(retry);
-    const schemaError = (retry.details as { schemaError: string }).schemaError;
-    expect(schemaError).toContain(expected);
-    expect(schemaError).not.toContain("must be string");
+    expect((retry.details as { schemaError?: string }).schemaError).toContain(expected);
   });
 
   it("keeps a genuine oneOf overlap authoritative when the decoded value is also a string", async () => {
@@ -214,7 +274,7 @@ describe("structured_output", () => {
     expect(retry.details).toMatchObject({ schemaError: expected });
   });
 
-  it("keeps a genuine oneOf overlap visible alongside a decoded field error", async () => {
+  it("keeps a genuine oneOf overlap visible when an object branch also fails", async () => {
     const { submit } = makeTool({
       schema: {
         oneOf: [
@@ -239,7 +299,6 @@ describe("structured_output", () => {
     expectRejected(retry);
     const schemaError = (retry.details as { schemaError: string }).schemaError;
     expect(schemaError).toContain(expected);
-    expect(schemaError).toContain("a: must be number");
   });
 
   it("uses the exact valuePath for a field named <root>", async () => {
@@ -257,28 +316,6 @@ describe("structured_output", () => {
     expect(retry.details).toMatchObject({
       schemaError: expect.stringContaining("<root>: must be number"),
     });
-  });
-
-  it("keeps the root type error for a malformed string result", async () => {
-    const schema = {
-      type: "object",
-      properties: { summary: { type: "string", maxLength: 10 } },
-      required: ["summary"],
-    };
-    const { submit } = makeTool({ schema });
-    await expect(submit("not JSON")).rejects.toThrow("<root>: must be object");
-    const retry = await submit("not JSON");
-    expectRejected(retry);
-    expect(retry.details).toMatchObject({ schemaError: "<root>: must be object" });
-  });
-
-  it("keeps a string constraint error when a JSON scalar decodes to another type", async () => {
-    const { submit } = makeTool({ schema: { type: "string", minLength: 4 } });
-    const expected = "<root>: must not have fewer than 4 characters";
-    await expect(submit("12")).rejects.toThrow(expected);
-    const retry = await submit("12");
-    expectRejected(retry);
-    expect(retry.details).toMatchObject({ schemaError: expected });
   });
 
   it.each([{ result: ["one", "two"] }, { result: '["one","two"]' }])(
