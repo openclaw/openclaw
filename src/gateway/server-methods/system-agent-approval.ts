@@ -320,11 +320,8 @@ export async function prepareDelegatedSystemAgentApproval(params: {
           ? callerIdentity.fullPermission !== false
           : trustedAgentRuntime?.fullPermission === true;
       let automatic = false;
-      let approvalReason = describeDelegatedChangePolicyApproval(
-        proposal.operation,
-        selectLiveRuntimeConfig(),
-      );
-      if (!approvalReason && signedFullPermission && assertAutomaticChangePolicyCurrent) {
+      let approvalReason: string | undefined;
+      if (signedFullPermission && assertAutomaticChangePolicyCurrent) {
         try {
           // The admitted in-process caller carries this closure on its run identity;
           // a signed wire Full Access grant redeems the host-owned closure attached
