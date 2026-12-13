@@ -101,6 +101,16 @@ describe("structured_output", () => {
     });
   });
 
+  it("keeps a string's own constraint error for a JSON-looking rejected value", async () => {
+    const { submit } = makeTool({ schema: { type: "string", minLength: 4 } });
+    await expect(submit("12")).rejects.toThrow("<root>: must not have fewer than 4 characters");
+    const retry = await submit("12");
+    expectRejected(retry);
+    expect(retry.details).toMatchObject({
+      schemaError: "<root>: must not have fewer than 4 characters",
+    });
+  });
+
   it("keeps the root type error for a string that is not JSON", async () => {
     const { submit } = makeTool({
       schema: { type: "object", properties: { summary: { type: "string" } } },

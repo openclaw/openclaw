@@ -2,6 +2,7 @@ import { parseJsonPreservingUnsafeIntegers } from "@openclaw/ai/transports";
 import { Type } from "typebox";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { validateJsonSchemaValue } from "../../plugins/schema-validator.js";
+import type { JsonSchemaValidationError } from "../../plugins/schema-validator.js";
 import type { JsonSchemaObject } from "../../shared/json-schema.types.js";
 import type { SwarmStructuredOutputState } from "../subagents/registry/subagent-registry.types.js";
 import type { AnyAgentTool } from "./common.js";
@@ -9,6 +10,12 @@ import { jsonResult, ToolInputError } from "./common.js";
 
 const states = new Map<string, SwarmStructuredOutputState>();
 const pendingExecutions = new KeyedAsyncQueue();
+
+const TYPE_MISMATCH = /^must be (object|array|string|number|integer|boolean|null)$/;
+
+function isRawTypeMismatch(error: JsonSchemaValidationError): boolean {
+  return TYPE_MISMATCH.test(error.message);
+}
 
 export function peekSwarmStructuredOutput(runId: string): SwarmStructuredOutputState | undefined {
   return states.get(runId);
@@ -89,13 +96,13 @@ export function createStructuredOutputTool(params: {
           // Preserve valid string results; decode only a rejected nested JSON string.
           if (!validation.ok && typeof input.value === "string") {
             try {
-              // A decoded value that still fails must report its own field errors:
-              // the raw string's "<root>: must be object" hides the field and limit
-              // that the model has to correct.
-              validation = validateJsonSchemaValue({
+              const decoded = validateJsonSchemaValue({
                 ...input,
                 value: parseJsonPreservingUnsafeIntegers(input.value),
               });
+              if (decoded.ok || validation.errors.every(isRawTypeMismatch)) {
+                validation = decoded;
+              }
             } catch {
               // Keep the original validation error when the string is not JSON.
             }
