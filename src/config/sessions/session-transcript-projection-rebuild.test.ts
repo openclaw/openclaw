@@ -66,10 +66,13 @@ it("preserves exact 64-bit identities, duplicates and cold rows through deletion
       INSERT INTO session_transcript_fts(rowid, session_id, message_id, text, role, timestamp)
         VALUES (9007199254740992, 'other', 'duplicate', 'unrelated searchable', 'user', 11);
     `);
-    createFtsInserter(
-      db,
-      "session",
-    )(expectedRows.map(({ message_id, ...row }) => ({ ...row, messageId: message_id })));
+    const insert = createFtsInserter(db, "session");
+    const entries = expectedRows.map(({ message_id, ...row }) => ({
+      ...row,
+      messageId: message_id,
+    }));
+    insert(entries.slice(0, 1));
+    insert(entries.slice(1));
   });
   expect(
     rows(
@@ -298,6 +301,21 @@ function appendIndexedEvent(
   });
   append.flush();
 }
+
+it("indexes a single appended message without temporary search tables or sorts", () => {
+  const db = projectionFixture(false);
+  const prepare = vi.spyOn(db, "prepare");
+  const event = messageEvent("first", null, { role: "user", content: "needle" });
+  runSqliteImmediateTransactionSync(db, () => appendIndexedEvent(db, "target", 0, event));
+  const writes = prepare.mock.calls.filter(([query]) =>
+    query.includes('insert into "session_transcript_fts"'),
+  );
+  prepare.mockRestore();
+  expect(hits(db)).toEqual([{ session_id: "target", message_id: "first", text: "needle" }]);
+  expect(writes).toHaveLength(1);
+  const plan = rows(db, `EXPLAIN QUERY PLAN ${writes[0]![0]}`).map((row) => row.detail);
+  expect(plan.join("\n")).not.toMatch(/MATERIALIZE|USE TEMP B-TREE/);
+});
 
 it("leaves unprojectable legacy placement facts unknown on append and rebuild", () => {
   const db = projectionFixture(false);

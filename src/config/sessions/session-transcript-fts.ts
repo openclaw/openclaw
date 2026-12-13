@@ -173,6 +173,16 @@ export function createSessionTranscriptFtsInserter(
   const prepare = (count: number) => {
     const indexes = Array.from({ length: count }, (_, index) => index);
     const insertContent = prepareSqliteQuerySync<readonly TranscriptFtsEntry[]>(db, (parameter) => {
+      if (search && count === 1) {
+        return kysely.insertInto("session_transcript_fts").values({
+          rowid: search.fullText!.allocatedIdentity(search.text.transcript!),
+          text: parameter((rows) => rows[0]!.text),
+          session_id: sessionId,
+          message_id: parameter((rows) => rows[0]!.messageId),
+          role: parameter((rows) => rows[0]!.role),
+          timestamp: parameter((rows) => rows[0]!.timestamp),
+        });
+      }
       const source =
         /* kysely-allow-raw: A bounded VALUES relation carries entry order with the content. */
         sql<SessionTranscriptFtsSourceRow>`(values ${sql.join(indexes.map((index) => sql`(${sql.lit(index)}, ${parameter((rows) => rows[index]!.messageId)}, ${parameter((rows) => rows[index]!.text)}, ${parameter((rows) => rows[index]!.role)}, ${parameter((rows) => rows[index]!.timestamp)})`))})`;
