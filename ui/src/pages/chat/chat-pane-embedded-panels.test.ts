@@ -643,36 +643,23 @@ it.each(["Files", "minimized"] as const)(
   },
 );
 
+function createDiffFixture() {
+  const fixture = createReviewFixture();
+  const request = vi.fn();
+  fixture.state.client = createGatewayBrowserClientFixture({ request });
+  fixture.state.hello = gatewayHelloForMethods(["sessions.diff"]);
+  return { ...fixture, request };
+}
+
 it("retains default Review content and collapsed files while switching tabs, focusing Chat, and minimizing", async () => {
-  const request = vi.fn().mockResolvedValue({
-    sessionKey: "agent:main:review",
+  const { mount, query, request, state } = createDiffFixture();
+  request.mockResolvedValue({
+    sessionKey: state.sessionKey,
     branch: "feature/review",
     baseRef: "main",
     additions: 1,
     deletions: 1,
     files: [{ path: "example.txt", status: "modified", additions: 1, deletions: 1 }],
-  });
-  const mount = document.body.appendChild(createChatSidebarContainer());
-  const query: typeof mount.querySelector = mount.querySelector.bind(mount);
-  const state = createPageState(
-    createInitializationContext(),
-    { afterCommit: () => () => {} },
-    mount,
-  );
-  Object.assign(state, {
-    client: { request },
-    connected: true,
-    connectionEpoch: 1,
-    hello: gatewayHelloForMethods(["sessions.diff"]),
-    sessionKey: "agent:main:review",
-    sessionsResult: {
-      ts: 1,
-      path: "test",
-      count: 1,
-      defaults: { modelProvider: null, model: null, contextTokens: null },
-      sessions: [{ key: "agent:main:review", kind: "direct", workspaceReadDisabledReason: null }],
-    },
-    sidebarLayout: { columns: [] },
   });
   let presented = true;
   const owner = new EventTarget();
@@ -765,14 +752,8 @@ it("retains default Review content and collapsed files while switching tabs, foc
 });
 
 it("shows why a file could not open instead of falling back to the session diff", async () => {
-  const request = vi.fn();
-  const { renderPanels, state, query } = createReviewFixture();
+  const { renderPanels, request, state, query } = createDiffFixture();
   const message = 'Failed to load docs/chat.md: <img src="missing.png">';
-  state.client = createGatewayBrowserClientFixture({
-    request: (method, params) => request(method, params),
-  });
-  state.hello = gatewayHelloForMethods(["sessions.diff"]);
-  state.sessionKey = "agent:main:review";
   state.sidebarContent = { kind: "unavailable", message };
   state.updateSidebarLayout(openSlot(state.sidebarLayout, "detail"));
   await renderPanels();

@@ -857,6 +857,10 @@ async function runQueuedUsageCostRefresh(
             sessionFiles: fullRefreshRequested ? undefined : sessionFiles,
             background: true,
             maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
+            onMissingTranscripts: (files) => {
+              state.lastMissing = new MissingUsageTranscriptsError(files);
+              state.fullRefreshRequested = true;
+            },
             onRemaining: (files) => {
               for (const { sessionFile, rollupId } of files) {
                 state.pendingSessionFiles.set(sessionFile, null);
@@ -973,6 +977,8 @@ async function runQueuedUsageCostRefresh(
           state.error = error;
           return;
         }
+        // Retry against the current inventory once; persistent failures wait
+        // for the next publication instead of spinning.
         recoveredPartialFailure = true;
         state.fullRefreshRequested = true;
         for (const file of state.readingSessionFiles.keys()) {

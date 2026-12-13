@@ -119,6 +119,8 @@ export function openMessageImage(
   img: ImageBlock,
   previewUrl: string,
   opts: ImageRenderOptions | undefined,
+  requestVersion = opts?.onRequestOpenImage?.(),
+  previewWidth = chatImageRenditionWidth("inline"),
 ) {
   if (opts?.mediaReadAllowed === false) {
     return;
@@ -130,7 +132,6 @@ export function openMessageImage(
     return;
   }
   const title = imageTitle(img);
-  const requestVersion = opts?.onRequestOpenImage?.();
   const gallery = opts?.galleryImages?.(img);
   const onOpenImage = opts?.onOpenImage;
   const open = (item: ImageLightboxItem) => {
@@ -160,7 +161,7 @@ export function openMessageImage(
           img.artifactId,
           managedImageInlineVariant(img),
           false,
-          chatImageRenditionWidth("inline"),
+          previewWidth,
         )
       : undefined;
     const bounded = managed

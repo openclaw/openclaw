@@ -239,7 +239,7 @@ it("identifies a transcript deleted after full refresh selection", async () => {
     });
     expect(result).toMatchObject({
       unreadableFiles: [{ sessionFile: corrupt }],
-      missingSessionFiles: [file],
+      disappearedDuringScan: [file],
     });
   } finally {
     db.close();

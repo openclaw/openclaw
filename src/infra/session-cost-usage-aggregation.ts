@@ -29,6 +29,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   databasePath?: string;
   background?: true;
   maxFiles?: number;
+  onMissingTranscripts?: (files: string[]) => void;
   onRemaining?: (files: UsageCostPendingFile[]) => void;
   storePath?: string;
   sessionFiles?: string[];
@@ -65,6 +66,9 @@ export async function refreshCostUsageCacheForAgent(params: {
       if (result.changed) {
         publishSessionCostUsageUpdated(agentId);
       }
+      if (result.missingTranscripts) {
+        params.onMissingTranscripts?.(result.missingTranscripts);
+      }
       for (const { sessionFile, message } of result.unreadableFiles ?? []) {
         if (!reportedUnreadableFiles.has(sessionFile)) {
           reportedUnreadableFiles.add(sessionFile);
@@ -76,8 +80,8 @@ export async function refreshCostUsageCacheForAgent(params: {
       if (params.maxFiles !== undefined && result.remainingFiles?.length) {
         params.onRemaining?.(result.remainingFiles);
       }
-      if (result.missingSessionFiles?.length) {
-        missing.push(...result.missingSessionFiles);
+      if (result.disappearedDuringScan?.length) {
+        missing.push(...result.disappearedDuringScan);
       }
       if (params.maxFiles !== undefined) {
         break;

@@ -142,8 +142,9 @@ export async function waitForChatAbortControllerRemoval(params: {
   targets: readonly ChatAbortDrainTarget[];
   timeoutMs: number;
 }): Promise<boolean> {
-  const terminalOwnersSettled = () =>
-    params.targets.every(({ entry }) => !hasUnsettledTerminalPersistence(entry));
+  if (params.targets.length === 0) {
+    return true;
+  }
   const registeredWaiters: Array<{ entry: RpcSourceRef; resolve: () => void }> = [];
   const removals = params.targets.flatMap(({ entry }) => {
     if (!isRpcSourceRegistered(entry)) {
@@ -158,14 +159,19 @@ export async function waitForChatAbortControllerRemoval(params: {
       }),
     ];
   });
-  if (removals.length === 0) {
-    return terminalOwnersSettled();
-  }
+  const saves = Promise.all(removals).then(() =>
+    Promise.allSettled(
+      params.targets
+        .map(({ entry }) => entry.adapter.projectSessionTerminalPersistence)
+        .filter((save) => save !== undefined),
+    ),
+  );
   try {
-    const removed = await settlesWithin(Promise.all(removals), Math.max(0, params.timeoutMs));
-    // Maintenance may retire a registration before its write settles. Registry
-    // removal alone must not let a lifecycle mutation bypass that terminal owner.
-    return removed && terminalOwnersSettled();
+    return (
+      (await settlesWithin(saves, Math.max(0, params.timeoutMs))) &&
+      (await saves).every((save) => save.status === "fulfilled") &&
+      params.targets.every(({ entry }) => !hasUnsettledTerminalPersistence(entry))
+    );
   } finally {
     for (const { entry, resolve } of registeredWaiters) {
       const waiters = removalWaitersByEntry.get(entry);

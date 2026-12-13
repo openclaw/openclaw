@@ -115,7 +115,13 @@ function progressLineText(
 
 export function renderTelegramProgressDraftPreview(
   snapshot: ChannelProgressDraftCompositorSnapshot,
-  options: { richMessages: boolean; maxLines: number; maxLineChars: number; toolProgress: boolean },
+  options: {
+    richMessages: boolean;
+    maxLines: number;
+    maxLineChars: number;
+    toolProgress: boolean;
+    silent?: boolean;
+  },
 ): TelegramDraftPreview {
   const { maxLines, maxLineChars } = options;
   const compact = (text: string) => compactChannelProgressDraftLine(text, maxLineChars);
@@ -194,9 +200,14 @@ export function renderTelegramProgressDraftPreview(
     addParagraph(literalProgressText(compact(diffStat)));
   }
   const plan = buildTelegramRichBlocksPlan(blocks, { skipEntityDetection: true });
-  return options.richMessages
-    ? { text: plan.plainText, richMessage: plan.richMessage, complete: true, linkPreview: false }
-    : { text: html.join("<br>"), parseMode: "HTML", complete: true, linkPreview: false };
+  return {
+    ...(options.richMessages
+      ? { text: plan.plainText, richMessage: plan.richMessage }
+      : { text: html.join("<br>"), parseMode: "HTML" }),
+    complete: true,
+    linkPreview: false,
+    silent: options.silent,
+  };
 }
 
 export function renderTelegramAccountProgressDraftPreview(

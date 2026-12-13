@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OpenClawKit
 import OSLog
 
@@ -79,11 +80,12 @@ extension OpenClawChatViewModel {
     }
 
     var workingIndicatorIdentity: String {
-        let selectedRunIDs = self.liveUsageRunID.map { Set([$0]) } ?? []
+        let run = self.liveUsageRunID
+        let selectedRunIDs = run.map { Set([$0]) } ?? []
         var inputs = pendingLocalUserEchoMessageIDsByRunID
         // Adopting the Gateway's copy of the input ends its echo entry but keeps its ID. Without this the
         // line was rebuilt mid-turn: its claw restarted and its label went blank.
-        if let run = self.liveUsageRunID, inputs[run] == nil,
+        if let run, inputs[run] == nil,
            let input = self.messages.last(where: { $0.role == "user" && $0.workRunID == run })
         {
             inputs[run] = input.id
@@ -92,7 +94,7 @@ extension OpenClawChatViewModel {
             sessionKey: sessionKey,
             pendingRunIDs: selectedRunIDs,
             localUserMessageIDsByRunID: inputs,
-            fallbackGeneration: runOwnershipGeneration)
+            fallbackGeneration: self.runOwnershipGeneration)
     }
 
     @discardableResult
@@ -194,19 +196,18 @@ extension OpenClawChatViewModel {
         }
     }
 
-    private func waitForSlashCommandLoadIfNeeded() async {
-        guard transport.supportsSlashCommandCatalog else { return }
-        if !hasLoadedSlashCommands, !isLoadingSlashCommands {
-            await self.loadSlashCommands(force: false)
-            return
-        }
-        while isLoadingSlashCommands {
-            do {
-                try await Task.sleep(nanoseconds: 50_000_000)
-            } catch {
-                return
+    private func waitForSendPreparation(while pending: () -> Bool) async -> Bool {
+        while !Task.isCancelled, pending() {
+            let (changes, signal) = AsyncStream<Void>.makeStream()
+            withObservationTracking {
+                _ = pending()
+            } onChange: {
+                signal.finish()
             }
+            var iterator = changes.makeAsyncIterator()
+            _ = await iterator.next()
         }
+        return !Task.isCancelled
     }
 
     private func validateSlashCommandDraftForSend(trimmed: String, hasAttachments: Bool) async -> Bool {
@@ -218,7 +219,8 @@ extension OpenClawChatViewModel {
             return false
         }
 
-        await self.waitForSlashCommandLoadIfNeeded()
+        await self.loadSlashCommands(force: false)
+        guard await self.waitForSendPreparation(while: { self.isLoadingSlashCommands }) else { return false }
 
         if hasLoadedSlashCommands,
            Self.knownSlashCommandPrefix(in: trimmed[...], commands: slashCommands) != nil,
@@ -354,6 +356,7 @@ extension OpenClawChatViewModel {
         let optimisticMessageID: UUID?
         /// The composer had a stored draft at the tap; without one its text lives only in memory.
         let isDraftStored: Bool
+        var isRecalled = false
         /// People picked in the composer; spans are found in the text that is actually sent.
         var isImageComment = false
         var imageSourceMessageID: String?
@@ -462,13 +465,9 @@ extension OpenClawChatViewModel {
     private func stagedSendDraft(_ captured: SendDraft) async -> SendDraft? {
         guard !captured.preparationIDs.isEmpty else { return captured }
         let ids = Set(captured.preparationIDs)
-        while self.preparingAttachments.contains(where: { ids.contains($0.id) && $0.failure == nil }) {
-            do {
-                try await Task.sleep(nanoseconds: 50_000_000)
-            } catch {
-                return nil
-            }
-        }
+        guard await self.waitForSendPreparation(while: {
+            self.preparingAttachments.contains { ids.contains($0.id) && $0.failure == nil }
+        }) else { return nil }
         let staged = captured.preparationIDs.compactMap { id in self.attachments.first { $0.id == id } }
         guard self.isCurrentSession(captured.session), staged.count == ids.count else { return nil }
         var draft = captured
@@ -568,6 +567,7 @@ extension OpenClawChatViewModel {
             composerRevision: composerRevision(for: sessionKey),
             optimisticMessageID: localSessionCommands.contains(trimmed.lowercased()) ? nil : UUID(),
             isDraftStored: composerDraftKey != nil)
+        draft.isRecalled = self.inputHistoriesBySession[draft.composerSessionKey]?.isRecalling == true
         draft.mentionPicks = Self.isSlashCommandDraft(trimmed) ? [] : self.composerMentionPicks
         return draft
     }
@@ -658,7 +658,7 @@ extension OpenClawChatViewModel {
             id: draft.sendID,
             text: draft.outgoingMessageText,
             draftInput: draft.isImageComment ? nil : draft.input,
-            draftRevision: draft.composerRevision,
+            draftRevision: draft.isRecalled ? nil : draft.composerRevision,
             draftComposerKey: draft.composerSessionKey,
             draftAttachments: draft.attachments,
             queueMode: draft.queueMode,
@@ -978,7 +978,7 @@ extension OpenClawChatViewModel {
         self.recordSuccessfulInput(
             draft.trimmed,
             transcriptEcho: draft.outgoingMessageText,
-            submittedRevision: draft.composerRevision,
+            submittedRevision: draft.isRecalled ? nil : draft.composerRevision,
             sessionKey: draft.composerSessionKey)
         self.consumeReplyTarget(draft.replyTarget, sessionKey: draft.composerSessionKey)
     }

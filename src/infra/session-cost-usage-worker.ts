@@ -138,6 +138,17 @@ export async function executeUsageCostWorker(
     const database = target(agentId, storePath);
     return control.runNativeSection(() => readDatabase(database, read));
   };
+  if (operation.kind === "logs" || operation.kind === "timeseries") {
+    const { readUsageDetailInWorker } = await import("./session-cost-usage-details.worker.js");
+    return readUsageDetailInWorker({
+      operation,
+      target,
+      readDatabase,
+      env,
+      control,
+      resolveCosts: createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs), 4096),
+    });
+  }
   const { yieldRead, readRows, settleReadPacing } = createUsageCostTranscriptReader({
     target,
     readStore,
@@ -375,9 +386,8 @@ export async function executeUsageCostWorker(
     ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, access)
     : [];
 
+  const disappearedDuringScan: string[] = [];
   const requestedFiles = selectedFiles.filter((file) => file !== undefined);
-  const missingSessionFiles =
-    operation.sessionFiles?.filter((_, index) => !selectedFiles[index]) ?? [];
   const sources = operation.sessionFiles
     ? []
     : await listUsageCountedTranscriptSources(location.agentId, {
@@ -702,7 +712,7 @@ export async function executeUsageCostWorker(
         error.path === sourcePath &&
         hasErrnoCode(error, "ENOENT")
       ) {
-        missingSessionFiles.push(sourcePath);
+        disappearedDuringScan.push(sourcePath);
         retainedArchiveKeys.add(filePath);
         continue;
       }
@@ -833,6 +843,14 @@ export async function executeUsageCostWorker(
   }
   await pruner.flush();
   await settleReadPacing();
+  const refreshResult = {
+    kind: "refresh" as const,
+    changed,
+    ...(disappearedDuringScan.length ? { disappearedDuringScan } : {}),
+    ...(operation.sessionFiles && requestedFiles.length !== operation.sessionFiles.length
+      ? { missingTranscripts: operation.sessionFiles.filter((_, index) => !selectedFiles[index]) }
+      : {}),
+  };
   const unreadableFiles = unreadable.size
     ? {
         unreadableFiles: [...unreadable].map(([sessionFile, error]) => ({
@@ -841,17 +859,12 @@ export async function executeUsageCostWorker(
         })),
       }
     : {};
-  const result = {
-    kind: "refresh" as const,
-    changed,
-    ...unreadableFiles,
-    ...(missingSessionFiles.length ? { missingSessionFiles } : {}),
-  };
   if (remaining.length === 0 && deferredSources.length === 0) {
-    return result;
+    return { ...refreshResult, ...unreadableFiles };
   }
   return {
-    ...result,
+    ...refreshResult,
+    ...unreadableFiles,
     // Keep every requested alias pending even when scanning deduplicated physical keys.
     remainingFiles: [
       ...(operation.sessionFiles
