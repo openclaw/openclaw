@@ -644,8 +644,67 @@ describePosix("hosted fork retention transport", () => {
     },
   );
 
+  it.each([
+    {
+      proof: "a later enforced deletion ruleset",
+      policies: [bypassable, enforced],
+      classicBypass: true,
+    },
+    {
+      proof: "classic protection after a bypassable ruleset",
+      policies: [bypassable],
+      classicBypass: false,
+    },
+    {
+      proof: "writer evidence omitted by the pool",
+      policies: [{ ...enforced, pooledBypass: null }],
+      classicBypass: true,
+    },
+  ])("completes ordinary fork landing with $proof", ({ policies, classicBypass }) => {
+    const { f, assertNoDeletion } = forkFixture({ delete_branch_on_merge: true });
+    configureMerge(f, {
+      retentionProtected: true,
+      retentionRulesetPolicies: policies,
+      retentionBypass: classicBypass,
+    });
+    expectExit(f.run());
+    expect(f.record()).toMatchObject({
+      version: 1,
+      phase: "complete",
+      head: f.head,
+      route: "immediate",
+    });
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
+    assertNoDeletion();
+  });
+
+  it.each(["missing", "invalid"])(
+    "refuses ordinary fork landing with %s writer bypass evidence",
+    (fault) => {
+      const { f, assertNoDeletion } = forkFixture({ delete_branch_on_merge: true });
+      configureMerge(f, {
+        retentionProtected: true,
+        retentionRulesetPolicies: [
+          {
+            id: enforced.id,
+            source: enforced.source,
+            bypass_actors: [],
+            pooledBypass: "never",
+            ...(fault === "invalid" ? { current_user_can_bypass: "unknown" } : {}),
+          },
+        ],
+      });
+      expect(expectExit(f.run(), 1).output).toContain(
+        "ruleset enforcement or bypass authority uncertain",
+      );
+      expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
+      expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });
+      assertNoDeletion();
+    },
+  );
+
   it.each(["default fork", "explicit same-repository"])(
-    "keeps the first bypassable ruleset ineligible for %s landing",
+    "refuses a bypassable ruleset without eligible alternative proof for %s landing",
     (route) => {
       const fork = route === "default fork" ? hostedFork() : undefined;
       const f = fork?.f ?? fixture();
@@ -656,7 +715,7 @@ describePosix("hosted fork retention transport", () => {
         retentionAutoDelete: true,
         retentionProtected: true,
         retentionRulesetPolicies: [{ ...bypassable, source: fork ? "fork/repo" : "fixture/repo" }],
-        writerLoginUnavailable: true,
+        retentionBypass: Boolean(fork),
       });
       expectExit(fork ? f.run() : f.retain(), 1);
       const state = f.state();

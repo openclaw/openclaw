@@ -163,7 +163,19 @@ function readHeadOwnership(repo, pr, head) {
   };
 }
 
-function readEnforcedDeletionProtection(headRepo, branchName, branchPath, checkAlternatives) {
+function readDeletionRuleset(headRepo, id, isFork) {
+  const endpoint = `/rulesets/${id}`;
+  if (!isFork) {
+    return read(headRepo, endpoint);
+  }
+  const response = parseGithubResponse(
+    execPrGh(apiArgs(headRepo, endpoint, ["--include"]), { encoding: "utf8" }, "plain"),
+  );
+  requireEvidence(response.status === "200", "retention deletion ruleset authority unavailable");
+  return response.body;
+}
+
+function readEnforcedDeletionProtection(headRepo, branchName, branchPath, isFork) {
   const pages = read(
     headRepo,
     `/rules/branches/${encodeURIComponent(branchName)}?per_page=100`,
@@ -186,9 +198,9 @@ function readEnforcedDeletionProtection(headRepo, branchName, branchPath, checkA
       .map((entry) => entry.ruleset_id);
     requireEvidence(ids.length, "retention deletion ruleset authority unsupported");
     for (const id of new Set(ids)) {
-      const policy = read(headRepo, `/rulesets/${id}`);
+      const policy = readDeletionRuleset(headRepo, id, isFork);
       requireEvidence(
-        policy.id === id &&
+        policy?.id === id &&
           policy.source === headRepo.nameWithOwner &&
           policy.source_type === "Repository" &&
           policy.target === "branch" &&
@@ -205,9 +217,8 @@ function readEnforcedDeletionProtection(headRepo, branchName, branchPath, checkA
         return { kind: "ruleset", ruleset: id };
       }
       // A confirmed bypassable ruleset cannot override a separate enforced deletion ban.
-      // Only explicit fork retention searches further; unknown authority never proves protection.
       requireEvidence(
-        checkAlternatives,
+        isFork,
         "retention deletion ruleset enforcement or bypass authority uncertain",
       );
     }
@@ -252,7 +263,7 @@ function readRetentionEvidence(repo, pr, head, mode) {
           headRepo,
           branchName,
           branchPath,
-          mode === "retention-select" && ownership === "fork",
+          ownership === "fork",
         );
         return { ...remote, protection };
       } catch (error) {

@@ -367,7 +367,8 @@ export function createMergeOutcomeFixtureHarness() {
       retentionRulesetPolicies: [] as Array<{
         id: number;
         source: string;
-        current_user_can_bypass: string;
+        current_user_can_bypass?: string;
+        pooledBypass?: string | null;
         bypass_actors: unknown;
       }>,
       retentionUnknownBypass: false,
@@ -732,10 +733,14 @@ else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/branches/topic","re
   out({name:"topic",commit:{sha:git(["--git-dir="+remote,"rev-parse","topic"])},protected:s.retentionProtected});
 }
 else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/rules/branches/topic?per_page=100","repos/fork/repo/rules/branches/topic?per_page=100"].includes(arg))) {
+  if(!args.includes("--paginate")||!args.includes("--slurp")||args.includes("--include")) fail("expected paginated effective rules");
   out([deletionPolicies.map(({id,source})=>({type:"deletion",ruleset_source_type:"Repository",ruleset_source:source,ruleset_id:id}))]);
 }
 else if(deletionPolicy) {
-  out({...deletionPolicy,source_type:"Repository",target:"branch",enforcement:"active",rules:[{type:"deletion"}]});
+  const {pooledBypass,...policy}=deletionPolicy;
+  if(!(route==="direct"&&args.includes("--include"))&&pooledBypass!==undefined) policy.current_user_can_bypass=pooledBypass??undefined;
+  const details={...policy,source_type:"Repository",target:"branch",enforcement:"active",rules:[{type:"deletion"}]};
+  out(args.includes("--include")?"HTTP/2.0 200 OK\\n\\n"+JSON.stringify(details):details);
 }
 else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/branches/topic/protection","repos/fork/repo/branches/topic/protection"].includes(arg))) {
   out({allow_deletions:{enabled:false},enforce_admins:{enabled:!s.retentionBypass}});
