@@ -38,7 +38,6 @@ export function captureBundledPluginRuntimeIdentity(
       }),
     };
   } catch (error) {
-    // Observability must not prevent an otherwise valid plugin from starting.
     return { root, warning: formatErrorMessage(error) };
   }
 }
@@ -127,10 +126,6 @@ function hashRuntimeArtifactFile(params: {
   }
 }
 
-/**
- * Hashes plugin-owned files only. Dependency stores and VCS metadata are
- * separate runtime owners; plugin installs/updates must replace this digest.
- */
 export function fingerprintPluginRuntimeArtifactFiles({
   pluginId,
   rootRealPath,

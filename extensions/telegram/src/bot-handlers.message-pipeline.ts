@@ -2,13 +2,19 @@ import type { Message } from "grammy/types";
 import { firstDefined, isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
-import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import {
+  createRuntimeConfigReader,
+  readRuntimeConfig as getRuntimeConfig,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
 import { resolveTelegramAccount, resolveTelegramMediaRuntimeOptions } from "./accounts.js";
+import { isTelegramCloudApiRoot } from "./api-root.js";
 import { normalizeAllowFrom } from "./bot-access.js";
+import { TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB } from "./bot-handlers.media.js";
 import {
   createTelegramMessageContextRuntime,
   createTelegramMessageSessionRuntime,
@@ -110,12 +116,24 @@ export function createTelegramMessagePipeline({
   opts,
   telegramTransport,
   runtime,
-  mediaMaxBytes,
   telegramCfg,
   resolveTelegramGroupConfig,
   processMessage,
 }: RegisterTelegramHandlerParams) {
   const { token } = opts;
+  const readConfig = createRuntimeConfigReader(cfg);
+  // Cloud Bot API getFile refuses files over 20 MB, whatever mediaMaxMb says. A local Bot API
+  // server has no download limit; it keeps the 100 MB local default.
+  const cloudApi = isTelegramCloudApiRoot(telegramCfg.apiRoot);
+  const defaultInboundMb = cloudApi ? TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB : 100;
+  const resolveInboundMediaLimit = () => {
+    const limit = resolveChannelMediaLimit({ cfg: readConfig(), channel: "telegram", accountId });
+    const defaultBytes = defaultInboundMb * 1024 * 1024;
+    if (cloudApi && (limit.source === "default" || limit.maxBytes >= defaultBytes)) {
+      return { ...limit, maxBytes: defaultBytes, source: "platform" as const };
+    }
+    return limit.source === "default" ? { ...limit, maxBytes: defaultBytes } : limit;
+  };
   const mediaRuntimeOptions = resolveTelegramMediaRuntimeOptions({
     cfg,
     accountId,
@@ -138,6 +156,7 @@ export function createTelegramMessagePipeline({
     ].filter((signal): signal is AbortSignal => signal !== undefined);
     return {
       ...mediaRuntimeOptions,
+      resolveLimit: resolveInboundMediaLimit,
       abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
       budget: createMediaBatchBudget(),
     };
@@ -405,10 +424,11 @@ export function createTelegramMessagePipeline({
         let mediaRef: TelegramMediaRef | undefined;
         try {
           mediaRuntime.abortSignal?.throwIfAborted();
+          const { maxBytes } = mediaRuntime.resolveLimit();
           const retainedMedia = resolveRetainedTelegramMedia({
             media: node?.resolvedMedia,
             sourceMessage,
-            maxBytes: mediaMaxBytes,
+            maxBytes,
             ttlHours: cfg.attachments?.ttlHours,
           });
           if (retainedMedia) {
@@ -420,7 +440,7 @@ export function createTelegramMessagePipeline({
               me: replyCtx.me,
               getFile: async (signal) => await bot.api.getFile(replyFileId, signal),
             },
-            maxBytes: mediaMaxBytes,
+            maxBytes,
             ...mediaRuntime,
           });
           if (!media) {

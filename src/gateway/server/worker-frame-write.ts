@@ -5,7 +5,6 @@ import type {
   GatewayFrameWriteObserver,
 } from "./connection-transport.js";
 
-/** A write completion is a local socket receipt, never a peer acknowledgement. */
 export function createWorkerFrameWriteObserver(
   socket: Pick<GatewayConnectionTransport, "bufferedAmount" | "bytesWritten">,
   log: Pick<SubsystemLogger, "debug" | "isEnabled">,
@@ -28,7 +27,6 @@ export function createWorkerFrameWriteObserver(
       lastTick = now;
       return now;
     };
-    // One unref'ed timer per debug send, bounded even if a transport never settles.
     const timer = setInterval(() => {
       if (sample() - started >= 10_000) {
         sampling = false;
@@ -44,7 +42,6 @@ export function createWorkerFrameWriteObserver(
         atMs: Date.now(),
         elapsedMs,
         frameBytes,
-        // A connection-window delta can include other writes on this socket.
         socketBytesWritten: before === undefined ? undefined : socket.bytesWritten! - before,
         bufferedAmountAtSend,
         eventLoopDelayMs,

@@ -229,6 +229,8 @@ function harness(provider?: string) {
     nextCapture,
     getRunId: () => runId,
     intercept,
+    spoken: () =>
+      request.mock.calls.filter(([method]) => method === "tts.speak").map(([, params]) => params),
     expectSend: (extra = {}) =>
       expect(request).toHaveBeenCalledWith(
         "chat.send",
@@ -335,8 +337,7 @@ it.each([false, true])(
   },
 );
 
-it("withdraws prefetched speech the final reply corrects", async () => {
-  const h = harness();
+async function startStream(h: ReturnType<typeof harness>, text: string) {
   await h.state.toggleRealtimeTalk();
   const sent = observeSend(h);
   h.utterance();
@@ -344,22 +345,27 @@ it("withdraws prefetched speech the final reply corrects", async () => {
   h.emit("chat", {
     runId: h.getRunId(),
     state: "delta",
-    message: {
-      role: "assistant",
-      content: [{ type: "text", text: "Opening sentence. The answer is 41. Working" }],
-    },
+    message: { role: "assistant", content: [{ type: "text", text }] },
   });
-  await speechStarted.promise;
-  h.answer("Opening sentence. The answer is 42. Here is why.");
+}
+
+async function finishPlayback() {
   await vi.advanceTimersByTimeAsync(0);
   const audio = expectDefined(audios[0], "speech playback");
   for (let i = 0; i < 3; i++) {
     audio.dispatchEvent(new Event("ended"));
     await vi.advanceTimersByTimeAsync(0);
   }
-  expect(
-    h.request.mock.calls.filter(([method]) => method === "tts.speak").map(([, params]) => params),
-  ).toEqual([
+  return audio;
+}
+
+it("withdraws prefetched speech the final reply corrects", async () => {
+  const h = harness();
+  await startStream(h, "Opening sentence. The answer is 41. Working");
+  await speechStarted.promise;
+  h.answer("Opening sentence. The answer is 42. Here is why.");
+  const audio = await finishPlayback();
+  expect(h.spoken()).toEqual([
     { text: "Opening sentence." },
     { text: "The answer is 41." },
     { text: "The answer is 42." },
@@ -375,29 +381,11 @@ it.each([
   ["a dropped unfinished tail", "Opening sentence. Second sentence."],
 ])("keeps queued speech when the final reply only has %s", async (_case, final) => {
   const h = harness();
-  await h.state.toggleRealtimeTalk();
-  const sent = observeSend(h);
-  h.utterance();
-  await sent;
-  h.emit("chat", {
-    runId: h.getRunId(),
-    state: "delta",
-    message: {
-      role: "assistant",
-      content: [{ type: "text", text: "Opening sentence. Second sentence. Working" }],
-    },
-  });
+  await startStream(h, "Opening sentence. Second sentence. Working");
   await speechStarted.promise;
   h.answer(final);
-  await vi.advanceTimersByTimeAsync(0);
-  const audio = expectDefined(audios[0], "speech playback");
-  for (let i = 0; i < 3; i++) {
-    audio.dispatchEvent(new Event("ended"));
-    await vi.advanceTimersByTimeAsync(0);
-  }
-  const spoken = h.request.mock.calls
-    .filter(([method]) => method === "tts.speak")
-    .map(([, params]) => params);
+  const audio = await finishPlayback();
+  const spoken = h.spoken();
   // Each sentence is synthesized and played once: no repeat, no lost prefetched clip.
   expect(spoken).toEqual(
     final.endsWith("Third sentence.")
@@ -410,33 +398,15 @@ it.each([
 
 it("keeps a fenced code block in one speech request", async () => {
   const h = harness();
-  await h.state.toggleRealtimeTalk();
-  const sent = observeSend(h);
-  h.utterance();
-  await sent;
   const fence = '```js\nconsole.log("Hello.");\nconsole.log("World.");\n```';
-  h.emit("chat", {
-    runId: h.getRunId(),
-    state: "delta",
-    message: {
-      role: "assistant",
-      content: [{ type: "text", text: `Here is the code.\n\n${fence}\n\nThat prints` }],
-    },
-  });
+  await startStream(h, `Here is the code.\n\n${fence}\n\nThat prints`);
   await vi.advanceTimersByTimeAsync(0);
-  const spoken = () =>
-    h.request.mock.calls.filter(([method]) => method === "tts.speak").map(([, params]) => params);
   // Playback holds one clip ahead: the opening sentence and the whole code block.
-  expect(spoken()).toEqual([{ text: "Here is the code." }, { text: fence }]);
+  expect(h.spoken()).toEqual([{ text: "Here is the code." }, { text: fence }]);
   await speechStarted.promise;
   h.answer(`Here is the code.\n\n${fence}\n\nThat prints both lines.`);
-  await vi.advanceTimersByTimeAsync(0);
-  const audio = expectDefined(audios[0], "speech playback");
-  for (let i = 0; i < 3; i++) {
-    audio.dispatchEvent(new Event("ended"));
-    await vi.advanceTimersByTimeAsync(0);
-  }
-  expect(spoken()).toEqual([
+  await finishPlayback();
+  expect(h.spoken()).toEqual([
     { text: "Here is the code." },
     { text: fence },
     { text: "That prints both lines." },
@@ -446,31 +416,17 @@ it("keeps a fenced code block in one speech request", async () => {
 
 it("starts speaking before the final chat event and prefetches one clip", async () => {
   const h = harness();
-  await h.state.toggleRealtimeTalk();
-  const sent = observeSend(h);
-  h.utterance();
-  await sent;
-  const runId = h.getRunId();
-  h.emit("chat", {
-    runId,
-    state: "delta",
-    message: {
-      role: "assistant",
-      content: [{ type: "text", text: "First sentence. Second sentence. Third" }],
-    },
-  });
+  await startStream(h, "First sentence. Second sentence. Third");
   await vi.advanceTimersByTimeAsync(0);
-  const spoken = () =>
-    h.request.mock.calls.filter(([method]) => method === "tts.speak").map(([, params]) => params);
-  expect(spoken()).toEqual([{ text: "First sentence." }, { text: "Second sentence." }]);
+  expect(h.spoken()).toEqual([{ text: "First sentence." }, { text: "Second sentence." }]);
   await speechStarted.promise;
   h.answer("First sentence. Second sentence. Third sentence.");
   await vi.advanceTimersByTimeAsync(0);
-  expect(spoken()).toHaveLength(2);
+  expect(h.spoken()).toHaveLength(2);
   const audio = expectDefined(audios[0], "speech playback");
   audio.dispatchEvent(new Event("ended"));
   await vi.advanceTimersByTimeAsync(0);
-  expect(spoken()).toEqual([
+  expect(h.spoken()).toEqual([
     { text: "First sentence." },
     { text: "Second sentence." },
     { text: "Third sentence." },
@@ -490,15 +446,7 @@ it("Stop aborts the pending split Talk speech request and discards late audio", 
     await release.promise;
     return next();
   });
-  await h.state.toggleRealtimeTalk();
-  const sent = observeSend(h);
-  h.utterance();
-  await sent;
-  h.emit("chat", {
-    runId: h.getRunId(),
-    state: "delta",
-    message: { role: "assistant", content: [{ type: "text", text: "First sentence. Second" }] },
-  });
+  await startStream(h, "First sentence. Second");
   await vi.advanceTimersByTimeAsync(0);
   const request = expectDefined(
     h.request.mock.calls.find(([method]) => method === "tts.speak"),

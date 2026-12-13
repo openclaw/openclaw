@@ -1,4 +1,3 @@
-// Genuine provider output-limit recovery through the embedded run owner.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
@@ -38,7 +37,6 @@ function observeTerminalResponse(
   }
   const decoder = new TextDecoder();
   let buffered = "";
-  // The SDK cancels its reader at the terminal event; observe before forwarding unchanged bytes.
   const observer = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       buffered += decoder.decode(chunk, { stream: true });
@@ -115,7 +113,6 @@ describeLive("embedded Responses output-limit recovery live", () => {
             if (requests.length >= 3) {
               throw new Error("Live output-limit proof exceeded three Responses requests");
             }
-            // Responses bodies are pre-encoded bytes; decode without consuming init.
             const request = (await new Request(
               input,
               init,
@@ -132,10 +129,7 @@ describeLive("embedded Responses output-limit recovery live", () => {
             request.parallel_tool_calls = false;
             request.max_output_tokens = requestNumber === 2 ? 256 : 1024;
             if (requestNumber === 2) {
-              // Spend the small cap on function arguments, not a reasoning-only turn.
               request.reasoning = { effort: "none" };
-              // The prompt does not enforce argument length; CI wrote only 40 bytes.
-              // Constrain generation, not the stream: the real provider must exhaust its cap.
               request.tools = request.tools?.map((tool) =>
                 tool.type === "function" && tool.name === "write"
                   ? {
@@ -154,12 +148,10 @@ describeLive("embedded Responses output-limit recovery live", () => {
                   : tool,
               );
             }
-            // Only request policy changes: the provider's stream and terminal facts stay intact.
             requests.push(request);
             const response = await fetchModel(input, { ...init, body: JSON.stringify(request) });
             return observeTerminalResponse(response, (terminal) => {
               responses.push(terminal);
-              // Log metadata before any assertion can hide the provider outcome.
               logLiveProgress(
                 `Responses terminal facts: ${JSON.stringify({
                   requestNumber,
@@ -179,7 +171,6 @@ describeLive("embedded Responses output-limit recovery live", () => {
         },
       });
       try {
-        // Command/Gateway run-entry owns this lease before preparing model candidates.
         contextEngineLogicalTurnLease = await createContextEngineLogicalTurnLease({
           identity: {
             runId: "responses-output-limit-live",
@@ -228,7 +219,6 @@ describeLive("embedded Responses output-limit recovery live", () => {
         const messages = sessionManager
           .getBranch()
           .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
-        // Distinguish a bad prerequisite call from truncation/recovery failures.
         expect(
           events.find(
             (event) =>
@@ -259,8 +249,6 @@ describeLive("embedded Responses output-limit recovery live", () => {
             expect.objectContaining({ type: "function_call", status: "incomplete" }),
           ]),
         });
-        // Recovery may continue from provider state or replay the committed durable transcript.
-        // The latter deliberately omits previous_response_id, so prove the receipt survived instead.
         expect(JSON.stringify(requests[2]?.input)).toContain(receipt);
         expect(JSON.stringify(requests[2]?.input)).toContain(
           "Split the remaining work into smaller tool calls with shorter arguments only if the original request allows continuing that work. Use recorded tool results to determine what completed",
@@ -293,7 +281,6 @@ describeLive("embedded Responses output-limit recovery live", () => {
             ]),
           }),
         ]);
-        // OpenAI can report a few tokens past max_output_tokens on a truncated response (260 for 256).
         const [failure] = failures;
         if (failure?.role !== "assistant") {
           throw new Error("Expected one incomplete assistant tool-call failure");

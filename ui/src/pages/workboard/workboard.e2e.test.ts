@@ -8,7 +8,10 @@ import {
 } from "../../../../packages/workboard-contract/src/index.js";
 import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-support.ts";
 import { waitForControlUiProofSurface } from "../../test-helpers/control-ui-e2e-screenshot.ts";
-import type { MockGatewayControls } from "../../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  type MockGatewayControls,
+} from "../../test-helpers/control-ui-e2e.ts";
 import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
 import { openPicker } from "../../test-helpers/select-picker-e2e.ts";
@@ -121,6 +124,47 @@ async function clickCardAction(cardLocator: Locator, name: string) {
 }
 
 suite.define(() => {
+  it("skips Workboard reads in session-only chat and loads the board after access changes", async () => {
+    await withPage(async (page) => {
+      await page.clock.install();
+      const sessionKey = "agent:main:scope-reader";
+      const board = makeBoard("release", { name: "Release planning" });
+      const denial = {
+        __mockError: { code: "FORBIDDEN", message: "missing scope: operator.read" },
+      };
+      const gateway = await installWorkboard(page, [], {
+        sessionKey,
+        operatorScopes: ["operator.sessions.read"],
+        historyMessages: [
+          { role: "assistant", content: [{ type: "text", text: "Shared discussion" }] },
+        ],
+        methodResponses: {
+          "workboard.boards.list": denial,
+          "workboard.cards.list": denial,
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await page.getByText("Shared discussion", { exact: true }).waitFor();
+      await gateway.waitForRequest("plugins.controlUi.report");
+      await page.clock.runFor(60_000);
+      expect(await requestCount(gateway, "workboard.boards.list")).toBe(0);
+      expect(await requestCount(gateway, "workboard.cards.list")).toBe(0);
+
+      await page.goto(suite.server.baseUrl + "workboard/release");
+      await page.locator(".workboard-empty-state [role=status]").waitFor();
+      expect(await requestCount(gateway, "workboard.boards.list")).toBe(0);
+      expect(await requestCount(gateway, "workboard.cards.list")).toBe(0);
+      await gateway.setMethodResponse("workboard.boards.list", { boards: [board] });
+      await gateway.setMethodResponse("workboard.cards.list", cardsListResponse([], [board]));
+      await gateway.setOperatorScopes(["operator.read", "operator.sessions.read"]);
+      await gateway.closeLatest();
+      await page.clock.runFor(5_000);
+      await page.getByText("Release planning", { exact: true }).first().waitFor();
+      expect(await requestCount(gateway, "workboard.boards.list")).toBeGreaterThan(0);
+      expect(await requestCount(gateway, "workboard.cards.list")).toBeGreaterThan(0);
+    });
+  });
+
   it.each(["success", "failure"] as const)(
     "keeps a new card draft through dispatch %s",
     async (outcome) => {

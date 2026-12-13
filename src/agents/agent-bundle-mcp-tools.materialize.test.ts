@@ -1,5 +1,4 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-/** Tests materializing MCP catalog tools into agent tool definitions and results. */
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { validateToolArguments } from "openclaw/plugin-sdk/llm";
@@ -142,7 +141,6 @@ describe("createBundleMcpToolRuntime", () => {
       });
       const materialized = await materializeBundleMcpToolsForRun({ runtime });
       if (disposing) {
-        // The physical failure predates both final callers' cleanup contexts.
         await runtime.dispose();
         await runtime.dispose();
         expect(failingCleanup).toHaveBeenCalledOnce();
@@ -385,9 +383,6 @@ describe("createBundleMcpToolRuntime", () => {
   });
 
   it("coerces resource, audio, and malformed image blocks while preserving text and images", async () => {
-    // resource_link/resource/audio blocks have no base64 image source; if they
-    // leaked into the provider image branch Anthropic would 400 on an image with
-    // undefined data/media_type and poison the whole session history.
     const result = await executeMcpToolResult({
       content: [
         { type: "text", text: "intro" },
@@ -412,7 +407,6 @@ describe("createBundleMcpToolRuntime", () => {
         },
         { type: "audio", data: "AAAA", mimeType: "audio/mpeg" },
         { type: "image", data: "iVBOR", mimeType: "image/png" },
-        // Malformed images must not leak into the provider image branch either.
         { type: "image" } as unknown as CallToolResult["content"][number],
       ],
       isError: false,

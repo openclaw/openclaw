@@ -92,12 +92,10 @@ it.each([false, true])(
     expect(assertSourceCurrent).toHaveBeenCalledTimes(2);
     expect(scope.hasRetainedConnection).toBe(true);
 
-    // Closing the explicit scope leaves the process-held writer open and usable.
     scope.close();
     expect(writer.db.isOpen).toBe(true);
     writeSessionEntry(writer, sessionKey, { sessionId: "third", updatedAt: 3 });
 
-    // Unscoped callers still borrow the process-held writer.
     const unscoped = readAgentDb(({ db }) => db, options, { snapshot });
     expect(unscoped).toEqual({ found: true, value: writer.db });
   },
@@ -172,7 +170,6 @@ it("retains through the matching explicit read scope instead of pinning the open
   expect(retainedConnection?.isOpen).toBe(false);
   expect(writer.db.isOpen).toBe(true);
 
-  // Unscoped retain still pins the process-held writer.
   const unscoped = retainOpenClawAgentDatabaseReadOnly(options);
   expect(unscoped.found).toBe(true);
   if (!unscoped.found) {

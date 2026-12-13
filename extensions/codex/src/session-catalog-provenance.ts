@@ -30,6 +30,16 @@ export async function readCodexSessionMeta(
   threadId: string,
   options: { canonicalSource?: boolean } = {},
 ): Promise<JsonObject | null | undefined> {
+  const record = await readCodexSessionMetaRecord(sessionsRoot, rolloutPath, threadId, options);
+  return record ? record.metadata : record;
+}
+
+export async function readCodexSessionMetaRecord(
+  sessionsRoot: string,
+  rolloutPath: string,
+  threadId: string,
+  options: { canonicalSource?: boolean } = {},
+): Promise<{ metadata: JsonObject; bytes: number } | null | undefined> {
   const deadline = options.canonicalSource
     ? performance.now() + SESSION_META_DEADLINE_MS
     : Infinity;
@@ -129,7 +139,7 @@ export async function readCodexSessionMeta(
         return null;
       }
       const payload = parsed.payload;
-      return payload.id === threadId ? payload : null;
+      return payload.id === threadId ? { metadata: payload, bytes: bytesReadTotal } : null;
     } catch {
       // Incomplete or unreadable metadata cannot establish native provenance.
       return undefined;

@@ -113,7 +113,6 @@ it("keeps predecessor service ticks callable while an admitted turn still holds 
   setActivePluginRegistry(registry);
   const owner = createPluginRegistryOwner(registry);
   const services = await startPluginServices({ registry, config: {}, scheduler });
-  // Both serialized pre-stop observations must ignore service-lifetime authority.
   await instance.waitForRetainedWork(signal, { includeCalls: true });
   await instance.waitForIdle(signal);
   const turn = instance.retainConsumer(undefined, registry);

@@ -42,7 +42,6 @@ it.each([
 ])("handles snapshot invalidation: %s through the real maintenance scheduler", async (change) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     resetGatewayWorkAdmission();
-    // Keep prewarming from consuming the discovery pause intended for retention.
     setRuntimeConfigSnapshot({ agents: { defaults: { promptCacheKeepWarm: false } } });
     vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
     const now = Date.now();
@@ -60,7 +59,6 @@ it.each([
     const healthy = await seedSession("main");
     const retired = await seedSession("retired");
     const retiredPath = resolveSqliteTargetFromSessionStorePath(retired.storePath).path;
-    // Inspect synthetic persisted bytes without trying to admit a deleted agent for runtime reads.
     const readRetired = () => {
       using database = new DatabaseSync(retiredPath, { readOnly: true });
       return database
@@ -105,13 +103,11 @@ it.each([
     }
     const logs = createWarnLogCapture("cron-maintenance-snapshot");
     try {
-      // A cached module must not change which maintenance pass the fixture pauses.
       await import("../agents/prompt-cache-keep-warm.js");
       startCronMaintenance(scheduler, () => cronStorePath);
       sweep = clock.advanceBy(5_000);
       await discovered.promise;
       if (change === "completed deletion") {
-        // A committed history write can wake maintenance before the registry retry.
         const historyChange = createDeferredCore();
         afterHistoryChange = () => historyChange.resolve();
         await recordCronRun({
@@ -150,7 +146,6 @@ it.each([
       }
       resume.resolve();
       await sweep;
-      // The per-target guard fires before the affected target, not an automatic consumer replay.
       expect(loadSessionEntry(healthy) === undefined).toBe(change === "after healthy target");
       expect(readRetired()).toEqual(retiredBefore);
       expect(await logs.findText("Session registry maintenance deferred")).toBeDefined();
@@ -167,7 +162,6 @@ it.each([
         expect(readRetired()).toEqual(retiredBefore);
         return;
       }
-      // The next wake may serve history; advance until the registry retry is due too.
       await clock.advanceBy(60_000);
       expect(loadSessionEntry(healthy)).toBeUndefined();
       if (change === "registration removal") {

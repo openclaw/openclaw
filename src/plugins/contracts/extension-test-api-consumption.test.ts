@@ -154,7 +154,6 @@ function orphanTestApis(): string[] {
     try {
       source = fs.readFileSync(absolutePath, "utf8");
     } catch (error) {
-      // Preserve earlier parse failures before reporting a later unreadable file.
       consumePendingSources();
       throw error;
     }

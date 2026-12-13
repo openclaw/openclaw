@@ -28,7 +28,6 @@ import {
 } from "./sqlite-worker-identity.js";
 import { createSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
 
-// Durable usage refreshes share one process-owned lease per resolved cache path.
 const activeRefreshes = new Map<string, Deferred>();
 
 function captureCacheDatabaseOptions(inputOptions: OpenClawAgentDatabaseOptions) {
@@ -71,7 +70,6 @@ function createCacheWriter(
   observed: DatabasePathIdentity,
 ) {
   const constraints = observed.key.startsWith("file:") ? toAgentExecutionConstraints(observed) : {};
-  // Missing stores join their preparation owner; existing stores borrow at writer admission.
   let execution = observed.key.startsWith("path:")
     ? captureOpenClawAgentDatabaseExecutionAsync(options, constraints, "inherit")
     : undefined;
@@ -104,7 +102,7 @@ function createCacheWriter(
     },
     async write<Key extends CacheWriteKey>(
       type: Key,
-      input: AgentDatabaseOperations[Key]["input"], // Host handler owns rows until settlement.
+      input: AgentDatabaseOperations[Key]["input"],
       authority?: CacheWriteAuthority,
       signal?: AbortSignal,
     ): Promise<AgentDatabaseOperations[Key]["output"]> {
@@ -155,7 +153,6 @@ export async function retireLegacySessionCostUsageCache(params: {
   });
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   if (maintenance?.ownsSchemaMaintenance) {
-    // Doctor retains the native owner; ordinary worker admission cannot borrow it.
     await withOpenClawAgentDatabaseWrite(options, ({ db, path }) =>
       runSqliteImmediateTransactionSync(
         db,
@@ -242,7 +239,6 @@ export async function prepareSessionCostUsageRefreshLock(
         throw error;
       })
       .finally(() => {
-        // Failed cleanup stays retryable, but waiting scans can take their own writer.
         if (completion) {
           activeRefreshes.delete(refreshKey);
           completion.resolve();
@@ -263,7 +259,6 @@ export async function prepareSessionCostUsageRefreshLock(
         if (!current) {
           completion = createDeferredCore();
           activeRefreshes.set(refreshKey, completion);
-          // Retain existing-file identity; only a missing store can join a preceding creator.
           const identity = observed.key.startsWith("file:")
             ? observed
             : await readDatabasePathIdentity(options.path);
@@ -282,8 +277,6 @@ export async function prepareSessionCostUsageRefreshLock(
         }
         await racePromiseWithAbortSignal(current.promise, signal, (aborted) => aborted.reason);
       }
-      // Finish cold admission before a scan can hold its turn while requesting this writer.
-      // Missing stores remain absent until an actual rollup needs to create them.
       await assertCurrent().prepareExisting(assertCurrent, signal);
       assertCurrent();
       return true;

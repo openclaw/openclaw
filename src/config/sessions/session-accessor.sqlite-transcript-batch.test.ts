@@ -188,7 +188,6 @@ it.each(
       for (const index of [2, 518]) {
         rows[index]!.message.idempotencyKey = "seeded";
       }
-      // The source needs accurate feedback while the accepted prefix is still buffered.
       const accepted: boolean[] = [];
       function* streamRows(): Generator<ReturnType<typeof message>, void, boolean> {
         for (const row of rows) {

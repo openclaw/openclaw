@@ -128,7 +128,6 @@ it("leaves unrequested actor snapshots unread and returns detached projected ent
     assert(skills);
     const prompt = skills.prompt;
     const readPrompt = vi.fn(() => prompt);
-    // Observe traversal inside the hydrated snapshot, including a clone that is later discarded.
     Object.defineProperty(skills, "prompt", { enumerable: true, get: readPrompt });
     f.inState(state, () => {
       const listed = readSessionEntryRow(database, scope.sessionKey, "list")?.entry;
@@ -306,7 +305,6 @@ it("hydrates once and commits, rejects, and rolls back against the exact actor p
           readSessionPendingInputByKey(database, scope, pending.idempotencyKey)?.message_json,
         ).toBe(pending.messageJson);
       });
-      // Stage and exact-key body reads still check durable state; hydration no longer selects payloads.
       expect(counter.counts.reads, reads.join("\n")).toBe(3);
       expect(reads[0]).toContain('from "session_pending_inputs"');
       counter.counts.reads = 0;
@@ -362,7 +360,6 @@ it("hydrates once and commits, rejects, and rolls back against the exact actor p
     const retained = structuredClone(state);
     const detached = projectSessionActorHotState(state);
     const original = structuredClone(detached);
-    // Internal projections retain replace-only metadata; publication owns detachment.
     expect(detached.target).toBe(state.hot.target);
     expect(detached.version).toBe(state.hot.version);
     expect(detached.participants).toBe(state.hot.participants);
@@ -829,7 +826,6 @@ it("bounds committed actor growth across the window limit without retaining roll
     write(() => append(committed));
     const { navigation, identities, active } = committed.transcript;
     residency.remember(committed);
-    // Appending already detached these collections from the rollback preimage.
     expect(committed.transcript.navigation).toBe(navigation);
     expect(committed.transcript.identities).toBe(identities);
     expect(committed.transcript.active).toBe(active);

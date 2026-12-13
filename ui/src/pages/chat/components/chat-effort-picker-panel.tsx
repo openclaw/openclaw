@@ -114,8 +114,6 @@ type ChatEffortPickerPanelProps = Pick<
     sliderUnanchored: boolean;
     reasoningValueText: string;
     reasoningValueLabel: string;
-    speedOptions: { value: ChatFastModeSelectValue; label: string; disabled?: boolean }[];
-    selectedSpeed: string | undefined;
     onlyStop: ChatEffortPickerParams["thinking"]["options"][number] | undefined;
     onlyStopSelected: boolean;
   };
@@ -123,6 +121,38 @@ type ChatEffortPickerPanelProps = Pick<
 
 export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
   const view = () => props.view;
+  const speed = createMemo(() => {
+    const mode = props.fastMode;
+    const ultrafast = mode.currentOverride === "ultrafast";
+    const speedOptions: { value: ChatFastModeSelectValue; label: string; disabled?: boolean }[] = [
+      {
+        value: "off",
+        label: t("chat.modelControls.standard"),
+      },
+      ...(mode.fastUnavailable || mode.nextValue === ""
+        ? []
+        : [{ value: "on" as const, label: t("chat.modelControls.fast") }]),
+      ...(mode.ultrafastSupported === true || ultrafast
+        ? [
+            {
+              value: "ultrafast" as const,
+              label: t("chat.modelControls.ultrafast"),
+              disabled: !mode.ultrafastSupported,
+            },
+          ]
+        : []),
+    ];
+    const selectedSpeed = mode.selectionUnavailable
+      ? undefined
+      : mode.currentOverride === "auto"
+        ? "auto"
+        : ultrafast
+          ? "ultrafast"
+          : mode.active
+            ? "on"
+            : "off";
+    return { options: speedOptions, selected: selectedSpeed };
+  });
   const previewLabels = new Set<HTMLSpanElement>();
   const notchElements = new Set<HTMLSpanElement>();
   let committedLabel: HTMLSpanElement | undefined;
@@ -501,8 +531,8 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
           <span class="oc-menu-heading__label">{t("chat.modelControls.speed")}</span>
           <ChatPreferenceSegments
             label={t("chat.modelControls.speed")}
-            options={view().speedOptions}
-            selected={view().selectedSpeed}
+            options={speed().options}
+            selected={speed().selected}
             disabled={props.fastMode.disabled}
             onSelect={(value) => {
               if (value !== props.fastMode.persistedOverride) {

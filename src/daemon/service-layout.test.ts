@@ -122,7 +122,6 @@ it.each(["stable", "foreign", "pinned", "paired", "different-mount"] as const)(
     if (!mounted) {
       await fs.symlink(layout === "foreign" ? foreign : release, current);
     } else if (layout === "paired") {
-      // The Docker proof supplies real bind mounts; this isolates directory identity.
       const selected = await fs.stat(release);
       const stat = fs.stat.bind(fs);
       vi.spyOn(fs, "stat").mockImplementation(async (target) =>

@@ -79,7 +79,6 @@ const selectedSource = vi.hoisted<{
   acquisition?: { entered: () => void; completion: Promise<void> };
 }>(() => ({}));
 
-// Exercise BTW against an already-owned source without enabling configured producer disposal.
 vi.mock("./prepared-model-runtime.js", async (importOriginal) => {
   const runtime = await importOriginal<typeof import("./prepared-model-runtime.js")>();
   return {
@@ -325,7 +324,6 @@ const engineId = "stale-owner-engine";
 const providerId = "stale-owner-provider";
 type Retention = "gateway" | "direct";
 
-// Off-chain provider selection acquires an inspection borrowing the full-only Gateway engine.
 async function withStaleResourceFixture(
   retention: Retention,
   run: (fixture: {

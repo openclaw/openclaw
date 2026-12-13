@@ -63,7 +63,6 @@ it("excludes the persisted rejected image branch from model context after rewind
     const original = await SessionManager.openAsync(scope);
     const rejectedId = await original.appendMessageAsync(imageTurn(5));
 
-    // Reopen through the actual model-context reader, not the writer's local view.
     expect(contextImages(await modelContext(scope))).toEqual({
       inline: images.map(({ data }) => data),
       persisted: images.map(({ path }) => path),
@@ -84,8 +83,6 @@ it("excludes the persisted rejected image branch from model context after rewind
     });
     expect(respond).toHaveBeenCalledWith(true, expect.anything(), undefined);
     const entry = expectDefined(await readSessionEntryReadOnlyInWorker(scope), "rewound session");
-    // Rewind repoints the existing transcript, so the session id is stable and
-    // the retired incarnation is marked by a new lifecycle revision.
     expect(entry.sessionId).toBe(scope.sessionId);
     const rewoundScope = { ...scope, sessionId: entry.sessionId };
     expect(contextImages(await modelContext(rewoundScope))).toEqual({
@@ -93,8 +90,6 @@ it("excludes the persisted rejected image branch from model context after rewind
       persisted: [],
     });
 
-    // Normal session-manager append, with no selected-parent override: resend must
-    // inherit the rewound leaf rather than the rejected five-image turn.
     const resend = await SessionManager.openAsync(rewoundScope);
     await resend.appendMessageAsync(imageTurn(4));
     const context = await modelContext(rewoundScope);
@@ -106,8 +101,6 @@ it("excludes the persisted rejected image branch from model context after rewind
       context.filter((message) => message.role === "user").map((message) => message.content),
     ).toEqual(["Remember lighthouse.", "What did I say?", imageTurn(4).content]);
 
-    // The rejected event remains durable as an inactive branch. The context
-    // assertion above therefore cannot pass merely because history was deleted.
     expect(await loadTranscriptEvents(rewoundScope)).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: rejectedId })]),
     );

@@ -123,7 +123,7 @@ it("replays unstored HTTP input and resets to the chosen effort after cache expi
   expect(second.request.reasoning).toMatchObject({ effort: "low" });
   expect(second.request.input).toEqual([user("first"), answer, update("high"), user("second")]);
   second.commit(second.fullRequest, { id: "resp_2", output: [answer] });
-  vi.advanceTimersByTime(90 * 60 * 1000 + 1); // Exceed private HTTP_CONTINUATION_IDLE_TTL_MS.
+  vi.advanceTimersByTime(90 * 60 * 1000 + 1);
   const third = claim({ ...next("medium"), input: [...next().input, answer, user("third")] });
   assert(third);
   expect(third.request.previous_response_id).toBeUndefined();

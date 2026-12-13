@@ -147,7 +147,6 @@ it("rejects an impossible freelist header without a full database scan", () => {
 
 it("binds background startup verification to its original lifetime and physical file", async () => {
   const { path: file, agentId } = f.agent();
-  // Without a host full verification, deferred startup owes the scan.
   revokeSqliteDatabaseAdmissionsForPath(file);
   const input = { agentId, paths: [file], env: f.env, signal: new AbortController().signal };
   const verifyIntegrity = vi.fn(
@@ -201,7 +200,6 @@ it("reports an uncleared quarantine row instead of claiming repair success", () 
   expect(before).toMatchObject({ kind: "agent", reason: "corrupt index" });
   {
     using quarantine = openDatabase(f.storePath);
-    // chmod cannot refuse writes from root; fail the real SQLite writes instead.
     quarantine.exec(`
         CREATE TRIGGER refuse_quarantine_clear BEFORE DELETE ON quarantined_databases
         BEGIN SELECT RAISE(ABORT, 'quarantine store is read-only'); END;
@@ -425,7 +423,6 @@ it.each([false, true, "replacement at quarantine grant"] as const)(
                       const granted = grant(() => {
                         beforeRelease?.();
                         if (replace) {
-                          // The second quarantine guard is inside the real writer transaction.
                           using probe = openDatabase(
                             path.join(
                               env.OPENCLAW_STATE_DIR,
@@ -456,7 +453,6 @@ it.each([false, true, "replacement at quarantine grant"] as const)(
             }
           },
         });
-        // Join fixture startup before exercising the bounded request-facing write admission.
         await admission.waitForAgentPreparation("main", { env });
         await admission.waitForAgentPreparation("main", { env, forWrite: true });
         expect(() => assertAgentDatabaseAdmitted("main", { env })).not.toThrow();
@@ -525,7 +521,6 @@ it.each(["healthy", "inconclusive", "corrupt"] as const)(
         verifyIntegrity,
       });
       try {
-        // Startup has no pending agent: the writable runtime admission must own this debt.
         await replaceSessionEntry(scope, { sessionId: "retained", updatedAt: 2 });
         await replaceSessionEntry(scope, { sessionId: "retained", updatedAt: 3 });
         expect(verifyIntegrity).toHaveBeenCalledOnce();
@@ -547,7 +542,6 @@ it.each(["healthy", "inconclusive", "corrupt"] as const)(
           await admission.pendingPreparation;
           expect(verifyIntegrity).toHaveBeenCalledOnce();
           await closeOpenClawAgentDatabasesAsync();
-          // Native loss requires fresh proof; an inconclusive attempt still must not loop.
           invalidateOpenClawAgentDatabaseValidation(pathname, "a maintenance write");
           revokeSqliteDatabaseAdmissionsForPath(pathname);
           await replaceSessionEntry(scope, { sessionId: "retained", updatedAt: 5 });

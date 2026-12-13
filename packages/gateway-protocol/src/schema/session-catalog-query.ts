@@ -3,7 +3,6 @@ import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-/** A relationship target narrows published data; it never represents caller authority. */
 export const SessionCatalogSourceProfileRelationSchema = closedObject({
   relationship: stringLiteralUnion(["owned", "involving"]),
   target: closedObject({

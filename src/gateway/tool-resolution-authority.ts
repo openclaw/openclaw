@@ -24,7 +24,6 @@ import {
 } from "../security/dangerous-tools.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 
-/** Preserve trusted channel policy and require verified lineage for completion grants. */
 export async function resolveGatewayRequesterToolPolicies(
   params: Pick<
     McpLoopbackRequestContext,
@@ -56,13 +55,10 @@ export async function resolveGatewayRequesterToolPolicies(
   options: {
     runtimePolicySessionKey: string;
     policyAgentId: string;
-    /** The grant belongs to a Gateway-launched CLI run, the twin of an embedded run. */
     embeddedRunPolicy: boolean;
     accountId?: string;
   },
 ) {
-  // A Gateway-launched CLI run matches the embedded runner's sender policy: a senderless
-  // caller gets the wildcard entry, and owner WebChat keeps its exemption.
   const isOwnerInternalSession = options.embeddedRunPolicy && isInternalOwnerRequester(params);
   const policies = await withPreparedSessionCapabilityRead(() =>
     resolveRequesterToolPolicies({
@@ -106,7 +102,6 @@ export async function resolveGatewayRequesterToolPolicies(
   return policies;
 }
 
-/** Construction cancellation must not become the lifetime of a cached tool. */
 export function captureGatewayToolResolutionAuthority(
   params: {
     admittedRunContext?: AdmittedRunContext;
@@ -135,11 +130,6 @@ export function captureGatewayToolResolutionAuthority(
   };
 }
 
-/**
- * The sender bit a Gateway-resolved surface applies, and what a scheduled run's
- * tools take from its execution context. A scheduled CLI run takes the same
- * sender bit as its embedded twin; the grant coerces an absent bit to `false`.
- */
 export function resolveGatewaySenderAuthority(
   params: {
     senderIsOwner?: boolean;
@@ -155,18 +145,10 @@ export function resolveGatewaySenderAuthority(
 }
 
 type GatewayScheduledToolAccess = Readonly<{
-  /** Tool-construction options read from the run's context. */
   toolOptions: ReturnType<typeof readScheduledToolOptions> & { cronSelfRemoveOnlyJobId?: string };
-  /** Owner-only tools the surface denies for a sender bit. */
   ownerOnlyDeny: (senderIsOwner: boolean | undefined, sessionPortal: boolean) => string[];
 }>;
 
-/**
- * A scheduled occurrence on the CLI loopback takes its automations scope from
- * its context, as the embedded run does: a tool restricted to the run's own
- * job, exempt from the owner-only denial, or no tool when the scope is `none`.
- * Ingress turns and runs without a context keep the owner-only rule.
- */
 function resolveGatewayScheduledToolAccess(
   params: { admittedRunContext?: AdmittedRunContext; toolsAllow?: readonly string[] },
   surface: "http" | "loopback",
@@ -189,7 +171,6 @@ function resolveGatewayScheduledToolAccess(
       ...(selfJobId ? { cronSelfRemoveOnlyJobId: selfJobId } : {}),
     },
     ownerOnlyDeny: (senderIsOwner, sessionPortal) => [
-      // Sessions, a bound portal, and a run-scoped automation grant own narrower action gates.
       ...resolveGatewayOwnerOnlyToolDenylist(
         surface === "http" ? senderIsOwner === true : senderIsOwner,
       ).filter(
@@ -203,15 +184,12 @@ function resolveGatewayScheduledToolAccess(
   };
 }
 
-/** HTTP callers start with the default surface denies that `gateway.tools.allow` has not lifted. */
 export function resolveDefaultGatewayHttpDeny(
   surface: "http" | "loopback",
   allow: readonly string[] | undefined,
 ): string[] {
   return surface === "http"
     ? DEFAULT_GATEWAY_HTTP_TOOL_DENY.filter(
-        // Config allow entries may use legacy tool names (e.g. "cron");
-        // normalize both sides so they still lift the matching default deny.
         (name) =>
           !allow?.some(
             (allowed) => normalizeToolPolicyName(allowed) === normalizeToolPolicyName(name),

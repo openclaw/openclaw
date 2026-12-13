@@ -67,7 +67,6 @@ describe.each(["native", "plugin"] as const)("%s stream event transforms", (kind
       expect(await pending).toBe(result);
     }
     expect(calls).toEqual(Array.from({ length: 16 }, () => [0, 1, 2]).flat());
-    // Source + shared transform; plugins also retain source and decorator admissions.
     if (!process.versions.bun) {
       expect(promises).toBe(kind === "plugin" ? 64 : 32);
     }

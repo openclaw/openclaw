@@ -131,7 +131,6 @@ it("retains worker history through result GC and adopts it while leaving later e
   expect(await f.git("diff", "--cached", "--name-only")).toBe("");
   expect(await f.git("diff", "--name-only")).toBe("tracked.txt");
   expect(await f.git("status", "--porcelain")).toContain("?? new.txt");
-  // Recovery after the ref update repeats the index cutover without another commit.
   await f.adopt();
   expect(await f.git("rev-parse", "HEAD")).toBe(f.headCommit);
 });

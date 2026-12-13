@@ -1,4 +1,3 @@
-/** Serialized container admission, access custody, and physical retirement. */
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import {
@@ -38,8 +37,6 @@ type PrivateContainer = ContainerProvenance & {
   terminated: boolean;
 };
 
-// Private history is established only at allocation. Registry rows and scope names
-// cannot prove exclusive access, including after a Gateway restart.
 const privateContainers = new Map<
   string,
   PrivateContainer | (ContainerProvenance & { kind: "stopped" })
@@ -113,8 +110,6 @@ async function stopRevokedPrivateContainer(
     return false;
   }
   releasePrivateContainer(key);
-  // Preserve physical proof and original grant history without retaining ended
-  // authority. A fresh record fences callbacks from the previous admission.
   privateContainers.set(key, {
     kind: "stopped",
     id: container.id,
@@ -146,8 +141,6 @@ function retainPrivateContainerSource(params: {
     container.sources.delete(owner.source);
     retained.unsubscribe();
     owner.release();
-    // Losing one device/source cannot stop another valid source using the same
-    // invitation. Grant revocation reaches every retained original source.
     if (container.sources.size > 0) {
       return;
     }
@@ -193,7 +186,6 @@ export function bindSandboxContainerSource(params: {
   retainPrivateContainerSource({ ...params, container });
 }
 
-/** Bound to one admitted lifetime; removal or a replacement never proves its termination. */
 export function captureSandboxContainerTermination(
   engine: SandboxContainerEngine,
   name: string,
@@ -227,7 +219,6 @@ export async function withSandboxContainerLifecycle<T>(
   }
 }
 
-/** Called under the lifecycle lock after the incoming admission is revalidated. */
 export async function admitSandboxContainerSource(params: {
   engine: SandboxContainerEngine;
   name: string;
@@ -263,8 +254,6 @@ export async function admitSandboxContainerSource(params: {
     return true;
   }
   if (container.revoked) {
-    // A request queued before revocation must settle the old lifetime before
-    // reusing its name. Awaiting a later queued callback here would deadlock.
     if (!(await stopRevokedPrivateContainer(params.engine, key, container))) {
       return false;
     }
@@ -275,8 +264,6 @@ export async function admitSandboxContainerSource(params: {
     }
     return true;
   } else if (!sameGrant) {
-    // Mixed grants, staff, and unknown history permanently disqualify this
-    // generation, even after their foreground work ends.
     releasePrivateContainer(key);
   } else {
     retainPrivateContainerSource({ ...params, container, owner: source });
@@ -295,7 +282,6 @@ export function releaseSandboxContainerSource(
   }
 }
 
-/** Removal shares allocation's queue and releases retained source custody only after success. */
 export async function removeSandboxContainerRuntime(
   engine: SandboxContainerEngine,
   name: string,

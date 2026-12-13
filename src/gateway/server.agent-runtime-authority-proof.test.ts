@@ -1,5 +1,3 @@
-// Proof overlay: real RPC handler, admitted-run owner, SQLite, transcript and media.
-// Gateway test helpers replace inference; they do not replace the effect owners below.
 import { addAbortListener } from "node:events";
 import fs from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";

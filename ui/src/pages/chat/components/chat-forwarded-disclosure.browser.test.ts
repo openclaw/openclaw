@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { page } from "vitest/browser";
 import { resolveTypefaces, syncTypefaceStylesheets } from "../../../app/typography.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
@@ -47,7 +48,6 @@ afterEach(async () => {
     avatarUrl = undefined;
   }
   stylesheet.remove();
-  const { page } = await import("vitest/browser");
   await page.viewport(1280, 720);
   document.documentElement.removeAttribute("data-theme-mode");
 });
@@ -114,7 +114,6 @@ it.each([
 ])(
   "collapses forwarded $role messages independently in $theme at $width",
   async ({ role, theme, width }) => {
-    const { page } = await import("vitest/browser");
     await page.viewport(width, 800);
     document.documentElement.dataset.themeMode = theme;
     const { draw } = fixture(role, width);
@@ -237,7 +236,6 @@ it.each([
 ])(
   "shows one inline agent avatar with image loaded=$loaded at $width",
   async ({ loaded, width }) => {
-    const { page } = await import("vitest/browser");
     await page.viewport(width, 800);
     avatarUrl = URL.createObjectURL(
       new Blob(
@@ -267,7 +265,6 @@ it.each([
 it.each([1440, 390])(
   "collapses another session's message exactly like the user's own long message at %ipx",
   async (width) => {
-    const { page } = await import("vitest/browser");
     await page.viewport(width, 900);
     document.documentElement.dataset.themeMode = "dark";
     // Both bubbles share one column width, so only the disclosure owner can differ.
