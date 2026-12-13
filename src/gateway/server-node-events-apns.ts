@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
@@ -84,10 +85,29 @@ async function applyNodeApnsEvent(
         ? { assertCurrent: authority.assertApnsRegistrationCurrent }
         : {}),
     });
-    if (obj.agentFinished === true) {
-      ctx.agentFinishedPushVersions?.set(nodeId, registration.updatedAtMs);
+    const versions = ctx.agentFinishedPushVersions;
+    if (obj.agentFinished === true && versions) {
+      const destinationHash = createHash("sha256")
+        .update(
+          JSON.stringify([
+            expectedPairingGeneration,
+            registration.transport,
+            registration.topic,
+            registration.environment,
+            registration.transport === "relay"
+              ? [registration.relayOrigin, registration.installationId, registration.relayHandle]
+              : registration.token,
+          ]),
+        )
+        .digest("hex");
+      const current = versions.get(nodeId);
+      if (current?.destinationHash === destinationHash) {
+        current.version = registration.updatedAtMs;
+      } else {
+        versions.set(nodeId, { destinationHash, version: registration.updatedAtMs });
+      }
     } else {
-      ctx.agentFinishedPushVersions?.delete(nodeId);
+      versions?.delete(nodeId);
     }
   } catch (err) {
     if (err instanceof ApnsRegistrationPairingChangedError) {

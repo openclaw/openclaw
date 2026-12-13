@@ -2,22 +2,26 @@ import { afterEach, expect, it, vi } from "vitest";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { mockApnsRelayFetch } from "../infra/push-apns.relay.test-support.js";
 import { createIosCompletionDestination } from "./ios-completion-push.js";
+import { NodeRegistry } from "./node-registry.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
 import { captureIosCompletion, captureNotificationRunFacts } from "./notification-run-facts.js";
 import { resolveGlobalAwareNodeChatDeliveryKeys } from "./server-methods/chat-broadcast.js";
 import { fixedStoreOwnershipConfig } from "./server-methods/sessions-fixed-store.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
+import { registerNodeApnsEvent } from "./server-node-events-apns.js";
 
 const state = vi.hoisted(() => ({
   sessionId: "8cb333dc-b9ce-47b7-a643-07ccbd8e1026",
   currentSessionId: vi.fn<() => string>(),
   allowed: vi.fn(() => true),
   registration: vi.fn(),
+  register: vi.fn(),
   paired: vi.fn(),
 }));
 vi.mock("../infra/push-apns.js", async (original) => ({
   ...(await original<typeof import("../infra/push-apns.js")>()),
   loadApnsRegistration: state.registration,
+  registerApnsRegistration: state.register,
 }));
 vi.mock("../infra/device-pairing-worker.js", async (original) => ({
   ...(await original<typeof import("../infra/device-pairing-worker.js")>()),
@@ -79,7 +83,7 @@ function setup(sessionKey = key, agentId = "main", cfg = {}) {
       tokens: { operator: { role: "operator", scopes: ["operator.read"] } },
     })),
   );
-  const versions = new Map([[deviceId, 7]]);
+  const versions = new Map([[deviceId, { destinationHash: "initial", version: 7 }]]);
   const viewed = vi.fn<(deviceId: string, sessionKey: string) => boolean>(() => false);
   const delivery = createNotificationDelivery([createIosCompletionDestination(() => cfg, viewed)]);
   const iosCompletion = captureIosCompletion(client, versions);
@@ -140,7 +144,12 @@ it("sends only one generic relay alert for the originating iPhone", async () => 
 
 it("skips unregistered, opted-out and already viewed runs", () => {
   const { finish, versions, viewed } = setup();
-  expect(captureIosCompletion(client, new Map([["other-iphone", 7]]))).toBeUndefined();
+  expect(
+    captureIosCompletion(
+      client,
+      new Map([["other-iphone", { destinationHash: "other", version: 7 }]]),
+    ),
+  ).toBeUndefined();
   expect(captureIosCompletion(undefined, versions)).toBeUndefined();
   viewed.mockReturnValue(true);
   finish();
@@ -213,3 +222,40 @@ it("does not reuse consent after a registration replacement", async () => {
   expect(state.paired).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
 });
+
+it.each(["refresh", "replace", "revoke and re-enable"] as const)(
+  "binds a running completion to its original consent on %s",
+  async (change) => {
+    const versions = new NodeRegistry().agentFinishedPushVersions;
+    const publish = (payload: Record<string, unknown>) =>
+      registerNodeApnsEvent(
+        { agentFinishedPushVersions: versions, logGateway: { warn: vi.fn() } },
+        deviceId,
+        payload,
+        { resolveApnsRegistrationGeneration: () => "paired" },
+      );
+    const register = (version: number, token: string) => {
+      const destination = { token, topic: "ai.openclaw.ios", environment: "sandbox" };
+      state.register.mockResolvedValueOnce({
+        ...destination,
+        nodeId: deviceId,
+        transport: "direct",
+        updatedAtMs: version,
+      });
+      return publish({ ...destination, agentFinished: true });
+    };
+    const initialToken = "a".repeat(64);
+    await expect(register(7, initialToken)).resolves.toBe("registered");
+    const original = captureIosCompletion(client, versions);
+    expect(original?.currentVersion()).toBe(7);
+    if (change === "revoke and re-enable") {
+      await expect(publish({ revokeOnly: true, agentFinished: false })).resolves.toBe("revoked");
+      expect(original?.currentVersion()).toBeUndefined();
+    }
+    await expect(register(8, change === "replace" ? "b".repeat(64) : initialToken)).resolves.toBe(
+      "registered",
+    );
+    expect(captureIosCompletion(client, versions)?.currentVersion()).toBe(8);
+    expect(original?.currentVersion()).toBe(change === "refresh" ? 8 : undefined);
+  },
+);

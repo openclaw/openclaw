@@ -3,19 +3,20 @@ import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { isCronSessionKey } from "../sessions/session-key-utils.js";
+import type { CompletionPushConsent } from "./node-registry.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 import type { NotificationRunFacts } from "./server-methods/shared-types.js";
 
 export function captureIosCompletion(
   client: GatewayClient | null | undefined,
-  versions?: ReadonlyMap<string, number>,
+  versions?: ReadonlyMap<string, CompletionPushConsent>,
 ) {
   const deviceId = client?.connect?.device?.id;
-  if (
-    !deviceId ||
-    client?.connect?.client?.id !== GATEWAY_CLIENT_IDS.IOS_APP ||
-    !versions?.has(deviceId)
-  ) {
+  if (!deviceId || client?.connect?.client?.id !== GATEWAY_CLIENT_IDS.IOS_APP || !versions) {
+    return undefined;
+  }
+  const consent = versions.get(deviceId);
+  if (!consent) {
     return undefined;
   }
   let claimed = false;
@@ -23,7 +24,7 @@ export function captureIosCompletion(
     deviceId,
     profileId: client.authenticatedUserProfile?.profileId,
     peerKey: client.internal?.openclawIdPrincipal?.peerKey,
-    currentVersion: () => versions.get(deviceId),
+    currentVersion: () => (versions.get(deviceId) === consent ? consent.version : undefined),
     claim: () => {
       if (claimed) {
         return false;

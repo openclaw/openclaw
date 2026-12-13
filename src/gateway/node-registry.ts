@@ -142,8 +142,13 @@ export type NodeRegistryOptions = {
   persistHostStats?: PersistNodeHostStats;
 };
 
+export type CompletionPushConsent = {
+  readonly destinationHash: string;
+  version: number;
+};
+
 export class NodeRegistry {
-  readonly agentFinishedPushVersions = new Map<string, number>();
+  readonly agentFinishedPushVersions = new Map<string, CompletionPushConsent>();
   private nodesById = new Map<string, PairingBoundNodeSession>();
   private nodesByConn = new Map<string, string>();
   private eventTransportsByConn = new Map<string, NodeEventTransport>();
