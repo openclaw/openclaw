@@ -593,8 +593,11 @@ export async function startFaceTimeTalkDriver(params: {
       providerReady = true;
     } catch (error) {
       const normalized = error instanceof Error ? error : new Error(String(error));
-      await suspendMedia(params.signal?.aborted || stopped ? "startup-aborted" : "connect-failed");
+      const suspended = suspendMedia(
+        params.signal?.aborted || stopped ? "startup-aborted" : "connect-failed",
+      );
       const safeToClose = stopped || (await reportFailure(normalized));
+      await suspended;
       if (safeToClose) {
         await close(params.signal?.aborted || stopped ? "startup-aborted" : "connect-failed");
       }

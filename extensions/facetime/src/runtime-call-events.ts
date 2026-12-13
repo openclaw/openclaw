@@ -166,6 +166,13 @@ export function createFaceTimeCallEventHandler(params: {
             { ref: false },
           )
         : true;
+      if (
+        call.lifecycleAbort.signal.aborted ||
+        params.calls.active !== call ||
+        call.carrierHangupPending
+      ) {
+        throw new Error("FaceTime call closed before answer");
+      }
       if (!providerReady && call.talk?.mediaUnavailable()) {
         await params.callControl.attemptCarrierHangup(call, "provider-failed-before-answer");
         return;
@@ -174,13 +181,6 @@ export function createFaceTimeCallEventHandler(params: {
         params.logger.info(
           "[facetime] answering muted while the realtime provider is still connecting",
         );
-      }
-      if (
-        call.lifecycleAbort.signal.aborted ||
-        params.calls.active !== call ||
-        call.carrierHangupPending
-      ) {
-        throw new Error("FaceTime call closed before answer");
       }
       if (
         call.phase !== "ringing" ||
