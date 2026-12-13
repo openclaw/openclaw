@@ -18,10 +18,16 @@ export function shouldPrecompressControlUiAsset(file: string, bytes: number, boo
   return bytes >= (isControlUiChatLocalePreloadAsset(file) ? 16 : 128) * 1024;
 }
 
-const pluginDistribution =
-  /(\{pluginId:["'`]([^"'`]+)["'`],(?:revision:["'`]([a-f0-9]{64})["'`],bundledDistribution:\{[^{}]*\},)?entry:)([^{}:]+,styles:\[[^{}:\]]*\])(?=,(?:imports|settingsViews):)/gu;
+const literal = /["'`][^"'`{}]+["'`]/u.source;
+const assetValue = String.raw`(?:${literal}|new URL\(${literal},import\.meta\.url\)\.href)`;
+const pluginDistribution = new RegExp(
+  /(\{pluginId:["'`]([^"'`]+)["'`],(?:revision:["'`]([a-f0-9]{64})["'`],bundledDistribution:\{[^{}]*\},)?entry:)/u
+    .source +
+    String.raw`(${assetValue},styles:\[(?:${assetValue}(?:,${assetValue})*)?\])(?=,(?:imports|settingsViews):)`,
+  "gu",
+);
 const pluginAsset =
-  /(["'`](?:\/(?:[^/"'`?#]+\/)*assets\/)?plugins\/([\w.%~-]+)\/)([a-f0-9]{64})(?=\/[\w./-]+\.(?:m?js|css)["'`])/gu;
+  /(["'`](?:(?:(?:https?:)?\/\/[^/"'`?#]+)?\/(?:[^/"'`?#]+\/)*assets\/)?plugins\/([\w.%~-]+)\/)([a-f0-9]{64})(?=\/[\w./-]+\.(?:m?js|css)["'`])/gu;
 const normalizedRevision = "0".repeat(64);
 
 function normalizePluginDistribution(

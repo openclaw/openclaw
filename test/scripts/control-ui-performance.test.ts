@@ -312,7 +312,7 @@ describe("Control UI performance budgets", () => {
         `const p={pluginId:"example",revision:"${revision}",bundledDistribution:{packageName:"demo",packageVersion:"1"},entry:"${root}/index.mjs",styles:["${root}/style.css"],imports:[]};${extra}`,
       ).startup.js;
     };
-    for (const prefix of ["", "/assets/", "/openclaw/assets/"]) {
+    for (const prefix of ["", "/assets/", "/openclaw/assets/", "https://cdn.example/assets/"]) {
       const original = plugin(prefix, "a".repeat(64));
       const revised = plugin(prefix, digest);
       expect(revised.gzipBytes).toBe(original.gzipBytes);
@@ -324,6 +324,7 @@ describe("Control UI performance budgets", () => {
       `const text="plugins/manual/${digest}/data.json";`,
       `const text="plugins/example/${digest}/index.mjs";`,
       `const doc={pluginId:"manual",entry:"x",help:"plugins/manual/${digest}/help.js",styles:[],settingsViews:[]};`,
+      `const doc={pluginId:"manual",entry:formatExample("plugins/manual/${digest}/index.mjs"),styles:[],settingsViews:[]};`,
     ]) {
       const ordinary = (value: string) => plugin("", digest, value).gzipBytes;
       expect(ordinary(extra)).toBeGreaterThan(ordinary(extra.replace(digest, "0".repeat(64))));
