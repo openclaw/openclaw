@@ -2153,7 +2153,11 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     totalTokens: 0,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
-  const missed = (messages: Array<Record<string, unknown>>, occupiedTokens?: number) => {
+  const missed = (
+    messages: Array<Record<string, unknown>>,
+    occupiedTokens?: number,
+    availableCommands: Array<{ name: string }> = [],
+  ) => {
     const lastRequestId = "synced-user:acp:prev";
     const synced = occupiedTokens
       ? [
@@ -2206,11 +2210,12 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     });
     streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
     return Object.assign(makeRuntime(), {
-      getStatus: vi.fn(async () => ({ lastRequestId, availableCommands: [] })),
+      getStatus: vi.fn(async () => ({ lastRequestId, availableCommands })),
     });
   };
-  const sent = () => {
-    const text = streamMock.consume.mock.calls[0]?.[0]?.turn.text;
+  const tokens = (text: string) => estimateTokens({ role: "user", content: text, timestamp: 0 });
+  const sent = (index = 0) => {
+    const text = streamMock.consume.mock.calls[index]?.[0]?.turn.text;
     assert(typeof text === "string", "The prompt must reach the ACP boundary");
     return text;
   };
@@ -2335,9 +2340,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     const runtime = missed(largeMissedHistory, 12_000);
     await runAttempt(makeInput({ contextTokenBudget: 16_000 }), runtime);
     const text = sent();
-    expect(estimateTokens({ role: "user", content: text, timestamp: 0 })).toBeLessThanOrEqual(
-      4_000,
-    );
+    expect(tokens(text)).toBeLessThanOrEqual(4_000);
     expect(text).toContain("NEWEST-TURN");
   });
 
@@ -2347,9 +2350,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     ]);
     await runAttempt(makeInput({ contextTokenBudget: 16_000 }), runtime);
     const text = sent();
-    expect(estimateTokens({ role: "user", content: text, timestamp: 0 })).toBeLessThanOrEqual(
-      16_000,
-    );
+    expect(tokens(text)).toBeLessThanOrEqual(16_000);
     expect(text).toContain("CJK-NEWEST");
     expect(text).not.toMatch(brokenText);
   });
@@ -2369,5 +2370,50 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40_000);
     expect(text).toContain("[Earlier attachment contents omitted to fit the model context]");
     expect(text).toContain("NEWEST-TURN");
+  });
+
+  it("keeps a dense newest turn when sparser history ahead of it is dropped", async () => {
+    let dense = "CJK-MIXED-NEWEST";
+    while (tokens(dense) < 14_500) {
+      dense = `中文内容${dense}`;
+    }
+    const runtime = missed([
+      { role: "user", content: `MIXED-OLDEST ${"plain words ".repeat(20_000)}`, timestamp: 10 },
+      { role: "user", content: dense, timestamp: 11 },
+    ]);
+    await runAttempt(makeInput({ contextTokenBudget: 16_000 }), runtime);
+    const text = sent();
+    expect(tokens(text)).toBeLessThanOrEqual(16_000);
+    expect(text).toContain(omitted);
+    expect(text).toContain(dense);
+    expect(text).not.toContain("MIXED-OLDEST");
+  });
+
+  it("keeps the measured occupancy when the agent only accepts a compaction", async () => {
+    const runtime = missed(largeMissedHistory, 12_000, [{ name: "compact" }]);
+    const prepareContextMedia = vi.fn(async () => ({ images: [] }));
+    const input = makeInput({ contextTokenBudget: 16_000, timeoutMs: 5_001 });
+    input.hostCapabilities = { ...input.hostCapabilities, prepareContextMedia };
+    await runAttempt(input, runtime);
+    expect(sent(0)).toBe("/compact");
+    const text = sent(1);
+    expect(tokens(text)).toBeLessThanOrEqual(4_000);
+    expect(text).toContain("NEWEST-TURN");
+    expect(prepareContextMedia).toHaveBeenCalledTimes(4);
+  });
+
+  it("charges restored attachment text against the remaining tokens", async () => {
+    const runtime = missed([{ role: "user", content: "short missed turn", timestamp: 10 }], 12_000);
+    const input = makeInput({ contextTokenBudget: 16_000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async () => ({ text: "附件内容".repeat(1_250), images: [] }),
+    };
+    await runAttempt(input, runtime);
+    const text = sent();
+    expect(tokens(text)).toBeLessThanOrEqual(4_000);
+    expect(text).not.toContain("附件内容");
+    expect(text).toContain("[Earlier attachment contents omitted to fit the model context]");
+    expect(text).toContain("short missed turn");
   });
 });
