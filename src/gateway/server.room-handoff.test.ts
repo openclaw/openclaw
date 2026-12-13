@@ -169,8 +169,8 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     message: question,
   });
   await markConversationDeliverySent(scope, operationId, "ordinary");
-  const pending = createDeferred<void>();
-  const finish = createDeferred<void>();
+  const pending = createDeferred();
+  const finish = createDeferred();
   let targetRunId: string | undefined;
   agentCommandMock.mockReset();
   agentCommandMock.mockImplementationOnce(async (input) => {
