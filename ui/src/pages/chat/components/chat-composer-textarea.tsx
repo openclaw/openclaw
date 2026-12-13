@@ -43,11 +43,22 @@ export function renderComposerTextarea(
         })?.value ?? draft)
       : draft;
   });
-  const valueRef = liveValue(() => {
-    const next = value();
-    // The native IME preview owns the field until composition commits.
-    return ownerState.composerComposing && element ? element.value : next;
-  }, syncComposerInput);
+  const valueRef = liveValue<HTMLTextAreaElement>(
+    () => {
+      const next = value();
+      // The native IME preview owns the field until composition commits.
+      return ownerState.composerComposing && element
+        ? element.value
+        : (ownerState.sidebarInput?.value() ?? next);
+    },
+    (field) => {
+      // Editor transactions can publish input without a native beforeinput.
+      if (field === ownerState.composerTextarea) {
+        ownerState.sidebarInput?.rememberBaseline();
+      }
+      syncComposerInput(field);
+    },
+  );
   const editorRef = createReferenceComposerBinding(
     () => composer.getMentions?.() ?? composer.mentions ?? [],
     ownerState.mentionMenu.selectedAvatarUrls,
@@ -58,6 +69,7 @@ export function renderComposerTextarea(
     ownerState.textareaRef?.(node);
     return () => {
       if (ownerState.composerTextarea === node) {
+        ownerState.sidebarInput?.cancelComposition();
         ownerState.composerComposing = false;
         ownerState.textareaRef?.();
       }
@@ -131,6 +143,7 @@ export function renderComposerTextarea(
             return;
           }
           event.currentTarget.setAttribute("data-composing", "");
+          context().state.sidebarInput?.startComposition();
           context().dismissPrediction();
           context().state.mentionMenu.close();
           context().state.emojiMenu.close();

@@ -292,11 +292,15 @@ export function createChatComposerContext(
   };
 
   const submitDraft = (
-    draft: string,
+    suppliedDraft: string | undefined,
     submissionAction?: Event,
     followUpModeOverride?: ChatFollowUpMode,
   ): boolean => {
-    if (state.composerDraftScope !== draftScope || !canSubmitDraft(draft)) {
+    if (state.sidebarInput || state.composerDraftScope !== draftScope) {
+      return false;
+    }
+    const draft = suppliedDraft ?? state.composerTextarea?.value ?? props.draft;
+    if (!canSubmitDraft(draft)) {
       return false;
     }
     state.composerComposing = false;
@@ -405,6 +409,7 @@ export function createChatComposerContext(
       inputType: event.inputType,
     };
     if (!state.composerComposing && !event.isComposing) {
+      state.sidebarInput?.rememberBaseline();
       markComposerInputIntent(state, composerDraftKey(props));
       state.emojiMenu.complete(event, canCompose);
     }
@@ -418,6 +423,9 @@ export function createChatComposerContext(
     const hasInputIntent = consumeComposerInputIntent(state, draftKey);
     if (state.composerComposing || event.isComposing) {
       interaction.setComposition({ key: draftKey, value: target.value });
+      return;
+    }
+    if (state.sidebarInput?.capture(target)) {
       return;
     }
     interaction.setComposition(null);
@@ -468,9 +476,13 @@ export function createChatComposerContext(
     }
     recordCompositionEnd(event);
     state.composerComposing = false;
-    interaction.setComposition(null);
     // SAFETY: The identity check above requires the current composer textarea.
-    syncComposerValue(event.target as HTMLTextAreaElement);
+    const target = event.target as HTMLTextAreaElement;
+    const captured = state.sidebarInput?.capture(target);
+    interaction.setComposition(null);
+    if (!captured) {
+      syncComposerValue(target);
+    }
   };
   const handleBlur = (event: FocusEvent) => {
     if (event.target !== state.composerTextarea) {
@@ -483,10 +495,11 @@ export function createChatComposerContext(
     // A dropped compositionend (detach/blur mid-IME) must not wedge the
     // composing flag: it persists across renders and kills Enter-send,
     // history keys, and command menus until the Send button resets it.
+    state.sidebarInput?.cancelComposition();
     state.composerComposing = false;
     interaction.setComposition(null);
     // Dictation owns the read-only preview; blur must not commit discarded speech.
-    if (!state.dictation?.locksComposer) {
+    if (!state.sidebarInput && !state.dictation?.locksComposer) {
       const normalizedDraft = normalizeChatComposerDraft(target.value);
       if (target.value !== normalizedDraft) {
         target.value = normalizedDraft;
@@ -585,7 +598,7 @@ export function createChatComposerContext(
     voiceVideoEnabled: Boolean(props.realtimeTalkVideoStream),
     voiceVideoPending: props.realtimeTalkVideoPending,
     onAbort: onStop,
-    onSend: (event?: Event) => submitDraft(state.composerTextarea?.value ?? props.draft, event),
+    onSend: (event?: Event) => submitDraft(undefined, event),
     onToggleVoice: props.onToggleRealtimeTalk ? toggleRealtimeTalk : undefined,
     onToggleCamera: props.onToggleRealtimeCamera,
     microphonePicker,

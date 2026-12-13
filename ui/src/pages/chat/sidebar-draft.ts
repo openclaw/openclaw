@@ -1,0 +1,241 @@
+import { readOfflineStorageScope } from "../../app/boot-record.ts";
+import type { ApplicationContext } from "../../app/context.ts";
+import { selectComposerInput, syncComposerInput } from "../../lib/composer-input.ts";
+import { listen } from "../../lib/reactive/listener.ts";
+import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import type { ChatComposerState } from "./components/chat-composer-types.ts";
+
+export type SidebarBinding = { draft: SidebarDraft; flush: () => void };
+
+export type SidebarInsertion = (
+  prefix: string,
+  edit?: { original: string; value: string },
+) => number | undefined;
+
+type Selection = Pick<
+  HTMLTextAreaElement,
+  "selectionStart" | "selectionEnd" | "selectionDirection"
+>;
+
+function selection(input: HTMLTextAreaElement, offset = 0): Selection {
+  return {
+    selectionStart: input.selectionStart + offset,
+    selectionEnd: input.selectionEnd + offset,
+    selectionDirection: input.selectionDirection,
+  };
+}
+
+/** A dropped compositionend on blur or retirement cancels only the marked text. */
+function sidebarComposition(input: HTMLTextAreaElement) {
+  let pending: Promise<void> | undefined;
+  let finish: ((cancel: boolean) => void) | undefined;
+  function start() {
+    if (pending) {
+      return;
+    }
+    const { value, selectionStart, selectionEnd, selectionDirection } = input;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    pending = promise;
+    finish = (cancel) => {
+      finish = undefined;
+      pending = undefined;
+      if (cancel) {
+        input.value = value;
+        input.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+        syncComposerInput(input);
+      }
+      resolve();
+    };
+  }
+  return {
+    get pending() {
+      return pending;
+    },
+    start,
+    commit: () => finish?.(false),
+    cancel: () => finish?.(true),
+  };
+}
+
+/** Only the temporary textarea has no composer lifecycle of its own. */
+export function watchSidebarComposition(input: HTMLTextAreaElement) {
+  const composition = sidebarComposition(input);
+  const start = listen(input, "compositionstart", composition.start);
+  const end = listen(input, "compositionend", composition.commit);
+  const blur = listen(input, "blur", composition.cancel);
+  return {
+    get pending() {
+      return composition.pending;
+    },
+    stop() {
+      start();
+      end();
+      blur();
+      composition.cancel();
+    },
+  };
+}
+
+/** A sidebar click owns edits, not a second persisted draft. Only an admitted
+ * pane can supply the saved contents, attachment version and write revision. */
+export class SidebarDraft {
+  private readonly current: () => boolean;
+  private prefix = "";
+  private caret?: Selection;
+  private direct?: { initial: string; value: string; caret: Selection };
+  private composition?: ReturnType<typeof sidebarComposition>;
+  private stop?: () => void;
+
+  constructor(
+    readonly paneId: string,
+    readonly sessionKey: string,
+    readonly agentId: string | undefined,
+    context: () => ApplicationContext | undefined,
+  ) {
+    const owner = context();
+    const { client, hello } = owner?.gateway.snapshot ?? {};
+    const recovery = readOfflineStorageScope({ client });
+    this.current = () =>
+      context() === owner &&
+      owner?.gateway.snapshot.client === client &&
+      owner?.gateway.snapshot.hello === hello &&
+      readOfflineStorageScope({ client }) === recovery;
+  }
+
+  matches(paneId: string, key: string, agentId?: string): boolean {
+    return (
+      this.paneId === paneId &&
+      this.agentId === agentId &&
+      areUiSessionKeysEquivalent(this.sessionKey, key) &&
+      this.current()
+    );
+  }
+
+  get bound(): boolean {
+    return Boolean(this.stop);
+  }
+
+  get composing() {
+    return this.composition?.pending;
+  }
+
+  get edited(): boolean {
+    return Boolean(this.prefix || this.direct);
+  }
+
+  isCurrent(): boolean {
+    return this.current();
+  }
+
+  append(field: HTMLTextAreaElement): void {
+    if (this.direct) {
+      const { value, caret } = this.direct;
+      const start = caret.selectionStart;
+      this.direct.value = value.slice(0, start) + field.value + value.slice(caret.selectionEnd);
+      this.direct.caret = selection(field, start);
+      return;
+    }
+    this.caret = selection(field, this.prefix.length);
+    this.prefix += field.value;
+  }
+
+  /** Keep one editable result across suspension. Never persist a provisional
+   * input event: that would invalidate the durable read, including its files. */
+  bind(
+    composer: Pick<ChatComposerState, "composerTextarea" | "sidebarInput">,
+    flush: () => void,
+    committed?: () => string,
+  ): void {
+    const input = composer.composerTextarea;
+    if (!input) {
+      return;
+    }
+    let initial = this.direct?.initial ?? input.value;
+    if (this.direct) {
+      const { value, caret } = this.direct;
+      input.value = value;
+      selectComposerInput(
+        input,
+        caret.selectionStart,
+        caret.selectionEnd,
+        caret.selectionDirection,
+      );
+    }
+    const composition = sidebarComposition(input);
+    this.composition = composition;
+    // Tab hydration can paint after bind. Snapshot what the user actually
+    // edits, then keep that baseline across later input and rebindings.
+    const rememberBaseline = () => {
+      if (!this.direct && !composition.pending) {
+        initial = input.value;
+      }
+    };
+    const binding = {
+      value: () => this.direct?.value,
+      rememberBaseline,
+      startComposition: () => {
+        rememberBaseline();
+        composition.start();
+      },
+      cancelComposition: composition.cancel,
+      capture: (target: HTMLTextAreaElement) => {
+        if (target !== input || !this.current()) {
+          this.unbind();
+          return false;
+        }
+        flush();
+        this.direct = { initial, value: input.value, caret: selection(input) };
+        composition.commit();
+        return true;
+      },
+    };
+    composer.sidebarInput = binding;
+    this.stop = () => {
+      if (composer.sidebarInput === binding) {
+        composer.sidebarInput = undefined;
+        if (this.direct && input.value === this.direct.value) {
+          this.direct.caret = selection(input);
+          input.value = committed?.() ?? initial;
+          syncComposerInput(input);
+        }
+      }
+    };
+  }
+
+  unbind(): void {
+    this.composition?.cancel();
+    this.composition = undefined;
+    this.stop?.();
+    this.stop = undefined;
+  }
+
+  apply(insert: SidebarInsertion): Selection | undefined {
+    const edit =
+      this.direct && this.direct.initial !== this.direct.value
+        ? { original: this.direct.initial, value: this.direct.value }
+        : undefined;
+    const caret = edit ? this.direct?.caret : this.caret;
+    if (!this.current() || this.composing) {
+      return undefined;
+    }
+    if (!caret || (!this.prefix && !edit)) {
+      this.direct = undefined;
+      return undefined;
+    }
+    // Only the owner knows whether the original tab text is still present.
+    // A common UTF-16 prefix can end halfway through a surrogate pair.
+    const offset = insert(this.prefix, edit);
+    if (offset === undefined) {
+      return undefined;
+    }
+    const base = offset + (edit ? this.prefix.length : 0);
+    this.prefix = "";
+    this.direct = undefined;
+    this.caret = undefined;
+    return {
+      selectionStart: base + caret.selectionStart,
+      selectionEnd: base + caret.selectionEnd,
+      selectionDirection: caret.selectionDirection,
+    };
+  }
+}

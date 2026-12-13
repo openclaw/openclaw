@@ -1,5 +1,6 @@
 import { onCleanup } from "solid-js";
 import { useApplication } from "../../lib/reactive/context.ts";
+import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { registerChatPane } from "./chat-pane-elements.ts";
@@ -12,6 +13,11 @@ import { ChatPaneRuntime } from "./chat-pane-render.ts";
 import { createChatPaneView } from "./chat-pane-runtime-view.tsx";
 import type { ChatPaneInputChanges } from "./chat-pane-state-owner.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
+import {
+  captureChatComposerOwner,
+  isChatComposerOwnerCurrent,
+} from "./composer-persistence-state.ts";
+import type { SidebarBinding, SidebarInsertion } from "./sidebar-draft.ts";
 
 export type { ChatPaneProps } from "./chat-pane-inputs.ts";
 type PaneMethods = Pick<
@@ -22,7 +28,10 @@ type PaneMethods = Pick<
   | "captureNavigationFace"
   | "focusComposerInput"
   | "stageSelectionComment"
-> & { startRealtimeTalk(playback: GatewaySpeechPlayback): void };
+> & {
+  startRealtimeTalk(playback: GatewaySpeechPlayback): void;
+  captureDraftInsertion(pending?: SidebarBinding): SidebarInsertion | undefined;
+};
 export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
   Pick<
     ChatPaneRuntime,
@@ -35,6 +44,7 @@ export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
     | "composerReady"
   > & {
     readonly composerElement: HTMLTextAreaElement | null;
+    readonly composerRestoring: Promise<void>;
     readonly headerElement: HTMLElement | null;
   };
 const runtimes = new WeakMap<HTMLElement, ChatPaneRuntime>();
@@ -91,6 +101,10 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       Object.defineProperty(element, key, { configurable: true, get: () => runtime[key] });
     }
     Object.defineProperties(element, {
+      composerRestoring: {
+        configurable: true,
+        get: () => runtime.chatState.composerPersistence.restoring,
+      },
       composerElement: {
         configurable: true,
         get: () => getChatComposerState(runtime.presentationId).composerTextarea,
@@ -124,6 +138,56 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       void runtime.awaitDomCommit();
     },
     methods: {
+      captureDraftInsertion: (host, pending) => {
+        const runtime = runtimes.get(host);
+        const state = runtime?.state;
+        if (
+          !runtime ||
+          !state ||
+          !areUiSessionKeysEquivalent(state.sessionKey, runtime.sessionKey)
+        ) {
+          return undefined;
+        }
+        pending?.draft.bind(
+          getChatComposerState(runtime.presentationId),
+          pending.flush,
+          () => state.chatMessage,
+        );
+        const owner = captureChatComposerOwner(state);
+        const custody = state.captureComposerRecoveryOwner?.();
+        const persistence = runtime.chatState.composerPersistence;
+        const restoring = persistence.restoring;
+        const key = state.sessionKey;
+        // A parked pane has no fresh DOM frame. Merge into its restored draft,
+        // never into its stale textarea or a replacement session's state.
+        return (prefix: string, edit?: Parameters<SidebarInsertion>[1]) => {
+          if (
+            runtimes.get(host) !== runtime ||
+            runtime.state !== state ||
+            !persistence.active ||
+            persistence.restoring !== restoring ||
+            (custody && custody.resolveOwner() !== state) ||
+            state.sessionKey !== key ||
+            !isChatComposerOwnerCurrent(state, owner)
+          ) {
+            return undefined;
+          }
+          const value = state.chatMessage;
+          // Replace only a known, nonempty tab prefix. Otherwise keep the
+          // recovered draft intact and append the complete provisional text.
+          const original = edit?.original ?? "";
+          const replace = original.length > 0 && value.startsWith(original);
+          const text = prefix + (edit?.value ?? "");
+          if (original && value === text) {
+            return 0;
+          }
+          const start = replace ? 0 : value.length;
+          const draft = replace ? text + value.slice(original.length) : value + text;
+          state.handleChatDraftChange(draft);
+          persistence.persistNow();
+          return start;
+        };
+      },
       prepareForEviction: (host) => runtimes.get(host)?.prepareForEviction(),
       discardStagedAttachments: (host) => runtimes.get(host)?.discardStagedAttachments(),
       resumeStagedAttachments: (host) => runtimes.get(host)?.resumeStagedAttachments(),

@@ -298,6 +298,14 @@ export type ChatComposerState = {
   restoreComposerFocus: boolean;
   composerInput: HTMLElement | null;
   composerTextarea: HTMLTextAreaElement | null;
+  // Until recovery settles, native edits belong to the admitted sidebar route.
+  sidebarInput?: {
+    value: () => string | undefined;
+    rememberBaseline: () => void;
+    capture: (target: HTMLTextAreaElement) => boolean;
+    startComposition: () => void;
+    cancelComposition: () => void;
+  };
   composerContext: HTMLElement | null;
   microphonePicker: ComposerMicrophoneOwner | null;
   // Stable refs keep layout observers attached across frame updates.

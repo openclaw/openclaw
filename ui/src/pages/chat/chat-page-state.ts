@@ -168,14 +168,17 @@ export function createChatPageState(
   }
 
   function updated(presentationChanged: boolean, renderedSnapshot: ChatPageSnapshot | null) {
+    retainedSessions.reconcileScope();
     prefetch();
     // Cancelling retained previews republishes pane state; suspend only on a hiding edge.
-    if (wasConversationPresented && !conversationPresented()) {
+    const visible = conversationPresented();
+    const resumed = !wasConversationPresented && visible;
+    if (wasConversationPresented && !visible) {
       retainedSessions.suspend();
       sessionDrop.clear();
     }
-    wasConversationPresented = conversationPresented();
-    if (!conversationPresented() || pendingCreate()) {
+    wasConversationPresented = visible;
+    if (!visible || pendingCreate()) {
       closeFocus.clear();
       viewerPresence.clear();
       return;
@@ -230,7 +233,9 @@ export function createChatPageState(
         syncRouteToActivePane();
       }
       syncRouteBindings();
-      retainedSessions.settleRoute();
+      retainedSessions.settleRoute(data);
+    } else if (data && resumed) {
+      retainedSessions.settleRoute(data);
     }
     // A route publication can be newer than the rendered frame.
     if (data && routeHandoffRendered && renderedSnapshot?.options.pane.data === data) {

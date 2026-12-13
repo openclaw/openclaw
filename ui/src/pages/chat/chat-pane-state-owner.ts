@@ -157,7 +157,8 @@ export abstract class ChatPaneStateOwner {
       // Publish before the browser suspends animation frames; the hidden view stays parked.
       chatRunPresentation(state).publish();
     }
-    const liveDraft = getChatComposerState(this.presentationId).composerTextarea?.value;
+    const composer = getChatComposerState(this.presentationId);
+    const liveDraft = composer.sidebarInput ? undefined : composer.composerTextarea?.value;
     const draftChanged = liveDraft !== undefined && liveDraft !== state.chatMessage;
     if (draftChanged) {
       // Page suspension can interrupt IME before compositionend; commit the

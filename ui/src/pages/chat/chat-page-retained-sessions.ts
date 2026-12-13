@@ -1,12 +1,16 @@
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { readDeletedSessionStartup } from "../../app/deleted-session-startup.ts";
+import { normalizeChatSendShortcut } from "../../app/settings.ts";
 import { hasModalSurface } from "../../components/overlay-registry.ts";
+import { keepMobileReturnNative } from "../../lib/browser-platform.ts";
 import {
+  composerInputHasFocus,
   focusComposerInput,
   readComposerEditor,
   selectComposerInput,
 } from "../../lib/composer-input.ts";
+import { isComposingKeyboardEvent, recordCompositionEnd } from "../../lib/ime.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import {
   SESSION_NAVIGATION_INTENT_EVENT,
@@ -16,6 +20,7 @@ import {
   areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
 } from "../../lib/sessions/session-key.ts";
+import { CHAT_ROUTE_READY_EVENT } from "./chat-history-events.ts";
 import { chatPanesWithin } from "./chat-pane-elements.ts";
 import type { ChatPaneElement } from "./chat-pane-elements.ts";
 import {
@@ -23,6 +28,8 @@ import {
   clearPaneSessionHandoffs,
   focusChatComposerFromKeydown,
 } from "./chat-pane-shared.ts";
+import type { SessionChatRouteData } from "./session-route-data.ts";
+import { SidebarDraft, watchSidebarComposition } from "./sidebar-draft.ts";
 import type { ChatSplitLayout, ChatSplitPane } from "./split-layout-types.ts";
 import { findPane, visiblePanesOf } from "./split-layout.ts";
 
@@ -30,6 +37,13 @@ export const QUEUED_EDIT_RETENTION_CHANGE_EVENT = "openclaw:queued-edit-retentio
 
 const RETAINED_SESSIONS_PER_PANE = 3;
 const SESSION_NAVIGATION_PREVIEW_TIMEOUT_MS = 5_000;
+
+type CapturedTyping = {
+  draft: HTMLTextAreaElement;
+  focused: boolean;
+  sameScope: () => boolean;
+  applyRetained: () => void;
+};
 
 type RetentionBindings = {
   context: () => ApplicationContext | undefined;
@@ -46,10 +60,22 @@ export class ChatPageRetainedSessions {
   private readonly sessionsByPane = new Map<string, Map<string, number>>();
   private readonly unbound = new Set<string>();
   private pendingAtFocus = new WeakSet<AbortController>();
-  private preview: (SessionNavigationIntent & { href: string; paneId: string }) | null = null;
+  private preview: {
+    sessionKey: string;
+    agentId?: string;
+    href: string;
+    paneId: string;
+    token: symbol;
+    committedHref?: string;
+    draft?: SidebarDraft;
+  } | null = null;
+  private stopReady?: () => void;
+  private stopScope?: () => void;
   private previewFrame: number | undefined;
   private previewTimer: number | undefined;
-  private finishTyping?: () => (() => void) | undefined;
+  private finishTyping?: () => CapturedTyping | undefined;
+  private captureComposition?: ReturnType<typeof watchSidebarComposition>;
+  private readonly parked = new Map<SidebarDraft, symbol>();
   private stopEvents: (() => void)[] = [];
 
   constructor(
@@ -119,6 +145,7 @@ export class ChatPageRetainedSessions {
     // Pane disconnects stage their scoped composer packages for a later chat
     // remount. Only an explicit pane/session close is terminal.
     this.sessionsByPane.clear();
+    this.parked.clear();
     this.unbound.clear();
     this.pendingAtFocus = new WeakSet();
     this.stopEvents.splice(0).forEach((stop) => stop());
@@ -132,55 +159,291 @@ export class ChatPageRetainedSessions {
   private readonly refreshRetention = () => this.publish();
 
   suspend(): void {
+    // A hide can arrive after both the URL and presentation have changed.
+    // Only a successful commit grants custody. Back and close cancel separately.
+    const preview = this.preview;
+    if (preview?.committedHref && preview.draft?.isCurrent()) {
+      this.flushCapture(preview.draft);
+      // A bound editor still needs protection on return even if its first
+      // edit arrives only after resuming, before the pending read finishes.
+      if (preview.draft.bound || preview.draft.edited) {
+        this.parked.set(preview.draft, preview.token);
+      }
+    }
     this.cancelPreview();
+    this.pruneParked();
   }
 
-  settleRoute(): void {
-    if (this.preview) {
-      const apply = this.finishTyping?.();
+  readonly reconcileScope = () => {
+    if (this.preview?.draft?.isCurrent() === false) {
+      this.cancelPreview();
+    }
+  };
+
+  private pruneParked(): void {
+    for (const entry of this.parked.keys()) {
+      if (!entry.isCurrent()) {
+        this.parked.delete(entry);
+      }
+    }
+  }
+
+  settleRoute(data: SessionChatRouteData): void {
+    this.reconcileScope();
+    this.pruneParked();
+    // A normal return from another page has no sidebar intent to replay.
+    if (!this.preview && this.parked.size && (data.face ?? "chat") === "chat") {
+      const paneId = this.bindings.layout().activePaneId;
+      const draft = [...this.parked.keys()].find((entry) =>
+        entry.matches(paneId, data.sessionKey, data.agentId),
+      );
+      if (draft && this.ownsDraft(draft)) {
+        this.parked.delete(draft);
+        this.preview = {
+          paneId,
+          sessionKey: data.sessionKey,
+          agentId: data.agentId,
+          token: Symbol("sidebar-draft"),
+          committedHref: window.location.href,
+          href: window.location.href,
+          draft,
+        };
+        this.finishTyping = this.captureTyping(paneId, data.sessionKey);
+      }
+    }
+    const preview = this.preview;
+    if (!preview) {
+      return;
+    }
+    const { paneId, sessionKey } = preview;
+    if (
+      (data.face ?? "chat") !== "chat" ||
+      (isUiGlobalSessionKey(sessionKey) && preview.agentId !== data.agentId) ||
+      !areUiSessionKeysEquivalent(data.sessionKey, sessionKey)
+    ) {
+      this.cancelPreview();
+      return;
+    }
+    if (!preview.draft) {
+      const pending = this.captureComposition?.pending;
+      if (pending) {
+        // The route settled; the visual timeout must not interrupt the IME.
+        window.clearTimeout(this.previewTimer);
+        this.previewTimer = undefined;
+        void pending.then(() => {
+          if (this.preview === preview) {
+            this.settleRoute(data);
+          }
+        });
+        return;
+      }
+      const typing = this.finishTyping?.();
       this.finishTyping = undefined;
       this.cancelPreview();
-      apply?.();
+      typing?.applyRetained();
+      return;
     }
+    const draft = preview.draft;
+    if (draft.bound) {
+      return;
+    }
+    const ready = async () => {
+      const pane = this.findPane(paneId, sessionKey);
+      const input = pane?.composerElement;
+      if (!pane?.presented || !input) {
+        return;
+      }
+      this.stopReady?.();
+      this.stopReady = undefined;
+      const insert = pane.captureDraftInsertion?.({
+        draft,
+        flush: () => this.flushCapture(draft),
+      });
+      if (!insert || !draft.isCurrent()) {
+        this.cancelPreview();
+        return;
+      }
+      try {
+        await pane.composerRestoring;
+        while (this.preview === preview) {
+          const pending = this.captureComposition?.pending ?? draft.composing;
+          if (!pending) {
+            break;
+          }
+          await pending;
+        }
+      } catch {
+        if (this.preview === preview) {
+          this.cancelPreview();
+        }
+        return;
+      }
+      const active = this.preview === preview;
+      if (!active && this.parked.get(draft) !== preview.token) {
+        return;
+      }
+      if (
+        !draft.isCurrent() ||
+        this.findPane(paneId, sessionKey) !== pane ||
+        pane.composerElement !== input ||
+        !input.isConnected ||
+        (pane.routeFace ?? "chat") !== "chat" ||
+        (active && (!this.ownsDraft(draft) || !pane.presented || input.disabled || input.readOnly))
+      ) {
+        if (active) {
+          this.cancelPreview();
+        }
+        return;
+      }
+      const direct = active && composerInputHasFocus(input);
+      const focused = active && this.flushCapture(draft);
+      draft.unbind();
+      const caret = draft.apply(insert);
+      if (!draft.edited) {
+        this.parked.delete(draft);
+      }
+      if (!active || this.preview !== preview) {
+        return;
+      }
+      if (!caret || (!focused && !direct)) {
+        this.cancelPreview();
+        return;
+      }
+      try {
+        await pane.updateComplete;
+      } catch {
+        if (this.preview === preview) {
+          this.cancelPreview();
+        }
+        return;
+      }
+      if (this.preview !== preview) {
+        return;
+      }
+      this.cancelPreview();
+      if (
+        !this.ownsDraft(draft) ||
+        !pane.presented ||
+        pane.composerElement !== input ||
+        !input.isConnected ||
+        hasModalSurface(document) ||
+        (direct ? !composerInputHasFocus(input) : document.activeElement !== document.body)
+      ) {
+        return;
+      }
+      if (!direct) {
+        focusComposerInput(input, { preventScroll: true });
+      }
+      selectComposerInput(
+        input,
+        caret.selectionStart,
+        caret.selectionEnd,
+        caret.selectionDirection,
+      );
+    };
+    this.stopReady?.();
+    this.stopReady = listen(this.host, CHAT_ROUTE_READY_EVENT, () => void ready());
+    void ready();
   }
 
-  private captureTyping(paneId: string, key: string) {
-    const pane = this.findPane(paneId, key);
-    const input = pane?.composerElement;
-    if (!pane || !input) {
+  private ownsDraft(draft: SidebarDraft): boolean {
+    const context = this.bindings.context();
+    return (
+      draft.isCurrent() &&
+      this.bindings.presented() &&
+      this.bindings.layout().activePaneId === draft.paneId &&
+      window.location.href === this.bindings.routeHref() &&
+      (!context || chatInputOwnerForContext(context).current === "page")
+    );
+  }
+
+  private flushCapture(draft: SidebarDraft): boolean {
+    const typing = this.finishTyping?.();
+    this.finishTyping = undefined;
+    if (!typing?.sameScope()) {
+      return false;
+    }
+    draft.append(typing.draft);
+    return typing.focused;
+  }
+
+  private captureTyping(paneId: string, key: string, retained?: ChatPaneElement) {
+    const original = retained?.composerElement;
+    if (retained && !original) {
       return undefined;
     }
+    const context = this.bindings.context();
+    const { client, hello } = context?.gateway.snapshot ?? {};
+    const sameScope = () =>
+      this.bindings.context() === context &&
+      context?.gateway.snapshot.client === client &&
+      context?.gateway.snapshot.hello === hello;
+    this.stopScope = context?.gateway.subscribe(() => {
+      if (!sameScope()) {
+        this.cancelPreview();
+      } else {
+        this.reconcileScope();
+      }
+    });
     const ownsInput = () => {
-      const context = this.bindings.context();
       return (
         this.bindings.presented() &&
         this.bindings.layout().activePaneId === paneId &&
+        sameScope() &&
         (!context || chatInputOwnerForContext(context).current === "page") &&
-        pane.composerElement === input &&
-        input.isConnected &&
-        !input.disabled &&
-        !input.readOnly
+        (!original ||
+          (retained?.composerElement === original &&
+            original.isConnected &&
+            !original.disabled &&
+            !original.readOnly))
       );
     };
     let field: HTMLTextAreaElement | undefined;
     let edited = false;
-    const { value, selectionStart: start, selectionEnd: end } = input;
+    const selection = original && {
+      value: original.value,
+      start: original.selectionStart,
+      end: original.selectionEnd,
+    };
     const stop = listen(
-      document,
+      retained ? document : window,
       "keydown",
       (event) => {
-        if (event.key.length !== 1 || !ownsInput()) {
+        if (field && event.target === field) {
+          if (
+            keepMobileReturnNative(event) ||
+            this.captureComposition?.pending ||
+            isComposingKeyboardEvent(event)
+          ) {
+            return;
+          }
+          if (event.key === "Enter" && !event.shiftKey) {
+            const shortcut = normalizeChatSendShortcut(context?.theme?.settings.chatSendShortcut);
+            if (shortcut === "enter" || event.metaKey || event.ctrlKey) {
+              event.preventDefault();
+            }
+            return;
+          }
+        }
+        if (event.key.length !== 1) {
+          return;
+        }
+        if (!ownsInput() || this.preview?.draft?.isCurrent() === false) {
+          this.cancelPreview();
           return;
         }
         if (!field) {
           field = document.createElement("textarea");
           field.tabIndex = -1;
-          field.ariaLabel = input.ariaLabel ?? input.placeholder;
+          field.ariaLabel = original?.ariaLabel ?? original?.placeholder ?? null;
           field.style.cssText = "position:fixed;opacity:0;pointer-events:none";
-          if (input.maxLength >= 0) {
-            field.maxLength = Math.max(0, input.maxLength - value.length + end - start);
+          if (original && original.maxLength >= 0 && selection) {
+            const { value, start, end } = selection;
+            field.maxLength = Math.max(0, original.maxLength - value.length + end - start);
           }
           this.host.append(field);
+          this.captureComposition = watchSidebarComposition(field);
+          listen(field, "compositionend", recordCompositionEnd);
           listen(
             field,
             "input",
@@ -196,24 +459,36 @@ export class ChatPageRetainedSessions {
     );
     return () => {
       stop();
+      this.captureComposition?.stop();
+      this.captureComposition = undefined;
       const draft = field;
       if (!draft) {
         return undefined;
       }
       const focused = document.activeElement === draft;
       draft.remove();
-      return () => {
+      if (!edited) {
+        return undefined;
+      }
+      const applyRetained = () => {
+        const pane = this.findPane(paneId, key);
+        const input = pane?.composerElement;
         if (
-          !edited ||
+          !retained ||
           this.preview ||
           !ownsInput() ||
-          !pane.presented ||
+          !pane?.presented ||
+          !input?.isConnected ||
+          input.disabled ||
+          input.readOnly ||
           (pane.routeFace ?? "chat") !== "chat" ||
-          input.value !== value ||
-          this.findPane(paneId, key) !== pane
+          pane !== retained ||
+          input.value !== selection?.value
         ) {
           return;
         }
+        const start = selection?.start ?? input.value.length;
+        const end = selection?.end ?? start;
         const editor = readComposerEditor(input);
         if (editor) {
           editor.replace(draft.value, start, end);
@@ -231,6 +506,7 @@ export class ChatPageRetainedSessions {
           );
         }
       };
+      return { draft, focused, sameScope, applyRetained };
     };
   }
 
@@ -333,6 +609,14 @@ export class ChatPageRetainedSessions {
   }
 
   discardPane(paneId: string): void {
+    if (this.preview?.paneId === paneId) {
+      this.cancelPreview();
+    }
+    for (const draft of this.parked.keys()) {
+      if (draft.paneId === paneId) {
+        this.parked.delete(draft);
+      }
+    }
     // Retire every mounted presentation before clearing its handoff so a delayed
     // disconnect cannot restage attachments under a later reused logical pane id.
     for (const pane of chatPanesWithin(this.host)) {
@@ -361,6 +645,11 @@ export class ChatPageRetainedSessions {
       return;
     }
     const deletedPane = this.findPane(paneId, sessionKey);
+    for (const draft of this.parked.keys()) {
+      if (draft.paneId === paneId && areUiSessionKeysEquivalent(draft.sessionKey, sessionKey)) {
+        this.parked.delete(draft);
+      }
+    }
     if (!preserveDraft) {
       deletedPane?.discardStagedAttachments?.();
     }
@@ -398,10 +687,8 @@ export class ChatPageRetainedSessions {
     if (!(event instanceof CustomEvent)) {
       return;
     }
-    // A committed preview can still be waiting for route data after history
-    // advances. New navigation retires it even when this page no longer owns
-    // the URL and cannot preview the replacement itself.
-    this.cancelPreview();
+    const committedHref = this.preview?.committedHref;
+    this.suspend();
     if (!this.bindings.presented()) {
       return;
     }
@@ -410,6 +697,7 @@ export class ChatPageRetainedSessions {
     const activePane = findPane(layout, layout.activePaneId)?.pane;
     if (
       window.location.href !== this.bindings.routeHref() &&
+      window.location.href !== committedHref &&
       (!activePane || !this.unbound.has(activePane.id))
     ) {
       return;
@@ -428,46 +716,83 @@ export class ChatPageRetainedSessions {
     const retainedKey = [...(this.sessionsByPane.get(activePane?.id ?? "")?.keys() ?? [])].find(
       (key) => areUiSessionKeysEquivalent(key, intent.sessionKey),
     );
-    if (
-      !activePane ||
-      !retainedKey ||
-      (this.findPane(activePane.id, retainedKey)?.routeFace ?? "chat") !== intent.face ||
-      areUiSessionKeysEquivalent(activePane.sessionKey, retainedKey)
-    ) {
+    if (!activePane || areUiSessionKeysEquivalent(activePane.sessionKey, intent.sessionKey)) {
       return;
     }
-    this.present(activePane.id, retainedKey, true);
-    // The route remains authoritative for semantic/global ownership. Both
-    // presentations stay inert until it settles; only visual ownership moves.
+    const pending = [...this.parked.keys()].find((entry) =>
+      entry.matches(activePane.id, intent.sessionKey, intent.agentId),
+    );
+    const retained =
+      retainedKey && !pending ? this.findPane(activePane.id, retainedKey) : undefined;
+    if ((retained?.routeFace ?? "chat") !== intent.face) {
+      return;
+    }
+    if (retainedKey && !pending) {
+      // The route remains authoritative for semantic/global ownership. Both
+      // presentations stay inert until it settles; only visual ownership moves.
+      this.present(activePane.id, retainedKey, true);
+    }
     const preview = {
-      ...intent,
+      agentId: intent.agentId,
       href: window.location.href,
       paneId: activePane.id,
-      sessionKey: retainedKey,
+      sessionKey: retainedKey ?? intent.sessionKey,
+      token: Symbol("sidebar-draft"),
+      draft:
+        pending ??
+        (!retainedKey
+          ? new SidebarDraft(
+              activePane.id,
+              intent.sessionKey,
+              intent.agentId,
+              this.bindings.context,
+            )
+          : undefined),
     };
     this.preview = preview;
-    if (preview.face === "chat") {
-      this.finishTyping = this.captureTyping(activePane.id, retainedKey);
+    if (intent.face === "chat") {
+      this.finishTyping = this.captureTyping(activePane.id, preview.sessionKey, retained);
     }
+    event.preventDefault();
+    const commit = () => {
+      if (this.preview !== preview) {
+        return;
+      }
+      const committed =
+        this.host.isConnected && window.location.href === preview.href && intent.commit();
+      if (this.preview !== preview) {
+        return;
+      }
+      if (!committed) {
+        this.cancelPreview();
+        return;
+      }
+      if (pending) {
+        this.parked.delete(pending);
+      }
+      // History advances before the page publishes route data. Only this
+      // exact committed URL may extend the page's custody to the next click.
+      this.preview.committedHref = window.location.href;
+    };
+    if (preview.draft) {
+      // Only a retained visual preview has a rollback deadline. A cold route
+      // keeps keyboard ownership until takeover, cancellation or suspension.
+      commit();
+      return;
+    }
+    this.previewTimer = window.setTimeout(
+      this.cancelPreview,
+      SESSION_NAVIGATION_PREVIEW_TIMEOUT_MS,
+    );
     this.previewFrame = requestAnimationFrame(() => {
       if (this.preview !== preview) {
         return;
       }
       this.previewFrame = requestAnimationFrame(() => {
         this.previewFrame = undefined;
-        if (
-          this.preview === preview &&
-          (!this.host.isConnected || window.location.href !== preview.href || !preview.commit())
-        ) {
-          this.cancelPreview();
-        }
+        commit();
       });
     });
-    this.previewTimer = window.setTimeout(
-      this.cancelPreview,
-      SESSION_NAVIGATION_PREVIEW_TIMEOUT_MS,
-    );
-    event.preventDefault();
   };
 
   private present(paneId: string, sessionKey: string, preview = false): void {
@@ -494,7 +819,11 @@ export class ChatPageRetainedSessions {
 
   private readonly cancelPreview = () => {
     const layout = this.bindings.layout();
-    const paneId = this.preview?.paneId ?? layout.activePaneId;
+    this.stopScope?.();
+    this.stopScope = undefined;
+    this.stopReady?.();
+    this.stopReady = undefined;
+    const preview = this.preview;
     if (this.previewFrame !== undefined) {
       cancelAnimationFrame(this.previewFrame);
       this.previewFrame = undefined;
@@ -503,12 +832,16 @@ export class ChatPageRetainedSessions {
       window.clearTimeout(this.previewTimer);
       this.previewTimer = undefined;
     }
+    preview?.draft?.unbind();
     this.preview = null;
     this.finishTyping?.();
     this.finishTyping = undefined;
+    if (!preview || preview.draft) {
+      return;
+    }
     // A commit can focus another split. Restore the pane whose presentation
     // this preview changed using its current authoritative selection.
-    const pane = findPane(layout, paneId)?.pane;
+    const pane = findPane(layout, preview.paneId)?.pane;
     if (pane) {
       this.present(pane.id, pane.sessionKey);
     }

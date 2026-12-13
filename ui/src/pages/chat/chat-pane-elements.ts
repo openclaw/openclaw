@@ -1,9 +1,12 @@
 import type { BoardFace } from "../../lib/board/settings.ts";
 import type { ChatWorkContext } from "./chat-work-context.ts";
+import type { SidebarBinding, SidebarInsertion } from "./sidebar-draft.ts";
 
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
   readonly composerElement?: HTMLTextAreaElement | null;
+  readonly composerRestoring?: Promise<void>;
+  captureDraftInsertion?: (pending?: SidebarBinding) => SidebarInsertion | undefined;
   readonly headerElement?: HTMLElement | null;
   discardStagedAttachments?: () => void;
   paneId?: string;

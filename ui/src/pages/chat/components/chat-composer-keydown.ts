@@ -66,6 +66,15 @@ export function createComposerKeyDownHandler({
       return;
     }
 
+    const sendShortcutMatches = sendShortcut === "enter" || event.metaKey || event.ctrlKey;
+    if (state.sidebarInput) {
+      // Do not queue a provisional caption or turn a send shortcut into a newline.
+      if (event.key === "Enter" && !event.shiftKey && sendShortcutMatches) {
+        event.preventDefault();
+      }
+      return;
+    }
+
     if (state.emojiMenu.handleKeydown(event, props.paneId)) {
       return;
     }
@@ -184,7 +193,6 @@ export function createComposerKeyDownHandler({
       return;
     }
 
-    const sendShortcutMatches = sendShortcut === "enter" || event.metaKey || event.ctrlKey;
     if (event.key === "Enter" && !event.shiftKey && sendShortcutMatches) {
       // Holding send is one action, even after the draft clears into the queue.
       if (event.repeat || state.pendingRecallRevision === state.editRevision) {

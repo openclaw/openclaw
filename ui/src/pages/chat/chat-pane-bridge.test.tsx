@@ -7,21 +7,37 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { adoptBootComposer, retireBootComposer } from "../../app/boot-composer.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { loadSettings } from "../../app/settings.ts";
+import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
+import * as draftStore from "../../lib/chat/composer-draft-store.runtime.ts";
+import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
+import { storageTargetForGateway, writeStoredOutboxStore } from "../../lib/chat/outbox-store.ts";
+import { runSessionNavigationIntent } from "../../lib/sessions/navigation-handoff.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { createMockBoardProvider } from "../../test-helpers/board-provider.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
+import {
+  createComposerContainer,
+  createComposerProps,
+  renderComposerInto,
+} from "./chat-composer.test-support.ts";
+import { ChatPageRetainedSessions } from "./chat-page-retained-sessions.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import type { ChatPaneProps } from "./chat-pane.tsx";
 import "./chat-pane.tsx";
 import { discardPrewarmedChatSnapshot, prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
+import { getChatComposerState } from "./components/chat-composer-state.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { ChatComposerPersistence } from "./composer-persistence.ts";
 import * as snapshotDatabase from "./session-snapshot-database.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "./session-snapshot-record.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
+import { SidebarDraft, type SidebarInsertion } from "./sidebar-draft.ts";
+import { singlePaneLayout } from "./split-layout.ts";
 
 function mountedFixture(
   id: string,
@@ -50,6 +66,466 @@ function mountPane(context: ApplicationContext, props: Partial<ChatPaneProps>) {
 }
 
 const composerSelector = ".agent-chat__composer-combobox textarea";
+
+// Some jsdom runtimes lack the ES2026 decoder used by the attachment store.
+// Decode the actual data URL bytes; leave the production Blob path intact.
+function installDraftDecoderIfMissing() {
+  if (typeof Uint8Array.fromBase64 === "function") {
+    return;
+  }
+  const previous = Object.getOwnPropertyDescriptor(Uint8Array, "fromBase64");
+  Object.defineProperty(Uint8Array, "fromBase64", {
+    configurable: true,
+    value: (value: string) => Uint8Array.from(atob(value), (char) => char.charCodeAt(0)),
+  });
+  onTestFinished(() => {
+    if (previous) {
+      Object.defineProperty(Uint8Array, "fromBase64", previous);
+    } else {
+      Reflect.deleteProperty(Uint8Array, "fromBase64");
+    }
+  });
+}
+
+it("records a late controlled tab paint before an input-only editor transaction", () => {
+  const container = document.body.appendChild(createComposerContainer());
+  const props = createComposerProps();
+  const composer = getChatComposerState(props.paneId);
+  const draft = new SidebarDraft("pane", "agent:main:b", undefined, () => undefined);
+  onTestFinished(() => {
+    draft.unbind();
+    container.remove();
+  });
+  renderComposerInto(container, props);
+  const input = expectDefined(composer.composerTextarea, "empty editor");
+  expect(input.value).toBe("");
+  draft.bind(composer, vi.fn());
+  expect(draft.bound).toBe(true);
+  renderComposerInto(container, { ...props, draft: "abcd" });
+  flush();
+  expect(composer.composerTextarea).toBe(input);
+  expect(input.value).toBe("abcd");
+  input.value = "abcdX";
+  input.dispatchEvent(
+    new InputEvent("input", { bubbles: true, inputType: "insertText", data: "X" }),
+  );
+  draft.unbind();
+  const insert = vi.fn<SidebarInsertion>(() => 0);
+  draft.apply(insert);
+  expect(insert).toHaveBeenCalledWith("", { original: "abcd", value: "abcdX" });
+});
+
+const sidebarScenarios = [
+  "control",
+  "direct",
+  "ime-commit",
+  "ime-blur",
+  "ime-commit-before-restore",
+  "ime-blur-before-restore",
+  "saved-suffix",
+  "input-only",
+  "unrelated-emoji",
+  "selection",
+  "before-mount",
+  "reentry",
+  "suspend",
+  "suspend-before-edit",
+  "scope-loss",
+  "disconnect",
+];
+
+it.each(sidebarScenarios)(
+  "shows sidebar edits with durable text and bytes before history resolves: %s",
+  async (scenario) => {
+    installDraftDecoderIfMissing();
+    installTranscriptDomMocks();
+    onTestFinished(resetTranscriptTestDom);
+    vi.stubGlobal("sessionStorage", createStorageMock());
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const id = `sidebar-hydration-${scenario}`;
+    const sessionKey = `agent:main:${id}`;
+    const row = { key: sessionKey, kind: "direct" as const, sessionId: id, updatedAt: 1 };
+    const historyGate = createDeferred();
+    const held = vi.fn(async () => {
+      await historyGate.promise;
+      return { messages: [], sessionInfo: row, sessionId: id };
+    });
+    const send = vi.fn();
+    const { context } = createMountedPanes([row], "main", undefined, {
+      "chat.startup": held,
+      "chat.history": held,
+      "chat.send": send,
+    });
+    type ReadResult = Awaited<ReturnType<typeof draftStore.readDurableComposerDraft>>;
+    const pending = createDeferred<ReadResult>();
+    vi.spyOn(draftStore, "prepareDurableComposerRecovery").mockResolvedValue({
+      status: "ready",
+      entries: [],
+    });
+    const tabKey = storedChatOutboxScopeKey({ sessionKey, agentId: "main" });
+    const scopeKey = `chat:v3:${tabKey}`;
+    const savedSuffix = scenario === "saved-suffix";
+    const inputOnly = scenario === "input-only";
+    const unrelatedEmoji = scenario === "unrelated-emoji";
+    const tabDraft = savedSuffix || inputOnly ? "abcd" : unrelatedEmoji ? "😀" : undefined;
+    if (tabDraft) {
+      const target = storageTargetForGateway(
+        context.theme.settings.gatewayUrl,
+        "test-recovery-scope",
+      );
+      writeStoredOutboxStore(sessionStorage, target, {
+        version: 4,
+        gatewayOwner: target.gatewayOwner,
+        recovery: {},
+        sessions: { [tabKey]: { updatedAt: Date.now(), draftRevision: 6, draft: tabDraft } },
+      });
+    }
+    const read = vi
+      .spyOn(draftStore, "readDurableComposerDraft")
+      .mockImplementation((target) =>
+        target.scopeKey === scopeKey
+          ? pending.promise
+          : Promise.resolve<ReadResult>({ status: "not-found", revision: 0 }),
+      );
+    const write = vi
+      .spyOn(draftStore, "writeDurableComposerDraft")
+      .mockResolvedValue({ status: "persisted" });
+    const host = document.body.appendChild(createApplicationContextProvider(context));
+    const link = host.appendChild(document.createElement("a"));
+    const href = location.href;
+    const previousState: unknown = history.state;
+    let published = href;
+    let layout = singlePaneLayout("column", "pane", "agent:main:origin");
+    let pageContext: ApplicationContext | undefined = context;
+    const retention = new ChatPageRetainedSessions(host, {
+      context: () => pageContext,
+      presented: () => true,
+      routeHref: () => published,
+      layout: () => layout,
+      narrow: () => false,
+      selectReplacement: vi.fn(),
+      adoptNavigation: vi.fn(),
+    });
+    retention.connect();
+    onTestFinished(() => {
+      historyGate.resolve();
+      pending.resolve({ status: "not-found", revision: 0 });
+      retention.disconnect();
+      host.remove();
+      history.replaceState(previousState, "", href);
+      vi.restoreAllMocks();
+    });
+    function navigate(key: string) {
+      link.href = `#${key}`;
+      link.focus();
+      runSessionNavigationIntent(link, {
+        face: "chat",
+        sessionKey: key,
+        commit: () => {
+          history.replaceState(null, "", link.href);
+          return true;
+        },
+      });
+    }
+    function publish(key: string) {
+      published = location.href;
+      layout = singlePaneLayout("column", "pane", key);
+      retention.retain([{ id: "pane", sessionKey: key }]);
+      retention.settleRoute({ sessionKey: key });
+    }
+    navigate(sessionKey);
+    // jsdom has no keyboard default action. Apply it to the actual focus owner.
+    const type = (text: string) => {
+      for (const key of text) {
+        const target = expectDefined(document.activeElement, "keyboard target");
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        if (!target.dispatchEvent(event)) {
+          continue;
+        }
+        const input = document.activeElement;
+        if (!(input instanceof HTMLTextAreaElement)) {
+          throw new Error("No focused native composer");
+        }
+        const init = { data: key, inputType: "insertText", bubbles: true };
+        if (input.dispatchEvent(new InputEvent("beforeinput", { ...init, cancelable: true }))) {
+          input.setRangeText(key, input.selectionStart, input.selectionEnd, "end");
+          input.dispatchEvent(new InputEvent("input", init));
+        }
+      }
+    };
+    if (scenario !== "suspend-before-edit" && !tabDraft) {
+      type("ab");
+    }
+    if (scenario === "before-mount") {
+      navigate("agent:main:c");
+      publish("agent:main:c");
+      navigate(sessionKey);
+    }
+    publish(sessionKey);
+    const pane = Object.assign(document.createElement("openclaw-chat-pane"), {
+      paneId: "pane",
+      sessionKey,
+      active: true,
+      presented: true,
+    });
+    host.append(pane);
+    const [scope] = await waitForSolid(() =>
+      expectDefined(
+        read.mock.calls.find(([target]) => target.scopeKey === scopeKey),
+        "draft read",
+      ),
+    );
+    expect(scope.recoveryScope).toBe("test-recovery-scope");
+    const input = await waitForSolid(() => expectDefined(pane.composerElement, "composer"));
+    await waitForSolid(() => expect(held).toHaveBeenCalled());
+    if (scenario === "disconnect") {
+      retention.disconnect();
+      expect(host.querySelectorAll(":scope > textarea")).toHaveLength(0);
+    }
+    if (scenario === "scope-loss") {
+      const composer = getChatComposerState(pane.presentationId ?? "single");
+      expect(composer.sidebarInput).toBeDefined();
+      pageContext = undefined;
+      publish(sessionKey);
+      expect(composer.sidebarInput).toBeUndefined();
+      expect(host.querySelectorAll(":scope > textarea")).toHaveLength(0);
+    }
+    if (scenario === "suspend-before-edit") {
+      const composer = getChatComposerState(pane.presentationId ?? "single");
+      expect(composer.sidebarInput).toBeDefined();
+      history.replaceState(null, "", "#settings");
+      retention.suspend();
+      expect(composer.sidebarInput).toBeUndefined();
+      history.replaceState(null, "", link.href);
+      publish(sessionKey);
+      expect(composer.sidebarInput).toBeDefined();
+      input.focus();
+      type("ab");
+    }
+    if (scenario === "reentry") {
+      navigate("agent:main:c");
+      pane.presented = false;
+      publish("agent:main:c");
+      for (const key of ["agent:main:d", "agent:main:e", "agent:main:f"]) {
+        navigate(key);
+        publish(key);
+      }
+      navigate(sessionKey);
+      type("cd");
+      pane.presented = true;
+      publish(sessionKey);
+    }
+    if (scenario === "suspend") {
+      input.focus();
+      type("cd");
+      const composer = getChatComposerState(pane.presentationId ?? "single");
+      expect(composer.composerTextarea).toBe(input);
+      const sendDraft = expectDefined(composer.sendDraft, "mounted composer send");
+      const enter = (options: KeyboardEventInit) =>
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            bubbles: true,
+            cancelable: true,
+            ...options,
+          }),
+        );
+      expect(enter({ shiftKey: true })).toBe(true);
+      expect(enter({ isComposing: true })).toBe(true);
+      expect(enter({ ctrlKey: true })).toBe(false);
+      expect(composer.presentation.queuedSubmit).toBeNull();
+      expect(sendDraft()).toBe(false);
+      input.blur();
+      history.replaceState(null, "", "#settings");
+      retention.suspend();
+      expect(composer.sidebarInput).toBeUndefined();
+      expect(host.querySelectorAll(":scope > textarea")).toHaveLength(0);
+      history.replaceState(null, "", link.href);
+      publish(sessionKey);
+    }
+    if (scenario === "direct" || scenario === "selection") {
+      input.focus();
+      type("cd");
+      if (scenario === "selection") {
+        input.setSelectionRange(0, 1);
+        type("x");
+      }
+    }
+    if (tabDraft) {
+      await waitForSolid(() => expect(input.value).toBe(tabDraft));
+    }
+    if (inputOnly) {
+      input.focus();
+      input.setRangeText("X", 4, 4, "end");
+      input.dispatchEvent(
+        new InputEvent("input", { bubbles: true, inputType: "insertText", data: "X" }),
+      );
+      expect(input.value).toBe("abcdX");
+    }
+    if (unrelatedEmoji) {
+      input.focus();
+      input.select();
+      type("😁");
+      expect(input.value).toBe("😁");
+    }
+    if (savedSuffix) {
+      input.focus();
+      input.setSelectionRange(1, 2);
+      type("X");
+      expect(input.value).toBe("aXcd");
+      input.blur();
+      history.replaceState(null, "", "#settings");
+      retention.suspend();
+      history.replaceState(null, "", link.href);
+      publish(sessionKey);
+      expect(input.value).toBe("aXcd");
+      input.focus();
+      input.setSelectionRange(3, 4);
+      type("Y");
+      expect(input.value).toBe("aXcY");
+      input.setSelectionRange(2, 2);
+    }
+    const composing = scenario.startsWith("ime-");
+    const commits = scenario.startsWith("ime-commit");
+    const early = scenario.endsWith("-before-restore");
+    function finishComposition() {
+      if (commits) {
+        input.value = "cd語";
+        input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "語" }));
+      } else {
+        input.blur();
+      }
+      flush();
+    }
+    if (composing) {
+      input.focus();
+      type("cd");
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input.value = "cdpreedit";
+      input.dispatchEvent(
+        new InputEvent("input", {
+          inputType: "insertCompositionText",
+          bubbles: true,
+          isComposing: true,
+        }),
+      );
+      flush();
+      expect(input.value).toBe("cdpreedit");
+      if (early) {
+        finishComposition();
+        expect(input.value).toBe(commits ? "cd語" : "cd");
+        input.focus();
+        type("x");
+        flush();
+        expect(input.value).toBe(commits ? "cd語x" : "cdx");
+      }
+    }
+    const mimeType = "text/plain";
+    pending.resolve({
+      status: "found",
+      draft: {
+        text: savedSuffix || inputOnly ? "abcd!" : unrelatedEmoji ? "note" : "saved: ",
+        revision: 7,
+        writeId: "stored",
+        attachments: [
+          { blob: new Blob(["proof"], { type: mimeType }), mimeType, fileName: "proof.txt" },
+        ],
+      },
+    });
+    await pane.composerRestoring;
+    if (composing && !early) {
+      flush();
+      const composer = getChatComposerState(pane.presentationId ?? "single");
+      expect(composer.sidebarInput).toBeDefined();
+      expect(input.value).toBe("cdpreedit");
+      expect(write.mock.calls.some(([, draft]) => draft.text.includes("preedit"))).toBe(false);
+      finishComposition();
+    }
+    const suffix = composing || ["direct", "reentry", "suspend"].includes(scenario) ? "cd" : "";
+    const committed = `${commits ? "語" : ""}${early ? "x" : ""}`;
+    const captions: Record<string, string> = {
+      "unrelated-emoji": "note😁",
+      "saved-suffix": "aXcY!",
+      "input-only": "abcdX!",
+      selection: "saved: abxd",
+    };
+    const expected = captions[scenario] ?? `saved: ab${suffix}${committed}`;
+    if (scenario === "disconnect" || scenario === "scope-loss") {
+      await waitForSolid(() => expect(input.value).toBe("saved: "));
+      expect(send).not.toHaveBeenCalled();
+      return;
+    }
+    // Assert against the visible destination, not a draft found only on return.
+    await waitForSolid(() => expect(pane.composerElement?.value).toBe(expected));
+    if (tabDraft || early || scenario === "direct" || scenario === "selection") {
+      const beforeSuffix = inputOnly || scenario === "selection";
+      const caret = savedSuffix ? 2 : beforeSuffix ? expected.length - 1 : expected.length;
+      await waitForSolid(() => {
+        expect([input.selectionStart, input.selectionEnd]).toEqual([caret, caret]);
+      });
+    }
+    expect(host.querySelectorAll(":scope > textarea")).toHaveLength(0);
+    expect(send).not.toHaveBeenCalled();
+    // The caption may already be saved when eviction consults the tab revision.
+    // Inspect the final scoped payload, not just the first matching caption.
+    const routeSwitch = vi.spyOn(ChatComposerPersistence.prototype, "persistForRouteSwitchResult");
+    const destinationWrites = () =>
+      write.mock.calls.filter(([target]) => target.scopeKey === scopeKey);
+    const beforeSwitch = destinationWrites().length;
+    pane.prepareForEviction();
+    // Durable writes await the already-loaded store before reaching the spy.
+    await Promise.resolve();
+    const result = routeSwitch.mock.results.at(-1);
+    const diagnostic = () =>
+      JSON.stringify({
+        beforeSwitch,
+        decoder: typeof Uint8Array.fromBase64,
+        status: result?.type === "return" ? result.value.status : result?.type,
+        writes: write.mock.calls.map(([target, draft]) => ({
+          key: target.scopeKey,
+          revision: draft.revision,
+          text: draft.text,
+          bytes: draft.attachments.map(({ blob }) => blob.size),
+        })),
+      });
+    expect(routeSwitch, diagnostic()).toHaveBeenCalled();
+    const [target, saved] = await vi.waitFor(() =>
+      expectDefined(destinationWrites().at(-1), diagnostic()),
+    );
+    expect(target, diagnostic()).toEqual(scope);
+    for (const [, payload] of destinationWrites()) {
+      expect(payload.text, diagnostic()).not.toBe("");
+      expect(payload.text, diagnostic()).not.toContain("preedit");
+      expect(payload.attachments, diagnostic()).toHaveLength(1);
+    }
+    expect(saved.text, diagnostic()).toBe(expected);
+    expect(saved.attachments, diagnostic()).toHaveLength(1);
+    const file = expectDefined(saved.attachments[0], "restored attachment");
+    expect(file.fileName).toBe("proof.txt");
+    expect(await readBlobAsDataUrl(file.blob)).toBe("data:text/plain;base64,cHJvb2Y=");
+  },
+);
+
+it("merges sidebar typing into the parked draft but never a replacement session", async () => {
+  const { render } = mountedFixture("parked-sidebar");
+  const { pane } = render({ draft: "saved: " });
+  await pane.updateComplete;
+  await pane.composerRestoring;
+  const insert = expectDefined(pane.captureDraftInsertion(), "scoped draft owner");
+  pane.presented = false;
+  await Promise.resolve();
+  flush();
+  expect(insert("bravo")).toBe(7);
+  pane.presented = true;
+  await waitForSolid(() => expect(pane.composerElement?.value).toBe("saved: bravo"));
+  pane.sessionKey = "agent:main:replacement";
+  await pane.updateComplete;
+  expect(insert("wrong session")).toBeUndefined();
+  expect(pane.composerElement?.value ?? "").not.toContain("wrong session");
+});
+
 it.each([false, true])(
   "holds DOM completion until the yielded pane mounts or retires (retire: %s)",
   async (retire) => {

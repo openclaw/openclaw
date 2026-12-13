@@ -1,47 +1,77 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { userEvent } from "vitest/browser";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import "../../test-helpers/load-styles.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import { composerInputHasFocus } from "../../lib/composer-input.ts";
 import { runSessionNavigationIntent } from "../../lib/sessions/navigation-handoff.ts";
+import {
+  createGatewayBrowserClientFixture,
+  createSessionContext,
+} from "./chat-application-context.test-support.ts";
 import {
   composerFixture,
   mention,
   resetMentionComposerFixture,
 } from "./chat-composer-mentions.test-support.ts";
+import { CHAT_ROUTE_READY_EVENT } from "./chat-history-events.ts";
 import { ChatPageRetainedSessions } from "./chat-page-retained-sessions.ts";
 import { focusBrowserAnnotationComposerAfterUpdate } from "./chat-pane-browser-annotation.ts";
 import { registerChatPane } from "./chat-pane-elements.ts";
 import { focusChatComposerFromKeydown } from "./chat-pane-shared.ts";
+import type { ChatComposerState } from "./components/chat-composer-types.ts";
 import { RouteDraftComposerFocus } from "./route-draft-focus-handoff.ts";
+import type { SidebarBinding } from "./sidebar-draft.ts";
 import { singlePaneLayout } from "./split-layout.ts";
 
 afterEach(resetMentionComposerFixture);
 
+function sidebarFixture(context?: ApplicationContext) {
+  const host = document.createElement("div");
+  const link = document.createElement("a");
+  link.href = "#destination";
+  document.body.append(host, link);
+  const originalHref = location.href;
+  const originalState: unknown = history.state;
+  let publishedHref = originalHref;
+  let layout = singlePaneLayout("column", "pane", "agent:main:a");
+  const retained = new ChatPageRetainedSessions(host, {
+    context: () => context,
+    presented: () => true,
+    routeHref: () => publishedHref,
+    layout: () => layout,
+    narrow: () => false,
+    selectReplacement: vi.fn(),
+    adoptNavigation: vi.fn(),
+  });
+  retained.connect();
+  onTestFinished(() => {
+    retained.disconnect();
+    history.replaceState(originalState, "", originalHref);
+    host.remove();
+    link.remove();
+  });
+  function settle(sessionKey: string) {
+    publishedHref = location.href;
+    layout = singlePaneLayout("column", "pane", sessionKey);
+    retained.settleRoute({ sessionKey });
+  }
+  return { host, link, retained, settle };
+}
+
 it.each([
   ["ab", "before ab after", 9, false],
+  ["a{Enter}b", "before ab after", 9, false],
+  ["a", "before a語 after", 9, false],
+  ["a{Shift>}{Enter}{/Shift}b", "before a\nb after", 10, false],
   ["ab", "@Alex ab", 8, true],
   ["x{Backspace}", "before  after", 7, false],
 ] as const)(
   "hands sidebar edits (%s) only to the settled retained composer",
   async (keys, expected, caret, rich) => {
-    const host = document.createElement("div");
-    const link = document.createElement("a");
-    link.href = "#destination";
-    document.body.append(host, link);
-    onTestFinished(() => {
-      host.remove();
-      link.remove();
-    });
-    let layout = singlePaneLayout("column", "pane", "agent:main:a");
-    const retained = new ChatPageRetainedSessions(host, {
-      context: () => undefined,
-      presented: () => true,
-      routeHref: () => location.href,
-      layout: () => layout,
-      narrow: () => false,
-      selectReplacement: vi.fn(),
-      adoptNavigation: vi.fn(),
-    });
+    const context = createSessionContext(createGatewayBrowserClientFixture());
+    Object.assign(context.theme.settings, { chatSendShortcut: "enter" });
+    const { host, link, retained, settle } = sidebarFixture(context);
     const editor = rich ? await fixture("chat", true) : undefined;
     function mount(sessionKey: string, value: string, existing?: typeof editor) {
       const composerElement =
@@ -61,8 +91,6 @@ it.each([
     const target = mount("agent:main:b", original, editor);
     const source = mount("agent:main:a", "origin");
     target.setSelectionRange(rich ? 6 : 7, rich ? 6 : 10);
-    retained.connect();
-    onTestFinished(() => retained.disconnect());
     function preview() {
       link.focus();
       runSessionNavigationIntent(link, {
@@ -76,8 +104,21 @@ it.each([
     preview();
     await userEvent.keyboard(keys);
     expect(target.value).toBe(original);
-    layout = singlePaneLayout("column", "pane", "agent:main:b");
-    retained.settleRoute();
+    if (keys === "a") {
+      const field = document.activeElement;
+      if (!(field instanceof HTMLTextAreaElement)) {
+        throw new Error("Expected retained capture field");
+      }
+      startPreedit(field);
+      settle("agent:main:b");
+      expect(document.activeElement).toBe(field);
+      expect(target.value).toBe(original);
+      field.value = "a語";
+      field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "語" }));
+      await expect.poll(() => target.value).toBe(expected);
+    } else {
+      settle("agent:main:b");
+    }
     expect(target.value).toBe(expected);
     editor?.expectValue(expected, [mention("alex-one", 0, 5)]);
     expect(composerInputHasFocus(target)).toBe(true);
@@ -85,6 +126,325 @@ it.each([
     expect(source.value).toBe("origin");
   },
 );
+
+function coldSidebarFixture(context?: ApplicationContext) {
+  const { host, link, retained, settle } = sidebarFixture(context);
+  function mount(sessionKey: string, initial = "") {
+    const composerElement = document.createElement("textarea");
+    composerElement.value = initial;
+    const restoring = createDeferred();
+    const composer: Pick<ChatComposerState, "composerTextarea" | "sidebarInput"> = {
+      composerTextarea: composerElement,
+    };
+    const publishInput = vi.fn<(value: string) => void>();
+    composerElement.addEventListener("beforeinput", () =>
+      composer.sidebarInput?.rememberBaseline(),
+    );
+    composerElement.addEventListener("input", () => {
+      if (!composer.sidebarInput?.capture(composerElement)) {
+        publishInput(composerElement.value);
+      }
+    });
+    const pane = Object.assign(document.createElement("div"), {
+      paneId: "pane",
+      sessionKey,
+      presented: true,
+      composerElement,
+      composerRestoring: restoring.promise,
+      captureDraftInsertion: (pending?: SidebarBinding) => {
+        pending?.draft.bind(composer, pending.flush);
+        return (prefix: string, edit?: { original: string; value: string }) => {
+          if (edit?.original) {
+            expect(composerElement.value).toBe(edit.original);
+          }
+          const offset = edit?.original ? 0 : composerElement.value.length;
+          const text = prefix + (edit?.value ?? "");
+          composerElement.setRangeText(text, offset, composerElement.value.length, "end");
+          return offset;
+        };
+      },
+    });
+    pane.append(composerElement);
+    host.append(pane);
+    onTestFinished(registerChatPane(pane));
+    retained.retain([{ id: "pane", sessionKey }]);
+    pane.dispatchEvent(new Event(CHAT_ROUTE_READY_EVENT, { bubbles: true }));
+    return { input: composerElement, restoring, pane, composer, publishInput };
+  }
+  let outgoing = mount("agent:main:a").input;
+  outgoing.value = "origin";
+  const origin = outgoing;
+  const redirect = (event: KeyboardEvent) => focusChatComposerFromKeydown(host, event, outgoing);
+  document.addEventListener("keydown", redirect, true);
+  onTestFinished(() => document.removeEventListener("keydown", redirect, true));
+  function navigate(sessionKey: string) {
+    link.focus();
+    const commit = vi.fn(() => {
+      history.replaceState(null, "", `#${sessionKey}`);
+      return true;
+    });
+    runSessionNavigationIntent(link, { face: "chat", sessionKey, commit });
+    expect(commit).toHaveBeenCalledOnce();
+  }
+  function publish(sessionKey: string, initial = "") {
+    settle(sessionKey);
+    const mounted = mount(sessionKey, initial);
+    outgoing = mounted.input;
+    return mounted;
+  }
+  return { navigate, publish, settle, origin, host, retained };
+}
+
+it.each(["enter", "modifier-enter"] as const)(
+  "keeps the configured %s send shortcut out of provisional text",
+  async (chatSendShortcut) => {
+    const context = createSessionContext(createGatewayBrowserClientFixture());
+    Object.assign(context.theme.settings, { chatSendShortcut });
+    const { navigate, publish, origin } = coldSidebarFixture(context);
+    navigate("agent:main:b");
+    await userEvent.keyboard("a");
+    const field = document.activeElement;
+    if (!(field instanceof HTMLTextAreaElement)) {
+      throw new Error("Expected sidebar capture field");
+    }
+    const enter = (options: KeyboardEventInit) =>
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...options }),
+      );
+    expect(enter({ ctrlKey: true })).toBe(false);
+    expect(enter({ metaKey: true })).toBe(false);
+    expect(enter({ shiftKey: true })).toBe(true);
+    expect(enter({ isComposing: true })).toBe(true);
+    await userEvent.keyboard("{Enter}b{Shift>}{Enter}{/Shift}c");
+    const b = publish("agent:main:b");
+    b.restoring.resolve();
+    const expected = chatSendShortcut === "enter" ? "ab\nc" : "a\nb\nc";
+    await expect.poll(() => b.input.value).toBe(expected);
+    expect(origin.value).toBe("origin");
+  },
+);
+
+it.each(["insertFromPaste", "insertCompositionText"])(
+  "retires a bound capture before %s without a keydown or route publication",
+  async (inputType) => {
+    const context = createSessionContext(createGatewayBrowserClientFixture());
+    const { navigate, publish, host } = coldSidebarFixture(context);
+    navigate("agent:main:b");
+    await userEvent.keyboard("old");
+    const b = publish("agent:main:b");
+    expect(b.composer.sidebarInput).toBeDefined();
+    context.publishGatewaySnapshot({ ...context.gateway.snapshot, hello: null });
+    expect(b.composer.sidebarInput).toBeUndefined();
+    expect(host.querySelector(":scope > textarea")).toBeNull();
+    b.input.focus();
+    b.input.value = "new";
+    b.input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType, data: "new" }));
+    expect(b.publishInput).toHaveBeenCalledWith("new");
+    b.restoring.resolve();
+    await b.restoring.promise;
+    expect(b.input.value).toBe("new");
+  },
+);
+
+function startPreedit(input: HTMLTextAreaElement) {
+  input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  input.setRangeText("preedit", input.selectionStart, input.selectionEnd, "end");
+  input.dispatchEvent(
+    new InputEvent("input", {
+      bubbles: true,
+      inputType: "insertCompositionText",
+      isComposing: true,
+    }),
+  );
+}
+
+it.each(["commit", "blur", "back"])(
+  "waits for temporary field composition through cold restoration: %s",
+  async (action) => {
+    const { navigate, publish, origin } = coldSidebarFixture();
+    navigate("agent:main:b");
+    await userEvent.keyboard("ab");
+    const field = document.activeElement;
+    if (!(field instanceof HTMLTextAreaElement)) {
+      throw new Error("Expected temporary field");
+    }
+    startPreedit(field);
+    const b = publish("agent:main:b");
+    b.input.value = "saved: ";
+    b.restoring.resolve();
+    await b.restoring.promise;
+    await Promise.resolve();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("abpreedit");
+    expect(b.input.value).toBe("saved: ");
+    if (action === "blur") {
+      field.blur();
+    } else {
+      if (action === "back") {
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }
+      field.value = "ab語";
+      field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "語" }));
+    }
+    await expect.poll(() => field.isConnected).toBe(false);
+    const suffix = action === "commit" ? "ab語" : action === "blur" ? "ab" : "";
+    expect(b.input.value).toBe(`saved: ${suffix}`);
+    expect(origin.value).toBe("origin");
+  },
+);
+
+it.each(["before", "after"])("keeps tab text painted %s binding on resume", async (paint) => {
+  const { navigate, publish, retained, settle } = coldSidebarFixture();
+  const key = "agent:main:b";
+  navigate(key);
+  const b = publish(key, paint === "before" ? "abcd" : "");
+  if (paint === "after") {
+    expect(b.composer.sidebarInput).toBeDefined();
+    b.input.value = "abcd";
+  }
+  for (const [start, text, expected] of [
+    [1, "X", "aXcd"],
+    [3, "Y", "aXcY"],
+  ] as const) {
+    b.input.focus();
+    b.input.setSelectionRange(start, start + 1);
+    await userEvent.keyboard(text);
+    history.replaceState(null, "", "#settings");
+    retained.suspend();
+    history.replaceState(null, "", `#${key}`);
+    settle(key);
+    expect(b.input.value).toBe(expected);
+    expect([b.input.selectionStart, b.input.selectionEnd]).toEqual([start + 1, start + 1]);
+  }
+  b.restoring.resolve();
+  await expect.poll(() => b.composer.sidebarInput).toBeUndefined();
+  expect(b.input.value).toBe("aXcY");
+  expect(b.input.selectionStart).toBe(4);
+  expect(b.publishInput).not.toHaveBeenCalled();
+});
+
+it("keeps the parked B edit while C takes input and B restores in the background", async () => {
+  const { navigate, publish, settle, origin } = coldSidebarFixture();
+  navigate("agent:main:b");
+  await userEvent.keyboard("bravo");
+  const b = publish("agent:main:b");
+  navigate("agent:main:c");
+  await userEvent.keyboard("charlie");
+  b.pane.presented = false;
+  const c = publish("agent:main:c");
+  b.input.value = "saved: ";
+  b.restoring.resolve();
+  await b.restoring.promise;
+  expect(composerInputHasFocus(b.input)).toBe(false);
+  c.restoring.resolve();
+  await expect.poll(() => composerInputHasFocus(c.input)).toBe(true);
+  history.replaceState(null, "", "#agent:main:b");
+  b.pane.presented = true;
+  settle("agent:main:b");
+  expect([origin.value, b.input.value, c.input.value]).toEqual([
+    "origin",
+    "saved: bravo",
+    "charlie",
+  ]);
+});
+
+it("captures C after B advances history before route publication", async () => {
+  const { navigate, publish, origin } = coldSidebarFixture();
+  navigate("agent:main:b");
+  navigate("agent:main:c");
+  await userEvent.keyboard("charlie");
+  const c = publish("agent:main:c");
+  c.restoring.resolve();
+  await expect.poll(() => c.input.value).toBe("charlie");
+  expect(origin.value).toBe("origin");
+});
+
+it("keeps accepting cold keys past the retained visual timeout until editor takeover", async () => {
+  const { navigate, publish, origin, host } = coldSidebarFixture();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  navigate("agent:main:b");
+  await userEvent.keyboard("ab");
+  await vi.advanceTimersByTimeAsync(5_001);
+  vi.useRealTimers();
+  expect(document.activeElement).toBe(host.querySelector(":scope > textarea"));
+  await userEvent.keyboard("x");
+  expect(origin.value).toBe("origin");
+  const b = publish("agent:main:b");
+  b.restoring.resolve();
+  await expect.poll(() => b.input.value).toBe("abx");
+  await expect.poll(() => composerInputHasFocus(b.input)).toBe(true);
+  expect(host.querySelector(":scope > textarea")).toBeNull();
+});
+
+it("does not expire accepted edits with the visual preview timeout", async () => {
+  const { navigate, publish } = coldSidebarFixture();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  navigate("agent:main:b");
+  await userEvent.keyboard("ab");
+  const b = publish("agent:main:b");
+  await vi.advanceTimersByTimeAsync(5_001);
+  vi.useRealTimers();
+  b.input.value = "saved: ";
+  b.restoring.resolve();
+  await expect.poll(() => b.input.value).toBe("saved: ab");
+});
+
+it("places captured text before newer direct edits and keeps the caret", async () => {
+  const { navigate, publish } = coldSidebarFixture();
+  navigate("agent:main:b");
+  await userEvent.keyboard("ab");
+  const b = publish("agent:main:b");
+  b.input.focus();
+  await userEvent.keyboard("cd");
+  expect(b.input.value).toBe("cd");
+  b.restoring.resolve();
+  await expect.poll(() => b.input.value).toBe("abcd");
+  expect([b.input.selectionStart, b.input.selectionEnd]).toEqual([4, 4]);
+});
+
+it.each(["resume", "close", "delete"])(
+  "handles a suspended pre-mount destination on %s without a new sidebar click",
+  async (action) => {
+    const { navigate, publish, origin, retained, host } = coldSidebarFixture();
+    const key = "agent:main:b";
+    navigate(key);
+    await userEvent.keyboard("ab");
+    history.replaceState(null, "", "#settings");
+    retained.suspend();
+    expect(host.querySelector(":scope > textarea")).toBeNull();
+    if (action === "close") {
+      retained.discardPane("pane");
+    } else if (action === "delete") {
+      retained.removeSession("pane", key, "agent:main:a");
+    }
+    history.replaceState(null, "", `#${key}`);
+    const b = publish(key);
+    b.input.value = "saved: ";
+    b.restoring.resolve();
+    await b.restoring.promise;
+    expect(b.input.value).toBe(action === "resume" ? "saved: ab" : "saved: ");
+    expect(origin.value).toBe("origin");
+  },
+);
+
+it("cancels a pending capture on Back without reclaiming focus", async () => {
+  const { navigate, publish } = coldSidebarFixture();
+  navigate("agent:main:d");
+  await userEvent.keyboard("cancel");
+  const pending = publish("agent:main:d");
+  window.dispatchEvent(new PopStateEvent("popstate"));
+  pending.restoring.resolve();
+  await pending.restoring.promise;
+  await Promise.resolve();
+  expect(pending.input.value).toBe("");
+  expect(composerInputHasFocus(pending.input)).toBe(false);
+});
 
 async function fixture(kind: "chat" | "new-session", rich: boolean) {
   const draft = rich ? "@Alex " : "hello ";
