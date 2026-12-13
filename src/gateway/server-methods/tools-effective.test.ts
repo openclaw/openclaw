@@ -221,13 +221,17 @@ function freezeInventoryClock() {
   onTestFinished(() => clock.mockRestore());
 }
 
-async function previewInventory(
+function previewInventory(
   cfg: OpenClawConfig,
   entry: Parameters<typeof mockSession>[0] = {},
   localEmbedded?: boolean,
 ) {
-  runtimeMocks.resolveEffectiveToolInventory.mockImplementation(resolveEffectiveToolInventory);
   mockSession(entry, { cfg });
+  return readInventory(cfg, localEmbedded);
+}
+
+async function readInventory(cfg: OpenClawConfig, localEmbedded?: boolean) {
+  runtimeMocks.resolveEffectiveToolInventory.mockImplementation(resolveEffectiveToolInventory);
   const respond = await invokeTools(undefined, cfg, { localEmbedded });
   expectResponsesOk(respond);
   const { groups, notices } = payloadOf(respond);
@@ -524,7 +528,9 @@ describe("tools.effective handler", () => {
     runtimeMocks.getActivePluginRegistryVersion.mockReturnValue(1);
     freezeInventoryClock();
     const cfg: OpenClawConfig = {};
-    const partial = await previewInventory(cfg, { agentRuntimeOverride: "codex" });
+    const session = makeSession({ agentRuntimeOverride: "codex" }, { cfg });
+    runtimeMocks.loadSessionEntry.mockReturnValue(session);
+    const partial = await readInventory(cfg);
     expect(partial.tools.some((tool) => tool.id === "read")).toBe(true);
     expect(partial.tools.some((tool) => tool.id === "github_publish")).toBe(false);
     expect(partial.tools.some((tool) => tool.id === "github_identity_status")).toBe(false);
@@ -534,7 +540,7 @@ describe("tools.effective handler", () => {
 
     restoreActivePluginRegistrySnapshot(registrySnapshot);
     runtimeMocks.getActivePluginRegistryVersion.mockReturnValue(2);
-    const upgraded = await previewInventory(cfg);
+    const upgraded = await readInventory(cfg);
     expect(upgraded.tools.map((tool) => tool.id)).toEqual(
       expect.arrayContaining(["github_identity_status", "github_publish"]),
     );
