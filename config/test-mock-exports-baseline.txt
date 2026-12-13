@@ -2680,7 +2680,6 @@
 ["src/cli/run-main.profile-env.test.ts","../infra/net/proxy/proxy-lifecycle.js","40c7465b090649df23941899961a2d935b7b4552e26d079af785d2e0acd7017f",1]
 ["src/cli/run-main.profile-env.test.ts","../infra/net/undici-global-dispatcher.js","e9e2d2dc962c5d911aa0fe4ff6b1620ac37e5cbb816120a05d0de49b47bb9fcf",1]
 ["src/cli/run-main.profile-env.test.ts","../infra/path-env.js","a617565e6b84b7ef54de760518ec858537d4e3bb9728bab658d15cfc79bcce79",1]
-["src/cli/run-main.profile-env.test.ts","./dotenv.js","95f84da9e893c4698fc4db3cf7165f00f66115750257c2caae1f47d0b71055ae",1]
 ["src/cli/run-main.profile-env.test.ts","./program/preaction.js","3a0ab93caf543a8d01070b4b663f7083eec7dcf2e394103c1ebdcfed3b5074d2",1]
 ["src/cli/run-main.profile-env.test.ts","./route.js","c0404bef261836352b927defab8a0efb40195ff523546da7108982927062f825",1]
 ["src/cli/run-main.profile-env.test.ts","./windows-argv.js","0e35a754b8cd1755a6a34729fcf679cb198850ae06fc78cc950fd9cdeb52229e",1]
