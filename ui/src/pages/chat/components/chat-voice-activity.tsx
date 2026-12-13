@@ -6,7 +6,7 @@ import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import { isRealtimeTalkMicrophoneIssueMessage } from "../talk/input.ts";
 import type { RealtimeTalkLevelSignal } from "../talk/level.ts";
-import type { createMicrophoneMeter, MicrophoneMeterStatus } from "../talk/microphone-meter.ts";
+import { createMicrophoneMeter, type MicrophoneMeterStatus } from "../talk/microphone-meter.ts";
 import type { RealtimeTalkStatus } from "../talk/session.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
@@ -69,42 +69,31 @@ export function MicrophoneActivity(props: {
               return undefined;
             }
             let renderer: ReturnType<typeof createMicrophoneMeter> | undefined;
-            let pendingPeak: number | undefined;
-            let disposed = false;
             const initialLevel = initialSource?.value ?? 0;
-            const startMeter = async () => {
-              const { createMicrophoneMeter } = await import("../talk/microphone-meter.ts");
-              if (disposed) {
-                return;
-              }
-              renderer = createMicrophoneMeter(currentHost, surface, initialStatus, reducedMotion);
-              renderer.setLevel(initialLevel);
-              const latest = initialSource?.value ?? 0;
-              if (pendingPeak !== undefined && pendingPeak > latest) {
-                renderer.setLevel(pendingPeak);
-              }
-              renderer.setLevel(latest);
-            };
             const setLevel = (level: number) => {
               const value = String(level);
               if (currentHost.dataset.level !== value) {
                 currentHost.dataset.level = value;
               }
-              if (renderer) {
-                renderer.setLevel(level);
-              } else if (pendingPeak !== undefined) {
-                pendingPeak = Math.max(pendingPeak, level);
-              } else if (initialStatus === "thinking" || level > 0) {
-                pendingPeak = level;
-                void startMeter().catch(() => undefined);
+              if (
+                !renderer &&
+                (initialStatus === "thinking" || (initialStatus === "listening" && level > 0))
+              ) {
+                renderer = createMicrophoneMeter(
+                  currentHost,
+                  surface,
+                  initialStatus,
+                  reducedMotion,
+                );
+                renderer.setLevel(initialLevel);
               }
+              renderer?.setLevel(level);
             };
             const stop = initialSource?.subscribe(setLevel);
             if (!initialSource) {
               setLevel(0);
             }
             return () => {
-              disposed = true;
               stop?.();
               renderer?.dispose();
             };

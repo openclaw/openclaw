@@ -513,15 +513,6 @@ export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
           onDismiss={props.onDismissWorkspaceConflict}
         />
       </Show>
-      <Show when={props.placementStartup}>
-        <ChatPlacementStartupNotice
-          status={props.placementStartup}
-          messages={props.messages}
-          connected={props.connected}
-          onRetry={props.onRetrySessionPlacementStartup}
-          onDiscard={props.onDiscardSessionPlacementStartup}
-        />
-      </Show>
     </>
   );
 }
@@ -544,7 +535,7 @@ function ProviderPolicyNoticeView(props: { notice: ProviderPolicyNotice }) {
   );
 }
 
-function ChatPlacementStartupNotice(props: {
+export function ChatPlacementStartupNotice(props: {
   status: ApplicationPlacementStartupStatus | null | undefined;
   messages: readonly unknown[];
   connected?: boolean;

@@ -6,6 +6,7 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   ChatComposerNoticesContent,
+  ChatPlacementStartupNotice,
   ChatTopbarNoticesContent,
 } from "./chat-view-notices-content.tsx";
 import "../../styles.css";
@@ -159,11 +160,10 @@ it("keeps discard recovery below the full warning on mobile", async () => {
   const discard = vi.fn();
   try {
     const view = mountSolid(() => (
-      <ChatComposerNoticesContent
+      <ChatPlacementStartupNotice
         messages={[]}
         connected
-        providerPolicyNotice={{ runId: "r", seq: 1, state: "buffering", model: "m" }}
-        placementStartup={{
+        status={{
           sessionKey: "agent:main:main",
           phase: "failed",
           startedAt: 1,
@@ -173,7 +173,6 @@ it("keeps discard recovery below the full warning on mobile", async () => {
       />
     ));
     await waitForSolid(() => {
-      expect(view.container.querySelector(".chat-provider-policy-notice")).not.toBeNull();
       const action = view.container.querySelector<HTMLElement>(".chat-error__discard")!;
       const message = view.container.querySelector<HTMLElement>(".app-toast__message")!;
       expect(action.getBoundingClientRect().top).toBeGreaterThanOrEqual(
