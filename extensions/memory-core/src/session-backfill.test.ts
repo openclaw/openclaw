@@ -457,6 +457,27 @@ describe("runSessionBackfill", () => {
 
   it("renders selected session candidates into the REM diary preview", async () => {
     const workspaceDir = await createIsolatedWorkspace("rem-");
+    const diary = path.join(workspaceDir, "DREAMS.md");
+    const start = "<!-- openclaw:dreaming:diary:start -->";
+    const end = "<!-- openclaw:dreaming:diary:end -->";
+    const reversed = `${end}\nOperator note\n${start}`;
+    await fs.writeFile(diary, reversed);
+    await expect(writeBackfillDiaryEntries({ workspaceDir, entries: [] })).rejects.toThrow(
+      "Ambiguous diary markers",
+    );
+    expect(await fs.readFile(diary, "utf8")).toBe(reversed);
+    await fs.writeFile(
+      diary,
+      [
+        start,
+        "---",
+        "Operator note",
+        "---",
+        "<!-- openclaw:dreaming:backfill-entry day=2025-12-31 -->",
+        "Replaced entry",
+        end,
+      ].join("\r\n"),
+    );
     await writeBackfillDiaryEntries({
       workspaceDir,
       entries: [{ isoDay: "2026-01-01", bodyLines: ["Existing backfill entry"] }],
@@ -466,6 +487,8 @@ describe("runSessionBackfill", () => {
     await runBackfill(workspaceDir, { rem: true });
 
     const dreams = await fs.readFile(path.join(workspaceDir, "DREAMS.md"), "utf-8");
+    expect(dreams).toContain("Operator note");
+    expect(dreams).not.toContain("Replaced entry");
     expect(dreams).toContain("Existing backfill entry");
     expect(dreams).toContain("Owner prefers dark mode for all editors");
     expect(dreams).not.toContain("No grounded facts were extracted");

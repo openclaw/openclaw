@@ -167,13 +167,17 @@ async function textFile(filePath: string) {
 
 function extractOutput(original: string) {
   const sections: string[] = [];
-  const markers = original.matchAll(
-    /<!-- openclaw:dreaming:(light|rem|deep|diary):(start|end) -->/g,
-  );
+  const markers = original.matchAll(/<!--\s*openclaw:dreaming:(?:light|rem|deep|diary)\b/gi);
+  const fence = /<!-- openclaw:dreaming:(light|rem|deep|diary):(start|end) -->/y;
   let pending: RegExpMatchArray | undefined;
   let cursor = 0;
   let remaining = "";
-  for (const marker of markers) {
+  for (const candidate of markers) {
+    fence.lastIndex = candidate.index;
+    const marker = fence.exec(original);
+    if (!marker) {
+      return { remaining: original, output: "" };
+    }
     if (!pending && marker[2] === "start") {
       pending = marker;
       continue;

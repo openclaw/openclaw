@@ -148,7 +148,15 @@ const RECENT_DIARY_CONTEXT_LIMIT = 3;
 const RECENT_DIARY_CONTEXT_MAX_CHARS = 360;
 
 function ensureDiarySection(existing: string): string {
-  if (existing.includes(DIARY_START_MARKER) && existing.includes(DIARY_END_MARKER)) {
+  const markers = [...existing.matchAll(/<!--\s*openclaw:dreaming:diary\b/gi)];
+  if (markers.length > 0) {
+    if (
+      markers.length !== 2 ||
+      !existing.startsWith(DIARY_START_MARKER, markers[0]?.index) ||
+      !existing.startsWith(DIARY_END_MARKER, markers[1]?.index)
+    ) {
+      throw new Error("Ambiguous diary markers; refusing to overwrite DREAMS.md");
+    }
     return existing;
   }
   const diarySection = `# Dream Diary\n\n${DIARY_START_MARKER}\n${DIARY_END_MARKER}\n`;
@@ -170,7 +178,7 @@ function replaceDiaryContent(existing: string, diaryContent: string): string {
 
 function splitDiaryBlocks(diaryContent: string): string[] {
   return diaryContent
-    .split(/\n---\n/)
+    .split(/\r?\n---\r?\n/)
     .map((block) => block.trim())
     .filter((block) => block.length > 0);
 }

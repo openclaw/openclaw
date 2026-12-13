@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createPluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   auditShortTermPromotionArtifacts,
@@ -51,7 +52,29 @@ it("prunes dangling recall through the bundled Doctor facade", async () => {
     };
     try {
       await seed();
+      const entries = () => Promise.all([recall.lookup(storedKey), phase.lookup(storedKey)]);
+      const before = await entries();
+      const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
+      const stat = vi.spyOn(fs, "stat").mockRejectedValue(denied);
+      try {
+        await expect(repairShortTermPromotionArtifacts({ workspaceDir })).rejects.toBe(denied);
+      } finally {
+        stat.mockRestore();
+      }
+      expect(await entries()).toEqual(before);
       await fs.rm(path.join(workspaceDir, sourcePath));
+      const { db } = openOpenClawStateDatabase();
+      db.exec(`CREATE TRIGGER abort_recall_prune BEFORE DELETE ON plugin_state_entries
+        WHEN OLD.plugin_id = 'memory-core' AND OLD.namespace = 'short-term-phase-signals'
+        BEGIN SELECT RAISE(ABORT, 'phase cleanup unavailable'); END;`);
+      try {
+        await expect(repairShortTermPromotionArtifacts({ workspaceDir })).rejects.toMatchObject({
+          cause: { message: "phase cleanup unavailable" },
+        });
+      } finally {
+        db.exec("DROP TRIGGER abort_recall_prune");
+      }
+      expect(await entries()).toEqual(before);
       await expect(repairShortTermPromotionArtifacts({ workspaceDir })).resolves.toMatchObject({
         changed: true,
         removedDanglingEntries: 1,
