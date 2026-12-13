@@ -122,6 +122,10 @@ it.each([
     "[[reply_to_current]] [[audio_as_voice]][nightly]\n[[Daily Notes]] report ready",
   ],
   ["[[reply_to:42]] \n [[Daily Notes]] ready", "[[reply_to:42]][nightly]\n[[Daily Notes]] ready"],
+  [
+    "[[reply_to:42]]\n    [[reply_to:99]] ready",
+    "[[reply_to:42]]\n    [[reply_to:99]][nightly]\nready",
+  ],
 ])("labels the report after directives only: %s", (input, expected) => {
   const labeled = labelCronDeliveryPayloads([{ text: input }], { id: "nightly" });
   expect(labeled[0]?.text).toBe(expected);
@@ -130,12 +134,16 @@ it.each([
 it("keeps indented code blocks inert when labeling cron reports", () => {
   const labeled = labelCronDeliveryPayloads(
     [{ text: "    [[Daily Notes]] [[reply_to:42]] ready" }],
-    {
-      id: "nightly",
-    },
+    { id: "nightly" },
   );
   expect(labeled[0]?.text).toBe("[nightly]\n\n    [[Daily Notes]] [[reply_to:42]] ready");
   expect(parseReplyDirectives(labeled[0]!.text!).replyToTag).toBe(false);
+  const afterTag = labelCronDeliveryPayloads(
+    [{ text: "[[reply_to:42]]\n\n    [[reply_to:99]] ready" }],
+    { id: "nightly" },
+  );
+  expect(afterTag[0]?.text).toBe("[[reply_to:42]][nightly]\n\n    [[reply_to:99]] ready");
+  expect(parseReplyDirectives(afterTag[0]!.text!).replyToId).toBe("42");
 });
 
 it("labels with the job id when the job has no name", () => {

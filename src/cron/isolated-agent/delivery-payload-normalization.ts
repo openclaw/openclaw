@@ -3,7 +3,7 @@ import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/re
 import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-reply.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
-import { trimTextPreservingCode } from "../../shared/text/trim-code-text.js";
+import { findCodeRegions, isInsideCode } from "../../shared/text/code-ranges.js";
 import { createInlineReplyTagReader } from "../../utils/inline-reply-tags.js";
 
 type CronChannelTransform = {
@@ -120,23 +120,31 @@ export function labelCronDeliveryPayloads(
   }
   const payload = payloads[index]!;
   const source = payload.text ?? "";
+  const codeRegions = findCodeRegions(source);
   const readReply = createInlineReplyTagReader(source);
   const audio = /\[\[\s*audio_as_voice\s*\]\]/iuy;
-  let body = trimTextPreservingCode(source, "start");
-  let directives = "";
-  while (body.startsWith("[[")) {
-    const start = source.length - body.length;
+  let offset = 0;
+  while (offset < source.length) {
+    const start = offset + (source.slice(offset).match(/^\s*/)?.[0].length ?? 0);
+    if (isInsideCode(start, codeRegions) || !source.startsWith("[[", start)) {
+      break;
+    }
     audio.lastIndex = start;
     const end = audio.test(source) ? audio.lastIndex : readReply(start)?.end;
     if (end === undefined) {
       break;
     }
-    directives = source.slice(0, end);
-    const rest = source.slice(end);
-    body = /^[\t ]*[\r\n]/.test(rest) ? trimTextPreservingCode(rest, "start") : rest.trimStart();
+    offset = end;
   }
-  const separator = /^[\t ]/.test(body) ? "\n\n" : "\n";
-  const text = `${directives}[${normalizeOptionalString(job.name) ?? job.id}]${separator}${body}`;
+  const rest = source.slice(offset);
+  const restTrimmed = rest.trimStart();
+  const contentStart = offset + (rest.length - restTrimmed.length);
+  const leadingCode = codeRegions.find(
+    (region) => region.block && region.start <= contentStart && contentStart < region.end,
+  );
+  const body = leadingCode ? source.slice(Math.max(offset, leadingCode.start)) : restTrimmed;
+  const separator = leadingCode && /^[\t ]/.test(body) ? "\n\n" : "\n";
+  const text = `${source.slice(0, offset)}[${normalizeOptionalString(job.name) ?? job.id}]${separator}${body}`;
   const labeled = copyReplyPayloadMetadata(payload, { ...payload, text });
   return payloads.map((entry, at) => {
     if (at === index) {
