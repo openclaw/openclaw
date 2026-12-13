@@ -722,12 +722,10 @@ function sanitizeSupportValue(
   if (!record) {
     return "<unsupported>";
   }
-  const isConfigSection =
-    config && depth === 1 && (key === "tools" || key === "messages" || key === "secrets");
-  if (config && privateField && !isConfigSection) {
+  if (config && privateField) {
     return isSecretRefShape(record) ? sanitizeSecretRefForSupport(record) : "<redacted>";
   }
-  const privateMap = !isConfigSection && PRIVATE_MAP_SUPPORT_FIELD_RE.test(key);
+  const privateMap = PRIVATE_MAP_SUPPORT_FIELD_RE.test(key);
   if (!config && privateMap) {
     return { count: countOwnObjectEntries(record) };
   }

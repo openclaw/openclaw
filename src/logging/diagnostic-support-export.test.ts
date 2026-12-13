@@ -507,22 +507,35 @@ describe("diagnostic support export", () => {
     const sender = "fixture-opaque-allowed-sender";
     const providerEnv = "fixture-opaque-exec-env";
     const template = "fixture-private-template-text";
+    const linkCommand = "fixture-link-command-marker";
+    const linkArgument = "fixture-link-argument-marker";
+    const providerCommand = "fixture-provider-command-marker";
+    const providerArgument = "fixture-provider-argument-marker";
+    const providerAlias = "fixture-provider-alias-marker";
+    const tools = {
+      profile: "coding",
+      exec: { security: "allowlist", ask: "on-miss" },
+      elevated: { enabled: true },
+    };
+    const messages = { ackReaction: "eyes" };
+    const envProvider = { source: "env" };
+    const execProvider = { source: "exec", timeoutMs: 500 };
     writeJson(path.join(tempDir, "openclaw.json"), {
       gateway: { auth: { mode: "token", token: gatewayToken } },
       tools: {
-        profile: "coding",
-        exec: { security: "allowlist", ask: "on-miss" },
-        elevated: { enabled: true, allowFrom: { webchat: [sender] } },
+        ...tools,
+        elevated: { ...tools.elevated, allowFrom: { webchat: [sender] } },
+        links: { models: [{ command: `echo ${linkCommand}`, args: ["-n", linkArgument] }] },
         web: { fetch: { headers: { "X-Fixture": header } } },
       },
-      messages: { ackReaction: "eyes", usageTemplate: { custom: template } },
+      messages: { ...messages, usageTemplate: { custom: template } },
       secrets: {
         providers: {
-          "fixture-env": { source: "env" },
-          "fixture-exec": {
-            source: "exec",
-            command: path.join(tempDir, "provider"),
-            timeoutMs: 500,
+          "fixture-env": envProvider,
+          [providerAlias]: {
+            ...execProvider,
+            command: path.join(tempDir, providerCommand),
+            args: [providerArgument],
             env: { OPAQUE: providerEnv },
           },
         },
@@ -563,17 +576,22 @@ describe("diagnostic support export", () => {
       sender,
       providerEnv,
       template,
+      linkCommand,
+      linkArgument,
+      providerCommand,
+      providerArgument,
+      providerAlias,
     ]) {
       expect(combined).not.toContain(marker);
     }
-    expect(readJsonEntry(entries, "config/sanitized.json")).toMatchObject({
-      tools: {
-        profile: "coding",
-        exec: { security: "allowlist", ask: "on-miss" },
-        elevated: { enabled: true },
-      },
-      messages: { ackReaction: "eyes" },
-      secrets: { providers: { "fixture-exec": { timeoutMs: 500 } } },
+    const config = readJsonEntry(entries, "config/sanitized.json");
+    expect(config).toHaveProperty("tools", tools);
+    expect(config).toHaveProperty("messages", messages);
+    expect(config).toHaveProperty("secrets.providers", {
+      "<provider#1>": envProvider,
+      "<provider#2>": execProvider,
+    });
+    expect(config).toMatchObject({
       models: {
         providers: {
           fixture: {
