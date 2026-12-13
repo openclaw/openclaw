@@ -817,6 +817,45 @@ it("propagates an original host pricing error through exact report replay", asyn
   await closeStateDatabaseForTest();
 });
 
+it("keeps the Doctor record until a lost compressed archive is readable again", async () => {
+  const { zstdCompressSync } = await import("node:zlib");
+  try {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const agentId = "archive-replacement";
+      const file = state.path("a.jsonl.reset.2026-09-18T01-00-00Z.zst");
+      const publish = () => refresh(agentId, [file]);
+      const failures = openUsageCostRefreshFailures(state.env);
+      await fs.writeFile(file, zstdCompressSync(usageLine("original")));
+      await publish();
+      await fs.writeFile(file, zstdCompressSync(usageLine("changed") + usageLine("second")));
+      {
+        const run = costRefreshLane.pool.run;
+        using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) =>
+          run(input, {
+            ...options,
+            onRequest: async (value, context) => {
+              if (isRecord(value) && value.kind === "refresh-session") {
+                await fs.rm(file);
+              }
+              return options.onRequest!(value, context);
+            },
+          }),
+        );
+        await expect(publish()).rejects.toMatchObject({ sessionFiles: [file] });
+      }
+      expect(await failures.entries()).toHaveLength(1);
+      await fs.writeFile(file, "invalid frame");
+      await publish();
+      expect(await failures.entries()).toHaveLength(1);
+      await fs.writeFile(file, zstdCompressSync(usageLine("recovered")));
+      await publish();
+      expect(await failures.entries()).toEqual([]);
+    });
+  } finally {
+    await closeStateDatabaseForTest();
+  }
+});
+
 it("records failed rollups and clears health after retry", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const agentId = "usage-failure-health";

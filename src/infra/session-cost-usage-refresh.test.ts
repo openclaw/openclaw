@@ -666,6 +666,40 @@ test("keeps an exact logical-selector read pending across a deferred rebuild", a
   await reading;
 });
 
+test("waits for a replacement published while its predecessor disappears", async ({
+  usage: {
+    files: [file],
+    request,
+    read,
+    refresh,
+    hold,
+    dirty,
+  },
+}) => {
+  const first = hold("refreshed");
+  const next = hold("refreshed");
+  refresh
+    .mockImplementationOnce(async () => {
+      await first.promise;
+      throw new MissingUsageTranscriptsError([file]);
+    })
+    .mockReturnValueOnce(next.promise)
+    .mockResolvedValue("refreshed");
+  request({ sessionFiles: [file] });
+  await tick(0, 1);
+  const reading = read(file);
+  const settled = vi.fn();
+  void reading.then(settled, settled);
+  dirty(file);
+  first.resolve("refreshed");
+  await tick(1, 2);
+  expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([file]);
+  expect(settled).not.toHaveBeenCalled();
+  next.resolve("refreshed");
+  await vi.advanceTimersByTimeAsync(1);
+  await reading;
+});
+
 test("keeps deferred files when a full refresh loses a transcript", async ({
   usage: {
     files: [gone, next],

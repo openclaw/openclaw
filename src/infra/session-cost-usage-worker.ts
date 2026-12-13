@@ -784,7 +784,7 @@ export async function executeUsageCostWorker(
     pendingBytes += value.byteLength + retainedBytes;
     pending.push({
       key: file.filePath,
-      ...(archivePrefix ? { sourcePath } : {}),
+      ...(archivePrefix && !unreadable.has(sourcePath) ? { sourcePath } : {}),
       value,
       blob,
       updatedAt: entry.scannedAt,
