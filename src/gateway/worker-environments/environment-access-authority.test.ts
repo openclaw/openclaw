@@ -3,7 +3,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import type { WorkerEnvironmentNodeTunnel } from "./environment-access.js";
 import { createStoppedTunnelManager } from "./environment-access.test-support.js";
 import * as support from "./service.test-support.js";
-import { measureLaunchTurn, readLaunchToolNames } from "./worker-turn-launcher.test-support.js";
+import { measureLaunchTurn, readLaunchCapabilities } from "./worker-turn-launcher.test-support.js";
 
 support.setupWorkerEnvironmentServiceSuite();
 afterEach(() => vi.restoreAllMocks());
@@ -80,7 +80,7 @@ it.each([
       environmentId: request.environmentId,
       ownerEpoch: request.ownerEpoch,
       measureLaunchTurn,
-      readLaunchToolNames,
+      readLaunchCapabilities,
       launchTurn: vi.fn(),
       runWorkspaceCommand: vi.fn(),
       quiesceWorkspace: vi.fn(),

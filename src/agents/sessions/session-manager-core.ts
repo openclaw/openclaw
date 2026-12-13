@@ -1,10 +1,16 @@
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { observeSessionTranscriptDatabase } from "../../config/sessions/prepared-session-store.js";
+import { readSessionTranscriptBoundedActiveContextCore } from "../../config/sessions/session-accessor.sqlite-active-context.js";
 import type {
   SessionTranscriptBoundedActiveContext,
   SessionTranscriptContextVersion,
 } from "../../config/sessions/session-accessor.sqlite-contract.js";
+import { resolveSqliteTranscriptReadScope } from "../../config/sessions/session-accessor.sqlite-read-scope.js";
+import { loadTranscriptReadSnapshotSync } from "../../config/sessions/session-accessor.sqlite-read.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
 import { assertCurrentSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import type { SessionEntry as SessionMetadata } from "../../config/sessions/types.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import {
   buildSessionTree,
@@ -25,6 +31,7 @@ import {
   prepareSessionManagerSync,
   captureSessionManagerIncognitoBinding,
   installSessionManagerIncognitoBinding,
+  observeSessionManagerMemoryTarget,
 } from "./session-manager-incognito-scope.js";
 import { SessionManagerNavigation } from "./session-manager-navigation.js";
 import { readSessionManagerReload } from "./session-manager-reload.kernel.js";
@@ -38,13 +45,31 @@ import type {
   SessionLeafControl,
 } from "./session-manager-types.js";
 import type {
+  CacheTtlContext,
   SessionManagerPersistenceTarget,
   SessionManagerBoundedContextLimits,
   PreparedSessionTranscriptReload,
   SessionManagerBoundedContext,
   SessionManagerBoundedView,
 } from "./session-manager-view-types.js";
-import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
+import {
+  sessionManagerReadCacheTtlTimestamp,
+  sessionManagerReadTranscriptBranch,
+  sessionManagerReadTranscriptEntry,
+} from "./session-manager-view-types.js";
+
+function matchesCacheTtlContext(
+  data: { provider?: unknown; modelId?: unknown } | undefined,
+  context: CacheTtlContext | undefined,
+): boolean {
+  return (
+    !context ||
+    (["provider", "modelId"] as const).every((key) => {
+      const expected = normalizeOptionalLowercaseString(context[key]);
+      return !expected || normalizeOptionalLowercaseString(data?.[key]) === expected;
+    })
+  );
+}
 
 /** @internal Fresh payload adoption and metadata consumption share one history admission. */
 export const sessionManagerReloadTranscriptCohort = Symbol.for(
@@ -66,7 +91,7 @@ export const sessionManagerReleaseTranscript = Symbol.for(
 export class SessionManagerCore extends SessionManagerNavigation {
   protected sessionId = "";
   protected transcriptVersion: SessionTranscriptContextVersion | undefined;
-  private transcriptViewFailure: Error | undefined;
+  protected transcriptViewFailure: Error | undefined;
   protected hydrationRevision = 0;
   protected cwd: string;
   protected pendingWritableTranscriptEntries = new Set<object>();
@@ -108,7 +133,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     }
   }
 
-  /** The source snapshot's version, including writes beyond a selected admission prefix. */
   getTranscriptSnapshotVersion(): Readonly<SessionTranscriptContextVersion> | undefined {
     return this.transcriptVersion;
   }
@@ -119,28 +143,43 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.setSessionTargetSync(target);
   }
 
+  protected static prepareSyncRead(source: SessionTranscriptRuntimeTarget) {
+    const target = captureSessionTranscriptTargetBinding(source);
+    const resolvedScope = resolveSqliteTranscriptReadScope(target);
+    if (resolvedScope.path) {
+      observeSessionTranscriptDatabase(target, resolvedScope.path);
+    }
+    return {
+      target,
+      read: () => loadTranscriptReadSnapshotSync(target, { resolvedScope }),
+      readBounded: (limits: SessionManagerBoundedContextLimits) =>
+        readSessionTranscriptBoundedActiveContextCore(target, { ...limits, resolvedScope }),
+    };
+  }
+
   protected setSessionTargetSync(target: SessionTranscriptRuntimeTarget): void {
     this.assertTranscriptViewAvailable();
     this.hydrationRevision++;
-    const capturedTarget = captureSessionTranscriptTargetBinding(target);
-    const prepared = readSessionManagerReload(capturedTarget, this.boundedContextLimits, false);
-    const bounded = prepared.kind === "bounded" ? prepared.snapshot : undefined;
-    const entries = prepared.snapshot.events as FileEntry[];
+    const hydration = SessionManagerCore.prepareSyncRead(target);
+    const bounded = this.boundedContextLimits
+      ? hydration.readBounded(this.boundedContextLimits)
+      : undefined;
+    const snapshot = bounded ?? hydration.read();
+    const entries = snapshot.events as FileEntry[];
     this.boundedContextIncomplete = bounded !== undefined;
     this.persistedBoundaryCount = bounded?.boundaryCount;
     this.persistedSuffixStartSeq = bounded?.persistedSuffixStartSeq;
     this.transcriptMutationAt =
-      bounded !== undefined ? bounded.transcriptMutationAt : prepared.snapshot.version.updatedAt;
+      bounded !== undefined ? bounded.transcriptMutationAt : snapshot.version.updatedAt;
     const header = entries.find(
       (entry) => typeof entry === "object" && entry !== null && entry.type === "session",
     );
-    this.setLoadedSessionTarget(capturedTarget, entries, bounded, prepared.snapshot.version);
+    this.setLoadedSessionTarget(hydration.target, entries, bounded, snapshot.version);
     if (header?.cwd) {
       this.cwd = header.cwd;
     }
   }
 
-  /** Active-only loads can omit sibling rows even when they fit the context limits. */
   protected ensureCompletePersistedHistory(): void {
     this.assertTranscriptViewAvailable();
     if (!this.persistenceTarget || !this.boundedContextIncomplete) {
@@ -164,8 +203,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.boundedFirstKeptById.clear();
     this.boundedParentIds.clear();
     const partitioned = prepareSessionManagerEntries(entries);
-    // Only a physically empty transcript may initialize lazily. Opaque persisted rows still need
-    // a canonical header, or runtime would silently replace malformed history with a fresh session.
     if (partitioned.fileEntries.length === 0 && partitioned.opaqueEntries.length === 0) {
       this.persistenceTarget = target ? captureSessionTranscriptTargetBinding(target) : undefined;
       this.initializeSession({ id: target?.sessionId });
@@ -205,7 +242,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     }
   }
 
-  /** The loaded view only: bounded managers must never hydrate inactive history for a rewrite. */
   protected captureTranscriptView() {
     this.assertTranscriptViewAvailable();
     return {
@@ -252,7 +288,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     }
   }
 
-  /** Reloads a committed append without adopting a later user turn. */
   protected reloadPersistedTranscriptAfterAppend(
     expectedMutationAt: number | null,
     expectedEntryId: string,
@@ -267,7 +302,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     );
   }
 
-  /** Adopt owner-prepared bytes without reading SQLite again on the receiving thread. */
   protected adoptPreparedTranscriptReload(
     prepared: PreparedSessionTranscriptReload,
     append?: { expectedMutationAt: number | null; expectedEntryId: string; admittedUserId: string },
@@ -286,7 +320,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     ) {
       throw new Error("SQLite transcript changed before adopting the committed append");
     }
-    // Validate the replacement before publication; the retained view needs no rollback copy.
     const candidate = new SessionManagerCore(this.cwd);
     candidate.boundedContextLimits = this.boundedContextLimits;
     candidate.boundedContextIncomplete = bounded !== undefined;
@@ -413,6 +446,11 @@ export class SessionManagerCore extends SessionManagerNavigation {
     );
   }
 
+  startsAfterOmittedHistory(): boolean {
+    const first = this[sessionManagerReadTranscriptBranch]()[0];
+    return first !== undefined && (this.boundedParentIds.get(first.id) ?? null) !== null;
+  }
+
   getHeader(): SessionHeader | null {
     this.assertTranscriptViewAvailable();
     this.ownTranscriptEntries([this.fileEntries.find((entry) => entry.type === "session")]);
@@ -425,6 +463,41 @@ export class SessionManagerCore extends SessionManagerNavigation {
     return this.fileEntries
       .filter((entry): entry is SessionEntry => entry.type !== "session" && this.byId.has(entry.id))
       .map((entry) => this.normalizeEntryParent(entry));
+  }
+
+  [sessionManagerReadCacheTtlTimestamp](
+    context?: CacheTtlContext,
+    keepWarm?: SessionMetadata["promptCacheKeepWarm"],
+  ): number | null {
+    this.assertTranscriptViewAvailable();
+    const touchedAt =
+      keepWarm &&
+      matchesCacheTtlContext({ provider: keepWarm.provider, modelId: keepWarm.model }, context) &&
+      this.byId.has(keepWarm.anchorEntryId)
+        ? keepWarm.lastPingAt
+        : 0;
+    for (let i = this.fileEntries.length - 1; i >= 0; i--) {
+      const entry = this.fileEntries[i];
+      if (
+        entry?.type !== "custom" ||
+        entry.customType !== "openclaw.cache-ttl" ||
+        !this.byId.has(entry.id)
+      ) {
+        continue;
+      }
+      // SAFETY: The marker fields are read as unknown and checked before use.
+      const data = entry.data as
+        | { provider?: unknown; modelId?: unknown; timestamp?: unknown }
+        | undefined;
+      if (!matchesCacheTtlContext(data, context)) {
+        continue;
+      }
+      const ts = data?.timestamp;
+      if (typeof ts === "number" && ts && Number.isFinite(ts)) {
+        return Math.max(ts, touchedAt);
+      }
+    }
+    return null;
   }
 
   getTree(): SessionTreeNode[] {
@@ -449,6 +522,12 @@ export class SessionManagerCore extends SessionManagerNavigation {
   getEntry(id: string): SessionEntry | undefined {
     this.assertTranscriptViewAvailable();
     this.ownTranscriptEntries([this.byId.get(id)]);
+    const entry = this.byId.get(id);
+    return entry ? this.normalizeEntryParent(entry) : undefined;
+  }
+
+  [sessionManagerReadTranscriptEntry](id: string): Readonly<SessionEntry> | undefined {
+    this.assertTranscriptViewAvailable();
     const entry = this.byId.get(id);
     return entry ? this.normalizeEntryParent(entry) : undefined;
   }
@@ -543,7 +622,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     }
   }
 
-  /** Drop an owned, settled view without retaining its history through late callbacks. */
   [sessionManagerReleaseTranscript](): void {
     this.fileEntries = [];
     this.opaqueFileEntries = [];
@@ -583,6 +661,11 @@ export class SessionManagerCore extends SessionManagerNavigation {
 
   getSessionTarget(): SessionManagerPersistenceTarget | undefined {
     const target = this.persistenceTarget;
-    return target ? { ...target, ...(target.env ? { env: { ...target.env } } : {}) } : undefined;
+    if (!target) {
+      return undefined;
+    }
+    const selected = { ...target, ...(target.env ? { env: { ...target.env } } : {}) };
+    observeSessionManagerMemoryTarget(this, selected);
+    return selected;
   }
 }

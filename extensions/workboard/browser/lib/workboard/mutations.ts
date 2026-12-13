@@ -13,9 +13,9 @@ import {
   selectedWorkboardBoardParams,
   setWorkboardCards,
 } from "./card-state.ts";
-import { loadWorkboard } from "./loading.ts";
+import { loadWorkboard, reloadDispatchedWorkboard } from "./loading.ts";
 import { formatError } from "./normalization-utils.ts";
-import { normalizeCardPayload, normalizeCardsPayload } from "./normalization.ts";
+import { normalizeCardPayload } from "./normalization.ts";
 import {
   getWorkboardRuntime,
   getWorkboardState,
@@ -431,16 +431,9 @@ export async function dispatchWorkboard(params: WorkboardClientContext) {
       "workboard.cards.dispatch",
       selectedWorkboardBoardParams(state),
     );
-    const payload = await params.client.request("workboard.cards.list", {});
-    const normalized = normalizeCardsPayload(payload);
-    setWorkboardCards(state, normalized.cards);
-    state.statuses = normalized.statuses;
-    state.nextCursor = normalized.nextCursor;
-    state.boards = normalized.boards;
-    state.lastDispatchSummary = normalizeDispatchSummary(dispatchResult);
-    // A teardown may have invalidated this in-flight dispatch. Keep its cached
-    // result reload-required so reconnect cannot treat an old completion as canonical.
-    state.loaded = workboardMutationsReady(state);
+    if (await reloadDispatchedWorkboard(params)) {
+      state.lastDispatchSummary = normalizeDispatchSummary(dispatchResult);
+    }
   } catch (error) {
     state.error = formatError(error);
   } finally {

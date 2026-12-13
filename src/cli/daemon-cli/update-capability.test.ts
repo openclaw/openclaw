@@ -35,7 +35,6 @@ describe("early service capability routing", () => {
           throw new Error(`Capability probe exited before responding: ${stderr}`);
         }),
       ]);
-      // The parent can still be resolving the spawned PID's start identity.
       await setTimeout(100);
       expect(stdout).not.toContain("probe returned");
       expect(child.exitCode, "Capability child exited before input admission").toBeNull();
@@ -49,6 +48,7 @@ describe("early service capability routing", () => {
           retainedOwnerBinding: true,
           originalDefinitionBinding: true,
           originalRuntimePinBinding: true,
+          ...(process.platform === "darwin" ? { launchAgentBunRuntimeRefresh: true } : {}),
         }) + "\nprobe returned",
       );
     } finally {

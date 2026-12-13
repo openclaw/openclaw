@@ -14,11 +14,10 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import { publishTranscriptUpdate } from "./session-accessor.sqlite-events.js";
 import {
-  assertSqliteTranscriptSnapshotUnchanged,
-  isSqliteTranscriptSnapshotUnchanged,
-  readTranscriptEventRows,
+  assertSqliteTranscriptDigestUnchanged,
+  extendSqliteTranscriptDigest,
+  isSqliteTranscriptDigestUnchanged,
   readTranscriptSnapshot,
-  type SqliteTranscriptSnapshotRow,
   type SqliteTranscriptSnapshotState,
 } from "./session-accessor.sqlite-read.js";
 import {
@@ -60,7 +59,6 @@ import {
   withOwnedSessionTranscriptWriterFence,
 } from "./transcript-write-context.js";
 
-/** Rewrites exact transcript rows after atomically validating their generation and bytes. */
 export async function rewriteTranscriptEventRowsExact(
   scope: SessionTranscriptAccessScope,
   params: {
@@ -86,7 +84,9 @@ export async function rewriteTranscriptEventRowsExact(
             if (currentGeneration !== params.expectedGeneration) {
               return null;
             }
-            rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, params.rows);
+            rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, params.rows, {
+              previousGeneration: currentGeneration,
+            });
             const generation = readTranscriptGenerationInTransaction(database, resolved.sessionId);
             return generation ? { generation } : null;
           },
@@ -100,7 +100,6 @@ export async function rewriteTranscriptEventRowsExact(
 
 export { replaceTranscriptSuffixEventsSync } from "./session-accessor.sqlite-transcript-suffix-write.js";
 
-/** Appends one raw transcript event to the additive SQLite transcript store. */
 export async function appendTranscriptEvent(
   scope: SessionTranscriptAccessScope,
   event: TranscriptEvent,
@@ -148,7 +147,6 @@ export async function appendTranscriptEvent(
   });
 }
 
-/** Appends one transcript message to the additive SQLite transcript store. */
 export async function appendTranscriptMessage<TMessage>(
   scope: SessionTranscriptWriteScope,
   options: TranscriptMessageAppendOptions<TMessage> & {
@@ -169,7 +167,6 @@ export async function appendTranscriptMessage<TMessage>(
   );
 }
 
-/** Runs read/append transcript work under one SQLite writer-queue critical section. */
 export async function withTranscriptWriteLock<T>(
   scope: SessionTranscriptWriteScope,
   run: (context: SessionTranscriptWriteLockAccessorContext) => Promise<T> | T,
@@ -178,7 +175,6 @@ export async function withTranscriptWriteLock<T>(
   return withHostTranscriptWriteLock(scope, run);
 }
 
-/** Memory sequences retain their actor; durable sequences use the existing worker route. */
 export async function withTranscriptWriteSequence<T>(
   scope: SessionTranscriptWriteScope,
   run: (context: SessionTranscriptWriteLockAccessorContext) => Promise<T> | T,
@@ -214,7 +210,6 @@ async function withHostTranscriptWriteLock<T>(
     }
     const captured = captureLifecycleDatabaseScope(resolved);
     const { withWorkerTranscriptWriteLock } = await import("./session-transcript-locked-write.js");
-    // Physical admission uses captured.path; writer authority retains the captured selector.
     return withWorkerTranscriptWriteLock(
       { ...fenced, ...captured, storePath: captured.path },
       { ...fenced, ...captured, storePath: captured.ownerStorePath ?? captured.path },
@@ -234,7 +229,6 @@ async function runNativeTranscriptWriteLock<T>(
 ): Promise<T> {
   const fencedScope = withOwnedSessionTranscriptWriterFence(ownerScope);
   const resolved = resolveSqliteTranscriptScope(scope);
-  // Nested compatibility appends share the worker callback's initial cold restoration.
   if (!alreadyLocked) {
     const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");
     await restoreSessionColdTranscript({ ...scope, sessionId: resolved.sessionId });
@@ -253,43 +247,42 @@ async function runNativeTranscriptWriteLock<T>(
           await publishTranscriptUpdate(scope, update);
         },
         readEvents: async () => {
-          // openclaw-agent-db.ts cache rule: LRU eviction closes idle handles across caller awaits.
           const database = openOpenClawAgentDatabase(databaseOptions);
           const snapshot = readTranscriptSnapshot(database, resolved.sessionId);
-          transcriptSnapshot = { kind: "current", rows: snapshot.rows };
+          transcriptSnapshot = { kind: "current", digest: snapshot.digest };
           return snapshot.events;
         },
-        // openclaw-agent-db.ts cache rule: never retain a handle across caller awaits; LRU may close it.
         readMessageFacts: async (params) =>
           readTranscriptMirrorFacts(openOpenClawAgentDatabase(databaseOptions), resolved, params),
         replaceEvents: async (events) => {
           if (transcriptSnapshot?.kind === "stale") {
             throw new SqliteTranscriptMutationConflictError(resolved.sessionId);
           }
-          const expectedSnapshot = transcriptSnapshot?.rows;
-          const nextSnapshot = runOpenClawAgentWriteTransaction(
+          const expectedDigest =
+            transcriptSnapshot?.kind === "current" ? transcriptSnapshot.digest : undefined;
+          const nextDigest = runOpenClawAgentWriteTransaction(
             (writeDatabase) => {
               assertLockedTranscriptWriteAllowed(writeDatabase, resolved, fencedScope);
-              if (expectedSnapshot !== undefined) {
-                // The writer queue is process-local. Revalidate after BEGIN IMMEDIATE
-                // so a committed cross-process append cannot be deleted by the rewrite.
-                assertSqliteTranscriptSnapshotUnchanged(
+              if (expectedDigest !== undefined) {
+                assertSqliteTranscriptDigestUnchanged(
                   writeDatabase,
                   resolved.sessionId,
-                  expectedSnapshot,
+                  expectedDigest,
                 );
               }
-              const nextRows: SqliteTranscriptSnapshotRow[] = [];
-              replaceSqliteTranscriptEventsInTransaction(writeDatabase, resolved, events, {
-                writtenRows: nextRows,
-              });
+              const replacementDigest = replaceSqliteTranscriptEventsInTransaction(
+                writeDatabase,
+                resolved,
+                events,
+                { captureSnapshotDigest: true },
+              );
               assertLockedTranscriptWriteAllowed(writeDatabase, resolved, fencedScope);
-              return nextRows;
+              return replacementDigest;
             },
             databaseOptions,
             { operationLabel: "session.transcript.locked-replace" },
           );
-          transcriptSnapshot = { kind: "current", rows: nextSnapshot };
+          transcriptSnapshot = { kind: "current", digest: nextDigest };
         },
         appendMessage: async (requested) => {
           assertLegacyTranscriptPreparation(fencedScope, requested);
@@ -306,10 +299,10 @@ async function runNativeTranscriptWriteLock<T>(
               const options = prepare?.(writeDatabase) ?? requested;
               const snapshotStillCurrent =
                 snapshotState?.kind === "current"
-                  ? isSqliteTranscriptSnapshotUnchanged(
+                  ? isSqliteTranscriptDigestUnchanged(
                       writeDatabase,
                       resolved.sessionId,
-                      snapshotState.rows,
+                      snapshotState.digest,
                     )
                   : false;
               result = appendTranscriptMessageInTransaction(
@@ -321,7 +314,11 @@ async function runNativeTranscriptWriteLock<T>(
                 nextSnapshotState = snapshotStillCurrent
                   ? {
                       kind: "current",
-                      rows: readTranscriptEventRows(writeDatabase, resolved.sessionId),
+                      digest: extendSqliteTranscriptDigest(
+                        writeDatabase,
+                        resolved.sessionId,
+                        snapshotState.digest,
+                      ),
                     }
                   : { kind: "stale" };
               }

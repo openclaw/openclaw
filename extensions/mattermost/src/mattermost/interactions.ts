@@ -49,8 +49,8 @@ export type MattermostInteractionResponse = {
   ephemeral_text?: string;
 };
 
-type MattermostInteractionAuthorizationResult =
-  | { ok: true }
+type MattermostInteractionAuthorizationResult<TAdmitted> =
+  | { ok: true; admitted?: TAdmitted }
   | { ok: false; statusCode?: number; response?: MattermostInteractionResponse };
 
 export type MattermostInteractiveButtonInput = {
@@ -292,7 +292,8 @@ export function buildButtonProps(params: {
   };
 }
 
-export function createMattermostInteractionHandler(params: {
+/** `TAdmitted` carries the click's admission into its dispatch, so accepted clicks never re-check. */
+export function createMattermostInteractionHandler<TAdmitted = undefined>(params: {
   client: MattermostClient;
   accountId: string;
   allowedSourceIps?: string[];
@@ -310,7 +311,8 @@ export function createMattermostInteractionHandler(params: {
   authorizeButtonClick?: (opts: {
     payload: MattermostInteractionPayload;
     post: MattermostPost;
-  }) => Promise<MattermostInteractionAuthorizationResult>;
+    actionId: string;
+  }) => Promise<MattermostInteractionAuthorizationResult<TAdmitted>>;
   dispatchButtonClick?: (opts: {
     channelId: string;
     userId: string;
@@ -320,6 +322,7 @@ export function createMattermostInteractionHandler(params: {
     callbackData?: unknown;
     postId: string;
     post: MattermostPost;
+    admitted?: TAdmitted;
   }) => Promise<void>;
   log?: (message: string) => void;
 }): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
@@ -467,11 +470,13 @@ export function createMattermostInteractionHandler(params: {
         `post=${payload.post_id} channel=${payload.channel_id}`,
     );
 
+    let admitted: TAdmitted | undefined;
     if (params.authorizeButtonClick) {
       try {
         const authorization = await params.authorizeButtonClick({
           payload,
           post: originalPost,
+          actionId,
         });
         if (!authorization.ok) {
           sendInteractionResponse(
@@ -483,6 +488,7 @@ export function createMattermostInteractionHandler(params: {
           );
           return;
         }
+        admitted = authorization.admitted;
       } catch (err) {
         log?.(`mattermost interaction: authorization failed: ${String(err)}`);
         sendInteractionResponse(res, 500, { error: "Interaction authorization failed" });
@@ -540,6 +546,7 @@ export function createMattermostInteractionHandler(params: {
           callbackData: contextWithoutToken.callback_data,
           postId: payload.post_id,
           post: originalPost,
+          admitted,
         });
       } catch (err) {
         log?.(`mattermost interaction: dispatchButtonClick failed: ${String(err)}`);

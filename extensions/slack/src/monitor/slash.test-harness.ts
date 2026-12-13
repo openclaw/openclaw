@@ -11,8 +11,6 @@ const mocks = vi.hoisted(() => ({
   readAllowFromStoreMock: vi.fn(),
   upsertPairingRequestMock: vi.fn(),
   resolveAgentRouteMock: vi.fn(),
-  finalizeInboundContextMock: vi.fn(),
-  resolveConversationLabelMock: vi.fn(),
   recordSessionMetaFromInboundMock: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   resolveStorePathMock: vi.fn(),
   recordDeliveredCommandExchangeMock:
@@ -86,7 +84,6 @@ vi.mock("./slash-dispatch.runtime.js", async (importOriginal) => {
         dispatchResult,
       };
     },
-    finalizeInboundContext: (...args: unknown[]) => mocks.finalizeInboundContextMock(...args),
     isChannelPartialDeliveryError: (error: unknown) =>
       Boolean(
         error &&
@@ -95,7 +92,6 @@ vi.mock("./slash-dispatch.runtime.js", async (importOriginal) => {
       ),
     resolveAgentRoute: (...args: unknown[]) => mocks.resolveAgentRouteMock(...args),
     resolveChunkMode: vi.fn(() => "auto"),
-    resolveConversationLabel: (...args: unknown[]) => mocks.resolveConversationLabelMock(...args),
     resolveMarkdownTableMode: vi.fn(() => "auto"),
   };
 });
@@ -106,8 +102,6 @@ type SlashHarnessMocks = {
   readAllowFromStoreMock: ReturnType<typeof vi.fn>;
   upsertPairingRequestMock: ReturnType<typeof vi.fn>;
   resolveAgentRouteMock: ReturnType<typeof vi.fn>;
-  finalizeInboundContextMock: ReturnType<typeof vi.fn>;
-  resolveConversationLabelMock: ReturnType<typeof vi.fn>;
   recordSessionMetaFromInboundMock: AsyncMock;
   resolveStorePathMock: ReturnType<typeof vi.fn>;
   deliverSlackSlashRepliesMock: AsyncMock;
@@ -130,8 +124,6 @@ export function resetSlackSlashMocks() {
     sessionKey: "session:1",
     accountId: "acct",
   });
-  mocks.finalizeInboundContextMock.mockReset().mockImplementation((ctx: unknown) => ctx);
-  mocks.resolveConversationLabelMock.mockReset().mockReturnValue(undefined);
   mocks.recordSessionMetaFromInboundMock.mockReset().mockResolvedValue(undefined);
   mocks.resolveStorePathMock.mockReset().mockReturnValue("/tmp/openclaw-sessions.json");
   mocks.deliverSlackSlashRepliesMock.mockReset().mockImplementation(async (params: unknown) => {

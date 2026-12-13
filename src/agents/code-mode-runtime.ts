@@ -16,18 +16,13 @@ import { asToolParamsRecord, ToolInputError } from "./tools/common.js";
 
 export { CODE_MODE_WORKER_WATCHDOG_GRACE_MS } from "./code-mode-worker-types.js";
 export const CODE_MODE_RESUME_MARGIN_MS = 250;
-// Reserve the resume floor plus dispatch/settlement slack so a call that runs
-// to its yield still leaves enough budget to resume the guest inline.
 export const CODE_MODE_EXEC_YIELD_MARGIN_MS = 2 * CODE_MODE_RESUME_MARGIN_MS;
 export const DEFAULT_HEADLESS_WALL_CLOCK_MS = 30_000;
-// Cron script payloads persist caps of 900 seconds and 200 tool calls.
-// The shared executor must not silently lower those accepted job limits.
 export const MAX_HEADLESS_WALL_CLOCK_MS = 900_000;
 export const DEFAULT_HEADLESS_TOOL_CALLS = 5;
 export const MAX_HEADLESS_TOOL_CALLS = 200;
 
 export type CodeModeConfig = Omit<AgentToolSurfacePresentation["codeMode"], "enabled"> & {
-  /** Effective activation policy; "auto" follows the model catalog flag. */
   enabled: boolean | "auto";
 };
 
@@ -80,8 +75,6 @@ function readCodeModeRawConfig(
   const key = model
     ? normalizeAgentModelRefForConfig(modelKey(model.provider, model.modelId))
     : undefined;
-  // An options-only agent object inherits activation; it must not hide a model
-  // override. Explicit false at either scope remains an authored choice.
   return {
     ...globalRaw,
     ...agentRaw,
@@ -103,7 +96,6 @@ export function resolveCodeModeConfig(
     clampNumber(asPositiveInteger(raw[key]) ?? fallback, min, max);
   const maxSearchLimit = limit("maxSearchLimit", 50, 1, 50);
   return {
-    // Authored option-bearing objects keep their historical opt-in behavior.
     enabled: raw.enabled ?? false,
     executor: raw.executor ?? "node",
     mode: "only",
@@ -118,13 +110,6 @@ export function resolveCodeModeConfig(
   };
 }
 
-/**
- * Resolves the effective activation policy against one model's catalog flag.
- * `true`/`false` are absolute; `"auto"` engages only for models whose catalog
- * compat declares `codeMode: "preferred"`. This gates the model-facing tool
- * surface only; runs that route to a provider-native harness (for example the
- * default OpenAI Codex surface) never reach this embedded-runtime gate.
- */
 export function isCodeModeEngagedForModel(
   config: Pick<CodeModeConfig, "enabled">,
   model: { compat?: unknown } | undefined,
@@ -153,8 +138,6 @@ export function readCode(args: unknown): {
   awaitResults: boolean;
 } {
   const params = asToolParamsRecord(args);
-  // Full-schema tool calls can materialize an unused alias as blank.
-  // Only nonblank aliases participate in divergence checks.
   const codeAlias = readNonBlankString(params.code);
   const commandAlias = readNonBlankString(params.command);
   if (codeAlias !== undefined && commandAlias !== undefined && codeAlias !== commandAlias) {

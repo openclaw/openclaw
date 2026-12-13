@@ -1,4 +1,3 @@
-// Live-checks Gemini switching after unsigned tool calls from another provider surface.
 import { completeSimple, type Model } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
@@ -46,7 +45,6 @@ describeLive("gemini live switch", () => {
                   id: "call_1",
                   name: "bash",
                   arguments: { command: "ls -la" },
-                  // No thoughtSignature: simulates Claude via Antigravity.
                 },
               ],
               api: "google-gemini-cli",
@@ -74,12 +72,18 @@ describeLive("gemini live switch", () => {
         },
       );
 
-      // Preview models can have upstream transient failures; non-preview
-      // coverage still proves unsigned prior tool calls do not poison Gemini.
       if (modelId.includes("preview") && res.stopReason === "error") {
         return;
       }
-      expect(res.stopReason).not.toBe("error");
+      const sanitize = (value: string | undefined, fallback: string) =>
+        (value ?? fallback).split(GEMINI_KEY).join("[redacted]").slice(0, 500);
+      const providerErrorDetail =
+        `code=${sanitize(res.errorCode, "unknown")} ` +
+        `type=${sanitize(res.errorType, "unknown")} ` +
+        `message=${sanitize(res.errorMessage, "unknown provider error")}`;
+      expect(res.stopReason, `gemini provider error (${modelId}): ${providerErrorDetail}`).not.toBe(
+        "error",
+      );
     }, 20000);
   }
 });

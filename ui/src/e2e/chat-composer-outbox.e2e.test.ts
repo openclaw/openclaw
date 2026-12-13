@@ -103,6 +103,7 @@ suite.define(() => {
 
   it("keeps server-queued inputs in the composer through reconnect until consumption or cancellation", async () => {
     const contextOptions = {
+      serviceWorkers: "block" as const,
       viewport: { width: 1280, height: 900 },
       ...(captureUiProofEnabled
         ? { recordVideo: { dir: suite.artifactDir, size: { width: 1280, height: 900 } } }
@@ -118,8 +119,21 @@ suite.define(() => {
         models: [{ id: "fixture-model", name: "Fixture model", provider: "fixture" }],
         agentModel: "fixture/fixture-model",
       });
+      const finished = new Set<string>();
+      page.on("requestfinished", (request) => finished.add(request.url()));
       await page.goto(suite.server.baseUrl + "chat");
       await gateway.waitForRequest("sessions.messages.subscribe");
+      await page.locator('link[rel="modulepreload"][href*="/chat-effort-picker-panel-"]').waitFor({
+        state: "attached",
+      });
+      const idleBatch = await page.evaluate(() =>
+        Array.from(
+          document.head.querySelectorAll<HTMLLinkElement>('link[fetchpriority="low"]'),
+          (link) => link.href,
+        ),
+      );
+      await expect.poll(() => idleBatch.filter((url) => !finished.has(url))).toEqual([]);
+      await page.context().setOffline(true);
       await gateway.setOnline(false);
       await page.locator(".agent-chat__input--offline").waitFor();
       await waitForControlUiGatewayReconnecting(page);
@@ -142,6 +156,7 @@ suite.define(() => {
       expect(await statusBand.count()).toBe(0);
 
       await gateway.deferNext("chat.send");
+      await page.context().setOffline(false);
       await gateway.setOnline(true);
       const request = await gateway.waitForRequest("chat.send");
       expect(request.params).toMatchObject({ sessionKey, message: prompt });
@@ -507,10 +522,13 @@ suite.define(() => {
       };
       await gateway.setMethodResponse("chat.history", historyResponses(stoppedHistory));
       await gateway.setMethodResponse("chat.startup", stoppedHistory);
-      await gateway.setMethodResponse("chat.abort", { aborted: true, runIds: [stopRunId] });
+      await gateway.setMethodResponse("sessions.abort", {
+        status: "aborted",
+        abortedRunId: stopRunId,
+      });
       await stop.click();
-      const stopped = await gateway.waitForRequest("chat.abort");
-      expect(stopped.params).toMatchObject({ sessionKey, runId: stopRunId });
+      const stopped = await gateway.waitForRequest("sessions.abort");
+      expect(stopped.params).toMatchObject({ key: sessionKey, userInitiated: true });
       await stop.waitFor({ state: "detached" });
       await gateway.emitGatewayEvent("sessions.changed", {
         sessionKey,

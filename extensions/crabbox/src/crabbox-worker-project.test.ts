@@ -7,7 +7,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
-import { resolveTestNodeExecPath } from "openclaw/plugin-sdk/test-fixtures";
+import { resolveTestNodeExecPath, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { crabboxState, openWarmImageStore } from "./crabbox-state.test-support.js";
 import {
@@ -107,6 +107,198 @@ function captureFailure(receipt: unknown, result: Partial<SpawnResult> = {}) {
 }
 
 describe("Crabbox project snapshot provisioning", () => {
+  it.for([
+    { commit: "advanced", failure: "none" },
+    { commit: "advanced", failure: "project" },
+    { commit: "advanced", failure: "enrollment" },
+    { commit: "advanced", failure: "cancel" },
+  ] as const)(
+    "overlaps a non-capturing $commit fork refresh and enrollment, joining before cleanup ($failure failure)",
+    async ({ failure }, { signal }) => {
+      const preparation = { ...reservePreparation(), purpose: "session" as const };
+      let current = projectOptions([], undefined, preparation);
+      const started = { project: createDeferred<void>(), enrollment: createDeferred<void>() };
+      const release = { project: createDeferred<void>(), enrollment: createDeferred<void>() };
+      const cancelled = createDeferred<void>();
+      let fork = false;
+      const { provider, calls } = createWarmProvider(async (call) => {
+        current.observe(call);
+        if (!fork || call.argv[1] !== "run") {
+          return undefined;
+        }
+        const branch = call.options.input === "project-checkout" ? "project" : "enrollment";
+        call.options.signal?.addEventListener("abort", () => cancelled.resolve(), { once: true });
+        started[branch].resolve();
+        await release[branch].promise;
+        if (failure === branch) {
+          return commandResult({ code: 1, stderr: `${branch} failed` });
+        }
+        return undefined;
+      });
+      const source = await provider.provision(PROFILE, "overlap-source", current.options);
+      await provider.notePreparedDemand?.(
+        { ...source, profile: PROFILE },
+        { preparationKey: preparation.key, demandAtMs: preparation.demandAtMs },
+      );
+      const captures = commandCount(calls, "create");
+      const cancellation = new AbortController();
+      const cancelledError = new Error("dispatch cancelled");
+      current = projectOptions([], cancellation, { ...preparation, key: "e".repeat(64) });
+      current.options.project.baseCommit = "f".repeat(40);
+      fork = true;
+      const operation = provider.provision(PROFILE, "overlap-fork", current.options);
+      const outcome = operation.catch((error: unknown) => error);
+      try {
+        await withinTest(started.project.promise, signal);
+        expect(commandCount(calls, "fork")).toBe(1);
+        await withinTest(started.enrollment.promise, signal);
+        expect(commandCount(calls, "create")).toBe(captures);
+        if (failure === "cancel") {
+          cancellation.abort(cancelledError);
+          await withinTest(cancelled.promise, signal);
+          expect(commandCount(calls, "stop")).toBe(0);
+        } else if (failure !== "none") {
+          release[failure].resolve();
+          await withinTest(cancelled.promise, signal);
+          expect(commandCount(calls, "stop")).toBe(0);
+        }
+        release.project.resolve();
+        release.enrollment.resolve();
+        if (failure === "cancel") {
+          expect(await outcome).toBe(cancelledError);
+          expect(commandCount(calls, "stop")).toBe(0);
+        } else if (failure === "none") {
+          expect(await outcome).toMatchObject({ node: { deviceId: "project-node" } });
+        } else {
+          expect(await outcome).toMatchObject({ code: "cleanup_complete" });
+          expect(commandCount(calls, "stop")).toBe(1);
+        }
+      } finally {
+        release.project.resolve();
+        release.enrollment.resolve();
+        await outcome;
+      }
+    },
+  );
+
+  it.each(["complete", "missing", "failed", "cancelled"] as const)(
+    "keeps exact-fork $0 completion inspection before enrollment",
+    async (inspection) => {
+      const preparation = { ...reservePreparation(), purpose: "session" as const };
+      const cancellation = new AbortController();
+      const inspectionStarted = createDeferred<void>();
+      const releaseInspection = createDeferred<void>();
+      const events: string[] = [];
+      let current = projectOptions(events, undefined, preparation);
+      let captures = 0;
+      // Recorded large-S2-1/-2 receipts: client wall minus commandMs is the native envelope.
+      const timingSamples = [
+        { wall: [25648.798792, 18696.794417], body: [4681, 6041] },
+        { wall: [18893.663125, 18028.049708], body: [4701, 5381] },
+      ];
+      const replayMs = [0, 0];
+      let replayRuns = 0;
+      let replay = false;
+      const { provider, calls } = createWarmProvider(async (call) => {
+        current.observe(call);
+        if (replay && call.argv[1] === "run") {
+          const inspect = String(call.options.input).includes("exact-fork-inspection");
+          const enroll = call.argv.includes("CRABBOX_WORKER_BOOTSTRAP_TOKEN");
+          for (const [index, sample] of timingSamples.entries()) {
+            const position = replayRuns === 0 ? 0 : 1;
+            replayMs[index]! +=
+              sample.wall[position]! -
+              sample.body[position]! +
+              (inspect ? sample.body[0]! : 0) +
+              (enroll ? sample.body[1]! : 0);
+          }
+          replayRuns++;
+        }
+        if (String(call.options.input).includes("exact-fork-inspection")) {
+          if (inspection === "cancelled") {
+            inspectionStarted.resolve();
+            await releaseInspection.promise;
+          }
+          return commandResult(
+            inspection === "failed"
+              ? { code: 1, stderr: "completion inspection failed" }
+              : {
+                  stdout: JSON.stringify(
+                    inspection === "complete" ? { baseCommit: BASE_COMMIT } : null,
+                  ),
+                },
+          );
+        }
+        return call.argv[2] === "create"
+          ? checkpointResult(
+              `${CHECKPOINT_ID}_${++captures}`,
+              call.argv[call.argv.indexOf("--id") + 1]!,
+              "completed",
+            )
+          : undefined;
+      });
+      const source = await provider.provision(PROFILE, "repair-source", current.options);
+      await provider.notePreparedDemand?.(
+        { ...source, profile: PROFILE },
+        { preparationKey: preparation.key, demandAtMs: preparation.demandAtMs },
+      );
+      current = projectOptions(events, cancellation, preparation);
+      Object.assign(current.options.project, {
+        inspectPreparedWorkspace: async (transport: {
+          runScript: (script: string, signal: AbortSignal) => Promise<string>;
+        }) => {
+          const result: unknown = JSON.parse(
+            await transport.runScript("# exact-fork-inspection", current.options.project.signal),
+          );
+          return result !== null;
+        },
+      });
+      current.options.project.prepare.mockResolvedValueOnce({
+        seedKey: PROJECT_KEY,
+        cacheHit: false,
+        captureRequired: true,
+      });
+      events.length = 0;
+      const runs = commandCount(calls, "run");
+      replay = true;
+      const operation = provider.provision(PROFILE, "repair-fork", current.options);
+      if (inspection === "cancelled") {
+        const outcome = operation.catch((error: unknown) => error);
+        try {
+          await inspectionStarted.promise;
+          cancellation.abort(new Error("inspection cancelled"));
+          expect(commandCount(calls, "stop")).toBe(0);
+        } finally {
+          releaseInspection.resolve();
+        }
+        expect(await outcome).toBe(cancellation.signal.reason);
+        expect(commandCount(calls, "stop")).toBe(0);
+        return;
+      }
+      if (inspection === "failed") {
+        await expect(operation).rejects.toMatchObject({ code: "cleanup_complete" });
+        expect(commandCount(calls, "stop")).toBe(1);
+        return;
+      }
+      await operation;
+      expect(commandCount(calls, "fork")).toBe(1);
+      if (inspection === "complete") {
+        console.info(
+          "Exact-fork recorded-timing replay",
+          JSON.stringify({ nativeRuns: replayRuns, milliseconds: replayMs }),
+        );
+        expect(commandCount(calls, "run") - runs).toBe(1);
+        expect(captures).toBe(1);
+        expect(current.options.project.prepare).not.toHaveBeenCalled();
+        expect(current.options.beginNodeEnrollment).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(captures).toBe(2);
+      expect(events.indexOf("capture")).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf("capture")).toBeLessThan(events.lastIndexOf("enrollment-install"));
+    },
+  );
+
   it("skips refused native captures across restart until the refresh interval expires", async () => {
     const now = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
@@ -847,15 +1039,16 @@ exec "$CRABBOX_TEST_NODE" "$@"
     },
   );
 
-  it("prepares runtime without project capture for an opted-out profile", async () => {
+  it("enrolls without separate runtime preparation or project capture for an opted-out profile", async () => {
     const profile = { ...PROFILE, warmImage: false };
     const f = projectFixture();
     const { options, provider, calls } = f;
     expect(provider.supportsProjectPreparation?.(profile)).toBe(false);
     await f.provision({}, profile);
     expect(options.project.prepare).not.toHaveBeenCalled();
-    expect(options.prepareNodeRuntime).toHaveBeenCalledOnce();
+    expect(options.prepareNodeRuntime).not.toHaveBeenCalled();
     expect(options.beginNodeEnrollment).toHaveBeenCalledOnce();
+    expect(commandCount(calls, "run")).toBe(1);
     expect(commandCount(calls, "checkpoint")).toBe(0);
     expect(await listCrabboxWarmImages(crabboxState)).toEqual([]);
   });

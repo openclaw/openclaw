@@ -166,6 +166,7 @@ it.each([
     onDraftChange: () => dismissed.push("mentions"),
   });
   drawComposer({ ...props });
+  await vi.dynamicImportSettled();
   await waitForSolid(() => expect(query(".chat-reply-preview:not([role])")).not.toBeNull());
   await afterLayout();
   await waitForSolid(() => expect(query(".chat-attachment-thumb")).not.toBeNull());
@@ -527,7 +528,20 @@ it.each([
   const action = status === "active" ? "pause" : "resume";
   expect(document.activeElement).toBe(query(`.agent-chat__goal-${action}`, commands));
   await userEvent.keyboard("{Enter}");
-  expect(onGoalAction).toHaveBeenCalledExactlyOnceWith(goal.id, action);
+  if (status === "blocked") {
+    expect(onGoalAction).not.toHaveBeenCalled();
+    const keep = page.getByRole("button", { name: "Keep blocked", exact: true });
+    await expect.element(keep).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    const resume = page.getByRole("button", { name: "Resume goal", exact: true });
+    await expect.element(resume).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await page.getByRole("button", { name: "Retry goal", exact: true }).click();
+    expect(onGoalAction).toHaveBeenCalledExactlyOnceWith(goal.id, "resume", undefined);
+    await expect.element(keep).not.toBeInTheDocument();
+  } else {
+    expect(onGoalAction).toHaveBeenCalledExactlyOnceWith(goal.id, action);
+  }
   for (const button of commands.querySelectorAll<HTMLButtonElement>("button")) {
     const box = button.getBoundingClientRect();
     expectInside(box, cardBox);

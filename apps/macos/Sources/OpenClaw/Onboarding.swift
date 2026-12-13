@@ -671,7 +671,6 @@ struct OnboardingView: View {
     @State var cliInstalled = false
     @State var cliStatusKnown = false
     @State var onboardingVisible = false
-    @State var cliInstallLocation: String?
     @State var showRemoteChoices = false
     @State var remoteSetupSelected = false
     var savedBrowserGatewayName: String? {
@@ -806,9 +805,6 @@ struct OnboardingView: View {
     }
 
     var buttonTitle: String {
-        if self.activePageIndex == self.welcomePageIndex, self.selectedConnectionMode == .local {
-            return "Use this Mac"
-        }
         if self.activePageIndex == self.reachabilityPageIndex { return "Not now" }
         // A passing AI test finishes onboarding itself, so AI setup never offers "Finish".
         let finishes = self.currentPage == self.pageCount - 1 && self.activePageIndex != self.aiPageIndex
@@ -916,8 +912,10 @@ struct OnboardingView: View {
                 self.subtitle = "Port \(port) already in use\(process). Choose a different Gateway port\(profile)."
                 return
             }
-            let base = looksLikeGateway ? "Existing gateway detected" : "Port \(port) already in use"
-            self.subtitle = "\(base)\(process). Will attach."
+            // Name the outcome for an OpenClaw listener, not its process name or PID.
+            self.subtitle = looksLikeGateway
+                ? "OpenClaw is already running here. Setup will use it."
+                : "Port \(port) already in use\(process). Will attach."
         }
     }
 
@@ -926,9 +924,9 @@ struct OnboardingView: View {
         initialError: String? = nil,
         state: AppState = AppStateStore.shared,
         openClawIDService: any OnboardingOpenClawIDService = OnboardingOpenClawIDSignInService(),
+        // Nearby lists other computers; "On this Mac" already covers this Mac's own Gateway.
         discoveryModel: GatewayDiscoveryModel = GatewayDiscoveryModel(
-            localDisplayName: InstanceIdentity.displayName,
-            filterLocalGateways: false),
+            localDisplayName: InstanceIdentity.displayName),
         aiSetupGateway: GatewayConnection = .shared,
         systemAgentDefaults: UserDefaults = AppDefaults.standard,
         aiSetupRouteIdentityProvider: (@MainActor () -> String?)? = nil,

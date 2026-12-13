@@ -50,8 +50,9 @@ struct ChatMemberAccessPage: View {
                         hue: OpenClawChatParticipantColors.hue(for: profileID),
                         size: 34)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(verbatim: self.person.name).font(.headline).lineLimit(1).truncationMode(.tail)
-                        Text("Access").font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: self.person.name)
+                            .font(OpenClawChatTypography.headline).lineLimit(1).truncationMode(.tail)
+                        Text("Access").font(OpenClawChatTypography.caption).foregroundStyle(.secondary)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -61,8 +62,7 @@ struct ChatMemberAccessPage: View {
             HStack {
                 Spacer()
                 Button { self.dismiss() } label: { Text("Done").fixedSize() }
-                    .buttonStyle(.glass)
-                    .controlSize(.large)
+                    .openClawFloatingAction()
                     .accessibilityIdentifier("chat-member-access-done")
             }
             .padding(.horizontal, 16)

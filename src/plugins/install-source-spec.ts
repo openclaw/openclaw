@@ -15,7 +15,6 @@ export function resolveFileNpmSpecToLocalPath(
   }
   if (rest.startsWith("///") || rest.startsWith("//localhost/")) {
     try {
-      // Bun can preserve malformed escapes instead of rejecting them during conversion.
       decodeURIComponent(new URL(trimmed).pathname);
       return { ok: true, path: fileURLToPath(trimmed) };
     } catch {
@@ -47,6 +46,10 @@ export function parseNpmPackPrefixPath(raw: string): string | null {
   return trimmed.slice("npm-pack:".length).trim();
 }
 
+export function hasExplicitInstallSourcePrefix(raw: string): boolean {
+  return /^(?:npm|npm-pack|git|clawhub):/i.test(raw.trim());
+}
+
 export type BundledLookup = (params: {
   kind: "pluginId" | "npmSpec";
   value: string;
@@ -60,7 +63,6 @@ export function resolveBundledInstallPlanBeforeNpm(params: {
   rawSpec: string;
   findBundledSource: BundledLookup;
 }): { bundledSource: BundledPluginSource; warning: string } | null {
-  // Only bare plugin IDs select bundled copies; package specs default to ClawHub.
   const rawSpec = params.rawSpec.trim();
   if (!isBareNpmPackageName(rawSpec)) {
     return null;

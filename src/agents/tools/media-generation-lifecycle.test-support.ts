@@ -55,7 +55,6 @@ const imageReference = (value: string) => ({
   contentType: "image/png",
 });
 
-/** Hold external results while native detached tasks reach terminal publication. */
 export async function withHeldMediaGenerationResult(
   generate: MockInstance,
   tasks: TaskMocks,

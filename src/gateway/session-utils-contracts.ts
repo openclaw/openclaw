@@ -79,4 +79,5 @@ export type SessionChildActivity = {
   revision?: object;
   childSessions: string[] | undefined;
   hasActiveSubagentRun: boolean;
+  hasDirectlyWorkingChild?: boolean;
 };

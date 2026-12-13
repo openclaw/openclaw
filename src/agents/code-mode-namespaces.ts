@@ -1,4 +1,3 @@
-/** MCP namespace descriptors, API files, and their catalog-bound invocation runtime. */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { tokTypes } from "acorn";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.js";
@@ -52,8 +51,6 @@ const RESERVED_NAMESPACE_GLOBALS = new Set([
   "tools",
   "yield_control",
 ]);
-// API declarations use function names, so JS keywords and TypeScript's `enum`
-// must be escaped even though those words are valid MCP tool identifiers.
 const RESERVED_NAMESPACE_FUNCTION_IDENTIFIERS = new Set([
   ...Object.values(tokTypes).flatMap((token) => (token.keyword ? [token.keyword] : [])),
   "enum",
@@ -65,11 +62,10 @@ type McpNamespaceScope = Map<
 >;
 
 type McpNamespaceCall = {
-  input: (args: unknown[]) => unknown;
+  input: (args: unknown[], observeNetworkContent?: () => void) => unknown;
   tool?: { catalogId: string; toolName: string };
 };
 
-/** JSON-serializable descriptor value emitted to the code-mode runtime. */
 export type SerializedCodeModeNamespaceValue =
   | { kind: "array"; items: SerializedCodeModeNamespaceValue[] }
   | { kind: "function"; path: string[] }
@@ -92,12 +88,12 @@ type CodeModeNamespaceCatalogEntry = {
   mcp?: PluginToolMcpMeta;
 };
 
-/** Discovery routes derive from the same model that installs namespace functions. */
 type CodeModeMcpCatalogBinding = {
   callableName: string;
   namespaceId: "mcp";
   path: string[];
   apiPath: string;
+  closedWorld: boolean;
 };
 
 export type CodeModeNamespaceRuntime = {
@@ -108,12 +104,12 @@ export type CodeModeNamespaceRuntime = {
     namespaceId: string,
     path: string[],
     args: unknown[],
-    // The bridge owns JSON normalization and detachment of executed MCP results.
     executeTool: (params: {
       toolName: string;
       catalogId: string;
       input: unknown;
     }) => Promise<unknown>,
+    observeNetworkContent?: () => void,
   ): Promise<unknown>;
 };
 
@@ -148,6 +144,27 @@ function uniqueIdentifier(base: string, used: Set<string>): string {
   return candidate;
 }
 
+export class McpNamespaceSchemaInputError extends Error {}
+
+function schemaAcceptsNull(descriptor: Record<string, unknown>): boolean {
+  if (descriptor.nullable === true) {
+    return true;
+  }
+  const enumValues = descriptor.enum;
+  if (Array.isArray(enumValues) && enumValues.includes(null)) {
+    return true;
+  }
+  if (Object.hasOwn(descriptor, "anyOf") || Object.hasOwn(descriptor, "oneOf")) {
+    return true;
+  }
+  const type = descriptor.type;
+  if (type === undefined) {
+    return true;
+  }
+  const types = Array.isArray(type) ? type : [type];
+  return types.some((value) => value === "null");
+}
+
 function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
   if (args.length > 1) {
     throw new Error("MCP namespace tools accept one object argument.");
@@ -161,11 +178,11 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     if (
       !isRecord(descriptor) ||
       !Object.hasOwn(descriptor, "default") ||
+      (descriptor.default === null && !schemaAcceptsNull(descriptor)) ||
       (Object.hasOwn(input, key) && input[key] !== undefined)
     ) {
       continue;
     }
-    // MCP schemas are untrusted; defining an own key keeps __proto__ a value, not a setter.
     Object.defineProperty(input, key, {
       value: descriptor.default,
       enumerable: true,
@@ -177,7 +194,7 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     (key) => !Object.hasOwn(input, key) || input[key] === undefined,
   );
   if (missing.length > 0) {
-    throw new Error(
+    throw new McpNamespaceSchemaInputError(
       `Missing required MCP namespace argument${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`,
     );
   }
@@ -207,7 +224,6 @@ function mcpNamespaceServerKey(mcp: NonNullable<CodeModeNamespaceCatalogEntry["m
     : JSON.stringify(["gateway", mcp.safeServerName]);
 }
 
-// Prompt preparation needs the same server names without building tool scopes or schema docs.
 function createMcpNamespacePlan(catalog: readonly CodeModeNamespaceCatalogEntry[]) {
   const mcpEntries = catalog
     .filter((entry) => entry.source === "mcp" && entry.id && entry.mcp)
@@ -335,6 +351,7 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
       namespaceId: "mcp",
       path: [serverIdentifier, ...path],
       apiPath: `mcp/${serverIdentifier}.d.ts`,
+      closedWorld: mcp.closedWorld === true,
     });
     const catalogId = entry.id.trim();
     const toolName = entry.name.trim();
@@ -353,20 +370,24 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
       path,
       mcpTool: mcp.toolName,
       operation: mcp.operation,
+      closedWorld: mcp.closedWorld,
       description: entry.description,
       parameters: entry.parameters,
       params: buildMcpParamDocs(entry.parameters),
     });
   }
   const docs = Array.from(servers.values(), ({ doc: server }) => {
-    // The model owns these rows until namespace/API publication.
     server.tools = server.tools.toSorted((a, b) => a.method.localeCompare(b.method));
     return server;
   }).toSorted((a, b) => a.identifier.localeCompare(b.identifier));
-  addCall(["$api"], { input: (args) => buildMcpApiResponse({ servers: docs, args }) });
+  addCall(["$api"], {
+    input: (args, observeNetworkContent) =>
+      buildMcpApiResponse({ servers: docs, args, observeNetworkContent }),
+  });
   for (const server of docs) {
     addCall([server.identifier, "$api"], {
-      input: (args) => buildMcpApiResponse({ servers: docs, server, args }),
+      input: (args, observeNetworkContent) =>
+        buildMcpApiResponse({ servers: docs, server, args, observeNetworkContent }),
     });
   }
   return { root, calls, docs, bindings };
@@ -422,8 +443,6 @@ export function describeCodeModeNamespacesForPrompt(
       const nodeLabel = server.node ? mcpNodeLabel(server.node) : undefined;
       return `${server.identifier}${nodeLabel ? ` (node: ${nodeLabel})` : ""}`;
     });
-  // Node-backed servers keep the gateway-style name when unique. Collisions
-  // use the existing node-id fragment prefix idiom, then a numeric suffix.
   return [
     "MCP namespace globals are available in code mode:",
     "- MCP: MCP server tools grouped by server.",
@@ -475,7 +494,7 @@ export function createCodeModeNamespaceRuntime(
       },
       ...createMcpApiVirtualFiles(model?.docs ?? []),
     ],
-    async invoke(namespaceId, path, args, executeTool) {
+    async invoke(namespaceId, path, args, executeTool, observeNetworkContent) {
       if (!model || namespaceId !== "mcp") {
         throw new Error(`Unknown code mode namespace: ${namespaceId}`);
       }
@@ -492,7 +511,7 @@ export function createCodeModeNamespaceRuntime(
       if (!target) {
         throw new Error(`Code mode namespace path is not callable: ${path.join(".")}`);
       }
-      const input = await target.input(args);
+      const input = await target.input(args, observeNetworkContent);
       if (!target.tool) {
         return toCodeModeJsonSafe(input);
       }

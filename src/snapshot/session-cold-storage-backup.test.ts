@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -5,6 +6,8 @@ import { afterEach, expect, it } from "vitest";
 import { backupRestoreCommand } from "../commands/backup-restore.js";
 import { backupCreateCommand } from "../commands/backup.js";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
+import { resolveSessionArtifactDirectory } from "../config/sessions/paths.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
 import {
   restoreSessionColdTranscript,
@@ -12,8 +15,11 @@ import {
 } from "../config/sessions/session-cold-storage.js";
 import {
   createSessionColdStorageFixture,
+  currentId,
   historicalId as sessionId,
   maintenanceConfig,
+  setColdArchiveTime,
+  setTranscriptActivity,
 } from "../config/sessions/session-cold-storage.test-support.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -63,6 +69,19 @@ async function createColdFixture() {
 type BackupKind = "full archive capture" | "SQLite snapshot" | "Git backup";
 const backupKinds: BackupKind[] = ["full archive capture", "SQLite snapshot", "Git backup"];
 
+async function captureFullState({ root, sourcePath }: { root: string; sourcePath: string }) {
+  const runtime = createTestRuntime();
+  const archive = await backupCreateCommand(runtime, {
+    output: path.join(root, "backup.tar.gz"),
+    includeWorkspace: false,
+  });
+  const restored = await backupRestoreCommand(runtime, {
+    archive: archive.archivePath,
+    target: path.join(root, "restored-archive"),
+  });
+  return path.join(restored.targetPath, buildBackupArchivePath(archive.archiveRoot, sourcePath));
+}
+
 async function captureFixture(
   kind: BackupKind,
   fixture: Awaited<ReturnType<typeof createColdFixture>>,
@@ -70,20 +89,8 @@ async function captureFixture(
   const { root, stateDir, sourcePath } = fixture;
   const targetPath = path.join(root, "restored.sqlite");
   if (kind === "full archive capture") {
-    const runtime = createTestRuntime();
-    const archive = await backupCreateCommand(runtime, {
-      output: path.join(root, "backup.tar.gz"),
-      includeWorkspace: false,
-    });
-    const restored = await backupRestoreCommand(runtime, {
-      archive: archive.archivePath,
-      target: path.join(root, "restored-archive"),
-    });
     // Isolate the database so extracted cold files cannot hide missing embedded bytes.
-    await fs.copyFile(
-      path.join(restored.targetPath, buildBackupArchivePath(archive.archiveRoot, sourcePath)),
-      targetPath,
-    );
+    await fs.copyFile(await captureFullState(fixture), targetPath);
   } else if (kind === "SQLite snapshot") {
     const provider = createLocalSqliteSnapshotProvider({
       repositoryPath: path.join(root, "snapshots"),
@@ -137,6 +144,98 @@ it.each(backupKinds)("%s restores exact events without the source archive", asyn
   ).toEqual([{ message_id: "history-assistant" }]);
   expect(restored.prepare("PRAGMA quick_check").get()).toEqual({ quick_check: "ok" });
   expect(restored.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+});
+
+it("restores detached session artifacts only with a full-state backup", async () => {
+  const fixture = await createColdFixture();
+  const { sourcePath } = fixture;
+  const config = maintenanceConfig(sourcePath);
+  setTranscriptActivity(fixture.options, currentId);
+  await runSessionColdStorageMaintenance({ config });
+  const source = fixture.database();
+  const archives = source
+    .prepare(
+      "SELECT session_id, storage, archive_name, archive_sha256 FROM session_transcript_cold_archives",
+    )
+    .all();
+  expect(archives).toHaveLength(2);
+  expect(archives).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ session_id: sessionId, storage: "file" }),
+      expect.objectContaining({ session_id: currentId, storage: "file" }),
+    ]),
+  );
+  const chunks = await Promise.all(
+    archives.map(async ({ archive_name }) => {
+      if (typeof archive_name !== "string") {
+        throw new Error("Expected a file-backed cold archive");
+      }
+      return {
+        name: archive_name,
+        bytes: await fs.readFile(resolveSessionColdArchivePath(sourcePath, archive_name)),
+      };
+    }),
+  );
+
+  setColdArchiveTime(fixture.options, 1);
+  replaceSessionEntrySync(fixture.scope, { sessionId: currentId, updatedAt: 1, archivedAt: 1 });
+  await runSessionColdStorageMaintenance({
+    config: {
+      ...config,
+      session: {
+        ...config.session,
+        maintenance: {
+          ...config.session.maintenance,
+          coldStorage: { ...config.session.maintenance.coldStorage, detachArchivedAfterDays: 1 },
+        },
+      },
+    },
+  });
+
+  const expectDetachedFromSql = (database: DatabaseSync) => {
+    for (const table of [
+      "session_nodes",
+      "session_windows",
+      "transcript_events",
+      "session_transcript_archives",
+      "session_transcript_cold_archives",
+      "session_transcript_cold_archive_chunks",
+    ]) {
+      expect(database.prepare(`SELECT * FROM ${table}`).all(), table).toEqual([]);
+    }
+  };
+  expectDetachedFromSql(source);
+  const manifestName = `detached-${createHash("sha256").update(currentId).digest("hex")}.json`;
+  const manifest = await fs.readFile(path.join(path.dirname(fixture.archivePath), manifestName));
+  expect(JSON.parse(manifest.toString("utf8"))).toMatchObject({
+    version: 1,
+    agentId: "main",
+    sessionKey,
+    sessionId: currentId,
+    windows: expect.arrayContaining(
+      archives.map((archive) =>
+        expect.objectContaining({
+          sessionId: archive.session_id,
+          chunks: [expect.objectContaining({ sha256: archive.archive_sha256 })],
+        }),
+      ),
+    ),
+  });
+
+  const restoredPath = await captureFullState(fixture);
+  const restoredColdDir = path.join(resolveSessionArtifactDirectory(restoredPath), "cold");
+  expect(await fs.readFile(path.join(restoredColdDir, manifestName))).toEqual(manifest);
+  for (const { name, bytes } of chunks) {
+    expect(await fs.readFile(path.join(restoredColdDir, name))).toEqual(bytes);
+  }
+  using restored = new DatabaseSync(restoredPath, { readOnly: true });
+  expectDetachedFromSql(restored);
+
+  const snapshotPath = await captureFixture("SQLite snapshot", fixture);
+  using snapshot = new DatabaseSync(snapshotPath, { readOnly: true });
+  expectDetachedFromSql(snapshot);
+  const snapshotColdDir = path.join(resolveSessionArtifactDirectory(snapshotPath), "cold");
+  await expect(fs.access(snapshotColdDir)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it.each(["full archive capture", "SQLite snapshot"] as const)(

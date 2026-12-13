@@ -36,6 +36,7 @@ import { diffConfigPaths } from "./config-diff.js";
 import {
   candidateApplications,
   createObservedCandidate,
+  formatConfigReloadFailure,
   isConfigReloadSuperseded,
   isDeferredPluginApplication,
   promoteAcceptedConfigSnapshot,
@@ -80,8 +81,6 @@ const LEASE_RETRY_MAX_DELAY_MS = 5_000;
 export function startGatewayConfigReloader(
   opts: GatewayConfigReloaderOptions,
 ): GatewayConfigReloader {
-  // Write listeners schedule jobs inside temporary writer scopes. Reloads belong
-  // to this Gateway instance, even after the originating config lock has closed.
   const runInReloadContext = AsyncLocalStorage.snapshot();
   const initialSourceConfig = opts.initialCompareConfig ?? opts.initialConfig;
   let currentConfig = opts.initialConfig;
@@ -119,7 +118,6 @@ export function startGatewayConfigReloader(
       withPluginLifecycleLeaseAsync(
         { signal: lifecycle.signal, processBound: true },
         async (lease) => {
-          // Restart preparation outlives its requesting mutation but still owns a process lease.
           const current = {
             ...ownership,
             assertInvokerOwned: () => lease.assertCurrent(),
@@ -137,10 +135,6 @@ export function startGatewayConfigReloader(
   const activeReloads = new Set<Promise<unknown>>();
   let pluginOperationTail: Promise<unknown> = Promise.resolve();
   let missingConfigRetries = 0;
-  // Observation, source acceptance, and runtime application advance independently.
-  // These slots own queued, running, and retry work; receipts follow candidates
-  // only while their saved values survive. A failed receipt does not undo persistence,
-  // and restart intent can outlive the write that requested it.
   let pendingInProcessConfig: GatewayConfigReloadCandidate | null = null;
   let activeConfigCandidate: GatewayConfigReloadCandidate | null = null;
   let retryCandidate: GatewayConfigReloadCandidate | null = null;
@@ -162,9 +156,6 @@ export function startGatewayConfigReloader(
   };
   const appendExternalAudit = appendExternalConfigReloadAudit.bind(undefined, opts.watchPath);
 
-  // CAS token is the unfiltered slot: a slot owned by another config path must
-  // still be the expected value so this path can take the slot over. Only a
-  // path-matched slot may seed reconcile baselines.
   let currentSnapshotSlot: Awaited<ReturnType<typeof readLatestConfigSnapshotAuditRecordAsync>> =
     null;
 
@@ -195,7 +186,6 @@ export function startGatewayConfigReloader(
     }
   };
 
-  // An observed source must compare against current ledger rows, not a frozen caller cache.
   const readCurrentInstallRecords = () =>
     withPluginCache(createPluginCache(), loadInstalledPluginIndexInstallRecords);
   let currentPluginInstallRecords: PluginInstallRecords = {};
@@ -222,10 +212,6 @@ export function startGatewayConfigReloader(
     if (stopped || !initialized || opts.scheduler.signal.aborted) {
       return;
     }
-    // Coalesce filesystem/write-listener bursts into one reload pass. Config
-    // writes often touch temp and final paths in quick succession.
-    // Restore instance context at registration so the scheduler can install its
-    // own work scope when the callback runs and retain descendant ownership.
     reloadJob = runInReloadContext(() =>
       opts.scheduler.schedule({
         id: "config:reload",
@@ -273,7 +259,6 @@ export function startGatewayConfigReloader(
     const { afterWrite, runtimeRefresh, application } = candidate ?? {};
     const settleRuntimeApplication = (result: GatewayHotReloadApplication = "applied") => {
       const status = typeof result === "string" ? result : result.status;
-      // A watcher replay must not turn recovery-owned runtime work into a success receipt.
       settleCandidateApplications(
         candidate,
         opts.hasOutstandingGatewayRestart?.() ? "applied-restart-required" : status,
@@ -286,8 +271,6 @@ export function startGatewayConfigReloader(
         return false;
       }
       const pendingWrite = pendingInProcessConfig;
-      // A watcher can see the rename before its RPC writer publishes the receipt.
-      // Let that exact write own precommit reload so drain excludes its waiting root.
       return !(
         committedRuntimeConfig === null &&
         !pluginLifecycle &&
@@ -298,7 +281,6 @@ export function startGatewayConfigReloader(
       );
     };
     const assertInvokerOwned = () => {
-      // Published work must finish its cleanup and receipt even if its invoker closes.
       if (!committedRuntimeConfig) {
         pluginInvokerGuard?.();
       }
@@ -313,7 +295,6 @@ export function startGatewayConfigReloader(
     };
     const checkpoint = () => checkpointOwned(assertInvokerOwned);
     const completeApplication = (runtime?: PluginRuntimeApplication) => {
-      // Acceptance consumed this observation. A later event keeps its own scheduled work.
       if (isCurrent() && source.observation.revision === initialEpoch) {
         clearReloadTimer();
         pending = false;
@@ -346,7 +327,6 @@ export function startGatewayConfigReloader(
     if (stopped) {
       throw new GatewayConfigReloadSupersededError();
     }
-    // Preparation may use protected credential sources; retain the invoking admission.
     assertInvokerOwned();
     const {
       independent,
@@ -366,6 +346,7 @@ export function startGatewayConfigReloader(
     };
     const ownership: GatewayConfigReloadTransactionOwnership = {
       isCurrent,
+      hasNewerSourceObservation: () => source.observation.revision > initialEpoch,
       checkpoint,
       withRestartPreparation: (run) => withRestartPreparation(ownership, checkpointOwned, run),
       assertInvokerOwned,
@@ -388,7 +369,6 @@ export function startGatewayConfigReloader(
       },
       commitRuntimeEnv: commitPublishedRuntimeEnv,
       markRuntimeCommitted: (runtimeConfig, plan) => {
-        // The next queued config is compared against the runtime actually published here.
         commitPublishedRuntimeEnv();
         onRuntimeCommitted?.();
         runAfterPluginLifecycleCommit(() => opts.onRuntimeConfigCommitted?.(plan, runtimeConfig));
@@ -418,7 +398,6 @@ export function startGatewayConfigReloader(
       currentPluginInstallRecords,
       nextPluginInstallRecords,
     );
-    // Finish the previous publication before preparing the next candidate.
     await appliedRevision.flush(currentConfig);
     await checkpoint();
     let publishedSource: { rollback: () => Promise<void>; commit?: () => void } | undefined;
@@ -436,8 +415,6 @@ export function startGatewayConfigReloader(
       await checkpoint();
       await appliedRevision.flush(currentConfig);
       await checkpoint();
-      // Persisted content changed even when the runtime skipped applying it
-      // (writer intent, reload mode off): change listeners still refresh.
       const notifyCommitted = () =>
         runAfterPluginLifecycleCommit(async () => {
           opts.log.info(
@@ -484,8 +461,6 @@ export function startGatewayConfigReloader(
         currentSourceConfig = nextSourceConfig;
         acceptedSourceSnapshot = sourceSnapshot;
         if (options.runtimeApplied === false) {
-          // Persisted-but-skipped candidates are not runtime truth. Keep the
-          // effective baseline so a later safe edit cannot publish them indirectly.
           lastSourceOnly = {
             hash: persistedHash ?? null,
             config: nextConfig,
@@ -496,9 +471,6 @@ export function startGatewayConfigReloader(
           await notifyCommitted();
           return;
         }
-        // Runtime owners publish env at their commit edge. Keep this idempotent
-        // fallback for effective-config-unchanged transactions without a
-        // dedicated runtime publication callback.
         ownership.publishRuntimeEnv();
         currentRuntimeEnvSourceConfig = nextSourceConfig;
         if (persistedHash === lastSourceOnly?.hash) {
@@ -531,8 +503,6 @@ export function startGatewayConfigReloader(
           (claim) => claim.prepare || claim.requireImmediateApplication,
         )
       ) {
-        // The watcher can publish before the writer's notification arrives. Consume
-        // that accepted runtime, not the notification's unresolved SecretRefs.
         await acceptCurrentRuntimeEcho(
           initialEpoch,
           sourceSnapshot,
@@ -564,7 +534,8 @@ export function startGatewayConfigReloader(
       settleCandidateApplications(candidate, "failed");
       return completeApplication();
     }
-    const plan = buildPlan(pluginLifecycle);
+    const plan = await buildPlan(pluginLifecycle);
+    await checkpoint();
     if (nextSettings.mode === "off" && !pluginLifecycle) {
       opts.log.info("config reload disabled (gateway.reload.mode=off)");
       await commitReloadBaseline({ runtimeApplied: false });
@@ -582,10 +553,8 @@ export function startGatewayConfigReloader(
     }
     if (plan.restartGateway) {
       await opts.onConfigChange?.(plan, nextConfig);
-      // Rejection leaves the baseline unchanged so the same config can retry.
       await opts.onRestart(plan, nextConfig, ownership, nextSourceConfig);
       await commitReloadBaseline();
-      // The accepted restart owns snapshot republication at next startup.
       settleCandidateApplications(candidate, "restart-pending");
       return completeApplication();
     }
@@ -597,7 +566,6 @@ export function startGatewayConfigReloader(
       deferredPluginApplication &&
       configSourceSnapshotsMatch(sourceSnapshot, deferredPluginApplication.snapshot)
     ) {
-      // A watcher may publish an independent edit before its RPC receipt arrives.
       if (deferredPluginApplication.independentApplied) {
         for (const claim of candidateApplications(candidate)) {
           if (claim.isCarriedBy?.(currentRuntimeEnvSourceConfig)) {
@@ -612,7 +580,6 @@ export function startGatewayConfigReloader(
       pluginDrainRetry = undefined;
       deferredPluginApplication = undefined;
     }
-    // No-op plans also publish the runtime snapshot before its applied receipt.
     const applyRuntime = isNoopGatewayReloadPlan(plan) ? opts.onNoopConfigCommit : opts.onHotReload;
     await opts.onConfigChange?.(plan, nextConfig);
     let applicationStatus: void | GatewayHotReloadApplication;
@@ -628,7 +595,6 @@ export function startGatewayConfigReloader(
     await checkpoint();
     await appliedRevision.apply(plan, nextConfig, nextConfigRevisionHash);
     if (independent && deferred) {
-      // Advance only the runtime baseline. The saved revision still owes the plugin edit.
       ownership.publishRuntimeEnv();
       commitPublishedRuntimeEnv();
       currentConfig = committedRuntimeConfig ?? nextConfig;
@@ -644,7 +610,6 @@ export function startGatewayConfigReloader(
         applicationStatus,
         deferred.error.message,
       );
-      // Do not promote a saved snapshot with unapplied values to last-known-good.
       return { runtime: undefined, isCurrent, sourceAccepted: false };
     }
     await commitReloadBaseline();
@@ -660,8 +625,6 @@ export function startGatewayConfigReloader(
     run: () => Promise<void>,
     candidate?: GatewayConfigReloadCandidate,
   ) => {
-    // Writer continuations identify roots waiting for this receipt, not the reload's
-    // lifecycle owner. Always restore the Gateway context before borrowing those roots.
     const runTransaction = opts.runTransaction;
     const transaction = () => runWithCandidateWaitingRoots(run, candidate);
     await runOutsideSetupCredentialAccess(() =>
@@ -686,6 +649,7 @@ export function startGatewayConfigReloader(
     };
     const ownership: GatewayConfigReloadTransactionOwnership = {
       isCurrent: () => !stopped && source.observation.revision === transactionEpoch,
+      hasNewerSourceObservation: () => source.observation.revision > transactionEpoch,
       checkpoint: () => checkpointOwned(assertLeaseOwned),
       withRestartPreparation: (run) => withRestartPreparation(ownership, checkpointOwned, run),
       reapplyRuntimeOverlays: sourceOnly?.reapplyRuntimeOverlays ?? currentReapplyRuntimeOverlays,
@@ -896,8 +860,6 @@ export function startGatewayConfigReloader(
         newObservedRawHash &&
         (observedRawHash === currentRawHash || matchingWriterSlot?.rawHash !== observedRawHash)
       ) {
-        // Returning to accepted bytes after a rejected edit is still an observed transition.
-        // A slot upsert can race awaitWriteFinish; the rare duplicate still carries exact hashes.
         await appendExternalAudit({
           detectedBy: "watch",
           previousHash: previousObservedRawHash,
@@ -906,7 +868,6 @@ export function startGatewayConfigReloader(
           ...(journalChangedPaths.length > 0
             ? { changedPaths: capConfigAuditPaths(journalChangedPaths) }
             : {}),
-          // No config-path diff means the raw edit was comments or formatting only.
           ...(journalChangedPaths.length === 0 ? { opaqueChange: true } : {}),
         });
       }
@@ -993,16 +954,13 @@ export function startGatewayConfigReloader(
       return;
     }
     let enteredReload = false;
-    // Management enters with the lease held, then takes the config queue. A watcher
-    // must use the same order, including when its timer inherited a writer's context.
-    // Reload's protected writes stay in this process; package installers own separate leases.
     const reload = runOutsidePluginLifecycleLease(() =>
       withPluginLifecycleLeaseAsync(
         { signal: lifecycle.signal, processBound: true },
         async (lease) => {
+          await lease.assertOwned();
           enteredReload = true;
           leaseRetryDelayMs = 0;
-          await lease.assertOwned();
           await runReload(() => lease.assertCurrent());
         },
       ),
@@ -1025,15 +983,13 @@ export function startGatewayConfigReloader(
         opts.log.warn(`config reload retry in ${leaseRetryDelayMs}ms: ${String(error)}`);
       } else {
         if (!enteredReload) {
-          // The maximum-backoff attempt exhausts admission. Retain writer intent
-          // for a later observation, but release its waiting RPC.
           settleCandidateApplications(pendingInProcessConfig, "failed");
           settleCandidateApplications(retryCandidate, "failed");
           pending = false;
           clearReloadTimer();
         }
         leaseRetryDelayMs = 0;
-        opts.log.error(`config reload failed: ${String(error)}`);
+        opts.log.error(formatConfigReloadFailure(error));
       }
     });
     watcherReload = reload;
@@ -1054,11 +1010,8 @@ export function startGatewayConfigReloader(
     const operationId = randomUUID();
     const operation: Promise<PluginRuntimeApplication> = pluginOperationTail.then(async () => {
       params.assertInvokerOwned?.();
-      // Callers may hold the lifecycle lease a queued startup reload is waiting for.
-      // The startup baseline suffices; `running` below orders this after active reloads.
       await prepared;
       params.assertInvokerOwned?.();
-      // The awaited reload releases `running` in finally; a queued reload may take ownership next.
       for (;;) {
         const reload = watcherReload;
         if (!running || !reload) {
@@ -1071,7 +1024,6 @@ export function startGatewayConfigReloader(
         throw new Error("Gateway plugin lifecycle is stopped.");
       }
       running = true;
-      // The operation may consume a real observation, but failure must not discard its timer.
       pending ||= reloadJob !== null;
       clearReloadTimer();
       const retriedCandidate = retryCandidate;
@@ -1081,10 +1033,11 @@ export function startGatewayConfigReloader(
         const expectedSourceConfig = params.write
           ? params.write.persistedSourceConfig
           : params.config;
-        // Refresh identity and bytes without inventing independent passive reload work.
         source.observe(undefined, false);
         const epoch = source.observation.revision;
-        const snapshot = await source.readSnapshot();
+        const snapshot = await source.readSnapshot(undefined, () =>
+          opts.readSnapshot(currentRuntimeEnvSourceConfig, { allowCurrentPluginMetadata: false }),
+        );
         params.assertInvokerOwned?.();
         if (!snapshot.valid || !snapshot.exists) {
           throw new Error("Plugin runtime application requires a valid persisted config.");
@@ -1123,7 +1076,6 @@ export function startGatewayConfigReloader(
         }
         retryCandidate = null;
         activeConfigCandidate = candidate;
-        // Retain the plugin invoker's authority while excluding writers awaiting this application.
         const applied = await runWithCandidateWaitingRoots(
           () =>
             applySnapshot(snapshot, candidate, epoch, {
@@ -1179,11 +1131,9 @@ export function startGatewayConfigReloader(
           pending = false;
           schedule();
         }
-        // This application may have consumed the reload startup is draining.
         wakeStartupDrain();
       }
     });
-    // Keep the queue usable; the returned operation and tracked shutdown join retain the failure.
     pluginOperationTail = operation.catch(() => {});
     trackReload(operation);
     return operation;
@@ -1218,7 +1168,6 @@ export function startGatewayConfigReloader(
         return;
       }
       const application = getRuntimeConfigWriteApplication(event)?.claim();
-      // Unapplied restart intent survives coalescing and transient missing-file observations.
       const pendingRestartIntent = [
         pendingInProcessConfig,
         activeConfigCandidate,
@@ -1249,8 +1198,6 @@ export function startGatewayConfigReloader(
     },
   });
 
-  // Preparation publishes the startup baseline and joins initial reconciliation;
-  // readiness additionally drains the reloads that reconciliation queued.
   const prepared = (async () => {
     currentFingerprintedAuthoredConfig = await fingerprintConfigSnapshotAuthoredConfig(
       opts.initialAuthoredConfig,
@@ -1277,7 +1224,6 @@ export function startGatewayConfigReloader(
       undefined,
       assertSourceLive,
     );
-    // A write captured during validation owns the newer audit baseline.
     if (source.observation.revision === 0) {
       const priorSnapshot = configSnapshotAuditRecordMatchesPath(
         currentSnapshotSlot,
@@ -1327,7 +1273,6 @@ export function startGatewayConfigReloader(
       }
     }
     currentPluginInstallRecords = initialPluginInstallRecords;
-    // Async preparation can outlive disk changes before the initial watch scan.
     initialized = true;
     await source.start();
     await initialReconcile;
@@ -1337,9 +1282,6 @@ export function startGatewayConfigReloader(
   })();
   const ready = (async () => {
     await prepared;
-    // A reload can queue another observation while updating watched paths. Join
-    // the existing scheduler, outside watcher refresh, until startup settles.
-    // A plugin application admitted during startup may consume the queued reload.
     for (;;) {
       await source.whenSettled();
       if (stopped || (!reloadJob && !watcherReload && !running)) {
@@ -1367,13 +1309,10 @@ export function startGatewayConfigReloader(
       settleCandidateApplications(retryCandidate, "stopped");
       clearReloadTimer();
       await source.stop();
-      // Startup already observes ready's rejection; shutdown only needs its preparation to settle.
       await ready.catch(() => {});
-      // Initial reads and explicit plugin operations share the same transaction unwind.
       await Promise.all(activeReloads);
       deferredPluginApplication = undefined;
     },
     hotReloadStatus: () => (initialized ? source.status() : undefined),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

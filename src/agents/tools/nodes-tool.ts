@@ -34,7 +34,6 @@ import { executeNodeMediaAction } from "./nodes-tool-media.js";
 import { resolveAgentNodeId } from "./nodes-utils.js";
 
 const BLOCKED_INVOKE_COMMANDS = new Set(["system.run", "system.run.prepare"]);
-// File-transfer policy cannot be bypassed by opting into raw media payloads.
 const MEDIA_INVOKE_ACTIONS = new Map<string, { action: string; pathPolicy?: true }>([
   ["camera.snap", { action: "camera_snap" }],
   ["camera.clip", { action: "camera_clip" }],
@@ -112,7 +111,6 @@ async function resolveNodePairApproveScopes(
   return resolveNodePairApprovalScopes(match?.commands);
 }
 
-// Flattened schema: runtime validates per-action requirements.
 const NodesToolSchema = Type.Object({
   action: stringEnum(NODES_TOOL_ACTIONS),
   ...gatewayCallOptionSchemaProperties(),
@@ -481,7 +479,6 @@ export function createNodesTool(options?: {
         }
       } catch (err) {
         const nodeLabel = normalizeOptionalString(params.node) ?? "auto";
-        const gatewayLabel = normalizeOptionalString(gatewayOpts.gatewayUrl) ?? "default";
         const agentLabel = agentId ?? "unknown";
         let message = formatErrorMessage(err);
         const pairing =
@@ -495,10 +492,9 @@ export function createNodesTool(options?: {
             : "Approve the pending pairing request and retry.";
           message = `pairing required before node invoke. ${approveHint}`;
         }
-        throw new Error(
-          `agent=${agentLabel} node=${nodeLabel} gateway=${gatewayLabel} action=${action}: ${message}`,
-          { cause: err },
-        );
+        throw new Error(`agent=${agentLabel} node=${nodeLabel} action=${action}: ${message}`, {
+          cause: err,
+        });
       }
     },
   };

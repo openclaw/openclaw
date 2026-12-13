@@ -1,7 +1,7 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Inbox diagnostics follow their lazy presenters; the loader label stays eager.
+// Notification diagnostics follow their lazy presenters; the loader label stays eager.
 const enSidebarAttention = {
   connection: {
     scopeUpgrade: {
@@ -14,8 +14,8 @@ const enSidebarAttention = {
         "Ask an admin to approve this browser in Devices or run {command} on the Gateway. Retry checks the same request. Cancel stops waiting.",
       retry: "Retry",
       cancel: "Cancel",
-      rejected: "The admin access request was rejected.",
-      expired: "The admin access request expired. Request access again.",
+      rejected: "The admin access request wasn’t approved. Select Retry to request access again.",
+      expired: "The admin access request expired. Select Retry to request access again.",
       error: "Couldn’t request admin access. Try again. {error}",
     },
   },
@@ -23,16 +23,18 @@ const enSidebarAttention = {
     dismissItem: "Dismiss {item}",
     dismissShown: "Dismiss shown",
     emptyTitle: "No requests or alerts yet.",
-    issues: "Inbox",
-    issueCount: "{count} inbox item",
-    issueCountPlural: "{count} inbox items",
+    issues: "Notifications",
+    issueCount: "{count} notification",
+    issueCountPlural: "{count} notifications",
     tabs: {
-      label: "Inbox categories",
+      label: "Notification categories",
       all: "All",
       approvals: "Approvals",
       mentions: "Mentions",
       system: "System",
     },
+    scriptOffer: "Can run as a script without the model",
+    scriptOfferSavings: "Can run as a script and save about {count} tokens per run",
     mentions: {
       from: "{sender} mentioned you",
       open: "Open",
@@ -54,7 +56,7 @@ const enSidebarAttention = {
       reviewShort: "Review",
       reviewHint: "Open the conversation to review it before trying again.",
       offline: "Disconnected",
-      offlineHint: "Reconnect to try again.",
+      offlineHint: "Reconnect to the Gateway before trying again.",
     },
     modelAuthExpired: "Account needs attention: {providers}",
     authExpired: "Account needs attention",

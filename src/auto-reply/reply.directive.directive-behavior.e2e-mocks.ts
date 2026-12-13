@@ -1,4 +1,3 @@
-/** Runtime isolation for direct directive-handler tests. */
 import { vi, type Mock } from "vitest";
 
 export const runEmbeddedAgentMock: Mock = vi.fn();
@@ -41,8 +40,6 @@ vi.mock("../agents/thinking-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../agents/thinking-runtime.js")>();
   return {
     ...actual,
-    // These tests cover directive acknowledgements and persistence, not harness selection.
-    // Keep each directive from loading unrelated provider-route metadata through auto selection.
     resolveCandidateAgentRuntime: () => "openclaw",
     resolveEffectiveAgentRuntime: () => "openclaw",
   };

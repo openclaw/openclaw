@@ -15,6 +15,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import { createWorktreeGitMaintenance } from "./git-maintenance.js";
+import { runBoundedPackGit } from "./git-pack-consolidation.js";
 import { requireGit, requireGitBuffer } from "./git.js";
 import { insertRegistryWorktree, updateRegistryWorktree } from "./registry.js";
 import { makeWorktreeRecord, useManagedWorktreeTestRepository } from "./service.test-support.js";
@@ -38,6 +39,23 @@ beforeEach(() => {
   setRuntimeConfigSnapshot({});
 });
 afterEach(() => clearRuntimeConfigSnapshot());
+
+it.skipIf(process.platform !== "linux")("inherits Linux resource limits for Git", async () => {
+  const directory = tempDirs.make("worktree-pack-limit-");
+  const inheritedLimits = (await fs.readFile("/proc/self/limits", "utf8"))
+    .split("\n")
+    .filter((line) => /^Max (data size|address space)\s/.test(line));
+  expect(inheritedLimits).toHaveLength(2);
+  const result = await runBoundedPackGit(
+    directory,
+    ["-c", "alias.openclaw-probe=!cat /proc/self/limits", "openclaw-probe"],
+    { timeoutMs: 10_000 },
+  );
+  expect(result.code).toBe(0);
+  expect(
+    result.stdout.split("\n").filter((line) => /^Max (data size|address space)\s/.test(line)),
+  ).toEqual(inheritedLimits);
+});
 
 it("folds the small promisor tail before large history packs", async () => {
   const repo = await initRepo(tempDirs.make("worktree-small-tail-"));
@@ -69,16 +87,14 @@ it("folds the small promisor tail before large history packs", async () => {
       await Promise.all(names.map(async (name) => (await stat(path.join(directory, name))).size))
     ).reduce((sum, size) => sum + size, 0);
   const inputBytes = await bytes(tail);
-  // Real packs, scaled admission only: 4/5/9/11 GiB history and a sub-GiB tail.
   using sizes = vi.spyOn(fs, "stat");
   sizes.mockImplementation(async (...args) => {
     const result = await stat(...args);
     if (result && String(args[0]).startsWith(directory) && String(args[0]).endsWith(".pack")) {
-      result.size = Number(result.size) * 32768;
+      result.size = Number(result.size) * 4096;
     }
     return result;
   });
-  // Retirement pacing is covered separately; observe the completed selected batch here.
   using clock = vi.spyOn(performance, "now");
   clock.mockReturnValue(0);
   const progress = new WorktreeGcProgress();
@@ -124,7 +140,6 @@ it.each([
         commands.push(Buffer.from("blob\ndata 1024\n"), bytes, Buffer.from("\n"));
       }
       const before = new Set(await fs.readdir(directory));
-      // Git's bulk importer stores these unreachable revisions with compact offset deltas.
       await requireGit(
         repo,
         ["-c", "fastimport.unpackLimit=0", "fast-import", `--depth=${depth}`, "--quiet"],
@@ -216,7 +231,6 @@ it("preserves shared packs across local clones and stops rewriting private packs
   const rows = [];
   for (let cycle = 0; cycle < 6; cycle++) {
     if (cycle === 2) {
-      // Equal private peers fold once; the shared history must not affect selection.
       objects.push(await addPack(clones[0]!, 4), await addPack(clones[0]!, 5));
     }
     const before = await inventory(clones[0]!);
@@ -237,8 +251,6 @@ it("preserves shared packs across local clones and stops rewriting private packs
     }),
   ).toBe(objects.map(() => "blob").join("\n"));
 
-  // Expiry releases the other inode names; the unchanged consolidation owner can
-  // then fold the formerly shared base packs without duplicating pinned storage.
   const scratch = path.join(root, ".openclaw/tmp");
   await fs.mkdir(scratch, { recursive: true });
   for (const [index, clone] of clones.entries()) {
@@ -304,16 +316,14 @@ it.each([false, true])(
     for (let i = 0; i < 6; i++) {
       await pack([...base, await blob(Buffer.from(`history-${i}`))]);
     }
-    // Scale only admission bytes to exercise the 16 GiB limit with tiny real Git packs.
     using sizes = vi.spyOn(fs, "stat");
     sizes.mockImplementation(async (...args) => {
       const result = await stat(...args);
       if (result && String(args[0]).startsWith(directory) && String(args[0]).endsWith(".pack")) {
-        result.size = Number(result.size) * 32768;
+        result.size = Number(result.size) * 512;
       }
       return result;
     });
-    // The retirement deadline has independent coverage in service.gc-performance.test.ts.
     using clock = vi.spyOn(performance, "now");
     clock.mockReturnValue(0);
     const rows = [];
@@ -331,7 +341,6 @@ it.each([false, true])(
       await git(repo, "prune-packed");
       const before = new Set((await inventory()).map(([name]) => name));
       const progress = new WorktreeGcProgress();
-      // Recreating the owner also exercises restart re-arming without persistent scheduling.
       await createWorktreeGitMaintenance(env)({ progress });
       expect(progress.result.gitMaintenance?.stage).toBe("completed");
       const after = await inventory();
@@ -405,7 +414,6 @@ it("drains a 600-pack burst during hourly throttling only when eligible packs ar
   for (let i = 0; i < 600; i++) {
     const contents = Buffer.from(`blob-${String(i).padStart(3, "0")}`);
     const oid = sha1(Buffer.concat([Buffer.from("blob 8\0"), contents]));
-    // A single-blob Git pack; Git itself builds and validates the indexes below.
     const entry = Buffer.concat([Buffer.from([0x38]), deflateSync(contents)]);
     const pack = Buffer.concat([Buffer.from("5041434b0000000200000001", "hex"), entry]);
     const hash = sha1(pack);

@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import OpenClawDiscovery
+@testable import OpenClawDiscovery
 import OpenClawIPC
 import OpenClawKit
 import Testing
@@ -225,7 +225,7 @@ struct OnboardingViewSmokeTests {
 
         #expect(foreign.subtitle ==
             "Port 55636 already in use (node pid 1402). Choose a different Gateway port for profile p2380.")
-        #expect(managed.subtitle == "Existing gateway detected (node pid 2380). Will attach.")
+        #expect(managed.subtitle == "OpenClaw is already running here. Setup will use it.")
         #expect(inactiveUnexpected.subtitle == "Port 18789 already in use (python pid 3301). Will attach.")
     }
 
@@ -341,14 +341,14 @@ struct OnboardingViewSmokeTests {
         #expect(state.connectionMode == .unconfigured)
     }
 
-    @Test func `use this Mac on the welcome page commits local setup in one action`() {
+    @Test func `Next on the welcome page commits the default local selection`() {
         let state = AppState(preview: true)
         state.onboardingSeen = false
         state.connectionMode = .unconfigured
         let view = OnboardingView(state: state)
 
         #expect(view.activePageIndex == view.welcomePageIndex)
-        #expect(view.buttonTitle == "Use this Mac")
+        #expect(view.buttonTitle == "Next")
         #expect(view.canAdvance)
         view.handleNext()
 
@@ -589,6 +589,11 @@ struct OnboardingViewSmokeTests {
             aiPageIndex: 3,
             connectionMode: .remote,
             connected: false))
+    }
+
+    @Test func `nearby leaves out this Mac's own Gateway`() {
+        let view = OnboardingView(state: AppState(preview: true))
+        #expect(view.gatewayDiscovery.filterLocalGateways)
     }
 
     @Test func `unresolved nearby gateway preserves the saved SSH target`() async {

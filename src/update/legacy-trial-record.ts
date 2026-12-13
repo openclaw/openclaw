@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
-// #204145: main-tracking installs wrote this format before the resident launcher.
+// Main-tracking installs wrote this format before the resident launcher.
 // Do not accept modern trials, deferred selection, or an unfinished rollback.
 export const legacyTrialSchema = z.object({
   v: z.undefined().optional(),

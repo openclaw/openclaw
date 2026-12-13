@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { registerPreparedModelRuntimePublicationListener } from "../agents/prepared-model-runtime.publication-events.js";
+import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -13,14 +14,14 @@ import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { listGatewayAgentsBasic } from "./agent-list.js";
 
-/** Committed publications feed the existing worker queue even when no report is open. */
 export function startSessionCostUsageProjectionLifetime(params: {
   getConfig: () => OpenClawConfig;
   warn: (message: string) => void;
+  canStartBackfill?: Promise<boolean>;
 }) {
-  // Publications can borrow startup admission; projection work keeps its own context.
   const inOwnerContext = AsyncLocalStorage.snapshot();
   const work = new AsyncWorkScope();
+  let backfillReady = !params.canStartBackfill;
   const refreshAgent = (
     agentId: string,
     storePath?: string,
@@ -28,7 +29,7 @@ export function startSessionCostUsageProjectionLifetime(params: {
     coalesce = false,
   ) =>
     inOwnerContext(() => {
-      if (work.isClosing || readAgentDatabaseAdmissionRefusal(agentId)) {
+      if (!backfillReady || work.isClosing || readAgentDatabaseAdmissionRefusal(agentId)) {
         return;
       }
       const config = params.getConfig();
@@ -44,7 +45,7 @@ export function startSessionCostUsageProjectionLifetime(params: {
     });
   const refreshAgents = (agentId?: string) =>
     inOwnerContext(() => {
-      if (work.isClosing) {
+      if (!backfillReady || work.isClosing) {
         return;
       }
       void work
@@ -64,11 +65,13 @@ export function startSessionCostUsageProjectionLifetime(params: {
     });
   const offTranscript = onInternalSessionTranscriptUpdate((update) => {
     const target = update.target;
-    if (!target || isIncognitoSessionKey(target.sessionKey)) {
+    if (
+      !target ||
+      isIncognitoSessionKey(target.sessionKey) ||
+      isInternalSessionEffectsKey(target.sessionKey)
+    ) {
       return;
     }
-    // User/metadata rows join the next usage scan; unqualified publications can
-    // represent rewrites or compaction and must still invalidate the projection.
     if (isRecord(update.message) && !update.message.usage) {
       const role = update.message.role;
       if (role === "user" || role === "system" || role === "toolResult" || role === "custom") {
@@ -96,7 +99,6 @@ export function startSessionCostUsageProjectionLifetime(params: {
         typeof change.scope === "object"
       ) {
         const scope = change.scope;
-        // Default stores are agent-local; custom selectors can share physical storage.
         const agentId =
           !change.factsInvalidated &&
           typeof scope === "object" &&
@@ -130,8 +132,14 @@ export function startSessionCostUsageProjectionLifetime(params: {
       refreshAgents();
     }
   });
-  // The same queue bounds startup and incremental batches and publishes partial progress.
-  refreshAgents();
+  if (params.canStartBackfill) {
+    void params.canStartBackfill.then((canStart) => {
+      backfillReady = canStart;
+      refreshAgents();
+    });
+  } else {
+    refreshAgents();
+  }
   return {
     name: "session-cost-usage",
     async stop() {

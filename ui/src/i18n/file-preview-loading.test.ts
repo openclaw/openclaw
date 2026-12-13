@@ -35,7 +35,7 @@ it.each([
   expect(manager.t("filePreview.listLabel")).toBe("Files");
   expect(manager.t("filePreview.fileCount", { count: "2" })).toBe("2 files");
   expect(manager.t("chat.detailPanel.reloadBlocked")).toBe(
-    "Save or discard your file edits before reloading.",
+    "This page can’t reload while you have unsaved file edits. Select Review file drafts.",
   );
   expect(manager.t("chat.detailPanel.copyContents")).toBe("Copy file contents");
 });

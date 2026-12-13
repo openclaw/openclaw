@@ -1,7 +1,3 @@
-/**
- *
- * Bounds cleanup without certifying automatic ownership after timeout or failure.
- */
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   parseStrictPositiveInteger,
@@ -13,7 +9,6 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-// Cleanup failures follow the originating run across nested async cleanup.
 const oneShotCleanup = resolveGlobalSingleton(
   Symbol.for("openclaw.oneShotCleanupOutcome"),
   () => new AsyncLocalStorage<{ uncertain: boolean }>(),
@@ -37,7 +32,6 @@ export function createAgentCleanupScope() {
       try {
         return await oneShotCleanup.run(receipt, operation);
       } finally {
-        // Nested executors cannot certify an outer owner after child cleanup failed.
         if (receipt.uncertain && parent) {
           parent.uncertain = true;
         }
@@ -46,7 +40,6 @@ export function createAgentCleanupScope() {
   };
 }
 
-// The budget bounds reporting, not resource closure; automatic timeout stays uncertain.
 const AGENT_CLEANUP_STEP_TIMEOUT_MS = 10_000;
 const AGENT_CLEANUP_STEP_TIMEOUT_ENV = "OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS";
 const TRAJECTORY_FLUSH_TIMEOUT_ENV = "OPENCLAW_TRAJECTORY_FLUSH_TIMEOUT_MS";
@@ -66,7 +59,6 @@ function truncateCleanupTimeoutDetails(value: string): string {
   });
 }
 
-/** Preserve the owner's errors while bounding automatic one-shot resource settlement. */
 export async function runOwnedAgentCleanup(params: {
   runId: string;
   sessionId: string;
@@ -113,7 +105,6 @@ type AgentCleanupStepParams = {
   timeoutMs?: number;
 };
 
-/** Run one cleanup step with timeout logging and late-rejection handling. */
 export async function runAgentCleanupStep(params: AgentCleanupStepParams): Promise<void> {
   await settleAgentCleanupStep(params);
 }

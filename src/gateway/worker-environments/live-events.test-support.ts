@@ -1,4 +1,8 @@
+import path from "node:path";
+import { afterAll, afterEach, beforeEach } from "vitest";
 import type { WorkerLiveEventParams as Params } from "../../../packages/gateway-protocol/src/schema.js";
+import { drainStoreWriterQueuesForTest } from "../../../test/helpers/promise.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -9,10 +13,18 @@ import {
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import {
+  onAgentRuntimeEvent,
+  type AgentEventRuntimePayload as Event,
+} from "../../infra/agent-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
+import { SQLITE_SESSION_WRITER_QUEUES } from "../../state/openclaw-agent-write-admission-state.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import type { WorkerConnectionIdentity as Identity } from "./connection-identity.js";
 import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
+import { createWorkerLiveEventReceiver } from "./live-events.js";
 import { prepareWorkerTurnTranscriptSource } from "./worker-turn-transcript-target.js";
 
 export const SID = "session-worker-live";
@@ -73,6 +85,46 @@ export async function captureWorkerTranscriptSource(target: SessionTranscriptRun
   };
   const authority = await prepareWorkerTurnTranscriptSource(sessionTarget);
   return { sessionTarget, receiptAuthority: authority, release: () => authority.release() };
+}
+
+export function useWorkerLiveReceiver(label: string) {
+  const sessionDirs = useSessionStoreTempDirs(afterAll, `openclaw-worker-live-${label}-`);
+  let source: Awaited<ReturnType<typeof captureWorkerTranscriptSource>>;
+  let rx: ReturnType<typeof createWorkerLiveEventReceiver>;
+  let events: Event[];
+  let unsubscribe: () => void;
+  beforeEach(async () => {
+    const storePath = path.join(sessionDirs.make(), "agents", "main", "sessions", "sessions.json");
+    const target = { ...LOCAL, storePath };
+    await upsertSessionEntryCore(target, {
+      sessionId: LOCAL.sessionId,
+      updatedAt: 10,
+      lifecycleRevision: `live-${label}-10`,
+      activeWriterRunId: RUN,
+    });
+    source = await captureWorkerTranscriptSource(target);
+    setRuntimeConfigSnapshot({ session: { store: storePath } });
+    rx = createWorkerLiveEventReceiver();
+    events = [];
+    unsubscribe = onAgentRuntimeEvent((event) => events.push(event));
+  });
+  afterEach(async () => {
+    unsubscribe();
+    rx.clear();
+    await source.release();
+    clearRuntimeConfigSnapshot();
+    await drainStoreWriterQueuesForTest(SQLITE_SESSION_WRITER_QUEUES, `live ${label} test cleanup`);
+    closeOpenClawAgentDatabasesForTest();
+  });
+  return {
+    get rx() {
+      return rx;
+    },
+    get events() {
+      return events;
+    },
+    apply: (request: Params) => rx.apply({ identity: ID, request, source, readAckedSeq: () => 0 }),
+  };
 }
 
 export function holdWorkerTranscriptWriter(storePath: string) {

@@ -143,7 +143,7 @@ export function buildOpenAIRealtimeTranscriptionProvider(
       let committedAudioBytes = 0;
       let lastVadBoundary: { itemId: string; audioEndBytes: number } | undefined;
       let closing = false;
-      let awaitingFinalCommit = false;
+      let finalCommit: { earlyTranscriptItemId?: string } | undefined;
 
       const resetTranscriptionState = () => {
         pendingTranscripts.clear();
@@ -157,12 +157,12 @@ export function buildOpenAIRealtimeTranscriptionProvider(
         committedAudioBytes = 0;
         lastVadBoundary = undefined;
         closing = false;
-        awaitingFinalCommit = false;
+        finalCommit = undefined;
       };
 
       const closeIfDrained = (transport: RealtimeTranscriptionWebSocketTransport) => {
         // All committed items are tracked until settlement, as are partial-only items.
-        if (closing && !awaitingFinalCommit && !lastVadBoundary && trackedItemIds.size === 0) {
+        if (closing && !finalCommit && !lastVadBoundary && trackedItemIds.size === 0) {
           transport.closeNow();
         }
       };
@@ -337,6 +337,10 @@ export function buildOpenAIRealtimeTranscriptionProvider(
             if (!settleItem(itemId, transport)) {
               return false;
             }
+            // Deliver the transcript now, but accept its first commit acknowledgment on stop.
+            if (finalCommit && itemId !== lastVadBoundary?.itemId) {
+              finalCommit.earlyTranscriptItemId = itemId;
+            }
           } else {
             trackedItemIds.delete(key);
           }
@@ -426,7 +430,7 @@ export function buildOpenAIRealtimeTranscriptionProvider(
               return;
             }
             committedAudioBytes = appendedAudioBytes;
-            awaitingFinalCommit = true;
+            finalCommit = {};
           }
           closeIfDrained(transport);
         },
@@ -450,6 +454,7 @@ export function buildOpenAIRealtimeTranscriptionProvider(
               if (
                 event.item_id &&
                 (committedItems.has(event.item_id) || settledItemIds.has(event.item_id)) &&
+                finalCommit?.earlyTranscriptItemId !== event.item_id &&
                 lastVadBoundary?.itemId !== event.item_id
               ) {
                 return;
@@ -465,7 +470,7 @@ export function buildOpenAIRealtimeTranscriptionProvider(
                 if (event.item_id === lastVadBoundary?.itemId) {
                   lastVadBoundary = undefined;
                 } else {
-                  awaitingFinalCommit = false;
+                  finalCommit = undefined;
                 }
                 commitItem(event.item_id, event.previous_item_id, transport);
                 closeIfDrained(transport);

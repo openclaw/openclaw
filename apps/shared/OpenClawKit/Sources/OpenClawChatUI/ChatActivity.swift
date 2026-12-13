@@ -66,7 +66,8 @@ struct ChatActivityChild: Equatable, Identifiable {
             let r = (right.createdAt ?? right.startedAt ?? .greatestFiniteMagnitude, right.startedAt ?? 0, right.key)
             return l < r
         }.enumerated().map { index, row in
-            Self(
+            let activeModel = ChatPayloadDecoding.trimmedNonEmptyString(row.activeModel)
+            return Self(
                 key: row.key,
                 name: ChatSessionSidebarModel.displayName(for: row),
                 state: self.state(of: row),
@@ -74,8 +75,8 @@ struct ChatActivityChild: Equatable, Identifiable {
                 endedAt: row.endedAt,
                 runtimeMs: row.runtimeMs,
                 order: index,
-                model: row.model,
-                modelProvider: row.modelProvider)
+                model: activeModel ?? row.model,
+                modelProvider: activeModel == nil ? row.modelProvider : row.activeModelProvider)
         }
     }
 }
@@ -119,7 +120,9 @@ struct ChatActivityChildren {
     private mutating func accept(_ row: OpenClawChatSessionEntry, belongs: Bool) {
         if let held = self.rows[row.key], held.sessionId == row.sessionId,
            let previous = held.updatedAt, let incoming = row.updatedAt, previous > incoming { return }
-        self.rows[row.key] = belongs && !row.isArchived && row.swarmGroupId == nil ? row : nil
+        let isSubagent = row.subagentRunState != nil || row.classification == "subagent" ||
+            ChatSessionSidebarModel.isSidebarRun(row.key)
+        self.rows[row.key] = belongs && isSubagent && !row.isArchived && row.swarmGroupId == nil ? row : nil
     }
 }
 

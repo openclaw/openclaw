@@ -1,6 +1,3 @@
-/**
- * Provider-entry configuration and stored-profile binding for model auth.
- */
 import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
@@ -45,14 +42,8 @@ import {
   resolveDirectProviderCredentialMode,
   type ResolvedProviderAuth,
 } from "./model-auth-runtime-shared.js";
-import { isLocalProviderBaseUrl } from "./model-provider-local.js";
+import { EXPLICIT_LOCAL_HOSTNAMES, isLocalProviderBaseUrl } from "./model-provider-local.js";
 import type { ProviderAuthAliasLookupParams } from "./provider-auth-aliases.js";
-
-const MODEL_AUTH_LOCAL_HOST_ALIASES = new Set([
-  "docker.orb.internal",
-  "host.docker.internal",
-  "host.orb.internal",
-]);
 
 export function projectResolvedProfileAuth(params: {
   apiKey: string;
@@ -62,6 +53,7 @@ export function projectResolvedProfileAuth(params: {
   store: AuthProfileStore;
   mode: ResolvedProviderAuth["mode"];
   authFlow?: string;
+  accountId?: string;
 }): ResolvedProviderAuth {
   const credential = params.store.profiles[params.profileId];
   const ref =
@@ -79,6 +71,7 @@ export function projectResolvedProfileAuth(params: {
     source: `profile:${params.profileId}`,
     mode: params.mode,
     ...(params.authFlow ? { authFlow: params.authFlow } : {}),
+    ...(params.accountId ? { accountId: params.accountId } : {}),
   };
 }
 
@@ -109,7 +102,6 @@ function resolveProviderSourceConfig(cfg: OpenClawConfig | undefined, provider: 
     : cfg;
 }
 
-/** Keeps authored references distinct from opaque bytes in a matching runtime provider. */
 export function resolveProviderConfigSecretInput(
   cfg: OpenClawConfig | undefined,
   provider: string,
@@ -136,7 +128,6 @@ export function resolveProviderConfigSecretInput(
   };
 }
 
-/** Reads a literal or env-secret marker for a custom provider entry. */
 export function getCustomProviderApiKey(
   cfg: OpenClawConfig | undefined,
   provider: string,
@@ -148,7 +139,6 @@ export function getCustomProviderApiKey(
   return (ref.source === "env" && ref.id.trim()) || NON_ENV_SECRETREF_MARKER;
 }
 
-/** Resolves custom provider API keys that are usable without mutating secret stores. */
 export function resolveUsableCustomProviderApiKey(params: {
   cfg: OpenClawConfig | undefined;
   sourceConfig?: OpenClawConfig;
@@ -221,7 +211,7 @@ export function resolveUsableCustomProviderApiKey(params: {
     customProviderConfig &&
     (customProviderConfig.api === "openai-completions" || customProviderConfig.api === "ollama") &&
     customProviderConfig.baseUrl &&
-    isLocalAuthProviderBaseUrl(customProviderConfig.baseUrl)
+    isLocalProviderBaseUrl(customProviderConfig.baseUrl, EXPLICIT_LOCAL_HOSTNAMES, customKey)
   ) {
     return {
       apiKey: customProviderConfig.api === "ollama" ? customKey : CUSTOM_LOCAL_AUTH_MARKER,
@@ -231,7 +221,6 @@ export function resolveUsableCustomProviderApiKey(params: {
   return null;
 }
 
-/** True when a custom provider has a literal/env/local key available now. */
 export const hasUsableCustomProviderApiKey = (
   cfg: OpenClawConfig | undefined,
   provider: string,
@@ -239,7 +228,6 @@ export const hasUsableCustomProviderApiKey = (
   sourceConfig?: OpenClawConfig,
 ) => Boolean(resolveUsableCustomProviderApiKey({ cfg, provider, env, sourceConfig }));
 
-/** True when explicit provider config should outrank profile/environment auth. */
 export function shouldPreferExplicitConfigApiKeyAuth(
   cfg: OpenClawConfig | undefined,
   provider: string,
@@ -252,7 +240,6 @@ export function shouldPreferExplicitConfigApiKeyAuth(
   );
 }
 
-/** True when configured or prepared route facts prove a no-auth provider. */
 export function hasSyntheticLocalProviderAuthConfig(params: {
   cfg: OpenClawConfig | undefined;
   provider: string;
@@ -265,24 +252,19 @@ export function hasSyntheticLocalProviderAuthConfig(params: {
     api: params.modelApi ?? providerConfig?.api,
     baseUrl: providerConfig?.baseUrl,
   };
-  // Only this adapter clears the SDK-generated bearer header for the marker.
   if (authOverride === "none") {
     return route.api === "openai-completions" && typeof route.baseUrl === "string";
   }
   if (authOverride && authOverride !== "api-key") {
     return false;
   }
-  if (
-    (!params.route && (!providerConfig || !isCustomLocalProviderConfig(providerConfig))) ||
-    (providerConfig !== undefined && hasExplicitProviderApiKeyConfig(providerConfig))
-  ) {
+  if (providerConfig && hasExplicitProviderApiKeyConfig(providerConfig)) {
     return false;
   }
   return (
-    typeof route.api === "string" &&
-    route.api.trim().length > 0 &&
+    (params.route ? Boolean(params.route.api?.trim()) : Boolean(providerConfig?.models?.length)) &&
     typeof route.baseUrl === "string" &&
-    isLocalAuthProviderBaseUrl(route.baseUrl)
+    isLocalProviderBaseUrl(route.baseUrl, EXPLICIT_LOCAL_HOSTNAMES)
   );
 }
 
@@ -389,7 +371,6 @@ function isBearerProfileCredential(credential: AuthProfileCredential): boolean {
   return credential.type === "api_key" || credential.type === "token";
 }
 
-/** True when a bearer auth profile can safely satisfy a provider-entry apiKey reference. */
 function canUseProfileAsProviderEntryApiKey(params: {
   cfg?: OpenClawConfig;
   authAliasLookupParams?: ProviderAuthAliasLookupParams;
@@ -402,9 +383,6 @@ function canUseProfileAsProviderEntryApiKey(params: {
   if (isStoredCredentialCompatibleWithAuthProvider(params)) {
     return true;
   }
-  // Split-provider entries may intentionally point at the same upstream endpoint
-  // with different profile ids. Require a matching configured base URL before
-  // allowing a bearer profile to cross provider ids.
   return providerEntriesShareBaseUrl({
     cfg: params.cfg,
     provider: params.provider,
@@ -412,7 +390,6 @@ function canUseProfileAsProviderEntryApiKey(params: {
   });
 }
 
-/** Classifies a provider entry apiKey as literal/profile/marker before resolving secrets. */
 export function resolveProviderEntryApiKeyProfileReference(params: {
   cfg?: OpenClawConfig;
   sourceConfig?: OpenClawConfig;
@@ -469,7 +446,6 @@ export function resolveProviderEntryApiKeyProfileReference(params: {
   };
 }
 
-/** Resolves a provider-entry apiKey profile reference into runtime auth when possible. */
 export async function resolveProviderEntryApiKeyBinding(params: {
   cfg?: OpenClawConfig;
   provider: string;
@@ -537,10 +513,6 @@ export function resolveConfiguredAwsSdkProfileAuth(params: {
   };
 }
 
-function isLocalAuthProviderBaseUrl(baseUrl: string): boolean {
-  return isLocalProviderBaseUrl(baseUrl, MODEL_AUTH_LOCAL_HOST_ALIASES);
-}
-
 function hasExplicitProviderApiKeyConfig(providerConfig: ModelProviderConfig): boolean {
   return (
     normalizeOptionalSecretInput(providerConfig.apiKey) !== undefined ||
@@ -556,7 +528,6 @@ function isInlineProviderApiKeySource(source: string): boolean {
   );
 }
 
-/** True when a resolved credential came from an inline `models.providers.<id>.apiKey`. */
 export function isConfigBackedInlineProviderApiKey(params: {
   cfg: OpenClawConfig | undefined;
   provider: string;
@@ -577,7 +548,6 @@ export function isConfigBackedInlineProviderApiKey(params: {
   return Boolean(perEntryRawKey && !params.store?.profiles[perEntryRawKey]);
 }
 
-// Use the same normalized usage id as the inline-key failure writer.
 export function resolveInlineProviderApiKeyCooldownUntil(
   store: AuthProfileStore,
   provider: string,
@@ -585,7 +555,6 @@ export function resolveInlineProviderApiKeyCooldownUntil(
   return readInlineProviderApiKeyUsage(store, provider).unusableUntil;
 }
 
-/** Fails closed while an inline provider API key is inside its billing/auth cooldown. */
 export function assertInlineProviderApiKeyUsable(params: {
   store: AuthProfileStore;
   provider: string;
@@ -598,12 +567,6 @@ export function assertInlineProviderApiKeyUsable(params: {
   const waitMinutes = Math.max(1, Math.ceil(waitMs / 60_000));
   throw new Error(
     `Inline API key for provider "${params.provider}" is temporarily disabled after a provider auth/billing failure. Retry after about ${waitMinutes} minute${waitMinutes === 1 ? "" : "s"}, or switch to a different auth profile/API key.`,
-  );
-}
-
-function isCustomLocalProviderConfig(providerConfig: ModelProviderConfig): boolean {
-  return Boolean(
-    providerConfig.baseUrl?.trim() && providerConfig.api?.trim() && providerConfig.models?.length,
   );
 }
 
@@ -640,8 +603,6 @@ export function providerConfigMatchesRuntimeSnapshot(params: {
   const toComparableConfig = (providerConfig: ModelProviderConfig): OpenClawConfig => ({
     models: { providers: { [params.provider]: providerConfig } },
   });
-  // Shared provider objects need no catalog traversal; distinct mutable inputs
-  // still compare their current bytes before reusing runtime SecretRef provenance.
   return inputProvider && runtimeProvider
     ? params.inputConfig === params.runtimeConfig ||
         inputProvider === runtimeProvider ||
@@ -687,8 +648,6 @@ export function resolveRuntimeProviderConfigApiKeyAuth(params: {
   }
   const { providerConfig, ref } = input;
   const sourceRef = resolveProviderConfigSecretInput(params.sourceConfig, params.provider).ref;
-  // Prepared Ref values are opaque bytes, not authored markers or copy/paste input.
-  // Legacy metadata markers without a source Ref still use literal validation.
   const apiKey = sourceRef
     ? providerConfig?.apiKey
     : ref

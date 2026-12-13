@@ -100,11 +100,8 @@ export function createWebSearchTool(options?: {
     parameters: WebSearchSchema,
     outputSchema: WebSearchOutputSchema,
     execute: async (_toolCallId, args, signal) => {
-      // Late binding lets long-lived agents pick up runtime web-search credentials/config without
-      // rebuilding the tool object.
       const {
         config,
-        preferRuntimeProviders,
         providerSelectionId,
         runtimeMetadata: runtimeWebSearch,
       } = resolveWebToolRuntimeContext({
@@ -128,7 +125,6 @@ export function createWebSearchTool(options?: {
         agentDir: options?.agentDir,
         sandboxed: options?.sandboxed,
         runtimeWebSearch,
-        preferRuntimeProviders,
         args: toolArgs,
         modelSelection: options?.modelSelection,
         assertCurrent: options?.assertInvocationCurrent,

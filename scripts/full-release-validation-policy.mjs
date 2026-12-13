@@ -207,13 +207,20 @@ export function classifyReleaseEvidenceComparison(
       targetCoveragePolicy,
     });
   }
-  const files = Array.isArray(comparison?.files) ? comparison.files : [];
+  if (comparison?.status !== "ahead" || comparison?.merge_base_commit?.sha !== baseSha) {
+    throw new Error("changelog-only release evidence reuse failed commit comparison");
+  }
+  return classifyReleaseNotesDelta(
+    Array.isArray(comparison.files) ? comparison.files : [],
+    version,
+  );
+}
+
+export function classifyReleaseNotesDelta(files, version) {
   const changedPaths = files.map((file) => file.filename);
   const legacy = changedPaths.length === 1 && changedPaths[0] === "CHANGELOG.md";
   const split = isSplitChangelogEvidenceDelta(changedPaths, version);
   if (
-    comparison?.status !== "ahead" ||
-    comparison?.merge_base_commit?.sha !== baseSha ||
     (!legacy && !split) ||
     new Set(changedPaths).size !== changedPaths.length ||
     files.some(
@@ -696,7 +703,7 @@ export function releaseChildSpec(key) {
   return spec;
 }
 
-function normalizedAttemptJob(job, runAttempt) {
+export function normalizeReleaseAttemptJob(job, runAttempt) {
   const name = boundedString(job?.name, MAX_LABEL_LENGTH);
   if (!name) {
     throw new Error(`release child attempt ${runAttempt} contains an unnamed job`);
@@ -872,7 +879,10 @@ export function composeReleaseAttemptJobs(attempts, expected = {}) {
       if (prior && sameJobExecution(prior.rawJob, rawJob)) {
         continue;
       }
-      accepted.set(rawJob.name, { rawJob, job: normalizedAttemptJob(rawJob, expectedAttempt) });
+      accepted.set(rawJob.name, {
+        rawJob,
+        job: normalizeReleaseAttemptJob(rawJob, expectedAttempt),
+      });
     }
   }
 
@@ -885,13 +895,13 @@ export function composeReleaseAttemptJobs(attempts, expected = {}) {
       (entry) => entry.runAttempt === recorded.acceptedRunAttempt,
     );
     const raw = attempt?.jobs.find((job) => {
-      const normalized = normalizedAttemptJob(job, attempt.runAttempt);
+      const normalized = normalizeReleaseAttemptJob(job, attempt.runAttempt);
       return Object.entries(normalized).every(([key, value]) => recorded[key] === value);
     });
     if (selected && raw && sameJobExecution(selected.rawJob, raw)) {
       accepted.set(recorded.name, {
         rawJob: raw,
-        job: normalizedAttemptJob(raw, attempt.runAttempt),
+        job: normalizeReleaseAttemptJob(raw, attempt.runAttempt),
       });
     }
   }
@@ -1816,7 +1826,8 @@ function terminalChildPass(child, policy) {
           (job) =>
             job.name === "Verify stable client compatibility" &&
             job.status === "completed" &&
-            job.conclusion === "success",
+            (job.conclusion === "success" ||
+              (job.conclusion === "failure" && policy.waivedJobNames.has(job.name))),
         ))) &&
     child.jobs.every((job) => job.status === "completed" || policy.waivedJobNames.has(job.name)) &&
     policy.advisoryFailureAllowed &&

@@ -589,22 +589,11 @@ openclaw-templates-detail-view .plugin-capabilities .settings-row__text {
   margin-bottom: 10px;
 }
 .templates-personality__file {
-  position: relative;
   padding: 2px 7px;
-  border: 0;
   border-radius: calc(7px * var(--openclaw-corner-radius-scale));
   background: color-mix(in srgb, var(--text) 4.5%, transparent);
   color: var(--muted-strong);
   font: 11.5px/1.4 var(--mono);
-  cursor: var(--cursor-action);
-  &:hover {
-    background: color-mix(in srgb, var(--text) 9%, transparent);
-    color: var(--text);
-  }
-  &:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
 }
 .templates-personality__text {
   margin: 0;
@@ -702,12 +691,6 @@ openclaw-templates-detail-view .plugin-capabilities .settings-row__text {
 @container (max-width: 560px) {
   .templates-personality {
     --plugin-readme-clamp: 120px;
-  }
-
-  .templates-personality__file::after {
-    position: absolute;
-    inset: -7px -4px;
-    content: "";
   }
 
   .plugin-catalog-detail--rail .templates-trust-warning a {

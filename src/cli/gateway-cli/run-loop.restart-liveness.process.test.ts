@@ -75,7 +75,6 @@ function startFixture(initialFailure = false, closeFailure = "", executable = pr
   const pendingClose = closeFailure === "pending" || closeFailure === "retained";
   const bin = pendingClose ? fs.mkdtempSync(path.join(directory, "bin-")) : "";
   if (pendingClose) {
-    // This fixture owns a short native deadline, independent of the service policy.
     fs.writeFileSync(
       path.join(bin, "launchctl"),
       `#!/bin/sh\nprintf '\\tstate = SIGTERMed\\n\\texit timeout = 10\\n\\tpid = %s\\n' "$(cat "$0.pid")"\n`,
@@ -112,7 +111,6 @@ function startFixture(initialFailure = false, closeFailure = "", executable = pr
   );
   const tracked = fixtures.ownChild(child);
   if (pendingClose) {
-    // Native queries may run through the spawn broker, so report the fixture's PID.
     fs.writeFileSync(path.join(bin, "launchctl.pid"), String(child.pid));
   }
   const output = () => tracked.output.stdout + tracked.output.stderr;
@@ -124,8 +122,6 @@ function startFixture(initialFailure = false, closeFailure = "", executable = pr
 async function expectRestartWaiting(fixture: ReturnType<typeof startFixture>, attempt: number) {
   expect(fixture.child.kill("SIGUSR2")).toBe(true);
   await fixture.waitForOutput(`waiting:${attempt}`);
-  // Only the parent observes an idle interval. A child timer or IPC channel
-  // would hide the lost-process regression after its real listener closes.
   expect(await Promise.race([fixture.closed, delay(750, "waiting")]), fixture.output()).toBe(
     "waiting",
   );
@@ -208,6 +204,14 @@ describe("runGatewayLoop failed-restart process lifetime", { timeout: 60_000 }, 
     }
   });
 
+  posixIt("closes the serving Gateway on terminal hangup", async () => {
+    const fixture = startFixture();
+    await fixture.waitForOutput("ready:1");
+    expect(fixture.child.kill("SIGHUP")).toBe(true);
+    expect(await fixture.closed, fixture.output()).toEqual([0, null]);
+    expect(fixture.output()).toContain("natural-exit");
+  });
+
   posixIt("releases process ownership when initial startup rejects", async () => {
     const fixture = startFixture(true);
     expect(await fixture.closed, fixture.output()).toEqual([1, null]);
@@ -242,7 +246,7 @@ const startupStopScript = `
 describe("gateway run stop before the run loop owns signals", { timeout: 60_000 }, () => {
   const posixIt = process.platform === "win32" ? it.skip : it;
 
-  posixIt.each(["SIGTERM", "SIGINT"] as const)(
+  posixIt.each(["SIGTERM", "SIGINT", "SIGHUP"] as const)(
     "releases startup custody and exits with the %s status",
     async (signal) => {
       const directory = fixtures.make("openclaw-startup-stop-");
@@ -266,7 +270,6 @@ describe("gateway run stop before the run loop owns signals", { timeout: 60_000 
       );
       const tracked = fixtures.ownChild(child);
       const output = () => tracked.output.stdout + tracked.output.stderr;
-      // Output listeners run after the tracker's, so each check sees the new chunk.
       const reached = (text: string) =>
         Promise.race([
           new Promise<void>((resolve) => {
@@ -287,12 +290,11 @@ describe("gateway run stop before the run loop owns signals", { timeout: 60_000 
       expect(heldLocks(), output()).toEqual([ownerLockPath, stateLockPath]);
       expect(child.kill(signal)).toBe(true);
       await reached(`Command interrupted by ${signal}.`);
-      // Without a startup owner the signal already ended the child; ignore its closed stdin.
       child.stdin.on("error", () => {});
       child.stdin.end("continue\n");
       const exit = await tracked.closed;
       expect({ exit, heldLocks: heldLocks() }, output()).toEqual({
-        exit: [signal === "SIGINT" ? 130 : 143, null],
+        exit: [{ SIGTERM: 143, SIGINT: 130, SIGHUP: 129 }[signal], null],
         heldLocks: [],
       });
       expect(output()).not.toContain("gateway startup continued after a stop");

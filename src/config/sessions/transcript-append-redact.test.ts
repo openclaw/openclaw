@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  onInternalSessionTranscriptUpdate,
-  onSessionTranscriptUpdate,
-} from "../../sessions/transcript-events.js";
+import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { loadTranscriptEvents, replaceSessionEntry } from "./session-accessor.js";
 import { useTempSessionsFixture } from "./test-helpers.js";
 import { createExactAssistantMessage } from "./transcript-message.test-support.js";
@@ -10,9 +7,6 @@ import {
   appendAssistantMessageToSessionTranscript,
   appendExactAssistantMessageToSessionTranscript,
 } from "./transcript.js";
-
-const OPAQUE_COMPACTION =
-  "gAAAAABpQnQrXzzZqcAfo3unbAY-ku84xgsvB0fpLkbDvSh3WS5qzfSCmcgwr8_abcdefghijvK2RyV2GQ4ohzcfYwhRwTvY76TvR7Tvr_";
 
 async function readStoredMessages(params: {
   sessionId: string;
@@ -37,63 +31,6 @@ describe("appendExactAssistantMessageToSessionTranscript - source fidelity", () 
     await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
     return scope;
   }
-
-  it("retains validated opaque provider replay state exactly", async () => {
-    const { sessionId, sessionKey, storePath } = await seedSessionEntry();
-    const publicUpdates: Array<{ message?: unknown }> = [];
-    const internalUpdates: Array<{ message?: unknown }> = [];
-    const unsubscribe = onSessionTranscriptUpdate((update) => publicUpdates.push(update));
-    const unsubscribeInternal = onInternalSessionTranscriptUpdate((update) =>
-      internalUpdates.push(update),
-    );
-    const message: Parameters<typeof appendExactAssistantMessageToSessionTranscript>[0]["message"] =
-      {
-        ...createExactAssistantMessage({}),
-        content: [{ type: "text", text: "visible" }],
-        api: "openai-responses",
-        provider: "openai",
-        model: "gpt-5.6-luna",
-        providerReplay: {
-          v: 1,
-          type: "openai-responses-compaction",
-          id: "cmp_persisted",
-          data: OPAQUE_COMPACTION,
-          replayIndex: 0,
-          provider: "openai",
-          api: "openai-responses",
-          model: "gpt-5.6-luna",
-          baseUrlHash: "ozhevd1smnk8s",
-          sessionHash: "171dzdv17gum5g",
-          authProfileHash: "oe8bkr3r8947",
-        },
-      };
-    let result: Awaited<ReturnType<typeof appendExactAssistantMessageToSessionTranscript>>;
-    try {
-      result = await appendExactAssistantMessageToSessionTranscript({
-        sessionKey,
-        storePath,
-        config: {},
-        message,
-      });
-    } finally {
-      unsubscribe();
-      unsubscribeInternal();
-    }
-    expect(result.ok).toBe(true);
-    const [stored] = (await readStoredMessages({ sessionId, sessionKey, storePath })) as Array<{
-      providerReplay?: { data?: string; sessionHash?: string; authProfileHash?: string };
-    }>;
-    expect(stored?.providerReplay).toMatchObject({
-      data: OPAQUE_COMPACTION,
-      sessionHash: "171dzdv17gum5g",
-      authProfileHash: "oe8bkr3r8947",
-    });
-    expect(publicUpdates).toHaveLength(1);
-    expect(publicUpdates[0]?.message).not.toHaveProperty("providerReplay");
-    expect(internalUpdates).toHaveLength(1);
-    expect(internalUpdates[0]?.message).toEqual(stored);
-    expect(internalUpdates[0]?.message).toHaveProperty("providerReplay.data", OPAQUE_COMPACTION);
-  });
 
   it("preserves secret-shaped text in exact assistant transcript appends", async () => {
     const scope = await seedSessionEntry();

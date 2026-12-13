@@ -12,6 +12,7 @@ import type { SkillLibraryFilesystemInput } from "../library/filesystem.contract
 import type { Skill } from "../loading/skill-contract.js";
 import type { SkillsSyncFilesystemOperation } from "../loading/workspace-skill-sync-files.js";
 import { SkillLibraryError } from "../skill-library-error.js";
+import { SKILL_READ_UNAVAILABLE_MESSAGE } from "../skill-read-error.js";
 import type {
   SkillsDiscoveryInput,
   SkillsDiscoveryOutput,
@@ -28,11 +29,8 @@ export function createSkillsFilesystemOperations(
     directoryPath: string,
     identity: Skill["resourceRootIdentity"],
   ) {
-    if (!identity) {
-      throw new Error("Skill resource directory was not prepared by discovery");
-    }
-    if ("error" in identity) {
-      throw new Error(identity.error);
+    if (!identity || "error" in identity) {
+      throw new Error(SKILL_READ_UNAVAILABLE_MESSAGE);
     }
     return {
       async read(relativePath: string, maxBytes: number) {

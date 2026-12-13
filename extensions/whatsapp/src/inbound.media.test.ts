@@ -267,6 +267,17 @@ async function waitForLogLine(messageId: string, signal: AbortSignal): Promise<s
   }
 }
 
+async function waitForLogContent(text: string, signal: AbortSignal): Promise<void> {
+  for (;;) {
+    signal.throwIfAborted();
+    const content = await fs.readFile(LOG_PATH, "utf8").catch(() => "");
+    if (content.includes(text)) {
+      return;
+    }
+    await waitForLogTick(10, undefined, { signal });
+  }
+}
+
 async function createBaileysMediaHttpError(statusCode: number, details: string): Promise<Error> {
   const fetchSpy = vi
     .spyOn(globalThis, "fetch")
@@ -323,10 +334,10 @@ async function expectFailureDiagnostics(
 }
 
 describe("web inbound media saves with extension", () => {
-  async function startMediaCase(mediaMaxMb?: number) {
+  async function startMediaCase(mediaMaxMb?: number, whatsappConfig: Record<string, unknown> = {}) {
     const onMessage = vi.fn();
     const listener = await monitorWebInbox({
-      cfg: { channels: { whatsapp: { allowFrom: ["*"] } } },
+      cfg: { channels: { whatsapp: { allowFrom: ["*"], ...whatsappConfig } } },
       verbose: false,
       onMessage,
       onPendingWorkChanged: inboundWork.trackListener(),
@@ -432,6 +443,83 @@ describe("web inbound media saves with extension", () => {
     expect(
       lookupInboundMessageMeta("default", "111@g.us", "quote-img-reply")?.media,
     ).toBeUndefined();
+  });
+
+  describe("group registry", () => {
+    const groups = { "registered@g.us": {} };
+
+    it("does not download or store media from a group outside the groups allowlist", async () => {
+      const { onMessage, send } = await startMediaCase(undefined, { groups });
+
+      send("excluded-img", imageMessage(), "excluded@g.us");
+      await inboundWork.waitForDrained();
+
+      expect(downloadMediaMessageMock).not.toHaveBeenCalled();
+      expect(saveMediaStreamSpy).not.toHaveBeenCalled();
+      expect(onMessage).not.toHaveBeenCalled();
+    });
+
+    it("keeps the normal-mode warning, once per group, when rejecting before media", async () => {
+      const { send } = await startMediaCase(undefined, { groups });
+      const warning = "WhatsApp group warned@g.us not in channels.whatsapp.groups";
+
+      send("warned-1", imageMessage(), "warned@g.us");
+      send("warned-2", imageMessage(), "warned@g.us");
+      await inboundWork.waitForDrained();
+      await waitForLogContent(warning, AbortSignal.timeout(5_000));
+      await waitForLogTick(50);
+
+      const log = await fs.readFile(LOG_PATH, "utf8");
+      expect(log.split("\n").filter((line) => line.includes(warning))).toHaveLength(1);
+      expect(downloadMediaMessageMock).not.toHaveBeenCalled();
+    });
+
+    it("does not download quoted media from a group outside the groups allowlist", async () => {
+      const { onMessage, send } = await startMediaCase(undefined, { groups });
+
+      send(
+        "excluded-quote",
+        quotedReply("what is this?", {
+          stanzaId: "quoted-image",
+          participant: "222@s.whatsapp.net",
+          quotedMessage: imageMessage(),
+        }),
+        "excluded@g.us",
+      );
+      await inboundWork.waitForDrained();
+
+      expect(downloadMediaMessageMock).not.toHaveBeenCalled();
+      expect(saveMediaStreamSpy).not.toHaveBeenCalled();
+      expect(onMessage).not.toHaveBeenCalled();
+    });
+
+    it("still stores media from a registered group", async () => {
+      const { onMessage, send } = await startMediaCase(undefined, { groups });
+
+      send("registered-img", imageMessage(), "registered@g.us");
+
+      const inbound = await waitForMessage(onMessage);
+      requireMediaPath(inbound.payload.media?.path);
+      expect(saveMediaStreamSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("still stores media from any group when the allowlist has a wildcard", async () => {
+      const { onMessage, send } = await startMediaCase(undefined, { groups: { "*": {} } });
+
+      send("wildcard-img", imageMessage(), "anything@g.us");
+
+      const inbound = await waitForMessage(onMessage);
+      requireMediaPath(inbound.payload.media?.path);
+    });
+
+    it("keeps storing direct-message media when a groups allowlist is configured", async () => {
+      const { onMessage, send } = await startMediaCase(undefined, { groups });
+
+      send("dm-img", imageMessage());
+
+      const inbound = await waitForMessage(onMessage);
+      requireMediaPath(inbound.payload.media?.path);
+    });
   });
 
   it("preserves self-authored quoted media through the real Baileys reupload boundary", async () => {

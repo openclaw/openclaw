@@ -1,4 +1,3 @@
-// Explicit schema exports keep public protocol changes reviewable.
 export * from "./schema/sessions-goal.js";
 export * from "./schema/session-processes.js";
 export * from "./schema/sessions-provider-review.js";
@@ -229,6 +228,8 @@ export {
   McpAuthLoginParamsSchema,
   McpAuthLoginResultSchema,
   McpAuthLogoutParamsSchema,
+  McpAuthStatusParamsSchema,
+  McpAuthStatusResultSchema,
   WizardNextParamsSchema,
   WizardCancelParamsSchema,
   WizardStatusParamsSchema,
@@ -257,6 +258,8 @@ export {
   TalkClientTranscriptParamsSchema,
   TalkConfigParamsSchema,
   TalkConfigResultSchema,
+  TalkDictationRecoveryParamsSchema,
+  TalkDictationRecoveryResultSchema,
   TalkSessionAppendAudioParamsSchema,
   TalkSessionAcknowledgeMarkParamsSchema,
   TalkSessionCancelOutputParamsSchema,
@@ -329,6 +332,7 @@ export {
   ModelsProbeParamsSchema,
   ModelsProbeResultSchema,
   ModelsProbeTargetResultSchema,
+  SkillsStatusNamesResultSchema,
   SkillsStatusParamsSchema,
   ToolsCatalogParamsSchema,
   ToolUsageStatusParamsSchema,
@@ -494,6 +498,7 @@ export {
   ChatPendingInputsDismissResultSchema,
   ChatSteerNowParamsSchema,
   ChatSteerNowResultSchema,
+  ChatSteerResultSchema,
   UpdateRunParamsSchema,
   UpdateRunRecordSchema,
   UpdateRunResultSchema,
@@ -524,6 +529,8 @@ export {
   WorktreeRecordSchema,
   WorktreesListParamsSchema,
   WorktreesListResultSchema,
+  WorktreesSessionOwnersParamsSchema,
+  WorktreesSessionOwnersResultSchema,
   WorktreesCreateParamsSchema,
   WorktreesRemoveParamsSchema,
   WorktreesRemoveResultSchema,

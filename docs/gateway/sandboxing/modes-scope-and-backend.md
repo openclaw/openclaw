@@ -19,7 +19,7 @@ Three independent settings control sandbox behavior:
 **Mode** controls when sandboxing applies:
 
 - `off`: no agent-wide sandboxing; sessions whose creator role requires a sandbox still run sandboxed.
-- `non-main`: sandbox every session except the agent's main session. The main session key is always `agent:<agentId>:main` (or `global` when `session.scope` is `"global"`); it is not configurable. Group/channel sessions use their own keys, so they always count as non-main and get sandboxed.
+- `non-main`: sandbox every session except the agent's main session. The main session key is always `agent:<agentId>:main` (or `global` when `session.scope` is `"global"`); it is not configurable. External DMs use a separate per-account runtime policy key, so their tools and reply attachments stay sandboxed even when they share the main conversation. Group/channel sessions use their own keys under the default `groupScope: "per-group"`, so they count as non-main and get sandboxed.
 - `all`: every session runs in a sandbox.
 
 Set a named operator role's `sandbox` policy to `"required"` to sandbox that

@@ -9,6 +9,7 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import {
   extractCanvasFromDetails,
@@ -31,7 +32,7 @@ import { readLiveToolOutput } from "./tool-live-output.ts";
 
 export type ToolPreview = NonNullable<ToolCard["preview"]>;
 export type CanvasToolPreview = Extract<ToolPreview, { kind: "canvas" }>;
-export type ToolCardOutput = Pick<ToolCard, "outputText" | "liveOutput">;
+export type { ToolCardOutput } from "./tool-live-output.ts";
 
 const projectedStopNames = Symbol("projectedStopNames");
 type ProjectedToolMessage = Record<string, unknown> & {
@@ -55,24 +56,6 @@ function readToolStreamResult(message: Record<string, unknown>) {
       ? message.content.find((item) => isToolResultContentType(readRecord(item)?.type))
       : undefined,
   );
-}
-
-/** Only running invocations replace output; reconciliation owns terminal results. */
-export function readLiveToolStreamOutput(
-  message: Record<string, unknown>,
-): ToolCardOutput | undefined {
-  if (
-    message["__openclawToolStreamLive"] !== true ||
-    message["__openclawToolStreamResultReceived"] === true ||
-    message["__openclawToolStreamItemEnded"] === true
-  ) {
-    return undefined;
-  }
-  const result = readToolStreamResult(message);
-  return {
-    outputText: result ? extractToolText(result) : undefined,
-    liveOutput: readLiveToolOutput(message["__openclawToolStreamLiveOutput"]),
-  };
 }
 
 /** Canonical stream messages have one invocation and at most one captured result. */
@@ -221,6 +204,20 @@ export function resolveToolCardOutcome(
     return "succeeded";
   }
   return "unrecorded";
+}
+
+export function isRoutineWidgetReceipt(card: ToolCard): boolean {
+  const call = unwrapToolCallForDisplay(card);
+  return (
+    call.name.trim().toLowerCase() === "show_widget" &&
+    (card.preview?.surface === "assistant_message" ||
+      (card.outputText === undefined &&
+        asNullableRecord(asNullableRecord(call.args)?.presentation)?.target !== "node_panel")) &&
+    !readNodePermissionRequest(asNullableRecord(card.details)?.permissionMissing) &&
+    !isToolCardError(card) &&
+    card.activity?.status !== "failed" &&
+    card.activity?.status !== "blocked"
+  );
 }
 
 /** Preserve view incompleteness when adapting card outcomes to shared activity. */

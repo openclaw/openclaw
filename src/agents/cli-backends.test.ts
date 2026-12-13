@@ -1,4 +1,3 @@
-/** Tests plugin-owned CLI backend resolution and runtime bindings. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import type {

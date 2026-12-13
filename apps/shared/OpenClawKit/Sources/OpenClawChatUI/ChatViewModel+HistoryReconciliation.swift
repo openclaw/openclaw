@@ -12,38 +12,23 @@ extension OpenClawChatViewModel {
         _ raw: [AnyCodable],
         activity: [OpenClawChatHistoryActivity]? = nil) async -> [OpenClawChatMessage]
     {
-        let decoded = await Self.decodeHistoryRows(raw, isDelta: false)
-        return Self.prepareHistoryMessages(decoded ?? [], activity: activity)
+        await self.decodeHistoryRows(raw, activity: activity, isDelta: false) ?? []
     }
 
-    private static func prepareHistoryMessages(
-        _ decoded: [OpenClawChatMessage],
-        activity: [OpenClawChatHistoryActivity]?) -> [OpenClawChatMessage]
-    {
-        let byID = Dictionary((activity ?? []).map { ($0.messageId, $0.items) }, uniquingKeysWith: { _, next in next })
-        return Self.dedupeMessages(decoded.flatMap { message in
-            var message = message
-            if let id = message.transcriptMessageID { message.activity = byID[id] }
-            return message.ingestedMessages.map { Self.stripInboundMetadata(from: $0) }
-        })
-    }
-
-    /// A cursor must never commit past a row that failed decoding.
     static func decodeHistoryDelta(_ payload: OpenClawChatHistoryPayload) async -> [OpenClawChatMessage]? {
         guard ChatPayloadDecoding.trimmedNonEmptyString(payload.deltaCursor) != nil,
-              let envelopes = payload.messages,
-              let messages = await decodeHistoryRows(envelopes, isDelta: true) else { return nil }
-        return Self.prepareHistoryMessages(messages, activity: payload.activity)
+              let envelopes = payload.messages else { return nil }
+        return await Self.decodeHistoryRows(envelopes, activity: payload.activity, isDelta: true)
     }
 
-    /// Only the value decoder leaves MainActor. Ingestion, sanitization and reconciliation
-    /// keep their existing actor; callers recheck admission after this structured suspension.
     @concurrent
     private nonisolated static func decodeHistoryRows(
         _ raw: [AnyCodable],
+        activity: [OpenClawChatHistoryActivity]?,
         isDelta: Bool) async -> [OpenClawChatMessage]?
     {
-        var messages: [OpenClawChatMessage] = []
+        var decoded: [OpenClawChatMessage] = []
+        decoded.reserveCapacity(raw.count)
         for item in raw {
             guard !Task.isCancelled else { return nil }
             let row: AnyCodable
@@ -58,15 +43,31 @@ extension OpenClawChatViewModel {
                 row = item
             }
             if let message = try? GatewayPayloadDecoding.decode(row, as: OpenClawChatMessage.self) {
-                messages.append(message)
+                decoded.append(message)
             } else if isDelta {
                 return nil
+            }
+        }
+        let byID = Dictionary(
+            (activity ?? []).lazy.map { ($0.messageId, $0.items) },
+            uniquingKeysWith: { _, next in next })
+        var seen = Set<String>()
+        var messages: [OpenClawChatMessage] = []
+        messages.reserveCapacity(decoded.count)
+        for var message in decoded {
+            guard !Task.isCancelled else { return nil }
+            if let id = message.transcriptMessageID { message.activity = byID[id] }
+            for ingested in message.ingestedMessages {
+                let clean = Self.stripInboundMetadata(from: ingested)
+                if Self.isFirstOccurrence(clean, seen: &seen) {
+                    messages.append(clean)
+                }
             }
         }
         return messages
     }
 
-    static func stripInboundMetadata(from message: OpenClawChatMessage) -> OpenClawChatMessage {
+    nonisolated static func stripInboundMetadata(from message: OpenClawChatMessage) -> OpenClawChatMessage {
         guard message.role.lowercased() == "user" else {
             return message
         }
@@ -81,23 +82,20 @@ extension OpenClawChatViewModel {
         return sanitized
     }
 
-    static func messageContentFingerprint(for message: OpenClawChatMessage) -> String {
-        message.content.map { item in
+    nonisolated static func messageContentFingerprint(for message: OpenClawChatMessage) -> String {
+        var fingerprint = ""
+        for (index, item) in message.content.enumerated() {
             let type = (item.type ?? "text").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return [
-                type,
-                item.text,
-                item.id,
-                item.name,
-                item.fileName,
-                item.artifactId,
-                item.url,
-                item.openUrl,
-                item.mimeType,
-            ]
-                .map { ($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
-                .joined(separator: "\\u{001F}")
-        }.joined(separator: "\\u{001E}")
+            if index > 0 { fingerprint += "\\u{001E}" }
+            fingerprint += type
+            for field in [
+                item.text, item.id, item.name, item.fileName, item.artifactId, item.url, item.openUrl, item.mimeType,
+            ] {
+                fingerprint += "\\u{001F}"
+                if let field { fingerprint += field.trimmingCharacters(in: .whitespacesAndNewlines) }
+            }
+        }
+        return fingerprint
     }
 
     static func finalMessageContentFingerprint(for message: OpenClawChatMessage) -> String {
@@ -109,7 +107,7 @@ extension OpenClawChatViewModel {
         }.joined(separator: "\\u{001E}")
     }
 
-    static func messageIdentityKey(for message: OpenClawChatMessage) -> String? {
+    nonisolated static func messageIdentityKey(for message: OpenClawChatMessage) -> String? {
         let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !role.isEmpty else { return nil }
 
@@ -179,7 +177,10 @@ extension OpenClawChatViewModel {
         return ["assistant", toolCallId, toolName, contentFingerprint].joined(separator: "|")
     }
 
-    private static func correlatedMessageIdentityKey(for message: OpenClawChatMessage, role: String) -> String? {
+    private nonisolated static func correlatedMessageIdentityKey(
+        for message: OpenClawChatMessage,
+        role: String) -> String?
+    {
         if let segmentID = message.streamSegmentID {
             let runID = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptRunID) ??
                 ChatPayloadDecoding.trimmedNonEmptyString(message.streamFallback?.runId) ?? ""
@@ -210,6 +211,23 @@ extension OpenClawChatViewModel {
         var adopted = incoming
         adopted.id = existing.id
         adopted.content = self.preservingLocalAudioDurations(in: incoming.content, from: existing.content)
+        #if os(iOS)
+        if incoming.role.lowercased() == "user", existing.role.lowercased() == "user",
+           let key = ChatPayloadDecoding.trimmedNonEmptyString(incoming.idempotencyKey),
+           key == ChatPayloadDecoding.trimmedNonEmptyString(existing.idempotencyKey)
+        {
+            ChatMessagePhotoAlbum.preservePreviewIDs(in: &adopted.content, from: existing.content)
+        }
+        #endif
+        if existing.privateCommandRedactedContent != nil,
+           incoming.privateCommandRedactedContent == nil,
+           (incoming.transcriptMessageID != nil && incoming.transcriptMessageID == existing.transcriptMessageID) ||
+           (Self.finalMessageRunID(for: incoming) != nil &&
+               Self.finalMessageRunID(for: incoming) == Self.finalMessageRunID(for: existing))
+        {
+            adopted.privateCommandRedactedContent = incoming.content
+            adopted.content = existing.content
+        }
         adopted.timestamp = incoming.timestamp ?? existing.timestamp
         adopted.transcriptMessageID = incoming.transcriptMessageID ?? existing.transcriptMessageID
         adopted.transcriptRunID = incoming.transcriptRunID ?? existing.transcriptRunID
@@ -733,13 +751,18 @@ extension OpenClawChatViewModel {
 
     static func dedupeMessages(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
         var seen = Set<String>()
-        return messages.filter { message in
-            guard let key = Self.dedupeKey(for: message) else { return true }
-            return seen.insert(key).inserted
-        }
+        return messages.filter { Self.isFirstOccurrence($0, seen: &seen) }
     }
 
-    static func dedupeKey(for message: OpenClawChatMessage) -> String? {
+    private nonisolated static func isFirstOccurrence(
+        _ message: OpenClawChatMessage,
+        seen: inout Set<String>) -> Bool
+    {
+        guard let key = dedupeKey(for: message) else { return true }
+        return seen.insert(key).inserted
+    }
+
+    nonisolated static func dedupeKey(for message: OpenClawChatMessage) -> String? {
         if let key = correlatedMessageIdentityKey(for: message, role: message.role) { return key }
         // Retained history can have only a sequence. Scope the content key to its source
         // so equal rows survive and results projected from one carrier stay distinct.
@@ -816,7 +839,10 @@ extension OpenClawChatViewModel {
     }
 
     func advanceSessionGeneration() {
+        self.pendingCachedSelection?.task.cancel()
+        self.pendingCachedSelection = nil
         self.cancelHistoryInvalidationRefresh()
+        self.cancelTranscriptCacheRead()
         self.sessionGeneration &+= 1
         self.invalidateHistoryCursor()
     }
@@ -847,7 +873,15 @@ extension OpenClawChatViewModel {
             id: self.lastIssuedHistoryRequestID,
             session: sessionSnapshot ?? self.currentSessionSnapshot(),
             pendingRunIDs: self.pendingRuns,
-            visibleMessagesByID: Dictionary(uniqueKeysWithValues: self.messages.map { ($0.id, $0) }),
+            outboxReceiptIDs: self.outboxCommandIDsByMessageID.compactMap { messageID, commandID in
+                switch self.outboxStatesByMessageID[messageID] {
+                case .sending, .confirming, .failed(reason: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError):
+                    commandID
+                default:
+                    nil
+                }
+            }.sorted(),
+            visibleMessages: self.messages,
             historyMutationGeneration: self.historyMutationGeneration,
             progressCardGeneration: self.progressCardGeneration,
             runOwnershipGeneration: self.runOwnershipGeneration,
@@ -879,7 +913,10 @@ extension OpenClawChatViewModel {
         guard request.deltaCursor == self.historyDeltaCursor else { return false }
         guard let decoded = decodedMessages, !isDelta || request.deltaCursor != nil else { return false }
         let incoming = self.adoptingProvisionalFinalMessageIDs(in: decoded)
-        let canonical = Self.reconcileMessageIDs(previous: self.messages, incoming: incoming)
+        let candidates = isDelta && !incoming.isEmpty ? self.messages.filter {
+            !self.historyDeltaMessageIDs.contains($0.id) && !self.olderHistoryMessageIDs.contains($0.id)
+        } : self.messages
+        let canonical = Self.reconcileMessageIDs(previous: candidates, incoming: incoming)
         // These local echoes outlive old route run IDs until history confirms them.
         self.historyRouteLocalUserEchoIDs.subtract(canonical.map(\.id))
         let unmatchedProvisionalFinalIDs = Set(provisionalFinalMessagesMissing(from: incoming).map(\.id))
@@ -903,11 +940,9 @@ extension OpenClawChatViewModel {
             retainedMessageIDs.formUnion(self.messages[start...].map(\.id))
         }
         if request.historyMutationGeneration != self.historyMutationGeneration {
-            for message in self.messages where request.visibleMessagesByID[message.id] != message {
-                let isMatchedProvisional = self.provisionalFinalMessagesByID[message.id] != nil &&
-                    !unmatchedProvisionalFinalIDs.contains(message.id)
-                if !isMatchedProvisional {
-                    retainedMessageIDs.insert(message.id)
+            for id in request.changedMessageIDs(in: self.messages) {
+                if self.provisionalFinalMessagesByID[id] == nil || unmatchedProvisionalFinalIDs.contains(id) {
+                    retainedMessageIDs.insert(id)
                 }
             }
         }
@@ -955,6 +990,7 @@ extension OpenClawChatViewModel {
             isDelta: isDelta,
             replacingCanonicalHistory: replacingCanonicalHistory,
             to: &nextMessages)
+        self.provisionalOlderHistoryIDs.formIntersection(self.olderHistoryMessageIDs)
         self.historyRouteLocalUserEchoIDs.formIntersection(nextMessages.map(\.id))
         // An unchanged cursor is not a newer transcript projection. Incomplete reads must not fence
         // an older request that still owns a durable reply for the unanswered turn.
@@ -976,7 +1012,9 @@ extension OpenClawChatViewModel {
             unmatchedProvisionalFinalIDs.isEmpty &&
             (isDelta || !preservingOptimisticLocalMessages || !incoming.isEmpty)
         replaceMessages(nextMessages, narrationSettled: narrationSettled)
-        confirmOutboxCommands(in: incoming)
+        confirmOutboxCommands(
+            in: incoming,
+            cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
         self.prunePendingLocalUserEchoMessageIDs()
         self.clearProvisionalFinalMarkersAdoptedByHistory(incoming)
         self.pruneProvisionalFinalMessages()
@@ -1008,6 +1046,7 @@ extension OpenClawChatViewModel {
         // Live history is the source of truth: it clears the cached marker and
         // is written through so the next cold open pre-paints current rows.
         self.hasAppliedLiveHistory = true
+        self.cancelTranscriptCacheRead()
         self.isShowingCachedTranscript = false
         self.recordTranscriptPresentationTarget(from: payload, isDelta: isDelta)
         self.syncSessionReactions()

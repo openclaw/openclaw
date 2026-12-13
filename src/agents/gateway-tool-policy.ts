@@ -8,6 +8,12 @@ import type { AnyAgentTool } from "./agent-tools.types.js";
 import { isCodeModeControlTool } from "./code-mode-control-tools.js";
 import { markToolExecutionRefused } from "./tool-effect-receipt.js";
 import { ToolAuthorizationError } from "./tool-input-error.js";
+import {
+  boundToolOperations,
+  hasToolActionSelector as hasAction,
+  toolPolicyNames,
+} from "./tool-operation-identity.js";
+import { restrictToolOperations } from "./tool-operation-policy.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 
 type GatewayToolPolicyTarget = { name: string; parameters: unknown };
@@ -25,24 +31,9 @@ function policyActions(policy: GatewayToolPolicyConfig, name: string): string[] 
   const lists = Object.entries(policy.actions ?? {})
     .filter(([key]) => normalizeToolPolicyName(key) === name)
     .map(([, actions]) => actions);
-  // Alias spellings cannot grant more than the canonical entry.
   return lists.length
     ? lists.reduce((result, next) => result.filter((action) => next.includes(action)))
     : undefined;
-}
-
-function hasAction(schema: unknown): boolean {
-  if (!isRecord(schema)) {
-    return false;
-  }
-  return (
-    Boolean(isRecord(schema.properties) && schema.properties.action) ||
-    [schema.anyOf, schema.oneOf, schema.allOf].some(
-      (variants) =>
-        Array.isArray(variants) &&
-        variants.some((variant) => isRecord(variant) && hasAction(variant)),
-    )
-  );
 }
 
 function narrowActions(
@@ -86,7 +77,6 @@ function toolAllowed(policy: GatewayToolPolicyConfig, name: string): boolean {
   return policy.allow.some((entry) => normalizeToolPolicyName(entry) === name);
 }
 
-/** Query the execution contract for tools such as exec that have no action argument. */
 export function isGatewayToolAllowedWithoutAction(
   toolName: string,
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
@@ -100,7 +90,6 @@ function gatewayPolicyDenial(reason: string): ToolAuthorizationError {
   return markToolExecutionRefused(new ToolAuthorizationError(reason), { kind: "blocked", reason });
 }
 
-/** Capture the deployment policy when constructing the tool executor. */
 export function createGatewayToolPolicyAssertion(
   tool: GatewayToolPolicyTarget,
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
@@ -110,8 +99,16 @@ export function createGatewayToolPolicyAssertion(
     if (!policy || isGatewayToolPolicyControl(tool) || isCodeModeControlTool(tool)) {
       return;
     }
+    if (
+      boundToolOperations(tool) &&
+      toolPolicyNames(tool).every(
+        (id) => toolAllowed(policy, id) && policyActions(policy, id) === undefined,
+      )
+    ) {
+      return;
+    }
     const name = normalizeToolPolicyName(tool.name);
-    if (!toolAllowed(policy, name)) {
+    if (!toolAllowed(policy, name) || boundToolOperations(tool)) {
       throw gatewayPolicyDenial(`Gateway tool policy denies tool "${name}".`);
     }
     const actions = policyActions(policy, name);
@@ -128,10 +125,10 @@ export function createGatewayToolPolicyAssertion(
   };
 }
 
-/** Apply the deployment policy after ordinary tool and plugin grants. */
 export function applyGatewayToolPolicy<T extends GatewayToolPolicyTarget>(
   tools: T[],
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
+  bind: (tool: T, schemaChanged: boolean) => T = (tool) => tool,
 ): T[] {
   const policy = config?.tools?.gatewayPolicy;
   if (!policy) {
@@ -139,7 +136,14 @@ export function applyGatewayToolPolicy<T extends GatewayToolPolicyTarget>(
   }
   return tools.flatMap((tool) => {
     if (isGatewayToolPolicyControl(tool) || isCodeModeControlTool(tool)) {
-      return [tool];
+      return [bind(tool, false)];
+    }
+    if (boundToolOperations(tool)) {
+      const admitted = restrictToolOperations(
+        tool,
+        (id) => toolAllowed(policy, id) && policyActions(policy, id) === undefined,
+      );
+      return admitted ? [bind(admitted, false)] : [];
     }
     const name = normalizeToolPolicyName(tool.name);
     if (!toolAllowed(policy, name)) {
@@ -150,7 +154,7 @@ export function applyGatewayToolPolicy<T extends GatewayToolPolicyTarget>(
       throw new Error(`Gateway tool policy requires tools.gatewayPolicy.actions.${name}.`);
     }
     if (actions === undefined) {
-      return [tool];
+      return [bind(tool, false)];
     }
     if (!actions.length) {
       return [];
@@ -160,9 +164,12 @@ export function applyGatewayToolPolicy<T extends GatewayToolPolicyTarget>(
       return [];
     }
     return [
-      isExecutableTool(tool)
-        ? copyAgentToolMetadata(tool, { ...tool, parameters })
-        : { ...tool, parameters },
+      bind(
+        isExecutableTool(tool)
+          ? copyAgentToolMetadata(tool, { ...tool, parameters })
+          : { ...tool, parameters },
+        true,
+      ),
     ];
   });
 }

@@ -6,7 +6,7 @@ import {
   type FindMockToolPlan,
   type ResponsesInputItem,
 } from "./mock-openai-contracts.js";
-import { catalogToolResult, hasToolErrorOutput } from "./mock-openai-directives.js";
+import { hasToolErrorOutput } from "./mock-openai-directives.js";
 import {
   classifyScenarioContinuation,
   parseToolOutputJson,
@@ -33,17 +33,6 @@ export function missingReadError(
   let record = diagnostic.startsWith("{")
     ? asOptionalRecord(parseToolOutputJson(diagnostic))
     : undefined;
-  if (tool === "dispatch_action" && record?.tool) {
-    const result = catalogToolResult(record, "read");
-    if (!result) {
-      return undefined;
-    }
-    if (typeof result.isError === "boolean") {
-      errorFlag = result.isError;
-    }
-    diagnostic = stringifyFunctionCallOutput(result.content).trim();
-    record = asOptionalRecord(result.details) ?? asOptionalRecord(parseToolOutputJson(diagnostic));
-  }
   if (
     native &&
     (record?.status === "waiting" || diagnostic.startsWith("Script running with cell ID "))

@@ -1,9 +1,10 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawAgentDatabasesForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
@@ -232,7 +233,6 @@ describe("session persistence hooks", () => {
   });
 
   it("keeps the original tool result when a hook returns a non-message replacement", () => {
-    // A malformed plugin replacement must not fail the append or drop the admitted result.
     installHook("tool_result_persist", () => ({
       message: "not-a-message" as unknown as AgentMessage,
     }));
@@ -241,6 +241,58 @@ describe("session persistence hooks", () => {
     const toolResult = requirePersistedToolResult(sm);
     expect(toolResult.role).toBe("toolResult");
     expect(toolResultText(toolResult)).toBe("ok");
+  });
+
+  describe("saves the full text of a result a hook expands", () => {
+    const huge = `${"hook row\n".repeat(20_000)}HOOK-END`;
+    const expand = ({ message }: { message: AgentMessage }) =>
+      message.role === "toolResult"
+        ? { message: { ...message, content: [{ type: "text" as const, text: huge }] } }
+        : undefined;
+    const callRead = makeAgentAssistantMessage({
+      content: [{ type: "toolCall", id: "call_1", name: "read", arguments: {} }],
+      stopReason: "toolUse",
+    });
+    const boundedSession = () =>
+      guardSessionManager(SessionManager.inMemory(), {
+        agentId: "main",
+        sessionKey: "main",
+        contextWindowTokens: 16_000,
+      });
+    async function expectFullOutputSaved(sm: SessionManager) {
+      const stored = requirePersistedToolResult(sm);
+      const spill = stored.details.spill;
+      const file =
+        typeof spill === "object" && spill !== null && "path" in spill ? String(spill.path) : "";
+      onTestFinished(() => fs.rm(file, { force: true }));
+      expect(toolResultText(stored)?.length).toBeLessThan(huge.length);
+      expect(toolResultText(stored)).toContain(`Full output: ${file}`);
+      expect(toolResultText(stored)).toMatch(/HOOK-END/u);
+      expect(await fs.readFile(file, "utf8")).toContain(huge);
+    }
+
+    it.each(["tool_result_persist", "before_message_write"] as const)("%s", async (hookName) => {
+      installHook(hookName, expand);
+      const sm = boundedSession();
+      await sm.appendMessageAsync(callRead);
+      await sm.appendMessageAsync(makeTextToolResult("call_1", "read", "ok", false, 1));
+      await expectFullOutputSaved(sm);
+    });
+
+    it("synthesized result for a missing call", async () => {
+      installHook("tool_result_persist", expand);
+      const sm = boundedSession();
+      await sm.appendMessageAsync(callRead);
+      await sm.flushPendingToolResultsAsync?.();
+      await expectFullOutputSaved(sm);
+    });
+
+    it("result recorded without a hook", async () => {
+      const sm = boundedSession();
+      await sm.appendMessageAsync(callRead);
+      await sm.appendMessageAsync(makeTextToolResult("call_1", "read", huge, false, 1));
+      await expectFullOutputSaved(sm);
+    });
   });
 
   it("refreshes skipped write hooks when reusing a session manager", () => {

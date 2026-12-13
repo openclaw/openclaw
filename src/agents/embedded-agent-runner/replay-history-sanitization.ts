@@ -8,11 +8,7 @@ import {
   isReasoningOnlyLengthAssistantTurn,
   isStreamErrorFallbackContent,
 } from "../../../packages/ai/src/replay-turn-classification.js";
-import { readOpenAIResponsesItemRecoveryAnchor } from "../../../packages/ai/src/transports/openai-responses-compaction-checkpoint.js";
-import {
-  isCompactionReplayCheckpoint,
-  replaceCompactionReplayOwnerContent,
-} from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
+import { readOpenAIResponsesItemRecoveryAnchor } from "../../../packages/ai/src/transports/openai-responses-item-recovery.js";
 import { stripInternalMetadataForDisplay } from "../../auto-reply/reply/display-text-sanitize.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { hasPersistedMedia } from "../../sessions/user-turn-media.js";
@@ -34,7 +30,6 @@ import {
   sanitizeToolUseResultPairingForModel,
   stripToolResultDetails,
 } from "../session-transcript-repair.js";
-import { stripStaleThinkingSignaturesForCompactionReplay } from "../thinking-signatures.js";
 import {
   extractToolCallsFromAssistant,
   extractToolResultId,
@@ -50,6 +45,7 @@ import {
 } from "../usage.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "./empty-assistant-turn.js";
 import type { GenericReplayHistoryParams } from "./replay-history.types.js";
+import { dropStaleThinking } from "./thinking-replay.js";
 import type {
   dropReasoningFromHistory,
   dropThinkingBlocks,
@@ -65,7 +61,6 @@ const MANAGED_DISPLAY_BLOCK_TYPES = new Set([
   "video",
 ]);
 type AssistantReplayMessage = Extract<AgentMessage, { role: "assistant" }>;
-// Only immutable publications qualify; replacing a transcript message starts a new revision.
 const normalizedReplayMessages = new WeakMap<AgentMessage, AgentMessage | null>();
 
 function sanitizeUserReplayContent(
@@ -134,7 +129,6 @@ function normalizeAssistantReplayBlockContent(
       );
     })
   ) {
-    // Restore speech only in model history; the stored and displayed turn stays unchanged.
     sanitizedContent.push({ type: "text", text: spoken });
     touched = true;
   }
@@ -144,12 +138,11 @@ function normalizeAssistantReplayBlockContent(
   if (sanitizedContent.length === 0) {
     return null;
   }
-  return replaceCompactionReplayOwnerContent(message, sanitizedContent);
+  return { ...message, content: sanitizedContent };
 }
 
-export function isBareDeliveryMirrorCandidate(next: AssistantReplayMessage): boolean {
+function isBareDeliveryMirrorCandidate(next: AssistantReplayMessage): boolean {
   return (
-    // The dispatch boundary normalizes before it projects background results to user input.
     !isOpenClawAutomationResultMessage(next) &&
     next.usage != null &&
     typeof next.usage === "object" &&
@@ -163,32 +156,24 @@ function normalizeAssistantReplayMessage(
   message: AssistantReplayMessage,
 ): AssistantReplayMessage | null {
   if (isExcludedFromModelReplay(message)) {
-    // Drop from the in-memory replay copy; the persisted JSONL keeps the
-    // entry so user-facing transcript surfaces are unchanged.
     return null;
   }
-  // Empty failed or aborted attempts have no model content; discard the legacy placeholder too.
-  // Keep billed silent replies and incomplete tool/length states unchanged.
   if (
     isStreamErrorFallbackContent(message.content) &&
     (message.stopReason === "error" ||
       message.stopReason === "aborted" ||
-      (isZeroUsageEmptyStopAssistantTurn({ ...message, content: [] }) &&
-        !isCompactionReplayCheckpoint(message.providerReplay)))
+      isZeroUsageEmptyStopAssistantTurn({ ...message, content: [] }))
   ) {
     return null;
   }
   const replayContent = message.content;
-  // Hidden transcript rows still belong to model context, including tool-call/result pairs.
   if (asOptionalRecord(message)?.display !== false && isSilentAssistantTranscriptMessage(message)) {
     return null;
   }
   if (typeof replayContent === "string") {
     const strippedText = stripInternalMetadataForDisplay(replayContent);
     const trimmed = strippedText.trim();
-    return !trimmed
-      ? null
-      : replaceCompactionReplayOwnerContent(message, [{ type: "text", text: strippedText }]);
+    return !trimmed ? null : { ...message, content: [{ type: "text", text: strippedText }] };
   }
   const blockContent = Array.isArray(replayContent)
     ? replayContent
@@ -196,20 +181,15 @@ function normalizeAssistantReplayMessage(
       ? [replayContent]
       : [];
   const assistantMessage =
-    blockContent === replayContent
-      ? message
-      : replaceCompactionReplayOwnerContent(message, blockContent);
+    blockContent === replayContent ? message : { ...message, content: blockContent };
   const normalized = normalizeAssistantReplayBlockContent(assistantMessage, blockContent);
-  // Token-limited thinking is incomplete provider state. Replaying it can
-  // resend a partial signature, while visible text or tool calls remain useful.
   if (!normalized || isReasoningOnlyLengthAssistantTurn(normalized)) {
     return null;
   }
   return normalized;
 }
 
-/** Row-local normalization; cross-row decisions belong to normalizeReplaySequence. */
-export function normalizeReplayMessage(message: AgentMessage): AgentMessage | null {
+function normalizeReplayMessage(message: AgentMessage): AgentMessage | null {
   if (message?.role !== "user" && message?.role !== "assistant") {
     return message;
   }
@@ -229,7 +209,7 @@ export function normalizeReplayMessage(message: AgentMessage): AgentMessage | nu
   return normalized;
 }
 
-export type ReplayNormalizationAdapter<T, B> = {
+type ReplayNormalizationAdapter<T, B> = {
   normalize(message: T): T | null;
   role(message: T): string | undefined;
   sourceContentWasString(message: T): boolean;
@@ -244,11 +224,7 @@ export type ReplayNormalizationAdapter<T, B> = {
   recoveryAnchor(message: T): T | null;
 };
 
-/**
- * The caller supplies exact equality. A yielded candidate is not an equality result:
- * payload-free readers may reject it by fingerprint or perform selected row reads.
- */
-export function* normalizeReplaySequence<T, B>(
+function* normalizeReplaySequence<T, B>(
   messages: readonly T[],
   adapter: ReplayNormalizationAdapter<T, B>,
 ): Generator<readonly [T, T], T[], boolean> {
@@ -266,9 +242,9 @@ export function* normalizeReplaySequence<T, B>(
       normalized &&
       adapter.role(normalized) === "assistant" &&
       !adapter.sourceContentWasString(message) &&
-      adapter.mirrorCandidate(normalized) &&
       previous &&
       adapter.role(previous) === "assistant" &&
+      adapter.mirrorCandidate(normalized) &&
       !adapter.hasCalls(previous) &&
       adapter.hasNonemptyArrayContent(previous) &&
       adapter.hasNonemptyArrayContent(normalized) &&
@@ -330,13 +306,11 @@ export function normalizeAssistantReplayContent(messages: AgentMessage[]): Agent
         block.type === "toolCall" &&
         (completed ??= createCompletedToolCallPredicate(messages))(block),
       complete: (message, content) =>
-        message.role === "assistant"
-          ? { ...replaceCompactionReplayOwnerContent(message, content), stopReason: "toolUse" }
-          : message,
+        message.role === "assistant" ? { ...message, content, stopReason: "toolUse" } : message,
       recoveryAnchor: (message) =>
         message.role === "assistant" &&
         readOpenAIResponsesItemRecoveryAnchor(message.providerReplay) !== undefined
-          ? replaceCompactionReplayOwnerContent(message, [])
+          ? { ...message, content: [] }
           : null,
     },
   );
@@ -393,8 +367,6 @@ function normalizeAssistantUsageCost(usage: unknown): AssistantUsageSnapshot["co
     cacheWrite = 0,
     total = input + output + cacheRead + cacheWrite,
   ] = values;
-  // Keep authoritative provider billing provenance through replay repair. Dropping it
-  // turns a real zero-dollar total back into a local estimate during later accounting.
   const totalOrigin = cost.totalOrigin === "provider-billed" ? cost.totalOrigin : undefined;
   return { input, output, cacheRead, cacheWrite, total, ...(totalOrigin ? { totalOrigin } : {}) };
 }
@@ -437,7 +409,6 @@ function ensureAssistantUsageSnapshots(messages: AgentMessage[]): AgentMessage[]
     }
     out[i] = {
       ...message,
-      // Do not synthesize billing evidence for sparse legacy usage.
       usage: normalizedUsage,
     };
     touched = true;
@@ -457,7 +428,7 @@ function formatOpenAIResponsesReplayInvariantError(params: {
   );
 }
 
-export function assertReplayToolUseResultInvariant<T>(
+function assertReplayToolUseResultInvariant<T>(
   messages: T[],
   adapter: {
     role(message: T): string | undefined;
@@ -527,11 +498,6 @@ function assertOpenAIResponsesToolUseResultInvariant(messages: AgentMessage[]): 
   });
 }
 
-/**
- * Canonical data transforms supplied locally by the execution owner, never serialized.
- * Keeping these dependencies explicit avoids loading image backends or the stream-recovery
- * runtime (and its provider registry) when importing the data-only replay owner.
- */
 export type ReplayHistorySanitizers = {
   sanitizeSessionMessagesImages: typeof sanitizeSessionMessagesImages;
   shouldPreserveLatestAssistantThinking: typeof shouldPreserveLatestAssistantThinking;
@@ -540,11 +506,11 @@ export type ReplayHistorySanitizers = {
   dropThinkingBlocks: typeof dropThinkingBlocks;
 };
 
-export type ReplaySanitizationAdapter<T> = {
+type ReplaySanitizationAdapter<T> = {
   normalize(messages: T[]): T[] | Promise<T[]>;
   images(messages: T[]): Promise<T[]>;
   preserveLatestThinking(messages: T[]): boolean;
-  staleSignatures(messages: T[]): T[];
+  staleThinking(messages: T[]): T[];
   invalidSignatures(messages: T[], preserveLatest: boolean): T[];
   reasoning(messages: T[]): T[];
   thinking(messages: T[]): T[];
@@ -555,8 +521,7 @@ export type ReplaySanitizationAdapter<T> = {
   usage(messages: T[]): T[];
 };
 
-/** One policy/ordering owner for payload replay and detached metadata replay. */
-export async function sanitizeGenericReplayWithAdapter<T>(
+async function sanitizeGenericReplayWithAdapter<T>(
   params: {
     messages: T[];
     policy: GenericReplayHistoryParams["policy"];
@@ -569,8 +534,9 @@ export async function sanitizeGenericReplayWithAdapter<T>(
   let messages = await adapter.images(await adapter.normalize(params.messages));
   const preserveLatest =
     params.preserveLatestAssistantThinking ?? adapter.preserveLatestThinking(messages);
+  messages = adapter.staleThinking(messages);
   if (params.signedThinkingProvider || params.policy.preserveSignatures) {
-    messages = adapter.invalidSignatures(adapter.staleSignatures(messages), preserveLatest);
+    messages = adapter.invalidSignatures(messages, preserveLatest);
   }
   if (params.policy.dropReasoningFromHistory) {
     messages = adapter.reasoning(messages);
@@ -590,7 +556,6 @@ export async function sanitizeGenericReplayWithAdapter<T>(
   return adapter.usage(messages);
 }
 
-/** Data-only cleanup before provider hooks. Policy and route facts are host-resolved. */
 export async function sanitizeGenericReplayHistory(
   params: GenericReplayHistoryParams,
   sanitizers: ReplayHistorySanitizers,
@@ -610,7 +575,10 @@ export async function sanitizeGenericReplayHistory(
         ...params.imageLimits,
       }),
     preserveLatestThinking: sanitizers.shouldPreserveLatestAssistantThinking,
-    staleSignatures: stripStaleThinkingSignaturesForCompactionReplay,
+    staleThinking: (messages) =>
+      dropStaleThinking(messages, {
+        preserveSigned: policy.preserveSignedThinkingBeforeCompaction,
+      }),
     invalidSignatures: (messages, preserveLatestAssistant) =>
       sanitizers.stripInvalidThinkingSignatures(messages, { preserveLatestAssistant }),
     reasoning: sanitizers.dropReasoningFromHistory,
@@ -640,7 +608,7 @@ export async function sanitizeGenericReplayHistory(
   });
 }
 
-export function sanitizeReplayHistoryAfterProviderHooksWithAdapter<T>(
+function sanitizeReplayHistoryAfterProviderHooksWithAdapter<T>(
   messages: T[],
   params: Pick<GenericReplayHistoryParams, "isOpenAIResponsesApi" | "policy">,
   adapter: { pairing(messages: T[]): T[]; assert(messages: T[]): T[] },
@@ -653,7 +621,6 @@ export function sanitizeReplayHistoryAfterProviderHooksWithAdapter<T>(
   );
 }
 
-/** Provider hooks may rewrite history; the host invokes this before any snapshot append. */
 export function sanitizeReplayHistoryAfterProviderHooks(
   messages: AgentMessage[],
   params: Pick<GenericReplayHistoryParams, "isOpenAIResponsesApi" | "policy">,

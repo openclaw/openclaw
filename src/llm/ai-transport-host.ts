@@ -2,6 +2,7 @@
 // direct imports need the same wiring as the process-default stream facade.
 import { configureAiTransportHost, getDefaultAiTransportHost } from "@openclaw/ai";
 import { configureProviderErrorRedactor } from "@openclaw/ai/diagnostics";
+import { isLocalGenerationModel } from "../agents/model-provider-local.js";
 import { getModelProviderLocalService } from "../agents/provider-local-service.js";
 import { getModelProviderRequestTransport } from "../agents/provider-request-config.js";
 import { unwrapModelHeaderSentinelsForProviderEgress } from "../agents/provider-secret-egress.js";
@@ -52,6 +53,7 @@ export function configureAiTransportBaseHost(): { runtime: boolean; defaultProvi
         void trackAsyncWork(() => pending).catch(() => {});
       },
       buildModelFetch: buildGuardedModelFetch,
+      isLocalGenerationModel,
       // Public SDK adapters can invoke built-ins before the agent/plugin runtime host loads.
       requiresManagedTransport: (model, scope) => {
         const request = getModelProviderRequestTransport(model);

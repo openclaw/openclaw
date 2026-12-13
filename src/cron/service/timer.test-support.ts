@@ -49,7 +49,6 @@ async function publish(state: CronServiceState, result: CronSchedulerResult): Pr
   await runPostPersistCronNotifications(state, result.notifications);
 }
 
-/** Exercise one worker command and join its real launcher without a background timer. */
 async function runScheduler(state: CronServiceState, startup?: StartupOptions): Promise<void> {
   if (state.stopped || state.schedulingPaused) {
     return;

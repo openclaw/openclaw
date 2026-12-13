@@ -555,16 +555,20 @@ it("compresses small route boot modules while leaving deferred modules lazy", as
   await missingOutput(`${lazy.fileName}.br`);
 });
 
-it.each(["login", "attachment"] as const)(
+it.each(["login", "saved transcript", "attachment"] as const)(
   "prepares %s assets offline without preloading the wrong modules",
   async (kind) => {
     const attachment = kind === "attachment";
     const entry = uiPath(
-      attachment ? "components/app-sidebar.tsx" : "components/login-gate-solid.tsx",
+      {
+        attachment: "components/app-sidebar.tsx",
+        login: "components/login-gate-solid.tsx",
+        "saved transcript": "lib/protocol-validators.generated/history-state.js",
+      }[kind],
     );
     const dependency = attachment
       ? path.join(root, "resize.js")
-      : uiPath("components/login-offline-fixture.ts");
+      : uiPath("components/offline-fixture.ts");
     const modules = new Map<string, string>();
     if (attachment) {
       await fs.writeFile(dependency, 'self.onmessage = () => self.postMessage("resized");');
@@ -887,9 +891,14 @@ it("consolidates shared boot without pulling in the chat route or optional panel
   // Representative always-loaded boot surface and a lazy island that must
   // keep its own chunk (terminal runtime is not part of the default boot).
   expect(bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar.tsx`)).toBe(true);
-  // Chat reaches narration through a dynamic import without a request of its own.
+  // The draft reader is reached through a dynamic import inside an already-fetched chunk.
+  expect(bootGroup.test(`${repoRoot}/ui/src/lib/chat/composer-draft-store.runtime.ts`)).toBe(true);
+  // The sidebar starts targeted subscriptions before its optional narration renderer loads.
+  expect(
+    bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar-narration-subscriptions.ts`),
+  ).toBe(true);
   expect(bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar-session-narration.ts`)).toBe(
-    true,
+    false,
   );
   // Provider account labels belong to the opened picker, not either route's boot.
   expect(bootGroup.test(`${repoRoot}/ui/src/lib/model-provider-auth-label.ts`)).toBe(false);

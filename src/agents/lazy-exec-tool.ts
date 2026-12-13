@@ -36,12 +36,10 @@ type LazyExecToolPresentation = Partial<
   Pick<AnyAgentTool, "description" | "displaySummary" | "parameters">
 >;
 
-/** Build the exec tool lazily so non-shell agent surfaces avoid loading bash runtime code. */
 export function createLazyExecTool(
   defaults?: ExecToolDefaults,
   presentation?: LazyExecToolPresentation,
 ): AnyAgentTool {
-  // Native tool callbacks can arrive outside the scope that constructed this lazy tool.
   const installationTarget = getInstallationTarget();
   const requestOwners = captureExecRequestOwners({
     runId: defaults?.runId,
@@ -73,7 +71,7 @@ export function createLazyExecTool(
     {
       name: "exec",
       label: "exec",
-      interruptible: (args) => canInterruptExec(args, defaults),
+      interruptible: (args) => canInterruptExec(args, { ...defaults, processToolAvailabilityRef }),
       displaySummary: presentation?.displaySummary ?? EXEC_TOOL_DISPLAY_SUMMARY,
       getExecutionTimeoutMs: createExecToolExecutionTimeoutResolver(defaults),
       get description() {
@@ -107,7 +105,6 @@ export function createLazyExecTool(
     {
       prepareBeforeNormalization: true,
       prepare: (_tool, callableTools, offeredTools) => {
-        // Declarations follow the session catalog; execution retains this turn's authority.
         processToolOffered = offeredTools.has("process");
         processToolAvailabilityRef.value = callableTools.has("process");
         sessionsYieldAvailabilityRef.value = callableTools.has("sessions_yield");
@@ -117,8 +114,6 @@ export function createLazyExecTool(
   );
 }
 
-/** Resolve global and per-agent exec defaults before runtime-only overrides. */
-/** `tools.byProvider[...].exec.mode` ceilings for one model; global and agent entries both bind. */
 export function resolveModelExecCeilings(params: {
   cfg?: OpenClawConfig;
   agentId?: string;
@@ -147,7 +142,6 @@ export function resolveExecToolConfig(params: { cfg?: OpenClawConfig; agentId?: 
     security: layeredPolicy.security,
     ask: layeredPolicy.ask,
     node: agentExec?.node ?? globalExec?.node,
-    // Native harnesses distinguish operator PATH policy from the automatic CLI shim.
     configuredPathPrepend,
     pathPrepend: mergeGatewayAgentCliPath(configuredPathPrepend),
     safeBins: agentExec?.safeBins ?? globalExec?.safeBins,

@@ -344,7 +344,7 @@ export async function resolveProviderAuths(params: {
     getStore: params.getStore,
     store: params.store,
   };
-  // Credential-source gate (#69479): resolving plugin usage auth imports the
+  // Credential-source gate: resolving plugin usage auth imports the
   // provider plugin's runtime, so a provider with no config/env/profile-store
   // credential source must be skipped before that import — otherwise every
   // usage read cold-loads plugin runtime just to learn there is nothing to auth.

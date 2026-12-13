@@ -56,7 +56,6 @@ async function runSystemGatewayCommand(
   }
 }
 
-/** Register Gateway-backed system event, heartbeat, and presence commands. */
 export function registerSystemCli(program: Command) {
   const system = program
     .command("system")

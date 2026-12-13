@@ -144,7 +144,8 @@ export async function connectIrcClient(options: IrcClientOptions) {
     ? tls.connect({
         host: options.host,
         port: options.port,
-        servername: options.host,
+        // SNI carries host names only; Bun refuses an IP address here.
+        ...(net.isIP(options.host) ? {} : { servername: options.host }),
       })
     : net.connect({ host: options.host, port: options.port });
 
@@ -472,8 +473,11 @@ export async function connectIrcClient(options: IrcClientOptions) {
     }
   });
 
-  socket.once("error", (err: unknown) => {
+  socket.on("error", (err: unknown) => {
     fail(err);
+    // Node reports a TLS record error without closing the socket, and its next error
+    // would have no listener. Let the close listener notify the monitor.
+    socket.destroy();
   });
 
   socket.once("close", () => {

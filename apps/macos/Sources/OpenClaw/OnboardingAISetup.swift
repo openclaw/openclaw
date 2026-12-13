@@ -85,6 +85,7 @@ final class OnboardingAISetupModel {
     @ObservationIgnored private var authSessionID: String?
     @ObservationIgnored private var authAttemptID = UUID()
     @ObservationIgnored private var authRequestID: UUID?
+    @ObservationIgnored private var browserInputRead: Task<Void, Never>?
     /// Only a just-completed provider flow may trust setupComplete without re-probing.
     @ObservationIgnored private var providerAuthReconciliationPending: ProviderAuthReconciliation?
 
@@ -960,7 +961,12 @@ extension OnboardingAISetupModel {
                     before: persistedStateBeforeActivation,
                     originalServerLease: lease)
             } else {
-                let failure = Self.failure(label: request.label, status: result.status, error: result.error)
+                let failure = Self.failure(
+                    label: request.label,
+                    status: result.status,
+                    error: result.error,
+                    kind: request.kind,
+                    recovery: result.activationRecovery)
                 await self.settleFailedActivation(
                     failure, request: request, context: context, activationOwner: activationOwner, serverLease: lease)
             }
@@ -968,7 +974,7 @@ extension OnboardingAISetupModel {
             guard self.isCurrentAttempt(context) else { return }
             // Confirmed wizard cancellation is an operator outcome; only other
             // errors need transport diagnostics and may require reconciliation.
-            let failure = Self.activationFailure(error, label: request.label)
+            let failure = Self.activationFailure(error, label: request.label, kind: request.kind)
             if Self.activationFailureIsDefinitive(error) {
                 await self.settleFailedActivation(
                     failure, request: request, context: context, activationOwner: activationOwner, serverLease: lease)
@@ -1331,7 +1337,8 @@ extension OnboardingAISetupModel {
                     error: result.error,
                     preparedModelRef: result.preparedmodelref,
                     modelActivation: result.modelactivation,
-                    activationRejection: result.activationrejection)
+                    activationRejection: result.activationrejection,
+                    activationRecovery: result.activationrecovery)
             } catch {
                 if Self.setupAdmissionIsBusy(error) {
                     guard token == self.attemptToken, authAttemptID == self.authAttemptID else { return }
@@ -1409,10 +1416,23 @@ extension OnboardingAISetupModel {
     }
 
     @discardableResult
-    func advanceProviderAuth(stepID: String?, value: AnyCodable?) -> Task<Void, Never>? {
+    func advanceProviderAuth(
+        stepID: String?, value: AnyCodable?, observingInput: String? = nil) -> Task<Void, Never>?
+    {
         guard let sessionID = authSessionID, let serverLease else { return nil }
-        self.authBusy = true
-        self.authError = nil
+        if let stepID, let read = self.browserInputRead {
+            guard !self.authBusy else { return nil }
+            self.authBusy = true
+            return Task {
+                await read.value
+                guard self.authStep?.id == stepID, self.providerAuthCancellation == nil else { return }
+                await self.advanceProviderAuth(stepID: stepID, value: value)?.value
+            }
+        }
+        if observingInput == nil {
+            self.authBusy = true
+            self.authError = nil
+        }
         var params: [String: AnyCodable] = ["sessionId": AnyCodable(sessionID)]
         if let stepID {
             var answer: [String: AnyCodable] = ["stepId": AnyCodable(stepID)]
@@ -1428,7 +1448,10 @@ extension OnboardingAISetupModel {
         return Task {
             var requestLease = serverLease
             defer {
-                if self.authRequestID == requestID { self.authRequestID = nil }
+                if self.authRequestID == requestID {
+                    self.authRequestID = nil
+                    if observingInput != nil { self.browserInputRead = nil }
+                }
             }
             do {
                 let data: Data
@@ -1456,6 +1479,10 @@ extension OnboardingAISetupModel {
                 }
                 guard token == self.attemptToken, authAttemptID == self.authAttemptID else { return }
                 let result = try JSONDecoder().decode(WizardNextResult.self, from: data)
+                if let observingInput {
+                    self.browserInputRead = nil
+                    if !result.done, result.step?.id == observingInput { return }
+                }
                 self.applyAuthWizardResult(
                     done: result.done,
                     step: result.step,
@@ -1463,7 +1490,8 @@ extension OnboardingAISetupModel {
                     error: result.error,
                     preparedModelRef: result.preparedmodelref,
                     modelActivation: result.modelactivation,
-                    activationRejection: result.activationrejection)
+                    activationRejection: result.activationrejection,
+                    activationRecovery: result.activationrecovery)
             } catch {
                 // Admission already succeeded. A later callback's non-dispatch,
                 // auth, or TLS error cannot prove the original activation never started.
@@ -1521,7 +1549,8 @@ extension OnboardingAISetupModel {
         error: String?,
         preparedModelRef: String?,
         modelActivation: [String: AnyCodable]? = nil,
-        activationRejection: [String: AnyCodable]? = nil)
+        activationRejection: [String: AnyCodable]? = nil,
+        activationRecovery: String? = nil)
     {
         guard let option = self.activeAuthOption,
               let kind = self.providerWizardKind else { return }
@@ -1535,7 +1564,8 @@ extension OnboardingAISetupModel {
                 error: error,
                 preparedModelRef: preparedModelRef,
                 modelActivation: modelActivation,
-                activationRejection: activationRejection)
+                activationRejection: activationRejection,
+                activationRecovery: activationRecovery)
             self.finishActivationWizard(result)
             self.clearProviderAuth()
             return
@@ -1609,6 +1639,32 @@ extension OnboardingAISetupModel {
         }
     }
 
+    func followBrowserSignInStep(_ step: WizardStep) async {
+        guard self.providerWizardKind == .auth,
+              let kind = self.activeAuthOption?.kind, ["oauth", "device-code"].contains(kind),
+              self.authStep?.id == step.id, wizardStepExecutor(step) == "client",
+              self.providerAuthCancellation == nil,
+              OnboardingProviderAuthLink.safeURL(step.externalurl) != nil
+        else { return }
+        switch wizardStepType(step) {
+        case "note":
+            guard !self.authBusy else { return }
+            await self.advanceProviderAuth(stepID: step.id, value: nil)?.value
+        case "text":
+            while !Task.isCancelled, self.authStep?.id == step.id, self.providerAuthCancellation == nil {
+                if !self.authBusy, self.authRequestID == nil {
+                    let read = self.advanceProviderAuth(stepID: nil, value: nil, observingInput: step.id)
+                    self.browserInputRead = read
+                    await read?.value
+                }
+                guard self.authStep?.id == step.id else { return }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        default:
+            break
+        }
+    }
+
     private func reconcileProviderAuthAfterUnknownOutcome(
         token: UUID,
         authAttemptID: UUID,
@@ -1650,6 +1706,7 @@ extension OnboardingAISetupModel {
     }
 
     private func retireProviderAuthSession() {
+        self.browserInputRead = nil
         // Settled sessions revoke outstanding replies even while their terminal
         // error remains visible for inspection and dismissal.
         self.authAttemptID = UUID()

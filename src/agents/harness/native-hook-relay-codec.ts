@@ -15,14 +15,6 @@ import {
   shellQuoteArgs,
 } from "./native-hook-relay-utils.js";
 
-const CODEX_NATIVE_HOOK_TOOL_NAME_ALIASES: Record<string, string> = {
-  exec_command: "exec",
-  write: "apply_patch",
-  edit: "apply_patch",
-  agent: "spawn_agent",
-};
-
-// Exact hook-facing names, not policy aliases: Codex reads only `command` here.
 const CODEX_COMMAND_INPUT_HOOK_TOOLS = new Set(["Bash", "apply_patch"]);
 
 export function normalizeNativeHookInvocation(params: {
@@ -75,15 +67,14 @@ function normalizeCodexHookMetadata(rawPayload: JsonValue): NativeHookRelayInvoc
   return metadata;
 }
 
-export function readCodexToolInput(rawPayload: JsonValue): Record<string, JsonValue> {
+export function readCodexToolInput(
+  rawPayload: JsonValue,
+  toolName: string,
+): Record<string, JsonValue> {
   const payload = isJsonObject(rawPayload) ? rawPayload : {};
   const toolInput = payload.tool_input;
   if (isJsonObject(toolInput)) {
-    const toolName = readOptionalNonEmptyString(payload.tool_name);
-    return normalizeCodexToolInput(
-      normalizeNativeHookToolName(toolName),
-      toolInput as Record<string, JsonValue>,
-    );
+    return normalizeCodexToolInput(toolName, toolInput as Record<string, JsonValue>);
   }
   if (toolInput === undefined) {
     return {};
@@ -125,13 +116,6 @@ export function nativeHookRelayParamsWereRewritten(
   return stableStringify(candidate) !== originalFingerprint;
 }
 
-/**
- * Inverts a policy rewrite into the `updatedInput` the pinned Codex handler reads.
- * Returns undefined when Codex would drop or misread it, so callers fail closed:
- * Bash and apply_patch keep only `command` (other hook-visible fields must match),
- * MCP replaces its whole argument object, so the rewrite must not carry a number
- * the CLI found altered by parsing, and other tools have no reviewed inverse.
- */
 export function resolveCodexUpdatedToolInput(params: {
   rawPayload: JsonValue;
   originalToolInputFingerprint: string;
@@ -159,7 +143,6 @@ export function resolveCodexUpdatedToolInput(params: {
     return undefined;
   }
   const { command } = params.candidate;
-  // Hooks may mutate the raw input in place; only the fingerprint is the original.
   const original: unknown = JSON.parse(params.originalToolInputFingerprint);
   return typeof command === "string" &&
     command.trim() &&
@@ -171,10 +154,6 @@ export function resolveCodexUpdatedToolInput(params: {
     : undefined;
 }
 
-/**
- * Checks and sends the serialized form, so a plugin object's non-enumerable slots,
- * getters, or toJSON cannot make the checked value differ from the sent one.
- */
 function snapshotJsonObject(value: unknown): Record<string, JsonValue> | undefined {
   try {
     const serialized = JSON.stringify(value);
@@ -185,11 +164,6 @@ function snapshotJsonObject(value: unknown): Record<string, JsonValue> | undefin
   }
 }
 
-/**
- * Matches by value, not path: a hook only ever holds the altered number, so a kept
- * copy equals it wherever an array or object edit moved it. An unrelated number
- * with the same value also denies; a copy the hook reformats is not detectable.
- */
 function keepsOnlyExactNumbers(params: {
   inexactNumberPaths: unknown;
   originalToolInputFingerprint: string;
@@ -250,7 +224,12 @@ export function readNativeHookRelayApprovalMode(rawPayload: JsonValue): "report"
   return payload.openclaw_approval_mode === "report" ? "report" : undefined;
 }
 
-export function normalizeNativeHookToolName(toolName: string | undefined): string {
-  const normalized = normalizeToolPolicyName(toolName ?? "tool");
-  return CODEX_NATIVE_HOOK_TOOL_NAME_ALIASES[normalized] ?? normalized;
+export function resolveNativeHookToolName(
+  nativeToolNames: ReadonlyMap<string, string> | undefined,
+  toolName: string | undefined,
+): string {
+  return (
+    (toolName ? nativeToolNames?.get(toolName) : undefined) ??
+    normalizeToolPolicyName(toolName ?? "tool")
+  );
 }

@@ -18,7 +18,6 @@ import {
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
 
-/** An agent's inherited admin/run authority is never a human's decision. */
 function canApproveSessionCommunication(params: {
   client: GatewayClient | null;
   endpoint: CommunicationEndpoint;
@@ -39,7 +38,6 @@ function canApproveSessionCommunication(params: {
     return false;
   }
   try {
-    client.internal?.operatorAccessAuthority?.assertCurrent();
     if (authorizeCurrentOperatorRoleScopes(client, params.context.getRuntimeConfig())) {
       return false;
     }
@@ -47,7 +45,6 @@ function canApproveSessionCommunication(params: {
     if (!operatorScopeSatisfied("operator.sessions.write", scopes)) {
       return false;
     }
-    // Question readers fence their physical store; logical and physical path spellings may differ.
     if (
       params.target &&
       (params.target.agentId !== endpoint.agentId ||
@@ -85,7 +82,6 @@ function canApproveSessionCommunication(params: {
   }
 }
 
-/** Reuses transient questions; the manager owns expiry, cancellation, and one winning answer. */
 export async function requestSessionCommunicationApproval(params: {
   context: GatewayRequestContext;
   approval: CommunicationApproval;

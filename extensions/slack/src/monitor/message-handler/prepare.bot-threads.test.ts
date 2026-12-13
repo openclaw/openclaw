@@ -14,6 +14,7 @@ import {
   recordSlackThreadParticipation,
 } from "../../sent-thread-cache.js";
 import type { SlackMessageEvent } from "../../types.js";
+import { slackInboundLog } from "../inbound-log.js";
 import { createSlackMessageHandler } from "../message-handler.js";
 import { prepareSlackMessage } from "./prepare.js";
 import {
@@ -75,7 +76,7 @@ function fixture(
   });
   ctx.resolveUserName = async () => ({ name: "Synthetic sender" });
   ctx.resolveChannelName = async () => ({ name: "synthetic-room", type: "channel" });
-  const info = vi.spyOn(ctx.logger, "info").mockImplementation(() => undefined);
+  const info = vi.spyOn(slackInboundLog, "info").mockImplementation(() => undefined);
   const message: SlackMessageEvent = {
     type: "message",
     channel: "C123",
@@ -88,7 +89,10 @@ function fixture(
   };
   const prepare = () => prepareSlackMessage({ ctx, account, message, opts: { source: "message" } });
   const expectDrop = (reason: string) =>
-    expect(info).toHaveBeenCalledWith(expect.objectContaining({ reason }), expect.any(String));
+    expect(info).toHaveBeenCalledWith(
+      `Slack inbound dropped: reason=${reason} source=message channel=C123 ts=${message.ts}`,
+      expect.objectContaining({ reason }),
+    );
   return { ctx, message, replies, addReaction, prepare, threadTs, expectDrop };
 }
 

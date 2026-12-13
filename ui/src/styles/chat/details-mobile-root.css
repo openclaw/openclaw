@@ -111,11 +111,6 @@
   font: 400 12px/20px var(--mono);
 }
 
-/* Root rows have no inner divider; the collection page keeps its own divider. */
-.chat-details-mobile-root__group > .chat-pr-mobile__row + .chat-pr-mobile__row {
-  border-top: 0;
-}
-
 .chat-details-mobile-root__avatars {
   display: flex;
   padding-inline-start: 4px;
@@ -245,10 +240,6 @@
 .chat-details-mobile-root :is(.chat-pr-mobile__row-meta, .chat-environment-mobile__row > small) {
   font: 400 12px/18px var(--font-body);
   color: var(--muted);
-}
-
-.chat-details-mobile-root .chat-pr-mobile__row-copy {
-  gap: 0;
 }
 
 .chat-details-mobile-root

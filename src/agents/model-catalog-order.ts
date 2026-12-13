@@ -5,10 +5,6 @@ import { getRemoteModelCatalogProviderRecommendations } from "../model-catalog/r
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 
-/**
- * Provider catalogs declare models strongest-first. Preserve that owner order
- * after registry/config merges instead of falling back to alphabetical names.
- */
 export function assignProviderModelOrder(
   entries: readonly ModelCatalogEntry[],
   existingEntries: readonly ModelCatalogEntry[] = [],
@@ -59,17 +55,12 @@ export type ModelPickerRecommendationRank = (
   entry: Pick<ModelCatalogEntry, "provider" | "id">,
 ) => number | undefined;
 
-/**
- * Ranks a row by its provider's hosted-catalog `recommendedModels`, best first.
- * Ids the provider no longer serves simply never match a row. Create one per
- * synchronous read: identity keys reuse provider policy only for that operation.
- */
 export function createModelPickerRecommendationRank(
   config: OpenClawConfig,
 ): ModelPickerRecommendationRank {
   const keyOf = createModelCatalogIdentityKeyResolver();
   const ranksByProvider = new Map<string, Map<string, number>>();
-  const ranksFor = (provider: string) => {
+  const providerRanks = (provider: string) => {
     let ranks = ranksByProvider.get(provider);
     if (!ranks) {
       ranks = new Map();
@@ -86,27 +77,21 @@ export function createModelPickerRecommendationRank(
   };
   return (entry) => {
     const provider = normalizeProviderId(entry.provider);
-    const ranks = ranksFor(provider);
+    const ranks = providerRanks(provider);
     if (ranks.size > 0) {
       return ranks.get(keyOf(entry));
     }
-    // ClawRouter discovers its account's inventory at runtime, outside the hosted
-    // catalog. Match its qualified IDs against the original provider's shortlist.
-    const routed = provider === "clawrouter" ? parseModelCatalogRef(entry.id) : null;
-    if (routed) {
-      const upstreamRanks = ranksFor(routed.provider);
+    const upstreamRef = provider === "clawrouter" ? parseModelCatalogRef(entry.id) : null;
+    if (upstreamRef) {
+      const upstreamRanks = providerRanks(upstreamRef.provider);
       return upstreamRanks.size > 0
-        ? upstreamRanks.get(keyOf({ provider: routed.provider, id: routed.modelId }))
+        ? upstreamRanks.get(keyOf({ provider: upstreamRef.provider, id: upstreamRef.modelId }))
         : undefined;
     }
     return undefined;
   };
 }
 
-/**
- * Picker order: the session's selected row first, then per provider its
- * recommended rows in recommendation order, then the provider-owned remainder.
- */
 export function orderModelCatalogForPicker(
   entries: readonly ModelCatalogEntry[],
   selected?: { provider: string; model: string },

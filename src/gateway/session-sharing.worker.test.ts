@@ -34,6 +34,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
+import { isUserProfileCatalogReady } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -157,7 +158,6 @@ it.each([
       });
       if (phase === "before") {
         retarget();
-        // Join any unexpectedly accepted reader so the negative control cannot leak custody.
         await expect(
           prepareSessionSharingSource(target, () => {}).then((prepared) => prepared.release()),
         ).rejects.toThrow("Session sharing source changed");
@@ -269,7 +269,6 @@ it.each([
     }),
 );
 
-// Warm entry receipts answer repeat reads in memory; these cases need the worker read.
 function invalidateSessionReadFacts(scope: { agentId: string; sessionKey: string }) {
   sessionChanges.invalidate({
     ...scope,
@@ -510,6 +509,25 @@ it.for([false, true])(
       }
     }),
 );
+
+it("recognizes an offline writer's invitation without a resident Gateway catalog", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = rolePolicyConfig();
+    const owner = roleClient("view", "reminder-owner");
+    const ownerId = owner.authenticatedUserProfile!.profileId;
+    const invited = ensureProfileForEmail("offline-writer@example.test");
+    replaceSessionEntrySync(session, {
+      sessionId: "reminder",
+      updatedAt: 1,
+      visibility: "read-only",
+      createdActor: createdActor(ownerId),
+    });
+    await addSessionMember(session, { identityId: invited.id, addedBy: ownerId });
+    expect(isUserProfileCatalogReady()).toBe(false);
+    const authorization = await authorize(owner, session, () => cfg);
+    using _ = { [Symbol.dispose]: () => authorization.release?.() };
+    expect(authorization.hasInvitedSessionWriter).toBe(true);
+  }));
 
 it("keeps committing lifecycle facts authoritative over older published sharing", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

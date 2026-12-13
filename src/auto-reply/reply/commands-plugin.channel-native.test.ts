@@ -64,7 +64,6 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof EmbeddedAgent>()),
   runEmbeddedAgent: vi.fn(),
 }));
-// Children never launch; the isolated fixture has no provider catalog.
 const modelChoice = vi.hoisted(() => ({ stub: false }));
 vi.mock("../../agents/model-runtime-choice.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../agents/model-runtime-choice.js")>();
@@ -85,6 +84,8 @@ type Sender = {
   verified?: boolean;
   commandAuthorized?: boolean;
   foreignOperatorAuthority?: true;
+  nativeCommand?: true;
+  textCommand?: true;
 };
 
 type AuthorityChange = "demotion" | "role removal" | "identity unlink";
@@ -102,7 +103,6 @@ type Fixture = {
   holdChildCapacity: () => { release: () => void; expectQueued: (runId: string) => void };
 };
 
-// Only the disk-loaded plugin handler is test-owned; ingress, persistence and policy are real.
 async function withChannelCommandPlugin(
   run: (fixture: Fixture) => Promise<void>,
   options: {
@@ -160,6 +160,7 @@ async function withChannelCommandPlugin(
         }),
       );
       const commands = [
+        { name: "review-permissions", requireAuth: true, activeRunSafe: true },
         { name: "review-panel", requireAuth: true, runtimeCapabilities: ["subagents"] },
         {
           name: "review-schedule",
@@ -198,7 +199,6 @@ async function withChannelCommandPlugin(
           load: { paths: [pluginFile] },
           entries: { [pluginId]: { enabled: true } },
         },
-        // One slot keeps capacity holds deterministic.
         ...(options.nativeChildren ? { tools: { swarm: { maxConcurrent: 1 } } } : {}),
       };
       Object.assign(cfg, nextConfig);
@@ -256,6 +256,16 @@ async function withChannelCommandPlugin(
             {
               messageId: randomUUID(),
               message: { rawBody: body },
+              ...(sender.nativeCommand || sender.textCommand
+                ? {
+                    command: {
+                      kind: sender.nativeCommand ? ("native" as const) : ("text-slash" as const),
+                      name: "review-permissions",
+                      body,
+                      authorized: true,
+                    },
+                  }
+                : {}),
               access: { commands: { authorized: sender.commandAuthorized ?? true } },
             },
           );
@@ -273,7 +283,6 @@ async function withChannelCommandPlugin(
               replies.push(payload);
             },
           });
-          // Match startChannel's resolver without inheriting a request-local client.
           await withPluginRuntimeGatewayContextResolver(
             resolveGatewayContext,
             () =>
@@ -392,6 +401,79 @@ afterEach(() => {
 });
 
 describe("plugin command native capabilities through channel ingress", () => {
+  it.each([false, true])(
+    "changes only the admitted conversation through the Gateway permission owner (native: %s)",
+    async (nativeCommand) => {
+      await withChannelCommandPlugin(
+        async ({ handler, send, demoteAdmin }) => {
+          let permissionFailure: unknown;
+          let retained:
+            | NonNullable<
+                NonNullable<PluginCommandContext["runtimeContext"]>["setPermissionModeV1"]
+              >
+            | undefined;
+          handler.mockImplementationOnce(async (ctx) => {
+            try {
+              retained = expectDefined(
+                ctx.runtimeContext?.setPermissionModeV1,
+                "permission capability",
+              );
+              await retained({ permissionMode: "full" });
+            } catch (error) {
+              permissionFailure = error;
+              throw error;
+            }
+            const entry = loadSessionEntry(expectDefined(ctx.sessionTarget, "command target"));
+            expect(entry?.permissionMode).toBe("full");
+            expect(entry?.fullAccessConsentSessionId).toBe(ctx.sessionTarget?.sessionId);
+            return { text: "updated" };
+          });
+          const commandSender = nativeCommand
+            ? { nativeCommand: true as const }
+            : { textCommand: true as const };
+          const reply = await send("/review-permissions", commandSender);
+          expect(permissionFailure).toBeUndefined();
+          expect(reply).toEqual(["updated"]);
+          await expect(
+            expectDefined(retained, "retained capability")({ permissionMode: "guarded" }),
+          ).rejects.toThrow();
+          handler.mockImplementationOnce(async (ctx) => {
+            const change = expectDefined(
+              ctx.runtimeContext?.setPermissionModeV1,
+              "captured permission capability",
+            );
+            const target = expectDefined(ctx.sessionTarget, "captured target");
+            const entry = expectDefined(loadSessionEntry(target), "captured entry");
+            await upsertSessionEntryCore(target, {
+              ...entry,
+              lifecycleRevision: "replacement-revision",
+              permissionMode: "guarded",
+            });
+            await expect(change({ permissionMode: "full" })).rejects.toThrow();
+            expect(loadSessionEntry(target)?.permissionMode).toBe("guarded");
+            return { text: "replacement protected" };
+          });
+          expect(await send("/review-permissions", commandSender)).toEqual([
+            "replacement protected",
+          ]);
+          demoteAdmin();
+          handler.mockImplementationOnce(async (ctx) => {
+            const change = ctx.runtimeContext?.setPermissionModeV1;
+            if (change) {
+              await expect(change({ permissionMode: "full" })).rejects.toThrow();
+            }
+            expect(
+              loadSessionEntry(expectDefined(ctx.sessionTarget, "member target"))?.permissionMode,
+            ).toBe("guarded");
+            return { text: "refused" };
+          });
+          expect(await send("/review-permissions", commandSender)).toEqual(["refused"]);
+        },
+        { nativeChildren: true },
+      );
+    },
+  );
+
   it.each([
     { channelId: "discord", authority: "role" },
     { channelId: "slack", authority: "identity-grant" },
@@ -583,14 +665,12 @@ describe("queued native child custody", () => {
     await withChannelCommandPlugin(
       async (fixture) => {
         const { child, capacity } = await queueChild(fixture);
-        // Another person's committed change rechecks this sender without revoking it.
         await setCanonicalUserProfileRole(fixture.otherAdminProfileId, "member", {
           onCommitted: invalidateOperatorRolePolicy,
         });
         await delay(50);
         capacity.expectQueued(child.runId);
         expect(subagentRuns.get(child.runId)?.execution.status).toBe("queued");
-        // Permission publications do not settle a queued owner's custody.
         await fixture.changeAuthority("demotion");
         expectWaiting(child);
         capacity.release();

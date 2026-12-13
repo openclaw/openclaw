@@ -201,8 +201,6 @@ describe("followup queue collect routing", () => {
   });
 
   it("drains exclusive admission without onAbandoned separately from collectable sources", async () => {
-    // Failure window: cancel-only used to be inferred from missing onAbandoned,
-    // so exclusive admission without onAbandoned shared collect identity.
     const exclusiveNoAbandon = createRun({ prompt: "exclusive a" });
     exclusiveNoAbandon.turnAdoptionLifecycle = {
       admission: "exclusive",
@@ -1439,7 +1437,6 @@ describe("followup queue collect routing", () => {
         q.done.resolve();
       }
     });
-    // The cap moved the two oldest into one combined turn; none of the text is cut.
     expect(rows).toHaveLength(3);
     expect(rows[0]).toContain(texts[0]);
     expect(rows[0]).toContain(texts[1]);
@@ -1451,8 +1448,7 @@ describe("followup queue collect routing", () => {
     const q = createQueueCase({ cap: 2 }, 1);
     let attempt = 0;
     const runFollowup = async (run: FollowupRun) => {
-      attempt += 1; // Summary succeeds (attempt 1), first group fails (attempt 2), then
-      // both retained authorization groups succeed on retry.
+      attempt += 1;
       if (attempt === 2) {
         rejectQueuePreparation(run, new Error("transient preparation failure"));
       }
@@ -1683,7 +1679,6 @@ describe("followup queue collect routing", () => {
           }
         });
         await withinTest(secondRejected.promise, signal);
-        // Drain the first rejection while a late successful admission remains blocked.
         await vi.advanceTimersByTimeAsync(0);
         releaseFirstAdmission.resolve();
         await vi.advanceTimersByTimeAsync(250);
@@ -1786,7 +1781,6 @@ describe("followup queue collect routing", () => {
           if (!isIngressAdoptionLostError(error)) {
             throw error;
           }
-          // Execution already owns the input and returns a terminal failure reply.
           terminalErrors.push(error);
         }
         completeFollowupRunLifecycle(run);
@@ -2263,4 +2257,3 @@ describe("followup authorization delivery context", () => {
     expect(keyFor("device-a")).not.toBe(keyFor("device-b"));
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -37,6 +37,7 @@
 
 .memory-memories .settings-empty {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .memory-memories__summary {

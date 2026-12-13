@@ -12,7 +12,6 @@ import { closedObject } from "./closed-object.js";
 
 const text = Type.String({ maxLength: 1024 });
 const timestamp = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
-// Native rows retain UUID identities; OCM's opaque job IDs stay in their own namespace.
 const runId = Type.String({
   pattern:
     "^(ocm:[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
@@ -65,7 +64,6 @@ const candidateAdmission = closedObject({
 const destinationPath = Type.String({ maxLength: 240 });
 const nullableDestinationPath = Type.Union([destinationPath, Type.Null()]);
 
-/** Wire projection of the canonical update ledger record. */
 export const UpdateRunRecordSchema = closedObject({
   runId,
   createdAtMs: timestamp,
@@ -285,9 +283,13 @@ export const UpdateRecoveryCleanupParamsSchema = Type.Union([
   }),
 ]);
 
-export const UpdateRunsGetParamsSchema = closedObject({ runId });
+export const UpdateRunsGetParamsSchema = closedObject({
+  runId,
+  debugReport: Type.Optional(Type.Literal(true)),
+});
 export const UpdateRunsGetResultSchema = closedObject({
   run: Type.Union([UpdateRunRecordSchema, Type.Null()]),
+  debugReport: Type.Optional(Type.String({ maxLength: 8192 })),
 });
 export const UpdateRunsListParamsSchema = closedObject({
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
@@ -302,7 +304,6 @@ export const UpdateRunChangedEventSchema = closedObject({
   updatedAtMs: timestamp,
 });
 
-/** Existing update.run response fields remain available alongside the durable run identity. */
 export const UpdateRunResultSchema = closedObject({
   runId,
   ok: Type.Boolean(),

@@ -31,11 +31,6 @@ import { stripFrontmatter } from "../utils/frontmatter.js";
 import { AgentSessionBase } from "./agent-session-base.js";
 import type { PromptOptions } from "./agent-session-types.js";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.js";
-import {
-  createCompactionRequestBudget,
-  takePromptCompactionRequestBudget,
-  withCompactionQueuedContext,
-} from "./compaction/request-budget.js";
 import type { CustomMessage } from "./messages.js";
 import { expandPromptTemplate } from "./prompt-templates.js";
 import type { ResourceLoader } from "./resource-loader.js";
@@ -119,8 +114,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
         "Agent is already processing a prompt. Use steer() or followUp() to queue messages, or wait for completion.",
       );
     }
-    // Retry and compaction gaps briefly make the core idle, but the logical prompt
-    // still owns continuation and its one terminal fact until this scope closes.
     this.logicalPromptActive = true;
     let endedForTurnHandoff = false;
     try {
@@ -136,10 +129,8 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     } finally {
       this.systemPromptOverride = undefined;
       this.logicalPromptActive = false;
-      // Consume handoff state before callbacks can start a nested run and set it again.
       endedForTurnHandoff ||= this.lastRunEndedForTurnHandoff;
       this.lastRunEndedForTurnHandoff = false;
-      // Failed or aborted runs can still be idle; only handoff leaves external delivery pending.
       if (endedForTurnHandoff) {
         this.emit({ type: "agent_handoff" });
       } else {
@@ -166,7 +157,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       assertCurrent();
       commit?.();
       assertCurrent();
-      // Start under admission custody, but settle outside its reader and writer FIFO.
       running = run().then(
         (value) => ({ status: "fulfilled", value }),
         (reason: unknown) => ({ status: "rejected", reason }),
@@ -197,7 +187,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     const endedForTurnHandoff = this.lastRunEndedForTurnHandoff;
     this.lastRunEndedForTurnHandoff = false;
     if (endedForTurnHandoff) {
-      // External delivery owns the next run after a deliberate turn handoff.
       return "handoff";
     }
     if (!msg || msg.stopReason === "aborted") {
@@ -213,13 +202,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       this.retryCount = 0;
     }
 
-    if (await this.checkCompaction(msg)) {
-      return "continue";
-    }
-
-    // Messages queued by agent_end handlers arrive after the loop's final queue drain.
-    // A failed request stays unanswered for the run owner to retry, so queued input
-    // must not continue past it; a steer's caller re-queues it when this run settles.
     return msg.stopReason !== "error" && this.agent.hasQueuedMessages() ? "continue" : "settled";
   }
 
@@ -235,8 +217,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       timestamp: Date.now(),
       ...(imageFactIndexes ? { __openclaw: { mediaImageBlockFactIndexes: imageFactIndexes } } : {}),
     } satisfies PersistedUserTurnMessage;
-    // Admission facts must precede accepted steering input. Keep expanded runtime
-    // content separate from the prepared display text used during persistence.
     return Object.assign(
       message,
       mergePreparedUserTurnMessageForRuntime({ runtimeMessage: message, preparedMessage }),
@@ -244,17 +224,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     );
   }
 
-  /**
-   * Send a prompt to the agent.
-   * - Handles extension commands immediately, even during streaming
-   * - Expands file-based prompt templates by default
-   * - During streaming, queues via steer() or followUp() based on streamingBehavior option
-   * - Validates model and API key before sending (when not streaming)
-   * @throws Error if streaming and no streamingBehavior specified
-   * @throws Error if no model selected or no API key available (when not streaming)
-   */
   async prompt(text: string, options?: PromptOptions): Promise<void> {
-    const preparedCompactionBudget = takePromptCompactionRequestBudget(options);
     const expandPromptTemplates = options?.expandPromptTemplates ?? true;
     const preflightResult = options?.preflightResult;
     let steeringAccepted = false;
@@ -262,8 +232,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     let messages: AgentMessage[];
 
     try {
-      // Handle extension commands first (execute immediately, even during streaming)
-      // Extension commands manage their own LLM interaction via the session API.
       if (expandPromptTemplates && text.startsWith("/")) {
         const handled = await this.tryExecuteExtensionCommand(text);
         if (handled) {
@@ -272,7 +240,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
         }
       }
 
-      // Emit input event for extension interception (before skill/template expansion)
       let currentText = text;
       let currentImages = options?.images;
       if (this.currentExtensionRunner.hasHandlers("input")) {
@@ -330,40 +297,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
         throw new Error(formatNoApiKeyFoundMessage(this.model.provider));
       }
 
-      // Check if we need to compact before sending (catches aborted responses).
-      // The pending user prompt below starts the next run; no intermediate continuation is needed.
       const persistedUserIdempotencyKey = options?.persistedUserIdempotencyKey;
-      const contextWindow = this.model.contextWindow;
-      const lastAssistant = this.findLastAssistantMessage();
-      if (lastAssistant) {
-        const pendingQueuedContextMessages = resolvePendingRuntimeContextReplay({
-          messages: this.agent.state.messages,
-          pendingContextMessages: this.pendingNextTurnMessages,
-          persistedUserIdempotencyKey,
-        }).pendingContextMessages;
-        await this.checkCompaction(
-          lastAssistant,
-          false,
-          preparedCompactionBudget
-            ? withCompactionQueuedContext(preparedCompactionBudget, pendingQueuedContextMessages)
-            : typeof contextWindow === "number" &&
-                Number.isFinite(contextWindow) &&
-                contextWindow > 0
-              ? createCompactionRequestBudget({
-                  contextWindow,
-                  reserveTokens: this.settingsManager.getCompactionSettings().reserveTokens,
-                  systemPrompt: this.agent.state.systemPrompt,
-                  tools: this.agent.state.tools,
-                  pendingPrompt: expandedText,
-                  pendingImageCount: currentImages?.length,
-                  pendingQueuedContextMessages,
-                  pendingUserIdempotencyKey: persistedUserIdempotencyKey,
-                })
-              : undefined,
-        );
-      }
-
-      // Re-read after compaction: indices and queued context may have changed.
       const { persistedUserIndex, replayPersistedCarrier, pendingContextMessages } =
         resolvePendingRuntimeContextReplay({
           messages: this.agent.state.messages,
@@ -377,8 +311,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
         persistedUser?.role === "user" &&
         readModelPromptProjection(persistedUser) === undefined
       ) {
-        // Transient replay still consumes freshly resolved text/images. Preserve
-        // admission facts; captured prompts and carrier pairs keep their original prefix.
         const runtimeUser = this.createUserMessage(expandedText, currentImages, persistedUser);
         this.agent.state.messages = this.agent.state.messages.with(persistedUserIndex, runtimeUser);
       }
@@ -453,11 +385,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     return true;
   }
 
-  /**
-   * Expand skill commands (/skill:name args) to their full content.
-   * Returns the expanded text, or the original text if not a skill command or skill not found.
-   * Emits errors via extension runner if file read fails.
-   */
   private expandSkillCommand(text: string): string {
     if (!text.startsWith("/skill:")) {
       return text;
@@ -491,15 +418,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     return expandPromptTemplate(this.expandSkillCommand(text), [...this.promptTemplates]);
   }
 
-  /**
-   * Queue a steering message while the agent is running.
-   * Delivered before the next unstarted tool launch or model call. Running tools
-   * continue; suppressed calls receive paired synthetic results.
-   * Expands skill commands and prompt templates. Errors on extension commands.
-   * @param userTurnTranscriptRecorder Prepared channel fields for transcript-only persistence
-   * @param currentInboundContext This turn's runtime facts, separate from its command and transcript
-   * @throws Error if text is an extension command
-   */
   async steer(
     text: string,
     images?: ImageContent[],
@@ -561,12 +479,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     });
   }
 
-  /**
-   * Queue a follow-up message to be processed after the agent finishes.
-   * Delivered only when agent has no more tool calls or steering messages.
-   * Expands skill commands and prompt templates. Errors on extension commands.
-   * @throws Error if text is an extension command
-   */
   async followUp(text: string, images?: ImageContent[]): Promise<void> {
     if (text.startsWith("/")) {
       this.throwIfExtensionCommand(text);
@@ -587,7 +499,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     queueIdentity?: string,
     currentInboundContext?: CurrentInboundPromptContext,
   ): AgentMessage {
-    // Cold replay adds this same source envelope; include it before the first model request.
     const runtimeMessage = this.createUserMessage(
       annotateInterSessionPromptText(text, transcriptContext?.message.provenance),
       images,
@@ -603,7 +514,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       : promptMessage;
   }
 
-  /** Install only queue state here; arbitrary listeners run after admission cleanup. */
   private queueSteer(message: AgentMessage, text: string): () => void {
     this.trackQueuedUserMessage(message, "steering", text);
     const notifyAgent = this.agent.admitSteeringMessage(message);
@@ -616,7 +526,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     };
   }
 
-  /** Queue pre-expanded follow-up input without an extension-command check. */
   private queueFollowUp(text: string, images?: ImageContent[]): void {
     const message = this.createUserMessage(text, images);
     this.trackQueuedUserMessage(message, "followUp", text);
@@ -636,16 +545,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     }
   }
 
-  /**
-   * Send a custom message to the session. Creates a CustomMessageEntry.
-   *
-   * Handles three cases:
-   * - Streaming: queues message, processed when loop pulls from queue
-   * - Not streaming + triggerTurn: appends to state/session, starts new turn
-   * - Not streaming + no trigger: appends to state/session, no turn
-   *
-   * @param options.triggerTurn If true and not streaming, triggers a new LLM turn
-   */
   async sendCustomMessage<T = unknown>(
     message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
     options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
@@ -681,10 +580,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     this.emit({ type: "message_end", message });
   }
 
-  /**
-   * Send a user message to the agent. Always triggers a turn.
-   * When the agent is streaming, use deliverAs to specify how to queue the message.
-   */
   async sendUserMessage(
     content: string | (TextContent | ImageContent)[],
     options?: { deliverAs?: "steer" | "followUp" },
@@ -718,10 +613,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     });
   }
 
-  /**
-   * Clear all queued messages and return them.
-   * Useful for restoring to editor when user aborts.
-   */
   clearQueue(): { steering: string[]; followUp: string[] } {
     const steering = this.steeringMessages.map((entry) => entry.text);
     const followUp = this.followUpMessages.map((entry) => entry.text);
@@ -732,7 +623,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     return { steering, followUp };
   }
 
-  /** Number of pending messages (includes both steering and follow-up) */
   get pendingMessageCount(): number {
     return this.steeringMessages.length + this.followUpMessages.length;
   }
@@ -749,7 +639,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     return this.sessionResourceLoader;
   }
 
-  /** Abort the current run; yield callers pass a turnHandoff reason to skip interruption guidance. */
   async abort(reason?: unknown): Promise<void> {
     this.abortRetry();
     this.agent.abort(reason);

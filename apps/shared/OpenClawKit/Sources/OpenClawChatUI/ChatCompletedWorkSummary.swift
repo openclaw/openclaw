@@ -17,7 +17,7 @@ enum ChatCompletedWorkSummary {
 
     /// "Read and changed files, ran commands": each kind of work once, in the web's order and words, by its
     /// phase; outcomes other than failure follow. Failures stay on their own rows
-    /// (web describeToolGroup and summarizeToolGroup, ui/src/lib/chat/tool-call-grouping.ts, main 1b06bd7b898e).
+    /// (web describeToolGroup and summarizeToolGroup, ui/src/lib/chat/tool-call-grouping.ts).
     static func activityHeadline(
         _ messages: [OpenClawChatMessage],
         liveTools: [OpenClawChatPendingToolCall] = []) -> String

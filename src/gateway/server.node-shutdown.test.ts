@@ -255,7 +255,6 @@ test.for(["direct", "restart"] as const)(
             .catch((error: unknown) => error);
           await waitForShutdown(ordinaryDispatched.promise, "ordinary node invocation");
 
-          // Rootless cleanup needs the node's shutdown ACK before joining the unanswered invoke.
           let suspensionId: string | undefined;
           if (mode === "restart") {
             const suspension = await operator.request<GatewaySuspendPrepareResult>(
@@ -297,7 +296,6 @@ test.for(["direct", "restart"] as const)(
               ok: false,
               error: { message: "a different gateway suspension is prepared" },
             });
-            // The high-level client parks bootstrap reads; assert the server's wire refusal.
             await expect(rpcReq(controller, "sessions.list", {})).resolves.toMatchObject({
               ok: false,
               error: {
@@ -325,7 +323,7 @@ test.for(["direct", "restart"] as const)(
             await expect(reconnect).rejects.toMatchObject({
               name: "GatewayClientRequestError",
               message:
-                "gateway rejected websocket upgrade (HTTP 503): Gateway websocket admission closed",
+                "gateway rejected websocket upgrade (HTTP 503). Check the gateway or proxy logs.",
               gatewayCode: "UNAVAILABLE",
               retryable: true,
               details: { reason: "websocket-upgrade-rejected", httpStatus: 503 },
@@ -354,7 +352,6 @@ test.for(["direct", "restart"] as const)(
           ]);
         },
         async () => {
-          // The original node remains available to acknowledge physical worker shutdown.
           unblock();
           await (closing ?? server.close());
         },

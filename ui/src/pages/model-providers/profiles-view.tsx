@@ -6,7 +6,6 @@ import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { moveArrayEntry } from "../../lib/array-order.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
-import { isAccessTokenExpiry } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -67,6 +66,7 @@ export type ProviderProfilesViewProps = {
   canMutate: boolean;
   mutationBlockedReason: string | null;
   profileOrders: Record<string, string[]>;
+  profileNamePreviews?: Readonly<Record<string, string>>;
   onProfileOrderChange: (cardId: string, provider: string, profileIds: string[] | null) => void;
   /** Removes the provider's `auth.order` entry from configuration, for every agent. */
   onClearConfigOrder: (cardId: string, provider: string) => void;
@@ -162,14 +162,18 @@ const PROFILE_KIND_KEYS = {
 export function profileIdentity(
   profile: ProviderProfile,
   profiles: readonly ProviderProfile[],
+  displayName = profile.displayName,
 ): string {
-  const named = profile.displayName || profile.email;
+  const named = displayName || profile.email;
   if (named) {
     return named;
   }
   const kind = t(PROFILE_KIND_KEYS[profile.type]);
   const sameKind = profiles.filter(
-    (candidate) => candidate.type === profile.type && !candidate.email && !candidate.displayName,
+    (candidate) =>
+      candidate.type === profile.type &&
+      !candidate.email &&
+      !(candidate === profile ? displayName : candidate.displayName),
   );
   return sameKind.length > 1
     ? t("modelProviders.profiles.kindNumbered", {
@@ -196,9 +200,6 @@ function ProfileIdentity(props: { profile: ProviderProfile; identity: string; av
           </Show>
         </div>
         {meta() ? <span>{meta()}</span> : undefined}
-        {isAccessTokenExpiry(props.profile) ? (
-          <span>{t("modelProviders.accessTokenExpiryHelp")}</span>
-        ) : undefined}
       </div>
     </>
   );
@@ -304,7 +305,14 @@ export function ProviderProfiles(
         : [];
     },
     (entry) => {
-      const name = createMemo(() => identity(entry().profile));
+      const name = createMemo(() => {
+        const profile = entry().profile;
+        return profileIdentity(
+          profile,
+          card().profiles,
+          props.profileNamePreviews?.[profile.profileId],
+        );
+      });
       return {
         ...createAccountUsage(
           () => entry().scope,

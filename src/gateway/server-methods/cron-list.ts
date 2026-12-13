@@ -5,8 +5,12 @@ import type { CronListPageResult } from "../../cron/service/list-page-types.js";
 import type { CronJob } from "../../cron/types.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
-import { cronJobMatchesCallerScope, readCronCallerScope } from "./cron-caller-scope.js";
-import { isHumanCronJobOwner } from "./cron-human-owner.js";
+import {
+  cronJobMatchesCallerScope,
+  cronPersonalJobMatches,
+  readCronCallerScope,
+} from "./cron-caller-scope.js";
+import { cronTransferRecipient, isHumanCronJobOwner } from "./cron-human-owner.js";
 import { assertCronReadCurrent, respondInvalidCronParams } from "./cron-job-access.js";
 import { startCronListDiagnostics } from "./cron-list-diagnostics.js";
 import { projectCronListJobs } from "./cron-list-projection.js";
@@ -60,7 +64,6 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           trigger: p.trigger,
           sortBy: p.sortBy,
           sortDir: p.sortDir,
-          // Owners retain visibility when execution is retargeted to another agent.
           agentId: callerScope ? undefined : p.agentId,
         };
         const matchesRequestScope = (job: CronJob) => {
@@ -68,6 +71,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           const currentScope = scope?.manageAll ? undefined : scope;
           const currentDefault = context.cron.getDefaultAgentId();
           if (
+            !cronPersonalJobMatches(job, currentScope) &&
             !cronJobMatchesCallerScope({
               job,
               callerScope: currentScope,
@@ -97,12 +101,13 @@ export const cronListHandler = createPreparedReadHandler((options) => {
         const selectedJobIds = new Set<string>();
         const matchesCurrentJob = (job: CronJob) =>
           matchesRequestScope(job) &&
-          (isHumanCronJobOwner(client, job) ||
+          (cronPersonalJobMatches(job, callerScope) ||
+            isHumanCronJobOwner(client, job) ||
+            Boolean(cronTransferRecipient(client, job)) ||
             cronJobIsVisible(job, visibilityRead.resolve(), context.cron.getDefaultAgentId()));
         const assertPageCurrent = () => {
           assertCronReadCurrent(options);
           const currentScope = readCronCallerScope(client);
-          // The filtered total belongs to this scope, even when its visible page is empty.
           if (
             Boolean(currentScope && !currentScope.manageAll) !== Boolean(callerScope) ||
             Boolean(visibilityRead.resolve()) !== Boolean(cronVisibility)
@@ -118,7 +123,6 @@ export const cronListHandler = createPreparedReadHandler((options) => {
             }
             return;
           }
-          // This is the final publication check; consume this request's matched IDs.
           for (const current of context.cron.getLoadedJobs() ?? []) {
             if (!selectedJobIds.delete(current.id)) {
               continue;
@@ -154,9 +158,6 @@ export const cronListHandler = createPreparedReadHandler((options) => {
         diagnostics?.mark("projection");
         const jobs = projectCronListJobs(context.cron, page, p.compact === true);
         if (p.compact === true || p.includeDeliveryPreviews === false) {
-          // Full job rows are the default because editors need their payloads. Delivery
-          // previews are independently suppressible so list-only callers avoid per-job I/O
-          // without weakening the shipped full-response default.
           assertPageCurrent();
           respond(true, { ...page, jobs }, undefined);
           return;

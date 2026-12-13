@@ -1,5 +1,5 @@
-// Shared root CLI failure formatting with debug stack gating and recovery hints.
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
+import { FailoverError } from "../agents/failover/error.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
 import { isGatewayTransportError } from "../gateway/transport-error.js";
 import { getRootOptionAwareCommandPath } from "../infra/cli-root-options.js";
@@ -26,7 +26,6 @@ import { exitAfterSignalExitBarriers } from "./signal-exit-barrier.js";
 
 export { ExpectedCliError } from "./expected-cli-error.js";
 
-/** A command already emitted its human diagnostic; retain its original JSON failure. */
 export class ReportedCliCommandError extends ExpectedCliError {
   constructor(error: unknown) {
     const message = formatCliOperatorError(error);
@@ -108,14 +107,12 @@ export type CliGatewayRunFailure = { runId: string; origin: "gateway" };
 
 const gatewayRunFailures = new WeakMap<Error, CliGatewayRunFailure>();
 
-/** Agent dispatch supplies observed Gateway IDs; error identity and human output stay intact. */
 export function recordCliGatewayRunFailure(error: unknown, runId: string | undefined): void {
   if (error instanceof Error && runId) {
     gatewayRunFailures.set(error, { runId, origin: "gateway" });
   }
 }
 
-/** Human diagnostics (agent transport-loss hint) read back the run identity recorded at dispatch. */
 export function readCliGatewayRunFailure(error: unknown): CliGatewayRunFailure | undefined {
   return error instanceof Error ? gatewayRunFailures.get(error) : undefined;
 }
@@ -123,8 +120,6 @@ export function readCliGatewayRunFailure(error: unknown): CliGatewayRunFailure |
 export function isGatewayCredentialsCliError(
   error: unknown,
 ): error is Error & { method: string; configPath: string } {
-  // Keep the root failure renderer lean; importing gateway/call would pull the
-  // transport and config stack into every CLI startup path.
   if (!(error instanceof Error)) {
     return false;
   }
@@ -137,8 +132,6 @@ export function isGatewayCredentialsCliError(
   );
 }
 
-// These producers already supply the operator remedy. Classify by name to keep
-// their runtime modules out of the root CLI's cold startup path.
 const EXPECTED_CLI_ERROR_NAMES = new Set([
   "GatewayExplicitAuthRequiredError",
   "AgentSelectionRequiredError",
@@ -158,10 +151,6 @@ export function isExpectedCliError(error: unknown): error is Error {
   );
 }
 
-/**
- * Plugin actions and command hooks report their failure message like core command
- * boundaries; the root renderer still owns JSON envelopes and exit codes.
- */
 export function toPluginCommandFailure(error: unknown): unknown {
   if (
     isExpectedCliError(error) ||
@@ -203,7 +192,6 @@ function resolveExpectedCliOutput(error: Error) {
       };
 }
 
-/** Canonical machine-readable failure envelope for CLI-owned errors. */
 export function formatCliJsonFailure(
   error: unknown,
   options: CliFailureDebugOptions = {},
@@ -239,7 +227,6 @@ export function shouldShowDebugDetails(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   for (const arg of argv ?? []) {
-    // Arguments after the terminator belong to the child, not root stack-trace policy.
     if (arg === "--") {
       break;
     }
@@ -255,6 +242,14 @@ export function formatCliOperatorError(
   options: CliFailureDebugOptions = {},
 ): string {
   const includeCause = shouldShowDebugDetails(options.argv, options.env);
+  if (
+    !includeCause &&
+    error instanceof FailoverError &&
+    error.providerAuthoredUserMessage &&
+    error.userMessage
+  ) {
+    return formatErrorMessage(error.userMessage);
+  }
   const value =
     !includeCause && error instanceof Error ? error.message || error.name || "Error" : error;
   return formatErrorMessage(value);
@@ -264,12 +259,10 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
   const env = options.env ?? process.env;
   const argv = options.argv ?? process.argv;
   const showDebugDetails = shouldShowDebugDetails(options.argv, env);
-  // Admission and argument failures can precede the updater marker.
   const commandPath = getRootOptionAwareCommandPath(argv, 2);
   const isUpdateCommand = commandPath[0] === "update";
   const isPluginUpdateCommand = commandPath[0] === "plugins" && commandPath[1] === "update";
   const isNodeRunCommand = commandPath[0] === "node" && commandPath[1] === "run";
-  // Update subprocesses use both marker values and retain captured reasons for recovery.
   const showUpdateDiagnostics = ["0", "1"].includes(env.OPENCLAW_UPDATE_IN_PROGRESS ?? "");
   if (
     isGatewayTransportError(options.error) &&
@@ -299,7 +292,6 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
   const stateBusy = errors.some(
     (error) => error instanceof Error && error.name === "GatewayStateOwnerContentionError",
   );
-  // Names survive worker transport without loading the state owner's runtime here.
   const stateRefusal =
     findStartupMaintenanceRequiredError(options.error) ??
     errors.find(
@@ -317,23 +309,22 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
         (options.error.name === "DoctorUnreadableStateDatabaseError" ||
           options.error.name === "OpenClawDatabaseSchemaPreflightError"))
     ) {
-      // Doctor cannot repair these refusals; their producers own the required recovery steps.
       return ["[openclaw] OpenClaw needs a manual recovery step.", reason(options.error)];
     }
     if (stateRefusal) {
       return [`[openclaw] ${options.title}`, reason(stateRefusal)];
     }
-    // Engine selection throws config read failures unprinted; Doctor cannot read the file either.
     if (extractErrorCode(options.error) === "CONFIG_READ_FAILED") {
       return [`[openclaw] ${options.title}`, reason(options.error)];
     }
-    // Config validation owns actionable file/field details; some startup paths have not printed them.
     const showReason = isInvalidConfigError(options.error)
       ? !options.error.diagnosticEmitted
       : isUpdateCommand ||
         isPluginUpdateCommand ||
         (options.error instanceof Error && options.error.name === "GatewayClientRequestError") ||
         isNodeRunCommand ||
+        ((commandPath[0] === "gateway" || commandPath[0] === "daemon") &&
+          commandPath[1] === "start") ||
         commandPath[0] === "connect" ||
         isForegroundGatewayRunArgv(argv);
     return [
@@ -355,7 +346,6 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     }
   }
 
-  // Doctor needs the same state owner; inspect wrappers without loading the SQLite runtime.
   if (!stateBusy) {
     lines.push(`[openclaw] Try: ${formatCliCommand("openclaw doctor", env)}`);
   }

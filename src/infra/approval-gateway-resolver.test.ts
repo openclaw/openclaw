@@ -96,6 +96,7 @@ describe("resolveApprovalOverGateway", () => {
           channel: "telegram",
           accountId: "ops",
           senderId: "owner",
+          conversationId: "group-1",
         }),
       ),
     ).resolves.toEqual({ applied: true, approval: recordedApproval });
@@ -103,7 +104,12 @@ describe("resolveApprovalOverGateway", () => {
       id: "approval-1",
       kind: "exec",
       decision: "deny",
-      reviewer: { channel: "telegram", accountId: "ops", senderId: "owner" },
+      reviewer: {
+        channel: "telegram",
+        accountId: "ops",
+        senderId: "owner",
+        conversationId: "group-1",
+      },
     });
   });
 

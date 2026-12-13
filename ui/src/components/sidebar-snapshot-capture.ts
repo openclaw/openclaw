@@ -89,7 +89,8 @@ export function captureSidebarSnapshotModel(
   sections: SidebarVisibleSections["sections"],
 ): SidebarSnapshotModel | null {
   const windowKeys = host.scroll?.windowKeys();
-  if (!windowKeys) {
+  // Capture the resting sidebar so startup never shows a transient drop target.
+  if (!windowKeys || host.sessionOrganizer.draggingSession) {
     return null;
   }
   const bootRoster = context.sessions.captureBootRoster();

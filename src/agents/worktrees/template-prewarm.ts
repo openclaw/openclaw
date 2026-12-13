@@ -5,7 +5,21 @@ import { recentWorktreeTemplates } from "./run-end-lifecycle.js";
 
 const log = createSubsystemLogger("agents/worktrees");
 
-/** The idle pass owns discovery; successful creates alone retain and renew recipes. */
+function suspendRepositoryDiscovery(
+  recipes: ReturnType<typeof recentWorktreeTemplates>,
+  repoRoot: string,
+  reason: unknown,
+) {
+  for (const [key, recipe] of recipes) {
+    if (recipe.request.template.repoRoot === repoRoot) {
+      recipes.delete(key);
+    }
+  }
+  log.warn(
+    `managed template background discovery suspended for ${repoRoot} until another successful create: ${String(reason)}`,
+  );
+}
+
 export async function prewarmRecentManagedTemplates(params: {
   getConfig: () => OpenClawConfig;
   signal: AbortSignal;
@@ -45,15 +59,16 @@ export async function prewarmRecentManagedTemplates(params: {
     }
     const repoRoot = recipe.request.template.repoRoot;
     observed.set(repoRoot, recipe.targetCommit);
+    let discovering = false;
     try {
       if (Date.now() >= recipe.nextFetchAt) {
-        // Different policies of one repository share both discovery and its cooldown.
         const nextFetchAt = Date.now() + 120_000;
         for (const other of recipes.values()) {
           if (other.request.template.repoRoot === repoRoot) {
             other.nextFetchAt = nextFetchAt;
           }
         }
+        discovering = true;
         const base = await resolveWorktreeBase(
           repoRoot,
           undefined,
@@ -62,6 +77,16 @@ export async function prewarmRecentManagedTemplates(params: {
           "preserve",
           true,
         );
+        discovering = false;
+        if (base.fetchSucceeded === false) {
+          commitGuard();
+          suspendRepositoryDiscovery(
+            recipes,
+            repoRoot,
+            base.warning ?? "default-branch fetch failed",
+          );
+          continue;
+        }
         observe(repoRoot, base.commit);
       }
       observed.set(repoRoot, recipe.targetCommit);
@@ -85,7 +110,11 @@ export async function prewarmRecentManagedTemplates(params: {
       observed.set(repoRoot, recipe.targetCommit);
     } catch (error) {
       commitGuard();
-      log.debug(`managed template background refresh unavailable: ${String(error)}`);
+      if (discovering) {
+        suspendRepositoryDiscovery(recipes, repoRoot, error);
+      } else {
+        log.debug(`managed template background refresh unavailable: ${String(error)}`);
+      }
     }
   }
   return observed;

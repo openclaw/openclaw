@@ -20,7 +20,7 @@ type ChatBroadcastContext = Pick<
   GatewayRequestContext,
   "broadcast" | "nodeSendToSession" | "agentRunSeq"
 > &
-  Partial<Pick<GatewayRequestContext, "getRuntimeConfig" | "chatRunState">>;
+  Partial<Pick<GatewayRequestContext, "getRuntimeConfig" | "chatRunState" | "broadcastToConnIds">>;
 
 type SideResultPayload = {
   kind: "btw";
@@ -98,8 +98,8 @@ type ChatBroadcastParams = {
   runId: string;
   sessionKey: string;
   agentId?: string;
-  /** The ending run's facts when its runtime id differs from `runId`. */
   notificationRun?: NotificationRunFacts;
+  privateDisplay?: { connId: string; message: Record<string, unknown>; deltaText?: string };
 };
 
 function broadcastChatPayload(
@@ -174,7 +174,6 @@ function broadcastChatFrame(
     (group
       ? { group, settle: params.state === "final" || params.state === "error" ? true : undefined }
       : undefined);
-  // A terminal carries its run's facts; a runtime-owned id is read here while it is current.
   const notificationRun =
     params.state === "delta"
       ? undefined
@@ -190,10 +189,28 @@ function broadcastChatFrame(
       agentId: payloadAgentId,
     }),
   };
-  broadcastChatPayload({ ...params, agentId: payloadAgentId }, "chat", payload, opts);
+  const privateDisplay = params.privateDisplay;
+  const privateRecipients = privateDisplay ? new Set([privateDisplay.connId]) : undefined;
+  broadcastChatPayload(
+    { ...params, agentId: payloadAgentId },
+    "chat",
+    payload,
+    privateRecipients ? { ...opts, excludeConnIds: privateRecipients } : opts,
+  );
+  if (privateDisplay && privateRecipients) {
+    params.context.broadcastToConnIds?.(
+      "chat",
+      {
+        ...payload,
+        message: projectChatDisplayMessage(privateDisplay.message),
+        ...(params.state === "delta" ? { deltaText: privateDisplay.deltaText ?? "" } : {}),
+      },
+      privateRecipients,
+      opts,
+    );
+  }
 }
 
-/** Text-only clients need one acknowledgment; queue-aware clients use pending inputs. */
 export function broadcastChatQueueNotice(params: ChatBroadcastParams & { text: string }): void {
   broadcastChatFrame(
     { ...params, state: "delta" },
@@ -217,7 +234,6 @@ export function broadcastChatDelta(
   run.buffer = text;
   run.bufferIsCurrent = params.isCurrent;
   run.liveTextGroup ??= new AbortController();
-  // Command snapshots share the run's bounded queue and retire with its abort owner.
   broadcastChatFrame(
     { ...params, state: "delta", text },
     {

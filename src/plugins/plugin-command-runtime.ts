@@ -1,4 +1,3 @@
-/** Registry-bound plugin command selection and execution for native/channel surfaces. */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -33,7 +32,6 @@ export type PluginCommandDispatchContext = Readonly<{
   senderIsOwner?: boolean;
   assertOwnerCurrent?: () => void;
   gatewayClientScopes?: PluginCommandContext["gatewayClientScopes"];
-  /** Host-resolved agent authority for plugin-owned or non-agent-shaped session keys. */
   agentId?: string;
   sessionKey?: PluginCommandContext["sessionKey"];
   sessionId?: PluginCommandContext["sessionId"];
@@ -53,13 +51,20 @@ export type PluginCommandDispatchContext = Readonly<{
   diagnosticsPreviewOnly?: PluginCommandContext["diagnosticsPreviewOnly"];
   diagnosticsPrivateRouted?: PluginCommandContext["diagnosticsPrivateRouted"];
   runtimeContext?: {
-    /** Host-only factory, bound to the command invocation before the reader is exposed. */
+    createDevicePairing?: (
+      assertCurrent: () => void,
+    ) => NonNullable<PluginCommandContext["runtimeContext"]>["devicePairingV1"];
     createModels?: (params: {
       signal: AbortSignal;
       assertCurrent: () => void;
     }) => NonNullable<PluginCommandContext["runtimeContext"]>["models"];
-    /** Core-only factory; requester authority is captured by the dispatch owner. */
     createSubagents?: import("./runtime/native-subagent-context.js").NativeSubagentCommandFactory;
+    setPermissionModeV1?: (
+      request: Parameters<
+        NonNullable<NonNullable<PluginCommandContext["runtimeContext"]>["setPermissionModeV1"]>
+      >[0],
+      signal: AbortSignal,
+    ) => Promise<void>;
     compactCurrent?: (
       signal?: AbortSignal,
       assertOwnerCurrent?: () => void,
@@ -69,7 +74,6 @@ export type PluginCommandDispatchContext = Readonly<{
   };
 }>;
 
-/** Opaque capability bound to one selected command in one registry generation. */
 export type PluginCommandDispatch = Readonly<{
   kind: "plugin";
   execute: (context: PluginCommandDispatchContext) => Promise<PluginCommandResult>;
@@ -78,7 +82,27 @@ export type PluginCommandDispatch = Readonly<{
 
 export type PluginCommandCatalogDecision = PluginCommandDispatch | Readonly<{ kind: "non-plugin" }>;
 
-/** Internal reply-pipeline view after the opaque catalog decision has been validated. */
+export function isActiveRunSafePluginCommand(
+  commandBody: string,
+  options: { channel: string; provider?: string },
+): boolean {
+  const registry = getPluginRegistryForContext();
+  if (!registry || isPluginRegistryRetired(registry)) {
+    return false;
+  }
+  const match = matchPluginCommandInvocation(createPluginCommandRuntime(), commandBody, options);
+  const selected = match ? dispatchSelections.get(match.dispatch) : undefined;
+  if (
+    !selected ||
+    isPluginRegistryRetired(selected.registry) ||
+    selected.selection.availability !== "loaded"
+  ) {
+    return false;
+  }
+  const policy = selected.selection.command.activeRunSafe;
+  return policy === true || (typeof policy === "function" && policy(selected.selection.args ?? ""));
+}
+
 export type PluginCommandExecutionReplyOptions = Readonly<{
   [PLUGIN_COMMAND_DISPATCH]?: PluginCommandCatalogDecision;
 }>;
@@ -114,21 +138,13 @@ type SelectedCommand = {
 };
 
 const dispatchSelections = new WeakMap<object, SelectedCommand>();
-// A channel that runs a dispatch itself hands a continuing result to the reply pipeline by passing
-// the same dispatch; the pipeline applies it once instead of running the command a second time.
 const continuedDispatches = new WeakMap<PluginCommandDispatch, PluginCommandResult>();
 
-/** True when a command result hands the turn to the agent (`true` or `{ prompt }`). */
 export function pluginCommandResultContinuesAgent(result: PluginCommandResult): boolean {
   const continuation: unknown = result.continueAgent;
   return continuation === true || (typeof continuation === "object" && continuation !== null);
 }
 
-/**
- * Takes the continuing result a channel already produced for this dispatch, at most once. The
- * handler ran under the channel's authorization; the reply turn re-applies requester
- * authorization with its own current facts before the continuation reaches the agent.
- */
 export async function takeContinuedPluginCommandResult(
   dispatch: PluginCommandDispatch,
   context: PluginCommandDispatchContext,
@@ -193,7 +209,6 @@ function createSelectedPluginCommandDispatch(
   return dispatch;
 }
 
-/** Validates and executes a dispatch carried through the core reply pipeline. */
 export async function executePluginCommandDispatch(
   dispatch: PluginCommandDispatch,
   context: PluginCommandDispatchContext,
@@ -215,7 +230,6 @@ export async function executePluginCommandDispatch(
     if (!input.isAuthorizedSender) {
       return { text: "⚠️ This command requires authorization." };
     }
-    // Registration diagnostics may include stacks or secrets; chat gets a bounded summary.
     const reason = truncateUtf16Safe(
       redactToolPayloadTextWithConfig(
         selection.plugin.error?.split(/[\r\n]/, 1)[0]?.trim() || "reason not recorded",
@@ -238,7 +252,6 @@ export async function executePluginCommandDispatch(
   });
 }
 
-/** Core-only cron adapter: no ambient completion, agent fallback or chat-error conversion. */
 export async function executeScheduledPluginCommandDispatch(
   dispatch: PluginCommandDispatch,
   context: PluginCommandDispatchContext & { abortSignal: AbortSignal },
@@ -270,7 +283,6 @@ export async function executeScheduledPluginCommandDispatch(
   );
 }
 
-/** Creates one command runtime bound permanently to the current scoped registry generation. */
 export function createPluginCommandRuntime(): PluginCommandRuntime {
   const registry = getPluginRegistryForContext();
   if (!registry) {
@@ -319,7 +331,6 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
   return runtime;
 }
 
-/** Core-only text matcher that returns a dispatch from the same bound runtime. */
 export function matchPluginCommandInvocation(
   runtime: PluginCommandRuntime,
   commandBody: string,
@@ -377,4 +388,31 @@ export function matchPluginCommandInvocation(
     requireAuth: metadata.requireAuth,
     ...(metadata.progressMessage ? { progressMessage: metadata.progressMessage } : {}),
   };
+}
+
+export function matchPluginCommandInvocationWithOriginal(
+  runtime: PluginCommandRuntime,
+  commandBody: string,
+  originalCommandBody: string,
+  options: { channel: string; provider?: string },
+): PluginCommandInvocationMatch | null {
+  const selected = matchPluginCommandInvocation(runtime, commandBody, options);
+  if (!selected || commandBody === originalCommandBody) {
+    return selected;
+  }
+  const original = matchPluginCommandInvocation(runtime, originalCommandBody, options);
+  if (!original) {
+    return null;
+  }
+  const left = dispatchSelections.get(selected.dispatch)?.selection;
+  const right = dispatchSelections.get(original.dispatch)?.selection;
+  return left?.availability === "loaded" && right?.availability === "loaded"
+    ? left.command === right.command
+      ? original
+      : null
+    : left?.availability === "manifest-only" &&
+        right?.availability === "manifest-only" &&
+        left.plugin === right.plugin
+      ? original
+      : null;
 }

@@ -51,6 +51,7 @@ const env = {
   OPENCLAW_TEST_WORKSPACE_DIR: workspace,
 };
 delete env.OPENCLAW_PROFILE;
+delete env.DISCORD_BOT_TOKEN;
 
 function writeJson(name, value) {
   fs.writeFileSync(path.join(proofArtifacts, name), `${JSON.stringify(value, null, 2)}\n`, {
@@ -68,8 +69,14 @@ function cli(name, args, { json = true, binary = "openclaw" } = {}) {
     maxBuffer: 8 * 1024 * 1024,
     killSignal: "SIGKILL",
   });
-  fs.writeFileSync(path.join(proofArtifacts, `${name}.out`), result.stdout ?? "");
-  fs.writeFileSync(path.join(proofArtifacts, `${name}.err`), result.stderr ?? "");
+  fs.writeFileSync(
+    path.join(artifactRoot, `formerly-bundled-doctor-${name}.out`),
+    result.stdout ?? "",
+  );
+  fs.writeFileSync(
+    path.join(artifactRoot, `formerly-bundled-doctor-${name}.err`),
+    result.stderr ?? "",
+  );
   writeJson(`${name}.command.json`, {
     binary,
     args,
@@ -134,7 +141,11 @@ assert.equal(
   "npm did not pack the published control version",
 );
 const portFile = path.join(proofRoot, "registry-port");
-const registryLog = fs.openSync(path.join(proofArtifacts, "registry.log"), "w", 0o600);
+const registryLog = fs.openSync(
+  path.join(artifactRoot, "formerly-bundled-doctor-registry.log"),
+  "w",
+  0o644,
+);
 const registryEnv = {
   ...env,
   OPENCLAW_NPM_REGISTRY_UPSTREAM: process.env.npm_config_registry || "https://registry.npmjs.org",

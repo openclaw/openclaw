@@ -168,8 +168,6 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
               path.join(pluginRoot, "index.mjs"),
               `export { default } from ${JSON.stringify(ollamaUrl.href)};`,
             );
-            // A fresh child keeps the real provider and callers in one compiled graph;
-            // the normal request still budgets all preparation and execution at five seconds.
             const script = `
               import assert from "node:assert/strict";
               const { runIsolatedCompletion } = await import(${JSON.stringify(isolatedUrl.href)});
@@ -232,10 +230,13 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           await lifetime.cleanup();
         }
         expect(requests.map(({ url, body }) => ({ url, think: body.think }))).toEqual([
-          { url: "/api/chat", think: true },
+          { url: "/api/chat", think: "high" },
           { url: "/api/chat", think: false },
         ]);
-        expect(requests[1]!.body.options).toMatchObject({ num_predict: 4096, num_ctx: 8192 });
+        expect(requests[1]!.body.options).toMatchObject({
+          num_predict: 4096 + 1024,
+          num_ctx: 8192,
+        });
       },
       undefined,
       undefined,
@@ -243,7 +244,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     );
   });
 
-  it("disables reasoning without expanding the title answer budget", async () => {
+  it("disables reasoning and keeps minimal room for servers that think anyway", async () => {
     await withTitleProvider("Utility budget verified", async ({ cfg, requests }) => {
       for (const definition of cfg.models!.providers![provider]!.models) {
         definition.reasoning = true;
@@ -258,7 +259,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       ).resolves.toBe("Utility budget verified");
       expect(requests).toHaveLength(1);
       const body = requests[0]!.body;
-      expect(body.max_tokens ?? body.max_completion_tokens).toBe(4_096);
+      expect(body.max_tokens ?? body.max_completion_tokens).toBe(4_096 + 1_024);
       expect(body.tools ?? []).toEqual([]);
     });
   });
@@ -481,6 +482,13 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       "Nützlichkeit für unser Team prüfen",
     ],
     ["Portuguese title label", "Título: Busca: ordenar por data", "Busca: ordenar por data"],
+    ["fullwidth title separator", "Título：Busca: ordenar por data", "Busca: ordenar por data"],
+    ["qualified fullwidth title separator", "Title for chat：Busca：por data", "Busca：por data"],
+    [
+      "fullwidth colon in a topic",
+      'Busca："data" — ordem inversa!',
+      'Busca："data" — ordem inversa!',
+    ],
     [
       "session title label",
       "Session title: Gateway Docker state volume",
@@ -578,7 +586,6 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           expect(JSON.parse(sourceMessage!.content), name).toEqual({
             conversationLabelSource: source,
           });
-          // Neither a generated title nor a failed attempt moves the session in recents.
           expect(persisted?.updatedAt, name).toBe(entry.updatedAt);
           expect(persisted?.displayName, name).toBe(title ?? undefined);
           if (title === null) {

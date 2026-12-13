@@ -25,27 +25,26 @@ import {
   getWorkerTurnExecApproval,
   assertWorkerTurnInputAdmitted,
 } from "./placement-turn-claim-events.js";
+import { workerApprovalTurnSource } from "./worker-approval-turn-source.js";
 import type {
+  WorkerApprovalTurnSource,
   WorkerExecApprovalOwner,
-  WorkerExecApprovalTurnSource,
 } from "./worker-exec-approval-contract.js";
 import type { WorkerTurnRpcOptions } from "./worker-turn-rpc.types.js";
 
 type Registration = { id: string; expiresAtMs: number; decision?: "allow-once" | "deny" | null };
 type Decision = { decision: "allow-once" | "deny" | null; terminalReason?: string };
 
-/** Retained by the admitted turn, with the same configured reviewer as local exec. */
 export function createWorkerExecApprovalOwner(params: {
   exec: WorkerToolAuthority["exec"];
   config: OpenClawConfig;
   agentId: string;
   signal: AbortSignal;
   transcript: () => ExecAutoReviewTranscript;
-  turnSource?: WorkerExecApprovalTurnSource;
+  turnSource?: WorkerApprovalTurnSource;
 }): WorkerExecApprovalOwner {
   const pending = new Map<string, { binding: string; toolCallId: string }>();
   params.signal.addEventListener("abort", () => pending.clear(), { once: true });
-  // Retain model/plugin preparation without replacing the approval RPC's caller scope.
   const review = AsyncLocalStorage.bind(
     createModelExecAutoReviewer({
       cfg: params.config,
@@ -171,12 +170,7 @@ export function prepareWorkerExecApproval(params: {
     signal,
     transcript: () =>
       buildExecAutoReviewTranscript({ messages: manager.buildSessionContext().messages }),
-    turnSource: {
-      turnSourceChannel: turn.messageChannel ?? turn.messageProvider,
-      turnSourceTo: turn.currentMessagingTarget ?? turn.currentChannelId,
-      turnSourceAccountId: turn.agentAccountId,
-      turnSourceThreadId: turn.currentThreadTs,
-    },
+    turnSource: workerApprovalTurnSource(turn),
   });
 }
 
@@ -238,7 +232,7 @@ export function createWorkerExecApprovalRpc(
             call: async <T>(
               method: "exec.approval.request" | "exec.approval.waitDecision",
               params: Record<string, unknown>,
-              turnSource: WorkerExecApprovalTurnSource | undefined,
+              turnSource: WorkerApprovalTurnSource | undefined,
             ) => {
               assertCurrent();
               if (!options.resolveGatewayContext?.()) {

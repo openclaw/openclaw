@@ -5,6 +5,9 @@ import type { SlashCommandDef } from "../../../lib/chat/commands.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { isChatGoalCreationDraft } from "../chat-goals.ts";
+import { captureChatInputDraft } from "../input-history.ts";
+import { isPastedTextAttachment } from "../pasted-text-card.ts";
+import { currentAttachments } from "./chat-attachment-draft.ts";
 import { adjustTextareaHeight } from "./chat-composer-dom.ts";
 import { commitComposerDraft, composerDraftKey } from "./chat-composer-state.ts";
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
@@ -29,31 +32,37 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
   };
   const focus = () =>
     queueMicrotask(() => focusComposerInput(state.composerTextarea, { preventScroll: true }));
-  const clearMode = (current: ChatGoalDraftMode) => {
-    readProps().onGoalDraftModeChange?.(null);
-    // Editing borrows the composer; leaving it restores the conversation draft.
-    if (current.action === "edit") {
-      replaceDraft(current.previousDraft);
-    }
-  };
   const cancel = () => {
     const current = liveMode(readProps());
     if (!current || pendingNow(current)) {
       return;
     }
-    clearMode(current);
+    readProps().onGoalDraftModeChange?.(null);
     focus();
   };
   const begin = (goal?: SessionGoal, commandObjective?: string) => {
     const props = readProps();
-    if (!props.onGoalSubmit || !props.onGoalDraftModeChange || pendingNow(liveMode(props))) {
+    const current = liveMode(props);
+    if (
+      !props.onGoalSubmit ||
+      !props.onGoalDraftModeChange ||
+      current?.action === "edit" ||
+      pendingNow(current)
+    ) {
       return false;
     }
     const previousDraft = state.composerTextarea?.value ?? props.getDraft?.() ?? props.draft;
     props.onGoalDraftModeChange({
       ...(props.currentSessionId ? { sessionId: props.currentSessionId } : {}),
       ...(goal
-        ? { action: "edit", goalId: goal.id, previousDraft }
+        ? {
+            action: "edit",
+            goalId: goal.id,
+            previousDraft: captureChatInputDraft(
+              previousDraft,
+              props.getMentions?.() ?? props.mentions,
+            ),
+          }
         : { action: "start", ...(commandObjective !== undefined ? { fromCommand: true } : {}) }),
     });
     state.slashMenu.reset();
@@ -154,7 +163,13 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
       const current = liveMode(props);
       const key = composerDraftKey(props);
       const objective = state.composerTextarea?.value ?? props.getDraft?.() ?? props.draft;
-      if (!current || !props.onGoalSubmit || !objective.trim()) {
+      if (!current || !props.onGoalSubmit) {
+        return;
+      }
+      if (
+        !objective.trim() &&
+        (current.action === "edit" || !currentAttachments(props).some(isPastedTextAttachment))
+      ) {
         return;
       }
       let admitted = false;
@@ -185,7 +200,7 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
           composerDraftKey(live) === key &&
           liveMode(live) === current
         ) {
-          clearMode(current);
+          live.onGoalDraftModeChange?.(null);
         }
       } finally {
         setPending((previous) => (previous === current ? null : previous));

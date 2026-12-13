@@ -217,7 +217,6 @@ async function serveChannelRoutes(
   }
   return {
     async read(route: string, retryAfter = false) {
-      // Handoff tests use fresh sockets because fake timers hold Undici's idle validation.
       const response = await fetch(
         `http://127.0.0.1:${address.port}${route}`,
         retryAfter ? { headers: { Connection: "close" } } : undefined,
@@ -352,9 +351,6 @@ describe("server-channels auto restart", () => {
       reason: "ingress-unavailable",
     });
 
-    // Runtime rows are patch-merged, so a sticky verdict would keep the channel
-    // unhealthy forever after the operator fixed the underlying capability. The
-    // supervisor's own backoff ladder supplies the next start here.
     failIngress = false;
     await advanceTimersUntil(
       () =>
@@ -374,8 +370,6 @@ describe("server-channels auto restart", () => {
     await manager.startChannels();
     await flushMicrotasks();
 
-    // The health monitor must see the supervisor own recovery here, otherwise it
-    // resets the attempt ladder and the give-up below never happens.
     expect(manager.isAutoRestartScheduled("discord", DEFAULT_ACCOUNT_ID)).toBe(true);
     expect(readAccount(manager)).toMatchObject({
       running: false,
@@ -384,8 +378,6 @@ describe("server-channels auto restart", () => {
       lastError: "channel exited without an error",
     });
 
-    // A competing restart request cannot help while the supervisor holds the
-    // account task; it returns without booting anything.
     const startsBeforeRequest = startAccount.mock.calls.length;
     await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
     expect(startAccount).toHaveBeenCalledTimes(startsBeforeRequest);
@@ -1112,7 +1104,6 @@ describe("server-channels auto restart", () => {
             })
           : undefined;
       try {
-        // The first health wake is inside connect grace; the second begins recovery.
         if (monitor) {
           await vi.advanceTimersByTimeAsync(6 * 60_000);
         }
@@ -2340,7 +2331,6 @@ describe("server-channels auto restart", () => {
     releaseAccountStart();
     await flushMicrotasks();
 
-    // Scheduler retirement and approval disposal remain; the deferred-start waiter is gone.
     expect(observerCount).toBe(2);
     expect(request).toHaveBeenCalledWith(
       "approval.resolve",
@@ -2802,4 +2792,3 @@ describe("server-channels auto restart", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

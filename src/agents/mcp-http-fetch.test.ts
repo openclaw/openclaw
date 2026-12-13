@@ -181,7 +181,6 @@ describe("MCP HTTP fetch helpers", () => {
       });
     });
     const resourceUrl = "https://mcp.example.com/mcp";
-    // Removal: expect true after Bun exposes the Request.keepalive getter.
     const expectedKeepalive = process.versions.bun ? undefined : true;
     const fetch = withMcpOAuthBearer({
       fetchFn: buildMcpHttpFetch({ resourceUrl }),

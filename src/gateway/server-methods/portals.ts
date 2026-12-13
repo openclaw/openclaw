@@ -122,6 +122,7 @@ export const portalHandlers: GatewayRequestHandlers = {
       }
       const scopes = client?.connect.scopes ?? [];
       let portals: PortalSummary[];
+      const closedPermanent = params.environmentId ? [] : service.listClosedPermanent();
       try {
         const scope = await portalOperations(options, service, params.environmentId);
         try {
@@ -140,6 +141,7 @@ export const portalHandlers: GatewayRequestHandlers = {
             scopes.includes(WRITE_SCOPE) || scopes.includes(ADMIN_SCOPE)
               ? portals
               : portals.map(redactPortalSummary),
+          ...(closedPermanent.length > 0 ? { closedPermanent } : {}),
         },
         undefined,
       );

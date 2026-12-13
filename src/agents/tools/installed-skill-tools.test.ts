@@ -241,9 +241,9 @@ it.each([true, false])(
     });
     const block = result.content[0];
     if (block?.type !== "text") {
-      throw new Error("Expected the dispatch envelope");
+      throw new Error("Expected the dispatched skill text");
     }
-    const text = JSON.parse(block.text).result.content[0].text as string;
+    const { text } = block;
     const shown = Number(/showing lines 1-(\d+) of 6001/u.exec(text)?.[1]);
     const next = withRead
       ? `read({"path":"/skills/guide/SKILL.md","offset":${shown + 1}})`

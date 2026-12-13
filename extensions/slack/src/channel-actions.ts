@@ -355,7 +355,7 @@ export function createSlackActions(
             action: "editMessage",
             channelId: resolveChannelId(),
             messageId,
-            content: accessibleContent,
+            content: presentation ? accessibleContent : content,
             blocks,
           },
           { ...ctx.toolContext, preparedEditText: accessibleContent },

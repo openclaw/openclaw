@@ -306,6 +306,8 @@ extension OpenClawSnapshotUITests {
                 "--openclaw-activity-fixture",
                 "--openclaw-activity-fixture-pr-only",
             ]
+            // The layout includes a PR pill regardless of what another test hid on this device.
+            arguments += ["-openclaw.chat.hiddenPullRequests", "{}"]
             if longTitle { arguments.append("--openclaw-chat-info-long-title-fixture") }
             if appearance == "ax1" {
                 arguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"]
@@ -336,9 +338,9 @@ extension OpenClawSnapshotUITests {
             }
             let normalBarHeight = app.navigationBars.firstMatch.frame.height
             app.navigationBars.buttons.firstMatch.tap()
-            app.buttons["RootTabs.Sidebar.Show"].tap()
+            try self.openSidebarWithSlowEdgeDrag()
             let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Launch plan")).firstMatch
-            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            self.waitForHittable(true, of: row)
             row.tap()
             let latest = app.staticTexts["OPENCLAW_SWITCH_B_LATEST"]
             XCTAssertTrue(latest.waitForExistence(timeout: 8))

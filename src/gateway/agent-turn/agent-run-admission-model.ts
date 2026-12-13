@@ -4,11 +4,11 @@ import {
   resolvePersistedOverrideModelRef,
 } from "../../agents/model-selection.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import type { PrepareAgentRunDispatchParams } from "./agent-run-admission-types.js";
 
-/** Resolves the run's model; with none configured, rejects the request and returns undefined. */
 export async function resolveAgentRunAdmissionModel(
   params: Pick<
     PrepareAgentRunDispatchParams,
@@ -21,8 +21,9 @@ export async function resolveAgentRunAdmissionModel(
     | "modelOverride"
     | "allowModelOverride"
     | "lifecycleStorePath"
+    | "inputProvenance"
   > & {
-    request: Pick<PrepareAgentRunDispatchParams["request"], "thinking">;
+    request: Pick<PrepareAgentRunDispatchParams["request"], "thinking" | "internalEvents">;
     io: Pick<PrepareAgentRunDispatchParams["io"], "emitAcceptance">;
   },
 ) {
@@ -31,16 +32,19 @@ export async function resolveAgentRunAdmissionModel(
   const effectiveThinking = params.request.thinking;
   const effectiveAllowModelOverride = params.allowModelOverride;
   const runtimeConfig = params.cfgForAgent ?? params.cfg;
-  // A request naming both provider and model never consults the session's selection.
   const sessionModel =
     effectiveProviderOverride?.trim() && effectiveModelOverride?.trim()
       ? undefined
-      : await resolveGatewaySessionTurnModelRef({
+      : ((await resolveGatewaySessionTurnModelRef({
           cfg: runtimeConfig,
           agentId: params.activeSessionAgentId,
           sessionKey: params.resolvedSessionKey,
           entry: params.sessionEntry,
-        });
+        })) ??
+        subagentRuns.getCompletionProducingRunModel(params.resolvedSessionKey, {
+          internalEvents: params.request.internalEvents,
+          inputProvenance: params.inputProvenance,
+        }));
   const activeModel = effectiveModelOverride
     ? (resolvePersistedOverrideModelRef({
         defaultProvider: effectiveProviderOverride ?? sessionModel?.provider,

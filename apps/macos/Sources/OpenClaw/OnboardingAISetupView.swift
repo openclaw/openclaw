@@ -20,6 +20,30 @@ enum OnboardingProviderAuthLink {
     }
 }
 
+/// Claude Code's own sign-in, started in Terminal. Launch Services opens the `.command`
+/// file in a new Terminal window, so no Automation permission prompt appears.
+enum ClaudeCodeSignIn {
+    @MainActor
+    static func openInTerminal() {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openclaw-claude-sign-in", isDirectory: true)
+        let file = directory.appendingPathComponent("Sign in to Claude Code.command")
+        guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
+        else { return }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            // A login shell finds `claude` where the person's own Terminal does.
+            try "#!/bin/sh\nexec \"${SHELL:-/bin/zsh}\" -ilc 'claude auth login'\n"
+                .write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        } catch {
+            // The card already names the command, so a failed shortcut leaves a manual path.
+            return
+        }
+        AppActivation.shared.open([file], withApplicationAt: terminal)
+    }
+}
+
 private struct OnboardingRecommendedInstallCard: View {
     let install: OnboardingAISetupModel.RecommendedInstall
     @State private var hovered = false
@@ -255,6 +279,19 @@ struct OnboardingAISetupView: View {
                 secondaryTitle: card.secondaryTitle,
                 secondary: { self.retryConfiguredGatewayProbe(.startSetup) },
                 retry: self.returnToGatewayAuthentication)
+        } else if let detectError = model.detectError, detectError.claudeCodeSignIn {
+            // Claude Code owns its login; on this Mac, open its sign-in in Terminal.
+            // Try again tests Claude Code again; nothing else on the page changed.
+            let remote = self.model.gatewayIsRemote
+            let retest = { self.model.userSelect(kind: "claude-cli") }
+            OnboardingErrorCard(
+                title: remote ? "Sign in to Claude Code on the Gateway" : "Sign in to Claude Code",
+                message: detectError.summary,
+                docsSlug: "start/onboarding",
+                retryTitle: remote ? "Try again" : "Open Terminal",
+                secondaryTitle: remote ? nil : "Try again",
+                secondary: retest,
+                retry: remote ? retest : { ClaudeCodeSignIn.openInTerminal() })
         } else if let detectError = model.detectError {
             OnboardingErrorCard(
                 title: "Couldn’t check which AI you can use",
@@ -672,7 +709,8 @@ struct OnboardingAISetupView: View {
             .buttonStyle(.plain)
             .disabled(!self.model.canSelectCandidate(kind: candidate.kind))
 
-            if case let .failed(failure) = status {
+            // The sign-in card already shows the Gateway's whole message.
+            if case let .failed(failure) = status, !failure.claudeCodeSignIn {
                 OnboardingErrorDetails(text: failure.copyText)
                     .padding(.leading, 38)
                     .padding(.top, 6)
@@ -913,13 +951,10 @@ struct OnboardingErrorCard: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                     }
-                    Button("Open help…") {
-                        if let url = URL(string: "https://docs.openclaw.ai/\(docsSlug)") {
-                            AppActivation.shared.open(url)
-                        }
+                    if let url = URL(string: "https://docs.openclaw.ai/\(docsSlug)") {
+                        StatusHelpLink(title: Text("Open help…"), destination: url)
+                            .font(.caption)
                     }
-                    .buttonStyle(.link)
-                    .font(.caption)
                     if details == nil {
                         Button("Copy error") {
                             OnboardingErrorDetails.copy(self.message)

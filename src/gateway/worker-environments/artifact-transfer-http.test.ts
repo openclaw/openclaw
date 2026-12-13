@@ -40,7 +40,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// Exercise real HTTP response/stream completion without binding a listener.
 class ResponseSocket extends Socket {
   readonly chunks: Buffer[] = [];
 
@@ -48,9 +47,7 @@ class ResponseSocket extends Socket {
     super();
   }
 
-  override _read() {
-    // This sink has no peer or inbound bytes.
-  }
+  override _read() {}
 
   override _write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error) => void) {
     this.chunks.push(Buffer.from(chunk));
@@ -380,7 +377,7 @@ describe("artifact transfer interruption observations", () => {
         progress(bytes);
         onProgress?.(bytes);
       },
-      onInterrupted: interrupted,
+      onInterrupted: (bytes, reason) => interrupted(bytes, reason),
     });
     let stream: ReadStream | undefined;
     interceptFile(

@@ -18,12 +18,10 @@ import { resolvePluginMetadataSnapshotRequiredRuntime } from "../../plugins/plug
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { iteratePluginRootContributions } from "../../plugins/plugin-root-contributions.js";
 import { isPathInside } from "../../security/scan-paths.js";
-import type { PluginSkillRoot } from "./plugin-skill-root.js";
+import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
+import type { PluginSkillRoot, ResolvedPluginSkillRoot } from "./plugin-skill-root.js";
 import { resolvePluginSkillsDir } from "./skill-paths.js";
 import { loadSkillRootRecords } from "./skill-root-loader.js";
-
-/** Gateway discovery keeps validated Agent Plugin children terminal. */
-type ResolvedPluginSkillRoot = PluginSkillRoot & { terminal?: true };
 
 const log = createSubsystemLogger("skills");
 
@@ -47,6 +45,7 @@ registerPluginMetadataProcessMemoLifecycleClear(() => {
 export function resolvePluginSkillRoots(params: {
   workspaceDir: string | undefined;
   config?: OpenClawConfig;
+  agentSkillContainers?: Set<string>;
   /** Override the plugin skills directory for testing. */
   pluginSkillsDir?: string;
   acpRuntimeAvailable?: boolean;
@@ -67,6 +66,7 @@ export function resolvePluginSkillRoots(params: {
 export function resolvePluginSkillRootsFromMetadata(params: {
   workspaceDir: string | undefined;
   config?: OpenClawConfig;
+  agentSkillContainers?: Set<string>;
   pluginSkillsDir?: string;
   metadataSnapshot: PluginMetadataSnapshot;
   acpRuntimeAvailable?: boolean;
@@ -87,6 +87,7 @@ function resolvePluginSkillRootsInOwner(
   return resolvePluginSkillRootsFromContributions({
     contributions: capturePluginSkillContributions(params),
     pluginSkillsDir: params.pluginSkillsDir,
+    agentSkillContainers: params.agentSkillContainers,
   });
 }
 
@@ -149,12 +150,16 @@ export function resolvePluginAgentSkillsDirs(params: {
 export function resolvePluginSkillRootsFromContributions(params: {
   contributions: readonly PluginSkillContribution[];
   pluginSkillsDir?: string;
+  agentSkillContainers?: Set<string>;
 }): ResolvedPluginSkillRoot[] {
   const seen = new Set<string>();
   const resolved: ResolvedPluginSkillRoot[] = [];
 
   for (const record of params.contributions) {
     for (const root of resolveDeclaredPluginSkillRoots(record, record.roots)) {
+      if (record.bundleFormat === "agent") {
+        params.agentSkillContainers?.add(root.dir);
+      }
       // Publish every valid immediate child. Inspection has a separate traversal budget.
       const targets: ResolvedPluginSkillRoot[] =
         record.bundleFormat === "agent"
@@ -175,10 +180,7 @@ export function resolvePluginSkillRootsFromContributions(params: {
     }
   }
 
-  publishPluginSkills(
-    resolved.map((root) => root.dir),
-    params.pluginSkillsDir,
-  );
+  publishPluginSkills(resolved, params.pluginSkillsDir);
 
   return resolved;
 }
@@ -305,7 +307,8 @@ function isAgentPluginSkillChild(rootDir: string, skillDir: string): boolean {
   return false;
 }
 
-function collectSkillTargets(dir: string, targets: Map<string, string>): void {
+function collectSkillTargets(root: ResolvedPluginSkillRoot, targets: Map<string, string>): void {
+  const dir = root.dir;
   const candidates = hasPublishableSkillFile({ skillDir: dir, rootDir: dir })
     ? [{ name: path.basename(dir), path: dir }]
     : listSkillChildDirectories(dir).filter((entry) =>
@@ -314,13 +317,16 @@ function collectSkillTargets(dir: string, targets: Map<string, string>): void {
   for (const entry of candidates) {
     const existing = targets.get(entry.name);
     if (existing) {
-      log.warn(
-        `plugin skill name collision: "${entry.name}" resolves to both ${existing} and ${entry.path}; ` +
-          `only the first will be published`,
-      );
+      if (!isArtifactPreservingStateRead()) {
+        log.warn(
+          `plugin skill name collision: "${entry.name}" resolves to both ${existing} and ${entry.path}; ` +
+            `only the first will be published`,
+        );
+      }
       continue;
     }
     targets.set(entry.name, entry.path);
+    (root.linkTargets ??= []).push(entry.path);
   }
 }
 
@@ -349,12 +355,17 @@ function hasPublishableSkillFile(params: { skillDir: string; rootDir: string }):
  * The plugin-skills directory is fully owned by OpenClaw — every entry is
  * a generated symlink. Cleanup of stale links is therefore safe.
  */
-function publishPluginSkills(skillDirs: string[], directory?: string): void {
+function publishPluginSkills(skillRoots: ResolvedPluginSkillRoot[], directory?: string): void {
   const pluginSkillsDir = directory ?? resolvePluginSkillsDir();
   const managedTargets = new Map<string, string>();
 
-  for (const dir of skillDirs) {
-    collectSkillTargets(dir, managedTargets);
+  for (const root of skillRoots) {
+    collectSkillTargets(root, managedTargets);
+  }
+
+  // Inspection needs the producing roots, but must leave SDK links untouched.
+  if (isArtifactPreservingStateRead()) {
+    return;
   }
 
   if (

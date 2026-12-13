@@ -226,7 +226,6 @@ describe("OpenAI-compatible operator run authority", () => {
           assert(authority, "Expected retained membership authority");
           res.destroy();
           req.destroy();
-          // Replacing membership affects a new start, not this admitted child.
           membership.clear();
           const replacement = { ...principal, peerKey: `iroh:${"22".repeat(32)}` };
           membership.set(replacement.peerKey, replacement);
@@ -609,6 +608,15 @@ describe("OpenAI-compatible agent error envelopes", () => {
       502,
       "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
       "CERT_REVOKED",
+    ],
+    [
+      new FailoverError("The svc server stopped during startup (exit code 1).", {
+        reason: "route_unavailable",
+        code: "local_service_failed",
+      }),
+      503,
+      "The svc server stopped during startup (exit code 1).",
+      "local_service_failed",
     ],
     [AbortSignal.abort().reason, 500, "agent run was cancelled", undefined],
     [

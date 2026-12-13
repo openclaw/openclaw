@@ -11,11 +11,14 @@ import {
 } from "../cli/update-cli/schema-preflight.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
+import { findPinnedGatewayReleaseEntry } from "../daemon/service-layout.js";
 import { resolveServiceAccountName } from "../daemon/systemd-service-account-command.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { readSystemdServiceCommandLocation } from "../daemon/systemd-service-files.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
+import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
 import {
@@ -39,10 +42,34 @@ async function existingAncestor(file: string): Promise<string> {
   }
 }
 
+/** Check the install command before resolving a target that may itself require npm. */
+export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
+  const command = [npm, "--version"];
+  let detail: string;
+  try {
+    const result = await runCommandWithTimeout(command, {
+      baseEnv: { ...env, PATH: `${path.dirname(npm)}${path.delimiter}${env.PATH ?? ""}` },
+      timeoutMs,
+      killProcessTree: true,
+    });
+    if (result.code === 0) {
+      return null;
+    }
+    detail = `exit ${result.code ?? result.termination}`;
+  } catch (error) {
+    detail = formatErrorMessage(error);
+  }
+  return {
+    message: `The updater could not run npm at ${npm}. Install npm alongside the Node.js used by the Gateway, then retry.`,
+    detail: `${command.join(" ")}: ${detail}`,
+  };
+}
+
 export async function preflight(params: {
-  kind: UpdateTarget["kind"];
   target: UpdateTarget;
   runningRoot: string;
+  /** On the first package-to-Git switch, local edits belong to the source checkout. */
+  checkoutToCheck?: string;
   prefix: string;
   node?: string;
   env?: NodeJS.ProcessEnv;
@@ -68,12 +95,32 @@ export async function preflight(params: {
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
     }
+    if (process.platform === "linux") {
+      // Only a positive pin refuses: a missing manager or opaque launcher is not evidence.
+      reason = "service-pins-release";
+      const location = await readSystemdServiceCommandLocation(env).catch(
+        ignoreNonCleanupCommandError,
+      );
+      if (location?.kind === "command") {
+        const pinned = await findPinnedGatewayReleaseEntry(
+          location.command,
+          path.join(params.prefix, "releases"),
+        );
+        if (pinned) {
+          return refuse(
+            reason,
+            `The effective ExecStart of ${location.command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(params.prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
+          );
+        }
+      }
+    }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
-    reason = "missing-tool";
-    // Git releases provision the target's pinned pnpm during preparation.
-    const tools = params.kind === "git" ? ["git"] : ["npm"];
-    for (const tool of tools) {
+    const node = params.node ?? process.execPath;
+    const bun = isBunRuntime(node) || (node === process.execPath && process.versions.bun);
+    if (params.target.kind === "git" || bun) {
+      reason = "missing-tool";
+      const tool = params.target.kind === "git" ? "git" : "npm";
       const result = await runCommandWithTimeout(
         tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
         { env, timeoutMs: 10_000, killProcessTree: true },
@@ -88,7 +135,8 @@ export async function preflight(params: {
     if (params.target.kind === "git") {
       // The release builds from the commit; local edits would silently stop running.
       reason = "dirty";
-      const status = await runCommandWithTimeout(gitCleanCheckArgs(params.runningRoot), {
+      const checkout = params.checkoutToCheck ?? params.runningRoot;
+      const status = await runCommandWithTimeout(gitCleanCheckArgs(checkout), {
         env,
         timeoutMs: 30_000,
         killProcessTree: true,
@@ -96,13 +144,8 @@ export async function preflight(params: {
       let changes = status.stdout.trim().split("\n").filter(Boolean);
       if (changes.includes("?? .openclaw-launcher")) {
         const marker = await fs
-          .readFile(path.join(params.runningRoot, ".openclaw-launcher"), "utf8")
-          .catch((error: unknown) => {
-            if (!hasErrnoCode(error, "ENOENT")) {
-              throw error;
-            }
-            return undefined;
-          });
+          .readFile(path.join(checkout, ".openclaw-launcher"), "utf8")
+          .catch(ignoreMissingPath);
         // A rolled-back linked source keeps the forwarding marker written by this owner.
         // Never exempt a tracked edit or a marker naming another installation.
         if (marker === `${path.join(params.prefix, "openclaw-launcher.mjs")}\n`) {
@@ -143,8 +186,7 @@ export async function preflight(params: {
         schemaVersions = parsePackageOpenClawSchemaVersions(parsed);
       }
     }
-    const node = params.node ?? process.execPath;
-    if (isBunRuntime(node) || (node === process.execPath && process.versions.bun)) {
+    if (bun) {
       reason = "bun-runtime-unsupported";
       const runtime = await resolveBunRuntimeInfo(node, env);
       if (runtime.status === "probe-failed") {
@@ -190,13 +232,6 @@ export async function preflight(params: {
     }
     return { ok: true };
   } catch (error) {
-    if (reason === "missing-tool" && params.kind === "package" && hasErrnoCode(error, "ENOENT")) {
-      const bin = path.dirname(params.node ?? process.execPath);
-      return refuse(
-        reason,
-        `The updater could not start npm. Install npm alongside Node.js in ${bin} and retry the update. The Gateway service may have a different PATH than your shell.`,
-      );
-    }
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
       (hasErrnoCode(error, "EACCES") ||

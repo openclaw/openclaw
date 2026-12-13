@@ -31,7 +31,6 @@ import { isGroupOrChannelDisplaySession, parseGroupKey } from "./session-utils-s
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
 export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEntry) {
-  // Explicit renames outrank channel metadata and generated titles.
   const explicitLabel = normalizeOptionalString(entry?.label);
   if (explicitLabel !== undefined) {
     return explicitLabel;
@@ -39,10 +38,10 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
   const parsed = parseGroupKey(key);
   const isGroupSession = isGroupOrChannelDisplaySession(entry, parsed);
   const groupTitle = isGroupSession ? buildGroupDisplayTitle(entry ?? {}) : undefined;
-  if (groupTitle !== undefined) {
+  const channel = sessionDeliveryChannel(entry) ?? parsed?.channel;
+  if (groupTitle !== undefined && channel !== "x") {
     return groupTitle;
   }
-  const channel = sessionDeliveryChannel(entry) ?? parsed?.channel;
   const origin = sessionDeliveryOrigin(entry);
   const privateTelegramTopicTitle =
     channel === "telegram" &&
@@ -70,17 +69,19 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
         })
       : undefined;
   const storedDisplayName =
-    channel === "imessage" && isGroupSession && entry?.displayName === compactGroupFallback
+    (channel === "imessage" || channel === "x") &&
+    isGroupSession &&
+    entry?.displayName === compactGroupFallback
       ? undefined
       : entry?.displayName;
   const displayName =
     storedDisplayName ??
+    groupTitle ??
     entry?.autoLabel ??
     (channel === "imessage" ? undefined : compactGroupFallback);
   if (displayName !== undefined) {
     return displayName;
   }
-  // Dashboard origin labels identify the sender, not the conversation.
   if (parseAgentSessionKey(key)?.rest.startsWith("dashboard:")) {
     return undefined;
   }
@@ -104,13 +105,13 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
 
 export function resolveGatewaySessionKind(key: string, entry?: SessionEntry) {
   const sessionKind = classifySessionKind(key, entry);
-  // The older Gateway wire kind folds cron/spawn-child into direct.
   const gatewayKind =
     sessionKind === "cron" || sessionKind === "spawn-child" ? "direct" : sessionKind;
   return gatewayKind;
 }
 
 type GatewaySessionRunState = {
+  directActive: boolean;
   subagent: ReturnType<SessionListRowContext["subagentRuns"]["getSessionDisplayFacts"]>;
   fields: Pick<
     GatewaySessionRow,
@@ -136,7 +137,7 @@ export type GatewaySessionRunStateCache = {
 export function projectGatewaySessionRunState(params: {
   key: string;
   projectRunProgress?: ReturnType<typeof prepareProjectedAgentRunProgressState>;
-  /** Only immutable prepared entry/run facts may retain their presentation. */
+  visibleDescendantActivity?: boolean;
   cache?: GatewaySessionRunStateCache;
   parsedKey?: ReturnType<typeof parseAgentSessionKey>;
   entry?: SessionEntry;
@@ -150,10 +151,8 @@ export function projectGatewaySessionRunState(params: {
   const subagentRuns = rowContext?.subagentRuns ?? buildSubagentSessionListReadIndex(now);
   const subagent = subagentRuns.getSessionDisplayFacts(key, now);
   const liveSubagentRunActive = subagent?.active === true;
-  // Follow-up turns retain the child session while owning a different run from its original spawn.
-  const hasActiveSubagentRun =
+  const directActive =
     liveSubagentRunActive ||
-    subagentRuns.countActiveDescendantRuns(key) > 0 ||
     ((subagent !== null || entry?.spawnedBy !== undefined) &&
       rowContext?.projectedAgentRuns !== undefined &&
       (params.projectRunProgress
@@ -165,10 +164,12 @@ export function projectGatewaySessionRunState(params: {
               (params.parsedKey === undefined ? parseAgentSessionKey(key) : params.parsedKey)
                 ?.agentId ?? "",
             index: rowContext.projectedAgentRuns,
-          })) !== undefined) ||
-    rowContext?.projectedSubagentActivity?.has(key) === true;
-  // Clock views and live custody can change without a topology publication.
-  // Compare their current facts before reusing an immutable projection.
+          })) !== undefined);
+  const hasActiveSubagentRun =
+    directActive ||
+    (params.visibleDescendantActivity ??
+      (subagentRuns.countActiveDescendantRuns(key) > 0 ||
+        rowContext?.projectedSubagentActivity?.has(key) === true));
   const previous = params.cache?.current;
   if (
     previous &&
@@ -176,6 +177,7 @@ export function projectGatewaySessionRunState(params: {
     previous.value.subagent?.identity === subagent?.identity &&
     previous.value.subagent?.active === subagent?.active &&
     previous.active === hasActiveSubagentRun &&
+    previous.value.directActive === directActive &&
     previous.value.subagent?.clock === subagent?.clock
   ) {
     return previous.value;
@@ -192,8 +194,6 @@ export function projectGatewaySessionRunState(params: {
   };
   if (subagent) {
     const { endedAt, status: subagentStatus } = subagent;
-    // A kill claim keeps the pause marker until its reconciliation commits, so a
-    // killed paused child can read "paused" briefly before it reads "killed".
     fields.subagentRunState = liveSubagentRunActive
       ? "active"
       : subagent.paused
@@ -206,8 +206,6 @@ export function projectGatewaySessionRunState(params: {
     fields.status = liveSubagentRunActive
       ? subagentStatus
       : (fields.status ?? (typeof endedAt === "number" ? subagentStatus : undefined));
-    // A lifecycle start after the spawn run ended belongs to a follow-up turn; do not refill
-    // its cleared terminal fields from the finished spawn run.
     const fallbackEndedAt =
       typeof fields.startedAt === "number" &&
       typeof endedAt === "number" &&
@@ -221,7 +219,7 @@ export function projectGatewaySessionRunState(params: {
       : (fields.runtimeMs ??
         (typeof fallbackEndedAt === "number" ? subagent.runtimeMs : undefined));
   }
-  const value = { subagent, fields };
+  const value = { directActive, subagent, fields };
   if (params.cache) {
     params.cache.current = {
       entry,
@@ -239,7 +237,6 @@ export function resolveGatewaySessionGoal(
     | Pick<SessionEntry, "totalTokens" | "totalTokensFresh" | "totalTokensVersion">
     | undefined = entry,
 ) {
-  // Listing is read-only; only goal commands may adopt and persist a fresh baseline.
   return entry?.goal
     ? resolveSessionGoalDisplayState({ ...usage, goal: entry.goal }, now, {
         adoptFreshBaseline: false,
@@ -257,7 +254,6 @@ export function projectGatewaySessionActiveRun(
   };
 }
 
-/** Shape the wire row after recipient-specific fields have been prepared. */
 export function applyGatewaySessionRowMode(
   row: GatewaySessionRow,
   rowMode: GatewaySessionRow["rowMode"],
@@ -279,19 +275,44 @@ export function applyGatewaySessionRowMode(
   }
 }
 
-/** One child contribution serves retained aggregates and standalone row presentation. */
 export function projectPreparedSessionChild(
   child: SessionChildLink & { parsedKey?: ReturnType<typeof parseAgentSessionKey> },
   parentKey: string,
   now: number,
   rowContext: NonNullable<Parameters<typeof projectGatewaySessionRunState>[0]["rowContext"]>,
   hasActiveDescendantRun = false,
+  visibleOnly = false,
 ) {
-  // A child paused on sessions_yield still owes its parent a result. Its own row keeps
-  // hasActiveSubagentRun for live work, so readers can tell paused alone from waiting.
-  const { fields } = projectGatewaySessionRunState({ ...child, now, rowContext });
+  const { directActive, fields } = projectGatewaySessionRunState({
+    ...child,
+    now,
+    rowContext,
+    visibleDescendantActivity: visibleOnly ? hasActiveDescendantRun : undefined,
+  });
   const active =
-    hasActiveDescendantRun || fields.hasActiveSubagentRun || fields.subagentRunState === "paused";
+    hasActiveDescendantRun ||
+    fields.hasActiveSubagentRun ||
+    fields.subagentRunState === "paused" ||
+    (visibleOnly && rowContext.subagentRuns.retainsChildRun(parentKey, child.key));
+  return projectSessionChildContribution(
+    child,
+    parentKey,
+    now,
+    rowContext,
+    active,
+    directActive || fields.subagentRunState === "paused",
+  );
+}
+
+export function projectSessionChildContribution(
+  child: SessionChildLink,
+  parentKey: string,
+  now: number,
+  rowContext: Pick<SessionListRowContext, "subagentRuns">,
+  active: boolean,
+  directActive: boolean,
+) {
+  const propagates = active && shouldPropagateChildActivity(child.key, child.entry, parentKey);
   return {
     included: resolveSessionChildOwners({
       ...child,
@@ -299,6 +320,7 @@ export function projectPreparedSessionChild(
       subagentRuns: rowContext.subagentRuns,
       hasActiveRun: active,
     }).includes(parentKey),
-    active: active && shouldPropagateChildActivity(child.key, child.entry, parentKey),
+    active: propagates,
+    directActive: propagates && directActive,
   };
 }

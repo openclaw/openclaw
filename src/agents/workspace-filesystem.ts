@@ -20,7 +20,6 @@ import {
 import { WorkspaceAliasRepointedError } from "./workspace-state-identity.js";
 import type { WorkspaceStateGuard } from "./workspace-state-store.worker-contract.js";
 
-/** One bounded filesystem effect retains its original physical target and live host guard. */
 export function runWorkspaceFilesystemOperation(
   operation: WorkspaceLegacyResetOperation,
   guard?: WorkspaceStateGuard,
@@ -30,33 +29,33 @@ export function runWorkspaceFilesystemOperation(
   operation: WorkspaceFilesystemMutation,
   guard?: WorkspaceStateGuard,
   nativeMode?: FsSafeNativeMode,
+  signal?: AbortSignal,
 ): Promise<boolean>;
 export async function runWorkspaceFilesystemOperation(
   operation: WorkspaceFilesystemOperation,
   guard?: WorkspaceStateGuard,
   nativeMode = getFsSafeNativeConfig().mode,
+  signal?: AbortSignal,
 ): Promise<boolean | LegacyWorkspaceResetResult> {
   const legacyReset = operation.kind === "legacy-reset";
+  const toolFile = operation.kind === "tool-file";
   const filesystem = legacyReset
     ? []
     : guard?.filesystem?.length
       ? [...guard.filesystem]
       : [await captureWorkspaceFilesystemEvidence(operation.dir)];
-  if (!legacyReset) {
+  if (!legacyReset && !toolFile) {
     guard?.assertHost?.();
-    // Released callbacks run before dispatch, never inside a worker's live grant.
     guard?.beforeLegacyApply?.();
   }
   const assertCurrent = createWorkspaceFileMutationGuard({
     ...guard,
     beforeLegacyApply: undefined,
   })!;
-  // Reset inspects missing/foreign files without authority, and reports refused
-  // removals per candidate. Early/final throwing would discard that cleanup result.
-  if (!legacyReset) {
+  if (!legacyReset && !toolFile) {
     assertCurrent();
   }
-  const authority = createWorkerMutationAuthority(assertCurrent);
+  const authority = createWorkerMutationAuthority(assertCurrent, signal);
   let reply: WorkspaceFilesystemReply;
   try {
     reply = await runFsSafeFilesystemTask(
@@ -72,7 +71,9 @@ export async function runWorkspaceFilesystemOperation(
     );
     if (!legacyReset) {
       authority.throwIfRefused();
-      assertCurrent();
+      if (!toolFile) {
+        assertCurrent();
+      }
     }
   } catch (error) {
     if (!legacyReset) {
@@ -111,7 +112,6 @@ export async function runWorkspaceFilesystemOperation(
       ? new FsSafeError(reply.fsCode, error.message, { cause: error.cause, details: reply.details })
       : error;
   }
-  // First directory creation pins the original preparation's previously absent root.
   installWorkspaceFilesystemEvidence(filesystem, reply.filesystem);
   return reply.created;
 }

@@ -27,8 +27,6 @@ export function buildGatewayInstallEntrypointCandidates(root?: string): string[]
 export function buildGatewayDistEntrypointCandidates(...inputs: string[]): string[] {
   const distDirs = new Set(inputs.filter(isGatewayDistEntrypointPath).map(path.dirname));
 
-  // Prefer canonical basenames across every observed dist dir before falling
-  // through, so repaired services converge on the same entrypoint order.
   return GATEWAY_DIST_ENTRYPOINT_BASENAMES.flatMap((basename) =>
     Array.from(distDirs, (distDir) => path.join(distDir, basename)),
   );

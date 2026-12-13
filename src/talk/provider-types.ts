@@ -268,6 +268,9 @@ export type RealtimeVoiceBridge = {
   setAudioOutputPort?(output: RealtimeVoiceAudioOutputPort): void;
   /** Continuous audio has no response boundaries; the provider owns interruption. */
   outputAudioMode?: "response" | "continuous";
+  /** False when a response-based provider never sends `response.created`: the first output
+   * or tool call of a response starts it, whether or not participant input preceded it. */
+  announcesResponseStart?: boolean;
   /** Buffers input at its sample rate and supplies silence between microphone writes. */
   pacesInputAudio?: boolean;
   supportsToolResultContinuation?: boolean;

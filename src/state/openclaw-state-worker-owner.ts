@@ -145,7 +145,6 @@ function createSharedStateWorkerOwner() {
     stage: "admission" | "binding",
   ): Promise<never> => {
     if (stores.has(entry) && entry.activeOperations !== 0) {
-      // A failed open cannot close the client holding another caller's accepted scope.
       retireWhenReleased.add(entry);
       throw error;
     }
@@ -197,8 +196,6 @@ function createSharedStateWorkerOwner() {
           ? !hasActiveActorOperations(entry)
           : entry.activeOperations === 0 && retireWhenReleased.has(entry)
       ) {
-        // Co-users may await each other's callbacks across maintenance scopes.
-        // Only their final release can join actor-wide client closure.
         const pending = unavailable && entry.actor ? retireActor(entry.actor) : retire(entry);
         void pending.catch((error: unknown) => {
           log.warn("Shared-state worker retirement failed", {
@@ -213,7 +210,6 @@ function createSharedStateWorkerOwner() {
     };
   };
   const retireActor = (actor: object): Promise<void> => {
-    // The broker seals all clients and owns their command and native-close settlement.
     const pending = retireSqliteWorkerActor(actor);
     for (const entry of new Set([...stores, ...retiring.keys()])) {
       if (entry.actor === actor) {
@@ -245,8 +241,6 @@ function createSharedStateWorkerOwner() {
   registerOpenClawStateDatabaseAsyncResource({ phase: "after-resources", close });
   registerOpenClawStateDatabaseLifecycleListener((event) => {
     if (event.kind !== "opened") {
-      // Synchronous error eviction cannot await, but actor retirement remains
-      // owned and every subsequent open or canonical drain joins it.
       if (!event.identity) {
         return;
       }
@@ -279,7 +273,6 @@ function createSharedStateWorkerOwner() {
   return {
     close,
     retainOperation,
-    // Source and bundled callers must share the owner's backend URL.
     async openCleanup(
       databasePath: string,
       context: SqliteWorkerStateContext,
@@ -300,7 +293,6 @@ function createSharedStateWorkerOwner() {
             entry.store &&
             !isSqliteWorkerStoreAvailable(entry.store)
           ) {
-            // A retained callback may itself need cleanup before it can settle.
             throw new SqliteWorkerError(
               "Shared-state cleanup is waiting for accepted operations to settle",
               "unavailable",
@@ -369,15 +361,11 @@ function createSharedStateWorkerOwner() {
             ) ||
             candidate.source.moduleUrl.href !== source.moduleUrl.href)
         ) {
-          // A nested caller cannot join closure of the client scope retaining its
-          // outer lease. Preserve policy refusal without waiting on that scope.
           if (hasActiveActorOperations(candidate)) {
             throw new Error(
               "Shared-state worker policy changed while its actor is in use; close its leases first",
             );
           }
-          // Cleanup clients can still retain the actor after this entry closes.
-          // Retire every client before reopening under the new policy.
           await wait(candidate.actor ? retireActor(candidate.actor) : retire(candidate));
           assertAdmission();
         }
@@ -393,7 +381,6 @@ function createSharedStateWorkerOwner() {
             );
           }
           if (!attempt.pending) {
-            // Another retained owner may have completed the failed admission's cleanup.
             if (!hasPendingCleanup(retiringEntry)) {
               retiring.delete(retiringEntry);
               refreshPressureSubscription();
@@ -440,7 +427,6 @@ function createSharedStateWorkerOwner() {
               openingGuard.assertCurrent,
               {
                 maintenanceScope: context.maintenanceScope,
-                // Opening binds the captured file; later commands retain their own authority.
                 ...(existingOnly && admission.identity.key.startsWith("file:")
                   ? { createAdmission: openingGuard.createAdmission }
                   : {}),
@@ -448,7 +434,6 @@ function createSharedStateWorkerOwner() {
                 retainCleanup: (cleanup) => {
                   admitted.cleanup = cleanup;
                 },
-                // Bind only the listener set so the broker does not retain the opening caller.
                 onNativeLost: notifyListeners.bind(
                   undefined,
                   nativeLostListeners,
@@ -466,8 +451,6 @@ function createSharedStateWorkerOwner() {
           activeOperations: 0,
           opening: Promise.resolve(undefined),
         };
-        // Initialize the entry before binding retirement without retaining the opening caller.
-        // Maintenance may already be draining an accepted callback, so keep its live admission.
         admitted.opening = context.maintenanceScope ? open() : runInDetachedAsyncContext(open);
         entry = admitted;
         admitted.opening = admitted.opening.then((store) => {
@@ -492,7 +475,6 @@ function createSharedStateWorkerOwner() {
           refreshPressureSubscription();
         });
       }
-      // Other callers may leave this wait; the opening owner still joins its native settlement.
       const store = await (ownsOpening ? entry.opening : wait(entry.opening));
       try {
         admission.assertCurrent();
@@ -516,9 +498,11 @@ function createSharedStateWorkerOwner() {
       }
       try {
         if (!entry.bound) {
+          const actor = getSqliteWorkerActorIdentity(store);
           publishOpenClawStateDatabaseWorkerAdmission(
             entry.context.admission,
-            getSqliteWorkerActorIdentity(store).identity,
+            actor.identity,
+            actor.createdIdentity,
           );
           entry.bound = true;
         }
@@ -539,8 +523,6 @@ function createSharedStateWorkerOwner() {
 }
 
 export function getOpenClawStateWorkerOwner() {
-  // The owner registers with and publishes into the cache that created it. A
-  // retired generation must neither install its owner nor drive the current one.
   assertPublishedOpenClawStateDatabaseLifecycle();
   return resolveGlobalSingleton(
     Symbol.for("openclaw.sharedStateWorkerOwner"),

@@ -1,4 +1,3 @@
-// Covers plugin uninstall flows and install-record cleanup.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1812,4 +1811,3 @@ describe("uninstallPlugin", () => {
     expect(linkStat.isSymbolicLink()).toBe(true);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

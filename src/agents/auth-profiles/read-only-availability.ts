@@ -1,4 +1,3 @@
-/** Pure, non-resolving credential availability checks shared by status and route selection. */
 import { hasNonEmptyString as hasSecret } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -23,12 +22,15 @@ import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 
 type ReadOnlyCredentialAvailability = boolean | undefined;
 
-/** Store revisions do not advance when a token or failure window expires. */
 export function resolveAuthStoreReadOnlyValidUntil(store: AuthProfileStore, now: number): number {
   return Math.min(
     ...[
       ...Object.values(store.profiles).map((profile) =>
-        profile.type === "token" ? profile.expires : undefined,
+        profile.type === "token"
+          ? profile.expires
+          : profile.type === "oauth"
+            ? profile.refreshExpiresAt
+            : undefined,
       ),
       ...Object.values(store.usageStats ?? {}).flatMap((stats) => [
         stats.blockedUntil,
@@ -131,8 +133,6 @@ export function resolveStoredCredentialReadOnlyAvailability(params: {
   if (isOAuthRefreshFence(credential)) {
     return false;
   }
-  // Refresh material is runnable only when the caller owns a refresh path.
-  // Ref-only OAuth may hydrate from the runtime snapshot, so it stays unknown.
   if (hasSecret(credential.refresh)) {
     return params.canRefreshOAuth ? true : undefined;
   }

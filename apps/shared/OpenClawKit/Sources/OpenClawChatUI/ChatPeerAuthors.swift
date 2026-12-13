@@ -1,18 +1,26 @@
 import SwiftUI
 
-/// Someone else who wrote in a shared chat, as their messages show them.
-struct ChatPeerAuthor: Hashable {
-    let key: String
-    let name: String
-    let hue: Int
+enum ChatPeerAuthor: Hashable {
+    case person(ChatMessageSender, hue: Int)
+    case awaitingViewer(ChatMessageSender)
+    case unattributed
+
+    var sender: ChatMessageSender? {
+        switch self {
+        case let .person(sender, _), let .awaitingViewer(sender): sender
+        case .unattributed: nil
+        }
+    }
+
+    var name: String {
+        self.sender?.name ?? String(localized: "Message")
+    }
 }
 
-/// Where a person's message sits in their run of messages: the name tops the run, the initials
-/// close it.
+/// Where a person's message sits in their run of messages: their avatar and name top the run.
 struct ChatPeerPlacement: Hashable {
     let author: ChatPeerAuthor
-    let showsName: Bool
-    let showsInitials: Bool
+    let showsAuthor: Bool
 }
 
 extension EnvironmentValues {
@@ -21,38 +29,39 @@ extension EnvironmentValues {
 }
 
 enum ChatPeerAuthorship {
-    /// Messages other people wrote, keyed by row (ui/src/pages/chat/components/chat-message-group-frame.ts:
-    /// a peer group has a recorded sender who is not you). Only on a Gateway several people sign in to,
-    /// and only once it names you: until then every message stays where it always was.
-    static func placements(in rows: [ChatTranscriptRow], viewerProfileID: String?) -> [UUID: ChatPeerPlacement] {
-        guard let viewerProfileID else { return [:] }
-        let you = "profile:\(viewerProfileID)"
-        var authors: [(UUID, ChatPeerAuthor?)] = []
+    static func placements(
+        in rows: [ChatTranscriptRow],
+        viewerProfileID: String?,
+        isLocalSend: (UUID) -> Bool = { _ in false }) -> [UUID: ChatPeerPlacement]
+    {
+        let viewerKey = viewerProfileID.map { "profile:\($0)" }
+        var previousKey: String?
+        var placements: [UUID: ChatPeerPlacement] = [:]
         for row in rows {
             guard case let .message(message) = row, message.role.lowercased() == "user" else {
-                authors.append((UUID(), nil))
+                previousKey = nil
                 continue
             }
-            guard let sender = message.chatSender, sender.key != you else {
-                authors.append((message.presentationID, nil))
+            let sender = message.chatSender
+            guard let sender, let viewerKey else {
+                if !isLocalSend(message.id) {
+                    let author = sender.map(ChatPeerAuthor.awaitingViewer) ?? .unattributed
+                    placements[message.presentationID] = ChatPeerPlacement(author: author, showsAuthor: false)
+                }
+                previousKey = nil
+                continue
+            }
+            guard sender.key != viewerKey else {
+                previousKey = nil
                 continue
             }
             let source = message.sourceMetadata
             let seed = ChatPayloadDecoding.trimmedNonEmptyString(source?.senderId)
                 ?? source?.senderIdentity?.dictionaryValue?["id"]?.stringValue ?? sender.name
-            authors.append((
-                message.presentationID,
-                ChatPeerAuthor(key: sender.key, name: sender.name, hue: OpenClawChatParticipantColors.hue(for: seed))))
-        }
-        var placements: [UUID: ChatPeerPlacement] = [:]
-        for (index, (id, author)) in authors.enumerated() {
-            guard let author else { continue }
-            let previous = index > 0 ? authors[index - 1].1 : nil
-            let next = index + 1 < authors.count ? authors[index + 1].1 : nil
-            placements[id] = ChatPeerPlacement(
-                author: author,
-                showsName: previous?.key != author.key,
-                showsInitials: next?.key != author.key)
+            placements[message.presentationID] = ChatPeerPlacement(
+                author: .person(sender, hue: OpenClawChatParticipantColors.hue(for: seed)),
+                showsAuthor: previousKey != sender.key)
+            previousKey = sender.key
         }
         return placements
     }
@@ -64,70 +73,85 @@ enum ChatPeerAuthorship {
 struct ChatRowSpacing {
     private static let half = OpenClawChatView.Layout.messageSpacing / 2
     private static let runFrameInset: CGFloat = 4
-    private var tops: [ChatAssistantListCell.ID: CGFloat] = [:]
-    private var tightBottoms: Set<ChatAssistantListCell.ID> = []
+    private let cells: [ChatAssistantListCell]
+    private let peers: [UUID: ChatPeerPlacement]
 
     init(_ cells: [ChatAssistantListCell], peers: [UUID: ChatPeerPlacement]) {
-        func author(_ cell: ChatAssistantListCell) -> String? {
-            if cell.group.runID != nil { return "agent" }
-            switch cell.part {
-            case nil, .tool?: return "agent"
-            case let .row(.message(message))?:
-                switch message.role.lowercased() {
-                case "user": return peers[message.presentationID]?.author.key ?? "you"
-                case "assistant": return "agent"
-                default: return nil
+        self.cells = cells
+        self.peers = peers
+    }
+
+    private func author(_ cell: ChatAssistantListCell) -> String? {
+        if cell.group.runID != nil { return "agent" }
+        switch cell.part {
+        case nil, .tool?: return "agent"
+        case let .row(.message(message))?:
+            switch message.role.lowercased() {
+            case "user":
+                if let placement = self.peers[message.presentationID] {
+                    return placement.author.sender?.key ?? "unattributed"
                 }
-            case .row?: return nil
+                return "you"
+            case "assistant": return "agent"
+            default: return nil
             }
-        }
-        for (previous, cell) in zip(cells, cells.dropFirst()) where !cell.joinsAbove && !previous.joinsBelow {
-            guard let before = author(previous), let after = author(cell) else { continue }
-            if before == after, before != "agent" {
-                self.tightBottoms.insert(previous.id)
-                self.tops[cell.id] = 3
-                continue
-            }
-            guard before != after else { continue }
-            let frames = (previous.group.runID != nil ? Self.runFrameInset : 0) +
-                (cell.group.runID != nil ? Self.runFrameInset : 0)
-            self.tops[cell.id] = 18 - Self.half - frames
+        case .row?: return nil
         }
     }
 
     func top(_ cell: ChatAssistantListCell) -> CGFloat {
-        cell.joinsAbove ? 0 : self.tops[cell.id] ?? Self.half
+        if cell.joinsAbove { return 0 }
+        if cell.group.runID == nil, case let .row(.message(message))? = cell.part,
+           message.role == "assistant", message.isForwardedTurnBoundary
+        {
+            return 0
+        }
+        guard cell.position > 0 else { return Self.half }
+        let previous = self.cells[cell.position - 1]
+        guard let before = self.author(previous), let after = self.author(cell) else { return Self.half }
+        if before == after, before != "unattributed" { return before == "agent" ? Self.half : 3 }
+        let frames = (previous.group.runID != nil ? Self.runFrameInset : 0) +
+            (cell.group.runID != nil ? Self.runFrameInset : 0)
+        return 18 - Self.half - frames
     }
 
     func bottom(_ cell: ChatAssistantListCell) -> CGFloat {
-        cell.joinsBelow || self.tightBottoms.contains(cell.id) ? 0 : Self.half
+        if cell.joinsBelow { return 0 }
+        guard cell.position + 1 < self.cells.count,
+              let before = self.author(cell), before != "agent", before != "unattributed",
+              self.author(self.cells[cell.position + 1]) == before else { return Self.half }
+        return 0
     }
 }
 
-/// Another person's message: their name over the first bubble of the run and their initials beside
-/// the last, in the agent's avatar column.
+/// Another person's message: a line with their avatar and name over the first bubble of the run.
+/// The bubble keeps to the leading edge, with no avatar column beside it.
 struct ChatPeerRow: ViewModifier {
     let placement: ChatPeerPlacement?
     @Environment(\.colorScheme) private var colorScheme
+    /// About the height of the name's line, so the avatar sits level with it.
+    @ScaledMetric(relativeTo: .footnote) private var avatarSize: CGFloat = 20
 
     func body(content: Content) -> some View {
         if let placement {
-            HStack(alignment: .bottom, spacing: 8) {
-                OpenClawChatPersonInitials(name: placement.author.name, hue: placement.author.hue)
-                    .opacity(placement.showsInitials ? 1 : 0)
-                VStack(alignment: .leading, spacing: 3) {
-                    if placement.showsName {
-                        Text(verbatim: placement.author.name)
+            VStack(alignment: .leading, spacing: 4) {
+                if placement.showsAuthor, case let .person(sender, hue) = placement.author {
+                    HStack(spacing: 6) {
+                        OpenClawChatPersonInitials(
+                            name: sender.name,
+                            hue: hue,
+                            size: self.avatarSize)
+                        Text(verbatim: sender.name)
                             .font(OpenClawChatTypography.footnoteSemiBold)
                             .foregroundStyle(OpenClawChatParticipantColors.name(
-                                hue: placement.author.hue,
+                                hue: hue,
                                 scheme: self.colorScheme))
                             .lineLimit(1)
-                            .padding(.leading, 6)
                             .accessibilityIdentifier("chat-peer-name")
                     }
-                    content.environment(\.openClawChatPeer, placement.author)
+                    .accessibilityIdentifier("chat-peer-author")
                 }
+                content.environment(\.openClawChatPeer, placement.author)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
@@ -149,12 +173,13 @@ extension ChatMessageBubble {
 }
 
 extension ChatPeerAuthorship {
-    /// The chat's peer messages, or none: a Gateway only one person signs in to keeps every message as yours.
     @MainActor
     static func placements(in rows: [ChatTranscriptRow], model: OpenClawChatViewModel) -> [UUID: ChatPeerPlacement] {
         #if os(iOS)
-        guard model.gatewayHasMultiplePeople else { return [:] }
-        return self.placements(in: rows, viewerProfileID: model.sessionPresence.viewerProfileID)
+        return self.placements(
+            in: rows,
+            viewerProfileID: model.sessionPresence.viewerProfileID,
+            isLocalSend: { model.isLocalChatSend($0) })
         #else
         [:]
         #endif

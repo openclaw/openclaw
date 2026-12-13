@@ -41,7 +41,7 @@ export async function resolveControlUiBrowser(): Promise<ControlUiBrowserChoice>
         if (process.env.REMOTE_CONTAINERS || process.env.CODESPACES) {
           return { canOpen: false };
         }
-        // #67088/#85340: local Mac terminals can inherit stale SSH_* variables.
+        // Local Mac terminals can inherit stale SSH_* variables.
         // Require the current GUI bootstrap, not SSH env alone or console UID
         // alone: an actual SSH session can belong to that same console user.
         const localGuiSession = await runExec("/bin/launchctl", ["managername"], {

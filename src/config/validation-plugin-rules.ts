@@ -1,4 +1,3 @@
-// Applies metadata defaults and plugin-dependent rules to a core-validated config.
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -37,7 +36,10 @@ import {
   collectChannelDmPolicyDependencyWarnings,
   hasChannelDmPolicyDependencyWarningCandidates,
 } from "./validation-channel-rules.js";
-import { collectRedactPatternWarnings } from "./validation-core.js";
+import {
+  collectDeniedWritePatchWarnings,
+  collectRedactPatternWarnings,
+} from "./validation-core.js";
 import {
   formatChannelConfigIssueMessage,
   resolveDeferredChannelConfigWarning,
@@ -58,9 +60,7 @@ export type ValidateConfigWithPluginsParams = {
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;
   pluginValidation?: "full" | "skip" | "core-only";
-  /** Runtime preserves inactive-owner startup; strict mode checks all declared targets for explicit validation and writes. */
   semanticValidation?: "runtime" | "strict";
-  /** Captured source, even during legacy repair; the candidate is validated separately. */
   mcpTransportBaseline?: OpenClawConfig;
   pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "manifestRegistry">;
   loadPluginMetadataSnapshot?: (
@@ -115,6 +115,7 @@ export function validatePreparedConfigWithPlugins(
   if (opts.semanticValidation === "strict" && warnings.length > 0) {
     return { ok: false, issues: warnings, warnings: [] };
   }
+  warnings.push(...collectDeniedWritePatchWarnings(raw));
   if (workshopPolicy.ignored) {
     warnings.push({
       path: "plugins",
@@ -129,8 +130,6 @@ export function validatePreparedConfigWithPlugins(
         manifestRegistry:
           registryInfo?.registry ??
           (opts.pluginValidation === "core-only" ? { plugins: [] } : undefined),
-        // Catalog defaults must use the same metadata as later plugin validation;
-        // generic defaults erase omitted fields and create false runtime diffs.
         loadManifestRegistry:
           opts.pluginValidation === "core-only"
             ? undefined
@@ -246,15 +245,12 @@ export function validatePreparedConfigWithPlugins(
     if (selected) {
       return selected;
     }
-    // A manifest without a schema keeps the generated fallback for this channel.
     const fallback = GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.findLast(
       (entry) => entry.channelId === channelId,
     );
     return fallback && { schema: fallback.schema, origin: "bundled" };
   };
 
-  // Generic DM-policy/allowFrom dependency check on the raw user config (pre-defaults)
-  // so account inheritance matches the per-channel Zod refinements.
   const dmPolicyMetadata = hasChannelDmPolicyDependencyWarningCandidates(parsedConfig)
     ? collectChannelDmPolicyMetadata(
         ensureLoadedRegistryInfo().registry,
@@ -344,7 +340,6 @@ export function validatePreparedConfigWithPlugins(
       issues.push({ path: issuePath, message: "web_search provider must not be empty" });
       return;
     }
-    // Match the runtime's case-insensitive provider lookup.
     const normalizedProviderId = trimmed.toLowerCase();
     const activeProviderIds = collectActiveWebSearchProviderIds();
     if (activeProviderIds.includes(normalizedProviderId)) {
@@ -398,7 +393,6 @@ export function validatePreparedConfigWithPlugins(
     }
     const { registry } = ensureRegistry();
     if (!findUninspectedPluginDiagnostic(registry.diagnostics)) {
-      // Validate authored per-model overrides without filling defaults into these layers.
       const modelParamsSchemaValidations = ensureSchemaValidations();
       const scopes = [
         { path: "agents.defaults", models: config.agents?.defaults?.models },
@@ -449,13 +443,15 @@ export function validatePreparedConfigWithPlugins(
     const suppressedModels = new Map<string, (typeof suppressions)[number]>();
     for (const suppression of suppressions) {
       const key = `${suppression.provider}/${suppression.model}`;
-      // Retired refs stay valid config: runtime refuses them and Doctor repairs them.
       if (!suppression.when && !suppression.retirement && !suppressedModels.has(key)) {
         suppressedModels.set(key, suppression);
       }
     }
     const seen = new Set<string>();
     for (const ref of configuredRefs) {
+      if (ref.capability === "media") {
+        continue;
+      }
       const slashIndex = ref.value.indexOf("/");
       if (slashIndex <= 0 || slashIndex >= ref.value.length - 1) {
         continue;
@@ -556,18 +552,13 @@ export function validatePreparedConfigWithPlugins(
         warnings.push(deferredChannelWarning);
         continue;
       }
-      // channelSchema.schema can come from an external plugin's channelConfigs.*.schema
-      // (channel-config-metadata.ts merges every plugin origin, not just bundled), so it
-      // is untrusted manifest input and must use the isolation path instead of the
-      // throwing validator reserved for repo-owned schemas.
       const result = validatePreparedPluginSchemaValue(
         {
           origin: channelSchema.origin,
           schema: channelSchema.schema,
           cacheKey: `channel:${trimmed}`,
           value: config.channels[trimmed],
-          applyDefaults: true, // Always apply defaults for plugin schema validation;
-          // writeConfigFile persists persistCandidate, not validated.config (#61841)
+          applyDefaults: true,
         },
         ensureSchemaValidations(),
       );
@@ -603,8 +594,6 @@ export function validatePreparedConfigWithPlugins(
     }
   }
 
-  // A default destination on a missing channel silently drops every route-less
-  // automation that uses it, so reject it at load time like `channels.<id>`.
   for (const { path, channel, globalFailureAlert } of listCronDefaultDestinationChannels(
     config.cron,
   )) {
@@ -616,7 +605,6 @@ export function validatePreparedConfigWithPlugins(
       path,
       message: `unknown channel id: ${channel} (install its channel plugin or correct this setting)`,
     };
-    // `cron.failureAlert` predates this check; keep existing configs loadable.
     (globalFailureAlert || hasStalePluginEvidence(channelId) ? warnings : issues).push(issue);
   }
 

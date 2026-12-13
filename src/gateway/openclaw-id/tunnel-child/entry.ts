@@ -1,7 +1,3 @@
-// Tunnel child process entry (forked by the Gateway's tunnel supervisor).
-// Owns the iroh endpoint key; the Gateway never reads it. Talks to the
-// Gateway over IPC for control and over the ingress socket for data. Logs
-// carry `fp:` labels only, never key material.
 import fs from "node:fs/promises";
 import {
   TUNNEL_EXIT_KEY_MISMATCH,
@@ -34,14 +30,10 @@ function send(message: TunnelToGatewayMessage): void {
   process.send?.(message);
 }
 
-// What this child owns. stop() closes it so Node exits on its own.
 const owned: { endpoint?: IrohEndpoint; server?: IngressServer; stopping: boolean } = {
   stopping: false,
 };
 
-// Ends the child without forcing termination (nodejs/node#64274): records the exit
-// status, closes the endpoint and its connections, then releases the IPC channel, whose
-// message and disconnect listeners are the last things keeping the event loop alive.
 async function stop(code: number): Promise<void> {
   if (owned.stopping) {
     return;
@@ -59,7 +51,6 @@ async function stop(code: number): Promise<void> {
   }
 }
 
-// Unlinked: load or create the key. Linked: load only the key the binding names.
 async function loadEndpointKey(start: TunnelStartMessage) {
   if (!start.expectedEndpointKey) {
     return loadOrCreateEndpointKey(start.keyPath);
@@ -74,7 +65,6 @@ async function loadEndpointKey(start: TunnelStartMessage) {
   return { key: loaded.key, created: false };
 }
 
-// Binds the endpoint, announces ready and serves until the endpoint closes.
 async function serve(
   binding: IrohBinding,
   start: TunnelStartMessage,
@@ -102,6 +92,7 @@ async function serve(
     endpoint = await binding.bind({
       secretKey: key,
       relayUrl: start.relayUrl,
+      ...(start.relayUrls ? { relayUrls: start.relayUrls } : {}),
       alpns: [TUNNEL_ALPN_BYTES],
       ...(start.bindAddr ? { bindAddr: start.bindAddr } : {}),
     });
@@ -110,7 +101,6 @@ async function serve(
   }
   owned.endpoint = endpoint;
   if (owned.stopping) {
-    // The Gateway left while the endpoint was binding: close it instead of serving.
     await endpoint.close();
     return;
   }
@@ -121,18 +111,26 @@ async function serve(
     forwardedProto: start.forwardedProto,
     log,
     onConnectionsChanged: (connections) =>
-      send({ type: "state", relayOnline, connections, relayDenied }),
+      send({ type: "state", relayOnline, connections, relayDenied, relayUrl }),
   });
+  let relayUrl = start.relayUrl;
   let relayOnline = false;
   let relayDenied: string | null = null;
   const report = () =>
-    send({ type: "state", relayOnline, connections: server.connectionCount(), relayDenied });
-  followHomeRelay(endpoint, ({ online, denied }) => {
+    send({
+      type: "state",
+      relayOnline,
+      connections: server.connectionCount(),
+      relayDenied,
+      relayUrl,
+    });
+  followHomeRelay(endpoint, ({ online, denied, url }) => {
     if (denied !== null && relayDenied === null) {
       log(`relay refused this endpoint: ${denied}`);
     } else if (online && !relayOnline) {
       log("relay online");
     }
+    relayUrl = url ?? relayUrl;
     relayOnline = online;
     relayDenied = denied;
     report();
@@ -148,7 +146,6 @@ async function serve(
   takeOver(handle);
 
   owned.server = server;
-  // SIGTERM/SIGINT close connections with `shutdown` and the endpoint, then exit 0.
   process.on("SIGTERM", () => void stop(0));
   process.on("SIGINT", () => void stop(0));
   const endpointId = endpoint.id();
@@ -163,14 +160,12 @@ async function serve(
   await server.run();
 }
 
-// Reports relay attachment and relay-side admission denials as they change.
-// The watcher ends when the endpoint closes.
 function followHomeRelay(endpoint: IrohEndpoint, onChange: (state: RelayState) => void): void {
   void endpoint.watchHomeRelay().then(async (watcher) => {
     let state: RelayState = { online: false, denied: null };
     for (let list = await watcher.next(); list; list = await watcher.next()) {
       const next = nextRelayState(state, list);
-      if (next.online !== state.online || next.denied !== state.denied) {
+      if (next.online !== state.online || next.denied !== state.denied || next.url !== state.url) {
         state = next;
         onChange(state);
       }
@@ -178,9 +173,6 @@ function followHomeRelay(endpoint: IrohEndpoint, onChange: (state: RelayState) =
   });
 }
 
-// One-shot staging for a re-bind: creates the next endpoint key (or reuses the staged one)
-// and reports its K_srv, or discards a staged key the binding does not name. Needs no iroh
-// binding and opens nothing.
 async function stage(message: TunnelStageMessage): Promise<void> {
   try {
     if (message.type === "discard") {
@@ -215,13 +207,10 @@ function main(): void {
     binding = loadIrohBinding();
   } catch (error) {
     log(error instanceof Error ? error.message : String(error));
-    // Nothing is open yet, so setting the status lets the child exit.
     process.exitCode = TUNNEL_EXIT_UNAVAILABLE;
     return;
   }
-  // A lost IPC channel means the Gateway died: stop so no orphan holds the key and socket.
   process.on("disconnect", () => void stop(0));
-  // Messages that arrive before the server is up are replayed to it in order.
   const pending: GatewayToTunnelMessage[] = [];
   let handler: ((message: GatewayToTunnelMessage) => void) | undefined;
   let started = false;

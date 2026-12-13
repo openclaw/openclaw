@@ -8,17 +8,13 @@ import {
   type SessionScopeHost,
 } from "../../lib/sessions/navigation.ts";
 import {
-  isUiGlobalScopeConfigured,
-  isUiGlobalSessionKey,
   resolveUiConversationIdentity,
-  resolveUiGlobalAliasAgentId,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 
 export type ChatAbortTargetState = SessionScopeHost & {
   sessionKey: string;
   chatRunId?: string | null;
-  chatRunSessionAbortable?: boolean;
   sessionsResult?: SessionsListResult | null;
   sessionsResultAgentId?: string | null;
 };
@@ -36,18 +32,11 @@ export type PendingChatAbort = ChatAbortIntentBase & {
   // Session-key-only stops can become stale and target a newer run after reconnect.
   // Only an exact run identity is safe to replay.
   runId: string;
-  /** True when the exact run is embedded-owned and must go through sessions.abort. */
-  sessionAbortable?: boolean;
   /** Keeps replay pending for a missing row, never substitutes for its current invitation. */
   invitedSend?: true;
 };
 
-export type ChatAbortIntent =
-  | PendingChatAbort
-  | (ChatAbortIntentBase & {
-      runId: null;
-      clearQueued?: true;
-    });
+export type ChatAbortIntent = PendingChatAbort | (ChatAbortIntentBase & { runId: null });
 
 export type ChatAbortRequestResult =
   | { ok: true; noActiveRun: boolean }
@@ -57,15 +46,15 @@ export async function requestChatAbort(
   client: GatewayBrowserClient,
   intent: { sessionKey: string; agentId?: string; userInitiated?: true } & (
     | { runId: string; sessionAbortable?: boolean; discardPendingInput?: true }
-    | { runId: null; clearQueued?: true }
+    | { runId: null }
   ),
 ): Promise<ChatAbortRequestResult> {
   try {
-    // Recovered embedded runs retain their exact identity on the session-owned route.
+    // A subagent row stops its child session on the session-owned route, keeping the exact run.
     const sessionAbort = intent.runId === null || intent.sessionAbortable === true;
     const response = asOptionalRecord(
       await client.request(sessionAbort ? "sessions.abort" : "chat.abort", {
-        ...(sessionAbort ? { key: intent.sessionKey } : { sessionKey: intent.sessionKey }),
+        [sessionAbort ? "key" : "sessionKey"]: intent.sessionKey,
         ...(intent.agentId ? { agentId: intent.agentId } : {}),
         ...(intent.userInitiated ? { userInitiated: true } : {}),
         ...(intent.runId !== null
@@ -73,9 +62,7 @@ export async function requestChatAbort(
               runId: intent.runId,
               ...(intent.discardPendingInput ? { discardPendingInput: true } : {}),
             }
-          : intent.clearQueued
-            ? { clearQueued: true }
-            : {}),
+          : {}),
       }),
     );
     return {
@@ -93,18 +80,6 @@ export async function requestChatAbort(
         : {}),
     };
   }
-}
-
-function queuedSessionAbortParams(
-  host: SessionScopeHost,
-  sessionKey: string,
-): { clearQueued?: true } {
-  // Agent main aliases reach the global stream only in global scope.
-  // Per-sender main sessions own queues that a full stop must clear explicitly.
-  const isGlobalSession =
-    isUiGlobalSessionKey(sessionKey) ||
-    (isUiGlobalScopeConfigured(host) && resolveUiGlobalAliasAgentId(host, sessionKey) !== null);
-  return isGlobalSession ? {} : { clearQueued: true };
 }
 
 export function chatAbortTargetSession(
@@ -125,10 +100,8 @@ export function chatAbortTargetSession(
 export function currentChatAbortIntent(
   state: ChatAbortTargetState,
   sourceClient: GatewayBrowserClient,
-  scope: "run" | "session" = "run",
 ): ChatAbortIntent {
-  const sessionAbortable = state.chatRunSessionAbortable === true;
-  const runId = scope === "run" ? (state.chatRunId ?? null) : null;
+  const runId = state.chatRunId;
   const target = {
     sourceClient,
     recoveryScope: state.hello?.auth?.recoveryScope ?? sourceClient.recoveryScope,
@@ -143,12 +116,7 @@ export function currentChatAbortIntent(
     ? {
         ...base,
         runId,
-        ...(sessionAbortable ? { sessionAbortable: true } : {}),
         ...(invitedSessionAccess(session) === "send" ? { invitedSend: true } : {}),
       }
-    : {
-        ...base,
-        runId: null,
-        ...queuedSessionAbortParams(state, state.sessionKey),
-      };
+    : { ...base, runId: null };
 }

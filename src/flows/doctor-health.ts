@@ -214,10 +214,7 @@ async function runDoctorHealthFlowWithResult(
     // Published updater markers opt only custody and backup into maintenance.
     const maintenanceOptions = automaticHeartbeatRepair ? { ...options, repair: true } : options;
     // Standalone Doctor warms archives before stopping the Gateway; update already owns the stop.
-    if (
-      !repairMode.updateInProgress &&
-      (options.repair === true || options.yes === true || interactiveRepair)
-    ) {
+    if (!repairMode.updateInProgress && (repairMode.shouldRepair || interactiveRepair)) {
       preparedArchiveDiscovery = await measure("doctor.archive-preparation", () =>
         startup.prepareDoctorMaintenanceArchives(
           databasePreflight,
@@ -234,6 +231,7 @@ async function runDoctorHealthFlowWithResult(
       import("../commands/doctor-maintenance.js"),
       import("../commands/doctor-original-capture-admission.js"),
     ]);
+    const recovery: Pick<DoctorHealthFlowContext, "originalCapture"> = {};
     maintenance = await measure("doctor.maintenance.begin", () =>
       beginDoctorMaintenance({
         options: maintenanceOptions,
@@ -253,6 +251,7 @@ async function runDoctorHealthFlowWithResult(
           rehearsalRoot: preCaptureRehearsalRoot,
           json: options.json,
           reportFindings,
+          recovery,
           fullIntegrityCheck: options.fullIntegrityCheck,
         }),
       }),
@@ -458,6 +457,7 @@ async function runDoctorHealthFlowWithResult(
         cfgForPersistence: structuredClone(configResult.cfg),
         sourceConfigValid: configResult.sourceConfigValid ?? true,
         configPath: configResult.path ?? CONFIG_PATH,
+        ...recovery,
         stateDirExistedAtStart,
         gatewayMaintenanceActive: maintenance !== undefined,
         // Doctor restores the Gateway it stopped; an updater owns its own stop and restart.

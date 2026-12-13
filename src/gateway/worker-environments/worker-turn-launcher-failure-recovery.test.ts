@@ -3,17 +3,13 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
-import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import * as rootLogger from "../../logger.js";
 import type { SpawnResult } from "../../process/exec.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
-import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "../../worker/transcript-message.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { sessionByKeyReadHandlers } from "../server-methods/sessions-read-by-key.js";
 import { requestContext } from "../server-methods/sessions-read-cache.test-support.js";
@@ -218,7 +214,6 @@ describe("worker turn launcher failure recovery", () => {
       );
     try {
       await awaitGateBeforeSettlement(launch.started, attempt, "Worker did not dispatch");
-      // A running launch has no journal-terminal cleanup authority.
       await expect(recover()).resolves.toBeUndefined();
       launch.finish.resolve();
       await awaitGateBeforeSettlement(teardown.started, attempt, "Worker did not tear down");
@@ -395,57 +390,6 @@ describe("worker turn launcher failure recovery", () => {
     },
   );
 
-  it("fails impossible replay before handoff and keeps the active placement reusable", async () => {
-    await fx.seedActivePlacement();
-    const manager = await fx.openSessionManager();
-    await manager.appendMessageAsync(
-      makeAgentAssistantMessage({
-        content: [{ type: "toolCall", id: "call-replay", name: "read", arguments: {} }],
-        model: "gpt-5.6-luna",
-        providerReplay: {
-          v: 1,
-          type: "openai-responses-compaction",
-          data: "x".repeat(WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES + 1),
-          provider: "openai",
-          api: "openai-responses",
-          model: "gpt-5.6-luna",
-          baseUrlHash: "ozhevd1smnk8s",
-        },
-        stopReason: "toolUse",
-        timestamp: 1,
-      }),
-    );
-    await manager.appendMessageAsync(makeTextToolResult("call-replay", "read", "result", false, 2));
-    const launchTurn = vi.fn(async (): Promise<SpawnResult> => {
-      throw new Error("unexpected worker handoff");
-    });
-    const environments = workerEnvironment({
-      launchTurn,
-      syncWorkspace: vi.fn(),
-      reconcileWorkspace: fx.reconcileUnchangedLocalWorkspace,
-    });
-    const { startTunnel, stopTunnel, destroy, acknowledgeCredentialDelivery } = environments;
-    const persistAbandonedPartial = vi.fn(async () => {});
-    const provider = createLauncher({
-      environments,
-      persistAbandonedPartial,
-    });
-    const runLocal = vi.fn(localResult);
-    await expect(executeTurn(provider, "run-replay-local-fallback", runLocal)).rejects.toThrow(
-      WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE,
-    );
-    expect(startTunnel).toHaveBeenCalledOnce();
-    expectUncalled(
-      launchTurn,
-      persistAbandonedPartial,
-      runLocal,
-      acknowledgeCredentialDelivery,
-      stopTunnel,
-      destroy,
-    );
-    expectPlacement({ state: "active", turnClaim: null });
-  });
-
   it("preserves an unresolved rollback journal when pre-launch recovery conflicts", async () => {
     await fx.seedActivePlacement();
     const active = activePlacement();
@@ -474,7 +418,6 @@ describe("worker turn launcher failure recovery", () => {
       launchTurn,
       reconcileWorkspace: async (request) => {
         assert(request.source.kind === "local");
-        // The transport now owns recovery of an existing journal during input refresh.
         await prepareLocalWorkspaceReconciliation({
           request: { ...request.source, localPath: request.source.path, ...request },
           hashMemo: new Map(),
@@ -490,7 +433,6 @@ describe("worker turn launcher failure recovery", () => {
         return await operation();
       },
     };
-    // Failed input refresh hands its pending result to the recovery owner without launching.
     const reconcileActivePlacement = vi.fn(async () => {});
     const provider = createLauncher({
       environments,
@@ -502,7 +444,6 @@ describe("worker turn launcher failure recovery", () => {
     expectUncalled(launchTurn, environments.acknowledgeCredentialDelivery);
     workspaceQueue.finish.resolve();
     await expect(attempt).rejects.toThrow("workspace recovery could not complete");
-    // The pending input result retains its exact turn fence until recovery settles it.
     expectPlacement({ state: "active", turnClaim: { runId: "run-blocked-journal" } });
     expect(await fx.placements.listWorkspaceReconciliationOwners()).toEqual([owner]);
     expect(reconcileActivePlacement).toHaveBeenCalledExactlyOnceWith(fx.ENVIRONMENT_ID);
@@ -582,7 +523,6 @@ describe("worker turn launcher failure recovery", () => {
           }
           return { ...success("", stderr), code: 1 };
         }),
-        // Input refresh succeeds; a failed process must not settle its workspace again.
         quiesceWorkspace: vi
           .fn<WorkerTunnelHandle["quiesceWorkspace"]>(async () => {
             throw new Error("unexpected post-failure workspace quiescence");

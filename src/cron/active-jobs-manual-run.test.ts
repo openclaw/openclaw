@@ -1,5 +1,3 @@
-// Exercise the manual producer's native mark/clear pair (7d1575b5df, #60310).
-
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";

@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { VerboseLevel } from "../../../auto-reply/thinking.js";
 import { formatToolAggregateParts } from "../../../auto-reply/tool-meta.js";
 import { formatInlineCodeSpan } from "../../../shared/markdown-code.js";
+import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { resolveToolDisplay } from "../../tool-display.js";
 import {
   isExecLikeToolName,
@@ -14,13 +15,11 @@ function formatWarningToolLabel(
   metas: string[] | undefined,
   markdown: boolean,
 ): string {
-  // Keep the tool label even for compact shell details so warnings name the failed tool.
   const { label } = resolveToolDisplay({ name: toolName });
   const { detail } = formatToolAggregateParts(toolName, metas, { markdown });
   return detail ? `${label}: ${detail}` : label;
 }
 
-/** Always warn when a tool failure would otherwise leave the user with no reply. */
 export function buildFailureWarning(params: {
   lastToolError: ToolErrorSummary;
   hasUserFacingReply: boolean;
@@ -32,6 +31,19 @@ export function buildFailureWarning(params: {
   }
   const includeDetails = params.verboseLevel === "full";
   const toolName = params.lastToolError.dispatchedToolName ?? params.lastToolError.toolName;
+  const { errorCode, meta } = params.lastToolError;
+  if (isSkillReadRecoveryMessage(params.lastToolError.error)) {
+    return `⚠️ ${params.lastToolError.error}`;
+  }
+  if (
+    !includeDetails &&
+    toolName === "knowledge_remember" &&
+    errorCode === "knowledge_publication_conflict" &&
+    meta?.length === 36 &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(meta)
+  ) {
+    return `⚠️ Knowledge save failed. Inspect request ${meta} with knowledge_mutation.`;
+  }
   const validationErrorSummary = summarizeToolValidationError(params.lastToolError);
   const failureVerb =
     params.lastToolError.executionStarted === false && !validationErrorSummary

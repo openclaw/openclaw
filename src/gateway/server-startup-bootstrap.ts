@@ -96,7 +96,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
 }) {
   const { port, opts, log, logSecrets, loadWorkerEnvironmentStartupModule } = input;
   const { assertConfiguredWorkspaceStateReady } = await import("../agents/workspace-state-dirs.js");
-  // Derive defaults and admit exactly the snapshot that bootstrap will consume.
   process.env.OPENCLAW_GATEWAY_PORT = String(port);
   const envBeforeStartupConfigLoad = { ...process.env };
   const formatRuntimeGatewayAuthTokenWarning = input.formatRuntimeGatewayAuthTokenWarning;
@@ -148,8 +147,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
   );
   const inspectStateOwnership = async (signal?: AbortSignal) => {
     normalizeStateDirEnv(process.env);
-    // Preserve split-config roots and named profiles whose dotenv/socket defaults
-    // distinguish an implicit state directory from an explicit override.
     if (!process.env.OPENCLAW_STATE_DIR?.trim() && !isNamedProfile(process.env)) {
       const stateDir = resolveStateDir(process.env);
       if (resolveConfigDir(process.env) === stateDir) {
@@ -162,8 +159,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
       signal,
     });
   };
-  // Reuse child imports while each check still acquires a fresh source snapshot.
-  // Join the worker before starting any network or plugin runtime.
   await withSqliteReadOnlyWorkerScope(async () => {
     await startupTrace.measure("state.ownership", () =>
       opts.startupOperation
@@ -249,13 +244,10 @@ async function prepareGatewayServerBootstrapSelected(input: {
       initialSnapshotRead: startupConfigSnapshotRead,
     }),
   );
-  // Persist before secrets/runtime snapshots and the managed reload owner exist.
-  // Transfer this activation owner so failures and the startup edge are not retried.
   const memberRolePresets = createMemberRolePresetActivation(log);
   const seededMemberRoles = await startupTrace.measure("openclaw-id.member-roles", () =>
     memberRolePresets.reconcile(
       isOpenClawIdEnabled(startupConfigLoad.snapshot.config.gateway?.openclawId),
-      startupConfigLoad.snapshot.config,
     ),
   );
   if (seededMemberRoles) {
@@ -269,8 +261,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
   const configSnapshot = startupConfigLoad.snapshot;
   const startupAuthOverride = opts.auth ? structuredClone(opts.auth) : undefined;
   const startupTailscaleOverride = opts.tailscale ? structuredClone(opts.tailscale) : undefined;
-  // Seed before secrets activation so every active/rollback snapshot carries
-  // the same runtime-only browser origin baseline.
   const controlUiSeed = minimalTestGateway
     ? { config: configSnapshot.config, seededAllowedOrigins: false }
     : await startupTrace.measure("control-ui.seed", () =>
@@ -310,6 +300,7 @@ async function prepareGatewayServerBootstrapSelected(input: {
   };
   const { createRuntimeSecretsActivator } = await startupConfigModulePromise;
   const activateRuntimeSecrets = createRuntimeSecretsActivator({
+    ambientEnvTriggers,
     logSecrets,
     emitStateEvent: emitSecretsStateEvent,
     beforeSnapshotPublication: async (config) => {
@@ -364,8 +355,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
   if (authBootstrap.generatedToken) {
     log.warn(formatRuntimeGatewayAuthTokenWarning());
   }
-  // prepareGatewayStartupConfig has already applied startupAuthOverride to cfgAtStart,
-  // so this warning follows the effective auth mode rather than dormant file config.
   const trustedProxyDeviceAutoApprove = cfgAtStart.gateway?.auth?.trustedProxy?.deviceAutoApprove;
   if (
     cfgAtStart.gateway?.auth?.mode === "trusted-proxy" &&
@@ -487,8 +476,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
         runtimeEnv.env,
       );
     const runtimeConfig = reapplyRuntimeOverlays(params.runtimeConfig);
-    // Both managed writes and watcher reloads must reject unmigrated workspaces
-    // before persistence or publication, using the candidate's final config and env.
     await assertConfiguredWorkspaceStateReady({ cfg: runtimeConfig, env: runtimeEnv.env });
     return {
       runtimeConfig,
@@ -540,8 +527,10 @@ async function prepareGatewayServerBootstrapSelected(input: {
         }
       });
       return startupTrace.measure("sessions.admission", async () => {
-        const { prepareGatewayStartupSessions } =
-          await import("./server-startup-session-migration.js");
+        const { prepareGatewayStartupSessions } = await startupTrace.measure(
+          "sessions.admission-import",
+          () => import("./server-startup-session-migration.js"),
+        );
         return prepareGatewayStartupSessions({ cfg: cfgAtStart, env: process.env, log });
       });
     })(),
@@ -550,8 +539,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
       resolveCronJobsStorePathFromConfigAsync(cfgAtStart),
     ),
   ] as const;
-  // These owners share admitted state, but no preparation consumes another's result.
-  // Join every owner before startup failure can close their database resources.
   await Promise.allSettled(preparations);
   const [
     workerEnvironmentStartup,
@@ -564,13 +551,15 @@ async function prepareGatewayServerBootstrapSelected(input: {
   } = { current: undefined };
   const resolvePluginGatewayContext = () => pluginGatewayContext.current;
   publishSystemEventStoreConfig(cfgAtStart);
-  const pluginBootstrap = await startupTrace.measure("plugins.bootstrap", async () => {
-    if (!opts.updateCanary) {
+  if (!opts.updateCanary) {
+    await startupTrace.measure("gateway.subagent-registry", async () => {
       const { initSubagentRegistry } =
         await import("../agents/subagents/registry/subagent-registry.js");
       await initSubagentRegistry();
-    }
-    return prepareGatewayPluginBootstrap({
+    });
+  }
+  const pluginBootstrap = await startupTrace.measure("plugins.bootstrap", () =>
+    prepareGatewayPluginBootstrap({
       cfgAtStart,
       activationSourceConfig: startupActivationSourceConfig,
       pluginMetadataSnapshot: startupConfigLoad.pluginMetadataSnapshot,
@@ -578,8 +567,8 @@ async function prepareGatewayServerBootstrapSelected(input: {
       minimalTestGateway,
       ambientEnvTriggers,
       log,
-    });
-  });
+    }),
+  );
   const {
     gatewayPluginConfigAtStart,
     defaultWorkspaceDir,
@@ -591,11 +580,10 @@ async function prepareGatewayServerBootstrapSelected(input: {
     baseMethods,
     ambientAutostartSuppressedChannelIds,
   } = pluginBootstrap;
-  // Plugin activation can return a new runtime config object. Publish that exact object before
-  // prepared owners are created so request-time exact-owner lookups cannot see the pre-activation
-  // snapshot and reject the Gateway's own model catalog.
   copyConfigResolutionFacts(cfgAtStart, gatewayPluginConfigAtStart);
-  await setAppliedRuntimeConfigSnapshot(gatewayPluginConfigAtStart, configSnapshot.sourceConfig);
+  await startupTrace.measure("plugins.config-publish", () =>
+    setAppliedRuntimeConfigSnapshot(gatewayPluginConfigAtStart, configSnapshot.sourceConfig),
+  );
   const coreGatewayMethodNames = listCoreGatewayMethodNames();
   const existingPluginMetadataSnapshot = getGatewayPluginMetadataSnapshot();
   const currentPluginMetadataSnapshot = existingPluginMetadataSnapshot ?? pluginMetadataSnapshot;

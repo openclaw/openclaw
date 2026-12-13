@@ -14,10 +14,15 @@ import {
 } from "./usage-table-page.js";
 import type {
   SessionUsageEntry,
+  SessionsUsageAggregates,
   SessionsUsageOverview,
+  UsageFilterOptionCounts,
   UsageOverviewOptions,
   UsageOverviewSlice,
 } from "./usage-types.js";
+
+export const usageOverviewRowKey = (row: Pick<SessionUsageEntry, "agentId" | "key">) =>
+  `${row.agentId ?? ""}\u0000${row.key}`;
 
 function matchesGlob(value: string, pattern: string): boolean {
   const text = value.toLowerCase();
@@ -26,8 +31,6 @@ function matchesGlob(value: string, pattern: string): boolean {
   let star = -1;
   let retry = 0;
   const matchesWildcard = (index: number) => !/[\r\n\u2028\u2029]/.test(text[index]!);
-  // Revisit only the most recent star, bounding work by text length × pattern length.
-  // A regexp's overlapping .* groups can instead backtrack exponentially.
   while (cursor < text.length) {
     if (pattern[token] === "*") {
       star = token++;
@@ -242,7 +245,6 @@ const filterSessionsByQuery = (sessions: SessionUsageEntry[], query: string) => 
       alternatives.push(predicate);
     }
     categoricalTerms.set(key, alternatives);
-    // Every original term still revisits its completed OR group, including empty terms.
     return (session: SessionUsageEntry) =>
       alternatives.length === 0 || alternatives.some((match) => match(session));
   });
@@ -252,7 +254,7 @@ const filterSessionsByQuery = (sessions: SessionUsageEntry[], query: string) => 
 };
 
 function visitHours(
-  session: SessionUsageEntry,
+  session: Pick<SessionUsageEntry, "usage" | "updatedAt">,
   calendar: UsageCalendar,
   inclusive: boolean,
   visit: (hour: number, weekday: number, share: number) => boolean | void,
@@ -282,17 +284,13 @@ function visitHours(
 type SessionHours = {
   tokens: ArrayLike<number>;
   weekdayTokens: ArrayLike<number>;
-  /** Hour-level activity: tokens per hour are positive only where quarters had tokens. */
   precise: boolean;
   messages?: { total: ArrayLike<number>; errors: ArrayLike<number> };
 };
 
-// Filtering and chart folding read the same profile; detail rows map UTC quarters once per calendar.
 const hourProfiles = new WeakMap<UsageCalendar, WeakMap<object, SessionHours>>();
-// Report-local hours already follow the request calendar; their views are reused across reads.
 const localProfiles = new WeakMap<object, SessionHours>();
 
-/** Worker-folded rows carry report-calendar hours; detail rows still carry UTC quarters. */
 function sessionHours(
   usage: NonNullable<SessionUsageEntry["usage"]>,
   calendar: UsageCalendar,
@@ -378,7 +376,6 @@ export function compactUsageOverviewSession(
   }
   const source = session.usage;
   const row = sessionRowTotals(session, days);
-  // Build the retained table record directly; deleting history fields makes it a dictionary.
   const usage = {
     input: row.input,
     output: row.output,
@@ -433,7 +430,6 @@ function selectUsageOverviewSessions(
   return { days, queried, matched, selected, scoped, roster };
 }
 
-/** Selects rows for context hydration without calculating the full report twice. */
 export function selectUsageOverviewPage(params: {
   rows: SessionUsageEntry[];
   options: UsageOverviewOptions;
@@ -455,7 +451,6 @@ export function buildUsageOverview(params: {
 }): UsageOverviewSlice {
   const { options, rows: sessions } = params;
   const calendar = createUsageCalendar(params.dayBucket);
-  // Each option counts the sessions that carry it, once per session.
   const filters = {
     agent: new Map<string, number>(),
     channel: new Map<string, number>(),
@@ -590,42 +585,10 @@ export function buildUsageOverview(params: {
       overview.durationMs += usage.durationMs!;
       overview.durationCount++;
     }
-    const hours = sessionHours(usage, calendar);
-    if (usage.totalTokens > 0) {
-      if (hours.precise) {
-        overview.hasTimelineData = true;
-        for (let hour = 0; hour < 24; hour += 1) {
-          overview.hourTokens[hour]! += hours.tokens[hour]!;
-        }
-        for (let weekday = 0; weekday < 7; weekday += 1) {
-          overview.weekdayTokens[weekday]! += hours.weekdayTokens[weekday]!;
-        }
-      } else {
-        overview.hasTimelineData =
-          visitHours(session, calendar, false, (hour, weekday, share) => {
-            overview.hourTokens[hour]! += usage.totalTokens * share;
-            overview.weekdayTokens[weekday]! += usage.totalTokens * share;
-          }) || overview.hasTimelineData;
-      }
-    }
-    if (usage.messageCounts?.total) {
-      if (hours.messages) {
-        for (let hour = 0; hour < 24; hour += 1) {
-          overview.hourlyMessages[hour]! += hours.messages.total[hour]!;
-          overview.hourlyErrors[hour]! += hours.messages.errors[hour]!;
-        }
-      } else {
-        visitHours(session, calendar, false, (hour, _weekday, share) => {
-          overview.hourlyMessages[hour]! += usage.messageCounts!.total * share;
-          overview.hourlyErrors[hour]! += usage.messageCounts!.errors * share;
-        });
-      }
-    }
+    addOverviewHours(overview, session, calendar);
   }
   const totals = days.size ? accumulator.totalsForDays(days) : accumulator.totals;
   if (days.size) {
-    // Only the calendar ignores its own day selection. Already accumulated rows
-    // retain their totals and provider attribution without being processed twice.
     const accumulated = new Set(scoped);
     for (const session of queried.sessions) {
       if (!accumulated.has(session) && (!selected.size || selected.has(session.key))) {
@@ -654,5 +617,216 @@ export function buildUsageOverview(params: {
     totals,
     aggregates,
     overview,
+  };
+}
+
+function addOverviewHours(
+  overview: SessionsUsageOverview,
+  session: Pick<SessionUsageEntry, "usage" | "updatedAt">,
+  calendar: UsageCalendar,
+) {
+  const usage = session.usage;
+  if (!usage) {
+    return;
+  }
+  const hours = sessionHours(usage, calendar);
+  if (usage.totalTokens > 0) {
+    if (hours.precise) {
+      overview.hasTimelineData = true;
+      for (let hour = 0; hour < 24; hour += 1) {
+        overview.hourTokens[hour]! += hours.tokens[hour]!;
+      }
+      for (let weekday = 0; weekday < 7; weekday += 1) {
+        overview.weekdayTokens[weekday]! += hours.weekdayTokens[weekday]!;
+      }
+    } else {
+      overview.hasTimelineData =
+        visitHours(session, calendar, false, (hour, weekday, share) => {
+          overview.hourTokens[hour]! += usage.totalTokens * share;
+          overview.weekdayTokens[weekday]! += usage.totalTokens * share;
+        }) || overview.hasTimelineData;
+    }
+  }
+  if (usage.messageCounts?.total) {
+    if (hours.messages) {
+      for (let hour = 0; hour < 24; hour += 1) {
+        overview.hourlyMessages[hour]! += hours.messages.total[hour]!;
+        overview.hourlyErrors[hour]! += hours.messages.errors[hour]!;
+      }
+    } else {
+      visitHours(session, calendar, false, (hour, _weekday, share) => {
+        overview.hourlyMessages[hour]! += usage.messageCounts!.total * share;
+        overview.hourlyErrors[hour]! += usage.messageCounts!.errors * share;
+      });
+    }
+  }
+}
+
+export function buildSummedUsageOverview(params: {
+  usage: ReadonlyArray<NonNullable<SessionUsageEntry["usage"]>>;
+  attribution: SessionsUsageAggregates;
+  population: number;
+  tableTotals: SessionsUsageOverview["tableTotals"];
+  durationMs: number;
+  durationCount: number;
+  filterOptionCounts: UsageFilterOptionCounts;
+  pageKeys: readonly string[];
+  rows: SessionUsageEntry[];
+  matched?: {
+    usage: ReadonlyArray<NonNullable<SessionUsageEntry["usage"]>>;
+    attribution: SessionsUsageAggregates;
+    population: number;
+    tableTotals: SessionsUsageOverview["tableTotals"];
+    durationMs: number;
+    durationCount: number;
+  };
+  options: UsageOverviewOptions;
+  dayBucket: UsageDailyBucket;
+}): UsageOverviewSlice {
+  const { options } = params;
+  const calendar = createUsageCalendar(params.dayBucket);
+  const counts = params.filterOptionCounts;
+  const sortedKeys = (record: Record<string, number>) => Object.keys(record).toSorted();
+  const overview: SessionsUsageOverview = {
+    total: params.population,
+    unfilteredSessionCount: params.population,
+    selectedSessionCount: 0,
+    selectedRowCount: params.population,
+    selectedUsageComplete: undefined,
+    selectedRows: [],
+    tableSessionCount: params.population,
+    tableTotals: params.tableTotals,
+    offset: options.offset ?? 0,
+    limit: options.limit ?? USAGE_OVERVIEW_PAGE_SIZE,
+    queryWarnings: [],
+    hourTokens: Array.from({ length: 24 }, () => 0),
+    weekdayTokens: Array.from({ length: 7 }, () => 0),
+    hasTimelineData: false,
+    durationMs: params.durationMs,
+    durationCount: params.durationCount,
+    hourlyMessages: Array.from({ length: 24 }, () => 0),
+    hourlyErrors: Array.from({ length: 24 }, () => 0),
+    filterOptions: {
+      agent: sortedKeys(counts.agent),
+      channel: sortedKeys(counts.channel),
+      provider: sortedKeys(counts.provider),
+      model: sortedKeys(counts.model),
+      tool: sortedKeys(counts.tool),
+    },
+    filterOptionCounts: counts,
+  };
+  const accumulator = createUsageAggregateAccumulator();
+  for (const usage of params.usage) {
+    accumulator.addUsage(usage);
+    addOverviewHours(overview, { usage, updatedAt: undefined }, calendar);
+  }
+  accumulator.merge({ totals: createEmptyCostUsageTotals(), aggregates: params.attribution });
+  const aggregates = accumulator.finish();
+  overview.selectedSessionCount = aggregates.sessionCount ?? 0;
+  const { matched: matchedRows } = params;
+  if (options.selectedDays?.length && matchedRows && !options.selectedSessions?.length) {
+    const days = new Set(options.selectedDays);
+    const view: SessionsUsageOverview = {
+      ...overview,
+      total: matchedRows.population,
+      selectedRowCount: matchedRows.population,
+      tableSessionCount: matchedRows.population,
+      tableTotals: matchedRows.tableTotals,
+      hourTokens: Array.from({ length: 24 }, () => 0),
+      weekdayTokens: Array.from({ length: 7 }, () => 0),
+      hasTimelineData: false,
+      durationMs: matchedRows.durationMs,
+      durationCount: matchedRows.durationCount,
+      hourlyMessages: Array.from({ length: 24 }, () => 0),
+      hourlyErrors: Array.from({ length: 24 }, () => 0),
+    };
+    const scoped = createUsageAggregateAccumulator();
+    for (const usage of matchedRows.usage) {
+      scoped.addUsage(usage);
+      addOverviewHours(view, { usage, updatedAt: undefined }, calendar);
+    }
+    scoped.merge({ totals: createEmptyCostUsageTotals(), aggregates: matchedRows.attribution });
+    const totals = scoped.totalsForDays(days);
+    const matchedAggregates = scoped.finish();
+    view.selectedSessionCount = matchedAggregates.sessionCount ?? 0;
+    for (const creator of matchedAggregates.byCreator ?? []) {
+      creator.daily = creator.daily.filter((day) => days.has(day.date));
+      creator.totals = createEmptyCostUsageTotals();
+      for (const day of creator.daily) {
+        addCostUsageTotals(creator.totals, day);
+      }
+      creator.sessionCount = creator.sessionActivity.reduce(
+        (count, activity) =>
+          count + (activity.dates.some((day) => days.has(day)) ? activity.sessionCount : 0),
+        0,
+      );
+    }
+    const rowsByKey = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
+    return {
+      sessions: params.pageKeys.flatMap((key) => {
+        const row = rowsByKey.get(key);
+        return row ? [compactUsageOverviewSession(row, days)] : [];
+      }),
+      totals,
+      aggregates: {
+        ...matchedAggregates,
+        costDaily: aggregates.costDaily,
+        modelDaily: aggregates.modelDaily,
+      },
+      overview: view,
+    };
+  }
+  if (options.selectedDays?.length) {
+    const matched = buildUsageOverview({ rows: params.rows, options, dayBucket: params.dayBucket });
+    return {
+      ...matched,
+      aggregates: options.selectedSessions?.length
+        ? matched.aggregates
+        : {
+            ...matched.aggregates,
+            costDaily: aggregates.costDaily,
+            modelDaily: aggregates.modelDaily,
+          },
+      overview: {
+        ...matched.overview,
+        unfilteredSessionCount: params.population,
+        filterOptions: overview.filterOptions,
+        filterOptionCounts: counts,
+      },
+    };
+  }
+  const days = new Set<string>();
+  const rowsByKey = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
+  const sessions = params.pageKeys.flatMap((key) => {
+    const row = rowsByKey.get(key);
+    return row ? [compactUsageOverviewSession(row, days)] : [];
+  });
+  const selected = new Set(options.selectedSessions);
+  if (!selected.size) {
+    return { sessions, totals: accumulator.totals, aggregates, overview };
+  }
+  const scoped = buildUsageOverview({
+    rows: params.rows.filter((row) => selected.has(row.key)),
+    options,
+    dayBucket: params.dayBucket,
+  });
+  return {
+    sessions,
+    totals: scoped.totals,
+    aggregates: scoped.aggregates,
+    overview: {
+      ...overview,
+      selectedSessionCount: scoped.overview.selectedSessionCount,
+      selectedRowCount: scoped.overview.selectedRowCount,
+      selectedUsageComplete: scoped.overview.selectedUsageComplete,
+      selectedRows: scoped.overview.selectedRows,
+      hourTokens: scoped.overview.hourTokens,
+      weekdayTokens: scoped.overview.weekdayTokens,
+      hasTimelineData: scoped.overview.hasTimelineData,
+      durationMs: scoped.overview.durationMs,
+      durationCount: scoped.overview.durationCount,
+      hourlyMessages: scoped.overview.hourlyMessages,
+      hourlyErrors: scoped.overview.hourlyErrors,
+    },
   };
 }

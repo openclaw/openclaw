@@ -70,7 +70,6 @@ function completedStream(
 }
 async function drain(stream: AsyncIterable<unknown>) {
   for await (const _ of stream) {
-    /* drain */
   }
 }
 async function collect(run: () => Promise<void>) {
@@ -119,10 +118,10 @@ async function completeSuppressedReasoning(params: {
   sessionKey?: string;
   model?: string;
   suppressed?: boolean;
+  reasoning?: boolean;
 }) {
   const stopReason = params.stopReason ?? "stop";
   const message = makeAssistantMessageFixture({
-    // The host must attribute the observation to its admitted model, not wire metadata.
     provider: "wire-provider",
     model: "wire-model",
     stopReason,
@@ -147,6 +146,7 @@ async function completeSuppressedReasoning(params: {
     provider: "ollama",
     id: params.model ?? "qwen3:4b",
     baseUrl: "http://localhost:11434",
+    reasoning: params.reasoning ?? false,
   });
   const stream = await wrap(source, {
     ...(params.sessionId === null ? {} : { sessionId: params.sessionId ?? "session-1" }),
@@ -156,7 +156,6 @@ async function completeSuppressedReasoning(params: {
   })(model, { messages: [] });
   if (params.iterate) {
     for await (const _ of stream) {
-      // Consume the same terminal that result() observes below.
     }
   }
   expect(await stream.result()).toEqual(message);
@@ -243,7 +242,6 @@ describe("model diagnostic lifecycle", () => {
             yield { type: "error", reason: "error", error: message } as const;
           }
         },
-        // Iterator cases cannot obtain the response model from result().
         result: async () =>
           terminal === "result" ? message : makeAssistantMessageFixture({ stopReason }),
       });
@@ -579,7 +577,6 @@ describe("model diagnostic lifecycle", () => {
             : iterator.return!(
                 operation === "rejected return" ? Promise.reject(failure) : "closed",
               );
-        // Observe the rejected close before releasing the queued reads.
         const closed =
           operation === "return"
             ? expect(closing).resolves.toEqual({ done: true, value: "closed" })
@@ -983,6 +980,12 @@ describe("model diagnostic lifecycle", () => {
 });
 
 describe("suppressed reasoning diagnostics", () => {
+  it("does not report a configuration mismatch when a thinking model hides reasoning", async () => {
+    const warning = vi.spyOn(log, "warn").mockImplementation(() => {});
+    await completeSuppressedReasoning({ reasoning: true });
+    expect(warning).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => resetDiagnosticSessionStateForTest());
   afterEach(() => {
     resetDiagnosticSessionStateForTest();

@@ -29,10 +29,8 @@ export async function assertCurrentNodeGatewayPolicyAllowsDispatch(params: {
     ask: params.request.ask,
     host: "node",
   });
-  // A human grant may bypass ask/allowlist, but never a later deny. Auto-review
-  // additionally cannot stand in for a newly required human decision.
   if (current.hostSecurity === "deny") {
-    throw new Error("exec denied: host=node security=deny");
+    throw execHostShared.execDeniedError("exec denied: host=node security=deny");
   }
   if (params.authority === "human-approval") {
     return;

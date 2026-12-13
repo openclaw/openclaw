@@ -1,5 +1,6 @@
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
+import tls from "node:tls";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createPluginRuntimeMock,
@@ -9,8 +10,10 @@ import {
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
+import { PROXY_FIXTURE_CERTIFICATE, PROXY_FIXTURE_KEY } from "openclaw/plugin-sdk/test-env";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { ircPlugin } from "./channel.js";
 import { connectIrcClient, type IrcClientOptions } from "./client.js";
 import { onIrcTestLine, startIrcTestServer as startServer } from "./irc-server.test-support.js";
@@ -564,6 +567,76 @@ describe("irc client liveness", () => {
       expect(peer.client.isReady()).toBe(false);
     },
   );
+});
+
+describe("irc client TLS record error", () => {
+  let originalCertificates: string[];
+  beforeEach(() => {
+    originalCertificates = tls.getCACertificates("default");
+    tls.setDefaultCACertificates([...originalCertificates, PROXY_FIXTURE_CERTIFICATE]);
+  });
+  afterEach(() => {
+    tls.setDefaultCACertificates(originalCertificates);
+  });
+
+  // A TCP relay in front of a TLS IRC server; it forwards ciphertext and holds no TLS key.
+  async function startTlsIrcServerBehindRelay() {
+    const sockets = new Set<net.Socket>();
+    const track = (socket: net.Socket) => {
+      sockets.add(socket);
+      socket.on("error", () => {});
+    };
+    const ircServer = tls.createServer(
+      { key: PROXY_FIXTURE_KEY, cert: PROXY_FIXTURE_CERTIFICATE },
+      (socket) => {
+        track(socket);
+        socket.setEncoding("utf8");
+        onIrcTestLine(socket, (line) => {
+          if (line.startsWith("USER ")) {
+            socket.write(":server 001 bot :welcome\r\n");
+          }
+        });
+      },
+    );
+    const ircPort = await listenOnLoopback(ircServer);
+    const clientSide = createDeferred<net.Socket>();
+    const relay = net.createServer((socket) => {
+      const serverSide = net.connect({ host: "127.0.0.1", port: ircPort });
+      track(socket);
+      track(serverSide);
+      socket.pipe(serverSide).pipe(socket);
+      clientSide.resolve(socket);
+    });
+    const port = await listenOnLoopback(relay);
+    onTestFinished(() => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      relay.close();
+      ircServer.close();
+    });
+    return { port, clientSide: clientSide.promise };
+  }
+
+  it("drops a registered connection when a record fails authentication", async ({ signal }) => {
+    const relay = await startTlsIrcServerBehindRelay();
+    const onError = vi.fn();
+    const disconnected = createDeferred<void>();
+    const onDisconnect = vi.fn(() => disconnected.resolve());
+    const client = await connectTestClient(relay, { tls: true, onError, onDisconnect });
+    expect(client.isReady()).toBe(true);
+
+    // Well-formed application-data header whose body is not ciphertext under the session key.
+    const clientSide = await relay.clientSide;
+    clientSide.write(
+      Buffer.concat([Buffer.from([0x17, 0x03, 0x03, 0x00, 0x20]), Buffer.alloc(32, "A")]),
+    );
+
+    await withinTest(disconnected.promise, signal);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+    expect(client.isReady()).toBe(false);
+  });
 });
 
 describe("irc client inbound CTCP", () => {

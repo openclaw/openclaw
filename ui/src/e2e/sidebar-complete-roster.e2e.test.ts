@@ -345,7 +345,6 @@ suite.define(() => {
               await releaseChildren();
               await page.clock.resume();
               await saved().waitFor();
-              await revealSidebarTarget(viewport, toggle);
               const now = fixture.sidebarListInput.now + 1000;
               const renamed = {
                 ...fixture.sidebarListInput.rows[1]!,
