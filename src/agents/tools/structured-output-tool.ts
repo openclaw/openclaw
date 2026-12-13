@@ -87,7 +87,9 @@ export function createStructuredOutputTool(params: {
               if (decoded.ok) {
                 validation = decoded;
               }
-            } catch {}
+            } catch {
+              // Keep the original validation error when the string is not JSON.
+            }
           }
         } catch (error) {
           throw new ToolInputError(

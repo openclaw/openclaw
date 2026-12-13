@@ -81,6 +81,36 @@ describe("structured_output", () => {
     expect(peek(runId)).toEqual(frozen);
   });
 
+  it.each([
+    ["direct object", { summary: "longer than ten characters" }],
+    ["JSON-encoded object", JSON.stringify({ summary: "longer than ten characters" })],
+  ])("reports the field-level maxLength error for a %s result", async (_kind, result) => {
+    const schema = {
+      type: "object",
+      properties: { summary: { type: "string", maxLength: 10 } },
+      required: ["summary"],
+    };
+    const { submit } = makeTool({ schema });
+    const expected = "summary: must not have more than 10 characters";
+    await expect(submit(result)).rejects.toThrow(expected);
+    const retry = await submit(result);
+    expectRejected(retry);
+    expect(retry.details).toMatchObject({ schemaError: expected });
+  });
+
+  it("keeps the root type error for a malformed string result", async () => {
+    const schema = {
+      type: "object",
+      properties: { summary: { type: "string", maxLength: 10 } },
+      required: ["summary"],
+    };
+    const { submit } = makeTool({ schema });
+    await expect(submit("not JSON")).rejects.toThrow("<root>: must be object");
+    const retry = await submit("not JSON");
+    expectRejected(retry);
+    expect(retry.details).toMatchObject({ schemaError: "<root>: must be object" });
+  });
+
   it.each([{ result: ["one", "two"] }, { result: '["one","two"]' }])(
     "accepts arrays (%j)",
     async ({ result }) => {
