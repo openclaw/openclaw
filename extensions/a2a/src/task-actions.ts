@@ -1,9 +1,8 @@
-import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
 import { jsonResult, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import { captureChannelReadAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { z } from "zod";
-import { requestA2aPeer, resolveA2aOutboundPeer, sendA2aChannelText } from "./outbound.js";
+import { requestA2aPeer, resolveA2aOutboundPeer } from "./outbound.js";
 import { extractA2aMessageText } from "./protocol.js";
 import { a2aPeerScope, getTaskReceipt, pruneTaskReceipts } from "./task-receipts.js";
 
@@ -42,37 +41,6 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     readStringParam(ctx.params, "to") ?? readStringParam(ctx.params, "target", { required: true });
   if (!to) {
     throw new Error("A2A peer target is required");
-  }
-  if (ctx.action === "send") {
-    if (readBooleanParam(ctx.params, "bestEffort") === false) {
-      throw new Error(
-        "A2A native send does not support required durable delivery (bestEffort: false).",
-      );
-    }
-    const text = readStringParam(ctx.params, "message", { required: true, trim: false });
-    if (!text.trim()) {
-      throw new Error("A2A task text is required");
-    }
-    if (ctx.dryRun) {
-      resolveA2aOutboundPeer({ cfg: ctx.cfg, accountId: ctx.accountId, to });
-      return jsonResult({ to, dryRun: true, readAvailable: false });
-    }
-    const sent = await sendA2aChannelText({
-      cfg: ctx.cfg,
-      accountId: ctx.accountId,
-      to,
-      text,
-      receiptSource: sourceKey(ctx),
-      assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
-    });
-    return jsonResult({
-      ok: true,
-      to: sent.to,
-      messageId: sent.messageId,
-      taskId: sent.taskId,
-      contextId: sent.contextId,
-      readAvailable: sent.readAvailable,
-    });
   }
   if (ctx.action !== "read") {
     throw new Error(`Unsupported A2A action: ${ctx.action}`);

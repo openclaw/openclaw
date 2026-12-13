@@ -23,8 +23,21 @@ export const a2aMessageActions: ChannelMessageActionAdapter = {
   writeAuthorityActions: ["send"],
   // Receipts and reads must share the Gateway owner, including worker tools.
   resolveExecutionMode: () => "gateway",
-  supportsAction: ({ action }) => action === "send" || action === "read",
+  // Send must use core delivery so message_sending policy gates peer I/O.
+  supportsAction: ({ action }) => action === "read",
+  prepareSendPayload: ({ payload }) => payload,
+  forwardMessageActionSource: true,
+  projectSendResult: (result) => ({
+    ok: true,
+    messageId: result.messageId,
+    taskId: result.meta?.taskId,
+    contextId: result.meta?.contextId,
+    readAvailable: result.meta?.readAvailable === true,
+  }),
   handleAction: async (ctx) => {
+    if (ctx.action !== "read") {
+      throw new Error(`Unsupported A2A action: ${ctx.action}`);
+    }
     const { handleA2aTaskAction } = await import("./task-actions.js");
     return await handleA2aTaskAction(ctx);
   },

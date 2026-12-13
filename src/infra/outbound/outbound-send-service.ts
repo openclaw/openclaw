@@ -303,6 +303,15 @@ export async function executeSendAction(params: SendActionParams): Promise<{
       ? materializeMessagePresentationFallback({ payload: corePayload, text: params.message })
       : params.message;
   const deliveredPayloads: NormalizedOutboundPayload[] = [];
+  const { agentId, sessionKey, sessionId } = {
+    agentId: params.ctx.agentId,
+    sessionKey: params.ctx.input.sessionKey,
+    sessionId: params.ctx.input.sessionId,
+  };
+  const messageActionSource =
+    channelPlugin.actions?.forwardMessageActionSource && agentId && sessionKey && sessionId
+      ? { agentId, sessionKey, sessionId }
+      : undefined;
   const result = await sendMessage({
     cfg: params.ctx.cfg,
     to: params.to,
@@ -310,7 +319,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     ...(corePayload ? { payloads: [corePayload] } : {}),
     agentId: params.ctx.agentId,
     requesterSessionKey: params.ctx.input.sessionKey,
-    session: producerSession,
+    session: messageActionSource ? { ...producerSession, messageActionSource } : producerSession,
     mediaUrl: params.mediaUrl || undefined,
     mediaUrls: params.mediaUrls,
     buffer: params.buffer,
@@ -370,9 +379,14 @@ export async function executeSendAction(params: SendActionParams): Promise<{
           .join("\n")
       : "";
 
+  const projected =
+    result.deliveryStatus === "sent" && result.result
+      ? channelPlugin.actions?.projectSendResult?.(result.result)
+      : undefined;
   return {
     handledBy: "core",
-    payload: result,
+    // Core status and routing fields remain authoritative over provider projection.
+    payload: projected ? { ...projected, ...result } : result,
     ...(deliveredText ? { deliveredText } : {}),
     deliveredPayloads,
     sendResult: result,

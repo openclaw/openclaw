@@ -894,6 +894,10 @@ export type ChannelMessageActionAdapter = {
     result: unknown;
     send: ChannelToolSend;
   }) => ChannelToolSend | null;
+  /** @internal Forward the host-resolved message-action source to the send adapter. */
+  forwardMessageActionSource?: boolean;
+  /** Add provider-specific fields to a confirmed core send's message-tool result. */
+  projectSendResult?: (result: MessageReceiptSourceResult) => Record<string, unknown>;
   /**
    * Translate generic `message(action=send)` arguments into the payload core
    * should persist, retry, recover, and ack. Return null to keep the legacy

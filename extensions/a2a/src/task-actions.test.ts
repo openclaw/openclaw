@@ -1,11 +1,38 @@
+import { jsonResult, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as fetchRuntime from "openclaw/plugin-sdk/fetch-runtime";
 import { mockPinnedHostnameResolution } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { a2aChannelPlugin } from "./channel.js";
 import { describeMessageTool } from "./message-actions.js";
-import { clearA2aTaskReadReceipts, handleA2aTaskAction } from "./task-actions.js";
+import { clearA2aTaskReadReceipts, handleA2aTaskAction as handleRead } from "./task-actions.js";
 import type { A2aCoreConfig } from "./types.js";
+
+// Exercise the actual channel adapter for receipt fixtures; the host suite exercises
+// message-tool delivery and policy hooks before reaching this adapter.
+async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
+  if (ctx.action !== "send") {
+    return handleRead(ctx);
+  }
+  const send = a2aChannelPlugin.message?.send?.text;
+  if (!send) {
+    throw new Error("A2A text adapter unavailable");
+  }
+  const source =
+    ctx.agentId && ctx.sessionKey && ctx.sessionId
+      ? { agentId: ctx.agentId, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId }
+      : undefined;
+  const result = await send({
+    cfg: ctx.cfg,
+    accountId: ctx.accountId,
+    to: readStringParam(ctx.params, "to", { required: true }),
+    text: readStringParam(ctx.params, "message", { required: true, trim: false }),
+    messageActionSource: source,
+    assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
+  });
+  return jsonResult({ ok: true, messageId: result.messageId, ...result.meta });
+}
 
 function requestBodyText(body: unknown): string {
   if (typeof body !== "string") {
@@ -128,40 +155,6 @@ describe("A2A source-bound task reads", () => {
     ).toEqual([]);
   });
 
-  it.each([
-    { bestEffort: false },
-    { bestEffort: "false" },
-    { best_effort: false },
-  ])("refuses required delivery before sending or minting a receipt: %j", async (params) => {
-    const f = fixture();
-    await expect(
-      handleA2aTaskAction({ ...f.context, params: { ...f.context.params, ...params } }),
-    ).rejects.toThrow("does not support required durable delivery");
-    expect(f.fetchMock).not.toHaveBeenCalled();
-    await expect(f.read()).rejects.toThrow("SendMessage receipt");
-    expect(f.fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("allows explicitly best-effort sends", async () => {
-    const f = fixture();
-    const result = await handleA2aTaskAction({
-      ...f.context,
-      params: { ...f.context.params, bestEffort: true },
-    });
-    expect(result.details).toMatchObject({ ok: true, readAvailable: true });
-    expect(f.fetchMock).toHaveBeenCalledOnce();
-  });
-
-  it("does not send or mint a read receipt for a dry run", async () => {
-    const f = fixture();
-    expect((await handleA2aTaskAction({ ...f.context, dryRun: true })).details).toMatchObject({
-      dryRun: true,
-      readAvailable: false,
-    });
-    await expect(f.read()).rejects.toThrow("SendMessage receipt");
-    expect(f.fetchMock).not.toHaveBeenCalled();
-  });
-
   it("preserves a legacy send without granting reads when the RPC correlation is missing", async () => {
     const f = fixture();
     f.fetchMock.mockImplementationOnce(
@@ -240,9 +233,6 @@ describe("A2A source-bound task reads", () => {
       });
     });
     expect((await f.read(" task-1 ")).details).toMatchObject({ taskId: " task-1 " });
-    await expect(
-      handleA2aTaskAction({ ...f.context, params: { to: "alpha", message: "  \n" } }),
-    ).rejects.toThrow();
   });
 
   it.each(["", " ", "unknown", "  UNKNOWN ", "skipped", "suppressed"])(

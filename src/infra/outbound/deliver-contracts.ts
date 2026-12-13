@@ -187,6 +187,8 @@ export type ChannelHandlerParams = OutboundChannelContext & {
   agentId?: string;
   /** Originating runtime session; never replaced by the delivery policy session. */
   sessionKey?: string;
+  /** @internal Host-resolved originating message-action identity. */
+  messageActionSource?: OutboundSessionContext["messageActionSource"];
   replyToId?: string | null;
   replyToMode?: ReplyToMode;
   onPlatformSendStart?: (route: PlatformSendRoute) => Promise<void>;

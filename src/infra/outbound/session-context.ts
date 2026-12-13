@@ -8,6 +8,8 @@ import { parseSessionDeliveryRoute } from "../../routing/session-key.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 
 export type OutboundSessionContext = {
+  /** Host-resolved identity for a message action; never supplied in the message payload. */
+  messageActionSource?: { agentId: string; sessionKey: string; sessionId: string };
   /**
    * Canonical session key used for internal hook dispatch.
    *

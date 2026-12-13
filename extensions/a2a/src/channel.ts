@@ -148,10 +148,22 @@ const a2aChannelMessageAdapter = defineChannelMessageAdapter({
         accountId: ctx.accountId,
         to: ctx.to,
         text: ctx.text,
+        receiptSource: ctx.messageActionSource
+          ? JSON.stringify([
+              ctx.messageActionSource.agentId,
+              ctx.messageActionSource.sessionKey,
+              ctx.messageActionSource.sessionId,
+            ])
+          : undefined,
         assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
       });
       return {
         messageId: result.messageId,
+        meta: {
+          taskId: result.taskId,
+          contextId: result.contextId,
+          readAvailable: result.readAvailable,
+        },
         receipt: createMessageReceiptFromOutboundResults({
           results: [{ channel: A2A_CHANNEL_ID, messageId: result.messageId }],
           kind: "text",

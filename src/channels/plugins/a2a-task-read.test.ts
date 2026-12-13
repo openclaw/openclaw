@@ -2,6 +2,10 @@ import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { runMessageAction } from "../../infra/outbound/message-action-runner.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
 import { revokePluginRecord } from "../../plugins/registry-lifecycle.js";
 import { createPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -26,6 +30,7 @@ const { a2aChannelPlugin } = await loadBundledPluginFacade<{ a2aChannelPlugin: C
 let fixtureId = 0;
 
 afterEach(() => {
+  resetGlobalHookRunner();
   resetPluginRuntimeStateForTest();
   vi.restoreAllMocks();
 });
@@ -41,9 +46,8 @@ function fixture(taskIdOverride?: string) {
   });
   const record = createPluginRecord({ id: "a2a", origin: "bundled" });
   owner.registry.plugins.push(record);
-  owner
-    .createApi(record, { config: {}, registrationMode: "full" })
-    .registerChannel({ plugin: a2aChannelPlugin });
+  const api = owner.createApi(record, { config: {}, registrationMode: "full" });
+  api.registerChannel({ plugin: a2aChannelPlugin });
   setActivePluginRegistry(owner.registry);
   let contextId = `fixture-context-${sequence}`;
   let state = "TASK_STATE_WORKING";
@@ -119,10 +123,50 @@ function fixture(taskIdOverride?: string) {
     readContext,
     record,
     registry: owner.registry,
+    addSendingHook: (
+      handler: (event: { content: string }) => { cancel?: boolean; content?: string },
+    ) => {
+      api.on("message_sending", handler);
+      initializeGlobalHookRunner(owner.registry);
+    },
     fetch,
     methods,
     complete: () => {
       state = "TASK_STATE_COMPLETED";
+    },
+  };
+}
+
+async function sendThroughCore(ctx: ChannelMessageActionContext) {
+  const result = await runMessageAction({
+    cfg: ctx.cfg,
+    action: "send",
+    params: { ...ctx.params, channel: "a2a", target: ctx.params.to },
+    agentId: ctx.agentId ?? undefined,
+    sessionKey: ctx.sessionKey ?? undefined,
+    sessionId: ctx.sessionId ?? undefined,
+    defaultAccountId: ctx.accountId ?? undefined,
+    gatewayOwnedDelivery: true,
+    skipQueue: true,
+    dryRun: ctx.dryRun,
+    messageActionAuthorization: {
+      requesterAccountId: ctx.requesterAccountId ?? undefined,
+      toolContext: ctx.toolContext,
+    },
+    assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
+  });
+  if (result.kind !== "send") {
+    throw new Error("expected a send result");
+  }
+  const payload = result.payload as {
+    deliveryStatus?: string;
+    result?: { messageId?: string; meta?: Record<string, unknown> };
+  };
+  return {
+    result,
+    details: {
+      ...payload.result?.meta,
+      messageId: payload.result?.messageId,
     },
   };
 }
@@ -236,7 +280,7 @@ describe("A2A task reads through real host action admission", () => {
         };
         const send = { ...f.context, cfg };
         const read = { ...f.readContext, cfg };
-        await expect(dispatchChannelMessageAction(send)).resolves.toMatchObject({
+        await expect(sendThroughCore(send)).resolves.toMatchObject({
           details: { readAvailable: true },
         });
         await expect(dispatchChannelMessageAction(read)).resolves.toMatchObject({
@@ -256,7 +300,7 @@ describe("A2A task reads through real host action admission", () => {
             .every((request) => request.historyLength === 0),
         ).toBe(true);
         await expect(
-          dispatchChannelMessageAction({ ...send, sessionKey: "agent:main:other" }),
+          sendThroughCore({ ...send, sessionKey: "agent:main:other" }),
         ).resolves.toMatchObject({ details: { readAvailable: false } });
         await expect(dispatchChannelMessageAction(read)).rejects.toThrow("exact agent/session");
         expect(requests.map((request) => request.method)).toEqual([
@@ -313,26 +357,101 @@ describe("A2A task reads through real host action admission", () => {
 
       expect(result).toMatchObject({
         kind: "send",
-        handledBy: "plugin",
-        payload: { ok: true, taskId, readAvailable: taskId.length > 0 },
+        handledBy: "core",
+        payload: {
+          taskId,
+          readAvailable: taskId.length > 0,
+          result: { meta: { taskId, readAvailable: taskId.length > 0 } },
+        },
       });
       if (result.kind !== "send") {
         throw new Error("expected a send result");
       }
-      const payload = result.payload as { messageId: string; taskId: string };
+      const payload = result.payload as { result: { messageId: string; meta: { taskId: string } } };
       const request = JSON.parse(requestBodyText(f.fetch.mock.calls[0]?.[1]?.body)) as {
         params: { message: { messageId: string } };
       };
-      expect(payload.messageId).toBe(
+      expect(payload.result.messageId).toBe(
         taskId === "peer-task" ? taskId : request.params.message.messageId,
       );
       expect(f.methods).toEqual(["SendMessage"]);
     },
   );
 
+  it("does not expose a native send handler that bypasses core delivery", async () => {
+    const f = fixture();
+    await expect(dispatchChannelMessageAction(f.context)).resolves.toBeNull();
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
+  it("refuses required delivery before peer I/O", async () => {
+    const f = fixture();
+    await expect(
+      sendThroughCore({
+        ...f.context,
+        params: { ...f.context.params, bestEffort: false },
+      }),
+    ).rejects.toThrow(/durable|reconciliation/i);
+    expect(f.fetch).not.toHaveBeenCalled();
+    await expect(dispatchChannelMessageAction(f.readContext)).rejects.toThrow(
+      "SendMessage receipt",
+    );
+  });
+
+  it("does not mint a receipt for a dry run or a receiptless sender", async () => {
+    const f = fixture();
+    const dry = await sendThroughCore({ ...f.context, dryRun: true });
+    expect(dry.result.payload).toMatchObject({ dryRun: true });
+    expect(f.fetch).not.toHaveBeenCalled();
+    const sent = await sendThroughCore({ ...f.context, sessionId: undefined });
+    expect(sent.details).toMatchObject({ readAvailable: false });
+    await expect(dispatchChannelMessageAction(f.readContext)).rejects.toThrow(
+      "SendMessage receipt",
+    );
+    expect(f.methods).toEqual(["SendMessage"]);
+  });
+
+  it("honors message_sending cancellation before A2A I/O and does not grant a receipt", async () => {
+    const f = fixture();
+    const hook = vi.fn(() => ({ cancel: true }));
+    f.addSendingHook(hook);
+    const sent = await sendThroughCore(f.context);
+    expect(hook).toHaveBeenCalledOnce();
+    expect(sent.result.payload).toMatchObject({
+      deliveryStatus: "suppressed",
+      suppressionReason: "cancelled_by_message_sending_hook",
+    });
+    expect(f.fetch).not.toHaveBeenCalled();
+    await expect(dispatchChannelMessageAction(f.readContext)).rejects.toThrow(
+      "SendMessage receipt",
+    );
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
+  it("sends only the hook-rewritten text and grants the originating session a receipt", async () => {
+    const f = fixture();
+    const hook = vi.fn(() => ({ content: "Redacted request" }));
+    f.addSendingHook(hook);
+    const sent = await sendThroughCore(f.context);
+    expect(hook).toHaveBeenCalledOnce();
+    expect(sent.details).toMatchObject({ readAvailable: true });
+    expect(f.fetch).toHaveBeenCalledOnce();
+    const rpc = JSON.parse(requestBodyText(f.fetch.mock.calls[0]?.[1]?.body)) as {
+      params: { message: { parts: { text: string }[] } };
+    };
+    expect(rpc.params.message.parts).toEqual([{ text: "Redacted request" }]);
+    await expect(dispatchChannelMessageAction(f.readContext)).resolves.toMatchObject({
+      details: { state: "working" },
+    });
+    await expect(
+      dispatchChannelMessageAction({ ...f.readContext, sessionId: "different-session" }),
+    ).rejects.toThrow("exact agent/session");
+    expect(f.methods).toEqual(["SendMessage", "GetTask"]);
+  });
+
   it("allows the originating cross-channel session, not a guessed task ID in another session", async () => {
     const f = fixture();
-    await expect(dispatchChannelMessageAction(f.context)).resolves.toMatchObject({
+    await expect(sendThroughCore(f.context)).resolves.toMatchObject({
       details: { readAvailable: true },
     });
     await expect(dispatchChannelMessageAction(f.readContext)).resolves.toMatchObject({
@@ -369,7 +488,7 @@ describe("A2A task reads through real host action admission", () => {
     { params: { to: "other" } },
   ])("denies another source or configured peer through host admission: %j", async (overrides) => {
     const f = fixture();
-    await dispatchChannelMessageAction(f.context);
+    await sendThroughCore(f.context);
     f.fetch.mockClear();
     await expect(
       dispatchChannelMessageAction({
@@ -383,7 +502,7 @@ describe("A2A task reads through real host action admission", () => {
 
   it("refuses a read after the admitting plugin is revoked while provider I/O is pending", async () => {
     const f = fixture();
-    await dispatchChannelMessageAction(f.context);
+    await sendThroughCore(f.context);
     const started = createDeferred();
     const release = createDeferred();
     const original = f.fetch.getMockImplementation()!;
@@ -403,7 +522,7 @@ describe("A2A task reads through real host action admission", () => {
 
   it("keeps a timed-out read on the original task without sending another message", async () => {
     const f = fixture();
-    await dispatchChannelMessageAction(f.context);
+    await sendThroughCore(f.context);
     f.fetch.mockRejectedValueOnce(new DOMException("Synthetic read timeout", "TimeoutError"));
     await expect(dispatchChannelMessageAction(f.readContext)).rejects.toThrow(
       "Synthetic read timeout",
@@ -429,7 +548,7 @@ describe("A2A task reads through real host action admission", () => {
 
   it("rejects an unknown peer or task before any I/O without falling back to send", async () => {
     const f = fixture();
-    await dispatchChannelMessageAction(f.context);
+    await sendThroughCore(f.context);
     f.fetch.mockClear();
     for (const params of [
       { to: "unknown-peer", messageId: f.readContext.params.messageId },
