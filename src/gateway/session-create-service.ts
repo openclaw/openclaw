@@ -35,6 +35,7 @@ import {
   isIncognitoSessionKey,
   normalizeAgentId,
   parseAgentSessionKey,
+  parseSessionDeliveryRoute,
   resolveAgentIdFromSessionKey,
 } from "../routing/session-key.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
@@ -50,6 +51,8 @@ import {
   createSessionAccessProgramValidation,
   refreshSessionPatchQueuedSelection,
 } from "./server-methods/sessions-patch-model-selection.js";
+import { resolveProtectedSessionVisibilityError } from "./server-methods/sessions-shared.js";
+import { findBackgroundableTurn } from "./session-background-turn.js";
 import { resolveActiveParentSessionCreate } from "./session-create-active-parent.js";
 import {
   completeGatewaySessionCreation,
@@ -470,6 +473,23 @@ async function createGatewaySessionInScope(
       ) {
         return invalidSessionRequest(MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
       }
+      if (
+        params.movedRunId &&
+        (!findBackgroundableTurn(
+          params.cfg,
+          canonicalParentSessionKey,
+          params.movedRunId,
+          currentParentEntry.sessionId,
+        ) ||
+          resolveProtectedSessionVisibilityError(params.cfg, canonicalParentSessionKey, "snooze") ||
+          currentParentEntry.createdVia === "channel" ||
+          currentParentEntry.delivery?.kind === "external" ||
+          parseSessionDeliveryRoute(canonicalParentSessionKey) ||
+          currentParentEntry.spawnedBy ||
+          currentParentEntry.completionOwnerSessionKey)
+      ) {
+        return invalidSessionRequest("This chat can’t move a workflow to the background.");
+      }
       const activeParent = resolveActiveParentSessionCreate(params, {
         storePath: parentSessionTarget.storePath,
         sessionKey: canonicalParentSessionKey,
@@ -676,6 +696,14 @@ async function createGatewaySessionInScope(
         );
         if (targetError) {
           return targetError;
+        }
+        if (
+          params.movedRunId &&
+          (existingEntry || target.agentId !== parentSessionTarget?.agentId)
+        ) {
+          return invalidSessionRequest(
+            "A background workflow needs a new chat with the same agent.",
+          );
         }
         const freshSessionError = validateFreshSessionConstraints({
           params,

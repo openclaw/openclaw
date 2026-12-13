@@ -1,0 +1,104 @@
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { loadSubagentRegistryFromSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
+import { getSubagentRunByRunId } from "../../agents/subagents/registry/subagent-registry.js";
+import { resetSubagentRegistryForTests } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import {
+  loadSessionEntry,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { consumeRunSkillUsage, recordRunSkillUsage } from "../../skills/runtime/run-usage.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { registerBackgroundTurn } from "../session-background-turn.js";
+
+const fault = useSqliteWorkerFault([
+  ...["backgroundTurn", "movedRunId"].map((field) => ({
+    name: "reject_marker",
+    match: /^(?:update|insert into) session_nodes\b/u,
+    sql: `CREATE TEMP TRIGGER reject_marker BEFORE UPDATE ON main.session_nodes
+      WHEN json_extract(NEW.entry_json, '$.${field}') IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'marker rejected'); END`,
+  })),
+  {
+    name: "reject_registration",
+    match: /^insert into subagent_runs\b/u,
+    sql: `CREATE TEMP TRIGGER reject_registration BEFORE INSERT ON main.subagent_runs
+      BEGIN SELECT RAISE(ABORT, 'registration rejected'); END`,
+  },
+]);
+
+const runId = "run-workflow";
+afterEach(async () => {
+  clearAgentRunContext(runId);
+  consumeRunSkillUsage(runId);
+  await resetSubagentRegistryForTests({ persist: false });
+});
+
+it.each([
+  ["source", 0],
+  ["copy", 1],
+  ["registry", 2],
+  ["success", -1],
+] as const)("keeps the saved handoff consistent (%s)", async (_stage, index) => {
+  await withOpenClawTestState({}, async (state) => {
+    const agentId = "main";
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    const cfg = { session: { store: storePath } };
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = "agent:main:dashboard:source";
+    const key = "agent:main:dashboard:copy";
+    const source = { sessionId: "source", updatedAt: 1 };
+    const entry = {
+      sessionId: "copy",
+      updatedAt: 2,
+      forkSource: { sessionKey, sessionId: source.sessionId },
+    };
+    await upsertSessionEntryCore({ agentId, storePath, sessionKey }, source);
+    await upsertSessionEntryCore({ agentId, storePath, sessionKey: key }, entry);
+    registerAgentRunContext(runId, { sessionKey, projectSessionActive: true });
+    recordRunSkillUsage({
+      runId,
+      name: "stock",
+      source: "workspace",
+      activation: "read",
+      workflow: true,
+    });
+    if (index >= 0) {
+      fault.enable(index);
+    }
+    const saved = registerBackgroundTurn({
+      cfg,
+      turn: { sessionKey, runId, skillName: "stock" },
+      copy: { agentId, key, entry, storePath, isNew: true },
+      assertCurrent: () => {},
+    });
+    const active = index < 0;
+    if (active) {
+      await saved;
+    } else {
+      await expect(saved).rejects.toThrow(/rejected/);
+    }
+    const read = (chat: string) =>
+      loadSessionEntry({ agentId, storePath, sessionKey: chat, readConsistency: "latest" });
+    const original = read(sessionKey);
+    const copy = read(key);
+    expect(original?.sessionId).toBe(source.sessionId);
+    expect(copy?.forkSource).toEqual(entry.forkSource);
+    expect({
+      registry: loadSubagentRegistryFromSqlite().get(runId)?.requesterSessionKey,
+      resident: getSubagentRunByRunId(runId)?.requesterSessionKey,
+      owner: original?.spawnedBy,
+      sourceRun: original?.backgroundTurn?.runId,
+      copyRun: copy?.movedRunId,
+    }).toStrictEqual({
+      registry: active ? key : undefined,
+      resident: active ? key : undefined,
+      owner: active ? key : undefined,
+      sourceRun: active ? runId : undefined,
+      copyRun: active ? runId : undefined,
+    });
+  });
+});

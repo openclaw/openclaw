@@ -27,9 +27,11 @@ import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSameSubagentTask } from "./subagent-run-generation.js";
 import {
   getSubagentSessionRuntimeMs,
   getSubagentSessionStartedAt,
+  isSubagentRunPausedForContinuation,
   resolveSubagentSessionStatus,
 } from "./subagent-session-metrics.js";
 import { resolveCompletionFromSessionEntry } from "./subagent-session-reconciliation.js";
@@ -190,6 +192,17 @@ export async function persistSubagentSessionTiming(
     }
 
     next.status = status;
+    const moved = sessionEntry.backgroundTurn;
+    if (
+      status &&
+      endedAt !== undefined &&
+      moved &&
+      moved.endedAt === undefined &&
+      isSameSubagentTask(entry, moved) &&
+      !isSubagentRunPausedForContinuation(entry)
+    ) {
+      next.backgroundTurn = { ...moved, endedAt };
+    }
     if (status && next.lifecycleRunId === entry.runId) {
       next.lifecycleRunId = undefined;
       next.lastRunId = entry.runId;

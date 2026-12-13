@@ -4,9 +4,6 @@ import { en } from "./en.ts";
 
 const catalog = {
   chat: {
-    view: {
-      workingDetails: "Agent is working. View details",
-    },
     composer: {
       textOnlySuggestions: "Suggestions are text only.",
       composerInput: "Chat composer",
@@ -402,27 +399,6 @@ const catalog = {
       keep: "Keep in this tab",
       unavailable:
         "The private draft could not be opened. It remains in this tab; try Review private draft again.",
-    },
-    progressLabels: {
-      shelling: "Shelling",
-      scuttling: "Scuttling",
-      clawing: "Clawing",
-      pinching: "Pinching",
-      molting: "Molting",
-      bubbling: "Bubbling",
-      tiding: "Tiding",
-      reefing: "Reefing",
-      cracking: "Cracking",
-      sifting: "Sifting",
-      brining: "Brining",
-      nautiling: "Nautiling",
-      krilling: "Krilling",
-      barnacling: "Barnacling",
-      lobstering: "Lobstering",
-      tidepooling: "Tidepooling",
-      pearling: "Pearling",
-      snapping: "Snapping",
-      surfacing: "Surfacing",
     },
   },
 } satisfies TranslationMap;

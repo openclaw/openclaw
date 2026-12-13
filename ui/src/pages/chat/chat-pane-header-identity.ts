@@ -53,9 +53,16 @@ export function resolveChatPaneParentSession(
   sessions: readonly GatewaySessionRow[],
 ) {
   const parentKey = resolveUiSessionNavigationParentKey(session);
-  if (!parentKey || (session && areUiSessionKeysEquivalent(parentKey, session.key))) {
+  if (!session || !parentKey || areUiSessionKeysEquivalent(parentKey, session.key)) {
     return null;
   }
   const parent = sessions.find((row) => areUiSessionKeysEquivalent(row.key, parentKey));
-  return parent ? { key: parent.key, title: resolveSessionDisplayName(parent.key, parent) } : null;
+  if (
+    !parent ||
+    areUiSessionKeysEquivalent(parent.parentSessionKey, session.key) ||
+    areUiSessionKeysEquivalent(parent.spawnedBy, session.key)
+  ) {
+    return null;
+  }
+  return { key: parent.key, title: resolveSessionDisplayName(parent.key, parent) };
 }

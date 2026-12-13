@@ -79,6 +79,7 @@ export function materializeSkillLibrarySelection(
       // Untrusted frontmatter can constrain executable eligibility, but cannot claim global credentials/config.
       metadata: {
         skillKey: name,
+        kind: metadata?.kind,
         os: metadata?.os,
         requires: metadata?.requires,
       },

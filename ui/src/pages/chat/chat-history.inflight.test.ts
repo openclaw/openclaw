@@ -162,6 +162,36 @@ it("restores cleared activity alongside an owned run's current text", async () =
   });
 });
 
+it("keeps a workflow skill's move offer through a reload", async () => {
+  const chatRunState = createChatRunState();
+  chatRunState.recordProgressEvent("run-live", {
+    ...event(1, "skill", { kind: "workflow" }),
+    sessionKey: "main",
+  });
+  for (let i = 0; i < 60; i += 1) {
+    chatRunState.recordProgressEvent("run-live", { ...toolEvent("call-" + i), seq: i + 2 });
+  }
+  const snapshot = projectInFlightRunSnapshot({ chatRunState, runId: "run-live" });
+  const marker = snapshot.events?.find((candidate) => candidate.stream === "skill");
+  expect(marker).toBeDefined();
+  const markerOnly = { ...snapshot, events: [marker] };
+  expect(
+    boundInFlightRunSnapshotForChatHistory({
+      snapshot,
+      messages: [],
+      maxBytes: jsonUtf8Bytes([]) + jsonUtf8Bytes(markerOnly),
+    }),
+  ).toEqual(markerOnly);
+  const maxBytes =
+    jsonUtf8Bytes([]) + jsonUtf8Bytes({ ...snapshot, events: [marker, snapshot.events?.at(-1)] });
+  const run = boundInFlightRunSnapshotForChatHistory({ snapshot, messages: [], maxBytes });
+  expect(run?.events).toHaveLength(2);
+  const state = createState({ ...activeHistory("run-live"), inFlightRun: run });
+  state.chatRunId = "run-live";
+  await loadWithTools(state);
+  expect(state.workflowSkillRun).toEqual({ runId: "run-live", sessionKey: "main" });
+});
+
 const SWATCH_RUN = "run-live";
 const SWATCH_OPENING = "Amber marks the first swatch.";
 const SWATCH_SUFFIX = " The tool returned amber.";

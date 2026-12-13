@@ -770,7 +770,9 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerChatCommandResultsEnglish.catalog,
     {
       chat: {
+        view: registerChatToolLabelsEnglish.catalog.chat.view,
         ...registerChatComposerEnglish.catalog.chat,
+        progressLabels: registerChatToolLabelsEnglish.catalog.chat.progressLabels,
         mentions,
         composer: {
           ...registerChatSessionSharingEnglish.catalog.chat.composer,

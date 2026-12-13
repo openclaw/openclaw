@@ -489,8 +489,12 @@ export async function projectSkillSnapshot(
   if (result.kind !== "project") {
     throw new Error("Unexpected Skills projection response");
   }
-  const skills = input.eligible.map(({ skill }, index) =>
-    shareCatalogSkill({ ...skill, resourceRootIdentity: result.resourceRoots[index] }),
+  const skills = input.eligible.map(({ skill, metadata }, index) =>
+    shareCatalogSkill({
+      ...skill,
+      resourceRootIdentity: result.resourceRoots[index],
+      ...(metadata?.kind === "workflow" ? { workflow: true } : {}),
+    }),
   );
   const snapshot = {
     ...result.snapshot,

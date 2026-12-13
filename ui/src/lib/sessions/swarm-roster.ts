@@ -201,7 +201,7 @@ export class SwarmRosterHydrator {
     this.refreshChildren(true);
   }
 
-  private refreshChildren(join = false): void {
+  refreshChildren(join = false): void {
     const generation = this.generation;
     const read =
       join && this.params

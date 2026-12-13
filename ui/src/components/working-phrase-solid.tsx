@@ -1,34 +1,14 @@
 // Decorative long-wait text; the working row owns the accessible status.
 import { createMemo, Show } from "solid-js";
 import { fnv1aUtf16 } from "../../../src/shared/fnv1a.js";
-import { registerChatComposerEnglish } from "../i18n/locales/en-chat-composer.ts";
+import { registerChatToolLabelsEnglish } from "../i18n/locales/en-chat-tool-labels.ts";
 import { t, registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 
-registerEnglishCatalog(registerChatComposerEnglish);
+registerEnglishCatalog(registerChatToolLabelsEnglish);
 
-const PHRASE_KEYS = [
-  "shelling",
-  "scuttling",
-  "clawing",
-  "pinching",
-  "molting",
-  "bubbling",
-  "tiding",
-  "reefing",
-  "cracking",
-  "sifting",
-  "brining",
-  "nautiling",
-  "krilling",
-  "barnacling",
-  "lobstering",
-  "tidepooling",
-  "pearling",
-  "snapping",
-  "surfacing",
-] as const;
+const PHRASE_KEYS = Object.keys(registerChatToolLabelsEnglish.catalog.chat.progressLabels);
 
 const WORKING_PHRASE_SHOW_AFTER_MS = 30_000;
 const WORKING_PHRASE_ROTATE_EVERY_MS = 45_000;

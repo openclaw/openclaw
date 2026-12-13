@@ -19,6 +19,8 @@ const RUN_FIELDS = [
   "compactionStatus",
   "fallbackStatus",
   "observerDigest",
+  "workflowSkillRun",
+  "followedTurn",
   "chatRunStatus",
   "chatSessionApprovalQueue",
   "waitingApprovalStatuses",

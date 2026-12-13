@@ -219,21 +219,30 @@ export type ChatSubagentActivity = {
 // A count or a name says which children are left, so it waits for the pane's
 // own child query. Rows seeded from another list can hold only some of them.
 export function directChildren(
-  session: Pick<GatewaySessionRow, "key" | "childSessions">,
+  session: Pick<GatewaySessionRow, "key" | "childSessions" | "movedRunId" | "forkSource">,
   roster: Pick<SubagentRoster, "subagentSessions" | "subagentSessionsHydrated">,
 ) {
   if (!roster.subagentSessionsHydrated) {
     return [];
   }
   return (roster.subagentSessions ?? []).filter((row) => {
+    if (row.archived || areUiSessionKeysEquivalent(row.key, session.key)) {
+      return false;
+    }
+    const movedRunId = movedSkillRunId(session, row);
+    if (movedRunId) {
+      return (
+        session.forkSource?.sessionId === row.sessionId &&
+        areUiSessionKeysEquivalent(row.spawnedBy, session.key) &&
+        (isSessionRunStateActive(row)
+          ? row.activeRunIds?.includes(movedRunId)
+          : !row.lastRunId || row.lastRunId === movedRunId)
+      );
+    }
     const parent = resolveUiSessionNavigationParentKey(row);
-    return (
-      !row.archived &&
-      !areUiSessionKeysEquivalent(row.key, session.key) &&
-      (parent
-        ? areUiSessionKeysEquivalent(parent, session.key)
-        : session.childSessions?.some((key) => areUiSessionKeysEquivalent(key, row.key)))
-    );
+    return parent
+      ? areUiSessionKeysEquivalent(parent, session.key)
+      : session.childSessions?.some((key) => areUiSessionKeysEquivalent(key, row.key));
   });
 }
 
@@ -254,13 +263,15 @@ function unfinishedChildren(input: SubagentSession) {
  * Running counts match Details' Working count: a queued child is still waiting
  * for a concurrency slot, and dashboard children are sessions in their own right.
  */
-function isWorkingSubagent(row: GatewaySessionRow) {
-  return row.status !== "queued" && !isDashboardSessionKey(row.key);
+function isCountedChild(session: GatewaySessionRow | undefined, row: GatewaySessionRow) {
+  return !isDashboardSessionKey(row.key) || Boolean(session && movedSkillRunId(session, row));
 }
 
 /** Header counts need child membership, not transcript handoffs or activity presentation. */
 export function countRunningSubagents(input: SubagentSession): number {
-  return unfinishedChildren(input).filter(isWorkingSubagent).length;
+  return unfinishedChildren(input).filter(
+    (row) => row.status !== "queued" && isCountedChild(input.selectedSession, row),
+  ).length;
 }
 
 // Launch order stays stable as activity updates reorder the source roster.
@@ -283,7 +294,9 @@ export function hasListedDetailsSubagents(
     session &&
     !session.archived &&
     directChildren(session, input).some(
-      (row) => !isDashboardSessionKey(row.key) && isSubagentsPanelSession(row),
+      (row) =>
+        (!isDashboardSessionKey(row.key) && isSubagentsPanelSession(row)) ||
+        Boolean(movedSkillRunId(session, row)),
     ),
   );
 }
@@ -298,7 +311,7 @@ export function listSubagents(input: SubagentSession): ChatSubagentActivity[] {
     return [];
   }
   return directChildren(session, input)
-    .filter((row) => !isDashboardSessionKey(row.key))
+    .filter((row) => isCountedChild(session, row))
     .toSorted(byLaunch)
     .map((row): ChatSubagentActivity => {
       const status =
@@ -316,9 +329,18 @@ export function listSubagents(input: SubagentSession): ChatSubagentActivity[] {
           status === "running" && digest?.runId && row.activeRunIds?.includes(digest.runId)
             ? digest.headline.trim() || undefined
             : undefined,
-        listed: isSubagentsPanelSession(row),
+        listed: isSubagentsPanelSession(row) || Boolean(movedSkillRunId(session, row)),
       };
     });
+}
+
+function movedSkillRunId(
+  session: Pick<GatewaySessionRow, "movedRunId" | "forkSource">,
+  row: GatewaySessionRow,
+) {
+  return session.movedRunId && areUiSessionKeysEquivalent(session.forkSource?.sessionKey, row.key)
+    ? session.movedRunId
+    : undefined;
 }
 
 /**
@@ -373,9 +395,9 @@ export function projectSubagentStatus(
   const unfinished = unfinishedChildren(input);
   // Dashboard children count as sessions in the Subagents count; the waiting
   // line names every child the handoff waits on.
-  const children = unfinished.filter((row) => !isDashboardSessionKey(row.key));
+  const children = unfinished.filter((row) => isCountedChild(session, row));
   const running = children.length;
-  const working = children.filter(isWorkingSubagent).length;
+  const working = children.filter((row) => row.status !== "queued").length;
   // Paused children alone keep the wait. Once the parent has resumed (its latest
   // turn is not the loaded handoff), nothing is running: they read as a note.
   // A yielded child's running background job is work, so the clock keeps going.

@@ -127,6 +127,14 @@ function observerDigestMatchesAuthoritativeRun(
   );
 }
 
+export function readLiveAgentEvent(event: GatewayEventFrame) {
+  if (event.event !== "agent" && event.event !== "session.tool") {
+    return undefined;
+  }
+  // SAFETY: AgentEvent streams; the reducer checks session, sequence, and stream-specific data.
+  return event.payload as AgentEventPayload | undefined;
+}
+
 export function handleChatLiveEvent(
   state: ChatPageHost,
   event: GatewayEventFrame,
@@ -314,11 +322,10 @@ function applyPageGatewayEvent(
     chatRunPresentation(state).publish();
     return;
   }
-  if (event.event === "agent" || event.event === "session.tool") {
-    // SAFETY: AgentEvent streams; the reducer checks session, sequence, and stream-specific data.
-    const payload = event.payload as AgentEventPayload | undefined;
+  const payload = readLiveAgentEvent(event);
+  if (payload) {
     const knownToolActivity =
-      (payload?.stream === "tool" || payload?.stream === "item") &&
+      (payload.stream === "tool" || payload.stream === "item") &&
       state.knownAgentRunIds?.has(payload.runId);
     if (handleAgentEvent(state, payload) && !knownToolActivity) {
       // Existing tool contents publish at their flush; other changed run fields

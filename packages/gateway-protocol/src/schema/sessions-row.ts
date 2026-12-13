@@ -321,6 +321,7 @@ export const SessionRowSchema = Type.Object(
         entryId: Type.Optional(Type.String()),
       }),
     ),
+    movedRunId: Type.Optional(NonEmptyString),
     previousSessionId: Type.Optional(Type.String()),
     inputTokens: Type.Optional(Type.Number()),
     outputTokens: Type.Optional(Type.Number()),
