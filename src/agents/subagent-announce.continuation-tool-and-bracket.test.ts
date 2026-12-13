@@ -115,12 +115,14 @@ import { defaultRuntime } from "../runtime.js";
 import { closeOpenClawAgentDatabasesForTestAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { createOpenClawContinuationTools } from "./openclaw-tools.continuation.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import { coordinateSubagentContinuation } from "./subagent-announce.continuation.runtime.js";
 import { loadSessionEntryByKey } from "./subagents/announce/subagent-announce-delivery.js";
 import { listSubagentRunsForRequester } from "./subagents/registry/subagent-registry-read.js";
 import { getSubagentRunByRunId } from "./subagents/registry/subagent-registry.js";
 import { resetSubagentRegistryForTests } from "./subagents/registry/subagent-registry.test-helpers.js";
 import { spawnSubagentDirect } from "./subagents/spawn/subagent-spawn.js";
+import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 
 const rootSessionKey = "agent:main:root";
 let stateDir: string;
@@ -216,13 +218,40 @@ async function spawnRunA(chain: boolean) {
   };
 }
 
-function endRun(params: {
+async function endRun(params: {
   runId: string;
   sessionKey: string;
   startedAt: number;
   endedAt: number;
   text: string;
 }) {
+  const entry = getSubagentRunByRunId(params.runId);
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+  let sessionId =
+    entry?.execution.transcriptTarget?.sessionId ??
+    entry?.childSessionIdentity?.sessionId ??
+    (await loadSessionEntryByKey(params.sessionKey))?.sessionId;
+  if (!sessionId) {
+    sessionId = `session-${params.runId}`;
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: params.sessionKey, storePath },
+      { sessionId, updatedAt: params.endedAt },
+    );
+  }
+  const manager = await SessionManager.openAsync({
+    agentId: "main",
+    sessionKey: params.sessionKey,
+    sessionId,
+    storePath,
+  });
+  await manager.appendMessageAsync({
+    ...makeAgentAssistantMessage({
+      content: [{ type: "text", text: params.text }],
+      stopReason: "stop",
+      timestamp: params.endedAt,
+    }),
+    __openclaw: { runId: params.runId, runTerminal: true },
+  } as never);
   gatewayState.waitResults.set(params.runId, {
     status: "ok",
     startedAt: params.startedAt,
@@ -388,7 +417,7 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
     for (const task of [...c.toolTasks, ...(c.bracket ? [c.bracket.task] : [])]) {
       expected.set(task, (expected.get(task) ?? 0) + 1);
     }
-    endRun({
+    await endRun({
       runId: run.runA,
       sessionKey: run.childSessionKey,
       startedAt: run.startedAt,
@@ -448,7 +477,7 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
     await queueToolDelegate(run.childSessionKey, run.runA, "TB-TOOL");
     const findings = "A done [[CONTINUE_DELEGATE: TB-STAGED | post-compaction]]";
     // Stamped ahead of the clock, so only the staged record's own identity can find it again.
-    endRun({
+    await endRun({
       runId: run.runA,
       sessionKey: run.childSessionKey,
       startedAt: run.startedAt,
@@ -490,7 +519,7 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
       originRunId: run.runA,
     });
     const findings = "A done [[CONTINUE_DELEGATE: TB-LEGACY-BRACKET +1s]]";
-    endRun({
+    await endRun({
       runId: run.runA,
       sessionKey: run.childSessionKey,
       startedAt: run.startedAt,
@@ -565,7 +594,7 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
         originRunId: "run-earlier",
         chainTokensFold: 77,
       });
-      endRun({
+      await endRun({
         runId: run.runA,
         sessionKey: run.childSessionKey,
         startedAt: run.startedAt,
@@ -612,7 +641,7 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
       originRunId: run.runA,
     });
     // The policy refuses this bracket, so the delayed row stays queued behind the drain.
-    endRun({
+    await endRun({
       runId: run.runA,
       sessionKey: run.childSessionKey,
       startedAt: run.startedAt,

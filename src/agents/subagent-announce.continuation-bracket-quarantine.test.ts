@@ -447,6 +447,7 @@ import { defaultRuntime } from "../runtime.js";
 import { closeOpenClawAgentDatabasesForTestAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { createOpenClawContinuationTools } from "./openclaw-tools.continuation.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import { coordinateSubagentContinuation } from "./subagent-announce.continuation.runtime.js";
 import { loadSessionEntryByKey } from "./subagents/announce/subagent-announce-delivery.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
@@ -454,6 +455,7 @@ import { shouldIgnorePostCompletionAnnounceForSession } from "./subagents/regist
 import {
   getSubagentRunByRunId,
   initSubagentRegistry,
+  replaceSubagentRunAfterSteerCore,
   resumeSubagentRun,
 } from "./subagents/registry/subagent-registry.js";
 import {
@@ -462,6 +464,7 @@ import {
 } from "./subagents/registry/subagent-registry.store.codec.js";
 import { resetSubagentRegistryForTests } from "./subagents/registry/subagent-registry.test-helpers.js";
 import { spawnSubagentDirect } from "./subagents/spawn/subagent-spawn.js";
+import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const QUARANTINE_TAG = RECEIPT_TAG;
@@ -586,7 +589,45 @@ async function spawnRun(
   };
 }
 
-function endRun(run: Run, endedAt: number, text: string) {
+async function writeRealRunTranscript(run: Run, endedAt: number, parts: string[]) {
+  const entry = getSubagentRunByRunId(run.runId);
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: run.childAgentId });
+  let sessionId =
+    entry?.execution.transcriptTarget?.sessionId ??
+    entry?.childSessionIdentity?.sessionId ??
+    (await loadSessionEntryByKey(run.childSessionKey))?.sessionId;
+  if (!sessionId) {
+    sessionId = `session-${run.runId}`;
+    await upsertSessionEntryCore(
+      { agentId: run.childAgentId, sessionKey: run.childSessionKey, storePath },
+      { sessionId, updatedAt: endedAt },
+    );
+  }
+  const manager = await SessionManager.openAsync({
+    agentId: run.childAgentId,
+    sessionKey: run.childSessionKey,
+    sessionId,
+    storePath,
+  });
+  await manager.appendMessageAsync({
+    ...makeAgentAssistantMessage({
+      content: parts.map((text) => ({ type: "text", text })),
+      stopReason: "stop",
+      timestamp: endedAt,
+    }),
+    __openclaw: { runId: run.runId, runTerminal: true },
+  } as never);
+}
+
+async function endRun(
+  run: Run,
+  endedAt: number,
+  text: string,
+  options?: { parts?: string[]; skipTranscript?: boolean },
+) {
+  if (!options?.skipTranscript) {
+    await writeRealRunTranscript(run, endedAt, options?.parts ?? [text]);
+  }
   gatewayState.waitResults.set(run.runId, { status: "ok", startedAt: run.startedAt, endedAt });
   emitAgentEvent({
     runId: run.runId,
@@ -723,7 +764,7 @@ async function quarantineRun(
   const runEndedAt = await markRunEnd();
   const earlier = await writeEarlierBuildToolRow(run, task);
   const findings = `R done [[CONTINUE_DELEGATE: ${options.bracket ?? task}]]`;
-  endRun(run, runEndedAt, findings);
+  await endRun(run, runEndedAt, findings);
   if (options.settled !== false) {
     await waitQuietly(() => dispatchesOf(task) > 0);
     await settle(200);
@@ -1079,7 +1120,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       custodyFault.recordId = run.bracketRecordId;
       custodyFault.at = "before";
 
-      endRun(run, runEndedAt, findings);
+      await endRun(run, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
       // Do NOT issue another announce from the test: the registry itself must retry
       // the unresolved election rather than settling the completion into history.
@@ -1124,7 +1165,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       controllerPrepFault.runId = run.runId;
       controllerPrepFault.failOnCall = 2;
 
-      endRun(run, runEndedAt, findings);
+      await endRun(run, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
       await waitFor(() => controllerPrepFault.failOnCall === 0, 20_000);
       // Still no manual announce from the test: the registry must schedule retry 2
@@ -1171,7 +1212,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       childReadFault.sessionKey = run.childSessionKey;
 
       let sawPendingAfterHandoff = false;
-      endRun(run, runEndedAt, findings);
+      await endRun(run, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
       await settle(200);
       // Arm Fault 2 on the very next childSessionKey read (retry 1's announce flow entry).
@@ -1233,7 +1274,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       custodyFault.at = "before";
       childReadFault.sessionKey = run.childSessionKey;
 
-      endRun(run, runEndedAt, findings);
+      await endRun(run, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
       await settle(200);
       // Fail retry 1 AFTER recordRequesterHandoff commits and BEFORE coordinateSubagentContinuation.
@@ -1304,7 +1345,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       custodyFault.at = "before";
 
       // Attempt 1 on grandChild fails quarantine commit -> persists continuationElectionPending.
-      endRun(grandChild, runEndedAt, findings);
+      await endRun(grandChild, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
       await settle(200);
       expect(getSubagentRunByRunId(grandChild.runId)?.continuationElectionPending).toBe(true);
@@ -1399,7 +1440,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       custodyFault.at = "before";
 
       // Attempt 1 fails quarantine commit -> persists continuationElectionPending and schedules retry 1.
-      endRun(run, runEndedAt, findings);
+      await endRun(run, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
       await settle(200);
       expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBe(true);
@@ -1461,7 +1502,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         childReadFault.failOnCall = childReadFault.calls + 1;
       };
 
-      endRun(run, runEndedAt, findings);
+      await endRun(run, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
       await waitFor(() => childReadFault.failOnCall === 0, 10_000);
       await settle(200);
@@ -1531,7 +1572,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         deliveryBookkeepingFault.armed = true;
       };
 
-      endRun(run, runEndedAt, findings);
+      await endRun(run, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
       await waitFor(() => childReadFault.failOnCall === 0, 10_000);
       await waitFor(() => deliveryBookkeepingFault.armed === false, 10_000);
@@ -1599,7 +1640,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         markerCommitFault.armed = true;
       };
 
-      endRun(run, runEndedAt, findings);
+      await endRun(run, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
       await waitFor(() => markerCommitFault.armed === false, 10_000);
       await settle(200);
@@ -1671,10 +1712,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       const preview4096 = "Research complete. ".repeat(230).trim().slice(0, 4096);
       expect(preview4096.length).toBe(4096);
       expect(preview4096).not.toContain("CONTINUE_DELEGATE");
-      multipartTranscript.byRunId.set(grandChild.runId, {
-        text: `${preview4096}\nSources: notes.md`,
-        continuationParts: [`${preview4096} [[CONTINUE_DELEGATE: ${task}]]`, "Sources: notes.md"],
-      });
+      // Persist the real 2-part assistant message in SQLite on disk (no in-memory map).
       // Fault 1: quarantine commit fails on attempt 1 -> triggers A1 marker write.
       // Fault 2: A1 throws outcome-unknown BEFORE committing -> bypasses A10 completely,
       // leaving both continuationElectionPending and the bracket custody row ABSENT on disk.
@@ -1687,17 +1725,22 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       };
 
       void findings;
-      endRun(grandChild, runEndedAt, preview4096);
+      await endRun(grandChild, runEndedAt, preview4096, {
+        parts: [`${preview4096} [[CONTINUE_DELEGATE: ${task}]]`, "Sources: notes.md"],
+      });
       await waitFor(() => custodyFault.at === undefined, 10_000);
       await waitFor(() => markerCommitFault.armed === false, 10_000);
       await settle(200);
       const callsAfterAttempt1 = coordinatorTracker.callsByRunId.get(grandChild.runId) ?? 0;
       expect(callsAfterAttempt1).toBe(1);
+      // Real completion writer recorded continuationBracketPresence="present" in the same tx.
+      expect(getSubagentRunByRunId(grandChild.runId)?.continuationBracketPresence).toBe("present");
 
-      // Restart + nested requester (parentChild) finishes cleanup before grandChild resumes.
+      // Restart: close BOTH agent transcript SQLite DBs and state DB, and finish nested requester.
       const parentEndedAt = Date.now();
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
+      await closeOpenClawAgentDatabasesForTestAsync();
       await closeOpenClawStateDatabaseAsync();
       const postRestartDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
       const parentRow = postRestartDb
@@ -1782,7 +1825,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         markerCommitFault.armed = true;
       };
 
-      endRun(run, runEndedAt, findings);
+      await endRun(run, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
       await waitFor(() => markerCommitFault.armed === false, 10_000);
       await settle(200);
@@ -1841,14 +1884,15 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       const preview4096 = "Research complete. ".repeat(230).trim().slice(0, 4096);
       expect(preview4096.length).toBe(4096);
       expect(preview4096).not.toContain("CONTINUE_DELEGATE");
-      multipartTranscript.byRunId.set(run.runId, {
-        text: `${preview4096}\nSources: notes.md`,
-        continuationParts: [`${preview4096} [[CONTINUE_DELEGATE: ${task}]]`, "Sources: notes.md"],
-      });
+      await writeRealRunTranscript(run, runEndedAt, [
+        `${preview4096} [[CONTINUE_DELEGATE: ${task}]]`,
+        "Sources: notes.md",
+      ]);
 
       // Persist an unmarked, already-delivered row with unfinished cleanup and bracket-free preview.
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
+      await closeOpenClawAgentDatabasesForTestAsync();
       await closeOpenClawStateDatabaseAsync();
       const postDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
       const row = postDb
@@ -1946,7 +1990,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       // Attempt 1: quarantine commit fails -> persists continuationElectionPending.
       custodyFault.recordId = run.bracketRecordId;
       custodyFault.at = "before";
-      endRun(run, runEndedAt, preview4096);
+      await endRun(run, runEndedAt, preview4096);
       await waitFor(() => custodyFault.at === undefined, 10_000);
       await settle(200);
       expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBe(true);
@@ -2003,17 +2047,18 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       await hydrateContinuationCustody();
 
       // Finish childRun first so parentRun has a completed direct child to wake from.
-      endRun(childRun, runEndedAt - 1, "child finished");
+      await endRun(childRun, runEndedAt - 1, "child finished");
       await waitFor(() => getSubagentRunByRunId(childRun.runId)?.cleanupHandled === true, 10_000);
       await settle(200);
 
       const preview4096 = "Research complete. ".repeat(230).trim().slice(0, 4096);
-      multipartTranscript.byRunId.set(parentRun.runId, {
-        text: `${preview4096}\nSources: notes.md`,
-        continuationParts: [`${preview4096} [[CONTINUE_DELEGATE: ${task}]]`, "Sources: notes.md"],
-      });
+      await writeRealRunTranscript(parentRun, runEndedAt, [
+        `${preview4096} [[CONTINUE_DELEGATE: ${task}]]`,
+        "Sources: notes.md",
+      ]);
 
       // Mark parentRun with wakeOnDescendantSettle=true (unmarked: no continuationElectionPending).
+      await closeOpenClawAgentDatabasesForTestAsync();
       await closeOpenClawStateDatabaseAsync();
       const postDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
       const row = postDb
@@ -2081,6 +2126,108 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
   );
 
   it(
+    "does not retire or replace the old run row via descendant wake when the authoritative transcript is unavailable, then coordinates once readable",
+    { timeout: 35_000 },
+    async () => {
+      const parentRun = await spawnRun();
+      const childRun = await spawnRun({
+        requester: {
+          sessionKey: parentRun.childSessionKey,
+          agentId: parentRun.childAgentId,
+          queueKey: parentRun.childSessionKey,
+        },
+      });
+      const task = "QR-DESCENDANT-WAKE-UNAVAILABLE";
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(parentRun, task);
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      await endRun(childRun, runEndedAt - 1, "child finished");
+      await waitFor(() => getSubagentRunByRunId(childRun.runId)?.cleanupHandled === true, 10_000);
+      await settle(200);
+
+      const preview4096 = "Research complete. ".repeat(230).trim().slice(0, 4096);
+      // Do NOT write parentRun's SQLite transcript yet -> authoritativeSourceUnavailable = true.
+      await closeOpenClawAgentDatabasesForTestAsync();
+      await closeOpenClawStateDatabaseAsync();
+      const postDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const row = postDb
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(parentRun.runId) as { payload_json: string } | undefined;
+      const parsed = JSON.parse(row!.payload_json) as Record<string, unknown>;
+      parsed.wakeOnDescendantSettle = true;
+      parsed.execution = {
+        ...(parsed.execution as Record<string, unknown>),
+        status: "terminal",
+        endedAt: runEndedAt,
+        outcome: { status: "ok" },
+      };
+      parsed.completion = {
+        ...(parsed.completion as Record<string, unknown>),
+        resultText: preview4096,
+        terminalReply: { disposition: "visible", text: preview4096 },
+      };
+      delete parsed.continuationElectionPending;
+      delete parsed.continuationBracketPresence;
+      delete parsed.cleanupCompletedAt;
+      parsed.cleanupHandled = false;
+      postDb
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(parsed), parentRun.runId);
+      postDb.close();
+      await resetSubagentRegistryForTests({ persist: false });
+      await restartGateway();
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(parentRun.runId) !== undefined, 5_000);
+
+      const restored = getSubagentRunByRunId(parentRun.runId)!;
+      subagentRuns.bindCompletionAuthority(restored, {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: <T>(fn: () => T) => fn(),
+        runWithRequester: <T>(fn: () => T) => fn(),
+        release: () => {},
+      } as never);
+      resumeSubagentRun(parentRun.runId);
+      await waitFor(
+        () => getSubagentRunByRunId(parentRun.runId)?.continuationElectionPending === true,
+        10_000,
+      );
+      await settle(200);
+
+      // Must NOT have called runDescendantWake, must NOT have retired the old row,
+      // and must NOT have called coordinateSubagentContinuation on the preview.
+      expect(descendantWakeStub.wokeCallsByRunId.get(parentRun.runId) ?? 0).toBe(0);
+      expect(getSubagentRunByRunId(parentRun.runId)).toBeDefined();
+      expect(coordinatorTracker.callsByRunId.get(parentRun.runId) ?? 0).toBe(0);
+      expect(await readCustodyRecordForTest(parentRun.bracketRecordId)).toBeUndefined();
+
+      // Now make the real SQLite transcript readable; automatic retry coordinates BEFORE wake.
+      await writeRealRunTranscript(parentRun, runEndedAt, [
+        `${preview4096} [[CONTINUE_DELEGATE: ${task}]]`,
+        "Sources: notes.md",
+      ]);
+      await waitFor(
+        async () =>
+          (await readCustodyRecordForTest(parentRun.bracketRecordId))?.status === "failed",
+        20_000,
+      );
+      await settle(200);
+      expect(descendantWakeStub.wokeCallsByRunId.get(parentRun.runId)).toBe(1);
+      expect(coordinatorTracker.callsByRunId.get(parentRun.runId)).toBe(1);
+      expect(await receiptRows(parentRun)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+    },
+  );
+
+  it(
     "retains the obligation for an UNMARKED run when the authoritative transcript is unavailable on shortcut recovery",
     { timeout: 35_000 },
     async () => {
@@ -2098,15 +2245,11 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       await hydrateContinuationCustody();
 
       const preview4096 = "Research complete. ".repeat(230).trim().slice(0, 4096);
-      multipartTranscript.byRunId.set(run.runId, {
-        text: `${preview4096}\nSources: notes.md`,
-        continuationParts: [`${preview4096} [[CONTINUE_DELEGATE: ${task}]]`, "Sources: notes.md"],
-        unavailableOnce: true,
-      });
-
+      // Do NOT write the real SQLite transcript yet -> authoritativeSourceUnavailable = true.
       // Persist an UNMARKED already-delivered row (continuationElectionPending absent, presence unknown).
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
+      await closeOpenClawAgentDatabasesForTestAsync();
       await closeOpenClawStateDatabaseAsync();
       const postDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
       const row = postDb
@@ -2155,21 +2298,27 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       } as never);
       resumeSubagentRun(run.runId);
       await waitFor(
-        () => multipartTranscript.byRunId.get(run.runId)!.unavailableOnce === false,
+        () => getSubagentRunByRunId(run.runId)?.continuationElectionPending === true,
         10_000,
       );
       await settle(200);
 
-      // Even though the run started UNMARKED, authoritativeSourceUnavailable MUST NOT fold into "no bracket".
+      // Unavailable source must be checked BEFORE coordinateSubagentContinuation (0 coordinator calls).
+      expect(coordinatorTracker.callsByRunId.get(run.runId) ?? 0).toBe(0);
       expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBe(true);
       expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeUndefined();
 
-      // Next automatic retry reads the now-available transcript and resolves once.
+      // Now persist the real multipart transcript to SQLite; next automatic retry resolves once.
+      await writeRealRunTranscript(run, runEndedAt, [
+        `${preview4096} [[CONTINUE_DELEGATE: ${task}]]`,
+        "Sources: notes.md",
+      ]);
       await waitFor(
         async () => (await readCustodyRecordForTest(run.bracketRecordId))?.status === "failed",
         20_000,
       );
       await settle(200);
+      expect(coordinatorTracker.callsByRunId.get(run.runId)).toBe(1);
       expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBeUndefined();
       expect(await receiptRows(run)).toHaveLength(1);
       expect(dispatchesOf(task)).toBe(0);
@@ -2177,38 +2326,40 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
   );
 
   it(
-    "makes zero coordinator calls and zero transcript reads for an already-delivered run with authoritative continuationBracketPresence=absent",
-    { timeout: 20_000 },
+    "records continuationBracketPresence=absent in the real completion writer transaction, makes zero coordinator calls/transcript reads on cleanup/restart, and clears it on steer replacement",
+    { timeout: 25_000 },
     async () => {
       const run = await spawnRun();
       const runEndedAt = await markRunEnd();
+      // Drive the REAL completion writer with a REAL plain visible SQLite transcript (no payload_json injection).
+      await endRun(run, runEndedAt, "Plain answer with no bracket.");
+      await waitFor(
+        () => getSubagentRunByRunId(run.runId)?.execution.status === "terminal",
+        10_000,
+      );
+      await settle(200);
+
+      // The real completion writer persisted continuationBracketPresence="absent" in the same transaction.
+      expect(getSubagentRunByRunId(run.runId)?.continuationBracketPresence).toBe("absent");
+
+      // Simulate an already-delivered uncleaned restart WITHOUT injecting continuationBracketPresence.
       await resetSubagentRegistryForTests({ persist: false });
       await restartGateway();
+      await closeOpenClawAgentDatabasesForTestAsync();
       await closeOpenClawStateDatabaseAsync();
       const postDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
       const row = postDb
         .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
         .get(run.runId) as { payload_json: string } | undefined;
       const parsed = JSON.parse(row!.payload_json) as Record<string, unknown>;
-      parsed.execution = {
-        ...(parsed.execution as Record<string, unknown>),
-        status: "terminal",
-        endedAt: runEndedAt,
-        outcome: { status: "ok" },
-      };
-      parsed.completion = {
-        ...(parsed.completion as Record<string, unknown>),
-        resultText: "Plain answer",
-        terminalReply: { disposition: "visible", text: "Plain answer" },
-      };
+      // Verify the production writer itself persisted "absent" in SQLite payload_json.
+      expect(parsed.continuationBracketPresence).toBe("absent");
       parsed.delivery = {
         ...(parsed.delivery as Record<string, unknown>),
         status: "delivered",
         deliveredAt: runEndedAt,
         announcedAt: runEndedAt,
       };
-      parsed.continuationBracketPresence = "absent";
-      delete parsed.continuationElectionPending;
       delete parsed.cleanupCompletedAt;
       parsed.cleanupHandled = false;
       postDb
@@ -2217,6 +2368,9 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       postDb.close();
       resetContinuationCustodyProjection();
       await hydrateContinuationCustody();
+
+      coordinatorTracker.callsByRunId.delete(run.runId);
+      multipartTranscript.readCallsByRunId.delete(run.runId);
 
       initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
@@ -2248,6 +2402,21 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
 
       expect(coordinatorTracker.callsByRunId.get(run.runId) ?? 0).toBe(0);
       expect(multipartTranscript.readCallsByRunId.get(run.runId) ?? 0).toBe(0);
+
+      // Replacing a run after steer/wake must clear continuationBracketPresence on the successor.
+      const successorRunId = `${run.runId}-steer-next`;
+      expect(
+        await replaceSubagentRunAfterSteerCore({
+          previousRunId: run.runId,
+          nextRunId: successorRunId,
+          fallback: restored,
+          runTimeoutSeconds: 60,
+        }),
+      ).toBe(true);
+      const successor = getSubagentRunByRunId(successorRunId);
+      expect(successor).toBeDefined();
+      expect(successor?.continuationBracketPresence).toBeUndefined();
+      expect(successor?.continuationElectionPending).toBeUndefined();
     },
   );
 
@@ -2275,7 +2444,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       custodyFault.recordId = run.bracketRecordId;
       custodyFault.at = "after";
 
-      endRun(run, runEndedAt, findings);
+      await endRun(run, runEndedAt, findings);
       await waitFor(() => custodyFault.at === undefined, 10_000);
       await settle(200);
 
@@ -2422,7 +2591,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     });
 
     const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
-    endRun(run, runEndedAt, findings);
+    await endRun(run, runEndedAt, findings);
     await waitQuietly(() => dispatchesOf(task) > 0);
     await settle(200);
 
@@ -2450,7 +2619,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     expect(earlier.createdAt).toBe(runEndedAt - 1);
 
     const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
-    endRun(run, runEndedAt, findings);
+    await endRun(run, runEndedAt, findings);
     await waitQuietly(() => dispatchesOf(task) >= 2);
     await settle(200);
 

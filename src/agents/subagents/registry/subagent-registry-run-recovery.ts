@@ -657,6 +657,8 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             },
             cleanupCompletedAt: undefined,
             cleanupHandled: false,
+            continuationElectionPending: undefined,
+            continuationBracketPresence: undefined,
             suppressAnnounceReason: undefined,
             killReconciliation: undefined,
             killIntent: undefined,
