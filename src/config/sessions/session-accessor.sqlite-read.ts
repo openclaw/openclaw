@@ -595,12 +595,33 @@ export function findLatestTranscriptHistoryEventInDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
 ): { event: TranscriptEvent } | undefined {
-  return findTranscriptEventInDatabase(database, sessionId, (event) => {
-    const record = asOptionalRecord(event);
-    return (
-      readTranscriptEventMessage(event) !== undefined ||
-      (record !== undefined && isVisibleHistoryNonMessageEvent(record))
-    );
+  return readHotSessionTranscriptSnapshot(database, sessionId, "match", () => {
+    const db = getSessionKysely(database.db);
+    const rows = executeSqliteQuerySync(
+      database.db,
+      db
+        .selectFrom("session_transcript_active_events as active")
+        .innerJoin("transcript_events as event", (join) =>
+          join
+            .onRef("event.session_id", "=", "active.session_id")
+            .onRef("event.seq", "=", "active.event_seq"),
+        )
+        .select([transcriptEventJsonSql(database.db, "event").as("event_json")])
+        .where("active.session_id", "=", sessionId)
+        .orderBy("active.active_position", "desc"),
+    ).rows;
+    for (const row of rows) {
+      // SAFETY: Active transcript rows store serialized TranscriptEvent payloads.
+      const event = JSON.parse(row.event_json) as TranscriptEvent;
+      const record = asOptionalRecord(event);
+      if (
+        readTranscriptEventMessage(event) !== undefined ||
+        (record !== undefined && isVisibleHistoryNonMessageEvent(record))
+      ) {
+        return { event };
+      }
+    }
+    return undefined;
   });
 }
 
