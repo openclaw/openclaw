@@ -61,7 +61,6 @@ it("keeps warm, dirty, and archived keyed RPCs off host SQLite while preserving 
       method: "sessions.get" | "sessions.describe",
       archived = false,
     ) => {
-      // Count the RPC read, independently of the committed writer's publication work.
       hostSql.calls.forEach((call) => call.mockClear());
       const result = await read(method);
       if (method === "sessions.get") {

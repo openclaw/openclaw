@@ -4,25 +4,14 @@ import type { OpenClawConfig } from "./config.js";
 import type { ContextVisibilityMode } from "./types.base.js";
 
 type ChannelContextVisibilityConfig = {
-  /**
-   * Channel-wide supplemental context visibility mode.
-   */
   contextVisibility?: ContextVisibilityMode;
-  /**
-   * Account-specific visibility overrides keyed by configured channel account id.
-   */
   accounts?: Record<string, { contextVisibility?: ContextVisibilityMode }>;
 };
 
-/** Resolves supplemental context visibility using explicit, account, channel, default precedence. */
 export function resolveChannelContextVisibilityMode(params: {
-  /** Full OpenClaw config containing channel defaults and per-channel overrides. */
   cfg: OpenClawConfig;
-  /** Channel id whose visibility policy is being resolved. */
   channel: string;
-  /** Optional channel account id used for account-specific overrides. */
   accountId?: string | null;
-  /** Runtime adapter override that takes precedence over config-backed policy. */
   configuredContextVisibility?: ContextVisibilityMode;
 }): ContextVisibilityMode {
   if (params.configuredContextVisibility) {
@@ -37,8 +26,6 @@ export function resolveChannelContextVisibilityMode(params: {
     accountId,
     params.channel,
   )?.contextVisibility;
-  // Preserve the public precedence order: adapter override, account override,
-  // channel override, global default, then permissive legacy default.
   return (
     accountMode ??
     channelConfig?.contextVisibility ??

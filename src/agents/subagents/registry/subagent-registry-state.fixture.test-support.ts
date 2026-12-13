@@ -56,7 +56,6 @@ export function createSubagentStoreRunFixture(
   };
 }
 
-/** Inspect fixture storage independently of resident projections and worker transport. */
 export function loadSubagentRegistryFromSqlite(
   database: Pick<OpenClawStateDatabase, "db"> = openOpenClawStateDatabase(),
 ): Map<string, SubagentRunRecord> {
@@ -110,12 +109,10 @@ function writeFixture(runs: Map<string, SubagentRunRecord>, changedRunIds?: read
   });
 }
 
-/** Seed an out-of-band snapshot without publishing resident facts. */
 export function saveSubagentRegistryToSqlite(runs: Map<string, SubagentRunRecord>): void {
   writeFixture(runs);
 }
 
-/** Seed named foreign writes, deleting IDs absent from the supplied fixture. */
 export function saveSubagentRegistryChangesToSqlite(
   runs: Map<string, SubagentRunRecord>,
   changedRunIds: readonly string[],
@@ -123,7 +120,6 @@ export function saveSubagentRegistryChangesToSqlite(
   writeFixture(runs, changedRunIds);
 }
 
-/** Seed committed projection facts; row-owner behavior is exercised by the real-worker tests. */
 export function persistRegistryFixture(
   runs: Map<string, SubagentRunRecord>,
   runIds?: readonly string[],

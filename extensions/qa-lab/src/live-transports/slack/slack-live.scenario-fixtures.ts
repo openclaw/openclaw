@@ -76,7 +76,6 @@ function hasSlackCommentaryLaneMarker(
   message: { blockText?: string[]; text: string },
   marker: string,
 ) {
-  // A progress card can contain several authored rows within one Slack message.
   if (
     message.text
       .split(/\r?\n/u)
@@ -100,9 +99,6 @@ function hasSlackExecHeader(message: { blockText?: string[]; text: string }) {
   if (/^Exec(?:$|[:\s])/u.test(message.text.split(/\r?\n/u)[0]?.trim() ?? "")) {
     return true;
   }
-  // Compact progress cards keep the native tool row in Block Kit while their
-  // fallback text remains a generic status headline. Command-derived suffixes
-  // can be truncated, so identify the row by its stable native label.
   return (message.blockText ?? []).some((text) =>
     text.split(/\r?\n/u).some((line) => /^(?:• \*Exec\*|Exec) — \S/u.test(line.trim())),
   );
@@ -153,8 +149,6 @@ export function buildSlackProgressCommentaryRun(
   expectation: SlackProgressCommentaryExpectation,
 ): SlackQaMessageScenarioRun {
   const suffix = randomUUID().slice(0, 8).toUpperCase();
-  // Slack mrkdwn escapes underscores in progress drafts. Hyphenated markers
-  // stay byte-identical across draft edits and final-message reads.
   const commentaryMarker = `SLACK-QA-COMMENTARY-${suffix}`;
   const toolMarker = `SLACK-QA-TOOL-${suffix}`;
   const outputMarker = `SLACK-QA-OUTPUT-${suffix}`;
@@ -172,8 +166,6 @@ export function buildSlackProgressCommentaryRun(
     verifyObserved: ({ finalMessage, messages }) => {
       function fail(reason: string): never {
         const identities = new Map<string, number>();
-        // Failure artifacts may be public. Emit only closed presentation facts,
-        // never message text, platform ids, command text, or credential fields.
         const presentation = new Set<string>();
         for (const message of messages) {
           if (message.ts && !identities.has(message.ts)) {
@@ -201,8 +193,6 @@ export function buildSlackProgressCommentaryRun(
                   ? "sleep-without-marker"
                   : "other",
           });
-          // Repeated history polls must not crowd the distinct captured writes
-          // out of the bounded failure artifact. Assertions still see every write.
           presentation.delete(facts);
           presentation.add(facts);
           if (presentation.size > 16) {
@@ -233,8 +223,6 @@ export function buildSlackProgressCommentaryRun(
       if (commentaryTs === finalMessage.ts) {
         fail("expected Slack progress commentary to stay separate from the fresh final");
       }
-      // Slack prefixes durable standalone commentary with the same glyph used by
-      // draft-lane rendering, so message identity—not that marker—owns dedupe proof.
       if (expectation.commentary !== "standalone") {
         const commentaryLaneTimestamps = new Set(
           commentaryMessages
@@ -297,18 +285,14 @@ export function buildSlackProgressCommentaryRun(
           fail("expected commentary and tool progress on one Slack draft identity");
         }
       } else if (expectation.toolProgress === "standalone") {
-        // Compact command summaries have no universal prefix. This scenario owns
-        // the turn: every standalone message outside commentary/final is tool work.
         const toolMessages = progressMessages.filter((message) => message.ts !== commentaryTs);
         const hasOutputLine = (message: (typeof toolMessages)[number]) =>
           observedSlackText(message)
             .split(/\r?\n/u)
             .some((line) => line.trim() === outputMarker);
-        // Exact output evidence does not depend on a compact command header.
         const outputTimestamps = new Set(
           progressMessages.filter(hasOutputLine).map((message) => message.ts),
         );
-        // The built-in runtime sends a summary at tool start and output at completion.
         const summaryTimestamps = new Set(
           toolMessages
             .filter((message) => !hasOutputLine(message) && !/[\r\n]/u.test(message.text.trim()))

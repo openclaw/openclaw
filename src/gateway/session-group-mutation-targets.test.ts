@@ -86,7 +86,6 @@ test("discovers warm and cold groups above the handle cap without prompt decodin
     const entryUrl = new URL("../config/sessions/session-accessor.ts", import.meta.url);
     const cleanupUrl = new URL("../test-utils/session-state-cleanup.ts", import.meta.url);
     const configUrl = new URL("../config/runtime-snapshot.ts", import.meta.url);
-    // A foreign canonical writer refreshes metadata without this process's publications.
     const external = await runCliProcessChild({
       nodeArgs: [
         ...resolveRuntimeWorkerArgv(entryUrl).slice(0, -1),

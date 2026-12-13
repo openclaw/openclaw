@@ -791,7 +791,8 @@ it("defers page and config-hint translations until their namespace loads", async
   const loadingEntry = [...loadControlUiTranslationMemory(memoryPath).values()].find(
     (entry) =>
       (entry.segment_id === "common.loading" || entry.segment_ids?.includes("common.loading")) &&
-      entry.text_hash === hashControlUiTranslationText(loadingText),
+      (entry.text_hash ?? hashControlUiTranslationText(entry.text)) ===
+        hashControlUiTranslationText(loadingText),
   );
   expect(loadingEntry).toBeDefined();
   expect(flattenTranslations(catalog).get("common.loading")).toBe(loadingEntry?.translated);

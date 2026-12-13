@@ -17,8 +17,6 @@ import * as shared from "./shared-client.js";
 import { createClientHarness, stubCodexInferenceTransportEnv } from "./test-support.js";
 
 const transport = vi.hoisted(() => ({ fetch: vi.fn(), bodies: [] as unknown[] }));
-// Only provider HTTP is replaced. The completion, auth handoff, app-server
-// protocol, ephemeral thread and authenticated loopback relay are real owners.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (original) => {
   const actual = await original<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
   return { ...actual, fetchWithSsrFGuard: transport.fetch };
@@ -207,8 +205,6 @@ it.each(["api-key", "siwc"] as const)(
     params.authorization.plan.selectedAuthMode = "oauth";
     params.authorization.plan.selectedAuthFlow = "chatgpt-token-sharing";
     if (mode === "api-key") {
-      // Utility recaps ask for no reasoning under a small cap. The route row offers
-      // `none`; Codex's own listing (codexModel: low only) does not.
       params.thinkLevel = "off";
       params.streamParams = { maxTokens: 37, temperature: 0 };
       params.authorization = {
@@ -267,7 +263,6 @@ it.each(["api-key", "siwc"] as const)(
       expect(body).not.toHaveProperty("previous_response_id");
       const turns = calls.filter((call) => call.method === "turn/start");
       expect(turns).toHaveLength(1);
-      // Medium reasoning would spend the whole cap before any visible answer.
       expect(turns[0]!.params?.effort).toBe(mode === "api-key" ? "none" : "low");
       expect(refresh).toHaveBeenCalledTimes(mode === "siwc" ? 1 : 0);
     } finally {

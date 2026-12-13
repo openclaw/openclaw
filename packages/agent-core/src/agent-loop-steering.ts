@@ -31,7 +31,6 @@ export async function commitInputMessages(
     context.messages.push(message);
     newMessages.push(message);
     if (!isOpenClawSystemUpdateMessage(message)) {
-      // Acceptance precedes fallible publication so continuation cannot reuse the prior input.
       commitInternalToolTurnInput(config.completesToolTurn);
     }
     await emit({ type: "message_end", message });
@@ -58,8 +57,6 @@ export function createStreamedSteeringConfig(config: AgentLoopConfig) {
       if (streamedSteering) {
         return streamedSteering;
       }
-      // Batches retain a drained FIFO batch until injection; empty sync drains stay uncached
-      // so an overlapping checkpoint drains again instead of reusing a stale empty snapshot.
       const steering = getSteeringAtCheckpoint(config);
       if (Array.isArray(steering)) {
         if (steering.length > 0) {

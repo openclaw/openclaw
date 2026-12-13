@@ -392,7 +392,6 @@ it.each([
       owner: active ? placementTurnOwner(active) : { kind: "local" },
     });
     if (failed) {
-      // The decoder accepts this persisted shape; a new drain requires reconciliation first.
       runOpenClawStateWriteTransaction(
         ({ db }) => {
           db.prepare(`UPDATE worker_session_placements SET state = 'failed',
@@ -714,7 +713,6 @@ it.each(["binding replacement", "run admission"] as const)(
             .spyOn(workerTurnOwners, "bindWorkerTurnOwner")
             .mockImplementationOnce(async (...args) => {
               const original = await bind(...args);
-              // Replace the owner before the awaiting caller can capture its receipt guard.
               await bind(...args);
               return original;
             })

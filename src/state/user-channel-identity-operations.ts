@@ -61,7 +61,6 @@ function unwrapIdentityResult<T>(result: UserChannelIdentityResult<T>, profileId
   throw new Error("Unsupported channel identity result");
 }
 
-/** A presentation lookup: the returned profile ID is not an authority lease. */
 export async function readCanonicalUserChannelIdentityProfileId(
   identity: UserChannelIdentity,
   options: IdentityOptions = {},
@@ -143,7 +142,6 @@ async function changeIdentity(
                 });
               })
             ) {
-              // An expired grant cannot commit; release its fence before another attempt.
               fence?.settle(true);
               fence = undefined;
             }
@@ -196,7 +194,6 @@ export async function publishCanonicalUserChannelPolicy(
   });
 }
 
-/** The existing policy publication fence qualifies this read without inventing a person link. */
 export async function prepareConfiguredCommandOwnerAuthority(
   owners: readonly (string | number)[] | undefined,
   options: IdentityOptions = {},
@@ -238,7 +235,6 @@ export async function authorizeCanonicalUserChannelIdentity(
   return result.reference;
 }
 
-/** Qualify worker-read facts against the same physical profile owner's mutation lifetime. */
 export async function prepareUserChannelIdentityAuthority(
   identity: UserChannelIdentitySelector,
   options: IdentityOptions = {},
@@ -283,7 +279,6 @@ export async function prepareUserProfileRoleAuthority(
   return prepareUserProfileAuthority(profileId, options, "authority", options.includeProfile);
 }
 
-/** Reuse retained canonical role facts; standalone callers read existing storage off-thread. */
 export async function prepareUserProfileRolePolicyAuthority(
   profileId: string,
   options: IdentityOptions = {},

@@ -307,7 +307,6 @@ describe("openclaw.setup provider resolution", () => {
       await installStarted.promise;
       const progress = await callWizardNext(context, { sessionId });
       expect(progress.step?.type).toBe("progress");
-      // A legacy client's progress acknowledgement cannot release the artifact fence.
       await session.answer(expectDefined(progress.step, "install progress").id, undefined);
       expect(await cancel()).toMatchObject({ status: "running" });
       expect(session.signal.aborted).toBe(false);
@@ -331,8 +330,6 @@ describe("openclaw.setup provider resolution", () => {
     } finally {
       cleaningUp = true;
       finishInstall.resolve();
-      // The pre-fix implementation refuses cancellation even at the credential prompt.
-      // Answer it only to retire the fixture; record the tested outcome before cleanup.
       const pending = session?.getCurrentStep();
       if (pending?.type === "text" || pending?.type === "note") {
         await session?.answer(pending.id, "fixture-cleanup");

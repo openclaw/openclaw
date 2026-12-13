@@ -1,4 +1,3 @@
-// Slack helper module supports prepare helpers behavior.
 import path from "node:path";
 import type { App } from "@slack/bolt";
 import type { ChannelRuntimeSurface } from "openclaw/plugin-sdk/channel-contract";

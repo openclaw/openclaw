@@ -15,7 +15,11 @@ import { codexExtensionTestRoots } from "../vitest/vitest.extension-codex-paths.
 import { createExtensionVitestConfig } from "../vitest/vitest.extension-config.ts";
 import { createExtensionDatabaseWorkersVitestConfig } from "../vitest/vitest.extension-database-workers.config.ts";
 import { createExtensionTelegramVitestConfig } from "../vitest/vitest.extension-telegram.config.ts";
-import { readWorkflow, requiredWorkflowStep } from "./ci-workflow.test-support.js";
+import {
+  evaluateWorkflow,
+  readWorkflow,
+  requiredWorkflowStep,
+} from "./ci-workflow.test-support.js";
 import {
   createPrereleaseFixtures,
   parseExtensionMatrix,
@@ -265,9 +269,20 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
     }
     expect(extensionJob.strategy).toMatchObject({
       "fail-fast": false,
-      "max-parallel": 12,
       matrix: "${{ fromJson(needs.preflight.outputs.plugin_prerelease_extension_matrix) }}",
     });
+    expect(
+      evaluateWorkflow(extensionJob.strategy?.["max-parallel"], {
+        eventName: "workflow_dispatch",
+        inputs: { full_release_validation: true },
+      }),
+    ).toBe(36);
+    expect(
+      evaluateWorkflow(extensionJob.strategy?.["max-parallel"], {
+        eventName: "workflow_dispatch",
+        inputs: { full_release_validation: false },
+      }),
+    ).toBe(12);
     expect(runStep?.env).toMatchObject({
       OPENCLAW_EXTENSION_INCLUDE_PATTERNS_JSON: "${{ toJson(matrix.includePatterns) }}",
       OPENCLAW_EXTENSION_TASK: "${{ matrix.task }}",

@@ -206,8 +206,6 @@ it.each(["missing manifest", "registration failure", "disabled", "loaded"] as co
               } });
             } };`,
       });
-      // Package-directory discovery requires its manifest; directly configured
-      // standalone files intentionally support manifestless compatibility.
       writePluginMetadata({
         dir: owner.dir,
         id,

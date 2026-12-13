@@ -1,10 +1,11 @@
 import { dynamic } from "@solidjs/web";
 import type { Component } from "solid-js";
-import { createMemo, createUniqueId, lazy, merge, Show } from "solid-js";
+import { createMemo, createUniqueId, lazy, merge, Show, useContext } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { composerInputFocusElement, focusComposerInput } from "../../lib/composer-input.ts";
 import {
@@ -18,6 +19,7 @@ import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { projectPresentation } from "../../lib/reactive/presentation.ts";
 import { orderSessionPullRequests } from "../../lib/session-pull-request-presentation.ts";
 import { scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
+import { ContentPresentation } from "../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../plugins/control-ui-view.solid.tsx";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { hasTerminalRunStatus, isChatRunWorking } from "./chat-run-working.ts";
@@ -44,8 +46,9 @@ import { ChatComposer } from "./components/chat-composer.tsx";
 import { ChatConversationHistoryError } from "./components/chat-conversation-history-error.tsx";
 import { ChatConversationMobile } from "./components/chat-conversation-presentation.ts";
 import { isImageLightboxEvent, openInlineChatImage } from "./components/chat-image-lightbox.ts";
+import { ChatImportBoundary } from "./components/chat-import-boundary.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
-import { ChatPullRequests } from "./components/chat-pull-requests.tsx";
+import { hasChatPullRequests } from "./components/chat-pull-requests.ts";
 import { ChatSelectionAnnotations } from "./components/chat-selection-annotations.tsx";
 import "../../components/resizable-divider.ts";
 import {
@@ -61,6 +64,9 @@ export type { ChatProps } from "./chat-view-frame.ts";
 
 const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-solid.tsx"), {
   export: "ExecApprovalCard",
+});
+const ChatPullRequestsContent = lazy(() => import("./components/chat-pull-requests-content.tsx"), {
+  export: "ChatPullRequestsContent",
 });
 const ChatSessionSuggestions = lazy(
   () => import("./components/chat-session-suggestions.solid.tsx"),
@@ -86,6 +92,15 @@ function ChatFooterContent(
   },
 ) {
   const pendingInputs = () => input.frame.pendingInputs;
+  const parentPresented = useContext(ContentPresentation);
+  const pullRequestSessionKey = () =>
+    scopedSessionArtifactKey(input.props.sessionKey, input.props.currentAgentId ?? undefined);
+  const pullRequestRows = () => ({
+    pullRequests: input.activities?.pullRequests ? [] : (input.props.pullRequests ?? []),
+    branch: input.activities?.publication ? undefined : input.props.pullRequestsBranch,
+    branchDismissed: input.props.pullRequestsBranchDismissed,
+    publication: publicationOutsidePills(input.activities, input.props.githubPublication),
+  });
   return (
     <>
       <Show when={pendingInputs()?.error}>
@@ -120,24 +135,33 @@ function ChatFooterContent(
           </ChatLazyBoundary>
         </div>
       </Show>
-      <Show when={input.showComposerSessionCards}>
-        <ChatPullRequests
-          pullRequests={input.activities?.pullRequests ? [] : (input.props.pullRequests ?? [])}
-          gateway={input.props.pullRequestsGateway}
-          sessionId={input.props.pullRequestsSessionId}
-          sessionKey={scopedSessionArtifactKey(
-            input.props.sessionKey,
-            input.props.currentAgentId ?? undefined,
+      <Show when={input.showComposerSessionCards && hasChatPullRequests(pullRequestRows())}>
+        <ChatImportBoundary
+          identity={[
+            pullRequestSessionKey(),
+            input.props.pullRequestsSessionId,
+            input.props.pullRequestsGateway,
+          ]}
+          connected={() => input.presented && parentPresented()}
+          inline
+          fallback={() => (
+            <div class="chat-prs">
+              <PanelLoadingSkeleton variant="file-list" label={t("common.loading")} compact />
+            </div>
           )}
-          presented={input.props.presented ?? true}
-          branch={input.activities?.publication ? undefined : input.props.pullRequestsBranch}
-          branchDismissed={input.props.pullRequestsBranchDismissed}
-          status={input.props.pullRequestsStatus ?? "ready"}
-          onDismiss={(pullRequest) => input.props.onDismissPullRequest?.(pullRequest)}
-          onDismissBranch={input.props.onDismissPullRequestsBranch}
-          onOpenSessionDiff={input.props.onOpenSessionDiff}
-          publication={publicationOutsidePills(input.activities, input.props.githubPublication)}
-        />
+        >
+          <ChatPullRequestsContent
+            {...pullRequestRows()}
+            gateway={input.props.pullRequestsGateway}
+            sessionId={input.props.pullRequestsSessionId}
+            sessionKey={pullRequestSessionKey()}
+            presented={input.props.presented ?? true}
+            status={input.props.pullRequestsStatus ?? "ready"}
+            onDismiss={(pullRequest) => input.props.onDismissPullRequest?.(pullRequest)}
+            onDismissBranch={input.props.onDismissPullRequestsBranch}
+            onOpenSessionDiff={input.props.onOpenSessionDiff}
+          />
+        </ChatImportBoundary>
       </Show>
       <Show when={input.props.sessionSuggestions?.length}>
         <ChatLazyBoundary>

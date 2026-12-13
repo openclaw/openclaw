@@ -49,13 +49,11 @@ function lookupReaction(eventId: string) {
   });
 }
 
-// The reaction store TTL requires a future expiry.
 const TEST_APPROVAL_EXPIRES_AT_MS = Date.now() + 5 * 60_000;
 const handlerContext = {
   cfg: {},
   accountId: "default",
   context: { client: {} },
-  // Presentation/transport consume the view and prepared target, not the request.
   request: { id: "req-1", request: { command: "echo hi" }, createdAtMs: 0, expiresAtMs: 1_000 },
 } satisfies Pick<MatrixDeliverPendingParams, "cfg" | "accountId" | "context" | "request">;
 const allowAction = (id: string) => ({
