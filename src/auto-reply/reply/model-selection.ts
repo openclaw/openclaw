@@ -7,7 +7,6 @@ import {
 } from "../../agents/admitted-run-context.js";
 import {
   hasLegacyAutoFallbackWithoutOrigin,
-  hasStaleAutoFallbackOrigin,
   resolveAgentConfig,
   resolveAgentDir,
 } from "../../agents/agent-scope.js";
@@ -312,13 +311,7 @@ export async function createModelSelectionState(params: {
       hasLegacyAutoFallbackWithoutOrigin(entry) &&
       (params.provider !== (override.provider ?? defaultProvider) ||
         params.model !== override.model);
-    return (
-      staleLegacyOpenAICodexAutoOverride ||
-      staleLegacyAutoFallbackWithoutOrigin ||
-      (override?.source === "session" &&
-        !params.hasResolvedTurnModelOverride &&
-        hasStaleAutoFallbackOrigin(entry, { provider: primaryProvider, model: primaryModel }))
-    );
+    return staleLegacyOpenAICodexAutoOverride || staleLegacyAutoFallbackWithoutOrigin;
   };
   const staleDirectStoredOverride = isStaleStoredOverride(sessionEntry, directStoredModelOverride);
 
@@ -363,11 +356,7 @@ export async function createModelSelectionState(params: {
     (!params.hasModelDirective || !operatorAuthority?.modelPolicy)
   ) {
     const key = buildModelCatalogRef(storedOverrideRef.provider, storedOverrideRef.model);
-    if (
-      !params.hasModelDirective &&
-      !params.hasResolvedTurnModelOverride &&
-      (!staleDirectStoredOverride || modelSelectionLocked)
-    ) {
+    if (!params.hasModelDirective && !params.hasResolvedTurnModelOverride) {
       // Preserve the saved selection when discovery withdraws chat support.
       assertModelSupportsChat(
         findSelectedCatalogEntry({ catalog: visibilityPolicy.catalog, ...storedOverrideRef })
@@ -399,9 +388,7 @@ export async function createModelSelectionState(params: {
       const { updated } = applyModelOverrideToSessionEntry({
         entry: nextSessionEntry,
         selection: { provider: primaryProvider, model: primaryModel, isDefault: true },
-        preserveAuthProfileOverride:
-          staleDirectStoredOverride &&
-          resolveCollapsedSessionAuthPinSource(nextSessionEntry) === "user",
+        preserveAuthProfileOverride: staleDirectStoredOverride,
       });
       let resetApplied = updated;
       if (updated) {
@@ -459,8 +446,7 @@ export async function createModelSelectionState(params: {
   const skipStoredOverride =
     params.skipStoredModelOverride === true ||
     params.hasResolvedTurnModelOverride === true ||
-    (resetModelOverride && staleDirectStoredOverride && storedOverride?.source === "session") ||
-    (!modelSelectionLocked && isStaleStoredOverride(sessionEntry, storedOverride));
+    (resetModelOverride && staleDirectStoredOverride && storedOverride?.source === "session");
   const usesStoredAutomaticSelection =
     !skipStoredOverride &&
     storedOverride?.source === "session" &&

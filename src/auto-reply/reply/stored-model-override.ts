@@ -2,7 +2,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   hasLegacyAutoFallbackWithoutOrigin,
-  hasStaleAutoFallbackOrigin,
   resolveAutoFallbackPrimaryProbe,
 } from "../../agents/agent-scope.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -27,14 +26,12 @@ export async function resolveReplyStoredModelSelection(params: {
     normalizeOptionalString(sessionEntry.providerOverride),
   );
   const storedOverride = await resolveStoredModelOverrideAsync(params);
-  const primary = { provider: params.primaryProvider, model: params.primaryModel };
-  const staleAutoFallbackOverride =
+  const staleLegacyAutoFallbackWithoutOrigin =
     !sessionModelSelectionLocked &&
     storedOverride?.source === "session" &&
-    (hasLegacyAutoFallbackWithoutOrigin(sessionEntry) ||
-      hasStaleAutoFallbackOrigin(sessionEntry, primary));
+    hasLegacyAutoFallbackWithoutOrigin(sessionEntry);
   const modelOverride =
-    storedOverride?.model && !hasResolvedTurnModelOverride && !staleAutoFallbackOverride
+    storedOverride?.model && !hasResolvedTurnModelOverride && !staleLegacyAutoFallbackWithoutOrigin
       ? {
           provider: storedOverride.provider ?? params.defaultProvider,
           model: storedOverride.model,
@@ -53,6 +50,6 @@ export async function resolveReplyStoredModelSelection(params: {
     modelOverride,
     autoFallbackPrimaryProbe,
     hasEffectiveStoredModelOverride:
-      Boolean(storedOverride || hasSessionModelOverride) && !staleAutoFallbackOverride,
+      Boolean(storedOverride || hasSessionModelOverride) && !staleLegacyAutoFallbackWithoutOrigin,
   };
 }

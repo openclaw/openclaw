@@ -13,7 +13,6 @@ import { hydratePromptMediaMessages } from "../../agents/embedded-agent-runner/r
 import { runAgentHarnessGatewayQuestion } from "../../agents/harness/gateway-question.js";
 import { withQuestionGateway } from "../../agents/harness/gateway-question.test-support.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
-import * as modelSelectionConfig from "../../agents/model-selection-config.js";
 import { resolveRequesterPrincipalKey } from "../../agents/requester-origin.js";
 import { createTestSession } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import { resolveCurrentTurnImages } from "../../auto-reply/reply/current-turn-images.js";
@@ -1083,39 +1082,3 @@ it("retains failed-acknowledgment steering custody until its native outcome actu
   await receipt;
   expect(settled).toBe(true);
 });
-
-it.each([undefined, { telegram: { g1: "ollama/gemma4:26b" } }] as const)(
-  "gates steering fallback provenance (%j)",
-  async (modelByChannel) => {
-    const spy = vi.spyOn(modelSelectionConfig, "resolveModelFallbackAvailability");
-    onTestFinished(() => spy.mockRestore());
-    const params = makeStarterParams({
-      entry: {
-        delivery: {
-          kind: "external",
-          route: { channel: "telegram" },
-          context: { channel: "telegram" },
-          origin: { provider: "telegram" },
-        },
-        groupId: "g1",
-        modelOverride: "minimax/m2",
-        modelOverrideSource: "auto",
-        modelOverrideFallbackOriginProvider: "ollama",
-        modelOverrideFallbackOriginModel: "gemma4:26b",
-      },
-    });
-    params.session.cfg = {
-      agents: { defaults: { model: "openai/gpt-5.6" } },
-      ...(modelByChannel ? { channels: { modelByChannel } } : {}),
-    };
-    await createChatSendMessageInjectionStarter(params)();
-    const kept = Boolean(modelByChannel);
-    expect(spy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        hasSessionModelOverride: kept,
-        modelOverrideSource: kept ? "auto" : undefined,
-        hasAutoFallbackProvenance: kept,
-      }),
-    );
-  },
-);

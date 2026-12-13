@@ -7,10 +7,7 @@ import {
   resolveCollapsedSessionAuthPinSource,
   resolveSessionAuthProfileOverrideSource,
 } from "../config/sessions/auth-profile-override-provenance.js";
-import {
-  hasSessionActiveAutoModelFallback,
-  hasSessionAutoModelFallbackProvenance,
-} from "../config/sessions/model-override-provenance.js";
+import { hasSessionAutoModelFallbackProvenance } from "../config/sessions/model-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
 import type { AgentModelConfig } from "../config/types.agents-shared.js";
@@ -123,22 +120,6 @@ export function hasLegacyAutoFallbackWithoutOrigin(
     entry?.modelOverrideSource === "auto" &&
     (!normalizeOptionalString(entry.modelOverrideFallbackOriginProvider) ||
       !normalizeOptionalString(entry.modelOverrideFallbackOriginModel))
-  );
-}
-
-export function hasStaleAutoFallbackOrigin(
-  entry: (AutoFallbackSessionEntry & Pick<SessionEntry, "modelSelectionLocked">) | null | undefined,
-  primary: { provider?: string; model?: string } | null | undefined,
-): boolean {
-  const provider = normalizeOptionalString(primary?.provider);
-  const model = normalizeOptionalString(primary?.model);
-  if (!entry || !provider || !model || entry.modelSelectionLocked === true) {
-    return false;
-  }
-  return (
-    hasSessionActiveAutoModelFallback(entry) &&
-    (normalizeOptionalString(entry.modelOverrideFallbackOriginProvider) !== provider ||
-      normalizeOptionalString(entry.modelOverrideFallbackOriginModel) !== model)
   );
 }
 

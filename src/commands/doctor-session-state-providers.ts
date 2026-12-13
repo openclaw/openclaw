@@ -16,6 +16,7 @@ import type { ModelRef } from "../agents/model-ref-shared.js";
 import {
   buildAllowedModelSet,
   resolveConfiguredModelPolicyAllow,
+  resolveModelRefWithConfiguredAliases,
 } from "../agents/model-selection-shared.js";
 import {
   modelKey,
@@ -23,6 +24,7 @@ import {
   parseModelRef,
   resolveDefaultModelForAgent,
 } from "../agents/model-selection.js";
+import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import { resolveAgentModelFallbackValues } from "../config/model-input.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { hasSessionActiveAutoModelFallback } from "../config/sessions/model-override-provenance.js";
@@ -35,6 +37,7 @@ import { prepareProviderModelPolicySurfaces } from "../plugins/provider-model-ro
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import { isValidAgentHarnessSessionStoreEntry } from "../sessions/agent-harness-session-key.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
+import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 import { countLabel } from "./doctor-state-integrity-format.js";
 
@@ -92,6 +95,7 @@ function resolveConfiguredDoctorSessionStateRoute(params: {
       }).runtime
     : OPENCLAW_AGENT_RUNTIME_ID;
   return {
+    primary,
     defaultProvider,
     configuredModelRefs: [...configuredModelRefs],
     // An absent policy is not an explicit unrestricted selection policy.
@@ -145,6 +149,7 @@ type DoctorSessionRouteStateRepair = {
   reasons: string[];
   pinnedRuntimeKeys: string[];
   cliSessionKeys: string[];
+  staleAutoFallbackPrimary?: ModelRef;
 };
 
 type DoctorSessionRouteStateManualReview = {
@@ -318,6 +323,71 @@ function scanEntryForOwner(params: {
   };
 }
 
+function resolveSessionPrimaryForDoctor(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  sessionKey: string;
+  entry: SessionEntry & Record<string, unknown>;
+  route: DoctorSessionRouteState;
+}): ModelRef | undefined {
+  if (params.cfg.channels?.modelByChannel) {
+    const origin = sessionDeliveryOrigin(params.entry);
+    const channelOverride = resolveChannelModelOverride({
+      cfg: params.cfg,
+      channel:
+        sessionDeliveryChannel(params.entry) ??
+        normalizeString(params.entry.channel) ??
+        normalizeString(params.entry.lastChannel),
+      groupId: params.entry.groupId,
+      groupChatType: params.entry.chatType ?? origin?.chatType,
+      groupChannel: params.entry.groupChannel,
+      groupSubject: params.entry.subject,
+      parentSessionKey: params.entry.parentSessionKey ?? params.sessionKey,
+      directUserIds: [origin?.nativeDirectUserId, origin?.from, origin?.to],
+    });
+    if (channelOverride) {
+      return (
+        resolveModelRefWithConfiguredAliases({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          raw: channelOverride.model,
+          defaultProvider: params.route.defaultProvider,
+          allowPluginNormalization: false,
+        })?.ref ?? params.route.primary
+      );
+    }
+  }
+  return params.route.primary;
+}
+
+function hasStaleAutoFallbackPin(
+  entry: Record<string, unknown>,
+  primary: ModelRef | undefined,
+): boolean {
+  if (!primary || entry.modelSelectionLocked === true) {
+    return false;
+  }
+  const originProvider = normalizeString(entry.modelOverrideFallbackOriginProvider);
+  const originModel = normalizeString(entry.modelOverrideFallbackOriginModel);
+  if (!originProvider || !originModel) {
+    return false;
+  }
+  const source = entry.modelOverrideSource;
+  const activeFallback = hasSessionActiveAutoModelFallback({
+    providerOverride: normalizeString(entry.providerOverride),
+    modelOverride: normalizeString(entry.modelOverride),
+    modelOverrideSource:
+      source === "user" || source === "auto" || source === "default" ? source : undefined,
+    modelOverrideFallbackOriginProvider: originProvider,
+    modelOverrideFallbackOriginModel: originModel,
+  });
+  return (
+    activeFallback &&
+    (normalizeProviderId(originProvider) !== normalizeProviderId(primary.provider) ||
+      originModel !== primary.model)
+  );
+}
+
 /** Streams session entries into compact plugin-owned route-state findings. */
 /** Prepare the route-state owners and model policies the synchronous scanner reads. */
 export async function preparePluginSessionStateDoctorScan(params: {
@@ -364,10 +434,6 @@ export function createPluginSessionStateDoctorScanner(params: {
       if (!entryMayContainPluginSessionRouteState(key, entry)) {
         return;
       }
-      const owners = params.owners;
-      if (owners.length === 0) {
-        return;
-      }
       const agentId = resolveSessionAgentId(params.cfg, key, params.agentId);
       if (!agentId) {
         return;
@@ -381,7 +447,9 @@ export function createPluginSessionStateDoctorScanner(params: {
         });
         routeByAgentId.set(agentId, route);
       }
-      for (const owner of owners) {
+      let hasOwnerAutoModelRepair = false;
+      let hasOwnerManualReview = false;
+      for (const owner of params.owners) {
         const runtime = normalizeOptionalAgentRuntimeId(entry.agentRuntimeOverride);
         if (
           entry.modelOverrideSource === "user" &&
@@ -401,7 +469,33 @@ export function createPluginSessionStateDoctorScanner(params: {
           });
           explicitSelections.set(agentId, selections);
         } else {
-          recordScan(scanEntryForOwner({ key, entry, owner, route }));
+          const scan = scanEntryForOwner({ key, entry, owner, route });
+          if (scan.repair?.reasons.includes("auto model override")) {
+            hasOwnerAutoModelRepair = true;
+          }
+          if (scan.manualReview) {
+            hasOwnerManualReview = true;
+          }
+          recordScan(scan);
+        }
+      }
+      if (!hasOwnerAutoModelRepair && !hasOwnerManualReview) {
+        const effectivePrimary = resolveSessionPrimaryForDoctor({
+          cfg: params.cfg,
+          agentId,
+          sessionKey: key,
+          entry,
+          route,
+        });
+        if (effectivePrimary && hasStaleAutoFallbackPin(entry, effectivePrimary)) {
+          repairs.push({
+            key,
+            ownerLabel: "automatic fallback",
+            reasons: ["auto model override"],
+            pinnedRuntimeKeys: [],
+            cliSessionKeys: [],
+            staleAutoFallbackPrimary: effectivePrimary,
+          });
         }
       }
     },
@@ -535,6 +629,12 @@ function applySessionRouteStateRepair(params: {
 }): boolean {
   // Revalidate at mutation time: the harness may have claimed and locked this row after the scan.
   if (isValidAgentHarnessSessionStoreEntry(params.sessionKey, params.entry)) {
+    return false;
+  }
+  if (
+    params.repair.staleAutoFallbackPrimary &&
+    !hasStaleAutoFallbackPin(params.entry, params.repair.staleAutoFallbackPrimary)
+  ) {
     return false;
   }
   let changed = false;

@@ -716,43 +716,6 @@ describe("command selection with configured model facts", () => {
       expect(fixture.cfg).toEqual(configBefore);
     },
   );
-
-  it.each([false, true])(
-    "clears stale non-chat auto-fallback (concurrent=%s)",
-    async (concurrent) => {
-      const fixture = createFixture();
-      fixture.defaults.models = { "custom/manual": { alias: "fast" } };
-      fixture.inventory.mockReturnValue([
-        ...customCatalog("base", "manual"),
-        { ...catalogEntry("custom", "child"), inference: { chat: false } },
-      ]);
-      Object.assign(fixture.entry(), {
-        modelOverrideFallbackOriginProvider: "ollama",
-        modelOverrideFallbackOriginModel: "gemma4:26b",
-      });
-      if (concurrent) {
-        vi.mocked(sessionPersistence.persistAgentSession).mockResolvedValueOnce(
-          sessionEntry({ modelOverride: "fast", modelOverrideSource: "user" }),
-        );
-      }
-      expect(await fixture.select()).toMatchObject(expectedRoute(concurrent ? "manual" : "base"));
-      expect(fixture.entry().modelOverride).toBe(concurrent ? "child" : undefined);
-    },
-  );
-
-  it("still rejects matching-origin non-chat auto-fallback without mutating session", async () => {
-    const fixture = createFixture();
-    fixture.inventory.mockReturnValue([
-      ...customCatalog("base"),
-      { ...catalogEntry("custom", "child"), inference: { chat: false } },
-    ]);
-    Object.assign(fixture.entry(), {
-      modelOverrideFallbackOriginProvider: "custom",
-      modelOverrideFallbackOriginModel: "base",
-    });
-    await expect(fixture.select()).rejects.toMatchObject({ code: "model_chat_unsupported" });
-    expect(fixture.entry().modelOverride).toBe("child");
-  });
 });
 
 describe("command selection with session routing", () => {

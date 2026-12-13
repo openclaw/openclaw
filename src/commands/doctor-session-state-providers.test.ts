@@ -472,3 +472,114 @@ it.each(["user", "configured"] as const)("preserves %s owner model choices", asy
     expect(result.row?.agentHarnessId).toBeUndefined();
   }
 });
+
+it("clears stale populated-origin automatic fallback pins in sqlite while preserving auth and intentional pins", async () => {
+  ownerState.owners = [];
+  const cfg: OpenClawConfig = {
+    ...modelConfig("openai/gpt-primary", ["openai/gpt-fallback"]),
+    channels: {
+      modelByChannel: {
+        discord: {
+          "chan-ollama": "ollama/gemma4:26b",
+        },
+      },
+    },
+  };
+  const stale = entry({
+    providerOverride: "openai",
+    modelOverride: "gpt-fallback",
+    modelOverrideSource: "auto",
+    modelOverrideFallbackOriginProvider: "ollama",
+    modelOverrideFallbackOriginModel: "gemma4:26b",
+    authProfileOverride: "openai:auto-profile",
+    authProfileOverrideSource: "auto",
+  });
+  const matching = entry({
+    sessionId: "session-matching",
+    providerOverride: "openai",
+    modelOverride: "gpt-fallback",
+    modelOverrideSource: "auto",
+    modelOverrideFallbackOriginProvider: "openai",
+    modelOverrideFallbackOriginModel: "gpt-primary",
+  });
+  const matchingChannel = entry({
+    sessionId: "session-channel",
+    delivery: {
+      kind: "external",
+      context: { channel: "discord" },
+      origin: { provider: "discord" },
+    },
+    groupId: "chan-ollama",
+    providerOverride: "openai",
+    modelOverride: "gpt-fallback",
+    modelOverrideSource: "auto",
+    modelOverrideFallbackOriginProvider: "ollama",
+    modelOverrideFallbackOriginModel: "gemma4:26b",
+  });
+  const locked = entry({
+    sessionId: "session-locked",
+    providerOverride: "openai",
+    modelOverride: "gpt-fallback",
+    modelOverrideSource: "auto",
+    modelOverrideFallbackOriginProvider: "ollama",
+    modelOverrideFallbackOriginModel: "gemma4:26b",
+    modelSelectionLocked: true,
+  });
+  const selfOrigin = entry({
+    sessionId: "session-self",
+    providerOverride: "openai",
+    modelOverride: "gpt-fallback",
+    modelOverrideSource: "auto",
+    modelOverrideFallbackOriginProvider: "openai",
+    modelOverrideFallbackOriginModel: "gpt-fallback",
+  });
+  const userPinned = entry({
+    sessionId: "session-user",
+    providerOverride: "openai",
+    modelOverride: "gpt-fallback",
+    modelOverrideSource: "user",
+    modelOverrideFallbackOriginProvider: "ollama",
+    modelOverrideFallbackOriginModel: "gemma4:26b",
+  });
+  const result = await runDoctor({
+    agentId: "main",
+    sqliteAgentId: "main",
+    cfg,
+    store: {
+      "agent:main:stale": stale,
+      "agent:main:matching": matching,
+      "agent:main:channel": matchingChannel,
+      "agent:main:locked": locked,
+      "agent:main:self": selfOrigin,
+      "agent:main:user": userPinned,
+    },
+  });
+
+  expect(result.confirmRuntimeRepair).toHaveBeenCalledOnce();
+  expect(result.warnings.join("\n")).toContain(
+    "stale automatic fallback session routing state in 1 session",
+  );
+  expect(result.changes).toContain(
+    "- Cleared stale automatic fallback session routing state for 1 session.",
+  );
+  const repaired = result.store["agent:main:stale"];
+  for (const field of [
+    "providerOverride",
+    "modelOverride",
+    "modelOverrideSource",
+    "modelOverrideFallbackOriginProvider",
+    "modelOverrideFallbackOriginModel",
+  ]) {
+    expect(repaired).not.toHaveProperty(field);
+  }
+  expect(repaired).toMatchObject({
+    authProfileOverride: "openai:auto-profile",
+    authProfileOverrideSource: "auto",
+  });
+  const withoutUpdatedAt = ({ updatedAt: _updatedAt, ...rest }: SessionEntry) => rest;
+  expect(result.store["agent:main:matching"]).toMatchObject(withoutUpdatedAt(matching));
+  expect(result.store["agent:main:channel"]).toMatchObject(withoutUpdatedAt(matchingChannel));
+  expect(result.store["agent:main:locked"]).toMatchObject(withoutUpdatedAt(locked));
+  expect(result.store["agent:main:self"]).toMatchObject(withoutUpdatedAt(selfOrigin));
+  expect(result.store["agent:main:user"]).toMatchObject(withoutUpdatedAt(userPinned));
+});
