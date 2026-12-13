@@ -1490,6 +1490,139 @@ test("keeps another person's personal node out of a non-admin pairing manager's 
   expect(kept?.nodeSurface?.displayName).not.toBe("Taken over");
 });
 
+test("keeps another person's personal device tokens out of a non-admin pairing manager's reach", async () => {
+  await closeSharedProxyGateway();
+  const { identityPath, identity } = await prepareAutoApproval(
+    [...READ_WRITE, "operator.pairing", "operator.admin"],
+    {
+      allowUsers: ["owner@example.com", "manager@example.com", "admin@example.com"],
+      roles: {
+        default: "member",
+        definitions: {
+          member: { scopes: READ_WRITE, agents: "*", sessions: { others: "none" } },
+          manager: {
+            scopes: [...READ_WRITE, "operator.pairing"],
+            agents: "*",
+            sessions: { others: "none" },
+          },
+          administrator: { scopes: ["operator.admin"], agents: "*", sessions: { others: "none" } },
+        },
+      },
+    },
+  );
+  const port = await sharedProxyPort();
+  const native = { ...NATIVE_UI_CLIENT, id: GATEWAY_CLIENT_IDS.IOS_APP, platform: "iOS" };
+  const headersFor = (user: string) => {
+    const headers: Record<string, string> = { ...trustedProxyHeaders(), "x-forwarded-user": user };
+    delete headers.origin;
+    return headers;
+  };
+  await withBrowserWs(port, headersFor("owner@example.com"), async (owner) => {
+    expect(
+      (
+        await connectReq(owner, {
+          skipDefaultAuth: true,
+          client: native,
+          scopes: READ_WRITE,
+          deviceIdentityPath: identityPath,
+        })
+      ).ok,
+    ).toBe(true);
+    const pending = await requestDevicePairing({
+      deviceId: identity.deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+      role: "node",
+      scopes: [],
+    });
+    expect(
+      (await rpcReq(owner, "device.pair.approvePersonal", { requestId: pending.request.requestId }))
+        .ok,
+    ).toBe(true);
+  });
+  const enrolled = await getPairedDevice(identity.deviceId);
+  expect(enrolled?.tokens?.node?.person?.profileId).toEqual(expect.any(String));
+  expect(enrolled?.tokens?.operator?.scopes).toEqual(READ_WRITE);
+  const operatorToken = enrolled?.tokens?.operator?.token;
+  const connectAs = async (user: string, role: string, scopes: string[]) => {
+    const first = deviceIdentityPath(`${role}-first`);
+    const firstId = loadOrCreateDeviceIdentity({ path: first }).deviceId;
+    const profile = await withBrowserWs(port, headersFor(user), async (ws) => {
+      expect(
+        (
+          await connectReq(ws, {
+            skipDefaultAuth: true,
+            client: native,
+            scopes: READ,
+            deviceIdentityPath: first,
+          })
+        ).ok,
+      ).toBe(true);
+      return listSystemPresence().find((entry) => entry.deviceId === firstId)?.user?.id;
+    });
+    expect(profile).toEqual(expect.any(String));
+    await setCanonicalUserProfileRole(profile!, role);
+    const ws = await openWs(port, headersFor(user));
+    clientSockets.add(ws);
+    expect(
+      await connectReq(ws, {
+        skipDefaultAuth: true,
+        client: native,
+        scopes,
+        deviceIdentityPath: deviceIdentityPath(role),
+      }),
+    ).toMatchObject({ ok: true });
+    return ws;
+  };
+  const manager = await connectAs("manager@example.com", "manager", [
+    ...READ_WRITE,
+    "operator.pairing",
+  ]);
+  const denials: string[] = [];
+  const stopDenials = onInternalDiagnosticEvent((event) => {
+    if (event.type === "security.event" && event.action.startsWith("device.token.")) {
+      denials.push(`${event.action}:${event.reason}`);
+    }
+  });
+  try {
+    expect(
+      await rpcReq(manager, "device.token.rotate", {
+        deviceId: identity.deviceId,
+        role: "operator",
+        scopes: READ_WRITE,
+      }),
+    ).toMatchObject({ ok: false, error: { message: "device token rotation denied" } });
+    expect(
+      await rpcReq(manager, "device.token.revoke", {
+        deviceId: identity.deviceId,
+        role: "operator",
+      }),
+    ).toMatchObject({ ok: false, error: { message: "device token revocation denied" } });
+  } finally {
+    stopDenials();
+  }
+  expect(denials).toEqual([
+    "device.token.rotation_denied:personal-node-owner-mismatch",
+    "device.token.revocation_denied:personal-node-owner-mismatch",
+  ]);
+  const kept = (await getPairedDevice(identity.deviceId))?.tokens?.operator;
+  expect(kept?.token).toBe(operatorToken);
+  expect(kept?.revokedAtMs).toBeUndefined();
+  const admin = await connectAs("admin@example.com", "administrator", ["operator.admin"]);
+  expect(
+    await rpcReq(admin, "device.token.rotate", {
+      deviceId: identity.deviceId,
+      role: "operator",
+      scopes: READ_WRITE,
+    }),
+  ).toMatchObject({ ok: true });
+  expect(
+    await rpcReq(admin, "device.token.revoke", { deviceId: identity.deviceId, role: "operator" }),
+  ).toMatchObject({ ok: true });
+  expect((await getPairedDevice(identity.deviceId))?.tokens?.operator?.revokedAtMs).toEqual(
+    expect.any(Number),
+  );
+});
+
 test("gives a personal node's owner no pairing reach over another person's operator grant", async () => {
   await closeSharedProxyGateway();
   const { identityPath, identity } = await prepareAutoApproval(

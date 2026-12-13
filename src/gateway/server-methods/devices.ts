@@ -153,6 +153,7 @@ function createDeviceTokenHandler(operation: "rotate" | "revoke"): GatewayReques
         | RotateDeviceTokenDenyReason
         | RevokeDeviceTokenDenyReason
         | "device-ownership-mismatch"
+        | "personal-node-owner-mismatch"
         | "role-management-requires-admin",
       scope?: string | null,
     ) => {
@@ -180,7 +181,9 @@ function createDeviceTokenHandler(operation: "rotate" | "revoke"): GatewayReques
       ? "device-ownership-mismatch"
       : deniesDeviceTokenRoleManagement(authz, role)
         ? "role-management-requires-admin"
-        : undefined;
+        : deniesPersonalNodeManagement(client, await getPairedDevice(deviceId.trim()))
+          ? "personal-node-owner-mismatch"
+          : undefined;
     if (denial) {
       deny(denial);
       return;
