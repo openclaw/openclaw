@@ -603,8 +603,8 @@ export function createGatewayBroadcaster(params: {
           return (frames.compactTool ??= encodePayload({ ...tool, data }));
         }
         if (event === "health" && c.connect.caps?.includes(GATEWAY_CLIENT_CAPS.HEALTH_SUMMARY)) {
-          // SAFETY: Only internal health producers can publish this reserved event.
           return (frames.healthSummary ??= encodePayload(
+            // SAFETY: Only internal health producers can publish this reserved event.
             projectHealthSummary(payload as HealthSummary),
           ));
         }
