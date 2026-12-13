@@ -14,6 +14,7 @@ import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
+import { resolvePackageReleaseRoot } from "../infra/package-release-slot.js";
 import { sameFsObject } from "../infra/path-case.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import { resolveUpdateSqlitePath } from "../infra/update-database-path.js";
@@ -195,14 +196,14 @@ export async function checkUpdateInstallationSlot(
 
 async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, forPin = false) {
   const prefix = resolvePrefix(env);
-  const target = await fs
-    .realpath(forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw"))
-    .catch((error: unknown) => {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      return undefined;
-    });
+  const target = await resolvePackageReleaseRoot(
+    forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw"),
+  ).catch((error: unknown) => {
+    if (!hasErrnoCode(error, "ENOENT")) {
+      throw error;
+    }
+    return undefined;
+  });
   const installedRoots: string[] = [];
   let owner: Awaited<ReturnType<typeof readActiveGatewayLockIdentity>>;
   if (target) {
@@ -287,12 +288,14 @@ export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEn
 
 export async function resolveInstalledPackageFrontend(root: string) {
   const prefix = resolvePrefix();
-  const selected = await fs.realpath(path.join(prefix, "openclaw")).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return undefined;
-  });
+  const selected = await resolvePackageReleaseRoot(path.join(prefix, "openclaw")).catch(
+    (error: unknown) => {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        throw error;
+      }
+      return undefined;
+    },
+  );
   if (!selected) {
     return undefined;
   }

@@ -164,7 +164,7 @@ const supervisorEntry =
     ? path.join(
         trial && !trial.pending && linked(fs.readlinkSync(slot)) === linked(trial.target)
           ? linked(trial.previous)
-          : slot,
+          : resolveSlot(),
         "dist",
         "index.js",
       )
@@ -173,7 +173,7 @@ if (supervisorEntry) {
   process.env.pm_exec_path = supervisorEntry;
   process.argv[1] = fileURLToPath(import.meta.url);
 } else {
-  process.argv[1] = path.join(slot, "dist", gatewayRun ? "index.js" : "entry.js");
+  process.argv[1] = path.join(resolveSlot(), "dist", gatewayRun ? "index.js" : "entry.js");
 }
 await import(pathToFileURL(supervisorEntry ?? process.argv[1]).href);
 `;

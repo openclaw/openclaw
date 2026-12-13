@@ -44,8 +44,18 @@ export type PackageReleaseSlotCapture =
 
 const statIdentity = (stat: fsSync.BigIntStats) => `${stat.dev}:${stat.ino}`;
 
+export async function resolvePackageReleaseRoot(root: string): Promise<string> {
+  if (process.platform === "win32") {
+    const stat = await fs.lstat(root);
+    if (stat.isSymbolicLink()) {
+      return await fs.realpath(path.resolve(path.dirname(root), await fs.readlink(root)));
+    }
+  }
+  return await fs.realpath(root);
+}
+
 export async function readPackageReleaseIdentity(root: string): Promise<PackageReleaseIdentity> {
-  const real = await fs.realpath(root);
+  const real = await resolvePackageReleaseRoot(root);
   const stat = await fs.lstat(real, { bigint: true });
   if (!stat.isDirectory()) {
     throw new Error(`Package release ${real} is not a directory`);

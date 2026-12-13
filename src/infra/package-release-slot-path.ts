@@ -41,7 +41,10 @@ export function readPackageReleaseSlotSync(packagePath: string): PackageReleaseS
     }
     const slot = path.join(fs.realpathSync.native(path.dirname(absolute)), path.basename(absolute));
     const prefix = prefixOfGlobalRoot(path.dirname(slot)) ?? path.dirname(slot);
-    const releaseRoot = fs.realpathSync.native(slot);
+    const target = fs.readlinkSync(slot);
+    const releaseRoot = fs.realpathSync.native(
+      process.platform === "win32" ? path.resolve(path.dirname(slot), target) : slot,
+    );
     const releasesDir = path.join(prefix, PACKAGE_RELEASES_DIR);
     const releaseId = path.relative(releasesDir, releaseRoot).split(path.sep)[0];
     if (
@@ -61,7 +64,7 @@ export function readPackageReleaseSlotSync(packagePath: string): PackageReleaseS
     ) {
       return null;
     }
-    return { slot, prefix, releaseId, releasePrefix, releaseRoot, target: fs.readlinkSync(slot) };
+    return { slot, prefix, releaseId, releasePrefix, releaseRoot, target };
   } catch {
     return null;
   }

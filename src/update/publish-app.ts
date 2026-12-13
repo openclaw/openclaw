@@ -6,6 +6,7 @@ import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { resolvePackageReleaseRoot } from "../infra/package-release-slot.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { VERSION } from "../version.js";
 import { attachLauncher } from "./attach-launcher.js";
@@ -37,7 +38,7 @@ export async function publishAppRelease(
   }
   try {
     const serving =
-      (await fs.realpath(path.join(prefix, "openclaw")).catch(() => null)) ??
+      (await resolvePackageReleaseRoot(path.join(prefix, "openclaw")).catch(() => null)) ??
       (await summarizeGatewayServiceLayout(await resolveGatewayService().readCommand(env)))
         ?.packageRootReal;
     if (!serving) {

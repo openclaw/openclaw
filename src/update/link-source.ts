@@ -21,4 +21,10 @@ function finishSwitch() {
     .sort((a, b) => fs.lstatSync(b).mtimeMs - fs.lstatSync(a).mtimeMs)[0];
   if (waiting) fs.renameSync(waiting, slot);
 }
+function resolveSlot() {
+  if (process.platform !== "win32") return slot;
+  return fs.lstatSync(slot, { throwIfNoEntry: false })?.isSymbolicLink()
+    ? linked(fs.readlinkSync(slot))
+    : slot;
+}
 `;

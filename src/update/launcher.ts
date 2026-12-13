@@ -136,7 +136,7 @@ function startRule(trial) {
 
 if (!gatewayRun) {
   finishSwitch();
-  process.argv[1] = path.join(slot, "dist", "entry.js");
+  process.argv[1] = path.join(resolveSlot(), "dist", "entry.js");
   // Before activation the slot can still select the entry currently awaiting this launcher.
   await import(pathToFileURL(process.argv[1]).href + "?release-launcher");
 } else {
@@ -197,6 +197,7 @@ if (!gatewayRun) {
     const trial = startRule(owned);
     // The previous child stopped serving when it exited; this start switched to the candidate.
     if (switching && trial?.phase === "trial") trialStoppedAt = childExitedAt;
+    const releaseDir = resolveSlot();
     // This optional platform module is runtime-selected from the release, never a recovery dependency.
     if (process.platform === "win32" && !consoleBound) {
       consoleBound = true;
@@ -205,7 +206,7 @@ if (!gatewayRun) {
       if (kind === "wscript" || kind === "cmd") {
         let timer;
         try {
-          const binding = import(pathToFileURL(path.join(slot, "dist/process/supervisor/service-child-windows-task-launcher.js")).href);
+          const binding = import(pathToFileURL(path.join(releaseDir, "dist/process/supervisor/service-child-windows-task-launcher.js")).href);
           const timeout = Promise.withResolvers();
           timer = setTimeout(() => timeout.reject(new Error("binding timed out")), 2000);
           const module = await Promise.race([binding, timeout.promise]);
@@ -229,7 +230,7 @@ if (!gatewayRun) {
     let budgetExpired = false;
     let usageExitCode;
     const expireBudget = () => { budgetExpired = true; stopChild(15000); };
-    child = fork(path.join(slot, "dist", "index.js"), childArgs, {
+    child = fork(path.join(releaseDir, "dist", "index.js"), childArgs, {
       stdio: ["inherit", "inherit", "pipe", "ipc"],
       env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
       detached: process.platform !== "win32",

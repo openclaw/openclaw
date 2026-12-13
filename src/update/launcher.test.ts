@@ -708,6 +708,67 @@ describe("resident update launcher", () => {
     },
   );
 
+  it("resolves the release link target on Windows without changing non-Windows entry paths", async () => {
+    const { state, prefix, launcher } = await fixture(
+      "console.log('NEW_ARGV1 ' + process.argv[1]); process.exit(78);",
+      "console.log('OLD_ARGV1 ' + process.argv[1]); ready();",
+    );
+    const slot = path.join(prefix, "openclaw");
+    const oldEntry = path.join(prefix, "releases", "old", "openclaw", "dist", "entry.js");
+    await fs.writeFile(
+      oldEntry,
+      "import { fileURLToPath } from 'node:url'; console.log(JSON.stringify({ argv1: process.argv[1], url: fileURLToPath(import.meta.url) }));",
+    );
+
+    if (process.platform !== "win32") {
+      const posixRun = start(launcher, ["update", "status"]);
+      expect((await posixRun.exited)[0]).toBe(0);
+      expect(JSON.parse(posixRun.stdout()).argv1).toBe(path.join(slot, "dist", "entry.js"));
+    }
+
+    const win32Preload = path.join(state, "win32-platform.mjs");
+    await fs.writeFile(
+      win32Preload,
+      'Object.defineProperty(process, "platform", { value: "win32" });\n',
+    );
+    const cliRun = start(launcher, ["update", "status"], win32Preload);
+    expect((await cliRun.exited)[0]).toBe(0);
+    expect(JSON.parse(cliRun.stdout())).toEqual({ argv1: oldEntry, url: oldEntry });
+
+    await pending(prefix);
+    const gwRun = start(launcher, ["gateway", "run"], win32Preload);
+    await output(gwRun.child, "OLD_ARGV1", gwRun.stdout);
+    expect(gwRun.stdout()).toContain(
+      `NEW_ARGV1 ${path.join(prefix, "releases", "new", "openclaw", "dist", "index.js")}`,
+    );
+    expect(gwRun.stdout()).toContain(
+      `OLD_ARGV1 ${path.join(prefix, "releases", "old", "openclaw", "dist", "index.js")}`,
+    );
+    gwRun.child.kill("SIGTERM");
+    await gwRun.exited;
+
+    const legacyPrefix = path.join(state, "legacy-install");
+    await fs.mkdir(legacyPrefix, { recursive: true });
+    await fs.symlink(
+      path.join(prefix, "releases", "old", "openclaw"),
+      path.join(legacyPrefix, "openclaw"),
+      "junction",
+    );
+    const legacyLauncher = await writeGitReleaseLauncher(legacyPrefix);
+    const legacyRun = start(legacyLauncher, ["update", "status"], win32Preload);
+    expect((await legacyRun.exited)[0]).toBe(0);
+    expect(JSON.parse(legacyRun.stdout())).toEqual({ argv1: oldEntry, url: oldEntry });
+
+    await fs.rm(slot, { force: true });
+    await fs.mkdir(path.join(slot, "dist"), { recursive: true });
+    await fs.writeFile(path.join(slot, "package.json"), JSON.stringify({ type: "module" }));
+    const plainEntry = path.join(slot, "dist", "entry.js");
+    await fs.writeFile(plainEntry, "console.log('PLAIN ' + process.argv[1]);");
+    const plainRun = start(launcher, ["update", "status"], win32Preload);
+    expect((await plainRun.exited)[0]).toBe(0);
+    expect(plainRun.stdout().trim()).toBe(`PLAIN ${plainEntry}`);
+  });
+
   it("finishes a missing-link interruption and leaves non-Gateway commands outside the trial", async () => {
     const { prefix, launcher } = await fixture("ready();");
     await pending(prefix);

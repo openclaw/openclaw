@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolvePackageReleaseRoot } from "../infra/package-release-slot.js";
 import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
 import { switchLink } from "./store.js";
@@ -16,7 +17,10 @@ export async function attachLauncher(params: {
   const { prefix, runningRoot, env, warn = console.warn } = params;
   const launcher = await writeLauncher(prefix);
   const slot = path.join(prefix, "openclaw");
-  if (!params.selected && (await fs.realpath(slot).catch(() => null)) !== runningRoot) {
+  if (
+    !params.selected &&
+    (await resolvePackageReleaseRoot(slot).catch(() => null)) !== runningRoot
+  ) {
     await switchLink(path.relative(prefix, runningRoot), prefix);
   }
   const releases = path.join(prefix, "releases") + path.sep;

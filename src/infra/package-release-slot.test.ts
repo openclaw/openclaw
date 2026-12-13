@@ -223,4 +223,54 @@ describe.skipIf(process.platform === "win32")("release link lifecycle", () => {
       version: "2026.11.3",
     });
   });
+
+  it("resolves release slots on Windows via readlink without traversing the slot junction", async () => {
+    const fixture = createPackageReleasePrefixFixture(dir);
+    const releaseRoot = fixture.addRelease("2026.12.1", "2026.12.1", "build-win");
+    fs.symlinkSync(releaseRoot, fixture.slot, "junction");
+    const realSlotParent = fs.realpathSync.native(path.dirname(fixture.slot));
+    const blockedSlots = new Set([
+      fixture.slot,
+      path.join(realSlotParent, path.basename(fixture.slot)),
+    ]);
+    const untrustedMount = () =>
+      Object.assign(new Error("UNKNOWN: unknown error, realpath"), {
+        code: "UNKNOWN",
+        errno: -4094,
+      });
+
+    mockProcessPlatform("win32");
+    const realpathNative = fs.realpathSync.native;
+    vi.spyOn(fs.realpathSync, "native").mockImplementation(((
+      target: fs.PathLike,
+      options?: fs.BufferEncodingOption | BufferEncoding | null,
+    ) => {
+      if (blockedSlots.has(String(target))) {
+        throw untrustedMount();
+      }
+      return realpathNative(target, options as never);
+    }) as typeof fs.realpathSync.native);
+    const realpathAsync = fsp.realpath.bind(fsp);
+    vi.spyOn(fsp, "realpath").mockImplementation((async (
+      target: fs.PathLike,
+      options?: fs.ObjectEncodingOptions | BufferEncoding | null,
+    ) => {
+      if (blockedSlots.has(String(target))) {
+        throw untrustedMount();
+      }
+      return await realpathAsync(target, options as never);
+    }) as typeof fsp.realpath);
+
+    const expectedRoot = realpathNative(releaseRoot);
+    expect(readPackageReleaseSlotSync(fixture.slot)?.releaseRoot).toBe(expectedRoot);
+    expect(await readPackageReleaseIdentity(fixture.slot)).toMatchObject({
+      path: expectedRoot,
+      version: "2026.12.1",
+      build: "build-win",
+    });
+    expect(await capturePackageReleaseSlot(fixture.slot)).toMatchObject({
+      kind: "link",
+      release: { path: expectedRoot, version: "2026.12.1", build: "build-win" },
+    });
+  });
 });
