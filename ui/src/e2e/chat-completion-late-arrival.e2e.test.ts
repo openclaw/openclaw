@@ -1,38 +1,41 @@
 import { expect, it } from "vitest";
 import { webPushCompletionKey } from "../../../src/shared/web-push-completion.js";
-import { chatFixture } from "./chat-flow-fixtures.test-support.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { chatFixture, sendChat } from "./chat-flow-fixtures.test-support.ts";
 import { createChatFlowE2eSuite, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
-  it("rechecks current presentation when an exact completion arrives late", async () => {
+  it.each(["persisted", "live-final"])("rechecks late %s alerts", async (kind) => {
     const completion = {
       agentId: "main",
       sessionKey: "agent:main:main",
       runId: "late-completion",
-      messageId: "key:late-final",
+      messageId: kind === "live-final" ? "id:late-final" : "key:late-final",
     };
     const profileId = "late-reader";
-    const { page } = await chatFixture(
+    const message = {
+      role: "assistant",
+      content: [
+        { type: "text", text: "Already visible final reply" },
+        {
+          type: "image",
+          url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAL0lEQVR4nO3OIQEAAAgDMCISlhC0ghg3E/Or7bmkEhAQEBAQEBAQEBAQEBAQSAceBWosput3/0gAAAAASUVORK5CYII=",
+          alt: "Completion preview",
+        },
+      ],
+      timestamp: Date.now() - 1_000,
+      ...(kind === "persisted" ? { stopReason: "stop" } : {}),
+      __openclaw: {
+        runId: completion.runId,
+        ...(kind === "persisted" ? { idempotencyKey: "late-final" } : { id: "late-final" }),
+      },
+    };
+    const { page, gateway } = await chatFixture(
       suite,
       {
-        historyMessages: [
-          {
-            role: "assistant",
-            content: [
-              { type: "text", text: "Already visible final reply" },
-              {
-                type: "image",
-                url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAL0lEQVR4nO3OIQEAAAgDMCISlhC0ghg3E/Or7bmkEhAQEBAQEBAQEBAQEBAQSAceBWosput3/0gAAAAASUVORK5CYII=",
-                alt: "Completion preview",
-              },
-            ],
-            timestamp: Date.now() - 1_000,
-            stopReason: "stop",
-            __openclaw: { runId: completion.runId, idempotencyKey: "late-final" },
-          },
-        ],
+        historyMessages: kind === "persisted" ? [message] : [],
         presenceUsers: [{ id: profileId, self: true }],
       },
       {
@@ -42,17 +45,29 @@ suite.define(() => {
       },
     );
     await page.goto(`${suite.server.baseUrl}chat`);
-    await page.locator(".chat-bubble", { hasText: "Already visible final reply" }).waitFor();
-    await waitForChatScrollIdle(page);
+    await waitForControlUiGatewayReady(page);
     await page.evaluate(async () => {
       await navigator.serviceWorker.register("/sw.js");
       await navigator.serviceWorker.ready;
     });
     if (!(await page.evaluate(() => Boolean(navigator.serviceWorker.controller)))) {
       await page.reload();
-      await page.locator(".chat-bubble", { hasText: "Already visible final reply" }).waitFor();
-      await waitForChatScrollIdle(page);
+      await waitForControlUiGatewayReady(page);
     }
+    if (kind === "live-final") {
+      const request = await sendChat(page, gateway, "Synthetic live-final notification proof");
+      expect(typeof request.idempotencyKey).toBe("string");
+      completion.runId = String(request.idempotencyKey);
+      message["__openclaw"].runId = completion.runId;
+      await gateway.emitGatewayEvent("chat", {
+        runId: completion.runId,
+        sessionKey: completion.sessionKey,
+        state: "final",
+        message,
+      });
+    }
+    await page.locator(".chat-bubble", { hasText: "Already visible final reply" }).waitFor();
+    await waitForChatScrollIdle(page);
     const chatUrl = page.url();
     const cdp = await page.context().newCDPSession(page);
     let registrationId: string | undefined;
@@ -162,9 +177,11 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}settings/notifications`);
       await send("away", matching);
       await expect.poll(tags).toEqual(["away", "other-profile", "unread"]);
-      await page.goto(chatUrl);
-      await page.locator(".chat-bubble", { hasText: "Already visible final reply" }).waitFor();
-      await expect.poll(tags).toEqual(["other-profile", "unread"]);
+      if (kind === "persisted") {
+        await page.goto(chatUrl);
+        await page.locator(".chat-bubble", { hasText: "Already visible final reply" }).waitFor();
+        await expect.poll(tags).toEqual(["other-profile", "unread"]);
+      }
     } finally {
       await page.evaluate(async () => {
         const registration = await navigator.serviceWorker.ready;

@@ -43,7 +43,7 @@ export function createChatCompletionReadRef(
       opts.searchResult ||
       asNullableRecord(asNullableRecord(value)?.["__openclaw"])?.catalogTruncated === true ||
       (opts.assistantMessageDisclosure && !opts.assistantMessageDisclosure.expanded) ||
-      !assistantMessageCanOwnTurnActions(value, true) ||
+      !assistantMessageCanOwnTurnActions(value) ||
       !hasTerminalRunOutcome(value, identity.runId)
     ) {
       return null;

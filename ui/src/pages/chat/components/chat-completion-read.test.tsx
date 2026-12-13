@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { expectDefined } from "@openclaw/normalization-core";
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context-types.ts";
@@ -6,6 +7,7 @@ import { webPushDeliveries } from "../../../app/web-push-delivery.ts";
 import { ApplicationProvider } from "../../../lib/reactive/context.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
+import { rememberLiveTerminalRun } from "../terminal-message-identity.ts";
 import { createChatCompletionReadRef } from "./chat-completion-read.ts";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
 import { TranscriptReadPresentation } from "./chat-transcript-read-presentation.ts";
@@ -15,7 +17,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("admits only a visible final reply from a presented transcript row", () => {
+it.each(["provider-labelled", "live-terminal"])("requires a visible %s final", (kind) => {
   const callbacks: Array<(visible: boolean) => void> = [];
   vi.stubGlobal(
     "IntersectionObserver",
@@ -50,10 +52,13 @@ it("admits only a visible final reply from a presented transcript row", () => {
   let setMessage!: (value: unknown) => void;
   const final = {
     role: "assistant",
-    stopReason: "stop",
+    ...(kind === "provider-labelled" ? { stopReason: "stop" } : {}),
     content: [{ type: "text", text: "Done" }],
     __openclaw: { runId: "run", idempotencyKey: "final" },
   };
+  if (kind === "live-terminal") {
+    rememberLiveTerminalRun(final, "run");
+  }
   const Bubble = () => {
     const [message, updateMessage] = createSignal<unknown>(final);
     const [restrictions, updateOptions] = createSignal<Partial<GroupedMessageOptions>>({});
@@ -86,12 +91,12 @@ it("admits only a visible final reply from a presented transcript row", () => {
     expect(callbacks).toHaveLength(0);
     setPresented(true);
     flush();
-    callbacks.at(-1)!(true);
+    callbacks.at(-1)?.(true);
     expect(viewed).toHaveBeenCalledWith(
       { agentId: "main", sessionKey: "agent:main:a", runId: "run", messageId: "key:final" },
       expect.any(Function),
     );
-    const stillPresented = viewed.mock.calls[0][1];
+    const stillPresented = expectDefined(viewed.mock.calls[0], "read admission callback")[1];
     expect(stillPresented()).toBe(true);
     const observed = callbacks.length;
     webPushDeliveries.publish();
@@ -129,10 +134,21 @@ it("admits only a visible final reply from a presented transcript row", () => {
     expect(viewed).not.toHaveBeenCalled();
     visibility.mockReturnValue("visible");
     document.dispatchEvent(new Event("visibilitychange"));
-    setMessage({ ...final, phase: "commentary", stopReason: "toolUse" });
-    flush();
-    callbacks.forEach((callback) => callback(true));
-    expect(viewed).not.toHaveBeenCalled();
+    const unlabelled = { ...final, stopReason: undefined };
+    for (const rejected of [
+      unlabelled,
+      rememberLiveTerminalRun({ ...unlabelled }, "other-run"),
+      rememberLiveTerminalRun({ ...unlabelled, phase: "commentary" }, "run"),
+      rememberLiveTerminalRun({ ...unlabelled, stopReason: "toolUse" }, "run"),
+      rememberLiveTerminalRun({ ...unlabelled }, "run", "aborted"),
+      rememberLiveTerminalRun({ ...unlabelled }, "run", "error"),
+      rememberLiveTerminalRun({ ...unlabelled }, "run", "timeout"),
+    ]) {
+      setMessage(rejected);
+      flush();
+      callbacks.forEach((callback) => callback(true));
+      expect(viewed).not.toHaveBeenCalled();
+    }
     setMessage(final);
     setPresented(false);
     flush();
