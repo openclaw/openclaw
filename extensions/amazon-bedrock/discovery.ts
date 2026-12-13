@@ -147,7 +147,7 @@ function supportsOnDemandInference(inferenceTypes: readonly string[] | undefined
 }
 
 async function fetchInferenceProfileSummaries(
-  client: BedrockClient,
+  createClient: (signal: AbortSignal | undefined) => BedrockClient,
   createListInferenceProfilesCommand: BedrockControlPlaneSdk["createListInferenceProfilesCommand"],
 ): Promise<InferenceProfileSummary[]> {
   const profiles: InferenceProfileSummary[] = [];
@@ -156,7 +156,10 @@ async function fetchInferenceProfileSummaries(
     const command = createListInferenceProfilesCommand({ nextToken });
     const response = await runBedrockControlPlaneRequest({
       operation: "Bedrock ListInferenceProfiles",
-      send: (options) => client.send(command, options),
+      send: (options) => {
+        const client = createClient(options.abortSignal);
+        return client.send(command, options).finally(() => client.destroy());
+      },
     });
     for (const summary of response.inferenceProfileSummaries ?? []) {
       profiles.push(summary);
@@ -232,7 +235,6 @@ export async function discoverBedrockModels(params: {
   }
 
   const sdk = await loadBedrockControlPlaneSdk();
-  const client = sdk.createClient(params.region);
 
   const discoveryPromise = (async () => {
     try {
@@ -240,10 +242,14 @@ export async function discoverBedrockModels(params: {
       const [foundationResponse, profileSummaries] = await Promise.all([
         runBedrockControlPlaneRequest({
           operation: "Bedrock ListFoundationModels",
-          send: (options) => client.send(foundationCommand, options),
+          send: (options) => {
+            const client = sdk.createClient(params.region, options.abortSignal);
+            return client.send(foundationCommand, options).finally(() => client.destroy());
+          },
         }),
-        fetchInferenceProfileSummaries(client, (input) =>
-          sdk.createListInferenceProfilesCommand(input),
+        fetchInferenceProfileSummaries(
+          (signal) => sdk.createClient(params.region, signal),
+          (input) => sdk.createListInferenceProfilesCommand(input),
         ).catch((error: unknown) => {
           if (params.discoveryMode === "strict") {
             throw error;
@@ -355,8 +361,6 @@ export async function discoverBedrockModels(params: {
         throw new LiveModelCatalogHttpError("amazon-bedrock", status);
       }
       throw error;
-    } finally {
-      client.destroy();
     }
   })().catch((error: unknown) => {
     discoveryCache.delete(cacheKey);
