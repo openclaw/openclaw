@@ -48,6 +48,7 @@ import type { LocalWorkspaceCustody, LocalWorkspaceOwner } from "./local-workspa
 type PendingWorkspaceOperation<T> = { result: Promise<T>; signal?: AbortSignal };
 const pendingCheckpoints = new Map<string, PendingWorkspaceOperation<void>>();
 const pendingPreparations = new Map<string, PendingWorkspaceOperation<string>>();
+const pendingDurableNotices = new Set<string>();
 
 /** Queued preparations share observation, while each caller retains its own run authority. */
 export function withLocalWorkspacePreparation(
@@ -630,6 +631,7 @@ export async function resolveLocalWorkspaceOwner(params: {
     };
     let workspaceReleased = false;
     let pendingReports = 0;
+    const notices = source ? pendingDurableNotices : new Set<string>();
     const releaseIfIdle = () => {
       if (workspaceReleased && pendingReports === 0) {
         release();
@@ -687,11 +689,26 @@ export async function resolveLocalWorkspaceOwner(params: {
       env,
       async reportNote(message, omissionId) {
         assertSessionCurrent();
+        const key = source
+          ? JSON.stringify([
+              source.databaseIdentity,
+              source.databaseBirthtime,
+              worktree.id,
+              transcriptTarget,
+              omissionId,
+            ])
+          : omissionId;
+        if (notices.has(key)) {
+          assertReportCurrent();
+          return;
+        }
+        notices.add(key);
         pendingReports++;
         try {
           const write = () => reportNote(message, omissionId);
           await (metadata ? metadata.withStorage(write) : write());
         } finally {
+          notices.delete(key);
           pendingReports--;
           releaseIfIdle();
         }

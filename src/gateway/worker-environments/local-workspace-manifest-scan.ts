@@ -55,6 +55,7 @@ import { workspaceCtimeIsReusable, workspaceStatIdentity } from "./workspace-has
 import { MAX_WORKSPACE_RESULT_CHANGED_PATHS } from "./workspace-inventory-limits.js";
 import { hasPathAncestor, sameEntry } from "./workspace-manifest-comparison.js";
 import {
+  manifestPath,
   MAX_RECONCILIATION_FILE_BYTES,
   parseWorkerWorkspaceManifest,
 } from "./workspace-manifest.js";
@@ -563,6 +564,7 @@ export async function executeLocalWorkspaceManifestRead(
           const previous = records.get(entryPath)?.node;
           if (previous?.type !== "file" || previous.size !== Number(stats.size)) {
             if (omitOversizedFiles) {
+              manifestPath(entryPath);
               seen.add(entryPath);
               oversizedFiles.push([
                 entryPath,

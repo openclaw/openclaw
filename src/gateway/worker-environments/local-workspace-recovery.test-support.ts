@@ -327,10 +327,10 @@ export async function proveRecurrentWorkspaceOmission(
   signal: AbortSignal,
 ) {
   const { scope, prepareSandbox } = await prepareRecoverySandbox(fixture);
-  const { loadTranscriptEvents } = await import("../../config/sessions/session-accessor.js");
+  const sessions = await import("../../config/sessions/session-accessor.js");
   const { isRecord } = await import("@openclaw/normalization-core/record-coerce");
   const readNotices = async () =>
-    (await loadTranscriptEvents(scope)).filter(
+    (await sessions.loadTranscriptEvents(scope)).filter(
       (event) =>
         isRecord(event) &&
         event.type === "custom_message" &&
@@ -381,6 +381,7 @@ export async function proveRecurrentWorkspaceOmission(
     prepared![Symbol.dispose]();
     await fs.truncate(source, oversizedBytes);
     await writeText(projection, "saved.txt", "second edit");
+    using lookups = vi.spyOn(sessions, "readLatestSessionTranscriptReport");
     using writer = vi.spyOn(writes, "runExclusiveSqliteSessionWrite");
     writer.mockImplementation((...args) => {
       const result = runExclusiveSqliteSessionWrite(...args);
@@ -390,6 +391,8 @@ export async function proveRecurrentWorkspaceOmission(
       return result;
     });
     await withinTest(Promise.all([prepared!.checkpoint(), queued.promise]), signal);
+    await withinTest(prepared!.checkpoint(), signal);
+    expect(lookups).toHaveBeenCalledTimes(1);
     await withLocalWorkspaceStore(
       { worktreeId: fixture.owner.worktree.id, signal },
       async (store) => {
@@ -817,6 +820,8 @@ export async function proveUnsafePathWorkspaceRecovery(
   const rejected = path.join(projection, "legacy\\notes.txt");
   const corrected = path.join(projection, "legacy-notes.txt");
   const accepted = (await readProjection())!;
+  await writeOversizedFile(rejected, "retained sample\n");
+  await expect(checkpointLocalWorkspace(owner)).rejects.toThrow("Rename invalid paths");
   await fs.writeFile(rejected, "retained sample\n");
   await fs.chmod(rejected, 0o644);
   await writeText(projection, "report.md", "retained report\n");
