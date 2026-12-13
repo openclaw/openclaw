@@ -502,6 +502,111 @@ describe("secrets apply", () => {
     ).resolves.toBe(fixture.env.OPENAI_API_KEY);
   });
 
+  it("restores a cross-root credential found only in an older include generation", async () => {
+    const include = path.join(fixture.stateDir, "tools.json");
+    const root = { tools: { $include: "tools.json" } };
+    const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "recovery" };
+    const provider = { source: "env" as const, allowlist: [ref.id] };
+    const target = {
+      ...selectedKey("plugins.entries.brave.config.webSearch.apiKey"),
+      ref,
+    };
+    await writeJsonFile(include, { web: { search: { provider: "brave" } } });
+    await writeConfig({
+      ...root,
+      plugins: { entries: { brave: { config: { webSearch: { apiKey: ref } } } } },
+      secrets: { providers: { recovery: provider } },
+    });
+    await writeJsonFile(include + ".bak.1", {
+      web: { search: { apiKey: "synthetic-old-brave" } },
+    });
+    await writeJsonFile(fixture.configPath + ".bak.1", root);
+    const files = [fixture.configPath, include, include + ".bak.1", fixture.configPath + ".bak.1"];
+    const before = await contents(files);
+    await apply(targetPlan(target), false);
+    expect(await contents(files)).toEqual(before);
+    await apply(targetPlan(target));
+    expect(await readJsonFile(include + ".bak.1")).toHaveProperty("web.search.apiKey", ref);
+    expect(await readJsonFile(fixture.configPath + ".bak.1")).toHaveProperty(
+      "secrets.providers.recovery",
+      provider,
+    );
+
+    await fs.copyFile(include + ".bak.1", include);
+    await fs.copyFile(fixture.configPath + ".bak.1", fixture.configPath);
+    const historical = await createConfigIO({ env: fixture.env }).readConfigFileSnapshot();
+    const restored = (await normalizeCompatibilityConfigValues(historical.config)).config;
+    expect(restored).toHaveProperty(target.path, ref);
+    await expect(resolveSecretRefValue(ref, { config: restored, env: fixture.env })).resolves.toBe(
+      fixture.env.OPENAI_API_KEY,
+    );
+  });
+
+  it("preserves only providers usable by the historical include recovery pair", async () => {
+    await writeOpenAiExecResolverConfig(fixture, path.join(fixture.rootDir, "resolver.log"));
+    const openaiRef = createOpenAiExecProviderPlan().targets[0]!.ref;
+    const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "recovery" };
+    const provider = { source: "env" as const, allowlist: [ref.id] };
+    const include = path.join(fixture.stateDir, "anthropic.json");
+    const root = { models: { $include: "anthropic.json" } };
+    const models = {
+      providers: {
+        anthropic: {
+          baseUrl: "https://api.anthropic.com",
+          api: "anthropic-messages",
+          models: [],
+          apiKey: ref,
+        },
+      },
+    };
+    await writeJsonFile(include, models);
+    await writeJsonFile(include + ".bak.1", {
+      providers: {
+        anthropic: { ...models.providers.anthropic, apiKey: "synthetic-old-anthropic" },
+      },
+    });
+    await writeConfig({
+      models: {
+        $include: "anthropic.json",
+        providers: { openai: createOpenAiProviderConfig(openaiRef) },
+      },
+      secrets: {
+        providers: {
+          recovery: provider,
+          execmain: {
+            source: "exec",
+            command: path.join(fixture.rootDir, "resolver.sh"),
+            jsonOnly: true,
+            env: { RESOLVER_TOKEN: "synthetic-resolver-credential" },
+          },
+        },
+      },
+    });
+    await writeJsonFile(fixture.configPath + ".bak.1", root);
+    const plan = targetPlan(createOpenAiProviderTarget({ ref: openaiRef }), {
+      ...selectedKey("models.providers.anthropic.apiKey", "models.providers.apiKey"),
+      providerId: "anthropic",
+      ref,
+    });
+    const files = [fixture.configPath, include, include + ".bak.1", fixture.configPath + ".bak.1"];
+    const before = await contents(files);
+    await apply(plan, false);
+    expect(await contents(files)).toEqual(before);
+    await apply(plan, true, true);
+    const rootBackup = await readJsonFile(fixture.configPath + ".bak.1");
+    expect(rootBackup).toHaveProperty("secrets.providers.recovery", provider);
+    expect(rootBackup).not.toHaveProperty("secrets.providers.execmain");
+
+    await fs.copyFile(include + ".bak.1", include);
+    await fs.copyFile(fixture.configPath + ".bak.1", fixture.configPath);
+    const restored = await createConfigIO({ env: fixture.env }).readConfigFileSnapshot();
+    expect(restored.valid).toBe(true);
+    expect(restored.config.models?.providers?.anthropic?.apiKey).toEqual(ref);
+    await expect(
+      resolveSecretRefValue(ref, { config: restored.config, env: fixture.env }),
+    ).resolves.toBe(fixture.env.OPENAI_API_KEY);
+  });
+
   it("cleans retired memory and TTS keys without migrating unrelated settings", async () => {
     const ref = OPENAI_API_KEY_ENV_REF;
     const memory = { search: { remote: { apiKey: ref } } };
@@ -552,7 +657,7 @@ describe("secrets apply", () => {
     });
     expect(await readJsonFile(defaults + ".bak")).toEqual({
       userTimezone: "UTC",
-      memorySearch: cleaned,
+      memorySearch: restored,
     });
     const retained = await contents(files);
     await apply(plan);
