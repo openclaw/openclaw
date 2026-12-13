@@ -177,8 +177,17 @@ it("does not acquire probe state from a closed caller scope", async () => {
   await expectOwnership(false);
 });
 
-it("keeps ephemeral auth-probe databases out of registered discovery and concurrent combined session reads", async () => {
+it("keeps ephemeral auth-probe databases out of discovery while preserving durable probe-named stores and ignoring unused temp overrides", async () => {
   const params = await probeParams(1);
+  const customTmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), "openclaw-probe-tmproot-"));
+  const invalidUnusedTmpFile = path.join(state.workspaceDir, "unused-tmp-file");
+  await fs.promises.writeFile(invalidUnusedTmpFile, "not-a-directory");
+  const envWithUnusedTmp: NodeJS.ProcessEnv = {
+    ...state.env,
+    TMPDIR: customTmp,
+    TMP: path.join(invalidUnusedTmpFile, "nested"),
+  };
+
   let stagedDir: string | undefined;
   let registeredDuringProbe: string[] = [];
   let concurrentReadSucceeded = false;
@@ -203,49 +212,74 @@ it("keeps ephemeral auth-probe databases out of registered discovery and concurr
   expect(concurrentReadSucceeded).toBe(true);
   expect(fs.existsSync(stagedDir!)).toBe(false);
 
-  const customAgentDir = path.join(state.workspaceDir, "custom-persistent-agent");
-  await fs.promises.mkdir(customAgentDir, { recursive: true });
-  const customDbPath = path.join(customAgentDir, "openclaw-agent.sqlite");
-  const staleProbeDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-probe-"));
-  const staleProbeDbPath = path.join(staleProbeDir, "openclaw-agent.sqlite");
+  const durableProbeNamedDir = path.join(customTmp, "openclaw-auth-probe-team");
+  await fs.promises.mkdir(durableProbeNamedDir, { recursive: true });
+  const durableProbeNamedDbPath = path.join(durableProbeNamedDir, "openclaw-agent.sqlite");
+  const missingStaleProbeDbPath = path.join(
+    customTmp,
+    "openclaw-auth-probe-stale1",
+    "openclaw-agent.sqlite",
+  );
+  const previousTmpdir = process.env.TMPDIR;
+  const previousTmp = process.env.TMP;
+  process.env.TMPDIR = customTmp;
+  process.env.TMP = envWithUnusedTmp.TMP;
   try {
     await upsertAuthProfileWithLock({
-      profileId: "probe-control:custom-stored",
+      profileId: "probe-control:durable-probe-named",
       credential: { type: "api_key", provider: "probe-control", key: "stored-key" },
-      agentDir: customAgentDir,
+      agentDir: durableProbeNamedDir,
     });
     expect(
       agentDatabase
-        .listOpenClawRegisteredAgentDatabases({ env: state.env })
-        .some((entry) => entry.path === customDbPath),
+        .listOpenClawRegisteredAgentDatabases({ env: envWithUnusedTmp })
+        .some((entry) => entry.path === durableProbeNamedDbPath),
     ).toBe(true);
 
-    const stateDb = openOpenClawStateDatabase({ env: state.env });
+    const stateDb = openOpenClawStateDatabase({ env: envWithUnusedTmp });
     stateDb.db
       .prepare(
         "INSERT OR REPLACE INTO agent_databases (agent_id, path, schema_version, last_seen_at, size_bytes) VALUES (?, ?, ?, ?, ?)",
       )
-      .run("custom-staleprobe", staleProbeDbPath, OPENCLAW_AGENT_SCHEMA_VERSION, Date.now(), null);
+      .run(
+        "custom-staleprobe",
+        missingStaleProbeDbPath,
+        OPENCLAW_AGENT_SCHEMA_VERSION,
+        Date.now(),
+        null,
+      );
 
-    const prepared = await withAgentDatabaseCloseFence({ path: staleProbeDbPath }, () =>
+    const prepared = await withAgentDatabaseCloseFence({ path: missingStaleProbeDbPath }, () =>
       prepareCombinedSessionStoreForGatewayAsync(params.cfg, { configuredAgentsOnly: true }),
     );
     const discoveredPaths = [
       ...prepared.prepared.targets.durableTargets.map((target) => target.storePath),
       ...prepared.prepared.reads.map((read) => read.storeTarget.storePath),
     ];
-    expect(discoveredPaths.some((entry) => entry.includes("openclaw-auth-probe-"))).toBe(false);
-    expect(discoveredPaths.some((entry) => entry.includes("custom-persistent-agent"))).toBe(true);
+    expect(discoveredPaths.some((entry) => entry.includes("openclaw-auth-probe-stale1"))).toBe(
+      false,
+    );
+    expect(discoveredPaths.some((entry) => entry.includes("openclaw-auth-probe-team"))).toBe(true);
 
     await expect(
-      withAgentDatabaseCloseFence({ path: customDbPath }, () =>
+      withAgentDatabaseCloseFence({ path: durableProbeNamedDbPath }, () =>
         prepareCombinedSessionStoreForGatewayAsync(params.cfg, { configuredAgentsOnly: true }),
       ),
     ).rejects.toThrow("Agent database resources are closing");
   } finally {
-    await agentDatabaseDisposal.disposeOpenClawAgentDatabaseByPath(customDbPath, {
+    if (previousTmpdir === undefined) {
+      delete process.env.TMPDIR;
+    } else {
+      process.env.TMPDIR = previousTmpdir;
+    }
+    if (previousTmp === undefined) {
+      delete process.env.TMP;
+    } else {
+      process.env.TMP = previousTmp;
+    }
+    await agentDatabaseDisposal.disposeOpenClawAgentDatabaseByPath(durableProbeNamedDbPath, {
       env: state.env,
     });
-    await fs.promises.rm(staleProbeDir, { recursive: true, force: true });
+    await fs.promises.rm(customTmp, { recursive: true, force: true });
   }
 });

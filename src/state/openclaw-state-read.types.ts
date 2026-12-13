@@ -171,10 +171,7 @@ export type OpenClawStateReadCommand =
   | {
       type: "agentDatabaseDeletion.snapshot";
       purpose: AgentDeletionJournalPurpose;
-      persistenceScope?: {
-        stateDir: string;
-        tempRoots: readonly string[];
-      };
+      authProbeTempRoot?: string;
     }
   | { type: "agentDeletionJournal.status"; agentId: string }
   | { type: "agentDeletionJournal.retainedIds" }

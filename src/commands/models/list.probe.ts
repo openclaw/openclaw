@@ -58,7 +58,10 @@ import {
 import { type SecretRefResolveCache, resolveSecretRefString } from "../../secrets/resolve.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
-import { AUTH_PROBE_TEMP_DIR_PREFIX } from "../../state/openclaw-agent-db.paths.js";
+import {
+  AUTH_PROBE_MARKER_FILENAME,
+  AUTH_PROBE_TEMP_DIR_PREFIX,
+} from "../../state/openclaw-agent-db.paths.js";
 import { redactStatusSecrets as redactAuthProbeError } from "../status-all/format.js";
 import { createAuthProbeWork, disposeAuthProbeDirectory } from "./list.probe.cleanup.js";
 import {
@@ -704,6 +707,9 @@ export async function runAuthProbes(
                 );
                 try {
                   isolatedAgentDir = await fs.realpath(createdDir);
+                  await fs.writeFile(path.join(isolatedAgentDir, AUTH_PROBE_MARKER_FILENAME), "", {
+                    mode: 0o600,
+                  });
                 } catch (err) {
                   await fs.rm(createdDir, { recursive: true, force: true }).catch(() => {});
                   throw err;

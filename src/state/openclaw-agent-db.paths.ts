@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -357,34 +357,44 @@ function canonicalPathForRegistryBoundary(pathname: string): string {
     : path.join(identity.parentRealPath, ...unresolvedSegments);
 }
 
+const AGENT_SQLITE_BASENAME = "openclaw-agent.sqlite";
 export const AUTH_PROBE_TEMP_DIR_PREFIX = "openclaw-auth-probe-";
+export const AUTH_PROBE_MARKER_FILENAME = ".openclaw-auth-probe";
 
-export type AgentDatabasePersistenceScope = {
-  stateDir?: string;
-  tempRoots?: readonly string[];
-};
-
-function isPersistenceScope(
-  value: NodeJS.ProcessEnv | AgentDatabasePersistenceScope | undefined,
-): value is AgentDatabasePersistenceScope {
+function hasAuthProbeParentPrefix(lexicalPath: string): boolean {
   return (
-    typeof value === "object" && value !== null && ("stateDir" in value || "tempRoots" in value)
+    path.basename(lexicalPath) === AGENT_SQLITE_BASENAME &&
+    path.basename(path.dirname(lexicalPath)).startsWith(AUTH_PROBE_TEMP_DIR_PREFIX)
   );
 }
 
-/** Pure lexical temp-root resolution for passing probe-boundary roots to worker threads. */
-export function resolveAuthProbeTempRoots(env: NodeJS.ProcessEnv = process.env): string[] {
-  const roots = new Set<string>([path.resolve(os.tmpdir())]);
-  for (const key of ["TMPDIR", "TMP", "TEMP"] as const) {
+export function resolveActiveAuthProbeTempRoot(env: NodeJS.ProcessEnv = process.env): string {
+  const keys =
+    process.platform === "win32"
+      ? (["TEMP", "TMP"] as const)
+      : (["TMPDIR", "TMP", "TEMP"] as const);
+  for (const key of keys) {
     const value = env[key]?.trim();
     if (value) {
-      roots.add(path.resolve(value));
+      return path.resolve(value);
     }
   }
-  return [...roots];
+  return path.resolve(os.tmpdir());
 }
 
-function isDirectAuthProbeTempDatabasePath(candidate: string, tempRoot: string): boolean {
+export function isAuthProbeOwnedAgentDatabasePath(pathname: string): boolean {
+  const lexicalPath = path.resolve(pathname);
+  if (!hasAuthProbeParentPrefix(lexicalPath)) {
+    return false;
+  }
+  try {
+    return lstatSync(path.join(path.dirname(lexicalPath), AUTH_PROBE_MARKER_FILENAME)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isDirectChildOfRoot(candidate: string, tempRoot: string): boolean {
   const parentDir = path.dirname(candidate);
   return (
     path.basename(parentDir).startsWith(AUTH_PROBE_TEMP_DIR_PREFIX) &&
@@ -392,40 +402,39 @@ function isDirectAuthProbeTempDatabasePath(candidate: string, tempRoot: string):
   );
 }
 
-export function isAuthProbeAgentDatabasePath(
+export function isMissingAuthProbeRegistryPath(
   pathname: string,
-  envOrRoots: NodeJS.ProcessEnv | readonly string[] = process.env,
+  tempRoot: string = resolveActiveAuthProbeTempRoot(process.env),
 ): boolean {
-  const lexicalCandidate = path.resolve(pathname);
-  const lexicalRoots = Array.isArray(envOrRoots)
-    ? envOrRoots.map((root) => path.resolve(root))
-    : resolveAuthProbeTempRoots(envOrRoots as NodeJS.ProcessEnv);
-  if (lexicalRoots.some((root) => isDirectAuthProbeTempDatabasePath(lexicalCandidate, root))) {
+  const lexicalPath = path.resolve(pathname);
+  if (!hasAuthProbeParentPrefix(lexicalPath)) {
+    return false;
+  }
+  const lexicalRoot = path.resolve(tempRoot);
+  if (isDirectChildOfRoot(lexicalPath, lexicalRoot)) {
     return true;
   }
-  const candidate = canonicalPathForRegistryBoundary(pathname);
-  return lexicalRoots.some((root) =>
-    isDirectAuthProbeTempDatabasePath(candidate, canonicalPathForRegistryBoundary(root)),
-  );
+  try {
+    return isDirectChildOfRoot(
+      canonicalPathForRegistryBoundary(lexicalPath),
+      canonicalPathForRegistryBoundary(lexicalRoot),
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function isPersistentOpenClawAgentDatabasePath(
   pathname: string,
-  envOrScope: NodeJS.ProcessEnv | AgentDatabasePersistenceScope = process.env,
+  env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  const scope = isPersistenceScope(envOrScope) ? envOrScope : undefined;
-  const env = scope ? process.env : (envOrScope as NodeJS.ProcessEnv);
-  if (isAuthProbeAgentDatabasePath(pathname, scope?.tempRoots ?? env)) {
-    return false;
-  }
-  const resolvedStateDir = scope?.stateDir ?? resolveStateDir(env);
   const lexicalCandidate = path.resolve(pathname);
-  const lexicalImportsDir = path.join(path.resolve(resolvedStateDir), "imports");
+  const lexicalImportsDir = path.join(path.resolve(resolveStateDir(env)), "imports");
   if (isPathInside(lexicalImportsDir, lexicalCandidate)) {
     return false;
   }
   const candidate = canonicalPathForRegistryBoundary(pathname);
-  const stateDir = canonicalPathForRegistryBoundary(resolvedStateDir);
+  const stateDir = canonicalPathForRegistryBoundary(resolveStateDir(env));
   const importsDir = canonicalPathForRegistryBoundary(path.join(stateDir, "imports"));
   return !isPathInside(importsDir, candidate);
 }
