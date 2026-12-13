@@ -2,7 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { captureModelCostPricing } from "../../utils/usage-format.js";
+import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import { appendUsageLine, resolveResponseUsageLine } from "./agent-runner-usage-line.js";
 
@@ -19,9 +19,10 @@ it("renders a full footer from a reply usage snapshot", async () => {
     contextUsedTokens: 204000,
     usage: { input: 204000, output: 15, cacheRead: 0, cacheWrite: 0, total: 204015 },
     turnUsd: 0.03771985,
+    durationMs: 45_000,
   };
   const text =
-    "{model.display_name}|{model.reasoning}|{state.fast_mode}|{model.is_fallback}|{context.pct_used}|{context.max_tokens}|{cost.turn_usd}";
+    "{model.display_name}|{model.reasoning}|{state.fast_mode}|{model.is_fallback}|{context.pct_used}|{context.max_tokens}|{cost.turn_usd}|{timing.duration_ms|durms}";
   const line = await resolveResponseUsageLine({
     preparePricing: () => captureModelCostPricing({}, "/synthetic/usage-contract-agent"),
     config: {
@@ -36,7 +37,7 @@ it("renders a full footer from a reply usage snapshot", async () => {
     usage: replyUsageState.usage,
     replyUsageState,
   });
-  expect(line).toBe("claude-opus-4-6|medium|false|false|75|272000|0.03771985");
+  expect(line).toBe("claude-opus-4-6|medium|false|false|75|272000|0.03771985|45s");
 });
 const usageLine = "Usage: 12 in / 3 out";
 
@@ -53,7 +54,8 @@ it.each<
   [name: string, usage: Usage, tiered: boolean, expected: string | undefined, preparations: number]
 >([
   ["costless flat-price runtime", completeUsage, false, "est $1.00", 1],
-  ["explicit zero total", { ...completeUsage, cost: { total: 0 } }, true, "est $0.0000", 1],
+  ["placeholder zero total", { ...completeUsage, cost: { total: 0 } }, false, "est $1.00", 1],
+  ["placeholder zero tiered total", { ...completeUsage, cost: { total: 0 } }, true, undefined, 1],
   ["incomplete tiered cost", completeUsage, true, undefined, 1],
   ["input-only usage without a price", { input: 1_000_000 }, false, undefined, 0],
   ["output-only usage without a price", { output: 50 }, false, undefined, 0],
@@ -66,7 +68,12 @@ it.each<
     const model = modelDefinition("priced", {
       cost: {
         ...cost,
-        tieredPricing: tiered ? [{ ...cost, input: 2, output: 0, range: [200_000] }] : undefined,
+        tieredPricing: tiered
+          ? [
+              { ...cost, range: [0, 200_000] },
+              { ...cost, input: 2, output: 0, range: [200_000] },
+            ]
+          : undefined,
       },
     });
     const config = {

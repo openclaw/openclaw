@@ -1,7 +1,7 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core";
 import { setConfiguredMcpServer, unsetConfiguredMcpServer } from "../agents/mcp-config-mutation.js";
 import { withMcpLifecycleLease } from "../agents/mcp-lifecycle-lease.js";
-import { canonicalizeConfiguredMcpServer } from "../config/mcp-config-normalize.js";
+import { migrateLegacyConfiguredMcpServer } from "../config/mcp-config-normalize.js";
 import { listConfiguredMcpServers } from "../config/mcp-config.js";
 import { digestTemplateValue } from "./digest.js";
 import {
@@ -21,15 +21,13 @@ function mcpServerFromActionDetails(
 }
 
 export function digestTemplateMcpServer(server: Record<string, unknown>): string {
-  return digestTemplateValue(canonicalizeConfiguredMcpServer(server));
+  return digestTemplateValue(migrateLegacyConfiguredMcpServer(server));
 }
 
-/**
- * Add a shared MCP requirement without creating a Template ownership record.
- * Each ref is recorded in the caller's `refs` before its write, because a write
- * that throws may still have committed. Rollback re-reads the config and drops
- * refs with no matching entry.
- */
+export function templateMcpServerCollisionMessage(name: string): string {
+  return `MCP server ${JSON.stringify(name)} already exists. Use matching settings or a different server name in the Template.`;
+}
+
 export async function installTemplateMcpServersStateless(
   plan: Pick<TemplateAddPlan, "actions"> & { agent: Pick<TemplateAddPlan["agent"], "finalId"> },
   options: TemplateMutationStateOptions & {
@@ -55,7 +53,7 @@ export async function installTemplateMcpServersStateless(
       if (!listed.ok) {
         throw new Error(listed.error);
       }
-      const configured = listed.mcpServers[action.id];
+      const configured = listed.authoredConfig?.mcp?.servers?.[action.id];
       const configDigest = digestTemplateMcpServer(server);
       if (configured && digestTemplateMcpServer(configured) !== configDigest) {
         throw new Error(
@@ -79,7 +77,7 @@ export async function installTemplateMcpServersStateless(
       if (!configured) {
         const result = await setConfiguredMcpServer({
           name: action.id,
-          server,
+          server: migrateLegacyConfiguredMcpServer(server),
           createOnly: true,
           skipLifecycleLease: true,
           assertCurrent,
@@ -90,7 +88,6 @@ export async function installTemplateMcpServersStateless(
           },
         });
         if (!result.ok) {
-          // Refused before writing, so there is nothing to roll back.
           refs.pop();
           throw new Error(result.error);
         }
@@ -100,7 +97,6 @@ export async function installTemplateMcpServersStateless(
   }
 }
 
-/** Remove unchanged MCP entries introduced before a failed Add published its agent. */
 export async function rollbackStatelessTemplateMcpServers(
   refs: PersistedTemplateMcpServerRef[],
   options: TemplateMutationStateOptions = {},
@@ -121,7 +117,7 @@ export async function rollbackStatelessTemplateMcpServers(
         if (!listed.ok) {
           throw new Error(listed.error);
         }
-        const configured = listed.mcpServers[ref.name];
+        const configured = listed.authoredConfig?.mcp?.servers?.[ref.name];
         if (!configured) {
           refs.splice(refs.indexOf(ref), 1);
           return;
@@ -131,7 +127,7 @@ export async function rollbackStatelessTemplateMcpServers(
         }
         const removed = await unsetConfiguredMcpServer({
           name: ref.name,
-          expectedServer: configured,
+          expectedServer: listed.mcpServers[ref.name],
           skipLifecycleLease: true,
           assertCurrent,
           assertCurrentAsync: async () => {
@@ -142,7 +138,6 @@ export async function rollbackStatelessTemplateMcpServers(
         });
         assertCurrent();
         if (!removed.ok) {
-          // A concurrent change is not ours to remove.
           if (removed.error.includes("changed and was not removed")) {
             return;
           }

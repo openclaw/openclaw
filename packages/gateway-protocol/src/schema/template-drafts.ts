@@ -27,12 +27,40 @@ export const TemplateDraftDocumentSchema = closedObject({
     }),
     { maxItems: 64 },
   ),
+  avatar: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
 });
 export const TemplatesDraftsCreateParamsSchema = closedObject({
   agentId: Target.agentId,
   sourceSessionKey: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
 });
 export const TemplatesDraftsReadParamsSchema = closedObject(Target);
+const SignInTarget = { ...Target, sourceSessionKey: Type.String({ minLength: 1, maxLength: 512 }) };
+export const TemplatesDraftsSignInParamsSchema = Type.Union([
+  closedObject({ ...SignInTarget, action: Type.Literal("status") }),
+  closedObject({ ...SignInTarget, action: Type.Literal("start") }),
+  closedObject({ ...SignInTarget, action: Type.Literal("poll"), requestId: DraftId }),
+  closedObject({ ...SignInTarget, action: Type.Literal("cancel"), requestId: DraftId }),
+]);
+export type TemplatesDraftsSignInParams = Static<typeof TemplatesDraftsSignInParamsSchema>;
+export type TemplatesDraftsSignInResult =
+  | {
+      status:
+        | "connected"
+        | "required"
+        | "expired"
+        | "denied"
+        | "cancelled"
+        | "failed"
+        | "finishing";
+    }
+  | {
+      status: "pending";
+      requestId: string;
+      verificationUrl: string;
+      userCode: string;
+      expiresAt: number;
+      pollAfterMs: number;
+    };
 export const TemplatesDraftsSaveParamsSchema = closedObject({
   ...Target,
   content: Type.String({ maxLength: 1_000_000 }),
@@ -47,7 +75,6 @@ const ReviewChoices = closedObject({
 export const TemplatesDraftsReviewParamsSchema = closedObject({
   ...Target,
   choices: Type.Optional(ReviewChoices),
-  /** Observe ClawHub only; never submit or retry publication. */
   checkPublication: Type.Optional(Type.Boolean()),
   reviewToken: Type.Optional(Revision),
   attemptId: Type.Optional(Type.String({ pattern: "^[a-zA-Z0-9_-]{1,128}$" })),
@@ -92,7 +119,8 @@ export type TemplatesDraftsReviewResult = {
   version: string;
   description: string;
   items: TemplateDraftReviewItem[];
-  files: Array<{ path: string; content: string; workspacePaths?: string[] }>;
+  files: Array<{ path: string; content?: string; workspacePaths?: string[] }>;
+  iconUrl?: string;
   scope: TemplateDraftDocument["scope"];
   publicationState?:
     | { status: "pending" | "published"; publication: TemplatesDraftsPublishResult }

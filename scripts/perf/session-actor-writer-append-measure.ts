@@ -1,20 +1,3 @@
-/**
- * Real synchronous SQLite actor append kernel and native receipt transport, with synthetic
- * admission grants. This process represents the writer isolate, not Gateway main-thread CPU
- * or broker queue wait. Multiple warm actors exercise resident-byte accounting; one hides it.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-actor-writer-append-measure.ts \
- *   --output .local/append-base --rows 3000 --sessions 2 --iterations 2000 --mode timing
- * Repeat in counterbalanced order for candidate, then separately with --mode allocation.
- * --mode profile saves a CPU profile. --owner-file loads a saved baseline transcript-window
- * owner. Setup, hydration and durable readback are outside measurement.
- * --owner-module selects another source owner for --owner-file substitution.
- * --message-view exercises post-commit reload decisions for message appends.
- * --stale-view forces the existing full reload after each message append.
- * requestBytesPerAppend measures V8 command serialization, excluding broker framing.
- * Acceptance: identical committed rows/projections, less CPU or allocation, no material
- * untraced latency/GC regression. Report host load and rounded actor phase diagnostics.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -371,8 +354,6 @@ try {
     assert(!("kind" in cold) && !("kind" in previous));
     assert.deepEqual(cold.transcript.watermark, previous.transcript.watermark);
     assert.deepEqual(cold.transcript.projection, previous.transcript.projection);
-    // Incomplete resident windows may omit projection receipts. Compare durable navigation
-    // and active-path indexes between arms independently of that optional publication.
     const db = getSessionKysely(database.db);
     navigationDigest.update(
       JSON.stringify(
@@ -460,7 +441,7 @@ try {
   console.log(JSON.stringify(result));
 } finally {
   actor.close();
-  admission.finish();
+  await admission.finish();
   port1.close();
   port2.close();
   inspector.disconnect();

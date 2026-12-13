@@ -30,6 +30,7 @@ it("keeps native Bash detail without asserting ambiguous MCP execution", () => {
     handleCliToolUseStart: vi.fn(),
     handleCliToolResult: vi.fn(),
     resolveCliLoopbackTerminalOutcome: vi.fn(() => undefined),
+    resolveCliLoopbackCall: vi.fn(() => undefined),
   } as unknown as CliToolTracking;
   const handlers = createCliEventHandlers({
     context,
@@ -214,7 +215,7 @@ it.each([
       vi.setSystemTime(360_000);
       expect(watchdog.snapshot().semanticDeadlineAtMs).toBe(advances ? 719_000 : 360_000);
       if (endTool) {
-        expect((await watchdog.tick()).action).toBe("warn");
+        expect((await watchdog.tick()).action).toBe("observe");
         expect(stop).not.toHaveBeenCalled();
         endTool();
       }

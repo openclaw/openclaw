@@ -78,7 +78,6 @@ export async function reclaimSqliteFreePages(
     }
     limits?.assertCurrent?.();
     const result = await reclaimPages(remaining);
-    // A vacuum commit needs its own completion; a pre-vacuum receipt cannot cover it.
     if (result.vacuumPasses > 0) {
       gate.afterNs = result.checkpoint?.observedAtNs ?? process.hrtime.bigint();
     }
@@ -131,8 +130,6 @@ async function pruneCanonicalSessionTranscriptArchivesToHighWater(
   let usage = await measure();
   let removedFiles = 0;
   while (usage.totalBytes > params.highWaterBytes) {
-    // Directory scans must not reserve the foreground writer. Concurrent shrinkage
-    // can remove one extra oldest archive; the next measurement ends the sweep.
     const removed = await params.archives.withWriter(async () => {
       const row = await timeArchivePruningAsync(diagnostics, "queryMs", () =>
         params.archives.read(),
@@ -148,17 +145,17 @@ async function pruneCanonicalSessionTranscriptArchivesToHighWater(
       ) {
         throw new Error(`Invalid canonical session archive name for ${row.session_id}`);
       }
-      params.assertCurrent();
+      await params.archives.revalidateSource();
       try {
-        await timeArchivePruningAsync(diagnostics, "fileRemovalMs", () =>
-          fs.promises.rm(archivePath),
-        );
+        await timeArchivePruningAsync(diagnostics, "fileRemovalMs", () => {
+          params.assertCurrent();
+          return fs.promises.rm(archivePath);
+        });
         removedFiles += 1;
         if (diagnostics) {
           diagnostics.removedFiles = (diagnostics.removedFiles ?? 0) + 1;
         }
       } catch (error) {
-        // Keep the canonical recovery copy if its derived file could not be removed.
         if (!hasErrnoCode(error, "ENOENT")) {
           if (diagnostics) {
             diagnostics.failedRemovals = (diagnostics.failedRemovals ?? 0) + 1;
@@ -180,7 +177,6 @@ async function pruneCanonicalSessionTranscriptArchivesToHighWater(
     if (!removed) {
       break;
     }
-    // Each page unit owns separate FIFO admission after this item's writer settles.
     const checkpointCompleted = await reclaimSqliteFreePages(
       params.databaseOptions,
       diagnostics,
@@ -246,7 +242,6 @@ async function pruneSessionArchivesWithOwner(
   if (before.totalBytes <= params.highWaterBytes) {
     return finish({ removedFiles: 0, usage: before });
   }
-  // Unreclaimable WAL pressure must not destroy archives or create more WAL frames.
   if (!(await reclaimSqliteFreePages(params.databaseOptions, diagnostics, params))) {
     return finish({ removedFiles: 0, usage: await measure() });
   }

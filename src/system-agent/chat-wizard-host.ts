@@ -454,7 +454,7 @@ export class ChatWizardHost {
     }
     const warning = [
       "Before we start: changing the Gateway port, bind address, or auth credential requires a Gateway restart to apply.",
-      "That restart may disconnect this chat, and you may need to sign in to the Control UI again with the new address or credential.",
+      "That restart may disconnect this chat, and you may need to sign in to OpenClaw again with the new address or credential.",
     ].join(" ");
     return { ...result, text: [warning, result.text].filter(Boolean).join("\n\n") };
   }
@@ -484,7 +484,6 @@ export class ChatWizardHost {
       assertPersistentEffectCurrent: () => void,
     ) => Promise<HostedWizardRunResult>;
   }): Promise<ChatWizardResult> {
-    // A masked channel handoff belongs only to the immediately preceding wizard.
     this.lastSensitiveChannel = undefined;
     const completion: ActiveWizardBridge["completion"] = {
       status: "applied",
@@ -493,7 +492,6 @@ export class ChatWizardHost {
         : {}),
     };
     const session = new WizardSession(async (prompter, _signal, owner) => {
-      // Publish the bridge before a setup callback can use its retained authority.
       await Promise.resolve();
       const assertPersistentEffectCurrent = () => {
         owner.assertPersistentEffectCurrent();

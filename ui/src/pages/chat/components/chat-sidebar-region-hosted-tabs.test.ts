@@ -251,7 +251,7 @@ it.each([
     const mobile = presentation === "mobile" ? createMountedPanes([]) : undefined;
     const mobileHost = () => mobile!.pane.render().layout!.region.mobileHost!;
     if (mobile) {
-      getPaneTestRuntime(mobile.pane).mergedChrome = true;
+      getPaneTestRuntime(mobile.pane).viewport = { mergedChrome: true };
       mobileHost().navigate({ area: "panels" });
       region.mobileHost = mobileHost();
     }

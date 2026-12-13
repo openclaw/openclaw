@@ -26,7 +26,7 @@ vi.mock("../../gateway/server-plugin-in-process-dispatch.js", () => ({
 vi.mock("../../globals.js", () => ({ logVerbose: vi.fn() }));
 
 const runId = "6631ecee-adbf-41e8-a0e3-1b88b28b0a59";
-function startedHandoff(overrides: Record<string, unknown> = {}) {
+function startedHandoff(overrides: Record<string, unknown>) {
   return {
     ok: true,
     runId,
@@ -102,8 +102,9 @@ it.each([
   ["required", { ackDelivered: true }, "delivered"],
   ["result-required", { ackDelivered: true }, "delivered"],
   ["required", { ackQueued: true }, "pending"],
+  ["required", { noticeInApp: true }, "pending"],
 ] as const)(
-  "records a %s turn as answered when the Gateway owns the acknowledgement %j",
+  "records a %s turn without duplicating Gateway-owned delivery %j",
   async (expectation, ack, outcome) => {
     const runState = { replyCompletion: { expectation, outcome: "missing" as const } };
     params.opts = { [REPLY_OPERATION_RUN_STATE]: runState } as HandleCommandsParams["opts"];
@@ -180,7 +181,7 @@ it("acknowledges an accepted OCM webchat update without waiting for readback", a
   );
 
   await expectStopped(
-    "⬆️ OpenClaw is updating.\nFor details, open Settings → Updates in the Control UI or run `openclaw update status` in your terminal.",
+    "⬆️ OpenClaw is updating.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
   );
   expect(dispatch).toHaveBeenCalledTimes(1);
 });
@@ -220,7 +221,7 @@ it("reports skipped with the exact manual command", async () => {
   });
 
   await expectStopped(
-    `ℹ️ OpenClaw wasn't updated.\nOpen Settings → Updates in the Control UI for details. To continue, run \`${command}\` in your terminal.`,
+    `ℹ️ OpenClaw wasn't updated.\nOpen Settings → Updates in the OpenClaw app for details. To continue, run \`${command}\` in your terminal.`,
   );
   expect(dispatch.mock.calls[1]?.slice(0, 2)).toEqual(["update.runs.get", { runId }]);
 });
@@ -229,6 +230,6 @@ it("turns a gateway transport error into a visible failure reply", async () => {
   dispatch.mockRejectedValueOnce(new Error("gateway connection refused"));
 
   await expectStopped(
-    "⚠️ Couldn't confirm the update. Open Settings → Updates in the Control UI or run `openclaw update status` in your terminal.",
+    "⚠️ Couldn't confirm the update. Open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
   );
 });

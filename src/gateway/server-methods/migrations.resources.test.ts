@@ -115,6 +115,7 @@ it.each(["success", "cleanup failure", "encoding failure"] as const)(
           );
         } else {
           expect(initial.payload.items[0].details).toEqual({ value: 42 });
+          expect(path.dirname(initial.payload.backupPath)).toBe(process.env.HOME);
         }
         expectConnections(fixture, [false, 1], [false, 1]);
         const reads = fixture.state.jsonReads;
@@ -154,7 +155,6 @@ it("joins fresh planning before releasing its database when a raw active provide
       });
     try {
       await Promise.race([fresh.state.planning.promise, completion]);
-      // Let already-issued promise reactions run without unblocking the native plan.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

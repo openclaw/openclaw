@@ -4,10 +4,10 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helper
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { sendMessageZalouserMock } from "./monitor.send.test-mocks.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import {
   listZaloFriendsMock,
@@ -260,6 +260,8 @@ function installGroupCommandAuthRuntime() {
   });
 }
 
+let testSignal: AbortSignal;
+
 async function processMessageThroughMonitor(params: {
   message?: ZaloInboundMessage;
   messages?: ZaloInboundMessage[];
@@ -285,7 +287,12 @@ async function processMessageThroughMonitor(params: {
         if (!message.msgId) {
           throw new Error("Zalouser monitor test message requires msgId");
         }
-        const terminal = observeZalouserIngressVerdict(ingressQueue, message.msgId, "completed");
+        const terminal = observeZalouserIngressVerdict(
+          ingressQueue,
+          message.msgId,
+          "completed",
+          testSignal,
+        );
         await listenerParams.onMessage(createRawZalouserMessageFromNormalized(message));
         await terminal;
       }
@@ -324,7 +331,8 @@ function mentionedGroup(overrides: Partial<ZaloInboundMessage> = {}) {
 }
 
 describe("zalouser monitor group mention gating", () => {
-  beforeEach(() => {
+  beforeEach(({ signal }) => {
+    testSignal = signal;
     sendMessageZalouserMock.mockClear();
     sendTypingZalouserMock.mockClear();
     sendDeliveredZalouserMock.mockClear();

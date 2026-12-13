@@ -1,7 +1,6 @@
-// Process-local grants retain their durable parent and exact placement authority.
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import type { PluginApprovalRequestPayload } from "../infra/plugin-approvals.js";
-import { readSqliteDatabaseWriteTokenForPath } from "../infra/sqlite-database-admission.js";
+import { readSqliteDatabaseRowTokenForPath } from "../infra/sqlite-database-admission.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
 import type {
@@ -54,7 +53,6 @@ export type PlacementStandingGrantRuntime = {
   retain: (grant: RetainPlacementGrantInput) => boolean;
   /** @deprecated Released SDK compatibility; use validateAsync. */
   validate: (binding: PlacementStandingGrantMintSpec) => ConsumePlacementStandingGrantResult;
-  /** Final receipt guard; prepare with consumeAsync immediately before transport handoff. */
   consume: (binding: PlacementStandingGrantMintSpec) => ConsumePlacementStandingGrantResult;
   resolveBindingAsync?: (
     input: PlacementGrantResolutionInput,
@@ -182,6 +180,12 @@ export function createPlacementStandingGrantRuntime(params: {
   const grants = new Map<string, PlacementStandingGrantRecord>();
   const databasePath = resolveDatabasePath(params.databaseOptions);
   const validatedReceipts = new WeakMap<PlacementStandingGrantRecord, string>();
+  const readReceipt = (grant: PlacementStandingGrantRecord) =>
+    readSqliteDatabaseRowTokenForPath(databasePath, [
+      ["operator_approvals", grant.mintedByApprovalId],
+      ["worker_session_placements", grant.sessionId],
+      ["worker_environments", grant.environmentId],
+    ]);
   const readAsync = (input: PlacementGrantReadInput) =>
     readPlacementStandingGrant(input, {
       databaseOptions: params.databaseOptions,
@@ -246,11 +250,8 @@ export function createPlacementStandingGrantRuntime(params: {
     if (!samePlacement(result.grant, binding)) {
       return { outcome: "placement-changed" };
     }
-    // Revocations between the worker snapshot and the transport effect invalidate the grant.
     const receipt = validatedReceipts.get(result.grant);
-    return receipt && receipt === readSqliteDatabaseWriteTokenForPath(databasePath)
-      ? result
-      : { outcome: "no-grant" };
+    return receipt && receipt === readReceipt(result.grant) ? result : { outcome: "no-grant" };
   };
   const validateAsync = async (input: PlacementStandingGrantMintSpec) => {
     const binding = { ...input };
@@ -258,7 +259,7 @@ export function createPlacementStandingGrantRuntime(params: {
     if (before.outcome !== "consumed") {
       return before;
     }
-    const receipt = readSqliteDatabaseWriteTokenForPath(databasePath);
+    const receipt = readReceipt(before.grant);
     const rows = await readAsync({ ...binding, approvalId: before.grant.mintedByApprovalId });
     const current = checkLocal(binding);
     if (current.outcome !== "consumed") {
@@ -295,7 +296,6 @@ export function createPlacementStandingGrantRuntime(params: {
       if (!validResolutionInput(input)) {
         return { binding: null };
       }
-      // Capture every session's retained parent; the current placement selects one in the snapshot.
       const candidates = new Map(
         [...grants.values()]
           .filter((candidate) => matchesGrantOperation(candidate, input))

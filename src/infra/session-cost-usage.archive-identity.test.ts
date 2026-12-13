@@ -22,6 +22,7 @@ import {
   replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
 import { readSessionColdTranscript as readCold } from "../config/sessions/session-cold-storage-state.js";
 import { runSessionColdStorageMaintenance as maintainCold } from "../config/sessions/session-cold-storage.js";
@@ -31,6 +32,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { withoutMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import {
   createOpenClawTestState,
@@ -211,7 +213,19 @@ describe("usage archive identity", () => {
       sessionEntry: { sessionFile: marker, sessionId, updatedAt: 1 },
       sessionFile: artifact,
     };
-    expect(await resolve(historicalInput)).toBe(artifact);
+    {
+      using observation = observeMainThreadFs();
+      expect(await resolve(historicalInput)).toBe(artifact);
+      const archived = `${artifact}.reset.2026-10-01T00-00-00.000Z`;
+      await fs.rename(artifact, archived);
+      expect(await resolve(historicalInput)).toBe(archived);
+      expect(await loadSessionLogs({ agentId: "main", sessionId, sessionFile: artifact })).toEqual(
+        [],
+      );
+      expect(observation.calls().existsSync ?? 0).toBe(0);
+      expect(observation.calls().readdirSync ?? 0).toBe(0);
+      await fs.rename(archived, artifact);
+    }
     expect(await resolve({ ...historicalInput, sessionFile: foreign })).toBeUndefined();
     expect(await resolve({ sessionFile: stale })).toBeUndefined();
     expect(await resolve({ sessionFile: marker })).toBe(marker);
@@ -466,7 +480,6 @@ describe("usage archive identity", () => {
     expect(sessions).toEqual([{ sessionId, sessionFile, mtime: sourceStats.mtimeMs }]);
 
     const resolved = expectDefined(await resolveTranscript(sessionFile), "resolved archive");
-    // Identity describes the durable compressed source; resolving never decodes it.
     expect(resolved).toMatchObject({ size: sourceStats.size, mtimeMs: sourceStats.mtimeMs });
     expect(resolved.filePath).not.toBe(sessionFile);
 
@@ -537,6 +550,38 @@ describe("usage archive identity", () => {
     await expectTotal("worker", 100);
   });
 
+  it("keeps the first billing path order when timeline timestamps tie", async () => {
+    const scope = scopeFor("rewound-usage");
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: archiveTime });
+    const timestamp = new Date(archiveTime).toISOString();
+    await replaceTranscriptEvents(scope, [
+      { type: "message", id: "root", parentId: null, timestamp, message: assistant(1) },
+      { type: "message", id: "old", parentId: "root", timestamp, message: assistant(2) },
+      {
+        type: "leaf",
+        id: "rewind",
+        parentId: "old",
+        targetId: "root",
+        timestamp,
+        billsDisplaced: true,
+      },
+      { type: "message", id: "new", parentId: "root", timestamp, message: assistant(4) },
+      { type: "message", id: "tip", parentId: "new", timestamp, message: assistant(3) },
+    ]);
+
+    expect(
+      await timeSeries({
+        ...usageLookup(formatSqliteSessionFileMarker(scope)),
+        maxPoints: 2,
+      }),
+    ).toMatchObject({
+      points: [
+        { totalTokens: 5, cumulativeTokens: 5 },
+        { totalTokens: 5, cumulativeTokens: 10 },
+      ],
+    });
+  });
+
   it("keeps newest-archive and primary precedence with compressed archives", async () => {
     const manager = transcript();
     const sessionId = manager.getSessionId();
@@ -593,24 +638,29 @@ describe("usage archive identity", () => {
     expect(readRollups("main")).toEqual(rows);
   });
 
-  it("preserves rollups when a compressed source becomes unreadable", async () => {
-    const { manager, sessionFile } = await archiveFixture();
-    await sessionSummary(usageLookup(sessionFile));
-    const rows = readRollups("main");
-    expect(rows).toHaveLength(1);
-    await fs.writeFile(sessionFile, "not a zstd frame");
+  it.each(["full", "targeted"])(
+    "preserves unreadable archive rollups in a %s refresh",
+    async (kind) => {
+      const { manager, sessionFile } = await archiveFixture();
+      await sessionSummary(usageLookup(sessionFile));
+      const rows = readRollups("main");
+      expect(rows).toHaveLength(1);
+      await fs.writeFile(sessionFile, "not a zstd frame");
 
-    // The new bytes have a new identity; only a scan discovers they cannot be decoded.
-    expect((await resolveTranscript(sessionFile))?.filePath).not.toBe(rows[0]!.key);
-    expect(await discoverAllSessions({ agentId: "main" })).toMatchObject([
-      { sessionId: manager.getSessionId(), sessionFile },
-    ]);
-    // The rest of the batch commits; this archive's last usage moves to its new identity.
-    await expect(refreshCostUsageCacheForAgent(main)).resolves.toBe("refreshed");
-    const carried = readRollups("main");
-    expect(carried.map((row) => row.key)).toEqual([
-      (await resolveTranscript(sessionFile))?.filePath,
-    ]);
-    expect(carried[0]!.updatedAt).toBe(rows[0]!.updatedAt);
-  });
+      expect((await resolveTranscript(sessionFile))?.filePath).not.toBe(rows[0]!.key);
+      expect(await discoverAllSessions({ agentId: "main" })).toMatchObject([
+        { sessionId: manager.getSessionId(), sessionFile },
+      ]);
+      await expect(
+        refreshCostUsageCacheForAgent(
+          kind === "targeted" ? { ...main, sessionFiles: [sessionFile] } : main,
+        ),
+      ).resolves.toBe("refreshed");
+      const carried = readRollups("main");
+      expect(carried.map((row) => row.key)).toEqual([
+        (await resolveTranscript(sessionFile))?.filePath,
+      ]);
+      expect(carried[0]!.updatedAt).toBe(rows[0]!.updatedAt);
+    },
+  );
 });

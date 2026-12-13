@@ -14,7 +14,6 @@ function createController() {
   return createTalkSessionController(TEST_TALK_CONTEXT);
 }
 
-// Envelope serialization is covered by talk-events.test.ts; this owner selects lifecycle fields.
 function event(
   seq: number,
   type: TalkEvent["type"],

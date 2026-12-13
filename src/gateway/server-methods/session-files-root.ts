@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { prepareSessionFileWorkspace } from "../session-file-workspace.js";
 import { SessionFileWorkspaceChangedError } from "../session-mutation-authorization-error.js";
+import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import {
   resolveTranscriptReadTarget,
   toTranscriptReadScope,
@@ -17,12 +18,11 @@ import { sessionFileWorkspaceMatches } from "./session-file-read-authority.js";
 import { prepareSessionFileReadPath } from "./session-file-read.js";
 import { resolveRepositoryWorkspaceAccess } from "./session-repository-workspace-access.js";
 import { loadSessionTouchedFiles } from "./session-touched-files.js";
-import type { GatewayRequestContext } from "./types.js";
+import type { GatewayRequestContext, RespondFn } from "./types.js";
 import { resolveFileRoot, type LoadedSessionFiles } from "./workspace-files.js";
 
 async function loadSessionFileRoot(loaded: GatewaySessionEntryRead, messageEntryId?: string) {
   if (!loaded.entry?.sessionId || loaded.entry.repositoryWorkspaceId) {
-    // Repository identity comes from the session owner; its files have no Gateway root.
     const rootless = {
       source: loaded.entry?.repositoryWorkspaceId
         ? { workspaceId: loaded.entry.repositoryWorkspaceId, root: null, fileRoot: null }
@@ -59,10 +59,6 @@ async function loadSessionFileRoot(loaded: GatewaySessionEntryRead, messageEntry
   };
 }
 
-/**
- * Reuse file-route workspace precedence, excluding remote-owned roots.
- * Exec-node sessions can otherwise fall back to a local agent directory.
- */
 export async function prepareLocalSessionWorkspaceRoot(params: {
   sessionKey: string;
   agentId?: string;
@@ -81,7 +77,6 @@ export async function prepareLocalSessionWorkspaceRoot(params: {
   return workspace.root && !getAgentWorkspaceAccess(workspace.root) ? workspace : undefined;
 }
 
-/** Retain workspace authority independently of the evictable planning-row cache. */
 export async function withSessionFileRoot<T>(
   params: {
     sessionKey: string;
@@ -140,6 +135,7 @@ export async function loadSessionFiles(
   assertSourceCurrent: () => void,
   assertReaderCurrent: () => void,
   filePath?: string,
+  options: { touchedFiles?: boolean } = {},
 ): Promise<
   LoadedSessionFiles & {
     repository?: Awaited<ReturnType<typeof resolveRepositoryWorkspaceAccess>>;
@@ -163,6 +159,17 @@ export async function loadSessionFiles(
   if (preparedPath.path === null) {
     return { files: [], readPath: preparedPath };
   }
+  if (options.touchedFiles === false) {
+    return {
+      files: [],
+      repository: await resolveRepositoryWorkspaceAccess(loaded, context, assertSourceCurrent),
+      readPath: preparedPath,
+      readRoot: preparedPath.readRoot,
+      root: loaded.root,
+      fileRoot: loaded.fileRoot,
+      diffCwd: loaded.diffCwd,
+    };
+  }
   const scope = {
     agentId,
     sessionEntry: entry,
@@ -171,8 +178,6 @@ export async function loadSessionFiles(
     storePath,
   } satisfies SessionTranscriptReadScope;
   const target = await resolveTranscriptReadTarget(scope);
-  // Entry-scoped reads without an explicit sessionFile always resolve to a canonical SQLite marker.
-  // Legacy transcript files are doctor-owned migration debt, not a runtime read path.
   const memory = captureSessionActorStorageOwner(scope, {
     assertCurrent: assertSourceCurrent,
     authorize() {},
@@ -197,4 +202,22 @@ export async function loadSessionFiles(
       return a.path.localeCompare(b.path);
     }),
   };
+}
+
+export function requireSessionFilesAgentId(params: {
+  cfg: OpenClawConfig;
+  sessionKey: string;
+  agentId?: string;
+  respond: RespondFn;
+}): string | undefined {
+  const requestedAgent = resolveRequestedSessionAgentId(
+    params.cfg,
+    params.sessionKey,
+    params.agentId,
+  );
+  if (!requestedAgent.ok) {
+    params.respond(false, undefined, requestedAgent.error);
+    return undefined;
+  }
+  return requestedAgent.agentId;
 }

@@ -13,11 +13,12 @@ import { retainShadowStyles } from "./solid/shadow-styles.ts";
 import iconButtonStyles from "./solid/icon-button.css?inline";
 import modalStyles from "./solid/modal-dialog.css?inline";
 import modalScrollLockStyles from "./solid/modal-scroll-lock.css?inline";
-import overlayStyles from "./solid/overlay.css?inline";
+import overlayStyles from "./solid/overlay-shadow.css?inline";
 
 export type ModalDialogProperties = {
   open: boolean;
   manual: boolean;
+  nativeBrowserBackdrop: boolean;
   label: string;
   description: string;
   initialFocus?: () => HTMLElement | null;
@@ -36,6 +37,7 @@ export type OpenClawModalDialog = SolidBridgeElement<ModalDialogProperties, Moda
 type ModalDialogAttributes = SolidJSX.HTMLAttributes<OpenClawModalDialog> & {
   label: string;
   manual?: boolean;
+  "native-browser-backdrop"?: boolean;
   description?: string;
   "prop:onOpenChange"?: ModalDialogProperties["onOpenChange"];
   "prop:initialFocus"?: ModalDialogProperties["initialFocus"];
@@ -81,7 +83,7 @@ function setModalLayer(host: HTMLElement, open: boolean) {
   }
 }
 
-function acquirePresentation(host: HTMLElement): () => void {
+function acquirePresentation(host: OpenClawModalDialog): () => void {
   const doc = host.ownerDocument;
   const releaseScrollLockStyles = retainShadowStyles(doc, [modalScrollLockStyles]);
   let locks = scrollLocks.get(doc);
@@ -95,7 +97,7 @@ function acquirePresentation(host: HTMLElement): () => void {
     doc.documentElement.classList.toggle("oc-modal-scroll-gutter", gutter > 1);
   }
   doc.documentElement.classList.add("oc-modal-scroll-lock");
-  const releaseOcclusion = acquireNativeOverlayOcclusion();
+  const releaseOcclusion = acquireNativeOverlayOcclusion(host.nativeBrowserBackdrop);
   return () => {
     releaseOcclusion();
     locks.delete(host);
@@ -108,7 +110,6 @@ function acquirePresentation(host: HTMLElement): () => void {
 }
 
 function restoreFocus(target: HTMLElement) {
-  // Native close may already have returned focus here with the browser's own ring decision.
   focusProgrammatically(target, { preventScroll: true });
   target.dispatchEvent(new Event("openclaw:restore-focus"));
 }
@@ -171,7 +172,6 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
       containsComposed(dialog, active) &&
       (!initial || active === autofocus)
     ) {
-      // Native autofocus chose this control; the ring still follows the opening input.
       if (initial) {
         focusProgrammatically(active, { preventScroll: true });
       }
@@ -181,7 +181,6 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
       focusBeforeChrome?.isConnected && containsComposed(dialog, focusBeforeChrome)
         ? focusBeforeChrome
         : (autofocus ?? dialog);
-    // Refocusing the dialog from its own focusin would loop.
     if (initial || target !== active) {
       focusProgrammatically(target, { preventScroll: true });
     }
@@ -220,11 +219,9 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
       restoreFocus(target);
       return;
     }
-    // Teardown can take over before the containing render makes the target focusable.
     returnFocusPending = true;
     const version = ++focusReturnVersion;
     const connected = host.isConnected;
-    // A containing render may enable the target or release inertness after removal.
     queueMicrotask(() => {
       if (version !== focusReturnVersion || host.isConnected !== connected || dialog.open) {
         return;
@@ -278,12 +275,15 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
       return dispatch(type, cancelable);
     },
     onRootChange: (root) =>
-      retainShadowStyles(root, [overlayStyles, iconButtonStyles, modalStyles]),
+      retainShadowStyles(root, [
+        ...("host" in root ? [overlayStyles] : []),
+        iconButtonStyles,
+        modalStyles,
+      ]),
     native: {
       isOpen: () => dialog.open,
       show: () => {
         focusReturnVersion += 1;
-        // Reversing a pending close preserves the native dialog's original opener.
         if (!dialog.open) {
           if (returnFocusPending) {
             clearReturnFocus();
@@ -298,7 +298,6 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
         initialFocusPending = true;
         focusBeforeChrome = null;
         dialog.showModal();
-        // Native focus can reconcile this opening before request() resumes.
         if (overlay.open) {
           finishInitialFocus();
         }
@@ -321,7 +320,6 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
       reportedOpen = open;
       publication += 1;
     }
-    // Host writes reenter request(); commit the publication before that callback.
     host.open = open;
     if (changed) {
       host.onOpenChange?.(open);
@@ -402,9 +400,7 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
     }
   };
   const mousedown = (event: MouseEvent) => {
-    // A second press can land on the backdrop of the modal the first press opened.
     if (event.target === dialog && event.button === 0 && event.detail === 1) {
-      // A caller can remove the modal synchronously; native focus must not overwrite its return.
       event.preventDefault();
       request(false, false);
     }
@@ -469,7 +465,6 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
     ];
     overlay.bindSurface(dialog);
     overlay.setParent(findOverlayParent(host));
-    // Modal layering and return focus settle with the accepted transition, before completion events.
     overlay.subscribe((open) => {
       setModalLayer(host, open && host.isConnected);
       if (!open) {
@@ -519,6 +514,11 @@ export const ModalDialog = defineSolidBridge<ModalDialogProperties, ModalDialogM
     properties: {
       open: { default: true, type: Boolean },
       manual: { default: false, type: Boolean, reflect: true },
+      nativeBrowserBackdrop: {
+        default: false,
+        type: Boolean,
+        attribute: "native-browser-backdrop",
+      },
       label: { default: "", type: String },
       description: { default: "", type: String },
       initialFocus: { default: undefined, attribute: false },

@@ -3,7 +3,10 @@ import type { Locator, Page } from "playwright";
 import { beforeEach, expect, it } from "vitest";
 import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
-import type { ControlUiMockGatewayScenario } from "../test-helpers/control-ui-e2e.ts";
+import {
+  waitForControlUiRoute,
+  type ControlUiMockGatewayScenario,
+} from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { textContent, chatSessionListResponse } from "./chat-flow.test-support.ts";
 import { focusChatSidePanel, openChatSidePanelType } from "./chat-side-panel.test-support.ts";
@@ -128,12 +131,14 @@ suite.define(() => {
         ].map((file) => controlUiE2eBuiltModuleRequest(`ui/src/${file}`).source),
       ),
     ).toEqual({ titlebarRegistered: false, requested: [false, false] });
-    const toggle = page.locator('[data-navigation-view="sessions"]');
     const sidebarPanel = page.locator(".sidebar-shell");
     await visible(sidebarPanel);
-    await toggle.click();
+    await page
+      .locator("openclaw-app-sidebar")
+      .getByRole("button", { name: "Collapse sidebar", exact: true })
+      .click();
     await visible(sidebarPanel, false);
-    await toggle.click();
+    await page.locator('[data-navigation-view="sessions"]').click();
     await visible(sidebarPanel);
 
     await page.locator(".sidebar-issues-button").click();
@@ -177,7 +182,6 @@ suite.define(() => {
           if (navigation.closest(".shell--mobile-nav")) {
             return bounds.right;
           }
-          // Measure the painted/hit-testable edge, including a clipped fixed-width panel.
           let left = 0;
           let right = bounds.width;
           while (right - left > 0.01) {
@@ -232,7 +236,11 @@ suite.define(() => {
                 : [...document.querySelectorAll<HTMLElement>('[aria-label="Expand sidebar"]')].find(
                     (element) => element.checkVisibility(),
                   )!
-              : document.querySelector<HTMLElement>('[data-navigation-view="sessions"]')!;
+              : shell.classList.contains("shell--nav-collapsed")
+                ? document.querySelector<HTMLElement>('[data-navigation-view="sessions"]')!
+                : document.querySelector<HTMLElement>(
+                    'openclaw-app-sidebar [aria-label="Collapse sidebar"]',
+                  )!;
             toggle.click();
           }
           await new Promise<void>((resolve) => {
@@ -279,15 +287,100 @@ suite.define(() => {
     },
   );
 
+  it.each(["session", "new-session"] as const)(
+    "uncovers the selected %s before the next drawer frame",
+    async (destination) => {
+      const page = await openPage({
+        nativeNav: false,
+        width: 400,
+        scenario: { methodResponses: { "sessions.list": chatSessionListResponse() } },
+      });
+      await navigationDrawerToggle(page).click();
+      const drawer = page.locator(".shell-nav");
+      await page.waitForFunction(() =>
+        document
+          .querySelector(".shell-nav")!
+          .getAnimations()
+          .every((animation) => animation.playState !== "running"),
+      );
+      await page.evaluate(() => {
+        Reflect.set(
+          window,
+          "selectedNavigationFrame",
+          new Promise((resolve) => {
+            document.addEventListener(
+              "click",
+              () => {
+                const shell = document.querySelector(".shell")!;
+                const observer = new MutationObserver(() => {
+                  if (shell.classList.contains("shell--nav-drawer-open")) {
+                    return;
+                  }
+                  observer.disconnect();
+                  requestAnimationFrame(() => {
+                    const navDrawer = document.querySelector<HTMLElement>(".shell-nav")!;
+                    const backdrop = document.querySelector<HTMLElement>(".shell-nav-backdrop")!;
+                    resolve({
+                      open: navDrawer
+                        .closest(".shell")!
+                        .classList.contains("shell--nav-drawer-open"),
+                      inert: navDrawer.inert,
+                      drawerOpacity: getComputedStyle(navDrawer).opacity,
+                      backdropOpacity: getComputedStyle(backdrop).opacity,
+                      moving: [navDrawer, backdrop]
+                        .flatMap((element) => element.getAnimations())
+                        .some((animation) => animation.playState === "running"),
+                    });
+                  });
+                });
+                observer.observe(shell, { attributes: true, attributeFilter: ["class"] });
+              },
+              { once: true, capture: true },
+            );
+          }),
+        );
+      });
+      const target =
+        destination === "session"
+          ? drawer.locator(
+              '.sidebar-recent-session[data-session-key="agent:main:session-a"] a.sidebar-recent-session__link',
+            )
+          : drawer.getByRole("link", { name: "New session", exact: true }).first();
+      await target.click();
+      expect(await page.evaluate(() => Reflect.get(window, "selectedNavigationFrame"))).toEqual({
+        open: false,
+        inert: true,
+        drawerOpacity: "0",
+        backdropOpacity: "0",
+        moving: false,
+      });
+      if (destination === "session") {
+        await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+      }
+      const composer = page.locator(
+        destination === "session"
+          ? ".chat-pane-cache__pane--visible .agent-chat__composer-combobox textarea"
+          : ".new-session-page__message",
+      );
+      await composer.click();
+      await page.keyboard.type("Chosen destination is ready");
+      expect(await composer.inputValue()).toBe("Chosen destination is ready");
+    },
+  );
+
   it("keeps restored sidebar focus from opening its tooltip", async () => {
     const page = await openPage({ hasTouch: true, nativeNav: false });
-    const toggle = page.locator('[data-navigation-view="sessions"]');
+    const toggle = page.locator('[data-navigation-view="online"]');
     const sidebarPanel = page.locator(".sidebar-shell");
     const openTooltip = page.locator("openclaw-tooltip[open]");
     await visible(sidebarPanel);
+    await toggle.click();
+    await waitForControlUiRoute(page, { routeId: "activity" });
+    const collapse = page
+      .locator("openclaw-app-sidebar")
+      .getByRole("button", { name: "Collapse sidebar", exact: true });
 
-    // Safari tap leaves post-collapse focus restoration to the shell.
-    await toggle.evaluate((element) => {
+    await collapse.evaluate((element) => {
       for (const type of ["pointerdown", "pointerup"]) {
         element.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch" }));
       }
@@ -313,7 +406,7 @@ suite.define(() => {
       .poll(() =>
         openTooltip.evaluate((tooltip) => (tooltip as HTMLElement & { content: string }).content),
       )
-      .toBe("Sessions");
+      .toBe("People");
     await page.keyboard.press("Enter");
     await visible(sidebarPanel);
     expect(await openTooltip.count()).toBe(0);
@@ -357,7 +450,7 @@ suite.define(() => {
     const toolbar = page.locator(".macos-titlebar-controls");
     await visible(toolbar);
     await visible(page.locator(".shell-chrome-controls"), false);
-    const newThread = page.locator(".sidebar-rail .sidebar-new-session");
+    const newThread = page.locator(".sidebar-session-toolbar .sidebar-new-session");
     await visible(newThread);
     await attr(newThread, "aria-disabled", null);
     await page.keyboard.press("Tab");
@@ -373,7 +466,7 @@ suite.define(() => {
 
     await page.locator(".macos-titlebar-controls__sidebar").click();
     await expectShellClass(page, "shell--nav-collapsed");
-    await visible(newThread);
+    await visible(newThread, false);
     await page.locator(".sidebar-rail__bottom .sidebar-issues-button").waitFor();
     await page.locator(".sidebar-rail__bottom .sidebar-issues-button__count").waitFor();
     await page.evaluate(() => document.fonts.ready);
@@ -392,7 +485,7 @@ suite.define(() => {
       .first()
       .boundingBox();
     expect(titleBox).not.toBeNull();
-    expect(titleBox!.x - (toolbarBox!.x + toolbarBox!.width)).toBeGreaterThanOrEqual(8);
+    expect(titleBox!.x - (toolbarBox!.x + toolbarBox!.width)).toBeCloseTo(8, 0);
     const titlebarControls = toolbar.locator("button:visible");
     const centerlines = await titlebarControls.evaluateAll((buttons) =>
       buttons.map((button) => {
@@ -427,7 +520,6 @@ suite.define(() => {
     await page.mouse.move(600, 400);
     await capture(page, railProofDir, "native-web-top-left-controls.png");
     const inbox = attention;
-    // Home is unavailable in this narrow feature catalog; enter Inbox from the profile button.
     await rail.locator(".sidebar-identity-card").focus();
     await page.keyboard.press("Shift+Tab");
     await expect
@@ -457,12 +549,12 @@ suite.define(() => {
         .toEqual([!canGoBack, canGoBack]);
     }
 
-    await newThread.click();
-    await expect.poll(() => new URL(page.url()).pathname).toBe("/new");
     await page.locator(".macos-titlebar-controls__sidebar").click();
     await expectShellClass(page, "shell--nav-collapsed", false);
+    await newThread.click();
+    await expect.poll(() => new URL(page.url()).pathname).toBe("/new");
 
-    for (const view of ["sessions", "pages", "online"]) {
+    for (const view of ["sessions", "online"]) {
       await rail.locator(".sidebar-identity-card").click();
       await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
       await expectShellClass(page, "shell--settings");
@@ -527,7 +619,9 @@ suite.define(() => {
       }
     }
     if (testCase.deviceLess) {
-      await page.locator(".sidebar-rail__bottom .sidebar-issues-button__count").waitFor();
+      expect(
+        await page.locator(".sidebar-rail__bottom .sidebar-issues-button__count").count(),
+      ).toBe(0);
       expect(await page.locator(".scope-upgrade-shell-status").count()).toBe(0);
     }
     for (let index = 0; index < (await panelControls.count()); index += 1) {
@@ -554,7 +648,6 @@ suite.define(() => {
     const trigger = navigationDrawerToggle(page);
     const readFocusLocation = () =>
       page.evaluate(() => {
-        // Native dialog tab order may hand focus to browser chrome, but not the inert page.
         if (!document.hasFocus()) {
           return "browser-chrome";
         }
@@ -597,7 +690,6 @@ suite.define(() => {
       }),
     ).toBe(false);
 
-    await navigation.locator('[data-navigation-view="sessions"]').click();
     const row = navigation.locator(".sidebar-recent-session").first();
     await row.hover();
     await row.click({ button: "right" });
@@ -607,7 +699,6 @@ suite.define(() => {
     await count(sessionMenu, 0);
     await visible(dialog);
 
-    // Unlike a native picker, a disclosure can open in inert content to probe Escape ownership.
     await page.evaluate(() => {
       const details = document.createElement("details");
       details.id = "background-navigation-disclosure";
@@ -634,7 +725,7 @@ suite.define(() => {
     await trigger.click();
     const inbox = navigation.locator(".sidebar-issues-button");
     await inbox.click();
-    const attentionDialog = page.getByRole("dialog", { name: "Inbox" });
+    const attentionDialog = page.getByRole("dialog", { name: "Notifications" });
     await attentionDialog.waitFor();
     await attr(attentionDialog, "aria-modal", "true");
     const attentionControls = attentionDialog.locator("button, a[href], summary");
@@ -709,17 +800,16 @@ suite.define(() => {
       await toast.waitFor();
       await expect.poll(() => toast.textContent()).toContain("Codex hidden");
       const drawerToastGeometry = await host.evaluate((node) => {
-        // Toasts stack inside a fixed lane container; that container owns placement.
         let lane = node.querySelector<HTMLElement>(".app-toast");
         while (lane && getComputedStyle(lane).position !== "fixed") {
           lane = lane.parentElement;
         }
         return {
-          computedTop: lane ? Math.round(Number.parseFloat(getComputedStyle(lane).top)) : null,
+          bottomGap: lane ? window.innerHeight - lane.getBoundingClientRect().bottom : null,
           placement: node.dataset.toastPlacement,
         };
       });
-      expect(drawerToastGeometry).toEqual({ placement: "overlay", computedTop: 20 });
+      expect(drawerToastGeometry).toEqual({ placement: "overlay", bottomGap: 20 });
       const dismiss = toast.getByRole("button", { name: "Dismiss" });
       await dismiss.click({ trial: true });
 
@@ -763,7 +853,6 @@ suite.define(() => {
     await expectShellClass(page, "shell--mobile-nav");
     await visible(page.locator(".macos-titlebar-controls"), false);
     await visible(page.locator(".topbar-nav-toggle"));
-    // Keep the brand clear of the native traffic-light cluster.
     await expect
       .poll(() =>
         page.locator(".topbar-brand").evaluate((element) => element.getBoundingClientRect().x),
@@ -776,13 +865,9 @@ suite.define(() => {
 
   it("hides the drawer hamburger at narrow widths when the native toggle is present", async () => {
     const page = await openPage({ nativeNav: true, width: 900 });
-    // The native titlebar toggle drives the drawer via the window event, so
-    // the web hamburger would be a duplicate control.
     await visible(page.locator(".topbar-nav-toggle"), false);
     await nativeEvent(page, "openclaw:native-toggle-sidebar");
     await expectShellClass(page, "shell--nav-drawer-open");
-    // Closing through the native toggle restores focus to the content anchor,
-    // not the hidden hamburger the drawer recorded as its trigger.
     await nativeEvent(page, "openclaw:native-toggle-sidebar");
     await expectShellClass(page, "shell--nav-drawer-open", false);
     await expect

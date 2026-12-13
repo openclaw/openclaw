@@ -18,7 +18,6 @@ import {
   resolveSkillRequiredBins,
   resolveSkillsInstallPreferences,
 } from "../loading/config.js";
-import { resolveSkillKey } from "../loading/frontmatter.js";
 import { resolveSkillSource } from "../loading/source.js";
 import {
   loadWorkspaceSkills,
@@ -27,6 +26,7 @@ import {
 import type { WorkspaceSkillSources } from "../loading/workspace-skill-sources.js";
 import { prepareSkillStatusFacts } from "../runtime/refresh.js";
 import { mergeRemoteNodeSkillEntries } from "../runtime/remote-skills.js";
+import { resolveSkillKey } from "../skill-key.js";
 import type {
   SkillEntry,
   SkillEligibilityContext,
@@ -35,59 +35,20 @@ import type {
 } from "../types.js";
 import { resolveEffectiveAgentSkillFilter } from "./agent-filter.js";
 import {
+  hasMissingSkillRequirements,
   isSkillPromptVisible,
   isSkillUserInvocable,
-  normalizeSkillIndexName,
 } from "./skill-index.js";
 import { readWorkspaceSkillStatusFacts } from "./status-files.js";
 import type {
   SkillInstallOption,
-  SkillStatusEntry,
   SkillStatusReport,
   WorkspaceSkillStatusFacts,
 } from "./status.types.js";
 export type { SkillStatusEntry, SkillStatusReport } from "./status.types.js";
 
-/** Missing prerequisites exclude intentional disablement and are independent of agent exposure. */
-export function hasMissingSkillRequirements(
-  skill: Pick<SkillStatusEntry, "eligible" | "disabled" | "blockedByAllowlist">,
-): boolean {
-  return !skill.eligible && !skill.disabled && !skill.blockedByAllowlist;
-}
-
 const skillsLogger = createSubsystemLogger("skills");
 let hasWarnedMissingBundledDir = false;
-
-export function resolveSkillStatusEntry<T extends Pick<SkillStatusEntry, "name" | "skillKey">>(
-  skills: readonly T[],
-  requestedName: string,
-): T | null {
-  const raw = requestedName.trim();
-  if (!raw) {
-    return null;
-  }
-
-  const lower = raw.toLowerCase();
-  const normalized = normalizeSkillIndexName(raw);
-  // Names outrank metadata aliases. A tie at the strongest matching level
-  // must not redirect inspection or Workshop updates to the first loaded skill.
-  const matchers: Array<(skill: T) => boolean> = [
-    (skill) => skill.name === raw,
-    (skill) => skill.skillKey === raw,
-    (skill) => skill.name.toLowerCase() === lower || skill.skillKey.toLowerCase() === lower,
-    (skill) =>
-      Boolean(normalized) &&
-      (normalizeSkillIndexName(skill.name) === normalized ||
-        normalizeSkillIndexName(skill.skillKey) === normalized),
-  ];
-  for (const matches of matchers) {
-    const candidates = skills.filter(matches);
-    if (candidates.length > 0) {
-      return candidates.length === 1 ? candidates[0]! : null;
-    }
-  }
-  return null;
-}
 
 type SkillRequirementsContext = {
   config?: OpenClawConfig;
@@ -160,14 +121,10 @@ function prepareWorkspaceSkillRequirements(
   const agentSkillFilter = opts?.agentId
     ? resolveEffectiveAgentSkillFilter(opts.config, opts.agentId)
     : undefined;
-  // Status reports every skill (disabled/ineligible included) with flags, so
-  // the loader must stay unfiltered; node-hosted skills merge in separately.
   const skillEntries = mergeRemoteNodeSkillEntries(
     opts?.entries ??
       loadWorkspaceSkills(workspaceDir, {
         config: opts?.config,
-        // agentId scopes custodian-source discovery only; the "ignore" mode
-        // keeps the entry list unfiltered per the invariant above.
         agentId: opts?.agentId,
         agentSkillFilter: "ignore",
         managedSkillsDir,
@@ -179,7 +136,6 @@ function prepareWorkspaceSkillRequirements(
     },
   );
   const allowBundled = resolveBundledAllowlist(opts?.config);
-  // Missing binaries may appear between reports; reuse probes only within this synchronous read.
   const binaryAvailability = new Map<string, boolean>();
   const hostBins = opts?.runtime ? new Set(opts.runtime.bins) : undefined;
   const hasLocalBin = (bin: string): boolean => {
@@ -204,7 +160,6 @@ function prepareWorkspaceSkillRequirements(
   };
 }
 
-/** Assemble status from the workspace host's files and Gateway-owned policy. */
 export async function prepareWorkspaceSkillStatus(
   workspaceDir: string,
   opts?: WorkspaceSkillStatusOptions & {
@@ -283,12 +238,10 @@ export function buildWorkspaceSkillStatus(
   for (const entry of skillEntries) {
     const { required, ...requirements } = buildSkillRequirements(entry, context);
     const skillSource = resolveSkillSource(entry.skill);
-    // Learned Workshop skills are always visible to their agent; allowlists never hide them.
     const blockedByAgentFilter =
       skillSource !== "openclaw-workshop" &&
       agentSkillSet !== undefined &&
       !agentSkillSet.has(entry.skill.name);
-    // Loader provenance owns bundled status; a matching name cannot establish source.
     const bundled = skillSource === "openclaw-bundled" || skillSource === "openclaw-custodian";
     const availableToAgent = requirements.eligible && !blockedByAgentFilter;
     const userInvocable = isSkillUserInvocable(entry);
@@ -298,14 +251,12 @@ export function buildWorkspaceSkillStatus(
     );
     const clawhub = fileFacts?.clawhub;
     const card = fileFacts?.skillCard;
-    // Card bodies belong to skills.skillCard, not the inventory response.
     const skillCard = card
       ? { present: true as const, path: card.path, sizeBytes: card.sizeBytes }
       : undefined;
 
     const modelVisible = availableToAgent && isSkillPromptVisible(entry);
     let installOptions: SkillInstallOption[] = [];
-    // Recipes execute where the workspace dependencies live.
     if (isOsRequirementSatisfied(entry.metadata?.os ?? [], [context.platform])) {
       const install = entry.metadata?.install ?? [];
       const supportsPlatform = (spec: SkillInstallSpec) =>
@@ -350,15 +301,11 @@ export function buildWorkspaceSkillStatus(
           (prefs.preferBrew && brewAvailable ? brewSpec : undefined) ??
           findKind("uv") ??
           findKind("node") ??
-          // Only prefer brew when available to avoid guaranteed failure on Linux/Docker.
           (brewAvailable ? brewSpec : undefined) ??
           findKind("go") ??
-          // Prefer download over an unavailable brew spec.
           findKind("download") ??
-          // Last resort: surface descriptive brew-missing error instead of "no installer found".
           brewSpec ??
           filtered[0];
-        // installSkill resolves implicit IDs in the original metadata list, before OS filtering.
         installOptions = preferred ? [toOption(preferred, install.indexOf(preferred))] : [];
       }
     }
@@ -373,7 +320,6 @@ export function buildWorkspaceSkillStatus(
       ...requirements,
       primaryEnv: entry.metadata?.primaryEnv,
       blockedByAgentFilter,
-      // The evaluator includes remote OS eligibility.
       platformIncompatible: requirements.missing.os.length > 0,
       modelVisible,
       userInvocable,
@@ -382,12 +328,12 @@ export function buildWorkspaceSkillStatus(
       install: installOptions,
       ...(clawhub ? { clawhub } : {}),
       ...(skillCard ? { skillCard } : {}),
+      ...(fileFacts?.missingFiles ? { missingFiles: fileFacts.missingFiles } : {}),
     });
   }
   return report;
 }
 
-/** Readiness uses the same discovery and requirements without detailed install metadata. */
 export function buildWorkspaceSkillReadiness(
   workspaceDir: string,
   opts?: WorkspaceSkillStatusOptions,

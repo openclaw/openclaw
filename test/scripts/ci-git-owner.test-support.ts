@@ -147,6 +147,7 @@ export async function runCiGitStep(options: {
   revParseResult?: FetchResult;
   diffResult?: number;
   commandResults?: Record<string, { code: FetchResult; output?: string }>;
+  pluginComparisons?: Record<string, { status: string } | { error: string }>;
   workflowRuns?: {
     id: number;
     run_attempt: number;
@@ -245,6 +246,14 @@ export async function runCiGitStep(options: {
       if (options.performance) {
         performanceFixture = preparePerformanceFixture(root, options.performance);
       }
+      if (publisher) {
+        publisherFixture = prepareGeneratedPublisherFixture(
+          root,
+          options.publisher?.baseChangePath ?? null,
+          options.publisher,
+          "workspace",
+        );
+      }
       env = stepEnvironment(step, {
         ...(step.name === "Prepare Git owner" ? { CHECKOUT_KIND: "prepare" } : {}),
         PUBLISH_ACTION_PATH: path.resolve(".github/actions/publish-generated-pr"),
@@ -256,6 +265,7 @@ export async function runCiGitStep(options: {
         PR_BODY: "fixture",
         GENERATED_PATHS: "generated",
         INVALIDATION_PATHS: "source",
+        PUBLISH_MODE: "publish",
         OVERLAP_POLICY: "defer",
         AUTO_MERGE: "false",
         BASE_SHA: base,
@@ -264,20 +274,13 @@ export async function runCiGitStep(options: {
         BASE_ACTION_PATH: path.join(actions, "ensure-base-commit"),
         OWNER_ACTION_PATH: path.join(actions, "git-owner"),
         ...performanceFixture?.env,
+        ...publisherFixture?.env,
         ...options.env,
       });
       const workspace = path.join(root, "workspace");
       if (publisher) {
-        publisherFixture = prepareGeneratedPublisherFixture(
-          root,
-          options.publisher?.baseChangePath ?? null,
-          options.publisher,
-          "workspace",
-        );
         env = {
           ...env,
-          ...publisherFixture.env,
-          ...options.env,
           PUBLISH_ACTION_PATH: path.resolve(".github/actions/publish-generated-pr"),
           GITHUB_STEP_SUMMARY: path.join(root, "github-summary"),
           FAKE_REAL_GIT: execFileSync("which", ["git"], { encoding: "utf8" }).trim(),
@@ -321,6 +324,10 @@ export async function runCiGitStep(options: {
           );
         }
         if (pluginRelease) {
+          write(
+            path.join(workspace, ".release-tooling/scripts/plugin-release-branch-admission.py"),
+            read("scripts/plugin-release-branch-admission.py"),
+          );
           write(path.join(workspace, "package.json"), '{"version":"2026.8.33"}\n');
         }
       }
@@ -448,6 +455,7 @@ def main():`,
           revParseResult: options.revParseResult,
           diffResult: options.diffResult,
           commandResults: options.commandResults,
+          pluginComparisons: options.pluginComparisons,
           workflowRuns: options.workflowRuns,
           workflowJobs: options.workflowJobs,
           docsAgent,

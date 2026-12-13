@@ -9,7 +9,6 @@ type Submission = {
   message: RetainedMessage;
   pendingRunId: string;
   sessionKey: string;
-  /** Logical client, not the hello object that rotates on reconnect. */
   owner: object;
 } & (
   | { kind: "initial"; sessionId?: string }
@@ -21,7 +20,6 @@ export type RetainedChatSubmission =
   | RetainedInitialSubmission
   | (Extract<Submission, { kind: "delivered" }> & { pending: boolean });
 
-/** Preserve identity for late handoffs without retaining submitted text or attachment bytes. */
 export function retireInitialChatSubmission(submission: RetainedInitialSubmission): void {
   Object.assign(submission, { pending: false, message: null });
 }
@@ -32,22 +30,17 @@ type PendingChatCreate = Readonly<{
   canDisplay: () => boolean;
   composer?: CreationComposer;
   displayName?: string;
-  /** Custom group requested by the create; its admitted row lands in that section. */
+  avatarUrl?: string;
   category?: string;
-  /** A background start the Gateway refused; its route offers Try again. */
   failure?: Readonly<{ error: string; retry: () => void }>;
 }>;
 type AcceptedChatCreate = Omit<PendingChatCreate, "message" | "composer">;
 
 export type ApplicationChatSubmissions = ReturnType<typeof createChatSubmissions>;
-/** App-owned display bytes only. Delivery and retries stay with the outbox. */
 export function createChatSubmissions() {
   const initial = new Map<string, RetainedChatSubmission>();
-  // Only the foreground handoff owns a provisional display; accepted turns are separate.
   let pendingCreate: PendingChatCreate | undefined;
-  // Accepted metadata survives admission without retaining the draft's message or composer.
   let acceptedCreate: AcceptedChatCreate | undefined;
-  // Background starts and displaced admitted drafts preview only their own session route.
   const backgroundCreates = new Map<string, PendingChatCreate>();
   const readCreateFor = (sessionKey: string) => {
     const pending =
@@ -90,7 +83,6 @@ export function createChatSubmissions() {
       previous.owner === submission.owner &&
       previous.pendingRunId === submission.pendingRunId
     ) {
-      // Replayed completion cannot revive a consumed/reset turn or discard its physical binding.
       return previous;
     }
     if (!isInitial) {
@@ -99,7 +91,6 @@ export function createChatSubmissions() {
     const retained: RetainedChatSubmission = { ...submission, pending: true };
     entries.delete(key);
     entries.set(key, retained);
-    // Preserve the initial app limit and delivered per-client lifetime/limit.
     const limit = isInitial ? 32 : 64;
     if (entries.size > limit) {
       entries.delete(entries.keys().next().value!);
@@ -108,14 +99,8 @@ export function createChatSubmissions() {
   };
   return {
     retain,
-    // Display-only admission state; no run id, outbox attempt or accepted send.
     beginCreate: (pending: PendingChatCreate) => {
-      if (
-        pendingCreate &&
-        !pendingCreate.creation.admitted &&
-        pendingCreate.composer?.canRecover()
-      ) {
-        // Starting another chat cannot revoke an admitted agent's setup recovery.
+      if (pendingCreate && pendingCreate.composer?.canRecover()) {
         backgroundCreates.set(pendingCreate.creation.sessionKey, pendingCreate);
       }
       setPendingCreate(pending);
@@ -130,7 +115,16 @@ export function createChatSubmissions() {
         }
       };
     },
-    /** Display-only preview of a background start until its owner admits or retires it. */
+    retargetCreate: (creation: { sessionKey: string; admitted: boolean }, sessionKey: string) => {
+      const previousKey = creation.sessionKey;
+      const background = backgroundCreates.get(previousKey);
+      creation.sessionKey = sessionKey;
+      if (background?.creation === creation) {
+        backgroundCreates.delete(previousKey);
+        backgroundCreates.set(sessionKey, background);
+      }
+      createListeners.publish();
+    },
     beginBackgroundCreate: (pending: PendingChatCreate) => {
       const key = pending.creation.sessionKey;
       let current = pending;
@@ -153,14 +147,12 @@ export function createChatSubmissions() {
         },
       };
     },
-    // Routes retain only admission metadata after private display bytes are revoked.
     get creation(): Readonly<{ sessionKey: string; admitted: boolean }> | undefined {
       return pendingCreate?.creation;
     },
     get creating(): boolean {
       return pendingCreate?.creation.admitted === false || backgroundCreates.size > 0;
     },
-    /** The foreground handoff or a background start previewing this session route. */
     creationFor: (sessionKey: string) =>
       pendingCreate?.creation.sessionKey === sessionKey
         ? pendingCreate.creation
@@ -180,7 +172,20 @@ export function createChatSubmissions() {
     },
     readCreateMessage: (sessionKey: string) => readCreateFor(sessionKey)?.message ?? null,
     readCreateComposer: (sessionKey: string) => readCreateFor(sessionKey)?.composer,
+    readSessionSetupComposer: (sessionKey: string) => {
+      const pending =
+        pendingCreate?.creation.sessionKey === sessionKey
+          ? pendingCreate
+          : backgroundCreates.get(sessionKey);
+      const composer = pending?.composer;
+      return pending?.creation.admitted &&
+        composer?.acceptedSessionKey === sessionKey &&
+        composer.canDisplay()
+        ? composer
+        : undefined;
+    },
     subscribeCreate: createListeners.subscribe,
+    notifyCreate: createListeners.publish,
     readInitial,
     observeInitialSession: (sessionKey: string, owner: object | null, sessionId: string | null) => {
       const submission = readInitial(sessionKey, owner);

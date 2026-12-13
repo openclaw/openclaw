@@ -325,6 +325,27 @@ it("round-trips explicit local turn provenance without inferring it from the ses
   );
 });
 
+it("authenticates a trimmed node tool call ID independently of the turn token", async () => {
+  const decodePayload = (raw: string): unknown =>
+    JSON.parse(Buffer.from(raw.split(".")[0] ?? "", "base64url").toString("utf8"));
+  const token = await api.mint(runtimeParams({ nodeInvokeToolCallId: "  call-verified  " }));
+  expect(decodePayload(token)).toMatchObject({ nodeInvokeToolCallId: "call-verified" });
+  await expect(api.verify(token)).resolves.toMatchObject({ nodeInvokeToolCallId: "call-verified" });
+  await expect(
+    api.verify(rewriteSignedPayload(token, { nodeInvokeToolCallId: "forged" }, false)),
+  ).resolves.toBeUndefined();
+  const blankToken = await api.mint(runtimeParams({ nodeInvokeToolCallId: "   " }));
+  expect(decodePayload(blankToken)).not.toHaveProperty("nodeInvokeToolCallId");
+  for (const candidate of [
+    blankToken,
+    rewriteSignedPayload(token, { nodeInvokeToolCallId: "   " }),
+  ]) {
+    const verified = await api.verify(candidate);
+    expect(verified).toBeDefined();
+    expect(verified).not.toHaveProperty("nodeInvokeToolCallId");
+  }
+});
+
 it("preserves the signed payload structural acceptance boundary", async () => {
   const token = await api.mint(runtimeParams({ sessionKey: "agent:main:main" }));
   await expect(
@@ -359,6 +380,7 @@ it.each(["run-1", "run-other"])(
       requesterProfileId: "profile-vito",
       requesterSenderIsOwner: false,
       completionOwnerSessionKey: "agent:main:discord:direct:alice",
+      createdIndependently: true,
       resolvedModel: { provider: "custom", model: "custom/model" },
       spawnModelAutoSelection: { model: "custom/custom/model", hasFallbackOrigin: true },
     };
@@ -519,7 +541,6 @@ it("round-trips scoped cron requester grants without promoting them to local aut
     undefined,
     undefined,
     undefined,
-    undefined,
     true,
   );
   try {
@@ -617,7 +638,6 @@ it.each([false, true])(
     const write = updateExecApprovals({
       update: { kind: "replace", file: readExecApprovalsSnapshot().file },
     });
-    // Each queued read retains its expiry check while the approvals writer settles.
     const verifications = Array.from({ length: count }, () => api.verify(token));
     if (expires) {
       nowSpy.mockReturnValue(5000);

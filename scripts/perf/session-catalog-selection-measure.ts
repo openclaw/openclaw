@@ -1,8 +1,3 @@
-// Synthetic owner replay (no WebSocket/model latency claim):
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-catalog-selection-measure.ts
-//   --event-mix --operations 240 --yield-ms 0 --allocations --state-dir <fresh-dir> --output <json>
-// Run A/A-control/B five times. 24 polls = one virtual minute; real commits every 12 polls.
-// Separate allocation tracing from untraced latency/GC runs when using tail metrics as gates.
 import assert from "node:assert/strict";
 import { createHash, hash } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync, writeSync } from "node:fs";
@@ -27,6 +22,9 @@ import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 const { values } = parseArgs({
   options: {
     "state-dir": { type: "string" },
+    agents: { type: "string" },
+    "sessions-per-agent": { type: "string" },
+    "count-frozen": { type: "boolean", default: false },
     operations: { type: "string", default: "4000" },
     "yield-ms": { type: "string", default: "1" },
     "start-at": { type: "string", default: "0" },
@@ -34,15 +32,17 @@ const { values } = parseArgs({
     output: { type: "string" },
     allocations: { type: "boolean", default: false },
     unchanged: { type: "boolean", default: false },
-    // 12 staggered UI pollers (24/min), 16 streaming sessions, cron state every 10 s.
     "event-mix": { type: "boolean", default: false },
     adopted: { type: "boolean", default: false },
     "empty-catalogs": { type: "boolean", default: false },
     "queue-wait-ms": { type: "string", default: "0" },
   },
 });
-const integer = (name: "operations" | "yield-ms" | "start-at" | "queue-wait-ms", min: number) =>
-  parseStrictIntegerOption({ raw: values[name], label: `--${name}`, min, fallback: min });
+const integer = (
+  name: "operations" | "yield-ms" | "start-at" | "queue-wait-ms" | "agents" | "sessions-per-agent",
+  min: number,
+  fallback = min,
+) => parseStrictIntegerOption({ raw: values[name], label: `--${name}`, min, fallback });
 const operations = integer("operations", 1);
 const yieldMs = integer("yield-ms", 0);
 const startAt = integer("start-at", 0);
@@ -60,8 +60,12 @@ for (const directory of ["home", "tmp"]) {
   mkdirSync(path.join(stateDir, directory));
 }
 const configPath = path.join(stateDir, "openclaw.json");
+const agents = ["main", "work"];
+for (let index = 2; index < integer("agents", 2); index++) {
+  agents.push(`work-${index}`);
+}
 const cfg: OpenClawConfig = {
-  agents: { ownership: "explicit", entries: { main: {}, work: {} } },
+  agents: { ownership: "explicit", entries: Object.fromEntries(agents.map((id) => [id, {}])) },
   plugins: { enabled: false },
 };
 writeFileSync(configPath, JSON.stringify(cfg));
@@ -71,7 +75,6 @@ process.env = {
   TMPDIR: process.env.TMPDIR,
 };
 const profilePath = path.join(stateDir, "allocation.heapprofile");
-// Identify the main isolate before imports can start database workers.
 writeGatewayGcTraceMarker("identify-start", profilePath);
 global.gc();
 writeGatewayGcTraceMarker("identify-stop", profilePath);
@@ -112,10 +115,9 @@ const [
   import("../../src/gateway/server-methods/sessions-subscriptions.js"),
 ]);
 
-const agents = ["main", "work"] as const;
-const sessionsPerAgent = values.adopted ? 5000 : 2500;
+const sessionsPerAgent = integer("sessions-per-agent", 16, values.adopted ? 5000 : 2500);
 const sessionCount = agents.length * sessionsPerAgent;
-const catalogAgents = values["empty-catalogs"] ? [] : values.adopted ? [agents[0]] : agents;
+const catalogAgents = values["empty-catalogs"] ? [] : values.adopted ? ["main"] : agents;
 const adoptionPluginId = "synthetic-main";
 const adoptionHostId = "synthetic:main";
 const adoptionsPerAgent = 16;
@@ -205,6 +207,12 @@ let providerRevisions = 0;
 let adoptedCalls = 0;
 let adoptionSourceReads = 0;
 let captureGolden = false;
+let planningRows = 0;
+let planningSelections = 0;
+let frozenCatalogs = 0;
+let frozenRows = 0;
+let lastCountedCatalog: object | undefined;
+const countedRows = new WeakSet<object>();
 const lastRevisions = new Map<string, object | undefined>();
 const entryGoldens = new Map<string, string>();
 const nativeSessions = agents.flatMap((agentId) =>
@@ -233,6 +241,18 @@ for (const agentId of catalogAgents) {
       assert.ok(sessionEntries?.entriesForCatalog, "Handler must supply the planning snapshot");
       const all = sessionEntries.entriesForCatalog();
       assert.equal(all.length, sessionCount);
+      if (values["count-frozen"] && lastCountedCatalog !== all) {
+        lastCountedCatalog = all;
+        assert.ok(Object.isFrozen(all));
+        frozenCatalogs++;
+        for (const row of all) {
+          if (!countedRows.has(row)) {
+            assert.ok(Object.isFrozen(row));
+            countedRows.add(row);
+            frozenRows++;
+          }
+        }
+      }
       const entries = adoption ? all : sessionEntries.entriesForAgent(agentId);
       if (!adoption) {
         assert.equal(entries.length, sessionsPerAgent);
@@ -313,7 +333,6 @@ const observer = new PerformanceObserver((list) =>
 );
 const loop = monitorEventLoopDelay({ resolution: 1 });
 try {
-  // Two small sequential transactions; no transcripts or copied databases.
   for (const agentId of agents) {
     runOpenClawAgentWriteTransaction(
       (database) => {
@@ -325,12 +344,20 @@ try {
     );
   }
   projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+  const selectEntries = projection.selectEntries;
+  projection.selectEntries = (query, prepared) => {
+    const rows = selectEntries(query, prepared);
+    if (query?.agentId && query.sortBy === null && !query.key && !query.parentSessionKey) {
+      planningSelections++;
+      planningRows += rows.length;
+    }
+    return rows;
+  };
   const prepareSelection = projection.prepareSelection;
   projection.prepareSelection = (...args) => {
     selectionPreparations++;
     return prepareSelection(...args);
   };
-  // Supply the context fields consumed by catalog and sidebar reads.
   const context = bindSessionRowProjection(
     {
       getRuntimeConfig: () => cfg,
@@ -398,7 +425,6 @@ try {
         selectionPreparations,
       }
     : undefined;
-  // Keep warm comparisons settled; the empty-catalog initial read above owns its actual wait.
   await projection.prepareSelection();
   await projection.ensureMaterialized();
   async function golden() {
@@ -444,6 +470,10 @@ try {
   const adoptionSourceReadsBefore = adoptionSourceReads;
   const projectionAcquisitionsBefore = projectionAcquisitions;
   const selectionPreparationsBefore = selectionPreparations;
+  const planningRowsBefore = planningRows;
+  const planningSelectionsBefore = planningSelections;
+  const frozenCatalogsBefore = frozenCatalogs;
+  const frozenRowsBefore = frozenRows;
   const responseSequence = createHash("sha256");
   const latency: number[] = [];
   const handlerCpu: number[] = [];
@@ -517,8 +547,6 @@ try {
   measuredStart = performance.now();
   for (let index = 0; index < operations; index++) {
     if (values["event-mix"]) {
-      // Replay owner publications, without pretending these are real model/socket frames.
-      // Unchanged transcript publications and runtime state must not replace stored entries.
       for (let active = 0; active < 16; active++) {
         const target = { agentId: "main", sessionKey: keyFor("main", active) };
         sessionChanges.emit({ ...target, scope: "runtime", facts: { kind: "unchanged" } });
@@ -532,7 +560,6 @@ try {
           scope: "automation",
         });
       }
-      // A completed turn commits usage/activity every 30 virtual seconds.
       if (index % 12 === 0) {
         const active = Math.floor(index / 12) % 16;
         replaceSessionEntrySync(
@@ -582,10 +609,8 @@ try {
       await settleQueue?.();
     }
     if (values["empty-catalogs"]) {
-      // Settle the same owner work on both revisions without charging it to an unrelated RPC.
       await projection.ensureMaterialized();
     }
-    // Preserve every response's byte order; no volatile fields are removed.
     responseSequence.update(JSON.stringify(result)).update("\n");
     await (yieldMs ? delay(yieldMs) : nextTurn());
   }
@@ -611,6 +636,14 @@ try {
     adoptionSourceReads: adoptionSourceReads - adoptionSourceReadsBefore,
     projectionAcquisitions: projectionAcquisitions - projectionAcquisitionsBefore,
     selectionPreparations: selectionPreparations - selectionPreparationsBefore,
+    planningRows: planningRows - planningRowsBefore,
+    planningSelections: planningSelections - planningSelectionsBefore,
+    ...(values["count-frozen"]
+      ? {
+          frozenCatalogs: frozenCatalogs - frozenCatalogsBefore,
+          frozenRows: frozenRows - frozenRowsBefore,
+        }
+      : {}),
     queuedStarts,
   };
   assert.equal(counts.providerCalls, operations * catalogAgents.length);
@@ -672,7 +705,6 @@ try {
     stateDir,
     profilePath: profile ? profilePath : null,
     counts,
-    // Driven workload rate; the provider has no automatic polling in this harness.
     adoptedCallsPerMinute: (counts.adoptedCalls * 60_000) / (measuredEnd - measuredStart),
     golden: {
       initial: initialGolden,

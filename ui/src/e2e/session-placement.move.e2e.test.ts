@@ -17,7 +17,6 @@ const suite = createChatFlowE2eSuite();
 
 async function placementTrigger(scope: Page | Locator) {
   if (!("mainFrame" in scope)) {
-    // Select the pane whose placement is being inspected before opening its Details.
     await scope.locator(".agent-chat__composer-combobox textarea").click();
   }
   const details = await openChatDetails(scope);
@@ -97,7 +96,8 @@ function activeSession() {
     key: sessionKey,
     sessionId: "session-placement-move",
     kind: "direct" as const,
-    label: "Move proof",
+    label: "",
+    displayName: "Move proof",
     updatedAt: 2,
     hasActiveRun: true,
     placement: {
@@ -119,7 +119,6 @@ function observedRunnerStatus(page: Page, key: string) {
   return evaluateControlUiContext(
     page,
     ({ sessions }, target) => {
-      // Descriptor admission can precede every list while chat.startup is held.
       const observation = sessions.observeRow(target, () => undefined);
       try {
         const placement = observation.row?.placement;
@@ -171,7 +170,7 @@ suite.define(() => {
       expect(await page.locator('[data-value="device:offline"]').isDisabled()).toBe(true);
       expect(await page.locator('[data-value="device:nonhost"]').isDisabled()).toBe(true);
       await page.getByText("No session slots are available", { exact: false }).waitFor();
-      await page.getByText("Device unavailable", { exact: false }).waitFor();
+      await page.getByText("This device isn’t connected.", { exact: false }).waitFor();
       await page.getByText("Session hosting is disabled", { exact: false }).waitFor();
       expect(await gateway.getRequests("node.list")).toHaveLength(0);
       await page.locator('[data-value="device:writer-runner"]').click();
@@ -230,6 +229,7 @@ suite.define(() => {
 
       await gateway.deferNext("sessions.move");
       await continueAction.click();
+      await page.getByRole("dialog", { name: "Continue “Move proof” on the Gateway?" }).waitFor();
       await page.getByText("Unsynced device files", { exact: false }).waitFor();
       await page.getByRole("button", { name: "Continue on Gateway", exact: true }).click();
 
@@ -529,7 +529,6 @@ suite.define(() => {
       const descriptorMatch = { key: available.key };
       const descriptorCount = (await gateway.getRequests("sessions.describe", descriptorMatch))
         .length;
-      // Current primary, child, and descriptor reads share one offline fixture owner.
       await gateway.setSessionsListResponse(chatSessionListResponse([parent, offline]));
       await gateway.setMethodResponse("sessions.list", {
         cases: [
@@ -538,7 +537,6 @@ suite.define(() => {
         ],
       });
       await gateway.deferNext("sessions.describe", descriptorMatch);
-      // Delay presentation frames while both Gateway receipts reach their data owners.
       const releaseFrames = await page.evaluateHandle(() => {
         const request = window.requestAnimationFrame;
         const cancel = window.cancelAnimationFrame;

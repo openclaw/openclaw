@@ -80,7 +80,6 @@ function configPair(
     },
   } satisfies OpenClawConfig;
   const config: OpenClawConfig = structuredClone(source);
-  // The loader may seed catalog compatibility; this is not authored request policy.
   for (const runtimeModel of config.models!.providers!.openai!.models) {
     runtimeModel.compat = { supportsStore: false };
   }
@@ -196,7 +195,6 @@ async function createReload(
 ) {
   activateSecretsRuntimeSnapshotWithSource(await prepare(initial.config), initial.source);
   const activateRuntimeSecrets = createActivator();
-  // Only secret publication is exercised here; the service tail is injected at its existing seam.
   const applyHotReload: SecretHandlerOptions["applyHotReload"] = async (
     _plan,
     _config,
@@ -238,6 +236,7 @@ async function createReload(
   const { onHotReload } = createSecretHandlers(activateRuntimeSecrets, prepare, applyHotReload);
   const ownership: GatewayConfigReloadTransactionOwnership = {
     isCurrent: () => true,
+    hasNewerSourceObservation: () => false,
     checkpoint: async () => {},
     withRestartPreparation: async () => {
       throw new Error("Unexpected restart preparation in secret publication fixture");
@@ -260,6 +259,46 @@ async function createReload(
 }
 
 describe("managed reload authored source", () => {
+  it("applies an empty approvals section before acknowledging the write", async () => {
+    const initial = { logging: { level: "info" } } satisfies OpenClawConfig;
+    const config = { ...initial, approvals: {} };
+    activateSecretsRuntimeSnapshotWithSource(await prepare(initial), initial);
+    const handlers = createSecretHandlers(createActivator(), prepare);
+    const { clock, scheduler } = createConfigReloadTestClock();
+    const readSnapshot = vi.fn(async () => makeSnapshot({ config: initial }));
+    const harness = createReloaderHarness(readSnapshot, {
+      scheduler,
+      initialConfig: initial,
+      onNoopConfigCommit: handlers.onHotReload,
+      onEffectiveConfigUnchanged: handlers.onEffectiveConfigUnchanged,
+    });
+    await harness.reloader.ready;
+    const application = createRuntimeConfigWriteApplication();
+    const write = makeWrite(config, "saved");
+    readSnapshot.mockResolvedValue(write.snapshot);
+    harness.emitWrite(attachRuntimeConfigWriteApplication(write, application));
+    await clock.advanceBy(0);
+    expect(getRuntimeConfigSnapshot()?.approvals).toEqual({});
+    await expect(application.result).resolves.toBe("applied");
+    harness.watcher.emit("change");
+    await clock.advanceBy(0);
+    expect(harness.onConfigCandidateCommitted).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ persistedHash: "saved", changedPaths: ["approvals"] }),
+    );
+
+    const mixed = makeWrite({ logging: { level: "debug" } }, "mixed");
+    readSnapshot.mockResolvedValue(mixed.snapshot);
+    harness.emitWrite(mixed);
+    await clock.advanceBy(0);
+    expect(harness.onConfigCandidateCommitted).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        persistedHash: "mixed",
+        changedPaths: expect.arrayContaining(["approvals", "logging.level"]),
+      }),
+    );
+    expect(harness.onHotReload).not.toHaveBeenCalled();
+  });
+
   it("acknowledges a delayed managed write already applied by the watcher with resolved secrets", async () => {
     const initial: OpenClawConfig = { gateway: { reload: {} } };
     const source: OpenClawConfig = {
@@ -321,7 +360,6 @@ describe("managed reload authored source", () => {
   });
 
   it("settles an unchanged activation write whose secrets are still unresolved", async () => {
-    // Setup recovery restores the running config; its write carries authored SecretRefs.
     const config: OpenClawConfig = {
       models: {
         providers: {
@@ -605,7 +643,6 @@ describe("managed reload authored source", () => {
     const failure = new Error("commit failed");
     const { ownership, run } = await createReload(
       async () => {
-        // The candidate is visible before commit; a cold synchronous reader can cache its limits.
         expectContextTokens("gpt-5.6-luna", 65_536);
         expectContextTokens(candidateOnlyModel, 16_384);
         throw failure;
@@ -619,7 +656,6 @@ describe("managed reload authored source", () => {
     const replacement = markPreparedModelRuntimeSnapshotsStale("plugin reload is preparing", {
       waitForReplacement: true,
     });
-    // Independent teardown also releases the gate if the original self-wait times out the test.
     finishPendingModelReload = async () => {
       rejectPendingPreparedModelRuntimeReplacement(replacement, failure);
       await verification.catch(() => {});

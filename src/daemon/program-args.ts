@@ -5,7 +5,15 @@ import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { SUPPORTED_NODE_VERSIONS } from "../../node-version.mjs";
 import type { GatewayDaemonRuntime } from "../commands/daemon-runtime.js";
 import { resolveBrewOpenClawPath } from "../infra/brew.js";
+import {
+  GIT_RELEASE_LAUNCHER,
+  resolveGitReleaseEntrypointForLauncher,
+  resolveGitReleaseLauncherForEntrypoint,
+  resolveGitReleasePrefix,
+  servingGitReleaseSlot,
+} from "../infra/git-release-paths.js";
 import { resolveRuntimeArgs } from "../infra/runtime-worker-url.js";
+import { hasReleaseUpdateOwner } from "../update/store.js";
 import {
   buildGatewayDistEntrypointCandidates,
   buildGatewayInstallEntrypointCandidates,
@@ -22,16 +30,8 @@ type GatewayProgramArgs = {
 
 export const OPENCLAW_WRAPPER_ENV_KEY = "OPENCLAW_WRAPPER";
 
-/**
- * A CLI entrypoint the service install publishes before the service starts. It is not on
- * disk while planning, so the argument builder uses it as given instead of probing.
- */
 export type PlannedCliEntrypoint = { planned: string };
 
-/**
- * Plans the entrypoint inside `packageRoot`, a copy of the same version as the running CLI
- * that is not installed yet: the entry this CLI's own files resolve to, at the same relative path.
- */
 export async function planCliEntrypoint(params: {
   sourceEntrypoint: string;
   sourceRoot: string;
@@ -59,7 +59,6 @@ function buildNodeInstallEntrypointCandidates(root: string): string[] {
   return ["openclaw.mjs", "dist/entry.js", "dist/entry.mjs"].map((entry) => path.join(root, entry));
 }
 
-/** Node services must enter through the supervisor, including when repairing old definitions. */
 export function resolveNodeServiceEntrypoint(argv1 = process.argv[1]): Promise<string> {
   return resolveCliEntrypointPathForService(argv1, "node");
 }
@@ -89,7 +88,6 @@ async function resolveCliEntrypointPathForService(
       (await fs.realpath(owner.packageRoot).catch(() => null)) ===
         (await fs.realpath(packageRoot).catch(() => undefined))
     ) {
-      // Persist the verified package link, never the replaceable store generation.
       const stableEntrypoint = await findFirstAccessibleGatewayEntrypoint(
         installCandidates(owner.packageRoot),
         canAccessEntrypoint,
@@ -101,8 +99,6 @@ async function resolveCliEntrypointPathForService(
   }
   const looksLikeDist = isGatewayDistEntrypointPath(resolvedPath);
   if (looksLikeDist) {
-    // Existing installed command lines may point at versioned pnpm realpaths.
-    // Repair prefers stable package symlink paths when they still exist.
     const preferredDistEntrypoint = await findFirstAccessibleGatewayEntrypoint(
       service === "node"
         ? [
@@ -123,11 +119,6 @@ async function resolveCliEntrypointPathForService(
         `Cannot find built CLI launcher beside ${normalized}. Reinstall OpenClaw and retry.`,
       );
     }
-    // Prefer the original (possibly symlinked) path over the resolved realpath.
-    // This keeps LaunchAgent/systemd paths stable across package version updates,
-    // since symlinks like node_modules/openclaw -> .pnpm/openclaw@X.Y.Z/...
-    // are automatically updated by pnpm, while the resolved path contains
-    // version-specific directories that break after updates.
     if (
       isGatewayDistEntrypointPath(normalized) &&
       normalized !== resolvedPath &&
@@ -167,7 +158,6 @@ function buildDistCandidates(
     const parts = inputPath.split(path.sep);
     const binIndex = parts.lastIndexOf(".bin");
     if (binIndex > 0 && parts[binIndex - 1] === "node_modules") {
-      // node_modules/.bin commands select the package root sibling.
       roots.push(path.join(parts.slice(0, binIndex).join(path.sep), path.basename(inputPath)));
     }
   }
@@ -201,8 +191,6 @@ export async function resolveOpenClawWrapperPath(
     if (!stat.isFile()) {
       throw new Error("not a regular file");
     }
-    // Wrappers replace the runtime executable, so require execute permission up
-    // front rather than generating a service that fails at boot.
     await fs.access(resolved, fsConstants.X_OK);
   } catch (error) {
     const detail = error instanceof Error ? ` (${error.message})` : "";
@@ -216,6 +204,7 @@ export async function resolveOpenClawWrapperPath(
 
 async function resolveCliProgramArguments(params: {
   cliEntrypoint?: string | PlannedCliEntrypoint;
+  env?: NodeJS.ProcessEnv;
   service?: "gateway" | "node";
   args: string[];
   dev?: boolean;
@@ -260,10 +249,28 @@ async function resolveCliProgramArguments(params: {
     };
   }
 
+  const launcher =
+    params.service === "node"
+      ? null
+      : typeof params.cliEntrypoint === "string"
+        ? resolveGitReleaseEntrypointForLauncher(params.cliEntrypoint)
+          ? params.cliEntrypoint
+          : null
+        : (await hasReleaseUpdateOwner(params.env))
+          ? path.join(resolveGitReleasePrefix(params.env), GIT_RELEASE_LAUNCHER)
+          : resolveGitReleaseLauncherForEntrypoint(
+              path.join(
+                servingGitReleaseSlot(resolveGitReleasePrefix(params.env)),
+                "dist",
+                "index.js",
+              ),
+            );
   const cliEntrypointPath =
-    typeof params.cliEntrypoint === "object"
-      ? params.cliEntrypoint.planned
-      : await resolveCliEntrypointPathForService(params.cliEntrypoint, params.service);
+    launcher && (await canAccessEntrypoint(launcher))
+      ? launcher
+      : typeof params.cliEntrypoint === "object"
+        ? params.cliEntrypoint.planned
+        : await resolveCliEntrypointPathForService(params.cliEntrypoint, params.service);
   return {
     programArguments: [
       runtimePath,
@@ -277,8 +284,8 @@ async function resolveCliProgramArguments(params: {
 }
 
 export async function resolveGatewayProgramArguments(params: {
-  /** Retained or planned CLI entrypoint to use instead of this process's argv[1]. */
   cliEntrypoint?: string | PlannedCliEntrypoint;
+  env?: NodeJS.ProcessEnv;
   port: number;
   allowUnconfigured?: boolean;
   dev?: boolean;
@@ -296,8 +303,6 @@ export async function resolveGatewayProgramArguments(params: {
     args: gatewayArgs,
   });
   if (params.runtime === "node" && !params.wrapperPath?.trim()) {
-    // Size only the managed Gateway, before Node loads its entrypoint. Keeping
-    // automatic flags out of NODE_OPTIONS leaves ordinary spawned Node children alone.
     result.programArguments.splice(1, 0, ...resolveGatewayHeapExecArgv(params.existingCommand));
   }
   return result;
@@ -325,8 +330,6 @@ export async function resolveNodeProgramArguments(params: {
   if (!params.resumeSavedTarget) {
     args.push("--host", params.host, "--port", String(params.port));
     if (params.tls === false && !params.tlsFingerprint) {
-      // Managed services must carry plaintext explicitly; omission would let the
-      // node runtime re-inherit TLS from the operator's global Gateway config.
       args.push("--no-tls");
     } else if (params.tls || params.tlsFingerprint) {
       args.push("--tls");

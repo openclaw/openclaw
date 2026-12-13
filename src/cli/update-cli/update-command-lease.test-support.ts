@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import fs from "node:fs/promises";
-import { registerHooks } from "node:module";
+import nodeModule from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -27,7 +27,6 @@ export type LeaseScenario = {
   doctorWarningsByInvocation?: string[][];
 };
 
-// A narrow child substitutes for the CLI, not for its cross-process lease.
 export async function runUpdateLeaseChild(): Promise<void> {
   const observationUrl = new URL(
     import.meta.url.endsWith(".js")
@@ -35,11 +34,9 @@ export async function runUpdateLeaseChild(): Promise<void> {
       : "../../infra/owned-directory-observation.ts",
     import.meta.url,
   ).href;
-  // These short-lived Doctor fixtures never replace directories externally.
-  // Keep real discovery and repair, without unrelated native watcher setup.
   const observationHook =
     process.argv[2] === "doctor"
-      ? registerHooks({
+      ? nodeModule.registerHooks?.({
           load(url, context, nextLoad) {
             return url === observationUrl || url.startsWith(`${observationUrl}?`)
               ? {
@@ -60,7 +57,6 @@ export async function runUpdateLeaseChild(): Promise<void> {
     let tracing = false;
     let phaseCount = 0;
     const progress = (phase: string) => {
-      // Trace config-flow custody through cleanup without displacing intentional-failure output.
       tracing ||= phase === "config:start";
       if (tracing && phaseCount++ < 32) {
         process.stderr.write(
@@ -72,7 +68,6 @@ export async function runUpdateLeaseChild(): Promise<void> {
       import("../../infra/update-doctor-process-custody.js"),
       import("../../process/exec-spawn.js"),
     ]);
-    // Match Doctor's custody lifetime, including its final worker joins.
     using custody = await retainUpdateDoctorProcesses();
     await withCommandProcessScope(
       () => runUpdateLeaseChildWithCleanup(progress),
@@ -89,7 +84,6 @@ async function runUpdateLeaseChildWithCleanup(progress?: (phase: string) => void
   try {
     await runUpdateLeaseScenario(progress);
   } finally {
-    // Fixture children bypass CLI cleanup and must join their database workers.
     progress?.("state-close:start");
     const { closeOpenClawStateDatabaseAsync } =
       await import("../../state/openclaw-state-db-cache.js");
@@ -241,7 +235,7 @@ async function runUpdateLeaseScenario(progress?: (phase: string) => void): Promi
       const { resolveOpenClawStateSqlitePath } =
         await import("../../state/openclaw-state-db.paths.js");
       const { inspectUpdateRepairDriverAdmission } =
-        await import("../../infra/update-run-activity.js");
+        await import("../../infra/update-repair-driver-admission.js");
       const database = new DatabaseSync(resolveOpenClawStateSqlitePath(), { readOnly: true });
       const run = (() => {
         try {
@@ -263,7 +257,6 @@ async function runUpdateLeaseScenario(progress?: (phase: string) => void): Promi
         "Doctor must receive the explicit repair continuation",
       );
     }
-    // One real acquisition attempt makes the regression fail promptly, without changing parent budgets.
     await withPluginLifecycleLease({ waitMs: 0 }, async () => {
       await record(`${phase}-acquired`);
       if (phase === "pre" && scenario.preDoctorChannel !== undefined) {
@@ -292,7 +285,6 @@ async function runUpdateLeaseScenario(progress?: (phase: string) => void): Promi
       const { beginDoctorMaintenance } = await import("../../commands/doctor-maintenance.js");
       const options = { repair: true, nonInteractive: true, workspaceSuggestions: false };
       const prompter = createDoctorPrompter({ runtime, options });
-      // One real maintenance owner serves every migration in this Doctor invocation.
       const maintenance = await beginDoctorMaintenance({ root: null, options, runtime });
       assert.ok(maintenance);
       progress?.("maintenance:acquired");

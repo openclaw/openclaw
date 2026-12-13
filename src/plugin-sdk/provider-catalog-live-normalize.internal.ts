@@ -3,7 +3,9 @@ import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coerc
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
+import { resolveVendorModelFacts } from "../agents/bundled-model-identity-facts.js";
 import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
+import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
 import { asBoolean } from "../utils/boolean.js";
 import { readParsedField } from "../utils/string-readers.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./provider-model-shared.js";
@@ -122,9 +124,32 @@ function isSafeLiveModelId(value: string): boolean {
   return true;
 }
 
-// "<modality>-text-to-text" kinds (Hugging Face pipeline tags) are chat models with media input.
 const NON_TEXT_MODEL_ID_PATTERN =
   /(?:^|[/_:.-])(?:embed(?:ding)?|rerank(?:er)?|whisper|transcri(?:be|ption)|tts|speech|realtime|moderation|guard|(?:audio|image|video)(?!-text-to-text)|dall-e|flux|sdxl|stable-diffusion|imagen|veo|sora|babbage|davinci|gpt-3[.]5-turbo-instruct)(?:$|[/_:.-])/i;
+
+const CHAT_MODEL_KIND =
+  /^(?:chat|text|llm|vlm|text-generation|(?:image|audio|video)-text-to-text)$/;
+const NON_CHAT_MODEL_KIND =
+  /(?:^|[_-])(?:embed(?:dings?)?|rerank(?:er|ing)?|image|video|audio|speech|tts|stt|asr|transcri(?:be|ption)|music|inpaint|upscale|realtime|moderation|decisions?|evaluation|ocr|search|completion)(?:$|[_-])/;
+
+function readLiveModelKinds(record: Record<string, unknown> | undefined): Map<string, string[]> {
+  const kinds = new Map<string, string[]>();
+  for (const field of ["type", "task", "model_type", "modelType", "pipeline_tag", "mode"]) {
+    const value = readLiveModelCatalogStringField(record, field)?.toLowerCase();
+    if (value) {
+      kinds.set(field, [value]);
+    }
+  }
+  const tags = readLiveModelStringArray([asOptionalRecord(record?.metadata)], ["tags"]);
+  if (tags.length > 0) {
+    kinds.set("metadata.tags", tags);
+  }
+  const capabilities = readLiveModelStringArray([record], ["capabilities"]);
+  if (capabilities.length > 0) {
+    kinds.set("capabilities", capabilities);
+  }
+  return kinds;
+}
 
 export function readLiveModelChatCapability(row: unknown): boolean | undefined {
   const record = asOptionalRecord(row);
@@ -144,14 +169,18 @@ export function readLiveModelChatCapability(row: unknown): boolean | undefined {
   if (outputModalities.length > 0 && !outputModalities.includes("text")) {
     return false;
   }
-  const kind = readLiveModelCatalogStringField(record, [
-    "type",
-    "task",
-    "model_type",
-    "modelType",
-    "pipeline_tag",
-  ]);
-  if (kind && NON_TEXT_MODEL_ID_PATTERN.test(kind)) {
+  const kinds = [...readLiveModelKinds(record).values()].flat();
+  const chatKind = kinds.some((kind) => CHAT_MODEL_KIND.test(kind));
+  const capabilityStrings = readLiveModelStringArray(
+    [record, ...nestedRecords],
+    ["capabilities", "features", "endpoints", "supported_endpoints"],
+  );
+  const chatEndpoint = capabilityStrings.some((value) =>
+    /(?:^|[./:])(?:chat|responses?|generate|completions?)(?:$|[./:])|(?:^|[./:_-])(?:chat[-_]completions?|completions?[-_]chat|text[-_]generation)(?:$|[./:_-])/.test(
+      value,
+    ),
+  );
+  if (!chatKind && !chatEndpoint && kinds.some((kind) => NON_CHAT_MODEL_KIND.test(kind))) {
     return false;
   }
   const explicitChatCapability = readLiveModelCatalogBooleanField(nestedRecords[0], [
@@ -164,26 +193,7 @@ export function readLiveModelChatCapability(row: unknown): boolean | undefined {
   if (explicitChatCapability !== undefined) {
     return explicitChatCapability;
   }
-  if (
-    outputModalities.includes("text") ||
-    (kind && /^(?:llm|vlm|text-generation|(?:image|audio|video)-text-to-text)$/i.test(kind))
-  ) {
-    return true;
-  }
-  const capabilityStrings = readLiveModelStringArray(
-    [record, ...nestedRecords],
-    ["capabilities", "features", "endpoints", "supported_endpoints"],
-  );
-  if (
-    capabilityStrings.some((value) =>
-      /(?:^|[./:])(?:chat|responses?|generate|completions?)(?:$|[./:])|(?:^|[./:_-])(?:chat[-_]completions?|completions?[-_]chat|text[-_]generation)(?:$|[./:_-])/.test(
-        value,
-      ),
-    )
-  ) {
-    return true;
-  }
-  return undefined;
+  return chatKind || chatEndpoint || outputModalities.includes("text") ? true : undefined;
 }
 
 function findLiveModelTemplate(
@@ -203,12 +213,6 @@ function findLiveModelTemplate(
   return bestScore >= 4 ? best : undefined;
 }
 
-function inferLiveModelReasoning(modelId: string): boolean {
-  return /(?:^|[/_:.-])(?:reason(?:er|ing)?|thinking|deepseek-r1|o[134](?:-mini)?|gpt-5)(?:$|[/_:.-])/i.test(
-    modelId,
-  );
-}
-
 function readLiveModelContextWindow(
   records: readonly (Record<string, unknown> | undefined)[],
 ): number | undefined {
@@ -222,17 +226,22 @@ function readLiveModelContextWindow(
     "max_context_length",
     "maxModelLen",
     "max_model_len",
-    // Anthropic names the context window by its input side. Appended so a
-    // provider already matching an earlier key keeps its current value.
     "max_input_tokens",
     "maxInputTokens",
   ]);
 }
 
+const UNLIKELY_CHAT_INFERENCE = { chat: true, chatEvidence: "unlikely" } as const;
+
 function buildOpenAICompatibleLiveModel(
   row: unknown,
   fallback: ModelProviderConfig,
-  acceptUnknownModel?: (params: { id: string; record: Record<string, unknown> }) => boolean,
+  acceptUnknownModel:
+    | ((params: { id: string; record: Record<string, unknown> }) => boolean)
+    | undefined,
+  otherKindInChatListing: boolean,
+  unknownModelChatEvidence: "unlikely" | undefined,
+  metadataPolicy: "account" | "configured" | undefined,
 ): ModelDefinitionConfig | undefined {
   const record = asOptionalRecord(row);
   const id = readOpenAICompatibleLiveModelId(record);
@@ -245,7 +254,6 @@ function buildOpenAICompatibleLiveModel(
   if (readLiveModelCatalogBooleanField(record, ["archived", "deprecated"]) === true) {
     return undefined;
   }
-  // Retired rows can stay listed after shutdown, but every request to them fails.
   const shutdownDate = readLiveModelCatalogStringField(record, ["shutdown_date", "shutdownDate"]);
   if (shutdownDate && Date.parse(shutdownDate) <= Date.now()) {
     return undefined;
@@ -258,40 +266,59 @@ function buildOpenAICompatibleLiveModel(
   const parameterCount = readLiveModelCatalogPositiveSafeIntegerField(record, "parameterCount");
   const advertisedChatCapability = readLiveModelChatCapability(record);
   const exact = fallback.models.find((model) => model.id === id);
-  const chat = advertisedChatCapability ?? (exact ? (exact.inference?.chat ?? true) : false);
+  if (metadataPolicy === "configured" && exact && !modelTransportRoutesMatch(fallback, exact)) {
+    return exact;
+  }
+  const chat = advertisedChatCapability ?? exact?.inference?.chat ?? true;
+  const unlikely =
+    advertisedChatCapability === undefined &&
+    !exact &&
+    (otherKindInChatListing ||
+      NON_TEXT_MODEL_ID_PATTERN.test(id) ||
+      unknownModelChatEvidence === "unlikely");
 
-  if (exact) {
+  let configured: ModelDefinitionConfig | undefined;
+  if (exact && metadataPolicy !== "account") {
     const contextWindow =
       exact.contextWindow ?? readLiveModelContextWindow([record, ...nestedRecords]);
     const resolvedParameterCount = exact.parameterCount ?? parameterCount;
-    return chat !== (exact.inference?.chat ?? true) ||
+    const classified =
+      chat !== (exact.inference?.chat ?? true) ||
       contextWindow !== exact.contextWindow ||
       resolvedParameterCount !== exact.parameterCount
-      ? {
-          ...exact,
-          inference: { ...exact.inference, chat },
-          ...(contextWindow !== undefined ? { contextWindow } : {}),
-          ...(resolvedParameterCount !== undefined
-            ? { parameterCount: resolvedParameterCount }
-            : {}),
-        }
-      : exact;
+        ? {
+            ...exact,
+            inference: { ...exact.inference, chat },
+            ...(contextWindow !== undefined ? { contextWindow } : {}),
+            ...(resolvedParameterCount !== undefined
+              ? { parameterCount: resolvedParameterCount }
+              : {}),
+          }
+        : exact;
+    if (metadataPolicy !== "configured") {
+      return classified;
+    }
+    configured = classified;
   }
-  // Only unknown ids need the provider's request-shaping gate.
   if (
+    !exact &&
     advertisedChatCapability !== false &&
     acceptUnknownModel &&
     !acceptUnknownModel({ id, record })
   ) {
     return undefined;
   }
-  const template = findLiveModelTemplate(id, fallback.models);
+  const template =
+    exact ?? (metadataPolicy ? undefined : findLiveModelTemplate(id, fallback.models));
   const inputModalities = readLiveModelStringArray(
     [record, architecture, capabilities, modelInfo],
     ["input_modalities", "inputModalities", "input"],
   );
   const contextWindow =
-    readLiveModelContextWindow([record, ...nestedRecords]) ?? template?.contextWindow ?? 128_000;
+    configured?.contextWindow ??
+    readLiveModelContextWindow([record, ...nestedRecords]) ??
+    template?.contextWindow ??
+    128_000;
   const maxTokens =
     readLiveModelPositiveIntegerFromRecords(
       [record, topProvider, capabilities, modelInfo],
@@ -302,9 +329,6 @@ function buildOpenAICompatibleLiveModel(
         "maxOutputTokens",
         "output_token_limit",
         "outputTokenLimit",
-        // Anthropic reports the output cap as max_tokens. Kept last so the
-        // unambiguous completion-specific names above still win where both
-        // appear, and no provider's existing resolution changes.
         "max_tokens",
         "maxTokens",
       ],
@@ -322,26 +346,58 @@ function buildOpenAICompatibleLiveModel(
     [record, capabilities, modelInfo],
     ["features", "supported_parameters", "supportedParameters"],
   );
+  const listedImage =
+    metadataPolicy === "account"
+      ? readLiveModelCatalogBooleanField(capabilities?.image_input, "supported")
+      : undefined;
+  const listedThinking =
+    metadataPolicy === "account"
+      ? readLiveModelCatalogBooleanField(capabilities?.thinking, "supported")
+      : undefined;
   const reasoning =
-    explicitReasoning ??
-    (featureNames.some((feature) => /reason|think/.test(feature)) ||
-      template?.reasoning === true ||
-      inferLiveModelReasoning(id));
-  const input: ModelDefinitionConfig["input"] = inputModalities.includes("image")
-    ? ["text", "image"]
-    : (template?.input ?? ["text"]);
+    listedThinking !== false &&
+    (explicitReasoning ??
+      listedThinking ??
+      (featureNames.some((feature) => /reason|think/.test(feature)) ||
+        template?.reasoning === true ||
+        (metadataPolicy !== "account" && resolveVendorModelFacts({ id })?.reasoning === true)));
+  const hasListedImage = inputModalities.length ? inputModalities.includes("image") : listedImage;
+  const input: ModelDefinitionConfig["input"] =
+    hasListedImage === true && listedImage !== false
+      ? ["text", "image"]
+      : metadataPolicy === "account" && (hasListedImage === false || listedImage === false)
+        ? ["text"]
+        : (template?.input ?? ["text"]);
+
+  const discovered = {
+    reasoning: configured?.reasoning ?? reasoning,
+    input: configured?.input ?? input,
+    cost: exact?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow,
+    maxTokens:
+      configured?.maxTokens ??
+      (configured ? asPositiveSafeInteger(fallback.maxTokens) : undefined) ??
+      (metadataPolicy === "account" ? Math.min(maxTokens, contextWindow) : maxTokens),
+  };
+  if (configured) {
+    return { ...configured, ...discovered };
+  }
 
   return {
+    ...exact,
     id,
-    name: readLiveModelCatalogStringField(record, ["display_name", "displayName", "name"]) ?? id,
-    ...(!chat ? { inference: { chat: false } } : {}),
+    name:
+      readLiveModelCatalogStringField(record, ["display_name", "displayName", "name"]) ??
+      exact?.name ??
+      id,
+    ...(!chat || (exact?.inference && advertisedChatCapability !== undefined)
+      ? { inference: { ...exact?.inference, chat } }
+      : unlikely
+        ? { inference: UNLIKELY_CHAT_INFERENCE }
+        : {}),
     ...(parameterCount !== undefined ? { parameterCount } : {}),
     ...(template?.api ? { api: template.api } : {}),
-    reasoning,
-    input,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow,
-    maxTokens,
+    ...discovered,
     ...(template?.compat ? { compat: template.compat } : {}),
     ...(template?.thinkingLevelMap ? { thinkingLevelMap: template.thinkingLevelMap } : {}),
   };
@@ -351,9 +407,30 @@ export function buildOpenAICompatibleLiveModels(
   rows: readonly unknown[],
   fallback: ModelProviderConfig,
   acceptUnknownModel?: (params: { id: string; record: Record<string, unknown> }) => boolean,
+  unknownModelChatEvidence?: "unlikely",
+  metadataPolicy?: "account" | "configured",
 ): ModelDefinitionConfig[] {
-  const models = rows
-    .map((row) => buildOpenAICompatibleLiveModel(row, fallback, acceptUnknownModel))
+  const listing = rows.map((row) => ({
+    row,
+    kinds: [...readLiveModelKinds(asOptionalRecord(row))].map(([field, values]) => ({
+      field,
+      chat: values.some((value) => CHAT_MODEL_KIND.test(value)),
+    })),
+  }));
+  const chatKindFields = new Set(
+    listing.flatMap(({ kinds }) => kinds.filter((kind) => kind.chat).map((kind) => kind.field)),
+  );
+  const models = listing
+    .map(({ row, kinds }) =>
+      buildOpenAICompatibleLiveModel(
+        row,
+        fallback,
+        acceptUnknownModel,
+        kinds.some((kind) => !kind.chat && chatKindFields.has(kind.field)),
+        unknownModelChatEvidence,
+        metadataPolicy,
+      ),
+    )
     .filter((model): model is ModelDefinitionConfig => Boolean(model));
   return [...new Map(models.map((model) => [model.id, model])).values()].toSorted((a, b) =>
     a.id.localeCompare(b.id),
@@ -370,7 +447,6 @@ const UPSTREAM_PROVIDER_API_BY_PACKAGE = new Map<
   ["@ai-sdk/openai-compatible", "openai-completions"],
 ]);
 
-/** Projects authoritative provider-owned model metadata into its runtime transport and capabilities. */
 export function projectUpstreamProviderCatalogModel(params: {
   providerId: string;
   provider: UpstreamProviderCatalog;
@@ -386,7 +462,9 @@ export function projectUpstreamProviderCatalogModel(params: {
   if (!model || !id || !contextWindow || !maxTokens) {
     return undefined;
   }
-  const chat = readLiveModelChatCapability(model) === true;
+  const advertisedChatCapability = readLiveModelChatCapability(model);
+  const chat = advertisedChatCapability ?? true;
+  const unlikely = advertisedChatCapability === undefined && NON_TEXT_MODEL_ID_PATTERN.test(id);
 
   const modelProvider = asOptionalRecord(model.provider);
   const npm =
@@ -406,8 +484,6 @@ export function projectUpstreamProviderCatalogModel(params: {
     (providerBaseUrl && URL.parse(providerBaseUrl)?.origin !== canonicalOrigin) ||
     (modelBaseUrl && URL.parse(modelBaseUrl)?.origin !== canonicalOrigin)
   ) {
-    // Metadata chooses transport, but must never redirect authenticated inference
-    // away from the provider endpoint trusted by its owner plugin.
     return undefined;
   }
   const upstreamBaseUrl = modelBaseUrl ?? providerBaseUrl;
@@ -431,7 +507,6 @@ export function projectUpstreamProviderCatalogModel(params: {
     const record = asOptionalRecord(option);
     return record?.type === "effort" && Array.isArray(record.values) ? [record.values] : [];
   });
-  // Upstream distinguishes absent controls from no controls and uses null for native "none".
   const reasoningEfforts =
     effortOptions?.length || reasoningOptions?.length === 0
       ? [
@@ -449,7 +524,11 @@ export function projectUpstreamProviderCatalogModel(params: {
   return {
     id,
     name: readLiveModelCatalogStringField(model, "name") ?? id,
-    ...(!chat ? { inference: { chat: false } } : {}),
+    ...(!chat
+      ? { inference: { chat: false } }
+      : unlikely
+        ? { inference: UNLIKELY_CHAT_INFERENCE }
+        : {}),
     ...(parameterCount !== undefined ? { parameterCount } : {}),
     provider: params.providerId,
     api,

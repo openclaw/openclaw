@@ -323,7 +323,7 @@ console.log(${JSON.stringify(JSON.stringify([approved()]))});
 });
 
 describe("release approval artifact download", () => {
-  async function downloadFixture(count = 1) {
+  async function downloadFixture(count = 1, overrides: Record<string, unknown> = {}) {
     const input = fixture();
     const archive = await new JSZip()
       .file("approval.json", JSON.stringify(input.receipt, null, 2) + "\n")
@@ -344,6 +344,7 @@ describe("release approval artifact download", () => {
           : { ...input.parentRun, status: "completed", conclusion: "failure" },
       "actions/runs/10/attempts/2/jobs?per_page=100": input.parentJobs,
       "actions/runs/10/approvals": input.approvals,
+      ...overrides,
     };
     const download = () =>
       downloadReleaseApprovalReceipt({
@@ -372,6 +373,24 @@ describe("release approval artifact download", () => {
     const { download, receipt, artifact } = await downloadFixture();
     expect(await download()).toEqual({ receipt, artifact });
   });
+
+  it.each([
+    [3, undefined],
+    [2, /approver is not in/u],
+  ])(
+    "uses the receipt job when a rerun hides approvals (latest attempt %i)",
+    async (latestAttempt, error) => {
+      const { download, receipt, artifact } = await downloadFixture(1, {
+        "actions/runs/10": { id: 10, run_attempt: latestAttempt },
+        "actions/runs/10/approvals": [],
+      });
+      if (error) {
+        await expect(download()).rejects.toThrow(error);
+      } else {
+        expect(await download()).toEqual({ receipt, artifact });
+      }
+    },
+  );
 
   it.each([0, 2])(
     "rejects %i matching artifacts when the parent cannot supply a receipt",

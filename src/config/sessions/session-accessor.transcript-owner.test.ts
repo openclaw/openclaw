@@ -101,7 +101,6 @@ it.each([
           messages: [
             {
               ...append,
-              // Keep the async selection boundary distinct from the transaction guard.
               shouldAppend: async () => revokeAt("selection"),
               shouldAppendInTransaction: () => revokeAt("transaction"),
             },
@@ -129,7 +128,6 @@ it("completes committed custody before a queued cancellation can interrupt the r
         {
           ...message("notice", "committed", "assistant"),
           shouldAppendInTransaction: () => {
-            // Cancellation runs at the first async boundary after SQLite commit.
             queueMicrotask(() => controller.abort(new Error("cancelled after commit")));
             return true;
           },

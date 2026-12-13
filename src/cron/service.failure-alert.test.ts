@@ -67,6 +67,33 @@ function withAlerts(run: (context: AlertCase) => Promise<void>, options: AlertPa
 }
 
 describe("CronService failure alerts", () => {
+  it.each([
+    [true, "This run sent a message to Telegram."],
+    [undefined, "OpenClaw couldn't confirm whether a message reached Telegram."],
+    [false, "No message from this run reached Telegram."],
+  ] as const)("sends one bounded alert for delivered=%s", (delivered, line) =>
+    withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+      const job = await addJob("Weekly report", {
+        failureAlert: { channel: "discord", to: "alerts" },
+      });
+      const { channel, to } = telegramRoute;
+      await runJob(job, 1, {
+        status: "error",
+        delivered,
+        delivery: {
+          delivered,
+          resolved: { ok: true, channel, to },
+          receipts: delivered
+            ? ["1", "2", "3", "4"].map((messageId) => ({ channel, to, messageId }))
+            : [],
+        },
+      });
+      expect(alertCallArg(sendCronFailureAlert).text).toBe(
+        `Automation "Weekly report" failed\nCheck automation history for details.\n${line}`,
+      );
+    }),
+  );
+
   it("alerts once for blocked local-provider runs and recovers without repair or backoff", () =>
     withAlerts(
       async ({
@@ -84,7 +111,7 @@ describe("CronService failure alerts", () => {
         for (let count = 1; count <= 3; count++) {
           vi.setSystemTime(cron.getJob(job.id)!.state.nextRunAtMs!);
           await expect(cron.run(job.id, "due")).resolves.toEqual({ ok: true, ran: true });
-          expect(sendCronFailureAlert).toHaveBeenCalledTimes(count < 2 ? 0 : 1);
+          expect(sendCronFailureAlert).toHaveBeenCalledTimes(1);
           expect(cron.getJob(job.id)).toMatchObject({
             enabled: true,
             state: {
@@ -224,7 +251,7 @@ describe("CronService failure alerts", () => {
         await cron.run(job.id, "force");
 
         expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
-          expect.stringContaining('Automation "work-owned failure" failed 1 times'),
+          expect.stringContaining('Automation "work-owned failure" failed'),
           {
             agentId: "work",
             sessionKey,
@@ -237,6 +264,38 @@ describe("CronService failure alerts", () => {
       { useFallback: true },
     ));
 
+  it("keeps the fallback after a rejected implicit alert in its isolated job's owner session", () =>
+    withAlerts(async ({ cron, enqueueSessionEvent, sendCronFailureAlert, addJob }) => {
+      const sessionKey = "agent:work:conversation:creator";
+      const job = await addJob("watcher", {
+        sessionTarget: "isolated",
+        agentId: "work",
+        owner: { agentId: "work", sessionKey },
+        delivery: { mode: "none" },
+        failureAlert: { channel: "last" },
+      });
+      await cron.run(job.id, "force");
+      await alertCallArg(sendCronFailureAlert).onDeliverySettled({
+        delivered: false,
+        status: "not-delivered",
+        error: "recipient unavailable",
+      });
+      expect(cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+        "not-delivered",
+      );
+      expect(enqueueSessionEvent).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          agentId: "work",
+          sessionKey,
+          deliver: false,
+          requireExactSessionKey: true,
+          deliveryContext: { channel: "webchat" },
+          contextKey: `cron:${job.id}:failure-alert`,
+        }),
+      );
+    }));
+
   it("groups an incident, alerts on a changed cause, and recovers silently", () =>
     withAlerts(
       async ({ cron, sendCronFailureAlert, runIsolatedAgentJob, addJob, runJob }) => {
@@ -247,7 +306,10 @@ describe("CronService failure alerts", () => {
         await runJob(job, 1);
         const firstAlert = expectAlertFields(sendCronFailureAlert, telegramRoute);
         expect(firstAlert.job.id).toBe(job.id);
-        expectAlertTextContaining(sendCronFailureAlert, 'Automation "daily report" failed 2 times');
+        expectAlertTextContaining(
+          sendCronFailureAlert,
+          'Automation "daily report" failed 2 times in a row',
+        );
 
         await runJob(job, 1, timeoutFailure);
 
@@ -319,7 +381,7 @@ describe("CronService failure alerts", () => {
           sendCronFailureAlert,
           owned ? { mode: "announce", channel: "slack", to: "#alerts" } : route,
         );
-        expectAlertTextContaining(sendCronFailureAlert, `Automation "${name}" skipped 1 times`);
+        expectAlertTextContaining(sendCronFailureAlert, `Automation "${name}" skipped`);
       },
       {
         ...(owned
@@ -375,34 +437,47 @@ describe("CronService failure alerts", () => {
       },
     ));
 
-  it("adds provider login recovery to OpenAI OAuth refresh failures", () =>
-    withAlerts(
-      async ({ cron, sendCronFailureAlert, addJob }) => {
-        const job = await addJob("Sunday Magic Drop (Tax Payers)");
+  it.each([false, true])(
+    "adds provider login recovery to OpenAI OAuth refresh failures (one-shot=%s)",
+    (oneShot) =>
+      withAlerts(
+        async ({ cron, sendCronFailureAlert, addJob }) => {
+          const job = await addJob(
+            "Sunday Magic Drop (Tax Payers)",
+            oneShot
+              ? {
+                  schedule: { kind: "at", at: new Date(Date.now()).toISOString() },
+                }
+              : {},
+          );
 
-        await cron.run(job.id, "force");
+          await cron.run(job.id, "force");
 
-        const alert = alertCallArg(sendCronFailureAlert);
-        expect(alert.text).toContain("Cause: auth_permanent");
-        expect(alert.text).toContain("Send `/login openai`");
-        const signIn = {
-          label: "Sign in",
-          action: { type: "command", command: "/login openai" },
-        };
-        expect(alert.presentation).toEqual({
-          blocks: [{ type: "buttons", buttons: [signIn] }],
-        });
-      },
-      {
-        runResult: {
-          status: "error",
-          provider: "openai",
-          errorClassification: { kind: "reason", reason: "auth_permanent" },
-          error:
-            'FailoverError: OAuth token refresh failed for openai: OpenAI Codex token refresh failed (401): {"error":{"message":"Your session has ended. Please log in again.","type":"invalid_request_error"}}',
+          const alert = alertCallArg(sendCronFailureAlert);
+          expect(alert.text).toContain("Cause: auth_permanent");
+          expect(alert.text).toContain("Send /login openai");
+          if (oneShot) {
+            expect(cron.getJob(job.id)?.enabled).toBe(false);
+          }
+          const signIn = {
+            label: "Sign in",
+            action: { type: "command", command: "/login openai" },
+          };
+          expect(alert.presentation).toEqual({
+            blocks: [{ type: "buttons", buttons: [signIn] }],
+          });
         },
-      },
-    ));
+        {
+          runResult: {
+            status: "error",
+            provider: "openai",
+            errorClassification: { kind: "reason", reason: "auth_permanent" },
+            error:
+              'FailoverError: OAuth token refresh failed for openai: OpenAI Codex token refresh failed (401): {"error":{"message":"Your session has ended. Please log in again.","type":"invalid_request_error"}}',
+          },
+        },
+      ),
+  );
 
   it.each([
     ["arbitrary permanent error", undefined, "Check automation history for details."],
@@ -428,7 +503,7 @@ describe("CronService failure alerts", () => {
 
           await runJob(job, 1);
           expect(alertCallArg(sendCronFailureAlert).text).toBe(
-            `Automation "closed detail alert" failed 1 times\n${expected}`,
+            `Automation "closed detail alert" failed\n${expected}\nOpenClaw couldn't confirm whether a message was delivered.`,
           );
         },
         {

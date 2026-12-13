@@ -80,7 +80,7 @@ describe("AppSidebar agent roster pins", () => {
     });
     vi.setSystemTime(10_000);
     const before = thread("main", "before", 3);
-    const target = thread("working", "snoozed", 2, {
+    const target = thread("main", "snoozed", 2, {
       sessionId: "off-roster-snooze",
       snoozedUntil: 11_500,
     });
@@ -168,7 +168,6 @@ describe("AppSidebar agent roster pins", () => {
     expect(sessionKeys(sidebar)).toEqual(pinned);
     expect(dom.query("[data-agent-collapse]")).toBeNull();
     await mode(sidebar, "chip");
-    // Other agents' pins resolve through descriptors; the loaded row is listed once, first.
     const chipPins = pinnedKeys(sidebar);
     expect(chipPins).toContain("agent:main:pinned");
     expect(sessionKeys(sidebar)).toEqual([...chipPins, "agent:main:recent"]);

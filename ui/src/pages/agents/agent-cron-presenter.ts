@@ -1,4 +1,5 @@
 import {
+  getCronFeedback,
   loadCronJobsPage,
   loadCronScopeStats,
   loadCronStatus,
@@ -6,6 +7,7 @@ import {
 } from "../../lib/cron/index.ts";
 import type { CronState } from "../../lib/cron/types.ts";
 import type { GatewayMethodOperatorScope } from "../../lib/gateway-methods.ts";
+import { showToast } from "../../lib/toast.ts";
 
 export type AgentCronRead = {
   scope: CronState;
@@ -13,7 +15,6 @@ export type AgentCronRead = {
   append?: boolean;
 };
 
-/** Presents admitted work; the page and cron owners retain scope and write authority. */
 export function createAgentCronPresenter(deps: {
   currentState: () => CronState;
   readState: () => CronState;
@@ -53,7 +54,6 @@ export function createAgentCronPresenter(deps: {
       }),
       retirement.promise,
     ]);
-    // The view may be unmounted before it observes this receipt.
     void completion.catch(() => {});
     return { scope, completion, append };
   }
@@ -76,7 +76,6 @@ export function createAgentCronPresenter(deps: {
     status = read(loadCronStatus);
     summary = read((current) => loadCronScopeStats(current, { refresh: force }));
     if (scope.cronJobsLoadingMore) {
-      // The admitted append also awaits the queued page-zero recovery.
       void runTask(scope, (current) => loadCronJobsPage(current, { tableFilters: true }));
     } else {
       jobs = read((current) => loadJobs(current, false, force));
@@ -129,16 +128,23 @@ export function createAgentCronPresenter(deps: {
     const scope = deps.currentState();
     if (
       !deps.canCall("cron.run", "operator.admin") ||
-      scope.cronBusy ||
+      scope.cronMutations.size > 0 ||
       !scope.cronJobs.some((job) => job.id === jobId)
     ) {
       return undefined;
     }
     command = status = summary = null;
-    const admitted = read((current) => runCronJob(current, jobId, "force"));
+    const lifetime = retirement;
+    const admitted = read((current) =>
+      runCronJob(current, jobId, (message) => {
+        if (retirement === lifetime && deps.currentState() === scope) {
+          showToast({ severity: "error", message });
+        }
+      }),
+    );
     const receipt = {
       ...admitted,
-      completion: admitted.completion.then(() => scope.cronError ?? undefined),
+      completion: admitted.completion.then(() => getCronFeedback(scope, "cronError") ?? undefined),
     };
     const settle = () => {
       if (deps.currentState() === scope) {
@@ -146,7 +152,6 @@ export function createAgentCronPresenter(deps: {
         deps.publish();
       }
     };
-    // Only the terminal result is read by the boundary; the action owns pending presentation.
     void receipt.completion.then(settle, settle);
     deps.publish();
     return receipt;

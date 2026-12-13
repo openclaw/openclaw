@@ -135,7 +135,6 @@ it("links one OCID account to one personal profile, carried by merge and removed
   expect(
     await link({ profileId: person.id, accountId: "acct-josh", email: "josh@id.test" }, options),
   ).toEqual({ ok: true });
-  // Idempotent for the same profile; refused for another profile.
   expect(
     await link({ profileId: person.id, accountId: "acct-josh", email: null }, options),
   ).toEqual({ ok: true });
@@ -145,7 +144,6 @@ it("links one OCID account to one personal profile, carried by merge and removed
   expect(
     await link({ profileId: owner.id, accountId: "acct-owner", email: null }, options),
   ).toEqual({ ok: false, code: "owner_profile" });
-  // A member profile created for an account holds it: linking that account elsewhere is refused.
   await ensureIdentity({ accountId: "acct-member" }, options);
   expect(
     await link({ profileId: other.id, accountId: "acct-member", email: null }, options),
@@ -158,15 +156,12 @@ it("links one OCID account to one personal profile, carried by merge and removed
     { accountId: "acct-josh", email: "josh@id.test" },
   ]);
   expect((await readOpenClawIdInviteProfiles(options)).map(({ id }) => id)).toEqual([other.id]);
-  // Membership-style ensure reuses the linked profile rather than creating another.
   expect((await ensureIdentity({ accountId: "acct-josh" }, options)).id).toBe(person.id);
 
-  // A linked profile takes no second account by linking.
   expect(
     await link({ profileId: person.id, accountId: "acct-other", email: null }, options),
   ).toEqual({ ok: false, code: "profile_linked" });
 
-  // Merging linked profiles keeps every account; status lists them and unlink removes them all.
   await link({ profileId: other.id, accountId: "acct-second", email: "second@id.test" }, options);
   await mergeCanonicalUserProfiles(person.id, other.id, options);
   expect(
@@ -175,7 +170,6 @@ it("links one OCID account to one personal profile, carried by merge and removed
   expect(await readOpenClawIdLinkedProfile("acct-josh", options)).toMatchObject({
     profileId: other.id,
   });
-  // A link proven for a profile that was merged away meanwhile is not redirected.
   expect(
     await link({ profileId: person.id, accountId: "acct-third", email: null }, options),
   ).toEqual({ ok: false, code: "profile_changed" });
@@ -185,4 +179,27 @@ it("links one OCID account to one personal profile, carried by merge and removed
   );
   expect(await readOpenClawIdLinkedProfile("acct-josh", options)).toBeNull();
   expect(await unlink({ profileId: other.id }, options)).toEqual({ unlinked: false });
+});
+
+it("names a nameless member from the local part of its reported email", async () => {
+  const invited = await ensureIdentity(
+    { accountId: "invited", email: " Sam.Rivera@Example.test " },
+    options,
+  );
+  expect(invited.displayName).toBe("Sam.Rivera");
+  expect(
+    (await ensureIdentity({ accountId: "named", name: "Sam", email: "s@example.test" }, options))
+      .displayName,
+  ).toBe("Sam");
+  expect((await ensureIdentity({ accountId: "bare" }, options)).displayName).toBeNull();
+  await setCanonicalUserProfileDisplayName(invited.id, null, options);
+  expect(await ensureIdentity({ accountId: "invited" }, options)).toMatchObject({
+    id: invited.id,
+    displayName: "Sam.Rivera",
+  });
+  await setCanonicalUserProfileDisplayName(invited.id, "Chosen", options);
+  expect(
+    (await ensureIdentity({ accountId: "invited", email: "other@example.test" }, options))
+      .displayName,
+  ).toBe("Chosen");
 });

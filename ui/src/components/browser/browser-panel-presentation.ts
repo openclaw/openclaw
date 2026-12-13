@@ -10,9 +10,10 @@ import {
   BROWSER_PANEL_TOGGLE_EVENT,
   type BrowserPanelToggleDetail,
 } from "../panel-toggle-contract.ts";
-import { browserRequestReferencedTabs, type BrowserDashboardTarget } from "./browser-client.ts";
+import type { BrowserDashboardTarget } from "./browser-client.ts";
 import { createBrowserPanel, type BrowserPanelHost } from "./browser-panel-owner.ts";
 import { browserPanelHostedTabs } from "./browser-panel-tabs.ts";
+import { browserRequestReferencedTabs } from "./browser-session-tab-list.ts";
 import {
   browserTabKey,
   readBrowserTabTarget,
@@ -34,6 +35,7 @@ export type BrowserPanelInputs = {
   fetchFavicon?: LinkFaviconFetcher;
   presented: boolean;
   refreshOnPresentation: boolean;
+  agentId?: string | null;
   sessionKey: string;
   sessionTabs: BrowserTabTarget[];
   preferredTab: BrowserTabSelection | undefined;
@@ -51,7 +53,6 @@ export type BrowserPanelElement = HTMLElement &
   BrowserPanelMethods &
   Pick<BrowserPanelPresentation, "hostedTabs" | "activeHostedTabId" | "updateComplete">;
 
-/** Keeps browser admission synchronous while Solid consumes its published presentation. */
 export function createBrowserPanelPresentation(
   element: HTMLElement & BrowserPanelInputs,
   scheduleAfterRender: (callback: () => void) => void,
@@ -153,8 +154,6 @@ export function createBrowserPanelPresentation(
         : undefined;
     const sessionTabsChanged = activeSessionTabsKey !== sessionTabsKey;
     activeSessionTabsKey = sessionTabsKey;
-    // Keep preferred metadata for the explicit handler to consume, but let the
-    // pending toggle choose its route before any automatic follow or refresh.
     const followedPreferred = element.refreshOnPresentation && followPreferredTab();
     if (element.embedded) {
       if (
@@ -174,8 +173,6 @@ export function createBrowserPanelPresentation(
       }
     } else if (gatewayAvailabilityChanged) {
       if (!element.available && dockLayout.open) {
-        // Surface disappeared (disconnect/scope loss): hide without persisting
-        // so the open preference survives a reconnect.
         dockLayout.hideWithoutPersisting();
         browser.resetBrowserState();
       } else if (
@@ -183,8 +180,6 @@ export function createBrowserPanelPresentation(
         (dockLayout.restoreOpenState() || (contextChanged && browserPanelIsOpen())) &&
         !followedPreferred
       ) {
-        // Hello arrived after mount (or a reconnect): restore the persisted
-        // open state now that the surface is actually available.
         void browser.refreshAll();
       }
     }
@@ -245,7 +240,6 @@ export function createBrowserPanelPresentation(
     consumedPreferredRevision = revision;
     const tab = readBrowserTabTarget(preferred.tab);
     if (tab) {
-      // Session results own the panel route and view, not the user's physical browser focus.
       void browser.selectTab(tab.targetId, tab, { focusBrowserTab: false });
     }
     return true;
@@ -338,7 +332,6 @@ export function createBrowserPanelPresentation(
     },
     subscribe: lifecycle.subscribe,
     inputsChanged(key: keyof BrowserPanelInputs) {
-      // Property setters are synchronous; do not leave a gap before the next Solid commit.
       if (key === "embedded") {
         syncToggleListener();
       }
@@ -346,17 +339,14 @@ export function createBrowserPanelPresentation(
       publish();
     },
     attach() {
-      // Native state must seed tabs before a restored dock can refresh them.
       const stopNative = browser.native.mount();
       lifecycle.connect();
       dockLayout.connect();
       syncToggleListener();
-      // A takeover already owning the viewport suppresses the restored dock first.
       dockLayout.setSuppressed(element.suppressed);
       if (!element.embedded && dockLayout.open) {
         void browser.refreshAll();
       }
-      // A retained owner must resume the view suspended by its previous root.
       changes.add("presented");
       publish();
       return () =>

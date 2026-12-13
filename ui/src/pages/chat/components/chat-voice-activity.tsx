@@ -1,4 +1,4 @@
-import { createMemo, lazy, onSettled, Repeat, Show } from "solid-js";
+import { createMemo, lazy, onSettled, Show } from "solid-js";
 import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -28,7 +28,6 @@ export function voiceStatusLabel(
   );
 }
 
-// Levels stay with the Talk owner; only status/source changes replace the canvas.
 export function MicrophoneActivity(props: {
   status?: RealtimeTalkStatus;
   inputLevel?: RealtimeTalkLevelSignal;
@@ -45,7 +44,6 @@ export function MicrophoneActivity(props: {
     },
   );
   let host: HTMLElement | undefined;
-  const bars: HTMLElement[] = [];
   return (
     <openclaw-microphone-activity
       ref={(element) => (host = element)}
@@ -55,15 +53,6 @@ export function MicrophoneActivity(props: {
       data-source="microphone"
       aria-hidden="true"
     >
-      <Repeat count={7}>
-        {(index) => (
-          <span
-            ref={(element) => (bars[index] = element)}
-            class="agent-chat__voice-activity-bar"
-            style={{ "--talk-bar-delay": `${index * -70}ms` }}
-          />
-        )}
-      </Repeat>
       <Show when={canvasLifetime()} keyed>
         {(initial) => {
           const initialStatus = initial.status;
@@ -86,7 +75,6 @@ export function MicrophoneActivity(props: {
               if (currentHost.dataset.level !== value) {
                 currentHost.dataset.level = value;
               }
-              // CSS already draws silence. Allocate only when there is activity to paint.
               if (
                 !renderer &&
                 (initialStatus === "thinking" || (initialStatus === "listening" && level > 0))
@@ -94,16 +82,13 @@ export function MicrophoneActivity(props: {
                 renderer = createMicrophoneMeter(
                   currentHost,
                   surface,
-                  bars,
                   initialStatus,
                   reducedMotion,
                 );
-                // Preserve the first transition from silence rather than jumping to its target.
                 renderer.setLevel(initialLevel);
               }
               renderer?.setLevel(level);
             };
-            // The owner's subscription immediately supplies its current level.
             const stop = initialSource?.subscribe(setLevel);
             if (!initialSource) {
               setLevel(0);
@@ -129,7 +114,6 @@ export function MicrophoneActivity(props: {
 export function ChatVoiceStatus(props: {
   status?: RealtimeTalkStatus;
   detail?: string | null;
-  /** Defaults to warning for microphone access problems and danger otherwise. */
   tone?: "danger" | "warning";
   onDismissError?: () => void;
   onUseSystemDefaultMicrophone?: () => Promise<void>;
@@ -178,7 +162,6 @@ export function ChatVoiceStatus(props: {
   );
 }
 
-// The dictation phase view loads with the first dictation, outside the boot bundle.
 const ActiveDictationStatus = lazy(() => import("./composer-dictation-status.tsx"), {
   export: "ActiveDictationStatus",
 });
@@ -187,7 +170,7 @@ export function ComposerDictationStatus(props: {
   readDictation: () => ComposerDictationOwner | undefined;
 }) {
   return (
-    <Show when={props.readDictation()?.active}>
+    <Show when={props.readDictation()?.active || props.readDictation()?.transcribing}>
       <ChatLazyBoundary>
         <ActiveDictationStatus readDictation={props.readDictation} />
       </ChatLazyBoundary>

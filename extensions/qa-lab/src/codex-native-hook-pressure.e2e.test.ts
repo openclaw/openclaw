@@ -116,7 +116,6 @@ async function processTree(root: number): Promise<ProcessRow[]> {
       continue;
     }
     rows.push(row);
-    // Rust can spawn from any executor thread, not only the process leader.
     for (const tid of (await allowProcessExit(() => fs.readdir(`/proc/${pid}/task`))) ?? []) {
       const children = await allowProcessExit(() =>
         fs.readFile(`/proc/${pid}/task/${tid}/children`, "utf8"),
@@ -128,7 +127,6 @@ async function processTree(root: number): Promise<ProcessRow[]> {
 }
 
 async function inspectOwnedRelays(root: number, observed: Map<string, ProcessIdentity>) {
-  // Keep observed identities after reparenting; also discover any remaining descendants.
   for (const row of await processTree(root)) {
     if (isRelay(row)) {
       observed.set(processKey(row), { pid: row.pid, startTimeTicks: row.startTimeTicks });
@@ -187,7 +185,6 @@ describe.skipIf(process.platform !== "linux")(
         await fs.mkdir(codexHome);
         const require = createRequire(path.join(REPO_ROOT, "extensions/codex/package.json"));
         const launcher = require.resolve("@openai/codex/bin/codex.js");
-        // Exercise Codex's workspace-write sandbox, including Bubblewrap's loopback setup.
         const result = spawnSync(
           process.execPath,
           [
@@ -212,8 +209,6 @@ describe.skipIf(process.platform !== "linux")(
         if (result.error || result.status === null || result.status === 0) {
           return;
         }
-        // Mirror Codex's own USER_NAMESPACE_FAILURES (codex-rs/sandboxing/src/bwrap.rs);
-        // other namespace errors such as ENOSPC exhaustion must still fail the suite.
         const denial = `${result.stdout}\n${result.stderr}`
           .split(/\r?\n/)
           .find((line) =>
@@ -224,9 +219,7 @@ describe.skipIf(process.platform !== "linux")(
         if (denial) {
           sandboxSkipReason = `Codex Bubblewrap sandbox cannot configure an unprivileged network namespace on this host (${denial})`;
         }
-      } catch {
-        // Unknown probe failures must leave the real Gateway test enabled.
-      }
+      } catch {}
     });
 
     it.for(["matched", "unmatched", "none"] as const)(
@@ -307,9 +300,6 @@ export default {
               (item) => item && typeof item === "object" && String(item.type).endsWith("_output"),
             ),
           );
-          if (current.failedResponses > 0 && current.outputs.length === 0) {
-            current.unacknowledgedRetries++;
-          }
           const acknowledged = new Set(
             current.outputs.flatMap((item) =>
               item &&
@@ -325,7 +315,9 @@ export default {
           const pending = Array.from({ length: current.count }, (_, i) => i).filter(
             (i) => !acknowledged.has(`call_${current.id}_${i}`),
           );
-          // Retry only missing calls; constructing or sending a response does not prove execution.
+          if (current.failedResponses > 0 && pending.length === current.count) {
+            current.unacknowledgedRetries++;
+          }
           if (pending.length > 0) {
             const native = tools.find(({ tool }) =>
               ["exec_command", "shell_command", "shell"].includes(tool.name ?? ""),
@@ -342,8 +334,6 @@ export default {
                 current.mode === "deny"
                   ? "printf PRESSURE_DENIED > pressure-denied.txt"
                   : `printf PRESSURE_ALLOW_${current.id}_${i}_END; printf PRESSURE_ALLOW_${current.id}_${i}_END > pressure-${current.id}-${i}.txt`;
-              // Host login profiles can leave the granted workspace before the command runs.
-              // Use the advertised non-login option equally for every measured scenario.
               const args = {
                 ...(Object.hasOwn(properties, "cmd")
                   ? { cmd: command }
@@ -364,7 +354,6 @@ export default {
           }
           let events = stream.complete(16);
           if (selection === "matched" && current.count === 20 && current.failedResponses === 0) {
-            // Drop the entire tool response before delivery; issuing it is not an acknowledgment.
             current.failedResponses++;
             events = buildFailedResponseEvents();
           }
@@ -407,7 +396,6 @@ export default {
           }
           const gateway = await owner.start({
             repoRoot: REPO_ROOT,
-            initializeCurrentRuntimeState: true,
             command: {
               executablePath: process.execPath,
               argsPrefix: [path.join(REPO_ROOT, "dist/index.js")],
@@ -441,15 +429,9 @@ export default {
               plugins.load = { paths: [pluginDir] };
               plugins.entries = {
                 ...plugins.entries,
-                // Keep the sandbox; isolate policy work from optional loop detection.
                 codex: {
                   enabled: true,
-                  config: {
-                    appServer: {
-                      sandbox: "workspace-write",
-                      loopDetectionPreToolUseRelay: false,
-                    },
-                  },
+                  config: { appServer: { sandbox: "workspace-write" } },
                 },
                 [PLUGIN_ID]: { enabled: true },
               };
@@ -509,7 +491,6 @@ export default {
                 await sleep(25);
               }
             })();
-            // Observe both failures immediately and join both samplers before retiring the Gateway.
             const observers = Promise.allSettled([processSampler, healthSampler]);
             const failures: unknown[] = [];
             try {
@@ -627,7 +608,6 @@ export default {
               remainingObservedOrDescendantRelays: { live: 0, zombies: 0 },
             });
           }
-          // Terminal activity recaps run asynchronously after agent.wait completes.
           await vi.waitFor(() => expect(utilityRequests, gateway.logs()).toBeGreaterThan(0), {
             timeout: 5_000,
             interval: 25,

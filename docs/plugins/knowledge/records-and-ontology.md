@@ -58,14 +58,22 @@ are stored as one directed edge and traversed in both directions.
 
 | Field                       | Applies to          | Meaning                                                     |
 | --------------------------- | ------------------- | ----------------------------------------------------------- |
-| `occurred_at`               | Claim               | Date or timestamp of the source event or statement          |
+| `occurred_at`               | Claim               | Known day or timestamp of the source event or statement     |
+| `claim_occurrence`          | Claim               | Tagged partial period and verified correction provenance    |
 | `owner`                     | Commitment claim    | Known owner page ID; omit if unknown                        |
 | `due_at`                    | Commitment claim    | Source due date or timestamp; never schedules work          |
 | `valid_from`, `valid_until` | Claim, relationship | UTC validity interval, inclusive start and exclusive end    |
 | `expires_at`                | Claim, relationship | UTC instant after which the assertion leaves active results |
 
-Occurrence and due values accept a real `YYYY-MM-DD` date or a timestamp with
-seconds and an explicit `Z` or numeric offset. No midnight or time zone is
+A tool input of `occurred_at: "2025-01"` writes a `claim_occurrence` block with
+`format: knowledge-occurrence-v1` and `period: "2025-01"`. A year-only event
+uses a quoted `YYYY` period. A date-only correction can also retain
+`originalPeriod`, `citation` (the passage key), and `excerptSha256` (the digest
+of the verified excerpt). Both digests are required to match an original period.
+Keep the source precision when editing a vault by hand. When grouping a partial claim with a timestamped source, Knowledge uses the source’s authored calendar month or year. Date-range queries still compare timestamp instants.
+
+The stored `occurred_at` and `due_at` fields accept a real `YYYY-MM-DD` date or a
+timestamp with seconds and an explicit `Z` or numeric offset. No midnight or time zone is
 inferred. Validity and expiry accept UTC timestamps. Unknown values must be
 omitted, not empty strings. Expired, not-yet-valid, and ended assertions leave
 active lookup, search, and connections; occurrence and due dates do not affect

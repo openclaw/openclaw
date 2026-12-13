@@ -1,13 +1,11 @@
-/**
- * Resolves fast-mode state from agent config and runtime defaults.
- */
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { normalizeFastMode } from "../auto-reply/thinking.shared.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOpenAIServiceTier } from "../llm/providers/openai-fast-mode.js";
 import { type FastModeSource, resolveFastModeModelAutoOnSeconds } from "../shared/fast-mode.js";
-import { resolveAgentConfig } from "./agent-scope.js";
+import { sameModelRoute } from "../shared/model-key.js";
+import { readAgentConfigEntry } from "./agent-scope-config.js";
 import { resolveAliasedParamValue, resolveModelExtraParamSources } from "./model-extra-params.js";
 
 export {
@@ -22,11 +20,8 @@ export {
 } from "../shared/fast-mode.js";
 export type { FastModeAutoProgressState } from "../shared/fast-mode.js";
 
-// Resolves effective fast-mode state from session, agent, model config, then
-// default. Callers keep the source for diagnostics and prompt explanations.
 type FastModeState = {
   mode: FastMode;
-  /** Undefined preserves an inherited provider tier instead of manufacturing Standard. */
   requestMode: FastMode | undefined;
   enabled: boolean;
   source: FastModeSource;
@@ -36,9 +31,10 @@ type FastModeState = {
 export function resolveFastModeState(params: {
   cfg: OpenClawConfig | undefined;
   provider: string;
-  model: string;
+  model: string | undefined;
   agentId?: string;
   sessionEntry?: Pick<SessionEntry, "fastMode"> | undefined;
+  sessionModel?: { provider: string; model: string };
 }): FastModeState {
   const { defaultParams, modelParams, agentModelParams, agentParams } =
     resolveModelExtraParamSources({
@@ -51,12 +47,15 @@ export function resolveFastModeState(params: {
     ...params,
     modelParamSources: [agentModelParams, modelParams],
   });
-  let mode = normalizeFastMode(params.sessionEntry?.fastMode);
+  const sameRoute = !params.sessionModel || sameModelRoute(params, params.sessionModel);
+  let mode = sameRoute ? normalizeFastMode(params.sessionEntry?.fastMode) : undefined;
   let source: FastModeSource = "session";
   if (mode === undefined) {
+    const agent =
+      params.agentId && params.cfg ? readAgentConfigEntry(params.cfg, params.agentId) : undefined;
     mode = normalizeFastMode(
       params.agentId && params.cfg
-        ? resolveAgentConfig(params.cfg, params.agentId)?.fastModeDefault
+        ? agent && (agent.fastModeDefault ?? params.cfg.agents?.defaults?.fastModeDefault)
         : params.cfg?.agents?.defaults?.fastModeDefault,
     );
     source = "agent";

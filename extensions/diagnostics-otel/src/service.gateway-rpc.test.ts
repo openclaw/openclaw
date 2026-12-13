@@ -1,4 +1,3 @@
-// Real SDK ids and aggregations protect RPC parents, phase timing, and signal gating.
 import { context, ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
@@ -474,7 +473,7 @@ test("exports the producing agent identity on run, harness, message, tool-loop, 
     toolName: "read",
     level: "warning",
     action: "warn",
-    detector: "generic_repeat",
+    detector: "tool_repeat",
     count: 3,
     message: "repeated read calls",
   });
@@ -759,8 +758,6 @@ test.each([false, true])(
     emitTrustedDiagnosticEvent({ ...run, type: "run.started" });
     emitDiagnosticEvent(commentary);
     emitTrustedDiagnosticEventWithPrivateData(commentary, content);
-    // run.completed is synchronous. Do not drain between it and the queued
-    // harness completion: commentary must reach the real SDK before span.end.
     const completion = { outcome: "completed", durationMs: 1 } as const;
     emitTrustedDiagnosticEvent({ ...run, ...completion, type: "run.completed" });
     emitTrustedDiagnosticEvent({ ...harness, ...completion, type: "harness.run.completed" });

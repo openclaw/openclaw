@@ -47,8 +47,6 @@ describe("resolveIncludeWriteBoundary", () => {
   });
 
   it("keeps the innermost authored file in a same-path delegation chain", () => {
-    // Depth-first include processing records the innermost file before its
-    // delegating parent; the outer file still contains a $include directive.
     const outerDelegate = include(alphaInclude.path, "/cfg/alpha-delegate.json5");
     expect(boundary([alphaInclude, outerDelegate])?.includePath).toBe("/cfg/alpha.json5");
   });

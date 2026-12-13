@@ -1,4 +1,3 @@
-// Telegram tests cover bot message dispatch plugin behavior.
 import type { Bot } from "grammy";
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
@@ -22,7 +21,6 @@ type ToolStart = Parameters<NonNullable<NonNullable<ReplyOptions>["onToolStart"]
   toolCallId: string;
 };
 
-/** Emit the producer's prepared item before the independent raw tool callback. */
 export async function emitToolStart(options: ReplyOptions, payload: ToolStart) {
   const item = projectAgentToolActivity({
     ...payload,
@@ -310,7 +308,7 @@ vi.mock("./sticker-cache.js", () => ({
   describeStickerImage: describeStickerImageHoisted,
 }));
 
-export let dispatchTelegramMessage: typeof import("./bot-message-dispatch.js").dispatchTelegramMessage;
+let dispatchTelegramMessage: typeof import("./bot-message-dispatch.js").dispatchTelegramMessage;
 
 function unexpectedInboundContextCall(): never {
   throw new Error("Dispatch fixtures do not construct inbound message context");
@@ -611,7 +609,6 @@ export function createContext(overrides?: Partial<TelegramMessageContext>): Tele
     ackReactionPromise: null,
   } as unknown as TelegramMessageContext;
   base.turn = {
-    // Prepared turns also read pending-delivery state before entering the mocked producer.
     storePath: testState.path("sessions.json"),
     recordInboundSession: vi.fn(async () => undefined),
     record: {
@@ -622,7 +619,6 @@ export function createContext(overrides?: Partial<TelegramMessageContext>): Tele
   return {
     ...base,
     ...overrides,
-    // Merge nested fields when overrides provide partial objects.
     primaryCtx: {
       ...(base.primaryCtx as object),
       ...(overrides?.primaryCtx ? (overrides.primaryCtx as object) : null),
@@ -691,10 +687,7 @@ export async function dispatchWithContext(params: {
   replyToMode?: Parameters<typeof dispatchTelegramMessage>[0]["replyToMode"];
   retryDispatchErrors?: boolean;
   suppressFailureFallback?: boolean;
-  textLimit?: number;
   turnAdoptionLifecycle?: Parameters<typeof dispatchTelegramMessage>[0]["turnAdoptionLifecycle"];
-  runtime?: Parameters<typeof dispatchTelegramMessage>[0]["runtime"];
-  opts?: Parameters<typeof dispatchTelegramMessage>[0]["opts"];
 }) {
   const bot = params.bot ?? createBot();
   telegramDepsForTest = params.moduleMocks ?? defaultTelegramModuleMocks;
@@ -702,12 +695,12 @@ export async function dispatchWithContext(params: {
     context: params.context,
     bot,
     cfg: params.cfg ?? {},
-    runtime: params.runtime ?? createRuntime(),
+    runtime: createRuntime(),
     replyToMode: params.replyToMode ?? "first",
     streamMode: params.streamMode ?? "partial",
-    textLimit: params.textLimit ?? 4096,
+    textLimit: 4096,
     telegramCfg: params.telegramCfg ?? {},
-    opts: params.opts ?? { token: "token" },
+    opts: { token: "token" },
     retryDispatchErrors: params.retryDispatchErrors,
     suppressFailureFallback: params.suppressFailureFallback,
     turnAdoptionLifecycle: params.turnAdoptionLifecycle,
@@ -727,7 +720,6 @@ export function createReasoningStreamContext(): TelegramMessageContext {
 export function describeTelegramDispatch(name: string, registerTests: () => void): void {
   describe(name, () => {
     beforeAll(async () => {
-      // Dependency factories capture mocks initialized by this harness before the runtime loads.
       ({ dispatchTelegramMessage } = await import("./bot-message-dispatch.js"));
     });
     beforeEach(resetTelegramDispatchTestState);
@@ -735,5 +727,3 @@ export function describeTelegramDispatch(name: string, registerTests: () => void
     registerTests();
   });
 }
-
-export type { TelegramBotFixtureMocks };

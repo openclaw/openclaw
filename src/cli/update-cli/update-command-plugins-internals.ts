@@ -1,15 +1,39 @@
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import {
+  ConfigReadOnlyError,
+  NixModeConfigMutationError,
+} from "../../config/config-write-guard.js";
+import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { UpdateDoctorError } from "../../infra/update-doctor-result.js";
 import {
   normalizeUpdateFailureFacts,
   type UpdateFailureFact,
 } from "../../infra/update-failure-facts.js";
+import { UpdateRequesterRevokedError } from "../../infra/update-requester-authority.js";
+import type { UpdateOwedStepId } from "../../infra/update-run-owed-step.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
+import type { PluginInstallBatchTarget } from "../../plugins/install-runtime-batch.js";
+import type { MissingPluginInstallPayload } from "../../plugins/payload-verification.js";
+import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { formatCliCommand } from "../command-format.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
+import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 
 export type PostCorePluginUpdateResult = NonNullable<
   NonNullable<UpdateRunResult["postUpdate"]>["plugins"]
->;
+> & {
+  reloadTargets?: PluginInstallBatchTarget[];
+};
+
+export function formatMissingPluginPayloadReason(entry: MissingPluginInstallPayload): string {
+  return entry.reason === "missing-install-path"
+    ? "installPath is missing"
+    : entry.reason === "missing-package-json"
+      ? `package.json is missing under ${entry.installPath}`
+      : `package directory is missing: ${entry.installPath}`;
+}
 
 export function createPostCorePluginUpdateResult(
   result: Pick<PostCorePluginUpdateResult, "status"> & Partial<PostCorePluginUpdateResult>,
@@ -23,7 +47,6 @@ export function createPostCorePluginUpdateResult(
   };
 }
 
-/** Producer-classified notices shared by current and published updater handoffs. */
 export function collectPostCorePluginAdvisories(
   result: PostCorePluginUpdateResult | undefined,
 ): string[] {
@@ -107,6 +130,57 @@ export function createPluginUpdateWarning(params: {
   };
 }
 
+const OWED_PLUGIN_STEP_IDS = [
+  "plugin-convergence",
+  "post-plugin-doctor",
+] as const satisfies readonly UpdateOwedStepId[];
+type OwedPluginStep = { id: (typeof OWED_PLUGIN_STEP_IDS)[number]; reason: string };
+
+export function createOwedPluginStepWarning(
+  id: OwedPluginStep["id"],
+  error: unknown,
+): PluginUpdateWarning {
+  return {
+    reason: id,
+    message: formatErrorMessage(error),
+    guidance: [formatCliCommand("openclaw update repair")],
+  };
+}
+
+export function listOwedPluginSteps(
+  plugins: PostCorePluginUpdateResult | undefined,
+): OwedPluginStep[] {
+  if (!plugins || plugins.status === "error") {
+    return [];
+  }
+  return (plugins.warnings ?? []).flatMap((warning) => {
+    const id = OWED_PLUGIN_STEP_IDS.find((candidate) => candidate === warning.reason);
+    return id ? [{ id, reason: warning.message }] : [];
+  });
+}
+
+export function pluginPhaseConverged(plugins: PostCorePluginUpdateResult | undefined): boolean {
+  return (
+    (plugins?.status === "ok" || plugins?.status === "warning") &&
+    !plugins.warnings?.some((warning) => warning.reason === "plugin-config-conflict")
+  );
+}
+
+export function pluginConvergenceFailureBlocksUpdate(error: unknown): boolean {
+  return (
+    hasCommandProcessCleanupError(error) ||
+    collectNestedErrorCandidates(error).some(
+      (cause) =>
+        cause instanceof ConfigMutationConflictError ||
+        cause instanceof ConfigReadOnlyError ||
+        cause instanceof NixModeConfigMutationError ||
+        cause instanceof UpdateDoctorError ||
+        cause instanceof UpdateRequesterRevokedError ||
+        cause instanceof UpdateCommandRecoveryPendingError,
+    )
+  );
+}
+
 export function appendPluginUpdateWarnings(
   result: UpdateRunResult,
   warnings: readonly PluginUpdateWarning[],
@@ -139,7 +213,6 @@ export function appendPluginUpdateWarnings(
   };
 }
 
-/** Invalid config cannot establish the plugin set required for restart. */
 export function buildInvalidConfigPostCoreUpdateResult(snapshot: ConfigFileSnapshot): {
   message: string;
   guidance: string[];

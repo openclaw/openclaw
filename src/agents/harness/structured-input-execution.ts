@@ -43,7 +43,6 @@ type StructuredInputExecutionParams = {
   };
 };
 
-/** Executes one compiled form or URL with shared batching, secret, and fencing semantics. */
 export async function runStructuredInput(
   params: StructuredInputExecutionParams,
 ): Promise<StructuredInputExecutionResult> {
@@ -167,6 +166,7 @@ function ask(
   batch: number,
   intro: string | undefined,
 ): Promise<QuestionWaitAnswerResult> {
+  const plan = params.input.kind === "ready" ? params.input.plan : undefined;
   return runAgentHarnessGatewayQuestion({
     questions,
     sessionKey: params.sessionKey,
@@ -178,6 +178,7 @@ function ask(
     promptOptions: {
       ...params.promptOptions,
       ...(intro ? { intro } : {}),
+      ...(plan?.kind === "form" && plan.message ? { message: plan.message } : {}),
     },
     signal: params.signal,
     questionId: params.questionId?.(batch),
@@ -212,7 +213,5 @@ async function showStatus(params: StructuredInputExecutionParams, message: strin
       ...params.promptOptions,
       intro: params.promptOptions?.unsupportedIntro ?? "Input request could not be shown:",
     });
-  } catch {
-    // The protocol response still reports the closed unsupported/declined outcome.
-  }
+  } catch {}
 }

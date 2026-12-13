@@ -97,19 +97,22 @@ beforeEach(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-it.each(["0", "1"])(
-  "admits E2E readers after one equivalent AI writer: caller DTS=%s",
+it.each([undefined, "0", "1"])(
+  "preserves the caller's declaration scope before admitting E2E readers: skip DTS=%s",
   async (dts) => {
-    env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD = dts;
+    if (dts !== undefined) {
+      env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD = dts;
+    }
     mockPreparation(true, true);
     const writers: string[] = [];
     mockCompiler({
       steps: undefined,
       runStep: async ({ args, options }) => {
         if (args.includes("scripts/tsdown-build.mts")) {
-          expect(options.env?.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD).toBe("0");
-          writers.push("typed runtime");
-          await fs.writeFile(entryPath(), "typed runtime\n");
+          expect(options.env?.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD).toBe(dts ?? "1");
+          const runtime = dts === "0" ? "typed runtime" : "runtime";
+          writers.push(runtime);
+          await fs.writeFile(entryPath(), `${runtime}\n`);
         }
         return { status: 0 };
       },
@@ -136,8 +139,12 @@ it.each(["0", "1"])(
       }
       return standalone(commandEnv);
     }, env);
-    expect(writers).toEqual(dts === "1" ? ["typed runtime", "standalone"] : ["typed runtime"]);
-    expect(await readEntry()).toBe(dts === "1" ? "standalone DTS=1\n" : "typed runtime\n");
+    expect(writers).toEqual(
+      dts === undefined ? ["runtime", "standalone"] : [dts === "0" ? "typed runtime" : "runtime"],
+    );
+    expect(await readEntry()).toBe(
+      dts === undefined ? "standalone DTS=undefined\n" : `${writers[0]}\n`,
+    );
   },
 );
 

@@ -343,6 +343,29 @@ export async function startTelegramTestApiProxy({
           assertLeaseHealthy();
           rejection.times -= 1;
           if (rejection.times <= 0) requestRejection = undefined;
+          if (rejection.reset === "hang") {
+            // Models a server that accepts the request and never answers: only the
+            // client's own timeout ends it (or proxy shutdown).
+            rejectionEvents.push({
+              method,
+              ordinal,
+              rejectedAt: Date.now(),
+              upstreamForwarded: false,
+              hang: true,
+            });
+            await readBody();
+            if (logged) logged.status = "hang";
+            await new Promise((resolve) => {
+              const done = () => {
+                stopController.signal.removeEventListener("abort", done);
+                resolve();
+              };
+              response.once("close", done);
+              stopController.signal.addEventListener("abort", done, { once: true });
+            });
+            request.socket.destroy();
+            return;
+          }
           resetAfterForward = rejection.reset === "after-forward";
           if (!resetAfterForward) {
             // Models a request lost on the way: Telegram never sees it.
@@ -393,7 +416,8 @@ export async function startTelegramTestApiProxy({
                 : {
                     ok: false,
                     error_code: 400,
-                    description: "Bad Request: synthetic Telegram E2E rejection",
+                    description:
+                      rejection.description ?? "Bad Request: synthetic Telegram E2E rejection",
                   },
             ),
           );
@@ -527,10 +551,18 @@ export async function startTelegramTestApiProxy({
         stopSignal: stopController.signal,
         assertLeaseHealthy,
       }),
-    rejectNextRequest({ method, skip = 0, bodyIncludes, times = 1, retryAfter, reset }) {
+    rejectNextRequest({
+      method,
+      skip = 0,
+      bodyIncludes,
+      times = 1,
+      retryAfter,
+      reset,
+      description,
+    }) {
       assertLeaseHealthy();
       if (requestRejection) throw new Error("A Telegram API request rejection is active.");
-      requestRejection = { method, skip, bodyIncludes, times, retryAfter, reset };
+      requestRejection = { method, skip, bodyIncludes, times, retryAfter, reset, description };
     },
     holdNextResponse({ method, skip = 0 }) {
       assertLeaseHealthy();

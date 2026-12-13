@@ -14,6 +14,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
 import * as processUrls from "./runtime-process-url.js";
 import { readSqliteDatabaseIntegrityVerification } from "./sqlite-database-admission.js";
+import { installSqliteFtsTokenizerMismatch } from "./sqlite-index-corruption.test-support.js";
 import { runSqliteIntegrityOperationInWorker } from "./sqlite-integrity-operation.js";
 import { SqliteIntegrityWorkerInterruptedError } from "./sqlite-integrity-worker-error.js";
 import {
@@ -99,7 +100,6 @@ function expectElapsed(value: unknown) {
 }
 
 function createIntegrityChild(): ChildProcess {
-  // Native ChildProcess accessors require a spawned handle on some runtimes.
   return Object.assign(new EventEmitter(), {
     stderr: new PassThrough(),
     exitCode: null,
@@ -207,10 +207,37 @@ describe("SQLite integrity child", () => {
     );
   });
 
+  it("does not publish full integrity verification when a worker tolerates stale FTS", async () => {
+    const ddl = "CREATE VIRTUAL TABLE search USING fts5(text);";
+    const { source } = fixture(
+      "stale-fts",
+      ddl + "INSERT INTO search(text) VALUES ('ab'||char(65534)||'cd');",
+    );
+    installSqliteFtsTokenizerMismatch(source, "search");
+    using database = openNodeSqliteDatabase(source);
+    const check = "full" as const;
+    await expect(
+      assertSqliteIntegrityInWorker(source, 5_000, new AbortController().signal),
+    ).rejects.toThrow(/malformed inverted index/u);
+    runSqliteIntegrityCheckInWorkerSync({
+      database,
+      databaseLabel: source,
+      check,
+      ftsSchemas: [ddl],
+    });
+    expect(readSqliteDatabaseIntegrityVerification(database)).toBeUndefined();
+    await runSqliteIntegrityOperationInWorker(
+      sqliteIntegrityCheckSteps(database, source, undefined, { check, ftsSchemas: [ddl] }),
+      { busyTimeoutMs: 5_000, signal: new AbortController().signal, beforeResume: () => {} },
+    );
+    expect(readSqliteDatabaseIntegrityVerification(database)).toBeUndefined();
+  });
+
   it("reports bounded progress while native integrity is blocked and stops after cancellation", async () => {
     const { source } = fixture("progress");
     progress.mockClear();
     const worker = createIntegrityChild();
+    const send = vi.spyOn(worker, "send");
     worker.kill = vi.fn(() => {
       queueMicrotask(() => worker.emit("close", null, "SIGKILL"));
       return true;
@@ -220,7 +247,7 @@ describe("SQLite integrity child", () => {
     vi.useFakeTimers();
     try {
       const check = inScope(() => inspect(source, controller.signal));
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
       worker.emit("message", { type: "phase", phase: "checking" });
       await vi.advanceTimersByTimeAsync(30_000);
       expect(progress).toHaveBeenCalledTimes(3);
@@ -249,12 +276,12 @@ describe("SQLite integrity child", () => {
         fragmentCountOffset = (root - 1) * pageSize + 7;
       },
     );
-    // Misreport free-byte fragmentation without making the records themselves unreadable.
     const bytes = fs.readFileSync(source);
     bytes.writeUInt8(1, fragmentCountOffset);
     fs.writeFileSync(source, bytes);
     const timing: SqliteIntegrityCheckTiming = {};
     vi.mocked(fork).mockClear();
+    const stat = vi.spyOn(fs, "statSync");
     const check = inScope(() => inspect(source, undefined, timing));
     await expect(check).rejects.toMatchObject({
       name: "SqliteIntegrityError",
@@ -263,6 +290,19 @@ describe("SQLite integrity child", () => {
       ),
     });
     expectForksClosed();
+    expect(stat.mock.calls.filter(([pathname]) => pathname === source)).toHaveLength(0);
+  });
+
+  it("selects the standalone image for its embedded child over Bun's disk runner", async () => {
+    const { source } = fixture("embedded", "CREATE TABLE records(value INTEGER)");
+    vi.stubGlobal("__openclawStandaloneIsEmbeddedModule", () => true);
+    vi.mocked(fork).mockClear();
+    try {
+      await inspect(source);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(vi.mocked(fork).mock.lastCall?.[2]?.env).toMatchObject({ BUN_BE_BUN: "0" });
   });
 
   it("reports a SIGTERM close without an integrity verdict as an interruption", async () => {
@@ -327,7 +367,6 @@ describe("SQLite integrity child", () => {
       let childClosed: Promise<void> | undefined;
       let closeSignal: NodeJS.Signals | null | undefined;
       const controller = new AbortController();
-      // Keep native IPC, timeout, and close behavior while shortening only the test wait.
       vi.mocked(fork).mockImplementationOnce((modulePath, args, options) => {
         expect(options).toMatchObject({
           timeout: reuse ? undefined : 301_000,
@@ -361,7 +400,6 @@ describe("SQLite integrity child", () => {
       try {
         const run = () =>
           inspect(source, controller.signal).finally(() => {
-            // Ownership must end after close, not merely after requesting termination.
             expect(closeSignal).toBe("SIGKILL");
           });
         await expect(reuse ? inScope(run) : run()).rejects.toThrow(
@@ -420,7 +458,6 @@ describe("SQLite integrity child", () => {
         const launched = nativeFork(modulePath, args, options);
         child = launched;
         const emit = launched.emit.bind(launched);
-        // Delay real completion callbacks without inventing a live child's exit.
         vi.spyOn(launched, "emit").mockImplementation((event, ...eventArgs) => {
           const message = eventArgs[0];
           if (

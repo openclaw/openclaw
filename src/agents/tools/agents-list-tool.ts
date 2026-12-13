@@ -5,6 +5,7 @@ import { normalizeAgentId } from "../../routing/session-key.js";
 import { resolveModelAgentRuntimeMetadata } from "../agent-runtime-metadata.js";
 import { listAgentEntries, listAgentIds } from "../agent-scope-config.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
+import { resolveAgentEntryDisplayName } from "../identity.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import {
   resolveSubagentAllowedTargetIds,
@@ -48,7 +49,6 @@ type AgentListEntry = Static<typeof AgentsListOutputSchema>["agents"][number];
 
 export function createAgentsListTool(opts?: {
   agentSessionKey?: string;
-  /** Explicit agent ID override for cron/hook sessions. */
   requesterAgentIdOverride?: string;
 }): AnyAgentTool {
   return {
@@ -76,11 +76,10 @@ export function createAgentsListTool(opts?: {
       const configuredIds = listAgentIds(cfg);
       const configuredNameMap = new Map<string, string>();
       for (const entry of configuredAgents) {
-        const name = entry?.name?.trim() ?? "";
-        if (!name) {
-          continue;
+        const name = resolveAgentEntryDisplayName(entry);
+        if (name) {
+          configuredNameMap.set(normalizeAgentId(entry.id), name);
         }
-        configuredNameMap.set(normalizeAgentId(entry.id), name);
       }
 
       const allowed = resolveSubagentAllowedTargetIds({
@@ -95,22 +94,21 @@ export function createAgentsListTool(opts?: {
       const ordered = all.includes(requesterAgentId) ? [requesterAgentId, ...rest] : rest;
       const agents: AgentListEntry[] = ordered.map((id) => {
         const resolvedModel = resolveDefaultModelForAgent({ cfg, agentId: id });
-        // Publish the resolved identity (aliases are routing-only) so the model
-        // field matches the agentRuntime derived from the same resolvedModel.
-        const model = `${resolvedModel.provider}/${resolvedModel.model}`;
-        const agentRuntime = resolveModelAgentRuntimeMetadata({
-          cfg,
-          agentId: id,
-          provider: resolvedModel.provider,
-          model: resolvedModel.model,
-        });
-        return {
+        const entry: AgentListEntry = {
           id,
           name: configuredNameMap.get(id),
           configured: configuredIds.includes(id),
-          model,
-          agentRuntime,
         };
+        if (resolvedModel) {
+          entry.model = `${resolvedModel.provider}/${resolvedModel.model}`;
+          entry.agentRuntime = resolveModelAgentRuntimeMetadata({
+            cfg,
+            agentId: id,
+            provider: resolvedModel.provider,
+            model: resolvedModel.model,
+          });
+        }
+        return entry;
       });
 
       return jsonResult({

@@ -5,15 +5,25 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { resolveDefaultSessionStorePath } from "../../config/sessions/paths.js";
 import {
   listSessionPendingInputs,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { prepareSessionPendingInputDedupeRecovery } from "../../config/sessions/session-accessor.pending-inputs.js";
+import { prepareSqliteScope } from "../../config/sessions/session-accessor.sqlite-scope.js";
+import { captureSessionQueuedInputsForRestart } from "../../config/sessions/session-pending-input-history.js";
+import { continueSessionQueuedInputs } from "../../gateway/queued-chat-inputs.js";
+import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
+import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
 import type { UserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.types.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  type OpenClawTestState,
+  withOpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { dispatchReplyFromConfig } from "./dispatch-from-config.js";
 import { claimInboundDedupe, resetInboundDedupe } from "./inbound-dedupe.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
@@ -22,12 +32,36 @@ import { buildTestCtx, createRoutedTestCtx } from "./test-ctx.js";
 type Recorder = ReturnType<typeof createUserTurnTranscriptRecorder>;
 async function cancel(...recorders: (Recorder | undefined)[]) {
   for (const recorder of recorders) {
-    recorder?.finishPendingInput?.("cancelled");
+    recorder?.finishPendingInput?.("cancelled", "failed");
   }
   for (const recorder of recorders) {
     await recorder?.waitForPendingInputSettlement?.();
   }
 }
+async function configureRestart(state: OpenClawTestState) {
+  const cfg = {
+    agents: {
+      ownership: "explicit" as const,
+      entries: { main: {} },
+      defaults: { workspace: state.workspaceDir },
+    },
+    plugins: { enabled: false },
+  };
+  await state.writeConfig(cfg);
+  setRuntimeConfigSnapshot(cfg);
+  onTestFinished(() => clearRuntimeConfigSnapshot());
+  return cfg;
+}
+
+function dispatchRetriedInput(
+  recorder: Recorder,
+  params: Parameters<typeof dispatchReplyFromConfig>[0],
+) {
+  return recorder.withPendingInput?.(() =>
+    dispatchReplyFromConfig({ ...params, replyOptions: { userTurnTranscriptRecorder: recorder } }),
+  );
+}
+
 async function seedSource(
   target: Omit<UserTurnTranscriptTarget, "sessionEntry">,
   runId: string,
@@ -46,17 +80,7 @@ async function seedSource(
 
 it("dispatches an explicitly retried input despite its prior inbound dedupe receipt", async () => {
   await withOpenClawTestState({ label: "pending-input-live-retry" }, async (state) => {
-    const cfg = {
-      agents: {
-        ownership: "explicit" as const,
-        entries: { main: {} },
-        defaults: { workspace: state.workspaceDir },
-      },
-      plugins: { enabled: false },
-    };
-    await state.writeConfig(cfg);
-    setRuntimeConfigSnapshot(cfg);
-    onTestFinished(() => clearRuntimeConfigSnapshot());
+    const cfg = await configureRestart(state);
     const sessionKey = "agent:main:pending-restart";
     const sessionId = "pending-restart-session";
     const runId = "pending-restart-input";
@@ -101,15 +125,7 @@ it("dispatches an explicitly retried input despite its prior inbound dedupe rece
         await recorder.persistApproved();
         return { text: "Input delivered" };
       });
-      await recorder.withPendingInput?.(() =>
-        dispatchReplyFromConfig({
-          ctx,
-          cfg,
-          dispatcher,
-          replyOptions: { userTurnTranscriptRecorder: recorder },
-          replyResolver,
-        }),
-      );
+      await dispatchRetriedInput(recorder, { ctx, cfg, dispatcher, replyResolver });
       expect(replyResolver).toHaveBeenCalledOnce();
       expect((await listSessionPendingInputs(target)).items).toEqual([]);
       const transcript = await loadTranscriptEvents(target);
@@ -238,7 +254,6 @@ it.each([
           control === "cache-miss" ? result : await recorder.withPendingInput?.(() => claim());
         assert(recovered?.status === "claimed", "Retried input did not acquire inbound dedupe");
         recovered.commit();
-        // Old finalizers cannot erase or recommit the replacement's receipt.
         first.release();
         first.commit();
         expect((await recorder.withPendingInput?.(() => claim()))?.status).toBe("duplicate");
@@ -251,3 +266,98 @@ it.each([
     });
   },
 );
+
+it("answers a queued channel message that Gateway restart replay could not restore (#203464)", async () => {
+  await withOpenClawTestState({ label: "pending-input-channel-restart" }, async (state) => {
+    const cfg = await configureRestart(state);
+    const sessionKey = "agent:main:discord:channel:restart";
+    const target = {
+      agentId: "main",
+      sessionKey,
+      sessionId: "channel-restart",
+      storePath: resolveDefaultSessionStorePath("main"),
+      config: cfg,
+    };
+    const sessionEntry = { sessionId: target.sessionId, updatedAt: Date.now() };
+    await replaceSessionEntry(target, sessionEntry);
+    const message = "Queued behind a running turn before the restart";
+    const ctx = createRoutedTestCtx("discord", "channel:restart", {
+      AgentId: "main",
+      SessionKey: sessionKey,
+      MessageSid: "discord-message-1",
+      SenderId: "discord-user-1",
+      SenderName: "Ada",
+      Body: message,
+      BodyForAgent: message,
+      CommandBody: message,
+      CommandAuthorized: true,
+    });
+    const createNativeRecorder = () =>
+      createUserTurnTranscriptRecorder({
+        target: { ...target, sessionEntry },
+        pendingInputRequestFingerprint: "discord-message-1-request",
+        reclaimCancelledSourceTurn: true,
+        input: {
+          text: message,
+          idempotencyKey: "discord:default:channel:restart:discord-message-1",
+          sender: buildChannelUserTurnSender(ctx),
+        },
+      });
+    const queued = createNativeRecorder();
+    let redelivered: Recorder | undefined;
+    const dispatcher = createReplyDispatcher({ deliver: async () => {} });
+    try {
+      expect(
+        await queued.stageApproved?.({ runId: "run-before-restart", assertCurrent() {} }),
+      ).toBe(true);
+      const [staged] = (await listSessionPendingInputs(target)).items;
+      expect(staged).toMatchObject({ state: "queued" });
+
+      (await captureSessionQueuedInputsForRestart(target, [target])).preserve();
+      await cancel(queued);
+      rotateAgentEventLifecycleGeneration();
+      expect((await listSessionPendingInputs(target)).items).toMatchObject([
+        { id: staged!.id, state: "queued" },
+      ]);
+      const physical = await prepareSqliteScope(target);
+      assert(physical.path, "Expected the session's physical database");
+      const warn = vi.fn();
+      await continueSessionQueuedInputs(
+        { logGateway: { warn } } as unknown as GatewayRequestContext,
+        { ...target, storePath: physical.path },
+        { signal: new AbortController().signal, assertCurrent() {} },
+      );
+      expect((await listSessionPendingInputs(target)).items).toMatchObject([
+        { id: staged!.id, state: "cancelled", endCause: "restart-unrecoverable" },
+      ]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("was not sent after restart"));
+
+      resetInboundDedupe();
+      redelivered = createNativeRecorder();
+      expect(
+        await redelivered.stageApproved?.({ runId: "run-after-restart", assertCurrent() {} }),
+      ).toBe(true);
+      expect((await listSessionPendingInputs(target)).items).toMatchObject([
+        { id: staged!.id, state: "queued" },
+      ]);
+      const recorder = redelivered;
+      const replyResolver = vi.fn(async () => {
+        await recorder.persistApproved();
+        return { text: "Answered after restart" };
+      });
+      await dispatchRetriedInput(recorder, { ctx, cfg, dispatcher, replyResolver });
+      expect(replyResolver).toHaveBeenCalledOnce();
+      expect((await listSessionPendingInputs(target)).items).toEqual([]);
+      const userMessages = (await loadTranscriptEvents(target)).filter((event) => {
+        const record = asOptionalRecord(event);
+        return record?.type === "message" && asOptionalRecord(record.message)?.role === "user";
+      });
+      expect(userMessages).toMatchObject([{ message: { content: message } }]);
+    } finally {
+      await cancel(redelivered, queued);
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+      resetInboundDedupe();
+    }
+  });
+});

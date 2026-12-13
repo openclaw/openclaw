@@ -1,16 +1,22 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import {
   type AuthProfileStore,
   externalCliDiscoveryForProviderAuth,
   ensureAuthProfileStoreAsync,
-  resolveAuthStatePathForDisplay,
+  resolveAuthStatePathForDisplayAsync,
   setAuthProfileOrder,
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileOrder } from "../../agents/auth-profiles/order.js";
 import { findNormalizedProviderValue, normalizeProviderId } from "../../agents/model-selection.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { formatCliCommand } from "../../cli/command-format.js";
+import {
+  captureBillingRoutesBeforeAuthStoreWrite,
+  reportCommittedBillingRouteChanges,
+} from "../../config/mutate.billing-route.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ModelAuthStatusResult } from "../../gateway/server-methods/models-auth-status.types.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { shortenHomePath } from "../../utils.js";
 import { refreshRunningGatewayAuthState } from "./auth-refresh.js";
@@ -67,7 +73,7 @@ export async function modelsAuthOrderGetCommand(
       agentId,
       agentDir,
       provider,
-      authStatePath: shortenHomePath(resolveAuthStatePathForDisplay(agentDir)),
+      authStatePath: shortenHomePath(await resolveAuthStatePathForDisplayAsync(agentDir)),
       order: order.length > 0 ? order : null,
     });
     return;
@@ -75,12 +81,84 @@ export async function modelsAuthOrderGetCommand(
 
   runtime.log(`Agent: ${agentId}`);
   runtime.log(`Provider: ${provider}`);
-  runtime.log(`Auth state store: ${shortenHomePath(resolveAuthStatePathForDisplay(agentDir))}`);
+  runtime.log(
+    `Auth state store: ${shortenHomePath(await resolveAuthStatePathForDisplayAsync(agentDir))}`,
+  );
   runtime.log(
     order.length > 0
       ? `Auth profile order override: ${order.join(", ")}`
       : `Auth profile order override: none (${describeEffectiveOrder(store, cfg, provider)})`,
   );
+}
+
+export function renderGatewayModelsAuthOrderGet(
+  status: ModelAuthStatusResult,
+  opts: { provider: string; agent?: string; json?: boolean },
+  runtime: RuntimeEnv,
+): void {
+  if (status.unavailable) {
+    throw new Error(status.unavailable.message);
+  }
+  const rawProvider = opts.provider?.trim();
+  if (!rawProvider) {
+    throw new Error(
+      `Missing --provider. Run ${formatCliCommand("openclaw models auth list")} to see saved provider profiles.`,
+    );
+  }
+  const provider = normalizeProviderId(rawProvider);
+  const authProvider = resolveProviderIdForAuth(provider);
+  const entry = status.providers.find(
+    (candidate) =>
+      normalizeProviderId(candidate.provider) === provider ||
+      normalizeProviderId(candidate.authProvider ?? candidate.provider) === provider ||
+      resolveProviderIdForAuth(candidate.provider) === authProvider ||
+      resolveProviderIdForAuth(candidate.authProvider ?? candidate.provider) === authProvider,
+  );
+  const order = entry?.profileOrder ?? [];
+  const effectiveOrder =
+    entry?.effectiveProfileOrder ?? entry?.profiles.map((profile) => profile.profileId) ?? [];
+
+  if (opts.json) {
+    writeRuntimeJson(runtime, {
+      agentId: opts.agent ?? null,
+      provider,
+      order: order.length > 0 ? order : null,
+    });
+    return;
+  }
+
+  if (opts.agent) {
+    runtime.log(terminalText`Agent: ${opts.agent}`);
+  }
+  runtime.log(terminalText`Provider: ${provider}`);
+  runtime.log("Auth state store: live Gateway");
+  runtime.log(
+    order.length > 0
+      ? terminalText`Auth profile order override: ${order.join(", ")}`
+      : terminalText`Auth profile order override: none (effective order: ${effectiveOrder.length > 0 ? effectiveOrder.join(", ") : "none"})`,
+  );
+}
+
+export async function saveModelAuthProfileOrder(params: {
+  cfg: OpenClawConfig;
+  agentDir: string;
+  provider: string;
+  order: string[] | null;
+}): Promise<{ store: AuthProfileStore; billingRouteWarnings: string[] } | null> {
+  const { cfg, agentDir, provider, order } = params;
+  const previousRoutes = await captureBillingRoutesBeforeAuthStoreWrite(cfg);
+  const store = await setAuthProfileOrder({ agentDir, provider, order });
+  if (!store) {
+    return null;
+  }
+  const billingRouteWarnings = previousRoutes?.size
+    ? await reportCommittedBillingRouteChanges({
+        before: cfg,
+        after: cfg,
+        authStoreChange: { before: previousRoutes },
+      })
+    : [];
+  return { store, billingRouteWarnings };
 }
 
 export async function modelsAuthOrderUpdateCommand(
@@ -119,7 +197,8 @@ export async function modelsAuthOrderUpdateCommand(
     }
   }
 
-  const updated = await setAuthProfileOrder({
+  const updated = await saveModelAuthProfileOrder({
+    cfg,
     agentDir,
     provider: providerKey,
     order: requested,
@@ -136,13 +215,13 @@ export async function modelsAuthOrderUpdateCommand(
   runtime.log(`Agent: ${agentId}`);
   runtime.log(`Provider: ${provider}`);
   const effectiveStore = requested
-    ? updated
+    ? updated.store
     : await ensureAuthProfileStoreAsync(agentDir, {
         externalCli: externalCliDiscoveryForProviderAuth({ cfg, provider }),
       });
   runtime.log(
     requested
-      ? `Auth profile order override: ${describeOrder(updated, provider, cfg).join(", ")}`
+      ? `Auth profile order override: ${describeOrder(updated.store, provider, cfg).join(", ")}`
       : `Auth profile order override cleared; ${describeEffectiveOrder(effectiveStore, cfg, provider)}.`,
   );
   await refreshRunningGatewayAuthState(agentId, "update", runtime);

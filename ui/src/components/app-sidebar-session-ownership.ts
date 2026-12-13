@@ -39,9 +39,66 @@ function hasMultipleSidebarSessionIdentities(
           return true;
         }
       }
-      // Unshown participants may all be agents; only known humans enable attribution.
       return !humansOnly && (row.participantCount ?? participants.length) > participants.length;
     }),
+  );
+}
+
+function withOwnerFilteredChildren(
+  row: SidebarRecentSession,
+  children: readonly SidebarRecentSession[],
+): SidebarRecentSession {
+  const childSessionKeys = new Set(row.childSessionKeys);
+  for (const child of row.children) {
+    childSessionKeys.delete(child.key);
+  }
+  for (const child of children) {
+    childSessionKeys.add(child.key);
+  }
+  return { ...row, children, childSessionKeys: [...childSessionKeys] };
+}
+
+export function matchesSidebarSessionOwner(
+  row: SidebarRecentSession | undefined,
+  ownerId: string,
+  profileId?: string,
+): boolean {
+  const actor = row?.owner?.actor;
+  return (
+    actor?.id === ownerId && (!profileId || (actor.type === "human" && actor.id === profileId))
+  );
+}
+
+function filterTreeByOwner(
+  treeRows: readonly SidebarRecentSession[],
+  activeOwnerId: string,
+  profileId?: string,
+): SidebarRecentSession[] {
+  const filtered: SidebarRecentSession[] = [];
+  for (const row of treeRows) {
+    const children = filterTreeByOwner(row.children, activeOwnerId, profileId);
+    if (matchesSidebarSessionOwner(row, activeOwnerId, profileId)) {
+      filtered.push(withOwnerFilteredChildren(row, children));
+    } else {
+      for (const child of children) {
+        filtered.push({ ...child, isChild: false });
+      }
+    }
+  }
+  return filtered;
+}
+
+export function filterPinnedSessionChildrenByOwner(
+  pin: SidebarRecentSession,
+  ownerId: string | null,
+): SidebarRecentSession {
+  if (!ownerId) {
+    return pin;
+  }
+  const rows = filterTreeByOwner(pin.children, ownerId);
+  return withOwnerFilteredChildren(
+    pin,
+    rows.map((row) => (row.isChild ? row : Object.assign({}, row, { isChild: true }))),
   );
 }
 
@@ -70,40 +127,11 @@ export function applySidebarSessionOwnerFilter(input: {
     filters: hasMultipleSidebarSessionIdentities(ownerOptions, input.projected, false),
     avatars: hasMultipleSidebarSessionIdentities(ownerOptions, input.projected, true),
   };
-  // An absent facet is unresolved during hydration. A present facet is the
-  // Gateway's complete owner inventory, even when rows are owner-filtered.
-  // A complete facet may omit an owner with no rows. That means an empty
-  // filtered list, never permission to broaden the selected owner to everyone.
   const activeOwnerId = input.selectedOwnerId?.trim() || null;
-  const filterTree = (treeRows: readonly SidebarRecentSession[]): SidebarRecentSession[] => {
-    const filtered: SidebarRecentSession[] = [];
-    for (const row of treeRows) {
-      const children = filterTree(row.children);
-      const ownerId = row.owner?.actor.id;
-      const profileMatches =
-        !input.selectedProfileId ||
-        (row.owner?.actor.type === "human" && ownerId === input.selectedProfileId);
-      if (ownerId === activeOwnerId && profileMatches) {
-        // Retain unloaded links for discovery, but count only visible loaded children.
-        const childSessionKeys = new Set(row.childSessionKeys);
-        for (const child of row.children) {
-          childSessionKeys.delete(child.key);
-        }
-        for (const child of children) {
-          childSessionKeys.add(child.key);
-        }
-        filtered.push({ ...row, children, childSessionKeys: [...childSessionKeys] });
-      } else {
-        for (const child of children) {
-          filtered.push({ ...child, isChild: false });
-        }
-      }
-    }
-    return filtered;
-  };
   return {
-    // Involving-me membership is Gateway-owned; only an explicit owner filters this tree.
-    rows: activeOwnerId ? filterTree(input.projected) : input.projected,
+    rows: activeOwnerId
+      ? filterTreeByOwner(input.projected, activeOwnerId, input.selectedProfileId)
+      : input.projected,
     ownerOptions,
     ownershipVisibility,
     activeOwnerId,

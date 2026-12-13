@@ -1,4 +1,3 @@
-/** Executes an already-prepared model without importing model/auth preparation. */
 import { randomUUID } from "node:crypto";
 import { reasoningTagTextPolicy } from "@openclaw/ai/internal/openai";
 import { defaultApiRegistry } from "@openclaw/ai/internal/runtime";
@@ -30,13 +29,8 @@ import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
 } from "../plugins/provider-auth-authority.js";
-import { createModelLifecycle } from "./embedded-agent-runner/run/attempt.model-diagnostic-lifecycle.js";
-import { createModelObserver } from "./embedded-agent-runner/run/attempt.model-diagnostic-observation.js";
 import type { ResolvedProviderAuth } from "./model-auth.js";
 
-/** Keep explicit one-shot off ahead of configured local-server thinking switches.
- * Native transports still own scalar effort mappings and mandatory reasoning floors.
- */
 function disableConfiguredThinking(payload: unknown): void {
   if (!isRecord(payload)) {
     return;
@@ -57,6 +51,7 @@ type SimpleCompletionModelOptions = {
   sessionId?: string;
   maxTokens?: number;
   temperature?: number;
+  responseFormat?: SimpleStreamOptions["responseFormat"];
   serviceTier?: SimpleStreamOptions["serviceTier"];
   reasoning?: ThinkLevel;
   strictReasoningTags?: boolean;
@@ -91,8 +86,8 @@ export async function completeWithPreparedSimpleCompletionModel(
 }
 
 async function completePreparedModel(params: PreparedCompletionParams): Promise<AssistantMessage> {
-  // Direct SDK calls prepare transport hooks before entering the stream facade.
-  await import("./ai-transport-runtime-host.js");
+  const { configureAiTransportRuntimeHost } = await import("./ai-transport-runtime-host.js");
+  configureAiTransportRuntimeHost();
   params.assertCurrent?.();
   assertProviderAuthAuthority(params.auth);
   params.options?.signal?.throwIfAborted();
@@ -100,8 +95,6 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
   let completionModel =
     getModelCompletionTransport(params.model) ??
     prepareModelForSimpleCompletion({
-      // Direct SDK callers that did not use the preparation helper keep the shipped
-      // process-default behavior; all prepared host paths carry their lifecycle owner.
       apiRegistry: runtime?.registry ?? defaultApiRegistry,
       model: params.model,
       cfg: params.cfg,
@@ -145,10 +138,15 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
       params.assertCurrent,
     );
   }
-  // The prepared completion boundary is shared by metadata and plugin requests.
-  // Usage remains owned by their callers; this lifecycle records only the request.
+  const [{ createModelLifecycle }, { createModelObserver }] = await Promise.all([
+    import("./embedded-agent-runner/run/attempt.model-diagnostic-lifecycle.js"),
+    import("./embedded-agent-runner/run/attempt.model-diagnostic-observation.js"),
+  ]);
+  completionOptions.signal?.throwIfAborted();
+
   const callId = randomUUID();
   const lifecycle = createModelLifecycle({
+    modelReasoning: completionModel.reasoning,
     ctx: {
       config: params.cfg,
       runId: callId,
@@ -159,7 +157,6 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
       trace: getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext(),
       nextCallId: () => callId,
       suppressPluginHooks: true,
-      // Keep admission priority, not the caller's request or wait-status identity.
       priority: getModelTransportContext()?.priority,
     },
     options: completionOptions,

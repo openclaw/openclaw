@@ -7,6 +7,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsPatchResult } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { formatCompactTokenCount, formatCost } from "../../lib/format.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import {
@@ -41,14 +42,14 @@ function usageText(input: string, output: string, total: string, context?: strin
   ].join("\n");
 }
 
-function mockRequests(responses: Record<string, () => unknown>) {
+function mockRequests(responses: Record<string, (params?: unknown) => unknown>) {
   const handlers = new Map(Object.entries(responses));
-  return vi.fn(async (method: string) => {
+  return vi.fn(async (method: string, params?: unknown) => {
     const respond = handlers.get(method);
     if (!respond) {
       throw new Error(`unexpected method: ${method}`);
     }
-    return respond();
+    return respond(params);
   });
 }
 
@@ -140,7 +141,7 @@ function expectPatch(
 
 function mockSession(
   overrides: Partial<GatewaySessionRow>,
-  responses: Record<string, () => unknown> = {},
+  responses: Record<string, (params?: unknown) => unknown> = {},
 ) {
   return mockRequests({
     "sessions.describe": () => ({ session: row("agent:main:main", overrides) }),
@@ -338,6 +339,24 @@ describe("executeSlashCommand directives", () => {
     });
   });
 
+  it("reports a compaction the agent does not confirm as sent, not skipped", async () => {
+    const request = mockRequests({
+      "sessions.compact": () => ({
+        ok: true,
+        compacted: false,
+        reason: "Antigravity does not confirm compaction",
+        result: { details: { pending: true } },
+      }),
+    });
+    const result = await runCommand(request, "compact", "", "main");
+    expect(result).toEqual({
+      content: resultText("compaction.sentWithReason", {
+        reason: "Antigravity does not confirm compaction",
+      }),
+      action: "refresh",
+    });
+  });
+
   it("surfaces terminal compaction failures instead of reporting a skip", async () => {
     const request = mockRequests({
       "sessions.compact": () => ({
@@ -390,6 +409,137 @@ describe("executeSlashCommand directives", () => {
     expect((await runCommand(request, "usage")).content).toBe(
       usageText(counts[0], counts[1], counts[2], context),
     );
+  });
+
+  it("reports the prompt cache countdown in /usage", async () => {
+    const base = {
+      model: "gpt-4.1-mini",
+      inputTokens: 1200,
+      outputTokens: 300,
+      totalTokens: 1250,
+      contextTokens: 4000,
+    };
+    const warm = await runCommand(
+      mockSession({ ...base, promptCacheExpiresAt: Date.now() + 4 * 60_000 + 30_500 }),
+      "usage",
+    );
+    expect(warm.content?.split("\n").at(-1)).toMatch(/^Prompt cache: warm for \*\*4:3[01]\*\*$/);
+    const long = await runCommand(
+      mockSession({ ...base, promptCacheExpiresAt: Date.now() + 12 * 3_600_000 - 500 }),
+      "usage",
+    );
+    expect(long.content?.split("\n").at(-1)).toBe("Prompt cache: warm for **12:00:00**");
+    const expired = await runCommand(
+      mockSession({ ...base, promptCacheExpiresAt: Date.now() - 1 }),
+      "usage",
+    );
+    expect(expired.content?.split("\n").at(-1)).toBe(resultText("usage.promptCacheExpired"));
+  });
+
+  function usageCostRequest(
+    overrides: { staleSince?: number; totalCost?: number; missingCostEntries?: number } = {},
+    cacheStatus: "fresh" | "stale" = "fresh",
+  ) {
+    const usage = { totalTokens: 728, totalCost: 0.0041, missingCostEntries: 0, ...overrides };
+    const date = new Date().toLocaleDateString("en-CA");
+    return mockSession(
+      {},
+      {
+        "sessions.usage": (params) => {
+          if ((params as { range: string }).range === "all") {
+            return { sessions: [{ key: "agent:main:main", usage }] };
+          }
+          return {
+            totals: { totalCost: 0.05, missingCostEntries: 0 },
+            aggregates: { costDaily: [{ date, totalCost: 0.0041, missingCostEntries: 0 }] },
+            cacheStatus: { status: cacheStatus },
+          };
+        },
+      },
+    );
+  }
+
+  it("reports /usage cost with session, today, and last-30-day totals", async () => {
+    const request = usageCostRequest();
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.content).toBe(
+      [
+        `**${resultText("usage.costTitle")}**`,
+        resultText("usage.costSession", {
+          cost: `**${formatCost(0.0041)}**${resultText("usage.costSessionTokens", {
+            count: formatCompactTokenCount(728),
+          })}`,
+        }),
+        resultText("usage.costToday", { cost: `**${formatCost(0.0041)}**` }),
+        resultText("usage.costLast30", { cost: `**${formatCost(0.05)}**` }),
+      ].join("\n"),
+    );
+    const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
+    expect(usageCalls.map(([, params]) => (params as { range?: string })?.range)).toEqual([
+      "all",
+      "30d",
+    ]);
+    expect((usageCalls[1]?.[1] as { projection?: string })?.projection).toBe("overview");
+  });
+
+  it("marks a stale session lifetime total instead of presenting it as final", async () => {
+    const request = usageCostRequest({ staleSince: 123 });
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.content).toContain(
+      resultText("usage.costSession", {
+        cost: `**${formatCost(0.0041)}**${resultText("usage.costStale")}${resultText(
+          "usage.costSessionTokens",
+          { count: formatCompactTokenCount(728) },
+        )}`,
+      }),
+    );
+    expect(result.content).not.toContain(resultText("usage.costPartial"));
+  });
+
+  it("marks unpriced usage instead of showing a $0 session total", async () => {
+    const request = usageCostRequest({ totalCost: 0, missingCostEntries: 3 });
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.content).toContain(
+      resultText("usage.costSession", {
+        cost: `**${resultText("usage.costUnpriced")}**${resultText("usage.costPartial")}${resultText(
+          "usage.costSessionTokens",
+          { count: formatCompactTokenCount(728) },
+        )}`,
+      }),
+    );
+  });
+
+  it("notes incomplete usage aggregates when the cost cache is stale", async () => {
+    const request = usageCostRequest({}, "stale");
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.content?.endsWith(resultText("usage.costCacheNote", { status: "stale" }))).toBe(
+      true,
+    );
+  });
+
+  it("sets the usage footer mode through the session owner", async () => {
+    const request = mockRequests({ "sessions.patch": () => ({ ok: true }) });
+    expect(await runCommand(request, "usage", "tokens")).toEqual({
+      content: resultText("usage.footerSet", { mode: "tokens" }),
+      action: "refresh",
+    });
+    expectPatch(request, { responseUsage: "tokens" });
+  });
+
+  it("resets the usage footer override", async () => {
+    const request = mockRequests({ "sessions.patch": () => ({ ok: true }) });
+    expect(await runCommand(request, "usage", "reset")).toEqual({
+      content: resultText("usage.footerReset"),
+      action: "refresh",
+    });
+    expectPatch(request, { responseUsage: null });
+  });
+
+  it("shows the usage hint for unknown modes", async () => {
+    const request = mockRequests({});
+    const result = await runCommand(request, "usage", "bogus");
+    expect(result.content).toBe(resultText("usage.hint"));
+    expectNoRequestCall(request, "sessions.patch");
   });
 
   it.each([
@@ -500,7 +650,9 @@ describe("executeSlashCommand directives", () => {
 
 describe("executeSlashCommand /steer (soft inject)", () => {
   it.each([
-    [{ status: "started", runId: "run-1" }, "succeeded"],
+    [{ status: "started", runId: "run-1" }, "requested"],
+    [{ status: "in_flight", runId: "run-pending" }, "requested"],
+    [{ runId: "run-legacy" }, "requested"],
     [{ status: "ok", runId: "run-ok", messageSeq: 2 }, "succeeded"],
     [{ status: "timeout", runId: "run-timeout", summary: "aborted" }, "timeout"],
     [{ status: "error", runId: "run-error", summary: "aborted" }, "failed"],
@@ -508,7 +660,7 @@ describe("executeSlashCommand /steer (soft inject)", () => {
     const request = mockRequests({ "chat.send": () => ack });
     const result = await runCommand(request, "steer", "try a different approach");
     expect(result.content).toBe(resultText(`steer.${key}`));
-    expect(result.failed ?? false).toBe(key !== "succeeded");
+    expect(result.failed ?? false).toBe(key === "timeout" || key === "failed");
     const { payload } = requireRequestCall(request, "chat.send");
     expect(payload).toMatchObject({
       sessionKey: "agent:main:main",
@@ -531,28 +683,31 @@ describe("executeSlashCommand /steer (soft inject)", () => {
 });
 
 describe("executeSlashCommand /redirect (hard kill-and-restart)", () => {
-  it("treats subagent-looking redirect prefixes as current-session message text", async () => {
-    const request = mockRequests({
-      "chat.send": () => ({ status: "started", runId: "run-3", messageSeq: 1 }),
-    });
-    const result = await runCommand(request, "redirect", "researcher start over completely");
-    expect(result.content).toBe(resultText("redirect.succeeded"));
-    expect(result.trackRunId).toBe("run-3");
-    expect(request).toHaveBeenCalledWith(
-      "chat.send",
-      {
-        sessionKey: "agent:main:main",
-        message: "researcher start over completely",
-        queueMode: "interrupt",
-        idempotencyKey: expect.any(String),
-      },
-      {
-        timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
-        signal: undefined,
-        retainSentResultOnAbort: true,
-      },
-    );
-  });
+  it.each(["started", "in_flight"])(
+    "keeps a %s redirect in progress and treats prefixes as current-session text",
+    async (status) => {
+      const request = mockRequests({
+        "chat.send": () => ({ status, runId: "run-3", messageSeq: 1 }),
+      });
+      const result = await runCommand(request, "redirect", "researcher start over completely");
+      expect(result.content).toBe(resultText("redirect.requested"));
+      expect(result.trackRunId).toBe("run-3");
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        {
+          sessionKey: "agent:main:main",
+          message: "researcher start over completely",
+          queueMode: "interrupt",
+          idempotencyKey: expect.any(String),
+        },
+        {
+          timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+          signal: undefined,
+          retainSentResultOnAbort: true,
+        },
+      );
+    },
+  );
 });
 
 it("reports the last-reply prompt budget through /usage", async () => {

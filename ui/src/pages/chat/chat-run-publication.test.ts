@@ -1,6 +1,8 @@
 import { createEffect, createRoot, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as assistantIdentity from "../../app/assistant-identity.ts";
+import { readPreparedActivity, summarizeToolGroup } from "../../lib/chat/tool-call-grouping.ts";
+import { extractToolCardsCached, resolveToolCardOutcome } from "../../lib/chat/tool-cards.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { keepVolatileQueuedMessage, removeQueuedMessage } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -130,6 +132,7 @@ describe("chat run publication", () => {
       type: "toolresult",
       name: "exec",
       text: "Result 5",
+      timestamp: 5,
     });
     vi.advanceTimersByTime(100);
     expect(invocation).toHaveBeenCalledOnce();
@@ -316,7 +319,6 @@ describe("chat run publication", () => {
       tool(seq, "update");
       paint();
       expect(state.chatRunStartup).toMatchObject({ state: "activity", seq });
-      // Accepted facts advance synchronously; immutable projections belong to the existing flush.
       expect(entry?.output).toBe(`Progress ${seq}`);
       outputSnapshots.add(entry?.message);
     }
@@ -344,7 +346,6 @@ describe("chat run publication", () => {
     for (let seq = 6; seq <= 9; seq++) {
       tool(seq, "update");
       expect(state.chatRunStartup).toMatchObject({ state: "activity", seq });
-      // The accepted sequence advances now; output still belongs to its existing timer.
       expect(frames.size).toBe(0);
     }
     expect(text).not.toHaveBeenCalled();
@@ -416,4 +417,33 @@ describe("chat run publication", () => {
     expect(state.chatToolMessages).toEqual([]);
     expect(activity).toHaveBeenCalledOnce();
   });
+});
+
+it("settles unfinished tool activity when Stop ends the owning run", () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const { state } = createSessionEventState({ chatRunId: "run" });
+  const summary = () => summarizeToolGroup(state.chatToolMessages.flatMap(readPreparedActivity));
+  agentEvent(state, "run", 1, "tool", {
+    name: "exec",
+    toolCallId: "slow",
+    phase: "start",
+    args: { command: "sleep 30" },
+  });
+  agentEvent(state, "run", 2, "item", {
+    itemId: "tool:slow",
+    toolCallId: "slow",
+    name: "exec",
+    kind: "tool",
+    title: "Exec",
+    phase: "start",
+    status: "running",
+  });
+  vi.advanceTimersByTime(80);
+  expect(summary()).toBe("Running commands");
+  chatEvent(state, "run", "aborted", "");
+  const cards = state.chatToolMessages.flatMap(extractToolCardsCached);
+  expect(cards).toHaveLength(1);
+  expect(resolveToolCardOutcome(cards[0]!, false)).toBe("unrecorded");
+  expect(summary()).not.toContain("Running");
 });

@@ -3,17 +3,21 @@ import { once } from "node:events";
 import { PassThrough } from "node:stream";
 import type {
   CliBackendExecuteContext,
+  CliBackendInputImage,
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionHandle,
   CliBackendToolPermissionResult,
 } from "openclaw/plugin-sdk/cli-backend";
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { hasClaudeRawToolInvocation } from "./cli-output.js";
+import { createClaudeUserInput } from "./cli-input-message.js";
+import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
+import * as promptHooks from "./cli-runtime-prompt-context.js";
 import { createClaudeTurnStatus } from "./cli-runtime-status.js";
 import * as tasks from "./cli-runtime-tasks.js";
 import { createClaudeCliTransport } from "./cli-transport.js";
@@ -21,13 +25,7 @@ import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
 
-/**
- * Host-internal, like the forwarded auth credential and not part of the plugin SDK: a host
- * whose history owner can change while the run lasts (a native login) passes a check for
- * where saved turn context leaves after startup, the prompt send and the prompt hook answer.
- */
 export type ClaudeCliExecuteContext = CliBackendExecuteContext & {
-  assertPrivateInputCurrent?: () => void;
   prepareCredentialUse?: () => Promise<void>;
 };
 type ClaudeCliTurn = {
@@ -36,19 +34,19 @@ type ClaudeCliTurn = {
   userInput: ReturnType<typeof createClaudeCliUserInputAuthorizer>;
   events: PassThrough;
   inputUuid: string;
-  /** Replayed user text is never a task receipt, even after its input lifecycle ends. */
   submittedInputUuids: Set<string>;
   inputStarted: boolean;
   promptSubmitted: boolean;
-  /** Hook reruns carry no input UUID and may rewrite text; retain their native input owner. */
   promptInputUuid: string;
   sawTerminalResult: boolean;
   interrupted: boolean;
+  promptIds: Set<string>;
+  childLaunches: Map<string, string>;
+  childRuns: Map<string, { agentId: string; promptId?: string; completed?: boolean }>;
   foregroundTaskIds: Set<string>;
   foregroundBashToolUseIds: Set<string>;
   pendingBackgroundTaskIds: Set<string>;
   taskNotifications: Map<string, "queued" | "replayed">;
-  /** Same-turn inputs written to native, keyed by UUID until their lifecycle completes. */
   injectedInputs: Map<
     string,
     {
@@ -57,11 +55,6 @@ type ClaudeCliTurn = {
       started: ReturnType<typeof createDeferred<void>>;
     }
   >;
-  /**
-   * A successful result withheld until every injected input has completed. It is
-   * released as terminal on completion, or as interim when native opens another
-   * turn for the input first.
-   */
   heldResult?: Record<string, unknown>;
   error?: Error;
 };
@@ -73,12 +66,10 @@ type ClaudeCliSession = {
   currentTurn?: ClaudeCliTurn;
   idleTimer?: ReturnType<typeof setTimeout>;
   hasInputLifecycle: boolean;
+  nativeSessionId?: string;
   closed: boolean;
-  // Tasks outlive inputs; false marks subagent work with no parent-stream query.
   taskOwners: Map<string, string | false>;
-  // Native notification results identify task runs rather than task IDs.
   taskRuns: Map<string, string>;
-  // Running Agent/Workflow tasks and subagent-owned work, with their launching task.
   runningDescendants: Map<string, string | undefined>;
 };
 const sessions = new WeakMap<CliBackendLiveSessionHandle, ClaudeCliSession>();
@@ -93,7 +84,6 @@ function activeTurn(session: ClaudeCliSession): ClaudeCliTurn | undefined {
   ) {
     return undefined;
   }
-  // A warm child can emit prior-input callbacks while the next admitted input is queued.
   if (session.hasInputLifecycle && !turn.inputStarted) {
     return undefined;
   }
@@ -103,24 +93,6 @@ function activeTurn(session: ClaudeCliSession): ClaudeCliTurn | undefined {
   } catch {
     return undefined;
   }
-}
-
-function privateInputHolds(turn: ClaudeCliTurn): boolean {
-  try {
-    turn.context.assertPrivateInputCurrent?.();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function carriesTurnContext(request: Record<string, unknown>, response: unknown): boolean {
-  return (
-    request.callback_id === "UserPromptSubmit" &&
-    isRecord(response) &&
-    isRecord(response.hookSpecificOutput) &&
-    response.hookSpecificOutput.additionalContext !== undefined
-  );
 }
 
 async function authorizeTool(
@@ -149,7 +121,6 @@ async function authorizeTool(
             toolCallId: toolUseId,
             abortSignal,
           });
-    // An operator decision can outlive its turn. Revalidate immediately before granting it.
     if (activeTurn(session) !== turn || abortSignal.aborted) {
       return { behavior: "deny", message: "The OpenClaw run is no longer active." };
     }
@@ -159,8 +130,6 @@ async function authorizeTool(
       toolUseId &&
       decision.updatedInput.run_in_background !== true
     ) {
-      // Native may first announce an automatic timeout as already backgrounded.
-      // The authorized input distinguishes it from explicit run_in_background work.
       turn.foregroundBashToolUseIds.add(toolUseId);
     }
     return decision;
@@ -173,8 +142,6 @@ function resolvePromptContext(turn: ClaudeCliTurn, prompt: unknown) {
   if (turn.promptInputUuid !== turn.inputUuid) {
     return turn.injectedInputs.get(turn.promptInputUuid)?.promptContext;
   }
-  // Some native versions submit hooks before the started receipt. Match only the
-  // first pass; subsequent passes belong to that UUID even when text is rewritten.
   const injected = [...turn.injectedInputs].find(([, input]) => input.text === prompt);
   if (!injected) {
     return turn.context.promptContext;
@@ -196,16 +163,24 @@ async function handleRequest(
   }
   const input = request.input;
   const turn = activeTurn(session);
-  if (request.callback_id === "UserPromptSubmit" && input.hook_event_name === "UserPromptSubmit") {
+  const slot = promptHooks.promptContextHookSlot(request.callback_id);
+  if (slot >= 0 && input.hook_event_name === "UserPromptSubmit") {
     if (!turn || signal.aborted) {
       return {};
     }
     turn.promptSubmitted = true;
+    if (
+      slot === 0 &&
+      turn.promptIds.size < 128 &&
+      typeof input.prompt_id === "string" &&
+      (turn.submittedInputUuids.has(input.prompt_id) ||
+        input.prompt === turn.context.prompt ||
+        [...turn.injectedInputs.values()].some((entry) => entry.text === input.prompt))
+    ) {
+      turn.promptIds.add(input.prompt_id);
+    }
     const promptContext = resolvePromptContext(turn, input.prompt);
-    const additionalContext = [promptContext?.prependContext, promptContext?.appendContext]
-      .filter(Boolean)
-      .join("\n\n");
-    // Native can rewrite the prompt and rerun hooks; only its final pass is persisted.
+    const additionalContext = promptHooks.promptContextHookValue(promptContext, slot);
     return additionalContext
       ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } }
       : {};
@@ -219,7 +194,6 @@ async function handleRequest(
     ) {
       return { continue: true };
     }
-    // Native settings can grant tools before can_use_tool. This hook preserves host policy.
     const decision = await authorizeTool(
       session,
       {
@@ -230,6 +204,18 @@ async function handleRequest(
       },
       signal,
     );
+    const toolId = input.tool_use_id ?? request.tool_use_id;
+    if (
+      turn &&
+      turn.childLaunches.size < 128 &&
+      decision.behavior === "allow" &&
+      (input.tool_name === "Agent" || input.tool_name === "SendMessage") &&
+      typeof toolId === "string" &&
+      typeof input.prompt_id === "string" &&
+      turn.promptIds.has(input.prompt_id)
+    ) {
+      turn.childLaunches.set(toolId, input.prompt_id);
+    }
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -241,23 +227,6 @@ async function handleRequest(
     };
   }
   throw new Error("Unknown Claude CLI hook callback.");
-}
-
-function createUserInput(
-  context: CliBackendExecuteContext,
-  text: string,
-  uuid: string,
-  hostGenerated = false,
-) {
-  return {
-    type: "user",
-    message: { role: "user", content: text },
-    parent_tool_use_id: null,
-    uuid,
-    // Claude saves synthetic input as a meta row: the model reads it, history never shows it.
-    ...(hostGenerated ? { isSynthetic: true } : {}),
-    ...(context.sessionId ? { session_id: context.sessionId } : {}),
-  };
 }
 
 function rejectInjectedInputs(turn: ClaudeCliTurn, error: Error) {
@@ -275,24 +244,29 @@ async function injectInput(
   turn: ClaudeCliTurn,
   text: string,
   withCurrent: (submit: () => void) => Promise<void>,
-  options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext">,
-): Promise<void> {
+  options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
+    images?: readonly CliBackendInputImage[];
+  },
+) {
   const uuid = randomUUID();
   const started = createDeferred<void>();
-  // Closing can reject the receipt while the write is still pending.
   void started.promise.catch(() => {});
   let written: Promise<void> | undefined;
   await withCurrent(() => {
-    // Native lifecycle is the receipt; recheck availability after host preparation.
     if (!session.transport || !canInjectInput(session, turn)) {
       throw new Error("The Claude CLI turn cannot accept more input.");
     }
     turn.injectedInputs.set(uuid, { text, started, promptContext: options?.promptContext });
     turn.submittedInputUuids.add(uuid);
     written = session.transport.send(
-      createUserInput(turn.context, text, uuid, options?.promptOrigin === "host"),
+      createClaudeUserInput({
+        text,
+        uuid,
+        hostGenerated: options?.promptOrigin === "host",
+        images: options?.images,
+        sessionId: turn.context.sessionId,
+      }),
     );
-    // Host admission cleanup may await after the synchronous write.
     void written.catch(() => {});
   });
   if (!written) {
@@ -305,6 +279,8 @@ async function injectInput(
     throw error;
   }
   await started.promise;
+  const { nativeSessionId: cliSessionId } = session;
+  return cliSessionId ? { cliSessionId, externalId: uuid } : undefined;
 }
 
 function closeSession(session: ClaudeCliSession, error?: unknown) {
@@ -313,6 +289,7 @@ function closeSession(session: ClaudeCliSession, error?: unknown) {
   }
   session.closed = true;
   clearTimeout(session.idleTimer);
+  session.idleTimer = undefined;
   session.capability?.remove(session.handle);
   const turn = session.currentTurn;
   session.currentTurn = undefined;
@@ -325,13 +302,10 @@ function closeSession(session: ClaudeCliSession, error?: unknown) {
   session.transport?.close();
 }
 
-function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn) {
-  // Nested Agent and Workflow descendants can outlive their foreground parent without a
-  // parent-lane receipt. A warm process would lend them the next turn's tool and MCP authority.
+function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = false) {
   const holdsBackgroundTasks =
     turn.pendingBackgroundTaskIds.size > 0 || session.runningDescendants.size > 0;
   session.currentTurn = undefined;
-  // Unfinished injected input would run as an orphan native turn; the host replays it instead.
   const orphanedInput = turn.injectedInputs.size > 0;
   rejectInjectedInputs(
     turn,
@@ -339,12 +313,12 @@ function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn) {
   );
   turn.controller.abort();
   turn.events.end();
-  if (!session.capability || holdsBackgroundTasks || orphanedInput) {
-    // A failed parent does not stop native background continuations. Never lend them a new turn.
-    // Input written into a turn that ended unanswered is the same kind of debt.
+  if (!session.capability || holdsBackgroundTasks || orphanedInput || failed) {
     session.handle.close(holdsBackgroundTasks || orphanedInput ? "abort" : "idle");
   } else {
-    session.idleTimer = setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS);
+    session.idleTimer = runInDetachedAsyncContext(() =>
+      setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS),
+    );
     session.idleTimer.unref();
   }
 }
@@ -358,6 +332,12 @@ async function emitHeldInterimResult(turn: ClaudeCliTurn) {
   if (!turn.events.write({ ...heldResult, openclaw_interim_result: true })) {
     await once(turn.events, "drain", { signal: turn.controller.signal });
   }
+}
+
+function childRunKey(message: Record<string, unknown>, taskId: string) {
+  return typeof message.run_id === "string" && message.run_id
+    ? `run:${message.run_id}`
+    : `task:${taskId}`;
 }
 
 async function acceptMessage(session: ClaudeCliSession, message: Record<string, unknown>) {
@@ -377,6 +357,8 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       );
       return;
     }
+    session.nativeSessionId =
+      typeof message.session_id === "string" ? message.session_id : undefined;
     session.hasInputLifecycle =
       Array.isArray(message.capabilities) && message.capabilities.includes("msg_lifecycle_v1");
   }
@@ -424,10 +406,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
         message.state === "discarded" ||
         message.state === "refused")
     ) {
-      // Discarded/refused inputs never run; cancellation can also precede start.
-      // Already-started receipts stay accepted, so terminal cleanup never replays them.
       if (message.state === "completed") {
-        // Native may omit started on a terminal receipt; completion still proves consumption.
         injected.started.resolve();
       } else {
         injected.started.reject(new Error(`Claude CLI ${message.state} the injected input.`));
@@ -451,13 +430,32 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     }
     return;
   }
-  // Newer CLI builds identify the submitted input; ignore replayed prior-turn output.
   if (
     session.hasInputLifecycle &&
     !turn.inputStarted &&
     !(message.type === "system" && message.subtype === "init")
   ) {
     return;
+  }
+  if (
+    message.type === "system" &&
+    message.subtype === "task_started" &&
+    message.task_type === "local_agent" &&
+    taskId &&
+    turn.childRuns.size <= 128
+  ) {
+    const toolId = message.tool_use_id;
+    const promptId = typeof toolId === "string" ? turn.childLaunches.get(toolId) : undefined;
+    if (promptId || session.taskOwners.get(taskId) === turn.inputUuid) {
+      const key = childRunKey(message, taskId);
+      turn.childRuns.set(key, {
+        agentId: taskId,
+        promptId: turn.childRuns.has(key) ? undefined : promptId,
+      });
+    }
+    if (typeof toolId === "string") {
+      turn.childLaunches.delete(toolId);
+    }
   }
   if (
     message.type === "system" &&
@@ -475,34 +473,39 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       turn.pendingBackgroundTaskIds.add(taskId);
     }
   }
-  // A replay receipt acknowledges consumption within the current query. Keep its
-  // queue slot until that query's result so it cannot acknowledge the next task twice.
   const replayedTaskId = tasks.readReplayedTaskId(message, turn.submittedInputUuids);
+  const replay = message.type === "user" && message.isReplay === true ? message.message : undefined;
+  if (isRecord(replay) && Array.isArray(replay.content)) {
+    replay.content = replay.content.filter(
+      (block: unknown) => !isRecord(block) || block.type !== "image",
+    );
+  }
   if (replayedTaskId) {
     turn.pendingBackgroundTaskIds.delete(replayedTaskId);
     turn.foregroundTaskIds.delete(replayedTaskId);
     turn.taskNotifications.set(replayedTaskId, "replayed");
   }
   if (message.type === "system" && message.subtype === "task_notification" && taskId) {
+    const run = turn.childRuns.get(childRunKey(message, taskId));
+    if (run?.agentId === taskId && message.status === "completed") {
+      run.completed = true;
+    }
     if (message.status === "stopped" || parentRuns) {
-      // Stopped work, and work a running subagent answers, has no notification query here.
       turn.pendingBackgroundTaskIds.delete(taskId);
       turn.foregroundTaskIds.delete(taskId);
       turn.taskNotifications.delete(taskId);
     } else if (turn.foregroundTaskIds.has(taskId) && !turn.pendingBackgroundTaskIds.has(taskId)) {
       turn.foregroundTaskIds.delete(taskId);
     } else {
-      // Older inputs still consume their own ordered notification result.
       turn.taskNotifications.set(taskId, "queued");
     }
   }
   let completesTurn = false;
   let holdsForInput = false;
+  let priorInputResult = false;
+  let failed = false;
   if (message.type === "result") {
-    const failed =
-      message.is_error === true ||
-      (typeof message.subtype === "string" && message.subtype.startsWith("error")) ||
-      (typeof message.result === "string" && hasClaudeRawToolInvocation(message.result));
+    failed = isFailedClaudeResult(message);
     const origin = isRecord(message.origin) ? message.origin : undefined;
     const taskNotification = origin?.kind === "task-notification" && origin.subkind === undefined;
     const runTaskId =
@@ -512,20 +515,15 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     const notifiedTaskId = taskNotification
       ? (runTaskId ?? turn.taskNotifications.keys().next().value)
       : undefined;
-    // A prior input's continuation answers that input, not this one. Without a run ID
-    // the queue order is the only correlation, so a failure still ends this turn.
-    const priorInputResult =
+    priorInputResult =
       notifiedTaskId !== undefined &&
       session.taskOwners.get(notifiedTaskId) !== turn.inputUuid &&
       (!failed || runTaskId !== undefined);
     if (taskNotification && message.subtype === "success" && !failed && notifiedTaskId) {
-      // A later task can finish during this query. Consume one notification, not all
-      // completed tasks; retain pending work on failure so completeTurn retires it.
       turn.taskNotifications.delete(notifiedTaskId);
       turn.pendingBackgroundTaskIds.delete(notifiedTaskId);
       turn.foregroundTaskIds.delete(notifiedTaskId);
     }
-    // A batched notification can acknowledge input without running the model.
     const queuedContinuation =
       turn.sawTerminalResult &&
       taskNotification &&
@@ -534,7 +532,6 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       message.stop_reason === null &&
       message.terminal_reason === undefined;
     if (!priorInputResult) {
-      // A prior input cannot supersede this input's held answer or replay receipts.
       await emitHeldInterimResult(turn);
       for (const [replayedId, state] of turn.taskNotifications) {
         if (state === "replayed") {
@@ -542,9 +539,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
         }
       }
       turn.sawTerminalResult = true;
-      // Background work holds successful interim results, never terminal failures.
       completesTurn = (turn.pendingBackgroundTaskIds.size === 0 && !queuedContinuation) || failed;
-      // Injected input holds a successful result until its lifecycle says whether it was the last.
       holdsForInput = completesTurn && !failed && turn.injectedInputs.size > 0;
     }
   }
@@ -552,17 +547,19 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     turn.heldResult = message;
     return;
   }
-  // The transport owns continuation lifetime; the completed answer can be
-  // delivered through normal reply hooks without waiting for the children.
   const outputMessage =
     message.type === "result" && !completesTurn
-      ? { ...message, openclaw_interim_result: true }
+      ? {
+          ...message,
+          openclaw_interim_result: true,
+          usage: priorInputResult ? undefined : message.usage,
+        }
       : message;
   if (!turn.events.write(outputMessage)) {
     await once(turn.events, "drain", { signal: turn.controller.signal });
   }
   if (completesTurn) {
-    completeTurn(session, turn);
+    completeTurn(session, turn, failed);
   }
 }
 
@@ -580,7 +577,6 @@ function createSession(capability?: CliBackendLiveSessionCapability): ClaudeCliS
       isIdle: () => !session.closed && !session.currentTurn,
       close: (_reason, error) => closeSession(session, error),
       waitForExit: async () => {
-        // The turn owns launch errors; only unconfirmed startup cleanup blocks replacement.
         const startup = session.transportStartup?.catch((error: unknown) =>
           error instanceof OwnedStdioCleanupError ? Promise.reject(error) : undefined,
         );
@@ -591,6 +587,70 @@ function createSession(capability?: CliBackendLiveSessionCapability): ClaudeCliS
   sessions.set(session.handle, session);
   capability?.register(session.handle);
   return session;
+}
+
+function sessionTransportHandlers(
+  session: ClaudeCliSession,
+): Pick<
+  Parameters<typeof createClaudeCliTransport>[0],
+  "currentContext" | "onMessage" | "onRequest" | "onError"
+> {
+  return {
+    currentContext: () => session.currentTurn?.context,
+    onMessage: (message) => acceptMessage(session, message),
+    onRequest: async (request, signal) => {
+      if (request.subtype === "elicitation") {
+        return () => ({ action: "decline" });
+      }
+      const admittedTurn = activeTurn(session);
+      const response = await handleRequest(session, request, signal);
+      return () => {
+        if (admittedTurn && activeTurn(session) === admittedTurn && !signal.aborted) {
+          return response;
+        }
+        const message = "The OpenClaw run is no longer active.";
+        if (request.subtype === "can_use_tool") {
+          return { behavior: "deny", message, toolUseID: request.tool_use_id };
+        }
+        return request.callback_id === "PreToolUse"
+          ? {
+              hookSpecificOutput: {
+                hookEventName: "PreToolUse",
+                permissionDecision: "deny",
+                permissionDecisionReason: message,
+              },
+            }
+          : {};
+      };
+    },
+    onError: (error) => session.handle.close("abort", error),
+  };
+}
+
+function startSessionTransport(
+  session: ClaudeCliSession,
+  context: ClaudeCliExecuteContext,
+  secretInput?: ClaudeCliSecretInput,
+) {
+  const { args, excludeDynamicSections } = prepareClaudeCliTransportArgs(context);
+  const handlers = sessionTransportHandlers(session);
+  return runInDetachedAsyncContext(() =>
+    createClaudeCliTransport({
+      ...handlers,
+      context,
+      args,
+      secretInput,
+      initialize: {
+        systemPrompt: context.systemPrompt,
+        systemPromptSnapshot: false,
+        excludeDynamicSections,
+        hooks: {
+          UserPromptSubmit: [{ hookCallbackIds: promptHooks.PROMPT_CONTEXT_HOOK_IDS }],
+          PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
+        },
+      },
+    }),
+  );
 }
 
 export async function* executeClaudeCli(
@@ -615,6 +675,7 @@ export async function* executeClaudeCli(
     throw new Error("Claude CLI live session is closed or already handling another turn.");
   }
   clearTimeout(session.idleTimer);
+  session.idleTimer = undefined;
   const inputUuid = randomUUID();
   const turn: ClaudeCliTurn = {
     context,
@@ -628,6 +689,9 @@ export async function* executeClaudeCli(
     promptInputUuid: inputUuid,
     sawTerminalResult: false,
     interrupted: false,
+    promptIds: new Set(),
+    childLaunches: new Map(),
+    childRuns: new Map(),
     foregroundTaskIds: new Set(),
     foregroundBashToolUseIds: new Set(),
     pendingBackgroundTaskIds: new Set(),
@@ -639,85 +703,29 @@ export async function* executeClaudeCli(
   context.abortSignal?.addEventListener("abort", abort, { once: true });
   let startup: Promise<void> | undefined;
   try {
-    // Consume startup records while initialization waits on the same stdout reader.
     startup = (async () => {
       context.abortSignal?.throwIfAborted();
-      // Adopt the process's exact MCP capture before prompt dispatch or native tool callbacks.
       capability?.activate(session.handle);
       let transport = session.transport;
       if (!transport) {
-        const { args, excludeDynamicSections } = prepareClaudeCliTransportArgs(context);
-        session.transportStartup = createClaudeCliTransport({
-          context,
-          args,
-          secretInput,
-          currentContext: () => session.currentTurn?.context,
-          initialize: {
-            // Replace Claude Code's default prompt rather than appending to it, so the
-            // agent does not run under Claude Code's identity and coding-CLI guidance.
-            systemPrompt: context.systemPrompt,
-            // Native snapshots must not override the host's refreshed prompt on resume.
-            systemPromptSnapshot: false,
-            excludeDynamicSections,
-            hooks: {
-              UserPromptSubmit: [{ hookCallbackIds: ["UserPromptSubmit"] }],
-              PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
-            },
-          },
-          onMessage: (message) => acceptMessage(session, message),
-          onRequest: async (request, signal) => {
-            // No interactive MCP elicitation handler is registered; preserve its declined outcome.
-            if (request.subtype === "elicitation") {
-              return () => ({ action: "decline" });
-            }
-            const admittedTurn = activeTurn(session);
-            const response = await handleRequest(session, request, signal);
-            // The transport invokes this synchronously at its final write, after all awaits.
-            return () => {
-              if (admittedTurn && activeTurn(session) === admittedTurn && !signal.aborted) {
-                // Saved turn context leaves here, so it takes the private-input check too.
-                return carriesTurnContext(request, response) && !privateInputHolds(admittedTurn)
-                  ? {}
-                  : response;
-              }
-              const message = "The OpenClaw run is no longer active.";
-              if (request.subtype === "can_use_tool") {
-                return { behavior: "deny", message, toolUseID: request.tool_use_id };
-              }
-              return request.callback_id === "PreToolUse"
-                ? {
-                    hookSpecificOutput: {
-                      hookEventName: "PreToolUse",
-                      permissionDecision: "deny",
-                      permissionDecisionReason: message,
-                    },
-                  }
-                : {};
-            };
-          },
-          onError: (error) => session.handle.close("abort", error),
-        }).then((created) => {
-          session.transport = created;
-          if (session.closed) {
-            created.close();
-          }
-          return created;
-        });
+        session.transportStartup = startSessionTransport(session, context, secretInput);
         transport = await session.transportStartup;
+        session.transportStartup = undefined;
+        session.transport = transport;
         if (session.closed) {
+          transport.close();
           throw turn.error ?? new Error("Claude CLI closed during startup.");
         }
         await transport.initialize();
       }
       await context.prepareCredentialUse?.();
       context.assertCurrent?.();
-      context.assertPrivateInputCurrent?.();
       if (session.closed || session.currentTurn !== turn) {
         throw turn.error ?? new Error("Claude CLI closed before its prompt was accepted.");
       }
       context.registerTurnStatus?.(createClaudeTurnStatus(context, session, turn));
       context.registerTurnInterrupt?.({
-        async interrupt() {
+        async interrupt(reason) {
           context.assertCurrent?.();
           if (session.currentTurn !== turn && turn.sawTerminalResult) {
             return;
@@ -726,16 +734,23 @@ export async function* executeClaudeCli(
             throw new Error("The Claude CLI turn is no longer active.");
           }
           turn.interrupted = true;
-          // The host requests this only after a consumed yield or final source-reply result.
-          // Native interrupt would persist a false user stop in the resumable transcript.
+          const sourceReply = reason === "source_reply";
+          const usage = sourceReply
+            ? await transport.drainReplyUsage(async (frame) => {
+                if (!turn.events.write(frame)) {
+                  await once(turn.events, "drain", { signal: turn.controller.signal });
+                }
+              })
+            : undefined;
+          turn.controller.signal.throwIfAborted();
           turn.sawTerminalResult = true;
-          // Native output owns the session ID; the input ID may still name a fork's parent.
           if (
             !turn.events.write({
               type: "result",
               subtype: "success",
               is_error: false,
               result: "",
+              ...(sourceReply ? { usage, openclaw_source_reply: true } : {}),
             })
           ) {
             await once(turn.events, "drain", { signal: turn.controller.signal });
@@ -746,15 +761,41 @@ export async function* executeClaudeCli(
         },
       });
       const hostGenerated = context.promptOrigin === "host";
-      await transport.send(createUserInput(context, context.prompt, turn.inputUuid, hostGenerated));
+      const images = context.images ?? context.promptContext?.forkInputImages;
+      await transport.send(
+        createClaudeUserInput({
+          text: context.prompt,
+          uuid: turn.inputUuid,
+          hostGenerated,
+          images,
+          sessionId: context.sessionId,
+        }),
+      );
       context.registerMessageInjection?.({
         isAvailable: () => canInjectInput(session, turn),
+        acceptsImages: true,
         queueMessage: (text, withCurrent, options) =>
           injectInput(session, turn, text, withCurrent, options),
       });
     })().catch((error: unknown) => session.handle.close("abort", error));
     for await (const record of turn.events) {
-      yield record;
+      if (record.type !== "result") {
+        yield record;
+        continue;
+      }
+      const runs = Array.from(turn.childRuns.values(), (r) =>
+        r.completed && r.promptId ? [r.agentId, r.promptId] : null,
+      );
+      if (turn.childLaunches.size) {
+        runs.push(null);
+      }
+      yield {
+        ...record,
+        openclaw_child_runs:
+          !record.openclaw_interim_result && runs.length
+            ? { session_id: session.nativeSessionId, runs }
+            : undefined,
+      };
     }
     await startup;
     if (turn.error) {
@@ -769,7 +810,6 @@ export async function* executeClaudeCli(
   } finally {
     turn.controller.abort();
     context.abortSignal?.removeEventListener("abort", abort);
-    // Iterator.return() is cancellation too; a partially consumed turn cannot stay warm.
     if (session.currentTurn === turn) {
       session.handle.close("abort");
     }

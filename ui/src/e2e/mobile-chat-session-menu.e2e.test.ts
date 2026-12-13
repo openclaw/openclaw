@@ -317,7 +317,6 @@ suite.define(() => {
           await expect.poll(() => page.locator(".chat-split-view__cell").count()).toBe(1);
           expect(await retiringElement!.evaluate((element) => element.isConnected)).toBe(false);
           sharingModule.release();
-          // Observe the already-requested native import settling after its header was retired.
           await page.evaluate(`import(${JSON.stringify(moduleUrl)}).then(() => undefined)`);
           expect(await sharing.isVisible()).toBe(false);
           expect(errors).toEqual([]);
@@ -344,7 +343,6 @@ suite.define(() => {
             new URL(controlUiSessionUrl(suite.server.baseUrl, sessionKey)).pathname,
           );
           expect(await sharing.isVisible()).toBe(false);
-          // Full-document recovery preserves the session route; the operator reopens the sheet.
           await page.getByRole("button", { name: "People", exact: true }).click();
           await host.getByRole("button", { name: /^Sharing options/ }).click();
         }

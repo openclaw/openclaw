@@ -55,9 +55,12 @@ export type TemplateDiagnostic = {
   phase: "parse" | "schema" | "policy" | "plan" | "mutation";
   path: string;
   message: string;
+  allowlistPluginId?: string;
+  mcpServerName?: string;
 };
 
 export type TemplateOpenClawAgentSettings = {
+  model?: string;
   groupChat?: {
     mentionPatterns?: string[];
   };

@@ -9,6 +9,7 @@ openclaw-chat-details[mobile] {
   display: contents;
 }
 
+openclaw-chat-details[hidden],
 .chat-details-toggle[hidden],
 .chat-gutter-header[hidden],
 .chat-details[hidden] {
@@ -17,7 +18,6 @@ openclaw-chat-details[mobile] {
 
 .chat-pane__header-trailing > openclaw-chat-details {
   flex: none;
-  /* Pane activation reveals actions without moving this click target. */
   order: 1;
 }
 
@@ -78,7 +78,6 @@ openclaw-chat-details[mobile] {
   overflow-wrap: anywhere;
 }
 
-/* Overlay and docked Details share the popover surface and entrance motion. */
 .chat-details[data-desktop] {
   --details-surface: var(--popover);
   inset: auto;
@@ -100,7 +99,13 @@ openclaw-chat-details[mobile] {
   z-index: 2;
 }
 
+.chat-details[data-desktop][data-awaiting-content] {
+  visibility: hidden;
+  opacity: 0;
+}
+
 .chat-details[data-desktop][data-open] {
+  anchor-name: --chat-pr-details, --openclaw-chat-details;
   transform: translateX(0);
 }
 
@@ -336,7 +341,6 @@ openclaw-chat-details[mobile] {
   margin: 0;
   padding: 0;
 }
-/* Avatar beside two lines: name and elapsed, then live activity and plan steps. */
 .chat-details .chat-subagent-activity__row,
 .chat-details__process {
   display: grid;
@@ -418,7 +422,6 @@ openclaw-chat-details[mobile] {
   background: var(--danger);
 }
 
-/* Background work headings keep observed counts and their bar visible while collapsed. */
 .chat-details__caption--tally {
   flex-wrap: wrap;
   row-gap: 6px;
@@ -544,36 +547,8 @@ button.chat-details__process:is(:hover, :focus-visible) {
   flex: 1;
   min-width: 0;
 }
-.chat-details .chat-pr__link--static .chat-pr__identity {
-  display: grid;
-  gap: 2px;
-}
-.chat-details .chat-pr__repo {
-  overflow: hidden;
-  text-overflow: clip;
-  white-space: nowrap;
-  font-size: 12px;
-  font-weight: 500;
-  flex: 1;
-  min-width: 0;
-}
-.chat-details .chat-pr__number {
-  font-size: 11px;
-  color: var(--muted);
-}
-.chat-details .chat-pr__meta {
-  flex: none;
-  flex-wrap: wrap;
-  justify-content: end;
-  gap: 4px;
-  max-width: 160px;
-}
 .chat-details .chat-pr__diff {
   display: inline-flex;
-  font-size: 10px;
-}
-.chat-details .chat-pr__state {
-  color: var(--muted);
   font-size: 10px;
 }
 .chat-details__changes {
@@ -619,40 +594,6 @@ button.chat-details__process:is(:hover, :focus-visible) {
 .chat-details .chat-pr--compact .chat-pr__link:hover {
   text-decoration: underline;
 }
-.chat-details .chat-pr--compact .chat-pr__meta {
-  max-width: none;
-  justify-content: start;
-  gap: 5px;
-}
-.chat-details .chat-pr--compact .chat-pr__diff {
-  order: 1;
-  margin-inline-start: auto;
-  white-space: nowrap;
-}
-.chat-details .chat-pr__checks-pill {
-  gap: 3px;
-  min-height: 22px;
-  padding: 2px 5px;
-  border: 0;
-  border-radius: 5px;
-  background: color-mix(in srgb, currentColor 8%, transparent);
-  font-size: 10px;
-}
-.chat-details .chat-pr__dismiss {
-  width: 18px;
-  padding: 2px;
-  opacity: 0;
-}
-.chat-details .chat-pr:hover .chat-pr__dismiss,
-.chat-details .chat-pr:focus-within .chat-pr__dismiss {
-  opacity: 1;
-}
-@media (hover: none) {
-  .chat-details .chat-pr__dismiss {
-    opacity: 1;
-  }
-}
-
 .chat-details__badge {
   color: var(--muted);
   font-size: 10px;
@@ -816,7 +757,6 @@ button.chat-details__process:is(:hover, :focus-visible) {
   color: var(--muted);
 }
 
-/* Loading hints stay subordinate to the conversation, in both Details hosts. */
 .chat-details .skeleton::after,
 .chat-mobile-host__details .skeleton::after {
   opacity: 0.25;

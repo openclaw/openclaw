@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import {
@@ -95,7 +95,8 @@ function admitted<T>(operation: (owner: SqliteWorkerOperationContext) => T) {
   try {
     return { owner, window: withSqliteWorkerOperationAdmission(owner, () => operation(owner)) };
   } finally {
-    admission.finish();
+    const finishing = admission.finish();
+    onTestFinished(() => finishing);
   }
 }
 
@@ -524,9 +525,6 @@ describe("SQLite trajectory runtime store", () => {
 });
 
 describe("SQLite trajectory runtime reader byte and count budgets", () => {
-  // OCTET_LENGTH measures the database encoding, so a UTF-16 store would otherwise
-  // reject an ASCII transcript near half the documented UTF-8 cap and undercount
-  // CJK-heavy text. Admission must measure the UTF-8 byte budget across encodings.
   it.each(
     ["UTF-8", "UTF-16le", "UTF-16be"].flatMap((encoding) => [
       { encoding, payload: "a".repeat(2000), label: "ascii" },
@@ -569,7 +567,6 @@ describe("SQLite trajectory runtime reader snapshot consistency", () => {
     let injected = false;
     const prepareSpy = vi.spyOn(native, "prepare").mockImplementation((sql) => {
       const statement = prepare(sql);
-      // Inject after the budget aggregate, before the payload SELECT iterates rows.
       if (!injected && sql.includes(`"seq", "event_json"`)) {
         insertLegacyEvent(writerDb, competingEvent, 2);
         injected = true;

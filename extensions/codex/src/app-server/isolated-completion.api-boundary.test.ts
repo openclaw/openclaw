@@ -17,8 +17,6 @@ import * as shared from "./shared-client.js";
 import { createClientHarness, stubCodexInferenceTransportEnv } from "./test-support.js";
 
 const transport = vi.hoisted(() => ({ fetch: vi.fn(), bodies: [] as unknown[] }));
-// Only provider HTTP is replaced. The completion, auth handoff, app-server
-// protocol, ephemeral thread and authenticated loopback relay are real owners.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (original) => {
   const actual = await original<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
   return { ...actual, fetchWithSsrFGuard: transport.fetch };
@@ -207,6 +205,7 @@ it.each(["api-key", "siwc"] as const)(
     params.authorization.plan.selectedAuthMode = "oauth";
     params.authorization.plan.selectedAuthFlow = "chatgpt-token-sharing";
     if (mode === "api-key") {
+      params.thinkLevel = "off";
       params.streamParams = { maxTokens: 37, temperature: 0 };
       params.authorization = {
         owner: "host",
@@ -215,6 +214,7 @@ it.each(["api-key", "siwc"] as const)(
           id: "gpt-5.4",
           api: "openai-responses",
           baseUrl: endpoint,
+          compat: { supportedReasoningEfforts: ["none", "low"] },
         } as Extract<IsolatedParams["authorization"], { owner: "host" }>["model"],
         auth: { mode: "api-key", apiKey: "synthetic-selected-key", profileId, source: "profile" },
       };
@@ -261,7 +261,9 @@ it.each(["api-key", "siwc"] as const)(
         ...(mode === "api-key" ? { max_output_tokens: 37, temperature: 0 } : {}),
       });
       expect(body).not.toHaveProperty("previous_response_id");
-      expect(calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
+      const turns = calls.filter((call) => call.method === "turn/start");
+      expect(turns).toHaveLength(1);
+      expect(turns[0]!.params?.effort).toBe(mode === "api-key" ? "none" : "low");
       expect(refresh).toHaveBeenCalledTimes(mode === "siwc" ? 1 : 0);
     } finally {
       await h.client.closeAndWait();

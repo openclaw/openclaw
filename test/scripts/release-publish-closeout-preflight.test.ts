@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { formatContributionRecordProvenance } from "../../scripts/render-github-release-notes.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureGit, expectGate } from "./release-publish.test-support.js";
@@ -157,6 +158,59 @@ it("reports pending main reconciliation without making it a publication prerequi
   expect(result).not.toContainEqual(expect.objectContaining({ status: "FAIL" }));
 });
 
+it("admits the shipped notes and leaves publisher-note drift for main closeout", () => {
+  const shipped = "## 2026.9.5\n\n- Shipped notes.";
+  const { dir, sha } = sourceFixture(shipped + "\n", "2026.9.5");
+  const git = fixtureGit(dir, "Test", "test@example.invalid");
+  const provenance = formatContributionRecordProvenance({
+    base: "v2026.9.4",
+    target: sha,
+    inRangePullRequests: 1,
+    retainedSeedOnlyPullRequests: 0,
+    uniquePullRequests: 1,
+  });
+  const body = [
+    "## 2026.9.5",
+    "### Fixes\n\n- Refreshed notes.",
+    "### Complete contribution record",
+    provenance,
+    "#### Pull requests\n\n- **PR #123** Fix.",
+  ].join("\n\n");
+  writeFileSync(join(dir, "CHANGELOG.md"), body + "\n");
+  git("commit", "-qam", "publisher notes");
+  const toolingSha = git("rev-parse", "HEAD");
+  const result = evaluate(
+    { dir, sha, toolingSha },
+    `await (async () => {
+      const readRelease = (body) => (args) => {
+        const endpoint = args[1];
+        if (endpoint.includes('/releases/tags/')) return JSON.stringify({
+          id: 7, tag_name: input.tag, draft: false, prerelease: false,
+          html_url: "https://github.com/openclaw/openclaw/releases/tag/v2026.9.5", target_commitish: input.sourceSha,
+          body, assets: [{name: 'openclaw-2026.9.5-dependency-evidence.zip'}],
+        });
+        if (endpoint.endsWith('git/ref/heads/main')) return JSON.stringify({object:{sha:input.toolingSha}});
+        if (endpoint.endsWith('RELEASE_ROLLBACK_DRILL_ID')) return JSON.stringify({value:'fixture-drill'});
+        if (endpoint.endsWith('RELEASE_ROLLBACK_DRILL_DATE')) return JSON.stringify({value:new Date().toISOString().slice(0,10)});
+        throw new Error('Unexpected read ' + endpoint);
+      };
+      const toolingRoot = process.cwd();
+      const runGh = readRelease(${JSON.stringify(shipped)});
+      return {
+        shipped: await admit({runGh, toolingRoot}),
+        overwritten: await admit({runGh: readRelease(${JSON.stringify(body)}), toolingRoot}),
+        closeout: inspectStableCloseoutPreflight({...closeoutInput, runGh, toolingRoot}),
+      };
+    })()`,
+  );
+  expect(result.overwritten).toMatchObject({
+    admitted: false,
+    message: expect.stringContaining("noncanonical postpublish evidence"),
+  });
+  expect(result.shipped.admitted, result.shipped.message).toBe(true);
+  expectGate(result.closeout, { id: "stable-closeout.main-source", status: "WARN" });
+});
+
 it("validates frozen release notes before looking up the release page", () => {
   const fixture = sourceFixture(`## 2026.9.5\n\n${"oversized release notes ".repeat(6_000)}`);
   const result = evaluate(
@@ -183,7 +237,7 @@ it.each([
       latest,
     );
     const body =
-      "This is a gateway-only `extended-stable` release, published from a retired maintenance line by explicit maintainer decision. This release is OpenClaw from the end of September 2026, plus critical security updates, reliability and performance fixes, and features like new model support. The latest version of OpenClaw at the time of this release is [2026.11.5](https://github.com/openclaw/openclaw/releases#release-v2026.11.5)\n\n## 2026.9.37\n\n### Fixes\n\n- Correct release behavior.";
+      "This is a gateway-only `extended-stable` release, published from a retired maintenance line by explicit maintainer decision. This release is OpenClaw from the end of September 2026, plus critical security updates, reliability and performance fixes, and features like new model support. The latest version of OpenClaw at the time of this release is [2026.10.9](https://github.com/openclaw/openclaw/releases#release-v2026.10.9)\n\n## 2026.9.37\n\n### Fixes\n\n- Correct release behavior.";
     const result = evaluate(
       fixture,
       [
@@ -192,6 +246,9 @@ it.each([
         "return admit({tag:'v2026.9.37', retiredLineReason:" +
           JSON.stringify(reason) +
           ", runGh(args) {",
+        "if (args[1].endsWith('/releases/latest')) { if (" +
+          publicPage +
+          ") throw new Error('Public readback must not follow moving Latest'); return JSON.stringify({tag_name:'v2026.10.9'}); }",
         "if (args[1].includes('/releases/tags/')) {",
         "if (!" + publicPage + ") throw new Error('HTTP 404: Not Found');",
         "return JSON.stringify({id:1, tag_name:'v2026.9.37', draft:false, prerelease:false, html_url:'https://github.com/openclaw/openclaw/releases/tag/v2026.9.37', target_commitish:input.sourceSha, body:" +

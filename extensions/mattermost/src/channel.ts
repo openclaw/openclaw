@@ -327,8 +327,6 @@ const mattermostMessageActions: ChannelMessageActionAdapter = {
     }
 
     const remove = params.remove === true;
-    // The runner preserves the caller's spelling in `target` and puts the
-    // directory-resolved provider destination in `to` before dispatch.
     const authorizedTarget = normalizeOptionalString(params.to);
     const runtime = await loadMattermostChannelRuntime();
     const mutateReaction = remove
@@ -404,6 +402,7 @@ async function sendMattermostContent(
     cfg: ctx.cfg,
     accountId: ctx.accountId ?? undefined,
     mediaUrl: content.mediaUrl,
+    mediaAccess: ctx.mediaAccess,
     mediaLocalRoots: ctx.mediaLocalRoots ?? ctx.mediaAccess?.localRoots,
     mediaReadFile: ctx.mediaReadFile ?? ctx.mediaAccess?.readFile,
     ...(ctx.mediaAccess?.workspaceDir ? { workspaceDir: ctx.mediaAccess.workspaceDir } : {}),
@@ -749,8 +748,6 @@ export const mattermostPlugin: ChannelPlugin<ResolvedMattermostAccount> = create
     },
     resolveReplyTransport: ({ threadId, replyToId, replyToIsExplicit, replyDelivery }) => {
       const ambientThreadId = threadId != null ? String(threadId) : undefined;
-      // Direct chats stay flat when their effective mode is off. Opted-in DMs
-      // preserve the thread root for routed replies and message-tool follow-ups.
       const isFlatDirect =
         replyDelivery?.chatType === "direct" && replyDelivery.replyToMode === "off";
       const resolvedThreadId = isFlatDirect
@@ -769,4 +766,3 @@ export const mattermostPlugin: ChannelPlugin<ResolvedMattermostAccount> = create
   security: mattermostSecurityAdapter,
   outbound: mattermostOutbound,
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,19 +1,3 @@
-/**
- * Resident selection owner benchmark; no Gateway/transport or authorization claim.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-list-partition-measure.ts \
- *   --source src/gateway/session-utils-list.ts --iterations 2500 --mode timing --churn 1
- * Repeat with --mode allocation in a fresh process. A baseline source copy must sit
- * beside session-utils-list.ts so its relative imports retain the same dependency closure.
- * When ordering helpers differ, also copy the baseline session-list-order.ts beside it
- * and point the baseline list import at that copy; never measure baseline with candidate helpers.
- * Run counterbalanced baseline/candidate processes on the approved benchmark host.
- * Acceptance: identical full-selection oracle and digests, page-bounded retained
- * candidate reads, and lower CPU/allocation without a reproducible adverse sibling.
- * --case sidebar,archived,agent,search selects filter shapes; --cold refilters all
- * partitions on each call. Run each shape with --sessions 1000, 5000, and 25000.
- * Cold construction precedes measurement; --churn replaces N rows before each call.
- * Allocation sampling includes collected objects but excludes TypedArray backing stores.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -38,6 +22,7 @@ import { readSessionListSelectionFacts } from "../../src/gateway/session-list-ta
 import { identity, type SelectionRow } from "../../src/gateway/session-row-projection-record.js";
 import { createSessionRowSelection } from "../../src/gateway/session-row-selection.js";
 import { buildSessionListRowMetadataContext } from "../../src/gateway/session-utils-projection.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -225,12 +210,7 @@ for (const [name, query] of cases.filter(
   const collections: PerformanceEntry[] = [];
   const observer = new PerformanceObserver((list) => collections.push(...list.getEntries()));
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   } else {
     observer.observe({ entryTypes: ["gc"] });
   }

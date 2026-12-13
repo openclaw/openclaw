@@ -5,6 +5,7 @@ import Network
 public final class GatewayDiscoveryBrowserSession {
     private var browsers: [String: NWBrowser] = [:]
     private var states: [String: NWBrowser.State] = [:]
+    private let browserQueue = DispatchQueue(label: "ai.openclaw.discovery.control", qos: .userInitiated)
 
     public init() {}
 
@@ -38,14 +39,19 @@ public final class GatewayDiscoveryBrowserSession {
                     onResults(domain, results)
                 }
             }
-            browser.start(queue: DispatchQueue(label: "\(queueLabelPrefix).\(domain)"))
+            let callbackQueue = DispatchQueue(label: "\(queueLabelPrefix).\(domain)")
             self.browsers[domain] = browser
+            self.browserQueue.async {
+                browser.start(queue: callbackQueue)
+            }
         }
     }
 
     public func stop() {
         for browser in self.browsers.values {
-            browser.cancel()
+            self.browserQueue.async {
+                browser.cancel()
+            }
         }
         self.browsers = [:]
         self.states = [:]

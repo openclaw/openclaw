@@ -8,7 +8,7 @@ if (codexAppServerTestPattern.test(expect.getState().testPath?.replaceAll("\\", 
   await import("../src/test-utils/prepare-compiled-subprocesses.js");
 }
 
-const testEnv = installSharedTestSetup({ loadProfileEnv: false });
+const testEnv = await installSharedTestSetup({ loadProfileEnv: false });
 let restoreUpstreamLinks: (() => void) | undefined;
 
 beforeEach(async (context) => {

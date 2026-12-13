@@ -28,8 +28,9 @@ import {
   releaseOpenClawAgentDatabaseLease,
 } from "./openclaw-agent-db-lease.js";
 import { closeCachedOpenClawAgentDatabase } from "./openclaw-agent-db-lifecycle.js";
+import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
 import { openOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";
-import * as schema from "./openclaw-agent-db-schema.js";
+import * as schema from "./openclaw-agent-db-schema-admission.js";
 import {
   closeOpenClawAgentDatabaseByPath,
   closeOpenClawAgentDatabasesAsync,
@@ -103,6 +104,10 @@ it.each([false, true])("defers seal-less Doctor reopens (pinned WAL: %s)", async
         reader.prepare("SELECT * FROM auth_profile_state").all();
         first.db.exec("INSERT INTO auth_profile_state VALUES ('pinned', '{}', 1)");
       }
+      const walBytes = pinned ? fs.statSync(`${first.path}-wal`).size : undefined;
+      if (pinned) {
+        expect(walBytes).toBeGreaterThan(0);
+      }
       closeCachedOpenClawAgentDatabase(first);
       expect(readSqliteDatabaseCleanClose(first.path)).toBe(false);
       expect(readSqliteDatabaseIntegrityVerification(first.path)).toBeUndefined();
@@ -119,7 +124,15 @@ it.each([false, true])("defers seal-less Doctor reopens (pinned WAL: %s)", async
       expect(diagnostics.every((record) => record.integrityCheckSyncMs === undefined)).toBe(true);
       expect(logger.info).toHaveBeenCalledWith(
         `agent database clean-close receipt: ${pinned ? "checkpoint-incomplete" : "verification-missing"}; agent=doctor`,
-        expect.anything(),
+        pinned
+          ? expect.objectContaining({
+              checkpoint: expect.objectContaining({
+                alreadyClosed: false,
+                pathCurrent: true,
+                walBytes,
+              }),
+            })
+          : expect.anything(),
       );
     });
   } finally {
@@ -174,7 +187,6 @@ it.each([
     }
     previous.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   }
-  // Model a clean prior-build close whose canonical catalog predates the indexes.
   expect(
     writeSqliteCleanCloseSeal(
       original.path,
@@ -330,7 +342,6 @@ it.each([
   const file = fs.statSync(first.path, { bigint: true });
   const seal = readSqliteCleanCloseSeal(first.path, file)!;
   expect(seal).toBeDefined();
-  // Drop process custody so admission must consume the on-disk restart proof.
   retireSqliteDatabaseAdmissionForPath(first.path);
   if (outcome === "no-proof") {
     fs.unlinkSync(`${first.path}.seal`);
@@ -555,7 +566,6 @@ it("explicit full maintenance refuses an orphan allocated page before admission"
     const version = Number(database.prepare("PRAGMA schema_version").get()?.schema_version);
     database.exec(`PRAGMA writable_schema = OFF; PRAGMA schema_version = ${version + 1};`);
 
-    // Every table can be sound while global page ownership is corrupt.
     const tables = database.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
     for (const table of [{ name: "sqlite_schema" }, ...tables]) {
       const name = String(table.name).replaceAll("'", "''");
@@ -623,10 +633,8 @@ it("rechecks the media version guard after a validated handle is replaced by a p
   const { DatabaseSync } = sqlite.requireNodeSqlite();
   const downgraded = new DatabaseSync(databasePath);
   try {
-    downgraded.exec(`
-      PRAGMA user_version = 0;
-      UPDATE schema_meta SET schema_version = 0 WHERE meta_key = 'primary';
-    `);
+    downgraded.exec("PRAGMA user_version = 0");
+    persistAgentSchemaMetadata(downgraded, "worker-1", 0);
   } finally {
     downgraded.close();
   }
@@ -693,7 +701,6 @@ it("adopts the released quarantine schema without changing its rows or version",
   fs.mkdirSync(path.dirname(storePath), { recursive: true });
   const previous = sqlite.openNodeSqliteDatabase(storePath);
   try {
-    // The quarantine schema shipped in v2026.9.5 has no integrity-receipt table.
     previous.exec(`
       CREATE TABLE quarantined_databases (
         path TEXT NOT NULL PRIMARY KEY,

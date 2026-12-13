@@ -15,6 +15,10 @@ import {
 import { nativeTypeScriptToolchainFiles } from "./native-typescript-toolchain.mts";
 import { resolveInstalledNativeTypeScriptCompiler } from "./native-typescript.mts";
 import { isRecord } from "./record-shared.mjs";
+import {
+  TSDOWN_MAX_OLD_SPACE_MB_ENV,
+  tsdownBudgetAdmitsParallelNativeWork,
+} from "./tsdown-heap-budget.mts";
 
 export type NativeDeclaration = {
   code: string;
@@ -54,17 +58,11 @@ function resolveTypeScriptPackage(compilerRoot: string) {
   }
 }
 
-/**
- * Pair a compiler root's executable with that package's own API client; the
- * client and server speak one release's protocol and filesystem contract.
- */
 async function resolveNativeCompiler(compilerRoot: string | undefined): Promise<NativeCompiler> {
   const packageJson = compilerRoot && resolveTypeScriptPackage(compilerRoot);
   if (compilerRoot && packageJson) {
     const manifest: unknown = JSON.parse(fs.readFileSync(packageJson, "utf8"));
     const exports = isRecord(manifest) && isRecord(manifest.exports) ? manifest.exports : {};
-    // Resolve like Node's ESM loader so a linked package keeps one module instance;
-    // filesystem sentinels are identity-checked by the client that loaded them.
     const load = (entry: unknown) => {
       if (typeof entry !== "string") {
         return undefined;
@@ -74,7 +72,6 @@ async function resolveNativeCompiler(compilerRoot: string | undefined): Promise<
       ).href;
       return import(compilerModuleUrl);
     };
-    // TypeScript 7 previews before 2026-10 published the API under unstable/.
     const entry = exports["./async"] ?? exports["./unstable/async"];
     if (typeof entry === "string") {
       const module: NativeApiModule = await load(entry);
@@ -92,8 +89,6 @@ async function resolveNativeCompiler(compilerRoot: string | undefined): Promise<
       throw new Error(`Unsupported native TypeScript API export: ${packageJson}`);
     }
   }
-  // Roots without TypeScript or with TypeScript 6 predate the native API; they keep
-  // the installed compiler.
   const [module, fsModule] = await Promise.all([
     import("typescript/async"),
     import("typescript/fs"),
@@ -105,7 +100,6 @@ async function resolveNativeCompiler(compilerRoot: string | undefined): Promise<
   };
 }
 
-/** Compile behind one filesystem boundary; callers publish only successful results. */
 export async function compileNativeProject({
   cwd,
   configFile,
@@ -116,8 +110,6 @@ export async function compileNativeProject({
   assertInput,
   emit = true,
 }: NativeCompilationOptions) {
-  // Build/lint callers require a checkout boundary. SDK revision rendering
-  // intentionally uses its installed compiler and linked dependency snapshots.
   const boundary = assertInput ? createDeclarationInputBoundary(cwd) : undefined;
   const root = boundary?.root ?? path.resolve(cwd);
   const admit = (file: string) => {
@@ -132,18 +124,14 @@ export async function compileNativeProject({
   let view: ReturnType<typeof createDeclarationFileSystem> | undefined;
   try {
     const compiler = await resolveNativeCompiler(compilerRoot);
-    // The toolchain owner admits the normalized path while Windows launches
-    // retain the native executable's extended-length spelling.
     const binary = compiler.executable;
     const compilerPackage = admit(compiler.packageJson);
     nativeTypeScriptToolchainFiles(compilerPackage, admit);
-    // Keep the private config beside its source so relative overrides, inherited
-    // paths and ${configDir} retain the compiler's own interpretation.
     const config = path.join(path.dirname(admittedConfig), `${path.basename(stage)}.tsconfig.json`);
     const virtualFiles = new Map([
       [config, JSON.stringify({ extends: admittedConfig, compilerOptions })],
     ]);
-    view = createDeclarationFileSystem(root, assertInput ? admit : undefined, virtualFiles);
+    view = createDeclarationFileSystem(root, assertInput, virtualFiles);
     const manifestFile = admit(path.join(root, "package.json"));
     const manifestText = view.filesystem.readFile(manifestFile);
     view.assertValid();
@@ -159,7 +147,6 @@ export async function compileNativeProject({
     api = new compiler.module.API({
       cwd: root,
       tsserverPath: binary,
-      // Earlier clients forward only the callbacks they know and ignore stat.
       fs:
         compiler.fakeStat === undefined
           ? view.filesystem
@@ -198,11 +185,8 @@ export async function compileNativeProject({
           declaration: true,
           emitDeclarationOnly: emit,
           noEmit: !emit,
-          // Validate the requested diagnostics below, then use the in-memory
-          // emit result for declaration errors without a second preflight.
           noEmitOnError: false,
           noCheck: false,
-          // Parallel emit can give shared inferred properties different readonly modifiers.
           ...(emit ? { singleThreaded: true } : {}),
         },
       }),
@@ -282,14 +266,11 @@ export async function compileNativeProject({
   }
 }
 
-/**
- * Emit declarations in one compiler command-line pass. The compiler reads the checkout
- * directly, which is several times faster than routing each read through the API
- * filesystem callbacks, and it may check and emit in parallel: repeated parallel emits
- * are byte-identical. Inputs come from --listFiles and must stay inside the checkout.
- * Failed resolution probes are not reported; callers key caches on the namespace
- * topology and every manifest and tsconfig instead.
- */
+function hostAdmitsParallelEmit() {
+  const budgetMb = Number(process.env[TSDOWN_MAX_OLD_SPACE_MB_ENV]);
+  return Number.isSafeInteger(budgetMb) && tsdownBudgetAdmitsParallelNativeWork(budgetMb);
+}
+
 async function compileDeclarationsWithCompilerCli({
   cwd,
   configFile,
@@ -305,7 +286,6 @@ async function compileDeclarationsWithCompilerCli({
     return assertInput ? assertInput(accepted) : accepted;
   };
   const config = admit(configFile);
-  // Inherited configs can change emit; admit the whole extends chain, as the API path did.
   readNativeTypeScriptConfig({ cwd: root, configFileName: config, assertInput: admit });
   const artifacts = admit(path.join(root, ".artifacts"));
   fs.mkdirSync(artifacts, { recursive: true });
@@ -324,7 +304,6 @@ async function compileDeclarationsWithCompilerCli({
             resolve({ failure: error ?? undefined, output: `${stdout}${stderr}` }),
         );
       });
-    // Ambient declarations the config includes stay in the program, as with the API path.
     const configured = await run(["--showConfig", "-p", config]);
     if (configured.failure) {
       throw new Error(configured.output.trim() || configured.failure.message);
@@ -332,7 +311,6 @@ async function compileDeclarationsWithCompilerCli({
     const shown: { files?: string[]; compilerOptions?: { typeRoots?: string[] } } = JSON.parse(
       configured.output,
     );
-    // Default type roots climb past the checkout; keep only the ones inside it.
     const typeRoots = [];
     for (let directory = path.dirname(config); ; directory = path.dirname(directory)) {
       typeRoots.push(path.join(directory, "node_modules/@types"));
@@ -344,8 +322,6 @@ async function compileDeclarationsWithCompilerCli({
       .filter((file) => /\.d\.[cm]?ts$/u.test(file))
       .map((file) => admit(path.resolve(path.dirname(config), file)));
     const output = path.join(stage, "out");
-    // Beside its base so default type roots, relative overrides and ${configDir} keep the
-    // compiler's own interpretation. It exists only for this compile.
     leaf = path.join(path.dirname(config), `${path.basename(stage)}.tsconfig.json`);
     fs.writeFileSync(
       leaf,
@@ -368,28 +344,28 @@ async function compileDeclarationsWithCompilerCli({
           noCheck: false,
           incremental: false,
           composite: false,
-          // Parallel emit can give shared inferred properties different readonly modifiers.
-          // Stable type ordering removes that race: parallel emits are byte-identical.
-          ...(compilerOptions?.stableTypeOrdering === true ? {} : { singleThreaded: true }),
+          ...(compilerOptions?.stableTypeOrdering === true && hostAdmitsParallelEmit()
+            ? {}
+            : { singleThreaded: true }),
         },
       }),
     );
     const compiled = await run(["-p", leaf, "--listFiles"]);
-    // --listFiles prints one absolute path per line after any diagnostics; a checkout
-    // path may itself contain a line break. Admit read files before reporting errors so
-    // an escaped input fails as an escape, not as the type error it causes.
-    const separator = root.includes("\n")
-      ? new RegExp(`\\r?\\n(?=${root.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, "\\$&")})`, "u")
-      : /\r?\n/u;
-    const lines = compiled.output.replace(/\r?\n$/u, "").split(separator);
+    const lines = compiled.output.replace(/\r?\n$/u, "").split(/\r?\n/u);
     const read = lines.filter((line) => path.isAbsolute(line) && fs.existsSync(line));
+    const outside = read.some((file) => {
+      const relative = path.relative(root, boundary.resolve(file));
+      return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+    });
+    if (outside) {
+      return undefined;
+    }
     const inputs = [...new Set(read.map((file) => admit(file)))].toSorted();
     if (compiled.failure) {
       const diagnostics = lines.filter((line) => !read.includes(line)).join("\n");
       throw new Error(diagnostics.trim() || compiled.failure.message);
     }
     const outputFiles = new Map<string, { text: string }>();
-    // The compiler creates the output directory only when it emits a declaration.
     const emitted = fs.existsSync(output) ? listDirectoryTreeStrictSync(output) : [];
     for (const { relativePath, dirent } of emitted) {
       if (dirent.isFile() && /\.d\.[cm]?ts(?:\.map)?$/u.test(dirent.name)) {
@@ -406,7 +382,6 @@ async function compileDeclarationsWithCompilerCli({
   }
 }
 
-/** Adapt the compiler's declarations to tsdown source ownership. */
 export async function emitNativeDeclarations(
   options: Omit<NativeCompilationOptions, "roots" | "emit"> & { roots: string[] },
 ) {
@@ -414,19 +389,20 @@ export async function emitNativeDeclarations(
   if (!options.roots.length) {
     return { inputs: [], declarations };
   }
-  // API baselines check only declaration diagnostics, sometimes with a historical
-  // compiler; the command line reports every diagnostic, so they keep the API path.
+  const root = fs.realpathSync.native(options.cwd);
+  const api = (assertInput = options.assertInput) =>
+    compileNativeProject({
+      ...options,
+      assertInput,
+      compilerOptions: { ...options.compilerOptions, rootDir: root, declarationMap: true },
+    });
+  const bounded = () => api(options.assertInput ?? ((file) => file));
   const compilation =
     options.diagnostics === "declarations"
-      ? await compileNativeProject({
-          ...options,
-          compilerOptions: {
-            ...options.compilerOptions,
-            rootDir: fs.realpathSync.native(options.cwd),
-            declarationMap: true,
-          },
-        })
-      : await compileDeclarationsWithCompilerCli(options);
+      ? await api()
+      : root.includes("\n")
+        ? await bounded()
+        : ((await compileDeclarationsWithCompilerCli(options)) ?? (await bounded()));
   const inputs = new Set(compilation.inputs);
   for (const [file, output] of compilation.outputFiles) {
     if (!/\.d\.[cm]?ts$/u.test(file)) {

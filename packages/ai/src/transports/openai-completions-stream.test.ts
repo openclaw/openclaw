@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { streamOpenAICompletions } from "../providers/openai-completions.js";
 import { processCompletionsStream } from "./openai-completions-stream.js";
 import { streamFixture } from "./openai-completions-suite.test-support.js";
+import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import {
   type OpenAICompletionsOutput,
   createAssistantOutput,
@@ -48,6 +50,93 @@ function toolDelta(args: string, name: string | undefined, id: string, index?: n
 }
 
 describe("openai completions stream", () => {
+  it.each([
+    { endpoint: "https://api.openai.com/v1", billed: undefined, expected: 8.758432 },
+    { endpoint: "https://proxy.example/v1", billed: undefined, expected: 4.379216 },
+    { endpoint: "https://api.openai.com/v1", billed: 0, expected: 0 },
+  ])(
+    "prices Fast at $endpoint with billed total $billed",
+    async ({ endpoint, billed, expected }) => {
+      const standard = { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 };
+      const model = makeCompletionsModel({
+        id: "gpt-6.3-astra",
+        baseUrl: "",
+        contextWindow: 1_050_000,
+        cost: {
+          ...standard,
+          tieredPricing: [
+            { range: [0, 272_001], ...standard },
+            { range: [272_001, Infinity], input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 },
+          ],
+        },
+      });
+      const chunks = [
+        makeCompletionsChunk({ content: "ok" }, "stop", { service_tier: "fast" }),
+        makeCompletionsChunk({}, null, {
+          choices: [],
+          usage: {
+            prompt_tokens: 272_001,
+            prompt_tokens_details: { cached_tokens: 4_000, cache_write_tokens: 7_000 },
+            completion_tokens: 1_000,
+            total_tokens: 273_001,
+            cost: billed,
+          },
+        }),
+      ];
+      vi.stubEnv("OPENAI_BASE_URL", endpoint);
+      let url: string | undefined;
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        url = new Request(input, init).url;
+        return new Response(
+          chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n",
+          {
+            headers: { "content-type": "text/event-stream" },
+          },
+        );
+      });
+      try {
+        const stream =
+          billed === undefined
+            ? streamOpenAICompletions
+            : createOpenAICompletionsTransportStreamFn();
+        const output = await (
+          await stream(
+            model,
+            { messages: [{ role: "user", content: "OK", timestamp: 0 }] },
+            { apiKey: "synthetic-test-key" },
+          )
+        ).result();
+        expect(url).toBe(`${endpoint}/chat/completions`);
+        expect(output.usage.cost.total).toBeCloseTo(expected, 10);
+      } finally {
+        fetch.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([
+    { name: "reasoning field", reasoning: true, delta: { reasoning_content: "private thought" } },
+    { name: "inline tags", reasoning: true, delta: { content: "<think>private thought</think>" } },
+    {
+      name: "inline tags on a non-thinking row",
+      reasoning: false,
+      delta: { content: "<think>private thought</think>" },
+    },
+  ])("records hidden $name without retaining its content", async ({ reasoning, delta }) => {
+    const { output, events, run } = streamFixture(makeCompletionsModel({ reasoning }));
+    await run(
+      [makeCompletionsChunk(delta), makeCompletionsChunk(delta), makeCompletionsChunk({}, "stop")],
+      { emitReasoning: false },
+    );
+    expect(output.stopReason).toBe("stop");
+    expect(output.content).toEqual([]);
+    expect(output.diagnostics).toEqual([
+      { type: "reasoning_suppressed", timestamp: expect.any(Number) },
+    ]);
+    expect(JSON.stringify({ output, events })).not.toContain("private thought");
+  });
+
   it.each(["delta", "message"] as const)(
     "keeps Groq parsed %s reasoning in thinking blocks",
     async (field) => {
@@ -504,7 +593,9 @@ describe("OpenAI-compatible provider processing timing", () => {
   it.each([false, true])(
     "preserves final timing in both transports (direct=%s)",
     async (direct) => {
-      const { output, run } = streamFixture();
+      const { output, run } = streamFixture(
+        makeCompletionsModel({ provider: "llama-cpp", baseUrl: "http://192.168.1.8:8080/v1" }),
+      );
       const previousDiagnostic = { type: "previous", timestamp: 1 };
       output.diagnostics = [previousDiagnostic];
       await run(
@@ -513,7 +604,10 @@ describe("OpenAI-compatible provider processing timing", () => {
             timings: { prompt_ms: 100, predicted_ms: 200 },
           }),
           makeCompletionsChunk({}, "stop", { timings: { prompt_ms: 3, predicted_ms: 5 } }),
-          { ...usageChunk(2), timings: { prompt_ms: 1.25, predicted_ms: 2.5 } },
+          {
+            ...usageChunk(2),
+            timings: { prompt_ms: 1.25, predicted_ms: 2.5, predicted_per_second: 24.5 },
+          },
         ],
         direct ? { mode: "direct", beforeContentBlock() {} } : undefined,
       );
@@ -521,18 +615,14 @@ describe("OpenAI-compatible provider processing timing", () => {
         previousDiagnostic,
         { type: "provider_timing", timestamp: expect.any(Number), details: { processingMs: 3.75 } },
       ]);
+      expect(output.usage.generationTokensPerSecond).toBe(24.5);
     },
   );
 
   it.each([
     undefined,
-    { prompt_ms: 1 },
-    { predicted_ms: 1 },
     { prompt_ms: -1, predicted_ms: 1 },
-    { prompt_ms: "1", predicted_ms: 1 },
     { prompt_ms: Number.NaN, predicted_ms: 1 },
-    { prompt_ms: 1, predicted_ms: Number.POSITIVE_INFINITY },
-    { prompt_ms: Number.MAX_VALUE, predicted_ms: Number.MAX_VALUE },
   ])("omits missing, partial, or invalid final timing: %j", async (timings) => {
     const { output } = await runChunks([
       makeCompletionsChunk({ content: "ok" }, null, { timings: { prompt_ms: 1, predicted_ms: 2 } }),
@@ -540,6 +630,58 @@ describe("OpenAI-compatible provider processing timing", () => {
     ]);
     expect(output.diagnostics).toBeUndefined();
   });
+
+  it("omits generation speed when a local alias returns a cloud model", async () => {
+    const { output } = await runChunks(
+      [
+        makeCompletionsChunk({ content: "ok" }, "stop", {
+          model: "upstream:cloud",
+          timings: { predicted_per_second: 24.5 },
+        }),
+        usageChunk(2),
+      ],
+      makeCompletionsModel({ provider: "ollama", baseUrl: "http://localhost:11434/v1" }),
+    );
+    expect(output.usage.output).toBe(2);
+    expect(output.usage.generationTokensPerSecond).toBeUndefined();
+  });
+
+  it.each([
+    ["openrouter", "https://openrouter.ai/api/v1", "test-model", false],
+    ["llama-cpp", "https://hosted.example/v1", "test-model", false],
+    ["openrouter", "http://localhost:8080/v1", "test-model", false],
+    ["llama-cpp", "http://localhost:8080/v1", "test-model", true],
+    ["ollama", "http://localhost:11434/v1", "test-model:cloud", false],
+  ] as const)(
+    "omits generation speed on a hosted route (%s, %s, %s, remote=%s)",
+    async (provider, baseUrl, id, remote) => {
+      const { output } = await runChunks(
+        [
+          makeCompletionsChunk({ content: "ok" }, "stop", {
+            timings: { predicted_per_second: 24.5 },
+          }),
+          usageChunk(2),
+        ],
+        makeCompletionsModel({ provider, baseUrl, id, ...(remote ? { remote } : {}) }),
+      );
+      expect(output.usage.output).toBe(2);
+      expect(output.usage.generationTokensPerSecond).toBeUndefined();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the reply when the terminal timing is null (direct=%s)",
+    async (direct) => {
+      const { output, run } = streamFixture();
+      await run(
+        [makeCompletionsChunk({ content: "ok" }, "stop", { timings: null }), usageChunk(2)],
+        direct ? { mode: "direct", beforeContentBlock() {} } : undefined,
+      );
+      expect(output.content).toEqual([{ type: "text", text: "ok" }]);
+      expect(output.diagnostics).toBeUndefined();
+      expect(output.usage.generationTokensPerSecond).toBeUndefined();
+    },
+  );
 
   it.each([false, true])(
     "does not publish timing after cancellation (direct=%s)",

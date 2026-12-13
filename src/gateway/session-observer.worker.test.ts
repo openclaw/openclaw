@@ -72,7 +72,6 @@ function sendPreamble(
 }
 
 function interceptNextEntryRead(storePath: string, afterRead: () => void | Promise<void>) {
-  // Exercise the worker's in-flight read, even when the preceding observation warmed the key.
   sessionChanges.invalidate({
     agentId: "main",
     storePath,
@@ -188,7 +187,6 @@ it("does not discover physical stores for unwatched assistant deltas", async () 
 it("moves observer admission, publication, terminal and companion reads off the caller and observes foreign resets", async () => {
   await withObserver(
     async ({ observer, broadcast, peer, resetLifecycle, advanceClock }) => {
-      // Keep entry reads cold while target discovery retains its admitted inventory.
       vi.spyOn(entryFacts, "readRetainedSessionEntryFacts").mockReturnValue(undefined);
       const start = event({ stream: "lifecycle", data: { phase: "start" } });
       {
@@ -482,6 +480,7 @@ it.for(["model", "failed model", "synthesized terminal"] as const)(
           config,
           readSession: vi.fn(() => ({ ...initialEntry, lifecycleRevision: "owned" })),
           completeModel: vi.fn(async () => {
+            changeSourceOnRead = true;
             if (kind === "failed model") {
               throw new Error("model request failed");
             }
@@ -501,8 +500,8 @@ it.for(["model", "failed model", "synthesized terminal"] as const)(
           expect(harness.persistDigest).toHaveBeenCalledOnce();
           harness.broadcastToConnIds.mockClear();
           harness.persistDigest.mockClear();
+          changeSourceOnRead = true;
         }
-        changeSourceOnRead = true;
         await deliver("lifecycle", { phase: "end", startedAt: 0, endedAt: 31_000 });
         await settle();
 

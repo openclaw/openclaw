@@ -135,7 +135,6 @@ describe("cloud worker run ownership", () => {
             request.onDispatchReady?.();
             workerSignal = request.signal;
             launched.resolve();
-            // User cancellation retains producer custody through its final receipt.
             await (cancellation === "user"
               ? finishLaunch.promise
               : new Promise<void>((resolve) => {
@@ -215,6 +214,9 @@ describe("cloud worker run ownership", () => {
 
         expect(operation.abortSignal.aborted).toBe(false);
         expect(isReplyRunEvidenceStale(operation)).toBe(false);
+        expect(operation.watchdog.snapshot().tools).toMatchObject([
+          { toolName: "sessions_spawn", toolCallId: "child-provision" },
+        ]);
         expect(workerSignal?.aborted).toBe(false);
         expect(placements.validateTurnClaim(turnClaim)).toBe(true);
         expect(getDiagnosticSessionActivitySnapshot({ sessionId: SESSION_ID })).toMatchObject({
@@ -449,7 +451,6 @@ describe("cloud worker run ownership", () => {
         created = owner;
         return owner;
       });
-      // Attach a rejection observer while the test controls the preparation boundary.
       const settled = attempt.then(
         () => undefined,
         (error: unknown) => error,

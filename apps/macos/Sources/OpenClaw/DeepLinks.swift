@@ -62,6 +62,11 @@ final class DeepLinkHandler {
     }
 
     func handle(url: URL) async {
+        if let link = CatalogInstallDeepLink(url: url) {
+            // The dashboard resolves the example and owns all install/enable confirmation.
+            await DashboardManager.shared.show(atPath: link.dashboardPath, search: link.dashboardSearch)
+            return
+        }
         guard let route = DeepLinkParser.parse(url) else {
             deepLinkLogger.debug("ignored deep link \(Self.invalidRouteMetadata(url), privacy: .public)")
             return

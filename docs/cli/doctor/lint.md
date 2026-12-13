@@ -15,7 +15,9 @@ Bare `openclaw doctor --json` is read-only and non-interactive: no prompts, repa
 
 Explicit `openclaw doctor --lint` is the deployment-preflight posture. Add `--json` for machine-readable output without changing lint's threshold-based exit code. Policy findings reported here are documented in [`openclaw policy`](/cli/policy).
 
-The default `core/doctor/cron-inference-accounts` check reports older automations that need a recorded inference account and names the account that `doctor --fix` would record. Add `--all` to include auth-profile health checks, including saved account-order entries whose credentials are missing.
+Add `--all` to include auth-profile health checks, including saved account-order entries whose credentials are missing.
+
+Doctor reports older OpenClaw API use once per plugin, not once per agent. This warning describes the installed plugin; it does not mean a newer release is available.
 
 The setup assistant's `doctor` action runs bounded diagnostics in an isolated
 process: core configuration, Gateway configuration, command ownership, Node runtime,
@@ -69,9 +71,9 @@ openclaw doctor --lint --only core/doctor/local-audio-acceleration --severity-mi
 openclaw doctor --lint --only memory-core/managed-local-embedding-setup --severity-min error --json
 ```
 
-The managed local embedding setup check is a scoped, non-mutating pre-cutover gate for existing
+The managed local embedding setup check is a scoped, non-mutating check for existing
 semantic indexes. It is opt-in through `--only` or `--all`, so plain `doctor --lint` behavior stays
-unchanged. It reports missing llama.cpp setup and the interactive `models auth login` remediation
+unchanged. Like other plugin-owned checks, it never gates an update. It reports missing llama.cpp setup and the interactive `models auth login` remediation
 without claiming full Gateway readiness, starting services, downloading models, or changing
 config.
 
@@ -214,6 +216,10 @@ OpenClaw CLI. Follow the reported plugin update command, then restart the
 Gateway. Exact npm pins receive an update command only after the registry
 confirms that target exists. Independently versioned community plugins and
 disabled plugins are excluded; version drift alone does not change the exit code.
+If the index selects a bundled plugin or a separate local copy from
+`plugins.load.paths`, a retained npm record for the same plugin does not trigger
+this warning. The record can stay in place. Selecting the tracked npm copy through
+`plugins.load.paths` still checks its version.
 
 Container image startup is the exception to the usual "run doctor after
 updating" flow. When `openclaw gateway run` starts on a new OpenClaw version, it

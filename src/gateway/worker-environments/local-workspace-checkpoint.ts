@@ -1,27 +1,44 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
+import {
+  nativeWorktreeFilesystem,
+  prepareWorktreeFilesystemMutation,
+} from "../../agents/worktrees/filesystem-native.js";
 import { timeWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
 import {
   captureWorktreeRunEndContext,
   withWorktreeRunEnd,
 } from "../../agents/worktrees/run-end-lifecycle.js";
+import {
+  composeSessionSourceAssertion,
+  prepareSessionSourceEffect,
+} from "../../config/sessions/session-source-authority.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { assertLocalWorkspaceDirectory } from "./local-workspace-checkout.js";
-import type { LocalWorkspaceManifestCheckpoint } from "./local-workspace-manifest-scan.js";
-import type { LocalWorkspaceStore } from "./local-workspace-store.js";
+import {
+  withLocalWorkspaceReconciliation,
+  type LocalWorkspaceStore,
+} from "./local-workspace-store.js";
 import type {
+  LocalWorkspaceCapture,
+  LocalWorkspaceManifestCheckpoint,
   LocalWorkspaceProjection,
+  LocalWorkspacePreparedEntry,
   LocalWorkspaceRejectedResult,
 } from "./local-workspace-store.types.js";
-import type { LocalWorkspaceCapture } from "./local-workspace-types.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
-import { serializeWorkerWorkspaceReconciliationPlan } from "./workspace-manifest.js";
-import type { applyStagedWorkerWorkspace } from "./workspace-reconcile-apply.js";
+import {
+  parseWorkerWorkspaceReconciliationPlan,
+  serializeWorkerWorkspaceReconciliationPlan,
+} from "./workspace-manifest.js";
+import {
+  applyStagedWorkerWorkspace,
+  recoverWorkerWorkspaceReconciliation,
+} from "./workspace-reconcile.js";
 import { isLocalWorkspaceBaseRefreshRef } from "./workspace-result-inventory.js";
 import {
   workerWorkspaceResultRef,
@@ -29,6 +46,51 @@ import {
 } from "./workspace-result-staging.js";
 
 export type LocalWorkspaceSyncTarget = "canonical" | "projection";
+export async function prehashLocalWorkspaceCheckpoint(
+  store: LocalWorkspaceStore,
+  canonicalRoot: string,
+): Promise<LocalWorkspacePreparedEntry[] | undefined> {
+  const row = store.get();
+  if (!row?.tree_root_digest || row.pending_ref || row.journal_json || row.paused_runtimes_json) {
+    return undefined;
+  }
+  try {
+    const snapshot = await store.manifest(row, {
+      kind: "scan",
+      target: "canonical",
+      canonicalRoot,
+      prehash: true,
+    });
+    if (snapshot.kind !== "scan" || snapshot.previousRoot === snapshot.resultingRoot) {
+      return undefined;
+    }
+    const entries = snapshot.preparedEntries!.toSorted((a, b) =>
+      a.entry.path.localeCompare(b.entry.path),
+    );
+    const output = await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
+      ...snapshot,
+      root: canonicalRoot,
+      stagingRoot: row.projection_path,
+      stagedResultRef: workerWorkspaceResultRef(randomUUID()),
+      blobsOnly: true,
+      assertCurrent: store.assertCurrent,
+      workerAuthority: store.workerAuthority,
+    });
+    const objects = output ? output.split("\n") : [];
+    if (objects.length !== entries.length) {
+      throw new Error("Workspace checkpoint blob preparation is incomplete");
+    }
+    for (const [index, entry] of entries.entries()) {
+      entry.objectId = objects[index]!;
+    }
+    return entries;
+  } catch {
+    store.signal.throwIfAborted();
+    store.assertCurrent();
+    return undefined;
+  }
+}
+
 export type LocalWorkspaceSyncOptions = {
   captureRejected?: true;
   afterCapture?: () => Promise<void>;
@@ -68,15 +130,19 @@ function captureRemovalOwner(projectionPath: string, env?: NodeJS.ProcessEnv) {
   };
 }
 
-/** The lease transfers this immutable, disposable capture to the existing run-end owner. */
 export async function retireLocalWorkspaceCheckpointCapture(
   projectionPath: string,
   options: CaptureOptions,
 ) {
   const parent = path.dirname(projectionPath);
   const retired = path.join(parent, `checkpoint-retired-${randomUUID()}`);
+  const source = await prepareSessionSourceEffect(
+    composeSessionSourceAssertion([options.commitGuard, options.workerAuthority?.assertCurrent]),
+  );
+  await using _ = { [Symbol.asyncDispose]: async () => await source.release?.() };
+  await prepareWorktreeFilesystemMutation(options, source);
   options.signal?.throwIfAborted();
-  options.commitGuard();
+  source.assertCurrent();
   try {
     await fs.rename(path.join(parent, "checkpoint-capture"), retired);
   } catch (error) {
@@ -85,10 +151,8 @@ export async function retireLocalWorkspaceCheckpointCapture(
     }
     throw error;
   }
-  options.commitGuard();
+  source.assertCurrent();
   const { context, key } = captureRemovalOwner(projectionPath, options.env);
-  // Unique names prevent a delayed child from deleting a later checkpoint.
-  // Caller cancellation cannot revoke an already transferred artifact.
   const pending = withWorktreeRunEnd(
     context.environment,
     () =>
@@ -109,8 +173,6 @@ export async function retireLocalWorkspaceCheckpointCapture(
 
 async function finishRetiredCheckpointCaptures(projectionPath: string, options: CaptureOptions) {
   const { key } = captureRemovalOwner(projectionPath, options.env);
-  // At most one retired capture per workspace. A failed or interrupted removal
-  // must finish before a later snapshot can create another artifact.
   await pendingCaptureRemovals.get(key)?.catch(() => {});
   const parent = path.dirname(projectionPath);
   for (const name of await fs.readdir(parent)) {
@@ -147,7 +209,6 @@ export async function prepareLocalWorkspaceCheckpointCapture(
   pause: () => Promise<void>,
   diagnostics: LocalWorkspaceCaptureDiagnostics,
 ): Promise<LocalWorkspaceSyncOptions["capture"]> {
-  // The lease owns this sibling artifact, including leftovers from interrupted capture.
   await finishRetiredCheckpointCaptures(projectionPath, options);
   await removeLocalWorkspaceCheckpointCapture(projectionPath, options);
   const source = await fs.lstat(projectionPath, { bigint: true });
@@ -196,8 +257,6 @@ export async function prepareLocalWorkspaceCheckpointCapture(
       if (!hasErrnoCode(error, "WORKSPACE_SNAPSHOT_INCOMPLETE")) {
         throw error;
       }
-      // Btrfs omits nested subvolumes. No receipt was accepted; recapture the
-      // complete live tree under the same lease using the durable Git path.
       diagnostics.reason = "nested-incomplete";
       await pause();
       await run();
@@ -295,8 +354,6 @@ export function createLocalWorkspaceCheckpointRejection(params: {
         await input.settle();
       }
       const capture = async (source?: LocalWorkspaceCapture) => {
-        // Only changed source files can replace rejection. Its Git ref and guest
-        // files remain recoverable; background settlement never retries it.
         const snapshot = await input.scan(input.target, source);
         if (
           replacedRejected &&
@@ -312,7 +369,6 @@ export function createLocalWorkspaceCheckpointRejection(params: {
             pending_target: input.target,
             checkpoint_json: JSON.stringify(snapshot),
           });
-          // Recovery above may import into the guest; only this new capture may resume it.
           await input.settle(false, snapshot, input.afterCapture, source);
         } else if (replacedRejected) {
           await params.update({ pending_ref: null, pending_target: null, checkpoint_json: null });
@@ -323,7 +379,7 @@ export function createLocalWorkspaceCheckpointRejection(params: {
   };
 }
 
-export function pendingLocalWorkspaceDirection(
+function pendingLocalWorkspaceDirection(
   value: string | null,
 ): LocalWorkspaceSyncTarget | undefined {
   return value === "canonical" || value === "projection" ? value : undefined;
@@ -365,8 +421,6 @@ export async function stageLocalWorkspaceCheckpoint(
       retained.pending_target === "canonical" &&
       !retained.journal_json
     ) {
-      // The caller proved no result ref exists. Keep its reservation and
-      // accepted baseline; only preparation may reuse these unstaged bytes.
       throw new UnstagedWorkspacePathError(error.message, { cause: error });
     }
     throw error;
@@ -376,6 +430,9 @@ export async function stageLocalWorkspaceCheckpoint(
 export async function prepareLocalWorkspaceCheckpoint(params: {
   operation: "prepare" | "reuse";
   baselineRef: string | null;
+  settle: () => Promise<void>;
+  probeUnchanged: (targets: readonly LocalWorkspaceSyncTarget[]) => Promise<string | undefined>;
+  quiescence?: { pause: () => Promise<void>; resume: () => Promise<void> };
   synchronize: (
     target: LocalWorkspaceSyncTarget,
     options?: { captureRejected?: true },
@@ -388,13 +445,21 @@ export async function prepareLocalWorkspaceCheckpoint(params: {
   await assertLocalWorkspaceDirectory(params.current().projection_path);
   const selected = params.current();
   if (selected.rejectedResult && selected.pending_target === "projection") {
-    // Preparation can import a corrected host source before exporting guest edits.
     phases.mark(`${phase}.repair`);
     await params.synchronize("projection", { captureRejected: true });
   }
   if (params.baselineRef) {
     phases.mark(`${phase}.canonical`);
     try {
+      if (params.operation === "reuse" && selected.pending_ref && !selected.rejectedResult) {
+        await params.settle();
+        await params.quiescence?.resume();
+        const unchanged = await params.probeUnchanged(["canonical", "projection"]);
+        if (unchanged) {
+          await params.quiescence?.pause();
+          return unchanged;
+        }
+      }
       await timeWorktreePreparationPhase("synchronizeCanonical", () =>
         params.synchronize("canonical"),
       );
@@ -405,8 +470,6 @@ export async function prepareLocalWorkspaceCheckpoint(params: {
       ) {
         throw error;
       }
-      // An authorized turn can correct its retained files. Do not import newer
-      // canonical state over them or report the failed checkpoint as accepted.
       params.signal.throwIfAborted();
       return params.current().projection_path;
     }
@@ -418,12 +481,52 @@ export async function prepareLocalWorkspaceCheckpoint(params: {
   return params.current().projection_path;
 }
 
-export function createLocalWorkspaceCheckpointAcceptance(params: {
+export type LocalWorkspaceCheckpointUpdate = (
+  patch: Parameters<LocalWorkspaceStore["update"]>[1],
+  manifest?: Parameters<LocalWorkspaceStore["update"]>[3],
+  publicationPack?: Uint8Array<ArrayBuffer>,
+) => Promise<void>;
+
+export async function recoverLocalWorkspaceCheckpoint(params: {
+  selected: LocalWorkspaceProjection;
+  canonicalRoot: string;
+  buildCacheInputs: () => Promise<string[]>;
+  update: LocalWorkspaceCheckpointUpdate;
+  application: Pick<
+    Parameters<typeof recoverWorkerWorkspaceReconciliation>[0],
+    "assertCurrent" | "workerAuthority"
+  >;
+  quiescence?: { pause: () => Promise<void> };
+  markPhase?: (phase: "recovery") => void;
+}) {
+  const { selected } = params;
+  if (!selected.journal_json) {
+    return;
+  }
+  await params.quiescence?.pause();
+  params.markPhase?.("recovery");
+  const target = pendingLocalWorkspaceDirection(selected.pending_target);
+  if (!selected.journal_pack || !target) {
+    throw new Error("Local workspace recovery metadata is incomplete");
+  }
+  if (!isLocalWorkspaceBaseRefreshRef(selected.pending_ref)) {
+    const plan = parseWorkerWorkspaceReconciliationPlan(selected.journal_json);
+    await recoverWorkerWorkspaceReconciliation({
+      root: target === "canonical" ? params.canonicalRoot : selected.projection_path,
+      journal: { ...plan, basePack: selected.journal_pack },
+      buildCacheInputs: await params.buildCacheInputs(),
+      ...params.application,
+    });
+  }
+  await params.update({ journal_json: null, journal_pack: null });
+}
+
+export function applyLocalWorkspaceCheckpoint(params: {
+  selected: Pick<LocalWorkspaceProjection, "worktree_id" | "pending_ref" | "base_commit">;
+  reason: import("../../agents/sandbox/local-workspace-quiescence.js").LocalWorkspacePauseReason;
+  application: Omit<Parameters<typeof applyStagedWorkerWorkspace>[0], "journal" | "acceptance">;
   current: () => LocalWorkspaceProjection;
-  update: (
-    patch: Parameters<LocalWorkspaceStore["update"]>[1],
-    manifest?: Parameters<LocalWorkspaceStore["update"]>[3],
-  ) => Promise<void>;
+  update: LocalWorkspaceCheckpointUpdate;
   replaceBaseline: (
     raw: string,
     ref: string,
@@ -435,17 +538,24 @@ export function createLocalWorkspaceCheckpointAcceptance(params: {
   rawManifest: string;
   manifestRef: string;
   beforeCommit: () => void;
-}): Pick<Parameters<typeof applyStagedWorkerWorkspace>[0], "journal" | "acceptance"> {
+}): ReturnType<typeof applyStagedWorkerWorkspace> {
+  params.current();
   let conflictPaths: string[] | undefined;
-  return {
+  const acceptance = {
     journal: {
       load: async () => undefined,
-      begin: async (journal) => {
-        await params.update({
-          journal_json: serializeWorkerWorkspaceReconciliationPlan(journal),
-          journal_pack: journal.basePack,
-        });
-      },
+      begin: params.refreshBaseCommit
+        ? undefined
+        : async (journal, publicationPack) => {
+            await params.update(
+              {
+                journal_json: serializeWorkerWorkspaceReconciliationPlan(journal),
+                journal_pack: journal.basePack,
+              },
+              undefined,
+              publicationPack,
+            );
+          },
       abort: async () => {
         await params.update({ journal_json: null, journal_pack: null });
       },
@@ -454,8 +564,6 @@ export function createLocalWorkspaceCheckpointAcceptance(params: {
         if (!conflictPaths) {
           throw new Error("Local workspace acceptance is missing");
         }
-        // A conflicting result remains a durable pending receipt. No guest
-        // bytes are discarded or silently replaced by the canonical side.
         try {
           if (conflictPaths.length) {
             await params.update({ journal_json: null, journal_pack: null });
@@ -473,7 +581,10 @@ export function createLocalWorkspaceCheckpointAcceptance(params: {
               journal_pack: null,
             };
             if (params.checkpoint) {
-              await params.update(patch, params.checkpoint);
+              await params.update(patch, {
+                ...params.checkpoint,
+                fingerprintsFromCheckpoint: params.checkpoint.fingerprints ? true : undefined,
+              });
             } else {
               await params.replaceBaseline(params.rawManifest, params.manifestRef, patch);
             }
@@ -484,11 +595,37 @@ export function createLocalWorkspaceCheckpointAcceptance(params: {
       },
     },
     acceptance: {
-      kind: "reconcile",
-      publish: async (value) => {
+      kind: "checkpoint",
+      publish: async (paths) => {
         params.current();
-        conflictPaths = value.conflictPaths;
+        conflictPaths = paths;
       },
     },
-  };
+  } satisfies Pick<Parameters<typeof applyStagedWorkerWorkspace>[0], "journal" | "acceptance">;
+  return withLocalWorkspaceReconciliation(
+    {
+      worktreeId: params.selected.worktree_id,
+      pendingRef: params.selected.pending_ref!,
+      baseCommit: params.selected.base_commit,
+      targetCommit: params.application.current.baseCommit,
+      target: params.target,
+      reason: params.reason,
+    },
+    (markPhase) =>
+      applyStagedWorkerWorkspace({
+        ...params.application,
+        ...acceptance,
+        journal: {
+          ...acceptance.journal,
+          commit: () => {
+            markPhase("acceptance");
+            return acceptance.journal.commit();
+          },
+        },
+        onPhase: (phase) => {
+          markPhase(phase);
+          params.application.onPhase?.(phase);
+        },
+      }),
+  );
 }

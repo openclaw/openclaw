@@ -124,31 +124,31 @@ describe("release plan contract", () => {
     expect(() => validateReleasePlan(plan(overrides))).toThrow(error);
   });
 
-  it("rejects publication context, intent, and untrusted tooling in diagnostic plans", () => {
-    const diagnosticPlan = plan({
-      purpose: "diagnostic",
+  it("rejects publication context, intent, and untrusted tooling in main qualification plans", () => {
+    const mainQualificationPlan = plan({
+      purpose: "main-qualification",
       tag: null,
       target_context_ref: sourceFixture.candidate_sha,
       tooling: { ref: "refs/heads/main" },
-      validation: { ...fullValidation, intent: "diagnostic-full" },
+      validation: { ...fullValidation, intent: "main-weekly" },
     });
 
     const invalid: [PlanOverrides, string][] = [
       [
         { tag: sourceFixture.tag, target_context_ref: sourceFixture.target_context_ref },
-        "diagnostic release plans require a null tag and candidate SHA context",
+        "main-qualification release plans require a null tag and candidate SHA context",
       ],
       [
         { validation: { intent: "release-beta", profile: "beta", soak: false } },
-        "diagnostic does not allow validation intent",
+        "main-qualification does not allow validation intent",
       ],
       [
         { tooling: { ref: "refs/heads/feature" } },
-        "diagnostic tooling must use trusted main or a protected release-publish tag",
+        "main-qualification tooling must use trusted main or a protected release-publish tag",
       ],
     ];
     for (const [overrides, error] of invalid) {
-      expect(() => validateReleasePlan(plan(overrides, diagnosticPlan))).toThrow(error);
+      expect(() => validateReleasePlan(plan(overrides, mainQualificationPlan))).toThrow(error);
     }
   });
 });

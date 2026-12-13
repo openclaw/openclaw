@@ -34,8 +34,9 @@ const { resolveExternalAuthProfilesWithPluginsMock, resolvePluginWebSearchProvid
     resolvePluginWebSearchProvidersMock: vi.fn(() => buildTestWebSearchProviders()),
   }));
 
+// mock-isolation: Exercise snapshot selection with the fixture's web provider contracts.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
-  resolvePluginWebSearchProviders: resolvePluginWebSearchProvidersMock,
+  resolvePluginWebSearchProvidersAsync: async () => resolvePluginWebSearchProvidersMock(),
 }));
 
 // mock-isolation: Secret snapshot fixtures supply external-profile results and must not read real provider credentials.

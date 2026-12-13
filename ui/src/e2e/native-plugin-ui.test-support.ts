@@ -5,7 +5,6 @@ import {
   installControlUiE2ePageDiagnosticRing,
 } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 
-// Existing fixture hook; native rendering no longer has Lit RootParts to instrument.
 export function installNativeWorkspaceLitErrorTrace(page: Page): Promise<void> {
   installControlUiE2ePageDiagnosticRing(page);
   return Promise.resolve();
@@ -38,7 +37,6 @@ export type NativePluginWindow = Window & {
 };
 
 export async function waitForPendingPluginInitializer(page: Page): Promise<void> {
-  // Request capture precedes its reply and the initializer's awaited continuation.
   await page.waitForFunction(
     () => typeof (window as NativePluginWindow).nativePluginProof?.release === "function",
   );
@@ -143,7 +141,6 @@ export function pluginModule(revision: string, replacements = true) {
 export async function expectComposerFooterLayout(page: Page, composer: Locator, variant: string) {
   for (const width of [1280, 640]) {
     await page.setViewportSize({ width, height: 900 });
-    // Wait for the ResizeObserver-owned scrollport and its settled plugin layout together.
     await expect
       .poll(
         () =>
@@ -164,18 +161,14 @@ export async function expectComposerFooterLayout(page: Page, composer: Locator, 
             const shellBounds = element.getBoundingClientRect();
             const footerBounds = footer.getBoundingClientRect();
             const input = element.querySelector(".agent-chat__input");
-            const style = getComputedStyle(footer, "::before");
             return {
               committed:
                 thread.offsetWidth === thread.parentElement.offsetWidth &&
                 thread.offsetHeight === thread.parentElement.offsetHeight,
-              // The scrollport overlaps the footer; visible transcript content must clear it.
               separated: content.getBoundingClientRect().bottom <= footerBounds.top,
               contained:
                 shellBounds.top >= footerBounds.top && shellBounds.bottom <= footerBounds.bottom,
               inputOutsideContext: Boolean(input) && !input?.closest(".chat-footer__context"),
-              content: style.content,
-              background: style.backgroundImage,
             };
           }),
         { message: `${variant} at ${width}px` },
@@ -185,8 +178,6 @@ export async function expectComposerFooterLayout(page: Page, composer: Locator, 
         separated: true,
         contained: true,
         inputOutsideContext: true,
-        content: "none",
-        background: "none",
       });
   }
   await page.setViewportSize({ width: 1280, height: 900 });

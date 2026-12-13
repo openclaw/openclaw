@@ -1,4 +1,3 @@
-// Reads transcript artifacts; live store acquisition stays with the caller.
 import fs from "node:fs";
 import {
   resolveIntegerOption,
@@ -17,7 +16,7 @@ import {
   type TranscriptAnchorPageOptions,
   type TranscriptRecentReadLimits,
 } from "../sessions/transcript-anchor-page.js";
-import { isVisibleTranscriptRecord } from "../sessions/transcript-visible-record.js";
+import { isVisibleTranscriptRecord } from "../sessions/transcript-record-visibility.js";
 import { isPreSessionStartAssistantMessage } from "./chat-display-projection.history.js";
 import { projectTranscriptEntryMessage } from "./session-transcript-entry-message.js";
 import { resolveSessionTranscriptResetArchiveCandidatesAsync } from "./session-transcript-files.fs.js";
@@ -60,7 +59,6 @@ type ReadRecentSessionMessagesResult = {
   displaySource?: string;
   messages: unknown[];
   totalMessages: number;
-  /** Raw selected transcript rows parsed from the same read as `messages`. */
   transcriptEvents?: TranscriptEvent[];
   transcriptPath?: string;
   transcriptSource?: "reset-archive";
@@ -139,7 +137,6 @@ function parseRecentTranscriptTailSnapshot(
   const firstSeq = Math.max(1, index.entries.length - recent.length + 1);
   return {
     messages: recent.flatMap((entry, offset) => {
-      // Reuse indexed placement, never indexed payloads: the tail's byte/line bounds still own this read.
       const indexed = entry.id ? index.byId.get(entry.id) : undefined;
       const message = projectTranscriptEntryMessage(
         entry.record,
@@ -152,7 +149,6 @@ function parseRecentTranscriptTailSnapshot(
   };
 }
 
-/** Reads retained reset archives after the caller has selected its SQLite fallback. */
 export class ArchivedTranscriptReader {
   constructor(private readonly scope: ArchivedTranscriptReadScope) {}
 
@@ -230,12 +226,11 @@ export class ArchivedTranscriptReader {
       if (!filePath) {
         return { messages: [], nextCursor: nextBranch };
       }
-      // A failed preparation already spent this call's budget; only pin the next source.
       prepared = await prepareSessionTranscriptIndex(filePath, this.scope.sessionId, true);
       start = 0;
     }
     if (cursor && filePath === cursor.path && prepared?.displaySource !== cursor.source) {
-      throw new Error("Transcript archive changed during source pagination; retry the read");
+      throw new Error("Chat history archive changed during source pagination; retry the read");
     }
     if (prepared && !prepared.index) {
       return {
@@ -259,7 +254,6 @@ export class ArchivedTranscriptReader {
     if (index) {
       while (end < index.entries.length && selected.length < SOURCE_PAGE_MAX_MESSAGES) {
         const entry = index.entries[end]!;
-        // ID-less legacy rows can carry the projected ID inside message metadata.
         if (
           messageIds &&
           (messageIds.size === 0 || (entry.rawId !== undefined && !messageIds.has(entry.rawId)))
@@ -319,7 +313,6 @@ export class ArchivedTranscriptReader {
     if (!entry) {
       return { oversized: false, found: false };
     }
-    // Raw-byte limits still reject placeholders; only bounded, validated image recoveries qualify.
     const oversized =
       entry.byteLength > MAX_TRANSCRIPT_PARSE_LINE_BYTES &&
       (entry.recoveredImageData !== true ||
@@ -359,8 +352,6 @@ export class ArchivedTranscriptReader {
       return [];
     }
     const { filePath, index } = resolved;
-    // Preserve duplicate/oversized full-reader entries and ID-less rows whose
-    // projected metadata can supply the ID. The caller matches after projection.
     const entries = await readIndexedTranscriptEntries(
       filePath,
       index,

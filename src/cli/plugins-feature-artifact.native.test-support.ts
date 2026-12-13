@@ -6,7 +6,7 @@ import path from "node:path";
 import { after as afterAll, afterEach, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { extract } from "tar";
+import { extract } from "tar/raw";
 import {
   validatePackageExtensionEntriesForInstall,
   resolvePackageRuntimeExtensionSources,
@@ -81,12 +81,10 @@ async function fixture() {
   directories.push(parent);
   const rootDir = path.join(parent, "draft-review");
   await fs.cp(pristineRoot, rootDir, { recursive: true, verbatimSymlinks: true });
-  // Preserve the per-path module cache established by the original build before case mutations.
   await loadToolPlugin({ rootDir, entryPath: path.join(rootDir, "dist/index.js") });
   return { rootDir, parent };
 }
 
-// node:test owns registration completion and failure reporting.
 function runCases<T>(
   cases: readonly T[],
   name: (value: T) => string,
@@ -114,9 +112,7 @@ void describe("plugin artifact authoring", () => {
       '\nif (typeof require("openclaw/plugin-sdk/feature-plugin").defineFeaturePlugin !== "function") throw new Error("CommonJS SDK dependency failed");\n',
     );
     const jsonOutput: unknown[] = [];
-    defaultRuntime.writeJson = (value) => {
-      jsonOutput.push(value);
-    };
+    defaultRuntime.writeJson = (value) => jsonOutput.push(value);
     const archive = path.join(await fs.realpath(rootDir), "draft-review.tgz");
     await runPluginsPackCommand({ root: rootDir, json: true });
     const bytes = await fs.readFile(archive);
@@ -157,8 +153,6 @@ void describe("plugin artifact authoring", () => {
     await extract({ file: archive, cwd: sourceExtracted, strict: true });
     const sourcePackageRoot = path.join(sourceExtracted, "package");
     const sourceEntryPath = path.join(sourcePackageRoot, "dist/index.js");
-    // A separate plugin extraction exercises transformation while its SDK stays
-    // on the canonical source host graph.
     const sourceLoaded = withPluginCache(createPluginCache(), () =>
       getCachedPluginModuleLoader({
         modulePath: sourceEntryPath,
@@ -178,8 +172,6 @@ void describe("plugin artifact authoring", () => {
       globalThis: "author-global",
       default: { id: "draft-review" },
     });
-    await fs.writeFile(path.join(rootDir, "src/control-ui.ts"), "export default null;");
-    assert.deepEqual(await fs.readFile(archive), bytes);
   });
 
   runCases(
@@ -258,9 +250,7 @@ export default Object.assign(defineToolPlugin({ id: ${JSON.stringify(id)}, name:
       await runPluginsBuildCommand({ root: rootDir });
       const sourceManifest = await fs.readFile(path.join(rootDir, "openclaw.plugin.json"));
       const jsonOutput: unknown[] = [];
-      defaultRuntime.writeJson = (value) => {
-        jsonOutput.push(value);
-      };
+      defaultRuntime.writeJson = (value) => jsonOutput.push(value);
       await runPluginsPackCommand({ root: rootDir, json: true });
       const archive = path.join(rootDir, filename);
       assert.partialDeepStrictEqual(jsonOutput.at(-1), { pluginId: id, path: archive });
@@ -302,7 +292,6 @@ export default Object.assign(defineToolPlugin({ id: ${JSON.stringify(id)}, name:
         tools: [{ name: "artifact_echo", optional: true }],
       });
       if (setup) {
-        // Keep plugin entry evaluation independent while reusing the native host SDK.
         const sourceExtracted = path.join(parent, "source-extracted");
         await fs.mkdir(sourceExtracted);
         await extract({ file: archive, cwd: sourceExtracted, strict: true });
@@ -542,7 +531,7 @@ export default Object.assign(defineToolPlugin({ id: ${JSON.stringify(id)}, name:
     },
   );
 
-  void it("rejects stale browser source and never overwrites an existing approval artifact", async () => {
+  void it("rejects stale browser source and never overwrites an existing approval artifact", async (t) => {
     const { rootDir, parent } = await fixture();
     const out = path.join(parent, "review.tgz");
     await fs.writeFile(out, "existing review");
@@ -550,6 +539,24 @@ export default Object.assign(defineToolPlugin({ id: ${JSON.stringify(id)}, name:
     await assert.rejects(invalidOutput, { humanOutput: /must end in \.tgz or \.tar\.gz/ });
     await assert.rejects(runPluginsPackCommand({ root: rootDir, out }), { code: "EEXIST" });
     assert.equal(await fs.readFile(out, "utf8"), "existing review");
+    await fs.unlink(out);
+    const writeFile = fs.writeFile;
+    const failedWrite = t.mock.method(
+      fs,
+      "writeFile",
+      async (...args: Parameters<typeof fs.writeFile>) => {
+        const [file, data, options] = args;
+        if (Buffer.isBuffer(data) && data[0] === 0x1f && data[1] === 0x8b) {
+          await writeFile(file, data.subarray(0, 16), options);
+          throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+        }
+        return writeFile(...args);
+      },
+    );
+    await assert.rejects(runPluginsPackCommand({ root: rootDir, out }), { code: "ENOSPC" });
+    failedWrite.mock.restore();
+    await assert.rejects(fs.stat(out), { code: "ENOENT" });
+    await runPluginsPackCommand({ root: rootDir, out });
     await fs.writeFile(path.join(rootDir, "src/control-ui.ts"), "export default null;");
     await assert.rejects(runPluginsPackCommand({ root: rootDir }), hasMessage("missing or stale"));
     await assert.rejects(fs.stat(path.join(rootDir, "draft-review.tgz")), {

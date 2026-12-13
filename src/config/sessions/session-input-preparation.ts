@@ -2,20 +2,17 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import type { SessionActorHotState } from "./session-actor-contract.js";
-import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 import { createSessionTranscriptTurnKernel } from "./session-turn.kernel.js";
 import type { SessionTurnPlan } from "./session-turn.types.js";
 import type { prepareSessionTurn } from "./session-turn.worker.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 
-/** Prepare fresh input from complete MAIN facts; canonical retry bodies stay with their reader. */
 export function prepareSessionInputFromReplica(
   plan: SessionTurnPlan,
   hot: SessionActorHotState,
   scope: ResolvedTranscriptScope,
 ): ReturnType<typeof prepareSessionTurn> | undefined {
   if (
-    plan.options.sessionTurnMutation ||
     hot.transcript.modelContext.kind !== "resident" ||
     hot.target.sessionKey !== plan.sessionKey
   ) {
@@ -58,7 +55,6 @@ export function prepareSessionInputFromReplica(
       return undefined;
     }
     const key = readMessageIdempotencyKey(append.message);
-    // A retry needs canonical stored bytes, not just membership in the hot index.
     if (
       append.idempotencyLookup === "scan-assistant" ||
       (key && hot.transcript.idempotency.some((row) => row.key === key))
@@ -66,8 +62,6 @@ export function prepareSessionInputFromReplica(
       return undefined;
     }
     const pending = key ? hot.pendingInputs.find((row) => row.idempotency_key === key) : undefined;
-    // A missing active row may still be a consumed source. Let the worker
-    // perform the exact-key history lookup before deciding this is fresh.
     if (!pending && key) {
       return undefined;
     }
@@ -88,9 +82,5 @@ export function prepareSessionInputFromReplica(
     messages,
     coldArchive: undefined,
     version: hot.transcript.version,
-    expectedSessionState: buildSessionTranscriptTurnExpectedState(
-      hot.entry ?? { sessionId: scope.sessionId, updatedAt: 0 },
-    ),
-    goalId: undefined,
   };
 }

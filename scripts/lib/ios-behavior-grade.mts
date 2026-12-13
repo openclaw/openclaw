@@ -1,13 +1,8 @@
-// Turns the iOS chat probe log (`behavior-probe.jsonl`, see ChatBehaviorProbe.swift) into
-// metrics for `pnpm ios:behavior`. Pure functions so cases and tests share one reading.
-
 export type ProbeFrame = { t: number; f: Record<string, [number, number]> };
 export type ProbeEvent = { t: number; e: string; k?: string; v?: string };
 export type ProbeLog = { frames: ProbeFrame[]; events: ProbeEvent[] };
 
-/** Fastest real fling step is about 8000 pt/s at 60 Hz; a bigger one-frame move is a jump. */
 const TELEPORT_PT = 400;
-/** Sub-point moves are rounding between layout passes, not motion a reader sees. */
 const STILL_PT = 0.5;
 
 export function parseProbeLog(text: string): ProbeLog {
@@ -27,7 +22,6 @@ export function parseProbeLog(text: string): ProbeLog {
   return { frames, events };
 }
 
-/** User drags and their deceleration: frames inside these windows are the reader's own motion. */
 function userScrollWindows(events: ProbeEvent[]): Array<[number, number]> {
   const windows: Array<[number, number]> = [];
   let start: number | undefined;
@@ -48,13 +42,13 @@ function userScrollWindows(events: ProbeEvent[]): Array<[number, number]> {
   return windows;
 }
 
-/**
- * Frames and events between `from` and `to`, minus the reader's own scrolling. The probe writes a
- * frame only when something moved, so the last frame before `from` is the layout at `from`; it
- * leads the window so a jump in the first frame inside it is measured.
- */
-export function window(log: ProbeLog, from: number, to: number): ProbeLog {
-  const scrolling = userScrollWindows(log.events);
+export function window(
+  log: ProbeLog,
+  from: number,
+  to: number,
+  options: { keepUserScroll?: boolean } = {},
+): ProbeLog {
+  const scrolling = options.keepUserScroll ? [] : userScrollWindows(log.events);
   const userMoved = (t: number) => scrolling.some(([start, end]) => t >= start && t <= end);
   const inside = log.frames.filter(
     (frame) => frame.t >= from && frame.t <= to && !userMoved(frame.t),
@@ -66,22 +60,111 @@ export function window(log: ProbeLog, from: number, to: number): ProbeLog {
   };
 }
 
+export type OffsetWrite = { t: number; writer: string; from: number; to: number };
+
+export function offsetWrites(events: ProbeEvent[], from: number, to: number): OffsetWrite[] {
+  const writes: OffsetWrite[] = [];
+  for (const event of events) {
+    if (event.e !== "offset" || event.t < from || event.t > to || !event.k || !event.v) {
+      continue;
+    }
+    const [before, after] = event.v.split("->").map(Number);
+    if (before !== undefined && after !== undefined && Number.isFinite(before + after)) {
+      writes.push({ t: event.t, writer: event.k, from: before, to: after });
+    }
+  }
+  return writes;
+}
+
+export const isReaderWrite = (write: OffsetWrite) => write.writer.startsWith("user");
+
+export function offsetWriters(writes: OffsetWrite[]) {
+  const writers: Record<string, { writes: number; movedPt: number }> = {};
+  for (const write of writes) {
+    const entry = (writers[write.writer] ??= { writes: 0, movedPt: 0 });
+    entry.writes += 1;
+    entry.movedPt = round(entry.movedPt + Math.abs(write.to - write.from));
+  }
+  return writers;
+}
+
+export function offsetMovedPt(writes: OffsetWrite[]) {
+  return round(writes.reduce((sum, write) => sum + Math.abs(write.to - write.from), 0));
+}
+
+export function restingMotion(log: ProbeLog, from: number, to: number) {
+  const scrolling = userScrollWindows(log.events);
+  const stretches: ProbeFrame[][] = [];
+  let current: ProbeFrame[] = [];
+  for (const frame of log.frames) {
+    if (frame.t < from || frame.t > to) {
+      continue;
+    }
+    if (scrolling.some(([start, end]) => frame.t >= start && frame.t <= end)) {
+      if (current.length > 0) {
+        stretches.push(current);
+        current = [];
+      }
+    } else {
+      current.push(frame);
+    }
+  }
+  stretches.push(current);
+  let largestStepPt = 0;
+  let teleports = 0;
+  for (const stretch of stretches) {
+    const moved = motion(stretch);
+    largestStepPt = Math.max(largestStepPt, moved.largestStepPt);
+    teleports += moved.teleports;
+  }
+  return { largestStepPt, teleports };
+}
+
+export function marks(events: ProbeEvent[], name: string) {
+  return events.filter((event) => event.e === "mark" && event.k === name).map((event) => event.t);
+}
+
+export function scrollPhases(events: ProbeEvent[], from: number, to: number) {
+  return events.filter(
+    (event) => event.e === "phase" && event.v !== "idle" && event.t >= from && event.t <= to,
+  ).length;
+}
+
+export function prependShift(log: ProbeLog, at: number, settleMs = 400) {
+  const before = lastFrameBefore(log.frames, at);
+  const after = lastFrameBefore(log.frames, at + settleMs);
+  if (!before || !after) {
+    return undefined;
+  }
+  if (before === after) {
+    return 0;
+  }
+  const reader = offsetWrites(log.events, before.t + 0.5, after.t)
+    .filter(isReaderWrite)
+    .reduce((sum, write) => sum + write.to - write.from, 0);
+  const visibleBottom = after.f.composer?.[0] ?? Number.POSITIVE_INFINITY;
+  const shifts: number[] = [];
+  for (const [key, edges] of Object.entries(after.f)) {
+    const earlier = before.f[key];
+    if (!isRow(key) || !earlier) {
+      continue;
+    }
+    const dy = visibleShift(earlier, edges, visibleBottom);
+    if (dy !== undefined) {
+      shifts.push(dy + reader);
+    }
+  }
+  const median = percentile(shifts, 0.5);
+  return median === undefined ? undefined : round(median);
+}
+
 const isRow = (key: string) => key !== "composer";
 
 type Edges = [number, number];
 
-/** Whether any part of the row is between the top of the screen and the composer. */
 const rowOnScreen = ([top, bottom]: Edges, visibleBottom: number) =>
   bottom > 0 && top < visibleBottom;
 
-/**
- * How far a row moved between two recorded positions, as the reader saw it. Undefined when the
- * row was off screen in both: rows mounted above the fold shift when an earlier height changes.
- * A row that kept its height moved as a whole, including a long reply spanning the screen. When
- * the height changed, read an edge the reader can see: the top when it is on screen in both, else
- * the bottom. Replies grow taller than the screen; their off-screen top can move thousands of
- * points while the visible text holds still. Undefined when neither edge is visible in both.
- */
 function visibleShift(before: Edges, after: Edges, visibleBottom: number) {
   if (!rowOnScreen(before, visibleBottom) && !rowOnScreen(after, visibleBottom)) {
     return undefined;
@@ -100,11 +183,6 @@ function visibleShift(before: Edges, after: Edges, visibleBottom: number) {
   return undefined;
 }
 
-/**
- * How tagged rows moved between consecutive recorded frames. Any downward step counts as backward
- * motion. A key in `aliases` continues the key it maps to (the final message row replacing the
- * live bubble); in the frame where both exist, the outgoing one is already leaving and is ignored.
- */
 export function motion(
   frames: ProbeFrame[],
   options: { aliases?: Record<string, string> } = {},
@@ -129,7 +207,6 @@ export function motion(
   const firstSeen = new Map<string, Edges>();
   let previous: Map<string, Edges> | undefined;
   for (const frame of frames) {
-    // Rows below the composer's top are hidden behind it.
     const visibleBottom = frame.f.composer?.[0] ?? Number.POSITIVE_INFINITY;
     const current = rows(frame);
     for (const [key, edges] of current) {
@@ -144,7 +221,6 @@ export function motion(
         if (!before) {
           continue;
         }
-        // A jump moves both edges; a reply finishing or growing moves only one.
         const top = edges[0] - before[0];
         const bottom = edges[1] - before[1];
         if (
@@ -175,10 +251,6 @@ export function motion(
   };
 }
 
-/**
- * Mounts between `from` and `to` of a row that had already mounted earlier in the log: SwiftUI
- * rebuilt it from scratch. Takes the whole log's events, so rows mounted before the window count.
- */
 export function remounts(
   events: ProbeEvent[],
   from = Number.NEGATIVE_INFINITY,
@@ -216,7 +288,6 @@ export function firstFrame(frames: ProbeFrame[], predicate: (frame: ProbeFrame) 
   return frames.find(predicate)?.t;
 }
 
-/** Gap between the lowest row bottom above the composer and the composer top. */
 export function composerGap(frame: ProbeFrame | undefined) {
   const composer = frame?.f.composer;
   if (!frame || !composer) {
@@ -228,7 +299,6 @@ export function composerGap(frame: ProbeFrame | undefined) {
   return bottoms.length > 0 ? round(composer[0] - Math.max(...bottoms)) : undefined;
 }
 
-/** How far the lowest row reaches below the composer top: content the reader cannot see. */
 export function hiddenBelowComposer(frame: ProbeFrame | undefined) {
   const composer = frame?.f.composer;
   if (!frame || !composer) {
@@ -238,6 +308,24 @@ export function hiddenBelowComposer(frame: ProbeFrame | undefined) {
     .filter(([key]) => isRow(key))
     .map(([, [, maxY]]) => maxY);
   return bottoms.length > 0 ? round(Math.max(0, Math.max(...bottoms) - composer[0])) : undefined;
+}
+
+export type ScreenLine = { text: string; x: number; y: number; w: number; h: number };
+export type Rect = { x: number; y: number; width: number; height: number };
+
+export function transcriptText(
+  lines: ScreenLine[],
+  screen: { width: number; height: number },
+  transcript: Rect,
+  exclude: Rect[] = [],
+) {
+  const inside = (x: number, y: number, rect: Rect) =>
+    x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
+  return lines.filter((line) => {
+    const x = (line.x + line.w / 2) * screen.width;
+    const y = (line.y + line.h / 2) * screen.height;
+    return inside(x, y, transcript) && !exclude.some((rect) => inside(x, y, rect));
+  });
 }
 
 export function lastFrameBefore(frames: ProbeFrame[], t: number) {

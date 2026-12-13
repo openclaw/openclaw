@@ -1,4 +1,3 @@
-// First open loads menu bodies; reopening retains their ready items.
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -7,11 +6,8 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Control UI chat menu lazy loading" });
 const sessionKey = "agent:main:main";
-// Lazy-body fallbacks only; owner and people rows load their own data on open.
 const fallbacks = '[data-value="header-session-loading"], [data-value="plus-menu-loading"]';
 
-// Counts loading rows still attached when the next frame starts, so they would paint.
-// Rows a menu replaces within the opening task never reach the screen.
 async function countLoadingRows(page: Page) {
   await page.evaluate((selector) => {
     let count = 0;
@@ -66,6 +62,15 @@ suite.define(() => {
         const plusTrigger = pane.getByRole("button", { name: "Add attachment" });
         await sessionTrigger.waitFor({ state: "visible" });
         await plusTrigger.waitFor({ state: "visible" });
+        await page
+          .locator('link[rel="modulepreload"][href*="/chat-effort-picker-panel-"]')
+          .waitFor({ state: "attached" });
+        const sessionHint = page.locator(
+          'link[rel="preload"][as="script"][href*="/chat-header-session-menu-content-"]',
+        );
+        expect(await sessionHint.count()).toBe(0);
+        await sessionTrigger.hover();
+        await sessionHint.waitFor({ state: "attached" });
         const loadingRows = await countLoadingRows(page);
         const sessionMenu = pane.locator("openclaw-chat-header-session-menu");
         const openMenus = async () => {

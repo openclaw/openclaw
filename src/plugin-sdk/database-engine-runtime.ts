@@ -1,4 +1,3 @@
-/** Host-only engine preparation; never loads the synchronous PostgreSQL bridge. */
 export { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 export {
   resolveDatabaseEngineInput,

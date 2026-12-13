@@ -42,7 +42,7 @@ import { withIMessageReceiptGuidReader } from "./chat-db.js";
 import { resolveIMessageChatDbLookupPath } from "./cli-path.js";
 import { createIMessageRpcClient, type IMessageRpcClient } from "./client.js";
 import { DEFAULT_IMESSAGE_SEND_TIMEOUT_MS } from "./constants.js";
-import { normalizeIMessageMessageId } from "./message-guid.js";
+import { normalizeIMessageMessageId, resolveIMessageSendResultId } from "./message-guid.js";
 import { resolveAuthorizedIMessageReplyReference } from "./message-resource.js";
 import { rememberIMessageReplyCache } from "./monitor-reply-cache.js";
 import {
@@ -88,6 +88,7 @@ type IMessageSendOpts = IMessageSendHandoff & {
   accountId?: string;
   conversationReadOrigin?: "delegated" | "direct-operator";
   replyToId?: string;
+  replyToIdSource?: "explicit" | "implicit";
   mediaUrl?: string;
   mediaAccess?: OutboundMediaAccess;
   mediaLocalRoots?: readonly string[];
@@ -104,13 +105,9 @@ type IMessageSendOpts = IMessageSendHandoff & {
 };
 
 type IMessageSendResult = {
-  /** Bridge ID, numeric ROWID, or an "ok"/"unknown" placeholder. */
   messageId: string;
-  /** Stable GUID for inbound tapback bindings; never a numeric ROWID or placeholder. */
   guid?: string;
-  /** Transport confirmed by the bridge for the message that was sent. */
   service?: Exclude<IMessageService, "auto">;
-  /** Conversation confirmed by the bridge for the message that was sent. */
   chatGuid?: string;
   sentText: string;
   echoText?: string;
@@ -125,21 +122,6 @@ type IMessageDeliveryProgress = IMessageSendResult & {
   replyToId?: string;
 };
 
-function resolveMessageId(result: Record<string, unknown> | null | undefined): string | null {
-  if (!result) {
-    return null;
-  }
-  const raw =
-    (typeof result.messageGuid === "string" && result.messageGuid.trim()) ||
-    (typeof result.messageId === "string" && result.messageId.trim()) ||
-    (typeof result.message_id === "string" && result.message_id.trim()) ||
-    (typeof result.id === "string" && result.id.trim()) ||
-    (typeof result.guid === "string" && result.guid.trim()) ||
-    (typeof result.message_id === "number" ? String(result.message_id) : null) ||
-    (typeof result.id === "number" ? String(result.id) : null);
-  return raw ? raw.trim() : null;
-}
-
 function isNumericMessageRowId(value: string | null | undefined): value is string {
   return typeof value === "string" && /^\d+$/.test(value.trim());
 }
@@ -149,7 +131,6 @@ function normalizeResolvedMessageGuid(value: unknown): string | null {
     return null;
   }
   const trimmed = value.trim();
-  // Status placeholders and numeric ROWIDs cannot match inbound tapback GUIDs.
   return normalizeIMessageMessageId(trimmed) && !isNumericMessageRowId(trimmed) ? trimmed : null;
 }
 
@@ -209,8 +190,6 @@ async function withOriginalIMessageAttachmentPath<T>(
   if (basename(filePath) === filename) {
     return await send(filePath);
   }
-  // The bridge exposes this basename and copies its bytes before returning;
-  // keep the UUID-backed media-store file intact while its private alias is live.
   return await withTempWorkspace(
     { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-imessage-outbound-" },
     async (workspace) => await send(await workspace.copyIn(filename, filePath)),
@@ -243,7 +222,6 @@ function isAttachmentCommandFallbackError(error: unknown): boolean {
   );
 }
 
-// AppleScript-only imsg rejects threaded replies; retry only this rejection unthreaded.
 function isThreadedReplyUnsupportedError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /reply_to requires bridge transport|cannot send threaded repl|threaded repl(?:y|ies)\b.*(?:unsupported|not supported|requires|unavailable)|requires bridge transport/iu.test(
@@ -311,10 +289,10 @@ async function sendMessageIMessageForAccount(
     }),
     service,
     replyToId: opts.replyToId,
+    replyToIdSource: opts.replyToIdSource,
     conversationReadOrigin: opts.conversationReadOrigin,
   });
   opts.assertDirectAdapterHandoff?.();
-  // Only an explicit per-call timeout may shorten the bridge-send floor.
   const timeoutMs =
     opts.timeoutMs ??
     Math.max(account.config.probeTimeoutMs ?? 0, DEFAULT_IMESSAGE_SEND_TIMEOUT_MS);
@@ -365,7 +343,6 @@ async function sendMessageIMessageForAccount(
   if (!message.trim() && !filePath) {
     throw new Error("iMessage send requires text or media");
   }
-  // Native attributedBody ranges require macOS 15+; older recipients see plain text.
   const formatted = sanitizeIMessageFinalOutboundText(message, {
     formatMarkdown: true,
     protection: protectedRoles,
@@ -379,7 +356,6 @@ async function sendMessageIMessageForAccount(
     filePath && mediaContentType
       ? { contentType: mediaContentType, kind: kindFromMime(mediaContentType) ?? "unknown" }
       : undefined;
-  // Unthreaded fallback must also clear reply metadata from receipts and bindings.
   let effectiveReplyToId = resolvedReplyToId;
   const runCliJson = bindIMessageCliSend(opts, { cliPath, dbPath, timeoutMs });
   const requestOwnedRpc = async (method: string, rpcParams: Record<string, unknown>) => {
@@ -411,11 +387,10 @@ async function sendMessageIMessageForAccount(
       | { kind: "message"; startedAtMs: number },
   ): Promise<IMessageSendResult> {
     const isMessage = delivery.kind === "message";
-    const resolvedId = resolveMessageId(result);
+    const resolvedId = resolveIMessageSendResultId(result);
     const messageId =
       resolvedId ??
       (result.ok || result.success || (isMessage && result.status === "sent") ? "ok" : "unknown");
-    // Tapbacks identify their target by GUID, never the numeric ROWID some sends return.
     let guid: string | null = null;
     for (const key of ["messageGuid", "guid", "messageId", "message_id", "id"]) {
       guid = normalizeResolvedMessageGuid(result[key]);
@@ -457,7 +432,6 @@ async function sendMessageIMessageForAccount(
       ? resolveIMessageDirectChatService(resultService(result.service) ?? service, providerChatGuid)
       : undefined;
     if (resolvedId && normalizeIMessageMessageId(resolvedId)) {
-      // Attachment CLI selectors and send RPC service confirmations carry different chat facts.
       const chatContext = isMessage
         ? {
             ...chatContextFromIMessageTarget(target, confirmedService ?? service),
@@ -541,8 +515,6 @@ async function sendMessageIMessageForAccount(
         "iMessage voice messages require bridge transport; AppleScript cannot send native voice notes. Set sendTransport to bridge or auto.",
       );
     }
-    // Service-qualified handles are not existing chat GUIDs. Let imsg's canonical
-    // send RPC resolve them; explicit bridge and native voice retain bridge semantics.
     if (
       target.kind === "handle" &&
       !audioAsVoice &&
@@ -559,7 +531,6 @@ async function sendMessageIMessageForAccount(
       attachmentChatTarget = target.chatGuid;
     } else if (target.kind === "handle") {
       const rawHandle = target.to.trim();
-      // Local imsg only accepts canonical handles; remote resolution accepts aliases.
       if (remoteHost || rawHandle.includes("@") || rawHandle.startsWith("+")) {
         const normalizedHandle = normalizeIMessageHandle(target.to);
         if (normalizedHandle) {
@@ -638,7 +609,6 @@ async function sendMessageIMessageForAccount(
             ...(audioAsVoice ? ["--audio"] : []),
             ...(resolvedReplyToId ? ["--reply-to", resolvedReplyToId] : []),
             "--transport",
-            // One-shot imsg names its private-API transport dylib; JSON-RPC calls it bridge.
             sendTransport === "bridge" ? "dylib" : sendTransport,
           ]);
         },
@@ -668,8 +638,6 @@ async function sendMessageIMessageForAccount(
       if (!message.trim()) {
         return attachmentResult;
       }
-      // Persist canonical provider facts before any later native send can run.
-      // A failed custody callback must stop the caption and keep its own error.
       await opts.onDeliveryResult?.({
         ...attachmentResult,
         content: "",
@@ -687,7 +655,6 @@ async function sendMessageIMessageForAccount(
           onDeliveryResult: undefined,
         });
       } catch (error: unknown) {
-        // Only the attachment was visible; never attribute the failed caption to it.
         throw createChannelPartialDeliveryError(error, {
           content: "",
           messageIds: attachmentResult.receipt.platformMessageIds,
@@ -809,4 +776,3 @@ async function sendMessageIMessageForAccount(
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

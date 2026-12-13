@@ -36,7 +36,6 @@ async function attemptGatewayLockInChild(env: NodeJS.ProcessEnv): Promise<string
       report("blocked");
     }
   `;
-  // The lock-only probe must not recreate state with diagnostic log files during cleanup.
   const childEnv: NodeJS.ProcessEnv = { ...env, OPENCLAW_LOG_LEVEL: "silent" };
   delete childEnv.NODE_ENV;
   delete childEnv.VITEST;
@@ -280,7 +279,6 @@ describe("cleanup path removals", () => {
     "retains current and published Gateway exclusion through linked-path cleanup (%s lock directory)",
     async (layout) => {
       const { tmpRoot, stateDir, configPath, env, remove } = await cleanupFixture(true);
-      // The real startup probe must not recreate the state tree just to write a refusal log.
       await fs.writeFile(
         configPath,
         JSON.stringify({ logging: { file: path.join(tmpRoot, "gateway-probe.log") } }),
@@ -311,7 +309,6 @@ describe("cleanup path removals", () => {
         let legacyBlocked = false;
         let legacyDescriptor: number | undefined;
         try {
-          // Published 2026.9.4 startup must exclusively create this same marker.
           fsSync.mkdirSync(path.dirname(stateLockPath), { recursive: true });
           legacyDescriptor = fsSync.openSync(stateLockPath, "wx", 0o600);
         } catch (error) {
@@ -522,7 +519,6 @@ describe("cleanup path removals", () => {
   it.runIf(process.platform !== "win32")(
     "preserves a workspace spelled through a state-dir alias",
     async () => {
-      // Config names ~/.openclaw/workspace while OPENCLAW_STATE_DIR is the real directory.
       const { tmpRoot, stateDir, remove } = await cleanupFixture();
       const alias = path.join(tmpRoot, "state-alias");
       await fs.symlink(stateDir, alias);
@@ -543,12 +539,12 @@ describe("cleanup path removals", () => {
       const workspaceDir = path.join(tempDirs.make("openclaw-cleanup-workspace-"), "workspace");
       await fs.mkdir(workspaceDir);
       const siblingMarker = `${workspaceDir}.attested`;
-      if (operation === "preview") {
-        await fs.writeFile(
-          siblingMarker,
-          "openclaw-workspace-attestation:v1\n2026-07-15T11:00:00.000Z\n",
-        );
-      } else if (operation === "failure") {
+      const markers = [siblingMarker, `${siblingMarker}.doctor-importing`];
+      const markerContents = "openclaw-workspace-attestation:v1\n2026-07-15T11:00:00.000Z\n";
+      for (const marker of markers) {
+        await fs.writeFile(marker, markerContents);
+      }
+      if (operation === "failure") {
         vi.spyOn(fs, "rm").mockRejectedValueOnce(new Error("permission denied"));
       }
       await removeWorkspaceDirs([workspaceDir], runtime, {
@@ -556,13 +552,18 @@ describe("cleanup path removals", () => {
         removeStateRows: true,
       });
       if (operation === "remove") {
-        await expect(fs.stat(workspaceDir)).rejects.toThrow();
+        for (const removed of [workspaceDir, ...markers]) {
+          await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
+        }
         expect(workspaceStateMocks.deleteWorkspaceState).toHaveBeenCalledWith({ workspaceDir });
       } else {
         expect(workspaceStateMocks.deleteWorkspaceState).not.toHaveBeenCalled();
-        if (operation === "preview") {
-          expect(runtime.log).toHaveBeenCalledWith(`[dry-run] remove ${siblingMarker}`);
-          await expect(fs.lstat(siblingMarker)).resolves.toBeDefined();
+        await expect(fs.stat(workspaceDir)).resolves.toBeDefined();
+        for (const marker of markers) {
+          await expect(fs.readFile(marker, "utf8")).resolves.toBe(markerContents);
+          if (operation === "preview") {
+            expect(runtime.log).toHaveBeenCalledWith(`[dry-run] remove ${marker}`);
+          }
         }
       }
     },
@@ -582,6 +583,26 @@ describe("cleanup path removals", () => {
     expect(removeWorkspace).toHaveBeenCalledTimes(2);
     expect(failures).toEqual(["/tmp/first"]);
     expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("trash unavailable"));
+  });
+
+  it("reports a missing path instead of claiming it was removed", async () => {
+    const runtime = createRuntimeMock();
+    const missing = path.join(tempDirs.make("openclaw-cleanup-missing-"), "absent");
+
+    const result = await removePath(missing, runtime);
+
+    expect(result.ok).toBe(true);
+    expect(runtime.log.mock.calls).toEqual([[`Not found: ${missing}`]]);
+  });
+
+  it("reports removal for a path that existed", async () => {
+    const runtime = createRuntimeMock();
+    const target = path.join(tempDirs.make("openclaw-cleanup-present-"), "target");
+    await fs.writeFile(target, "remove me");
+
+    await removePath(target, runtime);
+
+    expect(runtime.log.mock.calls).toEqual([[`Removed ${target}`]]);
   });
 
   it("refuses to remove the current working directory", async () => {
