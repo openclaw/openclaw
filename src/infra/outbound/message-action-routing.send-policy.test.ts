@@ -432,8 +432,34 @@ describe("runMessageAction core send routing", () => {
       },
       denied: true,
     },
+    // A reply broadcast is also posted at the channel's top level.
+    { name: "a reply broadcast", params: { replyBroadcast: true }, denied: true },
+    // Slack edits and deletes by channel and message ts, whatever thread holds the message.
+    {
+      name: "an edit of the thread's root message",
+      action: "edit",
+      params: { messageId: "1712345678.123456", message: "edited" },
+    },
+    {
+      name: "an edit of a message in another thread",
+      action: "edit",
+      params: { messageId: "1712349999.000200", message: "edited" },
+      denied: true,
+    },
+    {
+      name: "a delete of a message in another thread",
+      action: "delete",
+      params: { messageId: "1712349999.000200" },
+      denied: true,
+    },
     // A top-level turn is bound to the channel, which keeps the threads nested in it.
     { name: "the channel from a top-level turn", params: {}, turn: "top-level" },
+    {
+      name: "an edit of a message in a thread from a top-level turn",
+      action: "edit",
+      params: { messageId: "1712349999.000200", message: "edited" },
+      turn: "top-level",
+    },
     {
       name: "a thread under the current message from a top-level turn",
       params: { threadId: "1712345688.654321" },
@@ -502,6 +528,8 @@ describe("runMessageAction core send routing", () => {
           currentChatType: "channel",
           skipCrossContextDecoration: true,
         },
+        // Edits and deletes also pass the delegated read gate, which needs the requester's account.
+        requesterAccountId: "default",
         dryRun: true,
       });
       outcomes.push(
@@ -519,7 +547,12 @@ describe("runMessageAction core send routing", () => {
 
   // Matrix also carries the thread apart from the room target, and a send that opts out of the
   // inherited thread reaches the room timeline.
-  it.each<{ name: string; params: Record<string, unknown>; denied?: boolean }>([
+  it.each<{
+    name: string;
+    action?: ChannelMessageActionName;
+    params: Record<string, unknown>;
+    denied?: boolean;
+  }>([
     { name: "the room inheriting the current thread", params: {} },
     { name: "another thread in the room", params: { threadId: "$other" }, denied: true },
     { name: "the room timeline through topLevel", params: { topLevel: true }, denied: true },
@@ -528,50 +561,119 @@ describe("runMessageAction core send routing", () => {
       params: { threadId: null },
       denied: true,
     },
-  ])("judges a confined Matrix thread turn's send to $name", async ({ params, denied }) => {
-    const { matrixPlugin } = await loadBundledPluginFacade<{ matrixPlugin: ChannelPlugin }>({
-      pluginId: "matrix",
-      artifactBasename: "channel-plugin-api.ts",
-    });
-    setActivePluginRegistry(
-      createTestRegistry([{ pluginId: "matrix", plugin: matrixPlugin, source: "test" }]),
-    );
-    const cfg: OpenClawConfig = {
-      channels: {
-        matrix: {
-          homeserver: "https://matrix.example.org",
-          accessToken: "test",
-          userId: "@bot:example.org",
+    // Matrix edits by room and event id, whatever thread holds the event.
+    {
+      name: "an edit of an event in another thread",
+      action: "edit",
+      params: { messageId: "$elsewhere", message: "edited" },
+      denied: true,
+    },
+  ])(
+    "judges a confined Matrix thread turn's request for $name",
+    async ({ action, params, denied }) => {
+      const { matrixPlugin } = await loadBundledPluginFacade<{ matrixPlugin: ChannelPlugin }>({
+        pluginId: "matrix",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "matrix", plugin: matrixPlugin, source: "test" }]),
+      );
+      const cfg: OpenClawConfig = {
+        channels: {
+          matrix: {
+            homeserver: "https://matrix.example.org",
+            accessToken: "test",
+            userId: "@bot:example.org",
+          },
         },
-      },
-      tools: { message: { crossContext: { confineChatTypes: ["group"] } } },
-    };
-    const send = runMessageAction({
-      cfg,
-      action: "send",
-      params: {
-        channel: "matrix",
-        target: "room:!abc:example.org",
-        message: "probe",
-        ...params,
-      },
-      toolContext: {
-        ...matrixPlugin.threading?.buildToolContext?.({
-          cfg,
-          context: { To: "room:!abc:example.org", MessageThreadId: "$root" },
-        }),
-        currentChannelProvider: "matrix",
-        currentChatType: "group",
-        currentMessageId: "$current",
-      },
-      dryRun: true,
-    });
-    if (denied) {
-      await expect(send).rejects.toMatchObject({ reasonCode: "message_cross_context_denied" });
-      return;
-    }
-    await expect(send).resolves.toMatchObject({ kind: "send", channel: "matrix" });
-  });
+        tools: { message: { crossContext: { confineChatTypes: ["group"] } } },
+      };
+      const send = runMessageAction({
+        cfg,
+        action: action ?? "send",
+        params: {
+          channel: "matrix",
+          target: "room:!abc:example.org",
+          message: "probe",
+          ...params,
+        },
+        toolContext: {
+          ...matrixPlugin.threading?.buildToolContext?.({
+            cfg,
+            context: { To: "room:!abc:example.org", MessageThreadId: "$root" },
+          }),
+          currentChannelProvider: "matrix",
+          currentChatType: "group",
+          currentMessageId: "$current",
+        },
+        requesterAccountId: "default",
+        dryRun: true,
+      });
+      if (denied) {
+        await expect(send).rejects.toMatchObject({ reasonCode: "message_cross_context_denied" });
+        return;
+      }
+      await expect(send).resolves.toMatchObject({ channel: "matrix" });
+    },
+  );
+
+  // Telegram edits and deletes by chat and message id, whatever topic holds the message.
+  it.each([
+    { action: "edit" as const, messageId: 500 },
+    { action: "delete" as const, messageId: "500" },
+  ])(
+    "refuses a restricted topic turn's $action of a message outside its topic",
+    async (scenario) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+      );
+      const outcomes: string[] = [];
+      for (const crossContext of [
+        {},
+        { confineChatTypes: ["group" as const] },
+        { allowWithinProvider: false },
+      ]) {
+        const run = runMessageAction({
+          cfg: {
+            channels: { telegram: { botToken: "123:test" } },
+            tools: { message: { crossContext } },
+          },
+          action: scenario.action,
+          params: {
+            channel: "telegram",
+            target: "-1001234567890:topic:42",
+            messageId: scenario.messageId,
+            message: "edited",
+          },
+          toolContext: {
+            currentChannelProvider: "telegram",
+            currentChannelId: "telegram:-1001234567890:topic:42",
+            currentThreadTs: "42",
+            currentMessageId: "77",
+            currentChatType: "group",
+          },
+          requesterAccountId: "default",
+          dryRun: true,
+        });
+        outcomes.push(
+          await run.then(
+            () => "allowed",
+            (error: unknown) =>
+              error instanceof MessageActionDeniedError ? error.reasonCode : String(error),
+          ),
+        );
+      }
+      expect(outcomes).toEqual([
+        "allowed",
+        "message_cross_context_denied",
+        "message_cross_context_denied",
+      ]);
+    },
+  );
 
   it("refuses a fractional Telegram thread id before the topic edit reaches the handler", async () => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({

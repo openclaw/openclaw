@@ -16,6 +16,7 @@ import type {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
+import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
@@ -106,6 +107,14 @@ const SEPARATE_THREAD_DELIVERY_ACTIONS: ReadonlySet<ChannelMessageActionName> = 
   ...THREAD_DELIVERY_ACTIONS,
   "upload-file",
 ]);
+// These change an existing message named by id. Slack, Matrix and Telegram resolve that id across
+// the whole channel, room or chat, so the target alone does not keep them in a thread.
+const MESSAGE_WRITE_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
+  "edit",
+  "delete",
+  "pin",
+  "unpin",
+]);
 
 /** Returns the explicit or inherited thread delivery will apply, read from a copy of the params. */
 function resolveDeliveryThreadId(
@@ -125,24 +134,34 @@ function resolveDeliveryThreadId(
 }
 
 /**
- * Judges the thread a send reaches on a channel that keeps threads apart from its targets (no
- * `resolveCurrentChannelId`, as on Slack or Matrix), whose target check sees one conversation for
- * every thread in a channel. Describes where a send outside the source's own conversation would
- * land; undefined when it stays there.
+ * Judges the thread an action reaches from a source inside a thread, where the target check sees
+ * one conversation for every thread in a channel: a send on a channel that keeps threads apart
+ * from its targets (no `resolveCurrentChannelId`, as on Slack or Matrix), or a write to a message
+ * named by id. Describes where an action outside the source's own conversation would land;
+ * undefined when it stays there.
  */
 function resolveDeniedThreadPlacement(
   params: Parameters<typeof enforceCrossContextPolicy>[0],
   to: string,
 ): string | undefined {
-  const threading = getChannelPlugin(params.channel)?.threading;
-  if (!SEPARATE_THREAD_DELIVERY_ACTIONS.has(params.action) || threading?.resolveCurrentChannelId) {
-    return undefined;
-  }
   const sourceThread = normalizeOptionalString(params.toolContext?.currentThreadTs);
   const sourceMessage = normalizeOptionalStringifiedId(params.toolContext?.currentMessageId);
   // A source at the channel level keeps the threads nested in its channel (#213048), including the
   // one a top-level turn opens under its own message. A source inside a thread keeps that thread.
   if (!sourceThread || sourceThread === sourceMessage) {
+    return undefined;
+  }
+  if (MESSAGE_WRITE_ACTIONS.has(params.action)) {
+    // Core cannot tell which thread holds a message without asking the provider, so a thread turn
+    // may only change the messages it knows are in its thread: the thread root and its own.
+    const raw = params.args.messageId ?? params.args.message_id;
+    const messageId = typeof raw === "number" ? String(raw) : normalizeOptionalString(raw);
+    return messageId && messageId !== sourceThread && messageId !== sourceMessage
+      ? `message="${messageId}"`
+      : undefined;
+  }
+  const threading = getChannelPlugin(params.channel)?.threading;
+  if (!SEPARATE_THREAD_DELIVERY_ACTIONS.has(params.action) || threading?.resolveCurrentChannelId) {
     return undefined;
   }
   // A message-addressed transport posts a reply into the replied message's thread. Slack's send
@@ -161,7 +180,13 @@ function resolveDeniedThreadPlacement(
     const optsOut = params.args.topLevel === true || params.args.threadId === null;
     return messageAddressed || optsOut ? "at the top level" : undefined;
   }
-  return thread === sourceThread || thread === sourceMessage ? undefined : `thread="${thread}"`;
+  if (thread !== sourceThread && thread !== sourceMessage) {
+    return `thread="${thread}"`;
+  }
+  // A Slack reply broadcast is also posted at the channel's top level.
+  return readBooleanParam(params.args, "replyBroadcast") === true
+    ? `thread="${thread}" and at the top level`
+    : undefined;
 }
 
 /** Lists the conversations an action's effect can reach; each must be the current one. */
