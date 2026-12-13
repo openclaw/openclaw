@@ -20,10 +20,12 @@ import { setVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { commitConfigWithPendingPluginInstalls } from "../plugins/install-record-commit.js";
+import { normalizeOptionalAccountId } from "../routing/session-key.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { formatCliCommand } from "./command-format.js";
 import { formatUnsupportedChannelActionMessage } from "./error-format.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 
 type ChannelAuthOptions = {
   agent?: string;
@@ -258,6 +260,12 @@ export async function runChannelLogout(
   opts: ChannelAuthOptions,
   runtime: RuntimeEnv = defaultRuntime,
 ) {
+  const explicitAccount = parseAccountSelector(opts.account);
+  if (explicitAccount !== undefined && !normalizeOptionalAccountId(explicitAccount)) {
+    throwExpectedCliError(
+      `Invalid --account. Use an account ID from ${formatCliCommand("openclaw channels list --json")}.`,
+    );
+  }
   const resolvedChannel = await resolveChannelPluginForMode(opts, "logout", runtime);
   if (!resolvedChannel) {
     return;

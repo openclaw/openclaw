@@ -31,7 +31,7 @@ import { resolveUnavailableChannelAccountSnapshot } from "../../channels/status/
 import { readConfigFileSnapshot } from "../../config/config.js";
 import { getChannelActivity } from "../../infra/channel-activity.js";
 import { collectChannelStatusIssues } from "../../infra/channels-status-issues.js";
-import { DEFAULT_ACCOUNT_ID } from "../../routing/session-key.js";
+import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "../../routing/session-key.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import {
@@ -598,6 +598,10 @@ export const channelsHandlers: GatewayRequestHandlers = {
     }
     const { params: parsedParams, channelId, plugin } = resolved;
     const accountId = parsedParams.accountId;
+    if (accountId?.trim() && !normalizeOptionalAccountId(accountId)) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "invalid channels.logout accountId");
+      return;
+    }
     const methodRegistry = context.getGatewayMethodRegistry?.();
     const requestAuthority = readGatewayRequestMutationAuthority(invocation);
     const snapshot = await readConfigFileSnapshot();
