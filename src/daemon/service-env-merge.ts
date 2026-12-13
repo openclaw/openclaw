@@ -10,7 +10,7 @@ export type ServiceCommandProfile =
   | { kind: "unavailable" };
 
 export function resolveServiceCommandProfile(
-  command: Pick<GatewayServiceCommandConfig, "programArguments" | "environment">,
+  command: { programArguments: string[]; environment?: GatewayServiceEnv },
   platform: NodeJS.Platform,
 ): ServiceCommandProfile {
   if (!command.programArguments[0]?.trim()) {

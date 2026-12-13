@@ -32,7 +32,7 @@ import {
 import { resolveGeneratedEnvWrapperLayout } from "./launchd-plist.js";
 import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { resolveServiceCommandProfile, type ServiceCommandProfile } from "./service-env-merge.js";
-import type { GatewayServiceCommandConfig, GatewayServiceEnv } from "./service-types.js";
+import type { GatewayServiceEnv } from "./service-types.js";
 import {
   parseSystemdExecStart,
   parseSystemdInlineEnvironment,
@@ -225,9 +225,10 @@ export async function detectDefaultSystemdGatewayServiceMarker(
     : null;
 }
 
-export function resolveGatewayCommandProfile(
-  command: Pick<GatewayServiceCommandConfig, "programArguments" | "environment">,
-): ServiceCommandProfile {
+export function resolveGatewayCommandProfile(command: {
+  programArguments: string[];
+  environment?: GatewayServiceEnv;
+}): ServiceCommandProfile {
   const programArguments = resolveGatewayCommandArgv(command.programArguments, true);
   return programArguments
     ? resolveServiceCommandProfile({ ...command, programArguments }, "linux")
