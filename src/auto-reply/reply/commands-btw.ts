@@ -1,4 +1,3 @@
-/** Handles /btw side-question commands against the active session context. */
 import { randomUUID } from "node:crypto";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { runBtwSideQuestion } from "../../agents/btw.js";
@@ -23,7 +22,6 @@ const BTW_USAGE = "Type your side question after /btw.";
 
 const log = createSubsystemLogger("auto-reply/commands-btw");
 
-/** Command handler for /btw side questions. */
 export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/btw", match: (body) => extractBtwQuestion(body) },
   async (params, question) => {
@@ -120,8 +118,6 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
           allowGatewaySubagentBinding: true,
           sandboxSessionKey: params.runtimePolicySessionKey,
           storePath: params.storePath,
-          // BTW is intentionally a quick side question, so do not inherit slower
-          // session-level think/reasoning settings from the main run.
           resolvedThinkLevel: "off",
           resolvedReasoningLevel: "off",
           blockReplyChunking: params.blockReplyChunking,

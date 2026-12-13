@@ -23,7 +23,6 @@ export type WebSocketHeartbeatDiagnostics = PingWrite & {
   bufferedBytes: number;
 };
 
-/** Keep idle transports active; only the connection owner may impose a pong deadline. */
 export function startWebSocketKeepalive(
   socket: WebSocketKeepaliveSocket,
   onMissedPong?: (diagnostics: WebSocketHeartbeatDiagnostics) => void,
@@ -103,16 +102,11 @@ export function startWebSocketKeepalive(
   }
   socket.once("close", stop);
   const timer = setInterval(() => {
-    if (socket.readyState !== 1 /* OPEN */) {
+    if (socket.readyState !== 1) {
       stop();
       return;
     }
-    // Stream peers can pause reads for backpressure, delaying automatic pongs.
-    // Their existing control connection and stream owner still govern revocation.
     if (awaitingPong && onMissedPong) {
-      // A queued write is governed by transport inactivity, which accounts for
-      // partial write progress and incoming traffic.
-      // A flushed ping needs a pong regardless of unrelated incoming traffic.
       if (
         writeTimeoutActive ||
         (options?.controlUiOperator && awaitingPong.pingWriteState === "completed") ||
@@ -141,7 +135,6 @@ export function startWebSocketKeepalive(
         undefined,
         onMissedPong
           ? (error) => {
-              // A late completion belongs to this attempt, never a later ping.
               if (awaitingPong !== attempt) {
                 return;
               }
@@ -151,7 +144,7 @@ export function startWebSocketKeepalive(
                 if (options?.controlUiOperator) {
                   controlUiPongTimer = setTimeout(() => {
                     controlUiPongTimer = undefined;
-                    if (awaitingPong === attempt && socket.readyState === 1 /* OPEN */) {
+                    if (awaitingPong === attempt && socket.readyState === 1) {
                       reportMissedPong();
                     }
                   }, CONTROL_UI_PONG_GRACE_MS);
@@ -165,7 +158,6 @@ export function startWebSocketKeepalive(
     } catch {
       attempt.pingWriteState = "failed";
       clearWriteTimeout();
-      // The socket owner handles transport failure and closes the connection.
     }
   }, KEEPALIVE_INTERVAL_MS);
   return stop;

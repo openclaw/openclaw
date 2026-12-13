@@ -44,7 +44,6 @@ type Fault = {
   disclosureRevoked?: boolean;
 };
 
-/** Real transaction kernels and native receipts with publication and transport faults. */
 function createFixture() {
   const fixture = createSessionCompoundWorkerFixture();
   const { database } = fixture;
@@ -140,7 +139,6 @@ function createFixture() {
                 return;
               }
               postMessage(message, transferList);
-              // Native admission blocks synchronously; its host runs on this fixture's isolate.
               admission.service();
             });
           const native: SqliteWorkerOperationContext = { port: admission.port };

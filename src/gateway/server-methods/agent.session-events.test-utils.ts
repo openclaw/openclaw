@@ -1,4 +1,3 @@
-// Registered at their original suite positions to retain hook and shared-state ordering.
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {

@@ -171,8 +171,6 @@ it(
     const saved = createDeferred();
     const prepareSave = catalogPersistence.preparePluginModelCatalogSave;
     const prepareFacts = sessionFacts.prepareSessionMutationFacts;
-    // Keep discovery asynchronous, but make its first independent write happen between the
-    // first chat's fact capture and consumption. A cold Gateway must already own this database.
     let delayedSave = false;
     const saveSpy = vi
       .spyOn(catalogPersistence, "preparePluginModelCatalogSave")
@@ -208,7 +206,6 @@ it(
         await listenProvider(provider),
         "buffer-proof",
       );
-      // The messaging schema and system prompt project 22K tokens before the first tool call.
       Object.assign(model.config.models[0], { contextWindow: 32768, maxTokens: 256 });
       gateway = await startGatewayWithClient({
         cfg: {
@@ -227,7 +224,6 @@ it(
             mode: "replace",
             providers: { openai: { ...model.config, request: { allowPrivateNetwork: true } } },
           },
-          // This provider scripts direct message calls to prove buffer handling, not discovery.
           tools: { profile: "messaging", toolSearch: false },
           plugins: {
             allow: ["openai"],

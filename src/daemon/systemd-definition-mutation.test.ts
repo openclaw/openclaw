@@ -436,7 +436,6 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
       async () => {
         if (!replaced) {
           replaced = true;
-          // Replacing an alias must reject publication and clean the original directory.
           await fs.rename(directory, `${directory}.previous`);
           await fs.symlink(scenario === "retargeted alias" ? replacement : target, directory);
         }
@@ -913,7 +912,6 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
       await firstStarted;
       let contended = false;
       onOpen((opened) => {
-        // Reading a held sidecar follows the owner's failed exclusive acquire.
         if (typeof opened === "string" && opened.endsWith(".lock")) {
           contended = true;
         }
@@ -1002,7 +1000,6 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
       delete env.OPENCLAW_SYSTEMD_UNIT;
       env.OPENCLAW_PROFILE = "lisa";
       unitPath = path.join(path.dirname(unitPath), "openclaw-lisa.service");
-      // An unrelated canonical backup cannot decide the selected legacy unit's authority.
       await fs.symlink(
         unitPath,
         path.join(path.dirname(unitPath), "openclaw-gateway-lisa.service.bak"),
@@ -1071,7 +1068,6 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
       monotonicNow += 100;
     };
     vi.spyOn(Date, "now").mockImplementation(() => realNow() + offset);
-    // Filesystem scheduling must not consume this clock-contract fixture's budget.
     vi.spyOn(performance, "now").mockImplementation(() => monotonicNow);
     if (kind === "loaded") {
       managerDefinition("/etc/systemd/user/openclaw-owned.service");

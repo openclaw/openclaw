@@ -45,7 +45,6 @@ export type GatewayServiceInstallationDrift = {
   activeVersion?: string;
 };
 
-/** Shared admission for moving a verified packaged launcher onto the active CLI. */
 export async function resolveGatewayServiceInstallationRefreshRoot(params: {
   root: string | undefined;
   state: GatewayServiceState;
@@ -77,7 +76,6 @@ export function resolveManagedServiceNodeRunner(
   command: GatewayServiceCommandConfig | null,
 ): string | undefined {
   const args = command?.programArguments ?? [];
-  // Native heap flags and dev loaders separate the executable from the entrypoint.
   const runner = args.indexOf("gateway") > 1 ? args[0] : undefined;
   const executable = normalizeOptionalString(runner ? path.basename(runner) : undefined);
   return ["node", "node.exe"].includes(executable?.toLowerCase() ?? "") ? runner : undefined;
@@ -90,7 +88,6 @@ async function haveSameDirectoryIdentity(leftPath: string, rightPath: string): P
   return Boolean(left && right && left.dev === right.dev && left.ino === right.ino);
 }
 
-/** Local package evidence remains available when the Gateway cannot answer a probe. */
 export async function inspectGatewayServiceInstallationDrift(
   layout: Pick<GatewayServiceLayoutSummary, "packageRootReal" | "packageVersion"> | undefined,
   activeRoot: string,
@@ -100,7 +97,6 @@ export async function inspectGatewayServiceInstallationDrift(
   if (!serviceRoot || !activeRootReal || serviceRoot === activeRootReal) {
     return undefined;
   }
-  // A deployment can expose the same package through two bind mounts.
   if (await haveSameDirectoryIdentity(serviceRoot, activeRootReal)) {
     return undefined;
   }
@@ -134,8 +130,6 @@ export function resolveServiceEntrypointIndex(args: readonly string[]): number |
   if (typeof script !== "number" && script.kind === "other") {
     return undefined;
   }
-  // Runtime flags belong before the script; CLI root options belong after it.
-  // File launchers and custom runtimes retain their original argv indices.
   const first = typeof script === "number" ? script : 0;
   const last = typeof script === "number" ? script : args.length - 1;
   for (let entrypoint = first; entrypoint <= last; entrypoint++) {
@@ -174,16 +168,12 @@ export function resolveServiceEntrypoint(
     return undefined;
   }
   if (path.isAbsolute(entrypoint) || path.win32.isAbsolute(entrypoint)) {
-    // The release launcher starts the release its link selects, and so does a converted
-    // tree's entry, which forwards to that launcher.
     return (
       resolveGitReleaseEntrypointForLauncher(entrypoint) ??
       resolveGitReleaseEntrypointForForwardingTree(entrypoint) ??
       entrypoint
     );
   }
-  // Service managers resolve relative commands against their configured
-  // working directory; without an absolute base, ownership is ambiguous.
   const workingDirectory = command.workingDirectory?.trim();
   if (!workingDirectory) {
     return undefined;
@@ -205,7 +195,6 @@ export function resolveServiceRuntimeArguments(programArguments: string[]): stri
     : programArguments;
 }
 
-/** The physical program a service starts, not the release a resident launcher would select. */
 export async function findPinnedGatewayReleaseEntry(
   command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
   releasesDirectory: string,
@@ -269,8 +258,6 @@ async function isGatewayServiceSourceCheckoutRoot(candidate: string): Promise<bo
 
 async function resolveOpenClawPackageRoot(entrypoint: string): Promise<string | undefined> {
   let current = path.dirname(path.resolve(entrypoint));
-  // Installed dist entrypoints can sit several levels below package root in
-  // pnpm layouts; bound the walk to avoid scanning arbitrary filesystem depth.
   for (let depth = 0; depth < 8; depth += 1) {
     if ((await readPackageName(current)) === "openclaw") {
       return current;
@@ -322,7 +309,6 @@ export async function summarizeGatewayServiceLayout(
   };
 }
 
-/** Physical installation overlap only; deployment current/releases names are not evidence. */
 export async function gatewayServiceCommandOverlapsPhysicalInstallation(
   root: string,
   command: GatewayServiceCommandConfig | null,
@@ -343,7 +329,6 @@ export async function gatewayServiceCommandOverlapsPhysicalInstallation(
   return haveSameDirectoryIdentity(destination, serving);
 }
 
-/** Compare an already inspected launcher with one installation; no service discovery or effects. */
 export async function gatewayServiceCommandMatchesRoot(
   root: string | undefined,
   command: GatewayServiceCommandConfig | null,
@@ -369,8 +354,6 @@ export async function gatewayServiceCommandMatchesRoot(
   if (expectedRootReal === serviceRootReal) {
     return true;
   }
-  // Paired read-only release mounts have different paths but the same directory
-  // identity. Copies of another release must remain foreign.
   const [expected, actual] = await Promise.all(
     [expectedRootReal, serviceRootReal].map((directory) => fs.stat(directory).catch(() => null)),
   );
@@ -392,8 +375,6 @@ export async function gatewayServiceCommandMatchesRoot(
   if (serviceEntrypoint !== stableEntry) {
     return false;
   }
-  // Deployment-owned current points into this installation's releases, either
-  // by symlink or by a paired bind mount. Unrelated namespaces remain foreign.
   const releases = path.join(namespace, "releases");
   if (serviceRootReal.startsWith(`${releases}${path.sep}`)) {
     return true;
@@ -405,8 +386,6 @@ export async function gatewayServiceCommandMatchesRoot(
         return true;
       }
     }
-  } catch {
-    // Without directory identity proof, the override cannot authorize lifecycle actions.
-  }
+  } catch {}
   return false;
 }

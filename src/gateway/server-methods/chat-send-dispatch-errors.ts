@@ -98,8 +98,6 @@ export function resolveChatSendReturnedOutcome(params: {
   const { runtimeOutcome, deliveredReplies, agentRunStarted, isInternalTextSlashCommandTurn } =
     params;
   const recordedOutcome = readAgentRunTerminalOutcome(params.dispatchResult);
-  // ACP owns a rich terminal result; native runs record their outcome on dispatch.
-  // Delivered warnings or source replies cannot replace either authoritative result.
   const runtimeClassification = runtimeOutcome
     ? classifyAgentRunTerminalOutcome(runtimeOutcome)
     : recordedOutcome &&
@@ -113,8 +111,6 @@ export function resolveChatSendReturnedOutcome(params: {
   const returnedAgentErrorPayloads = deliveredReplies
     .map((entry) => readChatSendReplyPayload(entry.input))
     .filter((payload) => payload.isError);
-  // Native streams cannot publish a host-authored warning. Give a warning-only
-  // turn the normal reply owner without reclassifying the runtime outcome.
   const hasOnlyFinalWarnings =
     returnedAgentErrorPayloads.length > 0 &&
     deliveredReplies.every(({ kind, input }) => {
@@ -158,7 +154,6 @@ type PendingDispatchLifecycleError = {
 };
 
 function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
-  // Provisioning preserves the typed cause; never expose its paths or raw diagnostics.
   if (
     collectNestedErrorCandidates(error).some(
       (candidate) => extractErrorCode(candidate) === WORKSPACE_RESULT_LIMIT_ERROR_CODE,
@@ -176,7 +171,6 @@ function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
         : (resolveChatSendStorageErrorMessage(error) ??
           renderAgentHarnessPreflightUserMessage(error, { audience: "desktop" }) ??
           renderFailoverCodeUserCopy(failover.code, failover.reason));
-  // Desktop notices state the failure, without the following recovery advice.
   return notice?.split(/(?<=[.!?])\s+|\r?\n/u, 1)[0];
 }
 
@@ -197,7 +191,6 @@ function formatChatSendError(error: unknown): string {
   );
 }
 
-/** Finalize a chat.send that throws before detached dispatch owns cleanup. */
 type ChatSendJobAdmission = Pick<
   AdmittedChatSend,
   "activeRunAbort" | "cleanupAdmittedRun" | "lifecycleGeneration"
@@ -256,8 +249,6 @@ export async function handleChatSendSetupError(params: {
   const { agentId, clientRunId, sessionKey } = params.session;
   const hidden = getAgentRunContext(clientRunId)?.projectSessionMessages === false;
   if (params.error instanceof ExpectedProfileMismatchError) {
-    // Selection failure belongs to this request, not the run's recorded outcome.
-    // Release only this admission; never poison a receipt or replay cache.
     cleanupAdmittedRun();
     clearAgentRunContext(clientRunId, lifecycleGeneration);
     params.context.removeChatRun(clientRunId, clientRunId, sessionKey);
@@ -268,7 +259,6 @@ export async function handleChatSendSetupError(params: {
   const errorKind = resolveStateContentionPresentation(params.error)?.errorKind;
   const restart =
     resolveAgentRunErrorLifecycleFields(params.error, undefined).stopReason === "restart";
-  // Before acknowledgment the browser still owns retry after an expected restart.
   const failureDisposition = restart
     ? "client-retry"
     : classifyAcceptedChatSendFailure({
@@ -353,7 +343,6 @@ export async function handleChatSendSetupError(params: {
   }
 }
 
-/** Own dispatch settlement and post-cleanup lifecycle persistence. */
 export function createChatSendDispatchErrorLifecycle(params: {
   admission: ChatSendJobAdmission;
   context: GatewayRequestContext;
@@ -399,8 +388,6 @@ export function createChatSendDispatchErrorLifecycle(params: {
       ...getRpcSourceIdentity(activeRunAbort.entry),
       lifecycleGeneration: getRpcSourceLifecycleGeneration(activeRunAbort.entry),
     });
-  // Cleanup releases the run context before delayed failure publication. Keep
-  // the original projection policy so maintenance cannot become a visible turn.
   const visibility = getAgentRunContext(clientRunId);
   const hidden = visibility?.projectSessionMessages === false;
   const suppressLifecycle = visibility?.projectSessionLifecycle === false;
@@ -478,8 +465,6 @@ export function createChatSendDispatchErrorLifecycle(params: {
     }
 
     if (activeRunAbort.entry.adapter.terminalOutcomeObserved === true) {
-      // Lifecycle observation precedes lazy delivery. Join only that accepted
-      // terminal, not this dispatch's own source-completion receipt.
       await waitForChatAbortTerminalPersistence(activeRunAbort.entry).catch((error: unknown) => {
         context.logGateway.warn(
           `webchat terminal lifecycle settlement failed: ${formatForLog(error)}`,
@@ -487,8 +472,6 @@ export function createChatSendDispatchErrorLifecycle(params: {
       });
     }
 
-    // Capture ownership before cleanup yields. Preparation also aborts this
-    // controller, so only typed reasons establish cancellation, not its failures.
     const signalTermination = resolveAgentRunErrorLifecycleFields(
       activeRunAbort.controller.signal.reason,
       undefined,
@@ -502,8 +485,6 @@ export function createChatSendDispatchErrorLifecycle(params: {
       activeRunAbort.entry.adapter.terminalOutcomeObserved === true;
 
     if (abortedAtDispatchReject && abortMarkerAtDispatchReject !== undefined) {
-      // chat.abort has already emitted the canonical terminal lifecycle and
-      // retained its registration until that durable projection settles.
       abortedDispatchMarker = abortMarkerAtDispatchReject;
       context.logGateway.warn(
         `chat.send post-dispatch threw after abort for runId=${clientRunId}: ${formatForLog(err)}`,
@@ -524,8 +505,6 @@ export function createChatSendDispatchErrorLifecycle(params: {
     }
 
     context.chatRunState.deleteAbortMarker(clientRunId);
-    // A drain can reject dispatch before the source receives its restart signal. Leave the
-    // acknowledged, unconsumed input to replay instead of appending it as a failed turn.
     const replayPendingInput =
       terminationFields.stopReason === "restart" &&
       userTurnRecorder.getPendingInputMessage?.() !== undefined &&
@@ -599,8 +578,6 @@ export function createChatSendDispatchErrorLifecycle(params: {
         broadcastError({ errorMessage, errorKind, stopReason: terminationFields.stopReason });
       };
       if (pendingDispatchLifecycleError || params.isReplyDispatchRun?.()) {
-        // agent.wait consumes the cached terminal immediately. Commit the lifecycle
-        // first so registry completion cannot race it with a later start timestamp.
         publishDispatchError = publish;
       } else {
         publish();
@@ -614,8 +591,6 @@ export function createChatSendDispatchErrorLifecycle(params: {
     }
     try {
       let failureNoticeRecorded = false;
-      // A yielded source can still hold its own controller claim. The
-      // exact writer gate permits its failure without ending a successor.
       await persistGatewaySessionLifecycleEvent({
         sessionKey,
         ...(agentId ? { agentId } : {}),
@@ -674,15 +649,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
     }
   };
 
-  /**
-   * Preparation (memory flush, preflight compaction, sandbox setup) can return a
-   * failure before any runtime lifecycle exists. Record it as this run's durable
-   * terminal so history and other clients show the outcome, not only the live broadcast.
-   */
   let unstartedNotice: string | undefined;
   let unstartedDesktopNotice: string | undefined;
   const captureUnstartedFailure = (error: unknown): never => {
-    // Source completion flattens this error before delivering the unstarted terminal.
     unstartedNotice = error instanceof ProjectCloneError ? error.message : undefined;
     unstartedDesktopNotice = resolveDesktopChatSendErrorNotice(error);
     throw error;
@@ -716,7 +685,6 @@ export function createChatSendDispatchErrorLifecycle(params: {
 
   const settleTerminalPersistence = async () => {
     if (params.isReplyDispatchRun?.() && activeRunAbort.entry) {
-      // Accepted lifecycle delivery still needs this exact registration and run context.
       await waitForChatAbortTerminalPersistence(activeRunAbort.entry).catch((error: unknown) => {
         context.logGateway.warn(
           `webchat terminal lifecycle settlement failed: ${formatForLog(error)}`,
@@ -728,8 +696,6 @@ export function createChatSendDispatchErrorLifecycle(params: {
   const finalize = async () => {
     await settleTerminalPersistence();
     const dispatchError = pendingDispatchLifecycleError;
-    // Commands and reply-dispatch runtimes have already published their terminal.
-    // Native agent events keep ownership until their own terminal delivery completes.
     const clearRun = () => {
       if (
         !isQueuedFollowupEnqueued() &&
@@ -763,12 +729,10 @@ export function createChatSendDispatchErrorLifecycle(params: {
             },
           });
         }
-        // Reply-dispatch lifecycle events deliberately retain these until delivery settles.
         clearAgentRunContext(clientRunId, lifecycleGeneration);
         context.removeChatRun(clientRunId, clientRunId, sessionKey);
         return;
       }
-      // Keep the input even if removing the rejected run's projection fails.
       await persistDispatchErrorUserTurn?.().catch((transcriptErr: unknown) => {
         context.logGateway.warn(
           `webchat user transcript update failed after error: ${formatForLog(transcriptErr)}`,

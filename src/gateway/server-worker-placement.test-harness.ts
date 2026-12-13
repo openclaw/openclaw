@@ -59,7 +59,6 @@ export async function admitWorkerStopChat(params: {
       capturedReadSources: [readSource],
       entry,
       sessionKey,
-      // Storage is mocked here; direct chat tests exercise physical source qualification.
       sessionTarget: {
         keyFormat: "agent-qualified",
         agentId,

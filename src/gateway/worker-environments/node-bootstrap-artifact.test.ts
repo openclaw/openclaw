@@ -336,7 +336,6 @@ describe("node bootstrap distribution", () => {
         mode === "source"
           ? await readText(packageRoot, "dist/runtime-dependency-ownership.json")
           : undefined;
-      // Node's getter temporarily changes the process mask and races parallel file creation.
       const readUmask = vi.spyOn(process, "umask").mockImplementation(() => {
         throw new Error("Artifact preparation must not read or mutate the process umask");
       });

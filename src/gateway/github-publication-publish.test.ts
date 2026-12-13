@@ -8,7 +8,6 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveGitHubPublicationFailure } from "./github-publication-failure.js";
 import { captureGitHubPublicationWorkspaceSnapshot } from "./github-publication-git-transport.js";
 
-// Real Git against a local bare remote; only the GitHub REST API is simulated.
 const github = vi.hoisted(() => ({
   bare: "",
   pulls: [] as Array<{ html_url: string; head: string; base: string }>,
@@ -60,7 +59,6 @@ vi.mock("../process/exec.js", async (original) => {
       if (endpoint === "repos/openclaw/openclaw/pulls" && argv.includes("POST")) {
         github.posts += 1;
         if (github.crashBeforeCreate) {
-          // The Gateway died after the push; GitHub never saw the create request.
           github.crashBeforeCreate = false;
           return reply("gh: connection reset", 1);
         }
@@ -177,7 +175,6 @@ it("commits the remaining change, pushes HEAD to the session branch and opens on
     expect(github.pulls).toEqual([
       { html_url: published.url, head: `openclaw:${BRANCH}`, base: "main" },
     ]);
-    // Publishing again with nothing new is a no-op that returns the same PR.
     expect(await publish(published.headCommit)).toEqual(published);
     expect(github.posts).toBe(1);
   });
@@ -185,7 +182,6 @@ it("commits the remaining change, pushes HEAD to the session branch and opens on
 
 it("retries after a crash between push and PR creation without a duplicate PR", async () => {
   await withPublication(async ({ cwd, publish, remoteHead }) => {
-    // Personal confirmation still holds on restart, though HEAD is now this request's own commit.
     const approved = await captureGitHubPublicationWorkspaceSnapshot({ cwd });
     github.crashBeforeCreate = true;
     await expect(publish(undefined, approved)).rejects.toThrow("connection reset");
@@ -231,7 +227,6 @@ it("refuses contents or history other than what a personal confirmation approved
     };
 
     await expectRefused({ ...approved, workspaceTree: git(cwd, "rev-parse", "HEAD^{tree}") });
-    // Same final tree, but history the requester never saw: a secret added and removed.
     await fs.writeFile(path.join(cwd, "secret.txt"), "synthetic secret\n");
     git(cwd, "add", "secret.txt");
     git(cwd, "commit", "-qm", "add secret");

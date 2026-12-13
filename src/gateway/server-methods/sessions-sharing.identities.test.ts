@@ -154,7 +154,6 @@ it("admits current profiles and non-human creators, rejecting orphan human prove
         [true, { ok: true, sessionKey, identityId, workStop: "stopped" }, undefined],
       ]);
     }
-    // Listing historical rows is cleanup evidence, never admission authority.
     const legacyId = rejected[1]!;
     addSessionMember({ agentId: "main", sessionKey }, { identityId: legacyId, addedBy: owner.id });
     expect((await invoke("session.members.listEvidence"))[0]?.[1]).toMatchObject({
@@ -374,7 +373,6 @@ it("adds, lists, and removes session members without caller-thread SQL after col
   withState(async () => {
     const sessionKey = "agent:main:sharing-authority";
     await seedOwned(sessionKey);
-    // Collaboration owns its cold admission; the worker-only entry seed does not admit it.
     await sharingStore.removeSessionMember(
       { agentId: "main", sessionKey },
       "absent-admission-fixture-member",
@@ -407,7 +405,6 @@ it("applies a foreign ownership change published during a read to the next reque
     const snapshotRead = createDeferredCore();
     const waitForGate = (...args: Parameters<typeof awaitGateBeforeSettlement>) =>
       withinTest(awaitGateBeforeSettlement(...args), signal);
-    // Retain a real SQLite writer lock until the membership read returns.
     const reservation = runOpenClawAgentWorkerWrite(
       database,
       async () => {
@@ -423,7 +420,6 @@ it("applies a foreign ownership change published during a read to the next reque
     vi.spyOn(sharingStore, "readSessionMembersInWorker").mockImplementationOnce(async (input) => {
       const snapshot = await readMembers(input);
       snapshotRead.resolve();
-      // Bypass cache receipts for this fixture, but honor the native writer queue.
       await runOpenClawAgentWriteAdmission(
         database,
         () => {
@@ -452,7 +448,6 @@ it("applies a foreign ownership change published during a read to the next reque
         reservation,
         "fixture writer did not retain its native reservation",
       );
-      // Authority is checked once at request start; the started read finishes on its facts.
       const started = invoke("session.members.listEvidence");
       await waitForGate(
         snapshotRead.promise,
@@ -507,7 +502,6 @@ it("refuses revoked managers and dirty membership at the worker commit grant", (
         return admit(request, grant);
       });
       try {
-        // Add a new member or remove an existing one so rollback has an observable result.
         await expect(
           invoke(method, { identityId: method === "session.members.add" ? guest.id : "owner" }),
         ).rejects.toThrow(

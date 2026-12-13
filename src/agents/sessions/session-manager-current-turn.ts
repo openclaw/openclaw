@@ -27,7 +27,6 @@ export const sessionManagerReadInitialContext: unique symbol = Symbol.for(
   "openclaw.session-manager.read-initial-context",
 );
 
-/** Model payloads restored from the copied branch, never an authority to read its parent. */
 export const sessionManagerInheritedMessages: unique symbol = Symbol.for(
   "openclaw.session-manager.inherited-messages",
 );

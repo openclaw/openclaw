@@ -65,7 +65,6 @@ type EmbeddedRunOverflowRecoveryOutcome =
     };
 
 type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
-  /** The rejected request's actual transport route, not a separately selected summarizer. */
   requestModel?: Pick<Model, "id" | "provider" | "api" | "baseUrl">;
   aborted: boolean;
   signalOwnedInterruption: boolean;
@@ -83,12 +82,6 @@ type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
 const REJECTED_HISTORY_NOTICE =
   "⚠️ The model provider rejected an earlier message in this conversation, so the whole conversation so far was summarized, including the recent turns, to continue. Resend any details the reply still needs.";
 
-/**
- * The provider rejected an item carried from earlier history (a transport-owned fact), so
- * resending the same history fails on every turn. Compact once down to the minimum tail, which
- * moves the rejected row into the summary, and retry; a second rejection, or a session that
- * compaction cannot shrink, stays terminal.
- */
 async function recoverRejectedEarlierHistory(
   input: EmbeddedRunOverflowRecoveryInput,
 ): Promise<{ action: "none" } | { action: "retry" }> {
@@ -116,7 +109,6 @@ async function recoverRejectedEarlierHistory(
   const compaction = await compactEmbeddedRunForRecovery(input, {
     tokenBudget: input.contextTokenBudget,
     diagId: createRunRecoveryDiagId(),
-    // The rejected row is usually the previous turn, inside the normal kept tail.
     minimumTail: true,
   });
   const { result, previousSessionId } = compaction;
@@ -137,7 +129,6 @@ async function recoverRejectedEarlierHistory(
   return { action: "retry" };
 }
 
-/** An engine with `maintain()` sees the compacted session before the run continues. */
 async function maintainAfterRecoveryCompaction(
   input: EmbeddedRunCompactionRecoveryInput,
   compaction: {
@@ -168,11 +159,6 @@ async function maintainAfterRecoveryCompaction(
   input.assertRecoveryActive();
 }
 
-/**
- * The context engine asked for a compaction and the request boundary stopped at a settled
- * tool batch. Run the engine's `compact()` once; a compaction that compacts nothing declines
- * later requests for the rest of the run. The caller continues the turn either way.
- */
 export async function compactForEngineRequest(
   input: EmbeddedRunCompactionRecoveryInput,
 ): Promise<void> {
@@ -204,11 +190,6 @@ export async function compactForEngineRequest(
   );
 }
 
-/**
- * The provider rejected the request as too large. Compact once through the session's
- * compaction owner and retry once; anything else surfaces a clear error. A rejected item
- * from earlier history gets its own single compaction first.
- */
 export async function recoverEmbeddedRunOverflow(
   input: EmbeddedRunOverflowRecoveryInput,
 ): Promise<EmbeddedRunOverflowRecoveryOutcome> {
@@ -245,7 +226,6 @@ export async function recoverEmbeddedRunOverflow(
         requestModel.provider,
       );
     }
-    // Foreground facts still describe this request, but its old window and reserve do not.
     const budget = input.state.compactionRequestBudget;
     if (budget && budget.contextWindow > contextTokenBudget) {
       input.state.compactionRequestBudget = {
@@ -307,7 +287,6 @@ export async function recoverEmbeddedRunOverflow(
     );
   }
   const requiresTranscriptContinuation = !isCurrentAttemptReplaySafe(input.attempt);
-  // Compaction cannot shrink pending input; rewriting history cannot make this retry fit.
   if (
     !requiresTranscriptContinuation &&
     (input.state.compactionRequestBudget?.pendingTokens ?? 0) >= hardLimit
@@ -318,8 +297,6 @@ export async function recoverEmbeddedRunOverflow(
     );
   }
   const isCompactionFailure = isCompactionFailureError(errorText);
-  // Compaction budgets against the model's window, so it cannot fit the provider's own
-  // request ceiling; retrying would re-send a payload already rejected.
   const ceiling = readProviderRequestSizeCeiling(errorText);
   if (ceiling) {
     const messages = input.attempt.messagesSnapshot;
@@ -350,7 +327,6 @@ export async function recoverEmbeddedRunOverflow(
   const overflowText = limitGuidance
     ? "Context overflow: prompt too large for the model."
     : CONTEXT_OVERFLOW_ERROR_MESSAGE;
-  // One compaction and one retry; a second rejection is the user's clear error.
   if (isCompactionFailure || input.state.overflowRecoveryAttempted) {
     return surface(isCompactionFailure ? "compaction_failure" : "context_overflow", overflowText);
   }
@@ -365,7 +341,6 @@ export async function recoverEmbeddedRunOverflow(
     }
     return { action: "retry" };
   };
-  // A compaction already ran in this attempt; the retry is the recovery.
   if (input.attemptCompactionCount > 0) {
     log.warn(
       `context overflow persisted after in-attempt compaction for ${provider}/${model}; retrying once without another compaction`,
@@ -380,7 +355,6 @@ export async function recoverEmbeddedRunOverflow(
   });
   const { result, previousSessionId } = compaction;
   input.assertRecoveryActive();
-  // A parked Code Mode run is bound to its session and cannot follow a rotated successor.
   const parkedWorkBlocksContinuation =
     result.ok &&
     result.compacted &&
@@ -405,7 +379,6 @@ export async function recoverEmbeddedRunOverflow(
   }
   const failedReason = formatErrorMessage(result.reason ?? "nothing to compact");
   log.warn(`auto-compaction failed for ${provider}/${model}: ${failedReason}`);
-  // A benign skip leaves the provider overflow as the accurate cause.
   if (isBenignCompactionSkipResult(result)) {
     return surface("context_overflow", overflowText);
   }
@@ -421,22 +394,16 @@ export async function recoverEmbeddedRunOverflow(
   );
 }
 
-/**
- * A provider's overflow rejection triggers recovery, as does the host refusing a context
- * engine's assembled view over the window. Other local pressure never does.
- */
 function readProviderOverflowError(input: EmbeddedRunOverflowRecoveryInput): string | undefined {
   if (input.aborted || input.signalOwnedInterruption) {
     return undefined;
   }
   if (input.promptError) {
     const text = formatErrorMessage(input.promptError);
-    // A non-overflow prompt failure must not inherit a stale assistant error.
     return isLikelyContextOverflowError(text) ? text : undefined;
   }
   const assistant = input.assistantOverflowCandidate?.message;
   const classification = input.assistantOverflowCandidate?.classification;
-  // Preserve the structured terminal outcome before the text-only fallback below.
   if (isProviderRefusalAssistantError(assistant)) {
     return undefined;
   }

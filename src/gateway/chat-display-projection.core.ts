@@ -80,7 +80,6 @@ export type ChatDisplayProjectionOptions = {
   subagentCoordination?: SubagentCoordinationDisplayResolver;
 };
 
-/** Keep profile display reads local to one history page or event projection operation. */
 export function createCurrentUserProfileMessageProjector(
   resolveDisplay: CurrentUserProfileDisplayResolver,
 ) {
@@ -202,8 +201,6 @@ function sanitizeAssistantErrorDisplayMessage(
     }) ??
     renderRecordedAssistantFailureCopy(message);
   if (includeFailureCopy && terminalCopy) {
-    // Apply the normal visibility rules before adding host-owned failure copy.
-    // Put it first in surviving text so phase filtering and display caps retain it.
     // SAFETY: Sanitizing a record only clones/filters its fields; its envelope remains a record.
     next = sanitizeChatHistoryMessage(next, Number.MAX_SAFE_INTEGER).message as Record<
       string,
@@ -318,7 +315,6 @@ function isCompletedAssistantMessage(message: Record<string, unknown>): boolean 
   );
 }
 
-/** Sanitized reasoning is display material without being a recovery-completing answer. */
 function hasAssistantHistoryMaterial(message: Record<string, unknown>): boolean {
   return (
     hasVisibleAssistantReplyText(message) ||
@@ -348,8 +344,6 @@ function isDiagnosticOnlyAssistantError(value: unknown): boolean {
         !hasAssistantDisplayableNonTextContent(message) &&
         !hasTranscriptMediaFacts(message) &&
         (!hasVisibleAssistantDisplayContent(message) ||
-          // Older projections stored the host error copy as assistant text. It
-          // is diagnostic-only, but partial answers and media must stay visible.
           extractAssistantTextForSilentCheck(message)
             ?.trim()
             .replace(/^⚠️\s*/u, "") === CONTEXT_OVERFLOW_ERROR_MESSAGE)))
@@ -366,7 +360,6 @@ export function isPendingAssistantError(value: unknown): boolean {
   );
 }
 
-/** Retain authored output, never a model attempt's host-owned failure copy. */
 function projectAssistantAttemptContent(message: Record<string, unknown>) {
   const diagnosticOnly = isDiagnosticOnlyAssistantError(message);
   const next = sanitizeAssistantErrorDisplayMessage(message, false);
@@ -379,7 +372,6 @@ function projectAssistantAttemptContent(message: Record<string, unknown>) {
   return hasVisibleAssistantDisplayContent(next) ? next : undefined;
 }
 
-/** Hidden retry prompts continue a turn; only a real user input ends recovery matching. */
 export function isChatHistoryRecoveryUserBoundary(value: unknown): boolean {
   const message = asOptionalRecord(value);
   return (
@@ -427,8 +419,6 @@ export function createChatHistoryRecoveryProjection(options?: ChatHistoryRecover
     ) {
       return;
     }
-    // An incremental reader carries only a pending bit. It must reload raw
-    // history before deciding which previously emitted failures were recovered.
     recoveryObserved ||= unseenPending;
     unseenPending = false;
     const completedRunId =
@@ -438,8 +428,6 @@ export function createChatHistoryRecoveryProjection(options?: ChatHistoryRecover
         : undefined;
     pendingIndexes = pendingIndexes.filter((pendingIndex) => {
       const failedRunId = readSessionTranscriptRunId(messages[pendingIndex]);
-      // Unattributed legacy stream sentinels retain their existing turn-local
-      // repair. Runtime attempt failures require completion of the exact run.
       if (failedRunId && failedRunId !== completedRunId) {
         return true;
       }
@@ -479,7 +467,6 @@ export function createChatHistoryRecoveryProjection(options?: ChatHistoryRecover
   };
 }
 
-/** Only the terminal lifecycle owner may turn attempt diagnostics into a notice. */
 function projectRunFailureNotices(
   messages: Array<Record<string, unknown>>,
 ): Array<Record<string, unknown>> {
@@ -514,8 +501,6 @@ function projectRunFailureNotices(
         : [message];
     }
     if (readSessionTranscriptRunId(message) && isPendingAssistantError(message)) {
-      // Legacy receipt-less attempts stay in the raw transcript. Inactivity or
-      // a bounded page cannot establish that the logical run exhausted recovery.
       const partial = projectAssistantAttemptContent(message);
       return partial ? [partial] : [];
     }
@@ -571,14 +556,11 @@ export function prepareChatHistoryRecoveryMessages(
     const entry = asOptionalRecord(message);
     const failureRunId = readSessionTranscriptFailureRunId(entry);
     if (failureRunId) {
-      // Older individually tracked delivery reports already carry the delivery owner's key.
-      // A yielded request instead shares its requester's terminal identity: keep its recovery.
       const details = asOptionalRecord(entry?.details);
       const backgroundDelivery =
         typeof details?.childRunId === "string" &&
         (details.backgroundDelivery === true ||
           failureRunId.startsWith("subagent-delivery-failure:"));
-      // Keep the identity for coordination filtering even when this is not a terminal.
       return {
         ...entry,
         ...(backgroundDelivery ? { customType: "subagent-delivery-failed" } : {}),
@@ -597,8 +579,6 @@ export function prepareChatHistoryRecoveryMessages(
     return {
       ...asOptionalRecord(message),
       runId: activity.details.runId,
-      // The entry dedupe key identifies a nested call, not its owning run.
-      // Publish validated ownership where history and live clients read it.
       __openclaw: {
         ...asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]),
         runId: activity.details.runId,
@@ -632,7 +612,6 @@ export function projectChatDisplayMessagesWithState(
             return typeof messageId === "string" ? [{ messageId, message }] : [];
           }),
         );
-  // Imported catalog facts already own their presentation; stored reference text has no tool blocks.
   if (options?.activity !== false) {
     for (const message of catalogDisplay) {
       const record = asOptionalRecord(message);
@@ -646,8 +625,6 @@ export function projectChatDisplayMessagesWithState(
       }
     }
   }
-  // TTS hashes and delivery deduplication compare complete normalized text.
-  // Ordinary previews must be bounded before sanitation parses their Markdown.
   const normalizationMaxChars = projectedErrors.some(
     (message) => message.openclawTtsSupplement || isTranscriptOnlyOpenClawAssistantMessage(message),
   )
@@ -716,7 +693,6 @@ export function projectChatDisplayMessage(
   ) {
     return projected[0];
   }
-  // A fetched source row restores all its visible fragments as one message.
   const result: Record<string, unknown> = {
     ...projected.at(-1),
     content: projected.flatMap(({ content }) =>

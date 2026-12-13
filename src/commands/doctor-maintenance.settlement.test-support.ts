@@ -299,7 +299,6 @@ afterEach(() => {
   try {
     expect(boundary.native).not.toHaveBeenCalled();
   } finally {
-    // Retained runtime owners can outlive this module; restore captured callables in place.
     for (const native of nativeFunctions) {
       vi.mocked(native).mockReset();
     }

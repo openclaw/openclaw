@@ -35,7 +35,6 @@ export async function inspectInstalledGatewayStatePaths(
 > {
   try {
     const serviceEnv = { ...process.env };
-    // CLI overrides select its store; only recorded service values describe the other store.
     delete serviceEnv.OPENCLAW_STATE_DIR;
     delete serviceEnv.OPENCLAW_CONFIG_PATH;
     delete serviceEnv.OPENCLAW_HOME;
@@ -73,7 +72,6 @@ export function compareCliGatewayStateDirs(params: {
   source: "live Gateway" | "installed Gateway service";
   mode: "refuse" | "warn";
   command?: string;
-  /** Inherited `KEY=value` that picked the installed service instead of this profile's own. */
   serviceSelector?: string;
 }): CliGatewayStateDirOutcome {
   const cliStateDir = resolveIdentityPathViaExistingAncestorSync(params.cliStateDir);
@@ -148,7 +146,6 @@ export async function checkCliGatewayStateDir(params: {
   } catch (error) {
     connectionError = error;
   }
-  // An interrupted read must not fall through to offline service diagnostics and their output.
   signal?.throwIfAborted();
   if (hello?.snapshot.stateDir) {
     return compareCliGatewayStateDirs({
@@ -168,7 +165,6 @@ export async function checkCliGatewayStateDir(params: {
     return { kind: "warn", message: GATEWAY_SERVICE_PATHS_UNVERIFIED };
   }
   if (servicePaths.kind === "known") {
-    // Name the active backend's selector only when clearing it would pick this profile's service.
     const conflict = resolveGatewayNativeServiceIdentityConflict(process.env);
     const selectorValue = conflict && process.env[conflict.envKey]?.trim();
     const redirectingSelector = conflict ? `${conflict.envKey}=${selectorValue}` : undefined;

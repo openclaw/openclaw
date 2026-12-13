@@ -4,7 +4,6 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 
-/** Review consumes accepted source facts without reconciling or provisioning the workspace. */
 export async function readLocalWorkspaceReviewBase(params: {
   agentId: string;
   sessionKey: string;

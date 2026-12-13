@@ -3,12 +3,10 @@ import type { PluginManifestRecord } from "./manifest-registry.js";
 import { slotOwnerRequestsMemoryBackends } from "./memory-backend.js";
 import type { PluginRecord } from "./registry.js";
 
-/** Per-load bookkeeping shared by every candidate in one plugin registry load. */
 export type PluginLoadLoopState = {
   seenIds: Map<string, PluginRecord["origin"]>;
   selectedMemoryPluginId: string | null;
   memorySlotMatched: boolean;
-  /** The selected slot owner's manifest asked for every enabled memory plugin as a backend. */
   memoryBackendsRequested: boolean;
   pluginLoadAttemptCount: number;
 };
@@ -26,7 +24,6 @@ export function createPluginLoadLoopState(
   };
 }
 
-/** Memory slot decision for one candidate against the plugin this load already selected. */
 export function resolveLoopMemorySlotDecision(
   state: PluginLoadLoopState,
   id: string,

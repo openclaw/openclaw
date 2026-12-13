@@ -1,4 +1,3 @@
-// Compile native runtime owners before the bounded fixture starts.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expect, it, vi } from "vitest";
@@ -116,7 +115,6 @@ it("readmits persisted participant work after restart without substituting the c
         sessionKey: key,
         source: { agentId: "main" },
       });
-      // The inviter retries the same key in the same chat and account, not Carol's definition.
       const declare = () =>
         sender.request<{ job: { id: string }; created: boolean }>(
           "cron.add",
@@ -141,7 +139,6 @@ it("readmits persisted participant work after restart without substituting the c
       expect(afterRetry).toHaveLength(2);
       expect(afterRetry.find(({ id }) => id === job.id)).toEqual(job);
       await sender.request("cron.remove", { id: inviter.job.id }, { signal });
-      // With send retained, startup resumes the requester, never the creator.
       const resumeReached = createDeferred();
       const queuedModel = createDeferred();
       const resumeTools: string[][] = [];
@@ -254,7 +251,6 @@ it("readmits persisted participant work after restart without substituting the c
         ),
       ).toContain("write");
 
-      // Public chat ingress, not injected queue rows, owns both persisted sources.
       const held = createDeferred();
       providerReplies.reply = (_body, _response) => held.resolve();
       await fixture.invited.request(

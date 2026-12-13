@@ -1103,7 +1103,6 @@ describe("OpenAI completions compatibility and tools", () => {
         ],
       },
     );
-    // The surviving tool is parameter-free and open as written, so it is sent non-strict.
     expect(params.tools?.map((entry) => entry.function)).toEqual([
       expect.objectContaining({ name: "lookup_weather", strict: false }),
     ]);
@@ -1142,7 +1141,6 @@ describe("OpenAI completions compatibility and tools", () => {
     }
   });
 
-  // A declared route sends strict: false even for a schema closed as written; others omit it.
   it("sends strict: false only on a route that declares the field", () => {
     const closed = objectSchema(
       { path: { type: "string" } },
@@ -1150,7 +1148,6 @@ describe("OpenAI completions compatibility and tools", () => {
     );
     const strictOf = (model: Partial<ToolsModel>, parameters: Record<string, unknown>) =>
       request(model, undefined, toolContext(parameters)).tools?.[0]?.function;
-    // An undeclared custom endpoint sends the tool exactly as before: no strict field.
     expect(strictOf(proxy, closed)).not.toHaveProperty("strict");
     expect(strictOf({ ...proxy, compat: { supportsStrictMode: true } }, closed)).toHaveProperty(
       "strict",

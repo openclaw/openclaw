@@ -29,7 +29,6 @@ describe("worker Gateway move recovery", () => {
   afterEach(clearRuntimeConfigSnapshot);
 
   it("retries a failed Move from fresh projected facts without weakening source or caller authority", async () => {
-    // This local fixture must not inherit a host-injected command-config tuple.
     vi.stubEnv("GIT_CONFIG_COUNT", "0");
     const root = support.testState.root;
     const database = support.testState.stateDb;
@@ -60,7 +59,6 @@ describe("worker Gateway move recovery", () => {
     if (draining?.state !== "draining" || !intent) {
       throw new Error("Expected a retained failed Move");
     }
-    // A reconnected caller has only the newly projected row, not its original request.
     const { retry } = projectWorkerPlacementMove(intent);
     expect(retry).toBeDefined();
     if (!retry) {
@@ -250,7 +248,6 @@ describe("worker Gateway move recovery", () => {
           await fs.writeFile(recoveredFile, "accepted repository result\n");
           return;
         }
-        // A concurrent durable owner replaces the claim without consuming its result.
         support.testState.stateDb.db
           .prepare(
             "UPDATE worker_session_placements SET turn_claim_id = ?, turn_claim_run_id = ? WHERE session_id = ? AND turn_claim_id = ?",
@@ -575,7 +572,6 @@ describe("worker Gateway move recovery", () => {
           operationId: begun.intent.operationId,
           lastError: expect.stringContaining("required worker profile policy"),
         });
-        // Stop cleans the remote source without resuming the forbidden move target.
         await expect(restarted.service.reclaim(REQUEST)).resolves.toMatchObject({
           state: "reclaimed",
         });

@@ -4,7 +4,6 @@ import {
   type MediaFactLegacyProjection,
 } from "../../media/media-facts.js";
 
-/** Input media item used by channel outbound payload builders. */
 export type MediaPayloadInput = Required<Pick<MediaFact, "path">> & Pick<MediaFact, "contentType">;
 
 /**

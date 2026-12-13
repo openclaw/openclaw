@@ -374,7 +374,6 @@ it.each(["session", "identity", "discovery"])(
         agentId: session.agentId,
       });
       const readWorktree = registryRead.readLiveRegistryWorktreeByOwner;
-      // Target discovery borrows the session; its registry read still retains the physical store.
       vi.spyOn(registryRead, "readLiveRegistryWorktreeByOwner").mockImplementationOnce(
         async (...args) => {
           retargetStore();

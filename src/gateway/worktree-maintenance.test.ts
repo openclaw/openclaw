@@ -518,7 +518,6 @@ it("coalesces archives in the maintenance context and sweeps again after in-flig
 it.each(["checkout", "template", "orphan"])(
   "carries scratch pressure into %s backoff without holding GC entry",
   async (kind) => {
-    // A fresh slow commit is reported once; unchanged counters are healthy on the next sample.
     const probe = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
     vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(probe);
     await using fixture = maintenanceFixture();
@@ -734,7 +733,6 @@ it("yields a sweep paused under host pressure so the next suspension attempt suc
     try {
       await params.beforeRemoval!(cleanupRecord);
     } catch (error) {
-      // Like gc's per-record error handling: the guard decides whether this is a failed removal.
       params.commitGuard!();
       recordedFailure(error);
       return completedResult();
@@ -745,11 +743,9 @@ it("yields a sweep paused under host pressure so the next suspension attempt suc
   const owner = fixture.start();
   owner.request();
   void fixture.run();
-  // The removal saw pressure: the sweep sleeps in its five-minute backoff.
   await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
   owner.notifyArchive();
 
-  // Preparation inspects work synchronously, so the attempt that starts the yield still sees it.
   expect(suspend("first")).toMatchObject({ status: "busy", reason: "active-work" });
   await expectSuspensionRetryReady();
   await fixture.clock.advanceBy(0);
@@ -773,7 +769,6 @@ it.each([
     removing.resolve();
     await finish.promise;
     try {
-      // The removal has pinned its recovery ref; its guards must not fail it now.
       params.commitGuard!();
       removed();
       if (failure) {
