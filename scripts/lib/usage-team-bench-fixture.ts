@@ -1,4 +1,3 @@
-/** Write an offline, synthetic Usage workload using the existing SQLite owners. */
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -84,7 +83,6 @@ export async function seedUsageTeam(
     dayTokens: {},
     selectedRows: {},
   };
-  // Record the billable event facts for an oracle independent of Gateway projections, report folds and UI formatting.
   const bills: Array<{
     agentId: string;
     key: string;
