@@ -30,7 +30,7 @@ import { installEmbeddedAttemptStreamGuards } from "./attempt-stream.js";
 import { cleanupEmbeddedAttemptResources } from "./attempt-subscription-cleanup.js";
 import { hasAsyncActivity } from "./attempt-terminal-evidence.js";
 import { prepareEmbeddedAttemptTimeout } from "./attempt-timeout-prepare.js";
-import type { EmbeddedRunAttemptResult } from "./types.js";
+import type { EmbeddedRunAttemptResult, ModelWatchdogTimeout } from "./types.js";
 
 export async function runEmbeddedAttemptExecutionPhase(
   input: EmbeddedAttemptExecutionPhaseInput,
@@ -66,7 +66,8 @@ export async function runEmbeddedAttemptExecutionPhase(
     state.terminal = mergeAgentRunAttemptTerminal(state.terminal, incoming);
   };
 
-  const idleTimeoutTriggerRef: { current?: (error: Error) => void } = {};
+  const idleTimeoutTriggerRef: { current?: (error: Error) => boolean } = {};
+  let initiatingTimeout: ModelWatchdogTimeout | undefined;
   // The stream subscription records tool lifecycle; it is created after the stream guards.
   const toolBoundaryRef: { current?: () => boolean } = {};
   const {
@@ -80,11 +81,11 @@ export async function runEmbeddedAttemptExecutionPhase(
     onRejectedProviderReplayRepaired: () => {
       repairedRejectedProviderReplay = true;
     },
-    onIdleTimeout: (error) => {
+    onIdleTimeout: (error, timeout) => {
       // Compaction owns request failures and fallback; the stream watchdog
       // already aborted that request. Keep its enclosing turn live.
-      if (!activeSession.isCompacting) {
-        idleTimeoutTriggerRef.current?.(error);
+      if (!activeSession.isCompacting && idleTimeoutTriggerRef.current?.(error)) {
+        initiatingTimeout = timeout;
       }
     },
     diagnosticOwner,
@@ -244,9 +245,13 @@ export async function runEmbeddedAttemptExecutionPhase(
     stream: preparedStream,
     timeout: attemptTimeout,
   };
-  return await runEmbeddedAttemptSettledPhase({
+  const result = await runEmbeddedAttemptSettledPhase({
     ...input,
     preparedStreamRuntime,
     getRepairedRejectedProviderReplay: () => repairedRejectedProviderReplay,
   });
+  if (initiatingTimeout) {
+    result.initiatingTimeout = initiatingTimeout;
+  }
+  return result;
 }
