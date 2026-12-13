@@ -90,7 +90,9 @@ export function createInviteRecipientPublisher(params: {
           if (signal.aborted) {
             return false;
           }
-          params.warn("openclaw-id: could not publish private invite recipients");
+          params.warn(
+            "openclaw-id: could not publish private invite recipients; retrying automatically. Check gateway.openclawId.issuerUrl and upgrade the issuer if needed; recipient snapshots require durable HTTP 204 acknowledgment",
+          );
           if (!retry) {
             retry = setTimeout(() => {
               retry = undefined;

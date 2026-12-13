@@ -33,7 +33,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
     "This request is no longer waiting for approval. Refresh this page to see its status.",
   invite_unknown: "This invitation is no longer available. Refresh this page to see its status.",
   invite_publication_pending:
-    "The invitation was saved, but sign-in is not ready yet. Retry to make the same link ready.",
+    "The invitation was saved, but the sign-in service has not accepted it yet. Retry to make the same link ready. If it stays pending, ask the Gateway operator to check or upgrade the configured OpenClaw ID issuer.",
   invite_registration_unconfirmed:
     "Could not confirm whether the invitation was saved. Retry to recover the same link.",
   invite_used:
