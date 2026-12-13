@@ -356,11 +356,11 @@ extension OpenClawChatView {
         }
     }
 
-    /// The phone replaces the composer with the status strip while the conversation's workspace is gone; the
-    /// Mac keeps its composer.
+    /// The phone replaces the composer with the status strip while the chat is archived or its workspace is gone;
+    /// the Mac keeps its composer.
     private var composerIsReplaced: Bool {
         #if os(iOS)
-        ChatWorktreeReplacement.replacesComposer(self.viewModel.activeSessionEntry())
+        ChatComposerReplacement.replacesComposer(self.viewModel.activeSessionEntry())
         #else
         false
         #endif

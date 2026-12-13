@@ -59,68 +59,6 @@ enum ChatWorktreeRestorePhase: Equatable {
     case failed(sessionKey: String)
 }
 
-/// With the workspace gone there is nothing to write into, so the composer leaves and this line takes its place.
-/// One sentence and the one action that resolves it; it gives way only to the connection.
-struct ChatWorktreeReplacement {
-    static let stripID = "worktree-restore"
-
-    /// Whether the composer gives its place to the line: any workspace state other than ready.
-    static func replacesComposer(_ row: OpenClawChatSessionEntry?) -> Bool {
-        guard let state = row?.worktreeState else { return false }
-        return state != "ready"
-    }
-
-    /// `action` is the prepared restore, nil while it is unknown or when this person can't restore.
-    @MainActor
-    static func status(
-        row: OpenClawChatSessionEntry?,
-        phase: ChatWorktreeRestorePhase,
-        canRestore: Bool?,
-        fresh: Bool,
-        restore: @escaping @MainActor @Sendable () async -> Void) -> OpenClawChatStatus?
-    {
-        guard let row, self.replacesComposer(row) else { return nil }
-        func status(
-            _ text: String,
-            tone: OpenClawChatStatus.Tone,
-            systemImage: String? = nil,
-            action: OpenClawChatStatus.Action? = nil) -> OpenClawChatStatus
-        {
-            OpenClawChatStatus(
-                id: self.stripID,
-                priority: OpenClawChatStatusPriority.composerReplacement,
-                text: text,
-                tone: tone,
-                systemImage: systemImage,
-                action: action,
-                scope: .app)
-        }
-        let restoreTitle = fresh ? String(localized: "Restore fresh checkout") : String(localized: "Restore")
-        if phase == .restoring(sessionKey: row.key) {
-            return status(String(localized: "Restoring workspace…"), tone: .progress)
-        }
-        if phase == .failed(sessionKey: row.key), canRestore == true {
-            return status(
-                String(localized: "Workspace not restored"),
-                tone: .error,
-                systemImage: "exclamationmark.circle",
-                action: OpenClawChatStatus.Action(title: String(localized: "Try again"), perform: restore))
-        }
-        // Unavailable can't be restored automatically, and only the creator or an administrator can restore.
-        if row.worktreeState == "unavailable" || canRestore == false {
-            return status(
-                String(localized: "Workspace removed · Ask an admin"),
-                tone: .info,
-                systemImage: "folder.badge.minus")
-        }
-        return status(
-            String(localized: "Workspace removed"),
-            tone: .info,
-            systemImage: "folder.badge.minus",
-            action: canRestore == true ? OpenClawChatStatus.Action(title: restoreTitle, perform: restore) : nil)
-    }
-}
-
 extension OpenClawChatViewModel {
     /// Sends the prepared restore. On success the session row reports the workspace back and the line leaves;
     /// on failure the line offers the restore again.
@@ -140,9 +78,10 @@ extension OpenClawChatViewModel {
 }
 
 #if os(iOS)
-/// Feeds a removed workspace into the chat's status strip, which stands in the composer's place while it lasts.
+/// Feeds an archived chat or a removed workspace into the chat's status strip, which stands in the composer's
+/// place while it lasts.
 /// The restore is prepared on the current connection, so the line offers it only to someone who can restore.
-struct ChatWorktreeRestoreStrip: ViewModifier {
+struct ChatComposerReplacementStrip: ViewModifier {
     private struct Preparation: Equatable {
         let target: OpenClawWorktreeRestoreTarget?
         let connected: Bool
@@ -157,14 +96,17 @@ struct ChatWorktreeRestoreStrip: ViewModifier {
         let preparedHere = self.prepared.flatMap { $0.target == target ? $0 : nil }
         let action = preparedHere?.action
         let canRestore: Bool? = target == nil ? false : preparedHere.map { $0.action != nil }
-        let status = ChatWorktreeReplacement.status(
+        let status = ChatComposerReplacement.status(
             row: row,
             phase: self.viewModel.worktreeRestorePhase,
             canRestore: canRestore,
-            fresh: target?.fresh == true)
-        { [viewModel = self.viewModel] in
-            if let action { await viewModel.restoreWorktree(action) }
-        }
+            fresh: target?.fresh == true,
+            unarchive: { [viewModel = self.viewModel] in
+                if let row { viewModel.setSessionArchived(row, archived: false) }
+            },
+            restore: { [viewModel = self.viewModel] in
+                if let action { await viewModel.restoreWorktree(action) }
+            })
         let strip = self.viewModel.statusStrip
         return content
             .task(id: Preparation(target: target, connected: self.viewModel.healthOK)) {
@@ -175,7 +117,7 @@ struct ChatWorktreeRestoreStrip: ViewModifier {
                 self.prepared = (target, action)
             }
             .onChange(of: status, initial: true) { _, status in
-                if let status { strip.post(status) } else { strip.clear(ChatWorktreeReplacement.stripID) }
+                if let status { strip.post(status) } else { strip.clear(ChatComposerReplacement.stripID) }
             }
     }
 }

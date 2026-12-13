@@ -3,11 +3,14 @@ import Testing
 @testable import OpenClawChatUI
 
 @MainActor
-struct ChatWorktreeRestoreTests {
-    private func row(_ state: String?, role: String = "owner", worktreeID: String? = "wt-1") throws
-        -> OpenClawChatSessionEntry
+struct ChatComposerReplacementTests {
+    private func row(
+        _ state: String?,
+        role: String = "owner",
+        worktreeID: String? = "wt-1",
+        archived: Bool = false) throws -> OpenClawChatSessionEntry
     {
-        var fields = [#""key":"agent:main:a""#, #""sharingRole":"\#(role)""#]
+        var fields = [#""key":"agent:main:a""#, #""sharingRole":"\#(role)""#, #""archived":\#(archived)"#]
         if let state { fields.append(#""worktreeState":"\#(state)""#) }
         if let worktreeID { fields.append(#""worktree":{"id":"\#(worktreeID)","branch":"fix"}"#) }
         return try JSONDecoder().decode(
@@ -20,19 +23,31 @@ struct ChatWorktreeRestoreTests {
         phase: ChatWorktreeRestorePhase = .idle,
         canRestore: Bool? = true) -> OpenClawChatStatus?
     {
-        ChatWorktreeReplacement.status(
+        ChatComposerReplacement.status(
             row: row,
             phase: phase,
             canRestore: canRestore,
-            fresh: row.worktreeState == "removed-fresh") {}
+            fresh: row.worktreeState == "removed-fresh",
+            unarchive: {},
+            restore: {})
     }
 
     @Test func `a ready or unknown workspace keeps the composer`() throws {
-        #expect(try !ChatWorktreeReplacement.replacesComposer(self.row("ready")))
-        #expect(try !ChatWorktreeReplacement.replacesComposer(self.row(nil)))
+        #expect(try !ChatComposerReplacement.replacesComposer(self.row("ready")))
+        #expect(try !ChatComposerReplacement.replacesComposer(self.row(nil)))
         #expect(try self.status(self.row("ready")) == nil)
-        #expect(try ChatWorktreeReplacement.replacesComposer(self.row("removed-snapshot")))
-        #expect(try ChatWorktreeReplacement.replacesComposer(self.row("unavailable")))
+        #expect(try ChatComposerReplacement.replacesComposer(self.row("removed-snapshot")))
+        #expect(try ChatComposerReplacement.replacesComposer(self.row("unavailable")))
+    }
+
+    @Test func `an archived chat offers Unarchive in the composer's place, before its workspace`() throws {
+        let row = try self.row("removed-snapshot", archived: true)
+        #expect(ChatComposerReplacement.replacesComposer(row))
+        let status = try #require(self.status(row))
+        #expect(status.text == "This session is archived")
+        #expect(status.action?.title == "Unarchive")
+        #expect(status.systemImage == "archivebox")
+        #expect(try ChatComposerReplacement.replacesComposer(self.row(nil, archived: true)))
     }
 
     @Test func `a removed workspace offers Restore in the composer's place`() throws {
