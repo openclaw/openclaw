@@ -480,7 +480,6 @@ describe("usage archive identity", () => {
     expect(sessions).toEqual([{ sessionId, sessionFile, mtime: sourceStats.mtimeMs }]);
 
     const resolved = expectDefined(await resolveTranscript(sessionFile), "resolved archive");
-    // Identity describes the durable compressed source; resolving never decodes it.
     expect(resolved).toMatchObject({ size: sourceStats.size, mtimeMs: sourceStats.mtimeMs });
     expect(resolved.filePath).not.toBe(sessionFile);
 
@@ -648,12 +647,10 @@ describe("usage archive identity", () => {
       expect(rows).toHaveLength(1);
       await fs.writeFile(sessionFile, "not a zstd frame");
 
-      // The new bytes have a new identity; only a scan discovers they cannot be decoded.
       expect((await resolveTranscript(sessionFile))?.filePath).not.toBe(rows[0]!.key);
       expect(await discoverAllSessions({ agentId: "main" })).toMatchObject([
         { sessionId: manager.getSessionId(), sessionFile },
       ]);
-      // The rest of the batch commits; this archive's last usage moves to its new identity.
       await expect(
         refreshCostUsageCacheForAgent(
           kind === "targeted" ? { ...main, sessionFiles: [sessionFile] } : main,
