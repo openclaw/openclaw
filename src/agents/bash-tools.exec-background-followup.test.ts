@@ -1087,16 +1087,20 @@ test.for([
   if (mode === "plugin veto") {
     expect(routedReplies.routePreparedReply).not.toHaveBeenCalled();
     expect(reply?.finalParts).toMatchObject([{ delivery: { status: "rejected" } }]);
+  } else if (mode === "media only") {
+    await expect(receipts.at(-1)?.settled).resolves.toMatchObject({ status: "completed" });
+    expect(reply?.streamedParts).toMatchObject([
+      {
+        sourceText: "",
+        mediaUrls: ["https://example.org/photo.png"],
+        delivery: { status: "confirmed" },
+      },
+    ]);
   } else {
     await expect(receipts.at(-1)?.settled).resolves.toMatchObject({
       status: "failed",
       deliveryError: "Channel declined",
     });
-  }
-  if (mode === "media only") {
-    expect(reply?.streamedParts).toMatchObject([
-      { sourceText: "", mediaUrls: ["https://example.org/photo.png"] },
-    ]);
   }
   await withinTest(waitForExecScope(key), signal);
 });
