@@ -33,6 +33,7 @@ import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import { recordReplyOperationAgentTurn } from "./reply-operation-run-state.js";
+import { bindReplyOperationTyping } from "./reply-run-typing.js";
 import { prepareReplyRunToolAuthority } from "./reply-tool-authority.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
@@ -100,7 +101,22 @@ function isFollowupProgressAllowed(
   );
 }
 
-export function resolveFollowupTypingMode(
+export function createFollowupAdmissionTyping(
+  defaults: FollowupRunnerParams,
+): (turn?: AdmittedFollowupTurn) => Promise<void> {
+  return async (turn) => {
+    if (!turn) {
+      return;
+    }
+    bindReplyOperationTyping(turn.operation, defaults.typing);
+    await createTypingSignaler({
+      typing: defaults.typing,
+      mode: resolveFollowupTypingMode(turn, defaults),
+    }).signalRunStart();
+  };
+}
+
+function resolveFollowupTypingMode(
   turn: AdmittedFollowupTurn,
   defaults: FollowupRunnerParams,
   progressAllowed = isFollowupProgressAllowed(turn, defaults),

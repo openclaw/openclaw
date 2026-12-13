@@ -1620,7 +1620,7 @@ const nodeTestShards = targetNodeTestShards
       !shard.requiresDist && splitRuntimeJobs
         ? testRuntimePolicy.ciTestShardRuntimes(shard, testRuntimeMode)
         : null;
-    // Node-hosted packaging, retained-import, and native filesystem proofs launch pinned Bun children.
+    // Some Node-hosted proofs launch pinned Bun children.
     const needsBunChild =
       !shard.requiresDist &&
       shardRequiresTests(
@@ -1629,6 +1629,7 @@ const nodeTestShards = targetNodeTestShards
           "test/scripts/bun-standalone-codegen.test.ts",
           "src/infra/update-retained-runtime-imports.process.test.ts",
           "src/agents/worktrees/filesystem-native.test.ts",
+          "src/process/terminal-pty-node.test.ts",
         ],
         (plan) =>
           plan.configs?.some((config) =>
@@ -1636,6 +1637,7 @@ const nodeTestShards = targetNodeTestShards
               goToolingConfig,
               "test/vitest/vitest.infra.config.ts",
               "test/vitest/vitest.agents-support.config.ts",
+              "test/vitest/vitest.process.config.ts",
             ].includes(config),
           ),
       );

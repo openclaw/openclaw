@@ -62,6 +62,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/scripts/fixtures/vitest-worker-scheduling.cjs!",
   // The cache test launches this isolated GC worker through runRetentionNodeScript.
   "test/scripts/vitest-worker-cache-retention.test-support.ts!",
+  "src/plugins/agent-event-observer.retention.test-support.ts!",
+  "test/e2e/qa-lab/plugins/whatsapp-contact-followups.proof.mjs!",
   // The Gateway profiler tests launch these subprocess fixtures through a computed path.
   "test/scripts/fixtures/gateway-bench-cpu-usage.mjs!",
   "test/scripts/fixtures/gateway-bench-profile-startup.mjs!",

@@ -33,7 +33,8 @@ import {
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
-import { createFollowupAdmissionTyping, createFollowupRunner } from "./followup-runner.js";
+import { createFollowupRunner } from "./followup-runner.js";
+import { createFollowupAdmissionTyping } from "./followup-turn-execution.js";
 import { enqueueFollowupRun, scheduleFollowupDrain, type FollowupRun } from "./queue.js";
 import { createQueueTestRun, installQueueRuntimeErrorSilencer } from "./queue.test-helpers.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";

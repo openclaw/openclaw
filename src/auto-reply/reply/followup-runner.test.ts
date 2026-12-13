@@ -88,8 +88,8 @@ vi.mock("./reply-run-typing.js", async (importOriginal) => ({
   bindReplyOperationTyping: (...args: unknown[]) => state.bindTyping(...args),
 }));
 
-const { createFollowupAdmissionTyping, createFollowupRunner } =
-  await import("./followup-runner.js");
+const { createFollowupAdmissionTyping } = await import("./followup-turn-execution.js");
+const { createFollowupRunner } = await import("./followup-runner.js");
 let turn: ReturnType<typeof createTurn>;
 
 function createRunner(overrides: Partial<Parameters<typeof createFollowupRunner>[0]> = {}) {
