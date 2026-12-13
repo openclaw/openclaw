@@ -1,3 +1,4 @@
+import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
@@ -6,6 +7,7 @@ import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import {
   readSessionMethodAccess,
   readSessionMethodScopeAccess,
@@ -562,10 +564,12 @@ export function createChatPaneSessionActionCallbacks(params: {
   const readAccess = () => {
     const snapshot = params.getSnapshot();
     const session = selectedChatSessionRow(state);
-    // The child confirmation and Send invitations target only the displayed run.
     const invited = invitedSessionAccess(session) === "send";
     const exact =
-      invited || session?.classification === "subagent" || isSubagentSessionKey(sessionKey);
+      invited ||
+      session?.classification === "subagent" ||
+      isSubagentSessionKey(sessionKey) ||
+      !isGatewayCapabilityAdvertised(snapshot, SESSION_ABORT_KEEPS_QUEUE);
     const access = readChatSessionActionAccess(snapshot, Boolean(runId) && exact, {
       session,
       runId,

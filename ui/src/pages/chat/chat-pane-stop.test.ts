@@ -2,6 +2,7 @@
 /* @vitest-environment-options {"url":"http://chat-pane-stop.test/"} */
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
@@ -47,9 +48,11 @@ function createStopFixture(scopes = ["operator.write"], useSessionOwner = false)
     updatedAt: 1,
   };
   state.sessionsResult = sessionsWith(session);
+  const initialHello = sessionMutationGatewayHello(scopes);
+  initialHello.features = { ...initialHello.features, capabilities: [SESSION_ABORT_KEEPS_QUEUE] };
   let snapshot: ApplicationGatewaySnapshot = {
     ...pane.context.gateway.snapshot,
-    hello: sessionMutationGatewayHello(scopes),
+    hello: initialHello,
   };
   state.hello = snapshot.hello;
   const onDenied = vi.fn();
@@ -125,6 +128,18 @@ describe("chat pane Stop intent", () => {
       userInitiated: true,
     });
     expect(fixture.state.chatMessage).toBe("keep this draft");
+  });
+
+  it("keeps exact Stop when the Gateway does not guarantee queued follow-ups", () => {
+    const fixture = createStopFixture();
+    const stop = fixture.callbacks().onAbort;
+    fixture.reconnect(undefined, ["chat.abort", "sessions.abort"]);
+    stop?.();
+    expect(fixture.request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
+      sessionKey: fixture.session.key,
+      runId: "original-run",
+      userInitiated: true,
+    });
   });
 
   it.each(["operator.sessions.read", "operator.write"])(
