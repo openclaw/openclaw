@@ -93,6 +93,26 @@ it("keeps a short shared retry floor on a self-managed provider", async () => {
   });
 });
 
+it.each(["model_per_project", "model_per_project_itpm", "model_per_project_otpm"])(
+  "keeps the LiteLLM %s retry floor on a self-managed provider",
+  async (scope) => {
+    await withSnapshot(async () => {
+      const managed = model("litellm");
+      const options = { apiKey: `sk-${scope}`, maxRetryDelayMs: 100 };
+      createProviderRateLimitRequest(managed, options).observe?.(
+        rateLimited(
+          `429 Rate limit exceeded for ${scope}: test-project:test-model. Limit type: requests.`,
+          60_000,
+        ),
+      );
+
+      await expect(createProviderRateLimitRequest(managed, options).wait()).rejects.toMatchObject({
+        reason: "rate_limit",
+      });
+    });
+  },
+);
+
 it("keeps the shared gate for providers without an availability declaration", async () => {
   await withSnapshot(async () => {
     const direct = model("direct");
