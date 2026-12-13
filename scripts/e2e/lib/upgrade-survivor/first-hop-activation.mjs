@@ -98,11 +98,13 @@ export async function waitForUpdateActivation(stateDir, runId, settledFile) {
         .get(runId),
     );
     if (receipt && receipt.status !== "running") {
-      try {
-        write(settledFile, receipt);
-      } catch (error) {
-        // Capturing diagnostics must not hide the original update outcome.
-        console.error(`Could not capture terminal update receipt: ${String(error)}`);
+      if (settledFile) {
+        try {
+          write(settledFile, receipt);
+        } catch (error) {
+          // Capturing diagnostics must not hide the original update outcome.
+          console.error(`Could not capture terminal update receipt: ${String(error)}`);
+        }
       }
       assertTerminalUpdateReceipt(receipt, "succeeded");
       return;
