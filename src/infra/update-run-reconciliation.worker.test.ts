@@ -75,7 +75,6 @@ function fixture(input: Parameters<typeof updateRunFixture>[1]) {
 async function expiredLegacyRun() {
   const run = fixture({ trigger: "cli", before: { version: "2026.9.2" } });
   const createdAtMs = Date.now() - 25 * 60 * 60_000;
-  // Seed legacy history without changing the clocks used by database custody.
   openOpenClawStateDatabase(run.options)
     .db.prepare(
       "UPDATE update_runs SET created_at_ms = ?, updated_at_ms = ?, steps_json = ? WHERE run_id = ?",
@@ -168,8 +167,6 @@ it.each([false, true])(
       pluginErrors: ["agentmail needs an update"],
     });
     if (managed) {
-      // A valid historical row near its byte budget forces compaction when
-      // reconciliation appends the warning and completes the pending phases.
       const steps = run.read()!.steps;
       for (let index = 0; index < 14; index++) {
         steps.push({
@@ -296,8 +293,6 @@ it.each([
       if (repair) {
         await closeOpenClawStateDatabaseAsync();
       }
-      // Native census contracts cover the host-wide table. This worker fixture
-      // owns only its exited helper; unrelated host processes may be unreadable.
       vi.spyOn(processGroups, "readProcessGroupMembers").mockImplementation(function* () {
         yield {
           pid: process.pid,
@@ -368,7 +363,6 @@ it("reports owed steps from the history status healed inside one inspection imag
     const status = await withArtifactPreservingStateSnapshot(
       new AbortController().signal,
       async () => {
-        // The image predates healing, as when another status section read first.
         expect(await getActiveOpenClawStateDatabaseReadSnapshotAsync()).toBeDefined();
         return readUpdateRunStatusWithOwedSteps(() => {});
       },
@@ -376,7 +370,6 @@ it("reports owed steps from the history status healed inside one inspection imag
     expect(status).toMatchObject({
       lastRun: { runId: run.id, status: "failed", reason: "handoff-terminated" },
     });
-    // A failed run owes nothing; the pre-heal image still shows it running and owing.
     expect(status).not.toHaveProperty("owedSteps");
   } finally {
     if (helper.exitCode === null && helper.signalCode === null) {

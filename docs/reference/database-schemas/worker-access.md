@@ -1283,7 +1283,7 @@ prepared text from the earlier input; the native recorder retains that source
 comparison only for its own lifetime.
 
 Gateway run-lifecycle events use the deterministic entry reducer in the same
-worker commit. Goal pauses and recovery updates derive from the current stored
+worker commit. Recovery updates derive from the current stored
 entry. The commit receipt carries the resulting failure and recovery facts back
 to the Gateway, which publishes runtime changes and appends failure records in
 the existing order. Terminal persistence still completes before reply accounting
@@ -4072,11 +4072,27 @@ Admission transactions use `state.admission.fast-path` and
 caller-supplied labels still take precedence. Slow holds include `phases`:
 `sqlMs` covers synchronous transaction work (including JavaScript and rollback),
 `hostAdmissionWaitMs` measures in-transaction worker-to-host admission waits,
-and `commitMs` measures the physical COMMIT. These three account for the hold.
+`databaseAdmissionWaitMs` measures metadata-admission waits, and `commitMs`
+measures commit preparation plus the timed COMMIT step, excluding those
+metadata-admission waits. These four account for the hold.
 `beginMs` and, inside an operation scope, `prepareMs` report time outside the
 hold. Preparation starts at worker dispatch or the preceding transaction's
 settlement; it includes command loading and opening the database, not broker
 queue residence.
+
+Slow transaction steps, lock-wait failures, and holds share a random
+`transactionId` for the outer transaction; it is not a session or message ID.
+Slow holds also report `prepareCommitMs` for pre-commit preparation callbacks
+and `nativeCommitMs` for the elapsed `db.exec("COMMIT")` call, including failed
+attempts. These are raw elapsed subphases, not additional hold time: they may
+overlap `databaseAdmissionWaitMs`, whereas `commitMs` subtracts that wait and
+also includes step logging. The native-call boundary includes connection
+wrappers and worker descheduling; it does not isolate SQLite engine CPU,
+checkpointing, filesystem sync, or storage latency. Post-commit fact publication
+happens after this transaction wrapper returns and is outside these timings.
+Correlate an incident with worker, WAL/checkpoint, storage, and scheduler
+evidence before selecting a latency repair; these fields do not change
+durability, admission, or busy-timeout policy.
 
 Runtime connections reuse completed schema, integrity, and foreign-key admission
 from the shared-state file's process-wide record. The first opener validates the
@@ -4349,17 +4365,15 @@ separate contract; incognito resets use the memory actor's selected rows. These
 changes require no schema, durability,
 retention, configuration, or update migration.
 
-Durable Goal management commits its current session reread, reducer, receipt replay,
-expiry pruning, and capacity check in the existing agent executor. Prepared sharing
-and target predicates run in that transaction; host grants retain current caller
-authority without rereading the same database. The existing native receipt publishes
-entry facts before releasing FIFO custody, and close joins accepted persistence.
-Receipt insertion checks capacity in the same SQL statement; rejection rolls back
-the Goal and turn without evicting a still-valid retry receipt.
+Durable Goal management commits its current session reread and compare-and-set
+reducer in the existing agent executor. Prepared sharing and target predicates
+run in that transaction; host grants retain current caller authority without
+rereading the same database. Entry facts publish before FIFO custody is released,
+and close joins accepted persistence.
 Incognito Goals use the memory actor. All durable management calls use the writer;
 opaque SDK lifetime guards run through its existing host grants rather than a native
 fallback. Prepared storage predicates must belong to the selected agent store.
-Receipt validity, retry behavior, schemas, retention, and update behavior are unchanged.
+Schemas, retention, and update behavior are unchanged.
 
 Gateway Board operations prepare their physical target once before selecting the memory
 or durable owner. Custom stores resolve registry rows and physical ownership through the
@@ -7154,11 +7168,12 @@ the existing commit receipts. Manager ordering, live write authority, and commit
 view adoption remain unchanged. Released synchronous persistence methods retain
 their separate native adapter.
 
-The hydration owner freezes decoded transcript snapshots once, including navigation
-maps. Actor seeding, retained exact reads, and identical in-flight readers share the
-same snapshot; bounded selections own their navigation containers and share frozen
-payloads. Public SessionManager getters detach only the hydrated entries they expose, and
-extension context hooks retain writable copies. Rewrite preparation, publication,
+The hydration owner freezes shared bounded transcript snapshots, including navigation
+maps. Actor seeding consumes row sizes and sequences before publishing the shared
+read. Actor replicas and identical in-flight readers share sealed event payloads.
+Full exports and compaction reads each own their decoded events. Public SessionManager
+getters detach shared hydrated entries before exposing them, and extension context
+hooks retain writable copies. Rewrite preparation, publication,
 and rollback keep their separate writable snapshots. Opaque structured-cloneable
 SDK data retains native snapshot semantics. Worker ordering and stored bytes are unchanged.
 

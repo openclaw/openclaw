@@ -132,6 +132,30 @@ describe("native inference context", () => {
     );
   });
 
+  it.each([
+    ["none", 0],
+    ["medium", undefined],
+  ] as const)(
+    "sends temperature with %s reasoning only when the API accepts it",
+    async (effort, temperature) => {
+      const { context, controller, prepare } = fixture();
+      const bounded = await context.register({
+        threadId: "bounded",
+        text: "",
+        signal: controller.signal,
+        assertCurrent: () => {},
+        retainPrefix: false,
+        streamParams: { maxTokens: 37, temperature: 0 },
+      });
+      const { body } = prepare({
+        ...request("bounded", bounded.generation),
+        reasoning: { effort },
+      });
+      expect(body.max_output_tokens).toBe(37);
+      expect(body.temperature).toBe(temperature);
+    },
+  );
+
   it("reconciles native body and HTTP metadata and rejects conflicting attribution", () => {
     const nested = {
       ...identity,
@@ -285,7 +309,6 @@ describe("native inference context", () => {
 
   it("falls back to native reconstruction when the global wire-prefix LRU evicts a session", async () => {
     const contexts = [fixture(), fixture(), fixture()] as const;
-    // Three incoming frames fit. After instruction injection the prepared frames exceed 32 MiB.
     const payload = "x".repeat(Math.floor((32 * 1024 * 1024) / 3) - 4096);
     const text = "\u0001".repeat(4096);
     const prepareParent = async (index: 0 | 1 | 2) => {

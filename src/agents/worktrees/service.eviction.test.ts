@@ -183,7 +183,6 @@ describe("managed worktree cap eviction", () => {
     const collecting = service.gc({ signal });
     try {
       await withinTest(entered.promise, signal);
-      // Capacity is now available; the unrelated snapshot must not retain allocation custody.
       config.worktreeMaxCount = 3;
       const created = await service.create({
         repoRoot,
@@ -211,16 +210,22 @@ describe("managed worktree cap eviction", () => {
     expect(leases(victim.id)).toEqual([]);
   });
 
-  it("fails a create at the cap after one bounded pass of failing victims", async () => {
+  it("bounds a failing eviction pass and resumes at the next victim on a new create", async () => {
     config.worktreeMaxCount = 9;
     const victims = await fixtures(Array.from({ length: 9 }, (_, index) => `failing-${index}`));
+    const capture = snapshotHost.captureManagedWorktreeSnapshot;
     const snapshot = vi
       .spyOn(snapshotHost, "captureManagedWorktreeSnapshot")
       .mockRejectedValue(new Error("object hydration failed"));
     await expect(create("refused")).rejects.toThrow(/cap 9 reached/);
-    // Each refused victim costs a snapshot attempt; a create must not walk the whole fleet.
-    expect(snapshot.mock.calls.length).toBeLessThan(victims.length);
+    const attempts = snapshot.mock.calls.length;
+    expect(attempts).toBeLessThan(victims.length);
     expect((await liveIds()).toSorted()).toEqual(victims.map(({ id }) => id).toSorted());
+    const healthyId = victims[attempts]!.id;
+    snapshot.mockImplementationOnce(capture);
+    await create("retry", repoRoot, new ManagedWorktreeService({ env, getConfig }));
+    expect(snapshot).toHaveBeenCalledTimes(attempts + 1);
+    expect(registry(healthyId)?.removedAt).toEqual(expect.any(Number));
   });
 
   it("refuses a victim whose activity generation changed after selection", async () => {
@@ -424,8 +429,6 @@ describe("managed worktree cap eviction", () => {
     const entered = createDeferred();
     const release = createDeferred();
     const { id: victimId, branch } = records[0]!;
-    // Hold the real maintenance worker at its native Git reply, not at the host
-    // wrapper: routing the scan, snapshot, or purge to it would now block create.
     const ranking = gitWorker.runGitWorkerOperation(
       {
         type: "worktree.eviction-classify",

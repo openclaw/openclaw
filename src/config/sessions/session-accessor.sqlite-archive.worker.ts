@@ -1,4 +1,3 @@
-/** Worker entrypoint for SQLite transcript archive materialization off the gateway event loop. */
 import { randomUUID } from "node:crypto";
 import { on } from "node:events";
 import fs from "node:fs";
@@ -407,6 +406,8 @@ async function runArchiveSessionRequest(
   let response: SqliteArchiveSessionResponse;
   if (request.operation === "cold-prepare") {
     const { prepareSessionColdBatchInWorker } = await import("./session-cold-storage-prepare.js");
+    const { assertSqliteReclamationAuthority } =
+      await import("./session-accessor.sqlite-reclamation-commit.js");
     const { assertSessionColdSourceCurrent } = await import("./session-cold-storage-worker.js");
     const scope = new OpenClawAgentDatabaseReadOnlyScope();
     try {
@@ -422,12 +423,14 @@ async function runArchiveSessionRequest(
                   request.input.source,
                 ),
             },
-            () => prepareSessionColdBatchInWorker(request.input),
+            () =>
+              prepareSessionColdBatchInWorker(request.input, () =>
+                assertSqliteReclamationAuthority(request.commitGate, () => undefined),
+              ),
           ),
         ],
       };
     } finally {
-      // The reusable carrier must not retain the preparation's database lease.
       scope.close();
     }
   } else if (request.operation === "materialize") {
@@ -458,8 +461,6 @@ async function runArchiveSessionRequest(
     }
     response = { type: "final-read", results };
   }
-  // Each callee has closed its fresh database, streams, file descriptors and staging files.
-  // Failed publication still requires native exit in case its error came from native close.
   port.postMessage(response);
   return !(
     response.type === "published" && response.results.some((result) => result.error !== undefined)
@@ -472,7 +473,6 @@ async function runArchiveSession(
 ): Promise<void> {
   for await (const messages of on(port, "message")) {
     cancelWorkerIdleGc();
-    // Consume the event before waiting again; request payloads live only in the handler.
     if (!(await runArchiveSessionRequest(port, env, messages.pop()))) {
       break;
     }
@@ -494,14 +494,12 @@ if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") 
   }
   const workerPort = parentPort;
   const run = async (port: MessagePort) => {
-    // Every mode returns results over IPC; lease cleanup diagnostics must preserve CLI JSON stdout.
     routeLogsToStderr();
     const operation = workerData.operation;
     if (operation === "canonical-validation-pool") {
       const { serveWorkerTasks } = await import("../../infra/worker-task-server.js");
       const { runReclamationWorkerPort } =
         await import("./session-accessor.sqlite-mutation-worker.runtime.js");
-      // Coordination actor IDs remain unique even when the previous task retained failed cleanup.
       const taskSequence = { operationId: 0 };
       serveWorkerTasks<SqliteCanonicalValidationTaskResult>(async (value, channel) => {
         // SAFETY: the matching pool owns the typed private task and its transferred port.
@@ -609,7 +607,6 @@ if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") 
     }
   };
   const admissionPort = workerData.databaseAdmissionPort;
-  // Pooled validation serves its own diagnostics; dedicated carriers own them until exit.
   const memorySamples =
     workerData.operation === "canonical-validation-pool"
       ? undefined
@@ -633,7 +630,6 @@ if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") 
         admissionPort.close();
       }
     } else {
-      // Task-pool dispatch installs its own existing admission exchange per task.
       await run(workerPort);
     }
   } finally {

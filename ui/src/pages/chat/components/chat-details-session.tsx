@@ -52,8 +52,6 @@ const ChatOutputsDesktop = lazy(() => import("./chat-outputs.tsx"), {
   export: "ChatOutputsDesktop",
 });
 
-// Disclosure choices outlive keyed remounts (pane eviction, Gateway restarts) for this page
-// load only: a new session or a reload starts from the defaults, and nothing is persisted.
 const sectionChoicesBySession = new Map<
   string,
   Partial<Record<ChatDetailsDesktopSectionId, boolean>>
@@ -67,7 +65,6 @@ type Props = {
   scrollport?: HTMLElement;
   processes?: () => ProcessesPanelData | undefined;
   environmentObserved?: boolean;
-  /** Set by ChatDetails from its native presentation context, never pane width. */
   desktop?: boolean;
 };
 export type ChatDetailsSession = SolidBridgeElement<Props>;
@@ -82,7 +79,6 @@ function DetailsAutomations(props: Props & { inventory?: SessionAutomationInvent
       ] as const,
     { equals: (before, after) => before.every((value, index) => value === after[index]) },
   );
-  // Reset disclosure state with the incarnation; the inventory owns its logical scope.
   const [expanded, setExpanded] = createSignal<boolean>(() => {
     identity();
     return true;
@@ -127,7 +123,6 @@ function DetailsAutomations(props: Props & { inventory?: SessionAutomationInvent
 export const ChatDetailsSession = defineSolidBridge<Props>(
   "openclaw-chat-details-session",
   (props, host) => {
-    // Keep the shared observation at the native host across keyed detail replacements.
     const context = useOptionalApplication();
     const gateway = context ? projectGateway(context.gateway) : undefined;
     const localProcesses = context
@@ -258,7 +253,6 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                 }
               },
               onViewAll: () => {
-                // Native props can advance before the visible Outputs row settles.
                 if (host.isConnected && props.presented && readIdentity() === navigationIdentity) {
                   props.props?.outputs?.onViewAll();
                 }
@@ -474,7 +468,7 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                               })}
                             </div>
                           </Show>
-                          {/* Keep native attribution readable until its display identity is projected. */}
+                          {}
                           <Show when={creatorName() && !session()?.createdActor?.identity}>
                             <div class="chat-details__creator">
                               <span>{t("chat.sessionDetails.createdBy")}</span>
@@ -658,12 +652,10 @@ type ChatDetailsDesktopCompositionProps = Omit<
   "desktop" | "processes" | "environmentObserved"
 > & {
   observers?: () => DesktopDetailsObservers | undefined;
-  /** The native host keeps ownership of top-layer menus and Undo/focus behavior. */
   progressMenuRef?: (menu: MenuHandle) => void;
   onHideProgress?: () => void;
 };
 
-/** Desktop entry point: one scroll body and the native Progress owner after Outputs. */
 export function ChatDetailsDesktopComposition(props: ChatDetailsDesktopCompositionProps) {
   const processes = () => props.observers?.()?.processes();
   const inventory = () => props.observers?.()?.automations;
@@ -698,7 +690,7 @@ export function ChatDetailsDesktopComposition(props: ChatDetailsDesktopCompositi
           {t("sessionProgressCard.widgetAccessDenied")}
         </div>
       </Show>
-      {/* Keep the automation slot after Progress while its inventory revalidates. */}
+      {}
       <Show when={!props.observers || inventory()}>
         <DetailsAutomations
           inventory={inventory()}

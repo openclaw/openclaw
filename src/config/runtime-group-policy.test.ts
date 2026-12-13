@@ -51,7 +51,6 @@ it("refreshes recent keys and re-warns evicted keys once the cap overflows", asy
   expect(warnForAccount("account-0")).toBe(false);
   expect(lines).toHaveLength(4096);
 
-  // Overflow evicts the oldest untouched key (account-1), not the refreshed one.
   expect(warnForAccount("account-overflow")).toBe(true);
   expect(warnForAccount("account-0")).toBe(false);
   expect(warnForAccount("account-1")).toBe(true);

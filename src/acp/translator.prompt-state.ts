@@ -7,6 +7,13 @@ export type AcpDisconnectContext = {
   reason: string;
 };
 
+export type AcpSessionMessageSubscription = {
+  key: string;
+  subscriptionId: string;
+  legacyRelease?: (() => Promise<void>) | false;
+  ready?: Promise<void> | true;
+};
+
 export type AcpPendingPrompt = {
   sessionId: string;
   sessionKey: string;
@@ -14,7 +21,7 @@ export type AcpPendingPrompt = {
   idempotencyKey: string;
   sendAccepted?: boolean;
   confirmAcceptance?: () => Promise<void>;
-  restoreSubscription?: () => Promise<void>;
+  messageSubscription: AcpSessionMessageSubscription;
   subscriptionError?: Error;
   disconnectContext?: AcpDisconnectContext;
   resolve: (response: PromptResponse) => void;
@@ -29,7 +36,6 @@ export type AcpPendingPrompt = {
   streamMessage?: unknown;
   toolCalls?: Map<string, AcpPendingToolCall>;
   toolEventSeq?: Map<string, number>;
-  /** IDs already reported to this client, including tools that finished before a disconnect. */
   seenToolCallIds?: Set<string>;
 };
 
@@ -38,7 +44,6 @@ export type AcpPendingApprovalRelay = {
   runId: string;
   sessionId: string;
   state: "active" | "completed";
-  /** User decision captured while the gateway was unreachable; replayed on reconnect. */
   pendingDecision?: GatewayExecApprovalDecision;
 };
 
@@ -49,7 +54,7 @@ type AcpPendingToolCall = {
 };
 
 export type AcpAgentWaitResult = {
-  status?: "ok" | "error" | "timeout";
+  status?: "ok" | "error" | "timeout" | "pending";
   endedAt?: number;
   stopReason?: string;
   error?: string;

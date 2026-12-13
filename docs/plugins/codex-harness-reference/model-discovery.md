@@ -29,9 +29,8 @@ such as `dev`, `beta`, and `unknown`, and `0.0.0`, use the fallback. Listing doe
 not query npm or depend on the bundled or installed Codex version. An empty list
 from ChatGPT counts as a failed listing, so the last listed models stay.
 
-New OpenAI models can require a newer Codex version than the binary your
-Codex harness runs. For example, GPT-6.2 requires Codex `0.166.0`. A Codex-harness
-turn on such a model fails and tells you to update your global Codex with
+GPT-6.3 Astra requires Codex `0.177.0` or newer. A Codex-harness
+turn with an older version can fail and ask you to update Codex with
 `npm i -g @openai/codex` and restart the Gateway; OpenClaw then
 [selects the newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
 In Control UI, **Start a new session** on that failure opens a session on the
@@ -143,17 +142,14 @@ response remains authoritative even if it contains no visible models; HTTP
 `401` and `403` return an empty catalog rather than exposing fallback models.
 
 <Note>
-The bundled harness is `@openai/codex` `0.175.0`, which exceeds the reported
-GPT-6.2 minimum version. On December 9, 2026, an unauthenticated `model/list`
-check with this version returned 11 visible entries and one default. Authenticated
-catalogs can differ. Run `/codex models` after starting or upgrading the Gateway
-to see the picker for your account. OpenClaw does not change existing configured
-model selections on upgrade.
+Bundled `@openai/codex` `0.177.3` returned 12 visible models from `model/list`
+while signed out, with GPT-6.3 Astra as its default. Check `/codex models`
+after signing in. Upgrades keep your configured model selections.
 </Note>
 
-OpenClaw reasoning controls preserve supported native levels, including `ultra`.
-Codex owns Ultra's proactive delegation and model-specific inference effort;
-Platform API effort metadata does not downgrade the selected runtime mode.
+Codex manages delegation for `ultra` and the turn budget for
+[`persistent`](/tools/thinking). Persistent appears only when Codex lists it.
+Like GPT-6.2, Astra starts at 272K with a 1M maximum. Account limits take precedence.
 
 Tune discovery under `plugins.entries.codex.config.discovery`:
 

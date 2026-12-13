@@ -11,7 +11,6 @@ it("retains original Responses failures and their request markers for automation
     expect(malformed.status).toBe(500);
     await malformed.text();
 
-    // Force a response-construction failure after the request marker is known.
     provider.requests.set("admin-update", { unsupported: 1n });
     const failedResponse = await fetch(`${provider.baseUrl}/responses`, {
       method: "POST",

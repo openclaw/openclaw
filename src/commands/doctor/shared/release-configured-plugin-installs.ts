@@ -1,4 +1,3 @@
-// Release-era repair for configs that imply official plugin installs before install records existed.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as normalizeId } from "@openclaw/normalization-core/string-coerce";
 import { collectConfiguredAgentHarnessRuntimes } from "../../../agents/harness-runtimes.js";
@@ -140,7 +139,6 @@ function addEligiblePluginId(cfg: OpenClawConfig, pluginIds: Set<string>, plugin
   pluginIds.add(normalized);
 }
 
-/** Return true when this config has not yet crossed the configured-plugin install release gate. */
 function shouldRunConfiguredPluginInstallReleaseStep(params: {
   currentVersion?: string | null;
   touchedVersion?: string | null;
@@ -159,7 +157,6 @@ function shouldRunConfiguredPluginInstallReleaseStep(params: {
   return touchedComparedToRelease === null || touchedComparedToRelease < 0;
 }
 
-/** Collect plugin/channel ids implied by config for the release install backfill step. */
 function collectReleaseConfiguredPluginIds(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -205,11 +202,6 @@ function collectReleaseConfiguredPluginIds(params: {
   };
 }
 
-/**
- * Read-only: whether `maybeRunConfiguredPluginInstallReleaseStep` would change a package, an
- * install record or the config. A config that has not crossed the release gate counts as work,
- * because a completed step stamps its touched version.
- */
 export async function checkConfiguredPluginInstallReleaseStepPending(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -240,7 +232,6 @@ export async function checkConfiguredPluginInstallReleaseStepPending(params: {
     : "work";
 }
 
-/** Run the configured-plugin install release backfill when the config still needs it. */
 export async function maybeRunConfiguredPluginInstallReleaseStep(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -262,9 +253,6 @@ export async function maybeRunConfiguredPluginInstallReleaseStep(params: {
     touchedVersion: params.touchedVersion,
   });
   if (configured.pluginIds.length === 0 && configured.channelIds.length === 0) {
-    // No configured plugins or channels means no backfill happened, so there is nothing to stamp.
-    // The Doctor state runner persists config whenever touchedConfig is true, which would rewrite
-    // an operator's authored file - or create one that never existed - for zero repair work.
     return { changes: [], warnings: [], completed: shouldRunReleaseStep, touchedConfig: false };
   }
   const repaired = await repairMissingPluginInstallsForIds({

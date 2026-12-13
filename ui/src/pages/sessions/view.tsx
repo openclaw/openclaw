@@ -40,7 +40,6 @@ import type { SessionsProps } from "./view-types.ts";
 
 registerSessionMenuEnglish();
 
-// Keep in sync with the phone block in styles/sessions.css.
 const PHONE_LAYOUT_QUERY = "(max-width: 640px)";
 type RosterOutcome = { ok: true } | { ok: false; error: unknown };
 
@@ -62,7 +61,6 @@ export function SessionsView(props: SessionsProps) {
   const receipt = createMemo(() => ({ promise: props.roster }), {
     equals: (previous, next) => previous.promise === next.promise,
   });
-  // Readiness may lag during revalidation; owner rows and controls must keep publishing.
   const roster = createDeferred<RosterOutcome>(() => {
     const promise = receipt().promise;
     return promise
@@ -182,7 +180,6 @@ function withListPin(
   ranks: ReadonlyMap<string, number>,
   now: number,
 ): GatewaySessionRow {
-  // Only project on already visible, eligible rows. A stale saved key cannot create a row.
   const pinned =
     ranks.has(row.key) &&
     !row.archived &&
@@ -210,8 +207,6 @@ function createSessionsProjection(props: SessionsProps) {
     const sortDirection = direction();
     const ranks = pinRanks();
     const roster = rawRows();
-    // The roster refreshes at the Gateway's snooze deadline. Use its clock, but keep
-    // membership and order live from navigation, even before a pin edit's list reply.
     const gatewayTime = gatewayTimestamp();
     const now = gatewayTime ?? Date.now();
     wake(
@@ -299,9 +294,11 @@ function SessionsControls(
           <button
             type="button"
             class="btn btn--ghost sessions-select"
+            aria-label={t("sessionsView.select")}
             onClick={() => props.onSelect()}
           >
-            {t("sessionsView.select")}
+            <Icon name="listChecks" class="sessions-select__icon" />
+            <span class="sessions-select__label">{t("sessionsView.select")}</span>
           </button>
         }
       >
@@ -325,7 +322,7 @@ function SessionsControls(
           />
         )}
       </Show>
-      <Show when={props.commandPending}>
+      <Show when={props.commandPending && !props.preparingArchivedDelete}>
         <span class="sessions-controls__status" role="status">
           <SettingsStatus kind="muted" label={t("common.working")} />
         </span>
@@ -363,6 +360,7 @@ function SelectionControls(
       <button
         type="button"
         class="btn btn--ghost sessions-selection__archive"
+        aria-label={t("sessionsView.archive")}
         disabled={count() === 0 || props.loading || Boolean(props.archiveDisabledReason)}
         title={props.archiveDisabledReason ?? undefined}
         onClick={() => {
@@ -374,11 +372,12 @@ function SelectionControls(
         }}
       >
         <Icon name="archive" />
-        {t("sessionsView.archive")}
+        <span class="sessions-selection__label">{t("sessionsView.archive")}</span>
       </button>
       <button
         type="button"
         class="btn btn--ghost danger sessions-selection__delete"
+        aria-label={t("sessionsView.deleteSelectedEllipsis")}
         disabled={count() === 0 || props.loading || Boolean(props.deleteSelectedDisabledReason)}
         title={props.deleteSelectedDisabledReason ?? undefined}
         onClick={() => {
@@ -386,7 +385,7 @@ function SelectionControls(
         }}
       >
         <Icon name="trash" />
-        {t("sessionsView.deleteSelectedEllipsis")}
+        <span class="sessions-selection__label">{t("sessionsView.deleteSelectedEllipsis")}</span>
       </button>
       <IconButton
         class="sessions-selection__exit"
@@ -468,11 +467,10 @@ function SessionsListArea(
             : "sessionsView.noSessions",
     );
   function ListStatus() {
-    // Only cold loads consult pending; accepted empty rows use the deferred outcome.
     return (
       <>
         {!props.result && isPending(props.readRoster) ? (
-          <SessionSkeletonRows />
+          <SessionSkeletonRows grouped={props.groupBy !== "none"} />
         ) : !props.readRoster().ok || props.error || !props.result || !empty() ? undefined : (
           <div class="sessions-empty" role="status" aria-live="polite">
             <div class="sessions-empty__message">
@@ -491,7 +489,9 @@ function SessionsListArea(
   }
   return (
     <>
-      <Loading fallback={!props.result ? <SessionSkeletonRows /> : null}>
+      <Loading
+        fallback={!props.result ? <SessionSkeletonRows grouped={props.groupBy !== "none"} /> : null}
+      >
         <ListStatus />
       </Loading>
       <SessionList {...props} />

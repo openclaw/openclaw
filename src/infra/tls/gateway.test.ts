@@ -20,13 +20,14 @@ import { CONFIG_DIR } from "../../utils.js";
 type PublishParams = Parameters<typeof Durability.publishFileExclusive>[0];
 type ExecArgs = [string, string[], { logOutput: boolean; timeoutMs: number }];
 
-const { publication, exec } = vi.hoisted(() => ({
+const { publication, exec, resolveOpenSsl } = vi.hoisted(() => ({
   publication: {
     beforePublish: vi.fn<(params: PublishParams) => void | Promise<void>>(),
     afterPublish: vi.fn<(params: PublishParams) => void | Promise<void>>(),
     exclusiveCopy: false,
   },
   exec: vi.fn<(...args: ExecArgs) => Promise<void>>(),
+  resolveOpenSsl: vi.fn<() => string | null>(() => "/usr/bin/openssl"),
 }));
 
 vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => {
@@ -51,7 +52,7 @@ vi.mock("../../process/exec.js", async (importOriginal) => ({
 
 vi.mock("../resolve-system-bin.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../resolve-system-bin.js")>()),
-  resolveSystemBin: () => "/usr/bin/openssl",
+  resolveSystemBin: resolveOpenSsl,
 }));
 
 import {
@@ -100,7 +101,6 @@ async function writeGeneratedTlsPair(_command: string, args: string[]): Promise<
   ]);
 }
 
-// Native exclusive copy keeps the fallback's separate identity and private source mode.
 async function copyTlsPublication(params: PublishParams) {
   await fs.copyFile(params.sourcePath, params.targetPath, constants.COPYFILE_EXCL);
   return {
@@ -116,6 +116,7 @@ afterEach(async () => {
   publication.afterPublish.mockReset();
   publication.exclusiveCopy = false;
   exec.mockReset();
+  resolveOpenSsl.mockReset().mockReturnValue("/usr/bin/openssl");
   vi.restoreAllMocks();
   await tempDirs.cleanup();
 });
@@ -127,6 +128,30 @@ it("disables tls when config is absent or disabled", async () => {
   const disabled = { enabled: false };
   await expect(loadTls(undefined)).resolves.toEqual(disabled);
   await expect(loadTls({ enabled: false })).resolves.toEqual(disabled);
+});
+
+it("generates a self-signed RSA-3072 certificate signed with SHA-384", async (context) => {
+  const { resolveSystemBin } = await vi.importActual<typeof import("../resolve-system-bin.js")>(
+    "../resolve-system-bin.js",
+  );
+  const openssl = resolveSystemBin("openssl");
+  if (!openssl) {
+    context.skip();
+    return;
+  }
+  const { runExec } =
+    await vi.importActual<typeof import("../../process/exec.js")>("../../process/exec.js");
+  resolveOpenSsl.mockReturnValueOnce(openssl);
+  exec.mockImplementationOnce(async (...args) => {
+    await runExec(...args);
+  });
+  const config = await createConfig();
+  const runtime = await loadTls(config);
+  expect(runtime.enabled, runtime.error).toBe(true);
+  const cert = new X509Certificate(await fs.readFile(config.certPath));
+  expect(cert.publicKey.asymmetricKeyDetails?.modulusLength).toBe(3072);
+  expect(cert.signatureAlgorithmOid).toBe("1.2.840.113549.1.1.12");
+  expect(cert.verify(cert.publicKey)).toBe(true);
 });
 
 it("loads and inspects a chain with a large CA bundle and configured symlinks", async () => {
@@ -239,7 +264,6 @@ it("publishes synced private files through pinned paths and reports degradations
   const config = await createConfig();
   const directory = path.dirname(config.certPath);
   const foreign = await createTempDir();
-  // Keep the link inside a tracked directory so cleanup owns it on every platform.
   const requested = path.join(foreign, "requested");
   if (posix) {
     await fs.symlink(directory, requested);

@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 
-// Every way the OpenClaw ID owner could start a process, open a socket or reach
-// a remote service. With the Labs switch off none of them may run.
 const effects = vi.hoisted(() => ({
   spawn: vi.fn(),
   fork: vi.fn(),

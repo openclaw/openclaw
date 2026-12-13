@@ -1,11 +1,8 @@
 import { resolveIsConfigReadOnly, resolveIsNixMode } from "./paths.js";
 
-/** Agent-first Nix install docs shown when runtime config writes are blocked. */
 const NIX_OPENCLAW_AGENT_FIRST_URL = "https://github.com/openclaw/nix-openclaw#quick-start";
-/** Public OpenClaw Nix overview shown with immutable-config errors. */
 const NIX_OVERVIEW_URL = "https://docs.openclaw.ai/install/nix";
 
-/** Error thrown when external management disables config mutation. */
 export class ConfigReadOnlyError extends Error {
   readonly code = "OPENCLAW_CONFIG_READONLY";
 
@@ -21,7 +18,6 @@ export class ConfigReadOnlyError extends Error {
   }
 }
 
-/** Error thrown when a mutating config path is attempted while Nix owns config state. */
 export class NixModeConfigMutationError extends Error {
   readonly code = "OPENCLAW_NIX_MODE_CONFIG_IMMUTABLE";
 
@@ -41,7 +37,6 @@ export class NixModeConfigMutationError extends Error {
   }
 }
 
-/** Throw before side effects when the environment marks config as immutable. */
 export function assertConfigWriteAllowedInCurrentMode(
   params: {
     configPath?: string;
@@ -54,7 +49,6 @@ export function assertConfigWriteAllowedInCurrentMode(
   throw createConfigMutationError(params);
 }
 
-/** Select deployment-specific guidance without enabling deployment-specific behavior. */
 export function createConfigMutationError(
   params: { configPath?: string; env?: NodeJS.ProcessEnv } = {},
 ): Error {

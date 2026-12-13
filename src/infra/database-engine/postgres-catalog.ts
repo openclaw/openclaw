@@ -45,7 +45,6 @@ type PostgresCatalogSource = {
   objects: readonly { table: string; kind: string; sql: string | null; category?: string }[];
 };
 
-/** Generation and runtime admission compare the same portable schema contract. */
 export function expectedPostgresCatalog(data: PostgresCatalogSource): PostgresCatalogFact[] {
   const expected: PostgresCatalogFact[] = [];
   const add = (table: string, kind: string, value: unknown) =>
@@ -88,7 +87,6 @@ function canonical(value: unknown): string {
   );
 }
 
-/** Preserve known constraints while allowing unknown tables and bare nullable columns. */
 export function projectCompatiblePostgresCatalog(
   actual: readonly PostgresCatalogFact[],
   expected: readonly PostgresCatalogFact[],
@@ -129,7 +127,6 @@ export function projectCompatiblePostgresCatalog(
     ) {
       return true;
     }
-    // Extra constraints, indexes, and triggers stay in the comparison.
     if (fact.kind === "column") {
       return (
         !("nullable" in column) ||
@@ -186,7 +183,6 @@ export function readPostgresCatalog(value: unknown): PostgresCatalogFact[] {
   return value;
 }
 
-/** One statement gives every catalog fact the same PostgreSQL MVCC snapshot. */
 export function postgresCatalogQuery(namespace: string, includeDefinitions = false): string {
   const literal = `'${namespace.replaceAll("'", "''")}'`;
   const columns = (relation: string, keys: string) =>

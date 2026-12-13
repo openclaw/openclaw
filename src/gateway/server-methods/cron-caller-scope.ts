@@ -37,15 +37,10 @@ import {
   resolveCronCreatorAuthorityGrantProvenance,
 } from "../cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityGrant } from "../cron-creator-authority-grant.types.js";
-import { bindGatewayDeviceRevocation } from "../device-revocation.js";
 import { assertHumanCronJobAccess, assertHumanCronExecutionAccess } from "./cron-human-owner.js";
-import type {
-  GatewayClient,
-  GatewayRequestContext,
-  GatewayRequestHandlerOptions,
-} from "./types.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
+import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
 
-/** Check stored and requested kinds: metadata-only edits must not revive command jobs. */
 export function assertCronModelJobAllowed(
   client: GatewayClient | null,
   config: OpenClawConfig,
@@ -116,8 +111,15 @@ export function resolveCronStreamExecPolicy(
 }
 
 export function resolveCronMutationCommitGuard(
-  client: GatewayClient | null,
-  context: GatewayRequestContext,
+  request: Pick<
+    GatewayRequestHandlerOptions,
+    | "req"
+    | "client"
+    | "context"
+    | "signal"
+    | "sessionMutationCommitGuard"
+    | "hasCurrentClientAuthority"
+  >,
   jobScope?: {
     callerScope: CronCallerScope | undefined;
     jobId: string;
@@ -126,11 +128,13 @@ export function resolveCronMutationCommitGuard(
     acceptingOwner?: string;
     expectedConfigRevision?: string;
   },
-  callerAuthority?: Pick<
-    GatewayRequestHandlerOptions,
-    "sessionMutationCommitGuard" | "hasCurrentClientAuthority"
-  > & { modelJobPolicy?: { config: OpenClawConfig; jobId: string; patch?: CronJobPatch } },
-): (() => void) | undefined {
+  options?: {
+    assertCurrent?: () => void;
+    modelJobPolicy?: { config: OpenClawConfig; jobId: string; patch?: CronJobPatch };
+  },
+): () => void {
+  const { client, context } = request;
+  const authority = readGatewayRequestMutationAuthority(request);
   const identity = client?.internal?.agentRuntimeIdentity;
   const manageAll = identity ? getCronManagementAuthority(identity) : undefined;
   const creatorGrant = identity?.cronCreatorAuthorityGrant;
@@ -141,12 +145,10 @@ export function resolveCronMutationCommitGuard(
       ?.capturesRuntimeAuthority === false
       ? creatorGrant
       : undefined;
-  if (!jobScope && !manageAll && !requesterGrant && !callerAuthority?.sessionMutationCommitGuard) {
-    return undefined;
-  }
   let consumedRequester: ReturnType<typeof consumeCronCreatorAuthorityGrant> | undefined;
-  return bindGatewayDeviceRevocation(() => {
-    callerAuthority?.sessionMutationCommitGuard?.();
+  return () => {
+    authority.assertCurrent();
+    options?.assertCurrent?.();
     manageAll?.();
     if (jobScope) {
       const job = context.cron.getJob(jobScope.jobId);
@@ -154,20 +156,18 @@ export function resolveCronMutationCommitGuard(
         throw new TypeError("Automation no longer exists.");
       }
       assertHumanCronJobAccess(client, job, jobScope.acceptingOwner);
-      if (callerAuthority?.modelJobPolicy) {
-        assertHumanCronExecutionAccess(client, job, callerAuthority.modelJobPolicy.patch);
+      if (options?.modelJobPolicy) {
+        assertHumanCronExecutionAccess(client, job, options.modelJobPolicy.patch);
       }
     }
-    if (identity && callerAuthority?.modelJobPolicy) {
-      const { config, jobId, patch } = callerAuthority.modelJobPolicy;
+    if (identity && options?.modelJobPolicy) {
+      const { config, jobId, patch } = options.modelJobPolicy;
       const job = context.cron.getJob(jobId);
       if (!job) {
         throw new TypeError(`unknown cron job id: ${jobId}`);
       }
       assertCronModelJobAllowed(client, config, job, patch);
     }
-    // The capability can expire, or the same id can acquire another owner while
-    // this request waits for the cron lock. Re-read both at the commit owner.
     if (jobScope?.callerScope) {
       const callerScope = jobScope.callerScope.personalProfileId
         ? jobScope.callerScope
@@ -196,12 +196,11 @@ export function resolveCronMutationCommitGuard(
         consumedRequester = consumeCronCreatorAuthorityGrant(requesterGrant);
       }
     }
-  }, callerAuthority?.hasCurrentClientAuthority);
+  };
 }
 
 export type CronCallerScope = {
   kind: "agentTool";
-  /** Attribution from the existing live creator grant, not management entitlement. */
   creatorProfileId?: string;
   personalProfileId?: string;
   personalEditsOnly?: true;
@@ -210,7 +209,6 @@ export type CronCallerScope = {
   accountId: string;
   currentJobId?: string;
   toolsAllowProvenance?: CronToolsAllowProvenance;
-  /** Restrict-only exec policy carried by the signed creator-turn identity. */
   toolsAllowExecTarget?: CronToolsAllowExecTarget;
   cronCreatorAuthorityGrant?: CronCreatorAuthorityGrant;
   manageAll?: () => void;
@@ -310,14 +308,10 @@ export function readCronCallerScope(
   };
 }
 
-/** Management access can reauthorize origin, but cannot lend another account native identity. */
 export function resolveCronRequesterProvenanceForJob(
   job: Pick<CronStoredJob, "owner" | "scheduledToolPolicy" | "payload" | "toolsAllowProvenance">,
   callerScope: CronCallerScope | undefined,
 ): CronToolsAllowProvenance | undefined {
-  // Management preserves an existing operator job; it does not adopt the
-  // admin chat as its requester. Use admission, not the trusted-policy label:
-  // legacy operator jobs may lack that label, and requester jobs may carry it.
   if (callerScope?.manageAll && resolveCronRunAdmissionSource(job) === "operator-schedule") {
     return undefined;
   }
@@ -329,7 +323,6 @@ export function resolveCronRequesterProvenanceForJob(
     (job.owner?.sessionKey !== callerScope.sessionKey ||
       normalizeAccountId(job.owner?.accountId) !== callerScope.accountId)
   ) {
-    // An edit from a different chat does not make that chat the native owner of the job's tools.
     const callerOrigin = job.toolsAllowProvenance?.callerOrigin;
     if (!callerOrigin) {
       return undefined;
@@ -364,7 +357,6 @@ export function resolveCronRequesterProvenanceForJob(
     : undefined;
 }
 
-/** Converts the authenticated gateway caller into server-only scheduled authority provenance. */
 export function resolveCronScheduledToolPolicyForCaller(
   callerScope: CronCallerScope | undefined,
 ): CronScheduledToolPolicy {
@@ -378,8 +370,6 @@ export function resolveCronScheduledToolPolicyForCaller(
       })
     : undefined;
   if (!policy) {
-    // An agent-runtime caller cannot be promoted to operator authority merely
-    // because its signed runtime envelope omitted a session identity.
     throw new TypeError("agent-runtime cron mutations require an authenticated session identity");
   }
   return policy;
@@ -406,10 +396,6 @@ function isOperatorCommandCronJob(job: CronJob): boolean {
   );
 }
 
-/**
- * Whether the caller is a trusted job's recorded owner conversation. Visibility accepts owner
- * records written before account stamping; changing what runs needs the proven account.
- */
 export function cronTrustedJobOwnedByCaller(
   job: Pick<CronJob, "owner">,
   callerScope: Pick<CronCallerScope, "sessionKey" | "accountId">,
@@ -426,7 +412,6 @@ export function cronTrustedJobOwnedByCaller(
   );
 }
 
-/** Whether the caller holds a live scheduled-run claim (signed, short-lived) for this job. */
 export function cronCallerRunsJob(
   job: CronJob,
   callerScope: Pick<CronCallerScope, "agentId" | "currentJobId"> | undefined,
@@ -438,7 +423,6 @@ export function cronCallerRunsJob(
   );
 }
 
-/** Personal management is for job definitions, not permission to run another job or claim its scratch. */
 export function cronPersonalJobMatches(job: CronStoredJob, scope?: CronCallerScope): boolean {
   const profileId = scope?.personalProfileId;
   return Boolean(
@@ -468,29 +452,20 @@ export function cronJobMatchesCallerScope(params: {
     params.callerScope.manageAll();
     return true;
   }
-  // Command cron is an operator-admin automation surface, not a model-visible
-  // agent tool capability. Hide it before owner/routing fallback can expose
-  // payload env, watched commands, or manual force-run controls.
   if (isOperatorCommandCronJob(params.job)) {
     return false;
   }
   const effectiveAgentId = tryResolveCronJobEffectiveAgentId(params.job, params.defaultAgentId);
   const policy = params.job.scheduledToolPolicy;
-  // A signed scheduled-run claim restores only the cron tool's historical
-  // current-job surface. Its delivery account need not be its creator account.
-  // Callers must opt in per read/self-remove/self-scratch operation.
   if (
     params.allowCurrentJob === true &&
     cronCallerRunsJob(params.job, params.callerScope, params.defaultAgentId)
   ) {
     return true;
   }
-  // Neither a participant nor a personal task can fall back to the shared conversation’s jobs.
   if (usesOnlyPersonalJobs(params.callerScope)) {
     return false;
   }
-  // Account jobs retain the exact creator session's scheduled authority. Trusted jobs stay
-  // visible to their recorded owner conversation; edits that change what runs narrow them.
   if (
     policy &&
     (policy.mode === "trusted"
@@ -502,13 +477,9 @@ export function cronJobMatchesCallerScope(params: {
     return false;
   }
   const ownerAccountId = params.job.owner?.accountId;
-  // Operator-created records may name an account without an owner agent; account ownership is
-  // therefore an independent boundary, not a refinement of ownerAgentId.
   if (ownerAccountId && normalizeAccountId(ownerAccountId) !== params.callerScope.accountId) {
     return false;
   }
-  // Declarative jobs retain their stamped owner when an operator retargets execution.
-  // Ownerless jobs predate attribution, so keep their routing-based visibility.
   const ownerAgentId = resolveCronJobOwnerAgentId(params.job);
   if (ownerAgentId) {
     return ownerAgentId === params.callerScope.agentId;
@@ -526,7 +497,6 @@ export function cronJobMatchesDeclarationScope(params: {
   creatorProfileId?: string;
   defaultAgentId?: string;
 }): boolean {
-  // A participant's declaration shares the chat and account, not another human's key space.
   if (
     params.job.operatorSource?.source.snapshot.participationCeiling &&
     (!params.creatorProfileId || params.job.ownerProfileId !== params.creatorProfileId)
@@ -543,8 +513,6 @@ export function cronJobMatchesDeclarationScope(params: {
         cronTrustedJobOwnedByCaller(params.job, params.callerScope, { requireAccount: true })
       );
     }
-    // Owner visibility of trusted jobs is for lifecycle and narrowing updates; a declaration
-    // replaces the whole definition, so it never converges onto operator authority.
     return (
       (Boolean(params.callerScope.manageAll) ||
         params.job.scheduledToolPolicy?.mode !== "trusted") &&
@@ -552,8 +520,6 @@ export function cronJobMatchesDeclarationScope(params: {
     );
   }
 
-  // Declarative convergence preserves the matched job's owner, so account identity must be part
-  // of selection or a same-key declaration can mutate another account's authority envelope.
   if (
     normalizeAccountId(params.job.owner?.accountId) !==
     normalizeAccountId(params.input.owner?.accountId)

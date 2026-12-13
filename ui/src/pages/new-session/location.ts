@@ -1,12 +1,9 @@
 import { routeSearch } from "../../app-route-paths.ts";
 
 export type NewSessionRouteData = {
-  /** The agent the loader resolved; empty until the Gateway can name one. */
   agentId: string;
-  /** The agent the URL asked for, which only a navigation can change. */
   requestedAgentId: string;
   catalogId: string;
-  /** An explicit model for this unsent draft, separate from saved preferences. */
   requestedModel?: string;
   group?: string;
   groupStatus?: "resolved" | "missing" | "unavailable";

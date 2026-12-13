@@ -183,7 +183,6 @@ async function completed(params: Parameters<typeof dispatch>[0]) {
   return run;
 }
 
-// Release blocked participants and drain delivery even if the interleaving assertion fails.
 async function held(
   params: NonNullable<Parameters<typeof dispatch>[0]> & { initialTurns?: number },
   inspect?: (run: ReturnType<typeof dispatch>) => void | Promise<void>,

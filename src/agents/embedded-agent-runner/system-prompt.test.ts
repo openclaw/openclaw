@@ -1,6 +1,4 @@
 import { Type } from "typebox";
-// Embedded system prompt tests cover prompt assembly for provider guidance,
-// delegation mode, workspace-only safety, memory sections, and active processes.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearMemoryPluginState,
@@ -61,8 +59,6 @@ function fixedEmbeddedPromptInputs(): Parameters<typeof buildConfiguredAgentSyst
 
 describe("buildConfiguredAgentSystemPrompt", () => {
   afterEach(() => {
-    // Memory prompt sections are shared plugin state, so each prompt-rendering
-    // test leaves the global registry clean.
     clearMemoryPluginState();
   });
 
@@ -76,17 +72,17 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     });
     expect(prompt).toContain("read exact `<location>`");
     const executionBias = prompt.split("## Execution Bias\n")[1]?.split("\n## ")[0];
-    expect(executionBias).toContain("Act on actionable requests");
-    for (const authority of [
-      "Explicit skill gates",
+    expect(executionBias).toContain("Do the requested work once");
+    expect(executionBias).toContain("Keep reads and reviews read-only");
+    for (const boundary of [
       "user instructions",
       "prior authorization",
+      "skill gates",
       "safety",
       "tool policy",
     ]) {
-      expect(executionBias).toContain(authority);
+      expect(executionBias).toContain(boundary);
     }
-    expect(executionBias).toContain("stay authoritative");
   });
 
   it.each(["available", "source-reply-only", "not-callable", "absent"] as const)(
@@ -161,7 +157,6 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         tools: surface === "absent" ? [] : [sessions],
       });
 
-      // The trigger stays in the prompt; sessions_create's description carries the details.
       expect(prompt.includes("`sessions_create`")).toBe(surface === "create");
       expect(prompt).not.toContain("## Delegation");
     },
@@ -246,14 +241,13 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     const prompt = await buildConfiguredAgentSystemPrompt(params);
 
     expect(prompt).not.toContain("Active exec sessions");
-    expect(prompt).toContain("Before input: process log");
+    expect(prompt).toContain("Before sending input to a background command");
     expect(prompt).toContain("waitingForInput/stdinWritable");
-    expect(prompt).toContain("process list");
+    expect(prompt).toMatch(/`?process`? list/);
 
     const restrictedPrompt = await buildConfiguredAgentSystemPrompt({ ...params, tools: [] });
     expect(restrictedPrompt).not.toContain("Active exec sessions");
-    expect(restrictedPrompt).not.toContain("process log");
-    expect(restrictedPrompt).not.toContain("process list");
+    expect(restrictedPrompt).not.toMatch(/`?process`? (?:log|list)/);
   });
 
   it.each([

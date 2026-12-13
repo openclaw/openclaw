@@ -372,6 +372,9 @@ struct IOSGatewayChatTransportTests {
                     [
                         "health": #"{"ok":false}"#,
                         "sessions.list": #"{"sessions":[]}"#,
+                        "skills.status":
+                            #"{"workspaceDir":"/fixture","managedSkillsDir":"/fixture/skills","skills":[]}"#,
+                        "tools.effective": #"{"agentId":"reviewer","profile":"full","groups":[]}"#,
                         "chat.history": #"""
                         {"sessionKey":"agent:reviewer:sample","sessionId":"catalog-session",
                          "messages":[{"role":"assistant","content":[{"type":"text","text":"Stored reply"}]}]}
@@ -390,6 +393,8 @@ struct IOSGatewayChatTransportTests {
                         "sessions.patch",
                         "sessions.delete",
                         "sessions.create",
+                        "skills.status",
+                        "tools.effective",
                         "github.detail",
                         "github.preview",
                         "users.self",
@@ -463,6 +468,22 @@ struct IOSGatewayChatTransportTests {
             #expect(total.count == 2)
             #expect(total.allSatisfy { $0.params["sessionKey"]?.value as? String == "agent:reviewer:sample" })
         })
+    }
+
+    @Test @MainActor func `draft loads skills without reading session tools`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            let saved = "agent:reviewer:saved"
+            let model = OpenClawChatViewModel(sessionKey: saved, transport: transport)
+            defer { model.detachTransport() }
+            await model.loadComposerCapabilities()
+            try #require(model.startNewChatDraft(agentID: "reviewer"))
+            await model.bootstrapTask?.value
+            await model.loadComposerCapabilities()
+
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+            let reads = await recorder.all().filter { $0.method == "tools.effective" }
+            #expect(reads.compactMap { $0.params["sessionKey"]?.value as? String } == [saved])
+        }
     }
 
     @Test @MainActor func invalidatedOrDifferentSessionCatalogReadsDoNotJoin() async throws {
@@ -1063,7 +1084,8 @@ struct IOSGatewayChatTransportTests {
 
     @Test func `write-scoped operators can change thinking and fast mode but not tool details`() async throws {
         try await self.withSessionTransport { transport, _ in
-            let catalog = await transport.loadComposerCapabilityCatalog(sessionKey: "main", agentID: nil)
+            let catalog = await transport.loadComposerCapabilityCatalog(
+                sessionKey: "main", agentID: nil, isLocalDraft: false)
             // sessions.patch accepts thinkingLevel and fastMode with operator.write, as it does model;
             // verboseLevel still needs operator.admin.
             #expect(catalog.modelMutationAvailable)
@@ -1561,7 +1583,8 @@ struct LocalFixtureChatTransportTests {
     @Test func `Apple Review fixture persists capability mutations into session readback`() async throws {
         let transport = LocalFixtureChatTransport(fixture: .appleReviewDemo)
         #expect(transport.supportsComposerCapabilities)
-        let catalog = await transport.loadComposerCapabilityCatalog(sessionKey: "main", agentID: "main")
+        let catalog = await transport.loadComposerCapabilityCatalog(
+            sessionKey: "main", agentID: "main", isLocalDraft: false)
         #expect(catalog.permissionMutationAvailable)
         #expect(catalog.toolOverrideMutationAvailable)
         let overrides = OpenClawChatSessionToolOverrides(
