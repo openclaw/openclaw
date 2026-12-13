@@ -5130,9 +5130,6 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       const { createHash } = await import("node:crypto");
       const archGuardRun = await spawnRun();
       const archGuardEndedAt = await markRunEnd();
-      const archGuardStorePath = resolveSessionStorePathCore(undefined, {
-        agentId: archGuardRun.childAgentId,
-      });
       const archGuardSessionId = `session-${archGuardRun.runId}`;
       const archGuardLines = [
         JSON.stringify({
