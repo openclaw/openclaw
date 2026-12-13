@@ -1,4 +1,3 @@
-/** Remaining credential paths not covered by the dedicated runtime owner suites. */
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";

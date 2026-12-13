@@ -4,10 +4,8 @@ import {
   MAX_DATE_TIMESTAMP_MS,
   parseStrictNonNegativeInteger,
 } from "@openclaw/normalization-core/number-coercion";
-/** Resolves deterministic cron stagger windows for recurring schedules. */
 import type { CronSchedule } from "./types.js";
 
-/** Default jitter window applied to recurring top-of-hour cron schedules. */
 const DEFAULT_TOP_OF_HOUR_STAGGER_MS = 5 * 60 * 1000;
 
 function parseCronFields(expr: string) {
@@ -24,7 +22,6 @@ function hasRecurringWildcardHour(field: string): boolean {
   );
 }
 
-/** Returns whether a cron expression fires recurring jobs exactly at the top of an hour. */
 function isRecurringTopOfHourCronExpr(expr: string) {
   const fields = parseCronFields(expr);
   if (fields.length === 5) {
@@ -45,7 +42,6 @@ function isRecurringTopOfHourCronExpr(expr: string) {
   return false;
 }
 
-/** Normalizes explicit stagger values from config, preserving zero as "run exactly on schedule". */
 export function normalizeCronStaggerMs(raw: unknown): number | undefined {
   const numeric =
     typeof raw === "number"
@@ -60,12 +56,10 @@ export function normalizeCronStaggerMs(raw: unknown): number | undefined {
   return asSafeIntegerInRange(normalized, { max: MAX_DATE_TIMESTAMP_MS });
 }
 
-/** Returns the default anti-thundering-herd stagger for top-of-hour recurring schedules. */
 export function resolveDefaultCronStaggerMs(expr: string): number | undefined {
   return isRecurringTopOfHourCronExpr(expr) ? DEFAULT_TOP_OF_HOUR_STAGGER_MS : undefined;
 }
 
-/** Resolves the effective stagger for a cron schedule, preferring explicit values over defaults. */
 export function resolveCronStaggerMs(schedule: Extract<CronSchedule, { kind: "cron" }>): number {
   const explicit = normalizeCronStaggerMs(schedule.staggerMs);
   if (explicit !== undefined) {

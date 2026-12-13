@@ -26,7 +26,6 @@ import { projectOutboundDelivery } from "./delivery-queue-projection.js";
 import type { OutboundDeliveryStorageEntry } from "./delivery-queue-storage.types.js";
 import type { QueuedDelivery } from "./delivery-queue-types.js";
 
-/** Restore the exact pre-attempt row while its original owner still holds custody. */
 export function restoreDeliveryAttemptBeforeDispatchInDatabase(
   database: OpenClawStateDatabase,
   entry: QueuedDelivery,
@@ -128,7 +127,6 @@ export function readOutboundDeliveriesInDatabase(
   input: OutboundDeliveryReadInput,
 ): OutboundDeliveryStorageEntry[];
 
-/** One read snapshot orders all executable formats without pruning or mutating custody. */
 export function readOutboundDeliveriesInDatabase(
   database: Pick<OpenClawStateDatabase, "db">,
   input: OutboundDeliveryIdsReadInput | OutboundDeliveryBatchReadInput | OutboundDeliveryReadInput,

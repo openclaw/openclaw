@@ -41,6 +41,41 @@ struct ChatViewModelOptimisticSendTests {
         return vm
     }
 
+    @Test(arguments: ["accepted", "error", "timeout"])
+    func `a direct send from history leaves the working draft intact`(status: String) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = TestChatTransport(historyResponses: [], sendMessageStatus: status)
+        let vm = OpenClawChatViewModel(
+            sessionKey: "agent:main:main",
+            transport: transport,
+            activeAgentId: "main",
+            sessionRoutingContract: "per-sender|main|main",
+            outbox: store)
+        defer { vm.detachTransport() }
+        await settleComposerDraft(vm)
+        await vm.restoreOutboxMessages(session: vm.currentSessionSnapshot())?.value
+        let key = try #require(vm.composerDraftKey)
+        vm.healthOK = true
+        vm.recordSuccessfulInput("older", sessionKey: key)
+        vm.input = "unfinished"
+        try #require(vm.recallPreviousInput(caretOnFirstLine: true))
+        await vm.persistComposerDraft()
+
+        let send = try #require(vm.send())
+        await send.value
+        await settleComposerDraft(vm)
+
+        #expect(await transport.sentMessages() == ["older"])
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await store.loadComposerDraft(key: key)?.text == "unfinished")
+        #expect(vm.input == "unfinished")
+        try #require(vm.recallPreviousInput(caretOnFirstLine: true))
+        #expect(vm.input == "older")
+        try #require(vm.recallNextInput())
+        #expect(vm.input == "unfinished")
+    }
+
     @Test func `the message leaves the composer at the tap and keeps its row once queued`() async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }

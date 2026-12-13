@@ -713,7 +713,6 @@ describe("Anthropic provider", () => {
   it("terminates the stream when the thrown error is a circular structure", async () => {
     const circular: Record<string, unknown> = { code: "ECONNRESET" };
     circular.self = circular;
-    // what sends the formatter down the JSON.stringify branch.
     const asResponse = vi.fn().mockRejectedValue(circular);
     const client = {
       messages: {

@@ -1,4 +1,3 @@
-// Verifies group-policy normalization and runtime resolution.
 import { describe, expect, it } from "vitest";
 import { parseConcreteConfigPath } from "../shared/dot-path.js";
 import { resolveMergedAccountConfig } from "./channel-account-config.js";

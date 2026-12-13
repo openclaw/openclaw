@@ -281,7 +281,6 @@ describe("Windows Startup launcher", () => {
           }
           return makeSpawnSyncResult();
         });
-        // Inspection continues to identify the serving child, not its restart owner.
         await expect(resolveFallbackRuntime(env)).resolves.toMatchObject({ pid: 4242 });
         await expect(resolveFallbackRuntime(env, undefined, "control")).resolves.toMatchObject({
           pid: 4242,
@@ -424,7 +423,6 @@ describe("Windows Startup launcher", () => {
         const { scriptPath } = await install("18789", extension === "vbs");
         const entry = resolveStartupEntryPath(env, extension);
         if (extension === "vbs") {
-          // The single-line launcher shipped before the hidden supervisor launcher.
           await fs.writeFile(
             entry,
             Buffer.from(
