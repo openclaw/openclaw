@@ -4,7 +4,6 @@ import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseProjectGitUrl } from "../projects/project-git-url.js";
 
-/** Operator repository selection shared by the picker and prepared pool. */
 export function configuredDefaultRepository(
   config: OpenClawConfig | null = getRuntimeConfigSnapshot(),
 ) {

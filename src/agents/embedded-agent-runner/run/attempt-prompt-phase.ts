@@ -145,7 +145,6 @@ export async function runEmbeddedAttemptPromptPhase(
       isRawModelRun,
       ...(orphanRepair ? { orphanRepair } : {}),
       sessionAgentId,
-      // A blind child's prompt never names its own model.
       runtimeModel: attempt.blindPrompt ? undefined : runtimeInfo.model,
       systemPromptText,
       runAbortSignal: input.runAbortController.signal,
@@ -155,7 +154,6 @@ export async function runEmbeddedAttemptPromptPhase(
       hasBaselineTools: promptToolPolicy.hasBaselineTools,
       setActiveSessionSystemPrompt,
       applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {
-        // Hook authority follows reachable capabilities, not just provider-visible controls.
         return promptToolPolicy.apply(toolsAllow, pruneForDecision).callableToolNames;
       },
       prepareSystemPrompt: async (currentSystemPrompt) => {
@@ -328,7 +326,6 @@ export async function runEmbeddedAttemptPromptPhase(
         transcriptLeafId,
       }).skipPromptSubmission,
     };
-    // Publish each admission transition before the next fallible phase so outer cleanup sees it.
     publishDispatchState(state);
 
     const fixedTokenPressure = state.skipPromptSubmission
@@ -408,8 +405,6 @@ export async function runEmbeddedAttemptPromptPhase(
       state,
       systemPrompt: promptContext.systemPromptForHook,
       toolResultMaxChars: promptContext.promptToolResultMaxChars,
-      // Use the installed model-facing tool surface (same source as the compaction
-      // request budget) so client tools appended by attempt-client-tools are counted.
       toolSchemaTokens: fixedTokenPressure
         ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
         : undefined,
@@ -568,8 +563,6 @@ export async function runEmbeddedAttemptPromptPhase(
       withOwnedTranscriptWrite,
       ...input.lifecycle.readYieldState(),
     });
-    // The timeout owner records its terminal before aborting the prompt. That
-    // abort is not a provider failure and must leave timeout salvage eligible.
     if (
       promptErrorOutcome.promptFailure &&
       !(
@@ -585,8 +578,6 @@ export async function runEmbeddedAttemptPromptPhase(
     stopAcceptingSteerMessages();
   }
 
-  // The boundary committed a compaction and stopped the loop; recovery continues the
-  // turn from the compacted transcript.
   if (requestBoundaryCompacted) {
     await withTranscriptWrite(() =>
       removeTrailingRequestBoundaryCompactedMessage({ activeSession, sessionManager }),

@@ -745,7 +745,6 @@ src/gateway/config-reload.ts	1
 src/gateway/control-ui-assistant-media-http.ts	2
 src/gateway/control-ui-plugin-assets.ts	3
 src/gateway/control-ui-plugin-auth-cookie.ts	2
-src/gateway/control-ui-public-session-admission.ts	1
 src/gateway/control-ui-public-session-read.ts	2
 src/gateway/control-ui-session-path-resolve.ts	2
 src/gateway/control-ui-session-pr-read.ts	8
@@ -762,7 +761,6 @@ src/gateway/desktop/computer-service.ts	2
 src/gateway/event-web-push.ts	2
 src/gateway/exec-approval-manager.ts	2
 src/gateway/exec-approval-participation.ts	1
-src/gateway/gateway-codex-harness.command-evidence.live-helpers.ts	1
 src/gateway/github-oauth-lifecycle.ts	1
 src/gateway/github-personal-publication-status.ts	4
 src/gateway/github-personal-publication.ts	8
@@ -811,7 +809,7 @@ src/gateway/operator-approval-session-events.ts	4
 src/gateway/operator-approval-store.receipts.ts	1
 src/gateway/operator-approval-store.rows.ts	3
 src/gateway/operator-run-cancellation.ts	1
-src/gateway/plugin-command-scheduled-run.ts	9
+src/gateway/plugin-command-scheduled-run.ts	8
 src/gateway/question-manager.ts	3
 src/gateway/question-session-access.ts	4
 src/gateway/queued-chat-input-admission.ts	2
@@ -990,7 +988,7 @@ src/gateway/session-facts-read.ts	6
 src/gateway/session-file-workspace.ts	8
 src/gateway/session-group-catalog.kernel.ts	1
 src/gateway/session-history-delta-visibility.ts	2
-src/gateway/session-incognito-lifetime.ts	6
+src/gateway/session-incognito-lifetime.ts	5
 src/gateway/session-lifecycle-preparation.ts	8
 src/gateway/session-lifecycle-state.ts	7
 src/gateway/session-list-read-result.ts	6

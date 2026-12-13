@@ -130,7 +130,6 @@ async function resolveVoiceCaller(
   ) {
     throw new Error("The agent may only select the voice of its own call");
   }
-  // Resolve the server-owned call before capturing session participation authority.
   session.sessionTarget.assertCurrent(context.getRuntimeConfig());
   const assertRoutingCurrent = captureSessionMutationRouting(
     context.getRuntimeConfig(),

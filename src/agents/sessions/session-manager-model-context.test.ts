@@ -155,7 +155,6 @@ it("acquires a long sparse context with bounded queries and preserved message or
           .filter((entry) => !entry.message.excludeFromContext)
           .map((entry) => entry.message.content),
       );
-      // Protect acquisition cost independently of the exact chunk size or query implementation.
       expect(iterate.mock.calls.length + get.mock.calls.length).toBeLessThan(20);
       expect(await readModelAsync(scope)).toEqual(context);
     } finally {
@@ -398,7 +397,6 @@ it("keeps durable model reads non-persisting", async () => {
     expect(view.buildSessionContext()).toEqual(source.buildSessionContext());
     expect(view.isPersisted()).toBe(false);
     const database = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
-    // A transient reader reconstructs navigation from its own read snapshot, not a stale cache.
     database.db
       .prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?")
       .run(scope.sessionId);
@@ -591,7 +589,6 @@ it.each(["details", "text", "duplicate-object", "late-array-call"])(
       if (marker === "duplicate-object") {
         await waitForSessionTranscriptProjection(scope);
         const database = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
-        // Preserve duplicate members from imported JSON; JavaScript objects would collapse them.
         const content = `{"part":{"type":"text","text":"ordinary"},"part":{"type":"text","text":${JSON.stringify(LEGACY_MISSING_TOOL_RESULT_TEXT)}}}`;
         database.db
           .prepare(
@@ -637,7 +634,6 @@ it.each(["reset", "compaction"])(
       } else {
         source.appendCompaction("summary", kept, 100);
       }
-      // A checkpoint after the boundary is retired too: provider compaction no longer replays.
       source.appendMessage(
         makeAgentAssistantMessage({
           content: [{ type: "text", text: "new answer" }],

@@ -105,7 +105,6 @@ describe("Claude CLI model-call diagnostics", () => {
   it("bounds JSON encoding of oversized prompts without splitting a surrogate pair", async () => {
     using stringify = vi.spyOn(JSON, "stringify");
     const marker = "...(truncated)";
-    // The escaped NUL and first emoji consume ten bytes, leaving two before the marker.
     const prefix = "\0😀" + "a".repeat(CONTENT_LIMIT_BYTES - marker.length - 12);
     const prompt = `${prefix}😀${"z".repeat(CONTENT_LIMIT_BYTES)}`;
     const { inputMessages } = await captureModelContent(() => {}, "done", prompt);

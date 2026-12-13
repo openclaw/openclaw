@@ -1,4 +1,3 @@
-// Prompt template tests cover markdown discovery and fallback metadata.
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";

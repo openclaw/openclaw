@@ -173,7 +173,6 @@ async function fixture(
     skillsSnapshot: snapshot,
     timeoutMs: 10_000,
   });
-  // Use the real admission/capability; the factory only supplies irrelevant CLI defaults.
   context.params.admittedRunContext = admitted;
   context.params.skillLibraryAuthoring = capability;
   context.nodeSkillWorkshop = capability ? createSkillLibraryTool(capability) : undefined;
@@ -413,7 +412,6 @@ let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end
       expect(f.requests[0]).toMatchObject({ skillRuntime: true });
       expect(JSON.stringify(f.requests)).not.toContain("files");
       expect(f.maxWireBytes()).toBeLessThan(16 * 1024);
-      // The result can precede descendant extinction and its artifact-removal continuation.
       artifactRoot = actual.readRoot;
       if (removedPaths.has(artifactRoot)) {
         artifactRemoval.resolve();

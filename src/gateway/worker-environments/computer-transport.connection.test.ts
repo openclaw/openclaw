@@ -283,8 +283,6 @@ describe("worker computer connection lifetime", () => {
               paramsJson: expect.stringContaining("must not type after close"),
             },
           });
-          // Receipt alone does not settle async dispatch. A control round trip proves
-          // the socket stays live while the pre-close request still holds the drain.
           const draining = connectionWork.drain();
           const drained = vi.fn();
           void draining.then(drained, drained);
@@ -309,8 +307,6 @@ describe("worker computer connection lifetime", () => {
         if (boundary === "completed") {
           await type("completed", "allowed");
           expect(h.nativeExecutionIds).toHaveLength(2);
-          // No computer request remains pending. Socket closure must still release
-          // the captured execution, and shutdown must join its eventual close ACK.
           h.state.afterDispatch = pause;
           for (const socket of server.clients) {
             socket.close(1000);

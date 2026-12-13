@@ -1,4 +1,3 @@
-// Startup warns once about ignored legacy prefixes without leaking names or values.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let resolveGatewayRuntimeConfig: typeof import("./server-runtime-config.js").resolveGatewayRuntimeConfig;

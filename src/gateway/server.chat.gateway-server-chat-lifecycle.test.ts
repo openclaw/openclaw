@@ -41,7 +41,6 @@ import {
   writeSessionStore,
 } from "./test-helpers.js";
 
-// Lazy reply modules must retain this same spy across cases instead of a disposed one.
 const runEmbeddedAgent = vi.spyOn(embeddedAgent, "runEmbeddedAgent");
 beforeEach(() => {
   runEmbeddedAgent.mockReset();
@@ -312,7 +311,6 @@ describe("gateway server chat lifecycle", () => {
         const subscribeRes = await rpcReq(ws, "sessions.subscribe", {});
         expect(subscribeRes.ok).toBe(true);
         await sendChatAndExpectStarted(runId, "hold chat run open");
-        // The ACK precedes dispatch; emit lifecycle only after the runtime owns this run.
         await runtimeStarted.promise;
 
         const terminalSessionChange = onceMessage(
@@ -334,7 +332,6 @@ describe("gateway server chat lifecycle", () => {
         });
         expectAgentWaitTimeout(waitWhileChatActive);
 
-        // Coalescing may replace the reason label; assert current ownership instead.
         const settledSessionChange = onceMessage(
           ws,
           (event) =>
@@ -569,7 +566,6 @@ describe("gateway server chat lifecycle", () => {
           });
         }
         await publish("assistant", { text: answer, delta: answer });
-        // The real native caller owns the terminal after the attempt's finishing event.
         await publish("lifecycle", { phase: "finishing", startedAt: 1, endedAt: 2 });
         return {
           sourceReplyDeliveryState: "delivered" as const,

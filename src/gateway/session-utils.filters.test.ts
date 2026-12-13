@@ -90,7 +90,6 @@ it("skips visibility memo work for unrestricted lists and retains request filter
   expect(select({ activeOnly: true }).entries).toEqual([]);
 
   client.connect.scopes = ["operator.read"];
-  // Authority epochs own their memo; a changed caller receives a fresh one.
   const restricted = prepareProjectedSessionList({ projection, opts: {}, client, now });
   expect(selectSessionEntries(restricted.filters).entries.map(([key]) => key)).toEqual([
     sessionKey("own"),
