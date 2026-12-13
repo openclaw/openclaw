@@ -430,9 +430,13 @@ export async function prepareAgentRunDispatch(
       }
     }
   };
-  const rejectPreaccept = createAgentPreacceptRefusal(params, cleanupPreaccept);
+  let onRoomInputRefused: (() => void) | undefined;
+  const rejectPreaccept = createAgentPreacceptRefusal(params, cleanupPreaccept, () =>
+    onRoomInputRefused?.(),
+  );
   const revalidateAdmission = createAgentRunAdmissionRevalidator({
     source: params,
+    onStoppedBeforeAcceptance: () => onRoomInputRefused?.(),
     activeRunAbort,
     parentResume,
     rejectPreaccept,
@@ -632,7 +636,7 @@ export async function prepareAgentRunDispatch(
         activeRunAbort.controller.signal.throwIfAborted();
       };
       assertCurrent();
-      await post({
+      onRoomInputRefused = await post({
         agentId: params.activeSessionAgentId,
         sessionKey: params.resolvedSessionKey,
         sessionId: params.getAdmittedSessionId(),

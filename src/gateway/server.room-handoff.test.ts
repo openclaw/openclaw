@@ -78,6 +78,7 @@ it("completes a claimed handoff across a neutral config reload and source capabi
   const rejectedText = "Reject this synthetic post.";
   let rejectedAttempts = 0;
   let lostAttempts = 0;
+  const stoppedText = "Stop this destination after the post.";
   const lostText = "Lose this acknowledgment.";
   let multipleAccounts = false;
   let verified = true;
@@ -128,6 +129,9 @@ it("completes a claimed handoff across a neutral config reload and source capabi
           });
         }
         writes.push({ to, text });
+        if (text === stoppedText) {
+          sessionChanges.emit({ agentId, sessionKey: targetKey, factsInvalidated: true });
+        }
         if (text === question) {
           expect(revokeMessageActionTurnCapability(token)).toBe(true);
           sessionChanges.emit({ all: true, scope: "config" });
@@ -318,7 +322,20 @@ it("completes a claimed handoff across a neutral config reload and source capabi
       nextStep: expect.stringContaining("operator to check Talk API credentials"),
     });
     verified = true;
-    const rejected = { post: "rejected", turn: "not_started", final: "not_started" };
+    const stopped = await invoke(stoppedText, "stopped");
+    expect(stopped).toMatchObject({
+      post: "confirmed",
+      turn: "not_started",
+      final: "not_started",
+      reason: "admission_refused",
+      nextStep: expect.stringContaining("visible"),
+    });
+    const rejected = {
+      post: "rejected",
+      turn: "not_started",
+      final: "not_started",
+      nextStep: expect.stringContaining("bot can post"),
+    };
     expect(await invoke(rejectedText, "rejected")).toMatchObject({
       ...rejected,
       reason: "post_rejected",
@@ -334,7 +351,7 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     expect(await invoke(lostText, "lost")).toMatchObject(lost);
     expect(lostAttempts).toBe(1);
     expect(agentCommandMock).toHaveBeenCalledTimes(1);
-    expect(writes).toHaveLength(2);
+    expect(writes).toHaveLength(3);
   } finally {
     finish.resolve();
     revokeMessageActionTurnCapability(token);

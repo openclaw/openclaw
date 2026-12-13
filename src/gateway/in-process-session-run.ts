@@ -18,7 +18,7 @@ export type RoomPostBeforeInput = (admission: {
   threadId?: string | number;
   deliver: boolean;
   assertCurrent: () => void;
-}) => Promise<void>;
+}) => Promise<() => void>;
 
 export type PreparedSessionRun = Readonly<{
   sessionKey: string;

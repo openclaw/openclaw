@@ -21,6 +21,8 @@ export type RoomHandoffReceipt = {
   nextStep?: string;
 };
 
+export const rejectedPostNextStep =
+  "The room refused the post. No turn started. Ask the operator to check that the bot can post there.";
 export const uncertainPostNextStep =
   "Inspect the destination or observe the same request ID, target and text. Do not create a new ID to force a resend.";
 
@@ -72,7 +74,8 @@ export async function observeRoomHandoff(params: {
       ...base,
       turn: "not_started",
       final: "not_started",
-      reason: "post_not_confirmed",
+      reason: post === "rejected" ? "post_rejected" : "post_not_confirmed",
+      ...(post === "rejected" ? { nextStep: rejectedPostNextStep } : {}),
       ...(post === "unknown" ? { nextStep: uncertainPostNextStep } : {}),
     };
   }

@@ -73,6 +73,7 @@ export function createAgentRunAdmissionRevalidator(options: {
   activeRunAbort: ReturnType<typeof registerChatAbortController>;
   parentResume: ReturnType<typeof readInProcessSubagentResume>;
   rejectPreaccept: (error: ErrorShape) => Promise<undefined>;
+  onStoppedBeforeAcceptance?: () => void;
   cleanupPreaccept: (admissionReleased?: boolean) => Promise<void>;
 }) {
   const {
@@ -141,6 +142,9 @@ export function createAgentRunAdmissionRevalidator(options: {
         params.assertGatewayWorkAdmissionAllowed();
       } catch (error) {
         return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.INVALID_REQUEST, error));
+      }
+      if (activeRunAbort.controller.signal.aborted) {
+        options.onStoppedBeforeAcceptance?.();
       }
       const admissionReleased = params.respondToGatewayAdmissionOutcome();
       await cleanupPreaccept(admissionReleased);

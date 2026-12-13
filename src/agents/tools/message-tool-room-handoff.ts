@@ -37,6 +37,7 @@ import { sanitizeMessageToolVisiblePayload } from "./message-tool-visible-conten
 import {
   observeRoomHandoff,
   uncertainPostNextStep,
+  rejectedPostNextStep,
   type RoomHandoffReceipt,
 } from "./room-handoff-receipt.js";
 import { readSessionCommunicationEndpoint } from "./sessions-send-communication-endpoint.js";
@@ -61,6 +62,13 @@ export async function executeRoomHandoff(params: {
   const reject = (reason: string): RoomHandoffReceipt => ({
     ...receipt,
     reason,
+    ...(reason === "post_rejected" ? { nextStep: rejectedPostNextStep } : {}),
+    ...(reason === "admission_refused"
+      ? {
+          nextStep:
+            "The request is visible, but the destination refused the turn. Check the room before taking further action.",
+        }
+      : {}),
     ...(reason === "post_unconfirmed" ? { nextStep: uncertainPostNextStep } : {}),
     ...(reason === "room_single_account_required"
       ? {
@@ -91,6 +99,7 @@ export async function executeRoomHandoff(params: {
   let communication: Awaited<ReturnType<typeof prepareSessionsSendCommunication>> | undefined;
   let released = false;
   let claimed = false;
+  let admissionRefused = false;
   const inSender = AsyncLocalStorage.snapshot();
   try {
     const { config, authorization, hasChannelTurnContext } = params.getTurn();
@@ -383,6 +392,9 @@ export async function executeRoomHandoff(params: {
           throw new Error("No confirmed room post.");
         }
         phase = "admission_unconfirmed";
+        return () => {
+          admissionRefused = true;
+        };
       });
     communication = await prepareSessionsSendCommunication({
       config,
@@ -443,6 +455,9 @@ export async function executeRoomHandoff(params: {
       },
       timeoutMs: 30_000,
     });
+    if (admissionRefused) {
+      return reject("admission_refused");
+    }
     if (
       receipt.post === "confirmed" &&
       result.runId === runId &&
@@ -465,6 +480,9 @@ export async function executeRoomHandoff(params: {
   } catch (error) {
     if (error instanceof ConversationDeliveryInputError) {
       return reject("request_id_conflict");
+    }
+    if (admissionRefused) {
+      return reject("admission_refused");
     }
     if (receipt.post === "confirmed") {
       receipt.turn = "unknown";

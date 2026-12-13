@@ -51,6 +51,7 @@ export function readAgentSelfHeldRefusal(error: unknown) {
 export function createAgentPreacceptRefusal(
   params: AgentPreacceptRefusalPorts,
   cleanup: (released?: boolean, failure?: string) => Promise<void>,
+  onRefused?: () => void,
 ): AgentPreacceptRefusal {
   const initialStage: AgentAdmissionStage = "runtime-preparation";
   const reject: AgentPreacceptRefusal = Object.assign(
@@ -63,6 +64,7 @@ export function createAgentPreacceptRefusal(
         }
       } finally {
         recordAgentAdmissionRefusal(error, reject.stage, released);
+        onRefused?.();
         params.io.emitAcceptance([false, undefined, error]);
       }
       return undefined;
