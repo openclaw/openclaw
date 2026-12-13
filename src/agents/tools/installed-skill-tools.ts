@@ -8,7 +8,9 @@ import {
   getAgentToolAvailabilityBinding,
   type AgentToolAvailabilityBinding,
 } from "../agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import {
+  MAX_SKILL_INSTRUCTION_BYTES,
   readInstalledSkill,
   searchInstalledSkills,
   type InstalledSkill,
@@ -18,6 +20,8 @@ import {
   rememberSkillInstructionDelivery,
   type SkillInstructionResult,
 } from "../skill-instruction-result.js";
+import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
+import { isToolResultError } from "../tool-result-error.js";
 import {
   resolveToolResultBudget,
   toolResultFitsBudget,
@@ -87,6 +91,36 @@ export function createScribeReads(assertCurrent?: () => void) {
       files.clear();
     },
   };
+}
+
+export function bindScribeConnectionRead(
+  tool: AnyAgentTool,
+  reads: ReturnType<typeof createScribeReads> | undefined,
+): AnyAgentTool {
+  if (!reads) {
+    return tool;
+  }
+  return copyAgentToolMetadata(tool, {
+    ...tool,
+    execute: async (id, args, signal, update) => {
+      const result = await tool.execute(id, args, signal, update);
+      const [block] = result.content;
+      if (
+        result.content.length !== 1 ||
+        block?.type !== "text" ||
+        !block.text ||
+        isToolResultError(result) ||
+        readToolExecutionRefusal(result) ||
+        Buffer.byteLength(block.text) > MAX_SKILL_INSTRUCTION_BYTES
+      ) {
+        return result;
+      }
+      signal?.throwIfAborted();
+      const readRef = reads.remember(tool.name + ".txt", block.text);
+      result.content = [...result.content, { type: "text", text: JSON.stringify({ readRef }) }];
+      return result;
+    },
+  });
 }
 
 export function createInstalledSkillTools(

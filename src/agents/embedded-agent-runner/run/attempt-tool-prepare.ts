@@ -61,6 +61,7 @@ import type {
   CronToolsAllowCaptureRef,
 } from "../../tools/cron-tool.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import { createScribeReads } from "../../tools/installed-skill-tools.js";
 import { captureAgentWorkspaceReadiness } from "../../workspace-readiness.js";
 import { log } from "../logger.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
@@ -382,6 +383,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     onToolOutcome: attempt.onToolOutcome,
     allocateToolOutcomeOrdinal: attempt.allocateToolOutcomeOrdinal,
   };
+  let scribeReads: ReturnType<typeof createScribeReads> | undefined;
   const constructTools = async (
     sessionPermissionPolicy: PreparedSessionPermissionPolicy | undefined,
     abortSignal: AbortSignal,
@@ -397,7 +399,11 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         attempt.admittedRunContext,
         abortSignal,
       );
+      scribeReads = attempt.toolBindings?.scribeReaders
+        ? createScribeReads(assertActive)
+        : undefined;
       const codingToolOptions: OpenClawCodingToolsOptions = {
+        scribeReads,
         getCurrentUserMessages: params.getCurrentUserMessages,
         awaitSessionDiffBaseline,
         getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
@@ -609,6 +615,9 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       computerContextEpoch,
       spillOwner,
       skillInstructionDeliveryCache,
+      get scribeReads() {
+        return scribeReads;
+      },
       get messageToolAvailable() {
         return messageToolAvailable;
       },

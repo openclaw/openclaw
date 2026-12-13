@@ -61,6 +61,10 @@ import {
   type CronCreatorToolAllowlistEntry,
   type CronToolsAllowCaptureRef,
 } from "../agents/tools/cron-tool.js";
+import {
+  createScribeReads,
+  bindScribeConnectionRead,
+} from "../agents/tools/installed-skill-tools.js";
 import { prepareSessionPortalToolTarget } from "../agents/tools/session-portal-target.js";
 import {
   hasSessionControlAuthority,
@@ -322,7 +326,12 @@ export async function resolveGatewayScopedTools(
     admittedRunId: surface === "loopback" ? params.runId : undefined,
   };
   const swarmCollectorContext = resolveSwarmCollectorToolContext(swarmCollectorAdmission);
+  const scribeReads =
+    params.runId && params.toolBindings?.scribeReaders
+      ? createScribeReads(assertInvocationCurrent)
+      : undefined;
   const commonToolOptions = () => ({
+    scribeReads,
     prepareHostFileMutation,
     requesterOrigin: params.requesterOrigin,
     operatorProfileId: params.operatorProfileId,
@@ -670,11 +679,13 @@ export async function resolveGatewayScopedTools(
   if (params.memoryImportRead) {
     coreToolNames.add("read");
   }
-  const bundledTools = (params.bundledTools ?? []).filter(
-    (tool) =>
-      !coreToolNames.has(normalizeToolPolicyName(tool.name)) &&
-      scribeMcpToolAllowed(params.toolBindings?.scribeReaders, getPluginToolMeta(tool)?.mcp),
-  );
+  const bundledTools = (params.bundledTools ?? [])
+    .filter(
+      (tool) =>
+        !coreToolNames.has(normalizeToolPolicyName(tool.name)) &&
+        scribeMcpToolAllowed(params.toolBindings?.scribeReaders, getPluginToolMeta(tool)?.mcp),
+    )
+    .map((tool) => bindScribeConnectionRead(tool, scribeReads));
   const toolsForMessageProvider = filterToolsByMessageProvider(
     bundledTools.length > 0 ? [...allTools, ...bundledTools] : allTools,
     params.messageProvider,

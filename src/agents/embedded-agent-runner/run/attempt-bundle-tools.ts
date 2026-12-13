@@ -33,6 +33,7 @@ import {
   type RuntimeToolSchemaQuarantineRecorder,
 } from "../../tool-schema-quarantine.js";
 import { captureFinalEffectiveCronCreatorToolAllowlist } from "../../tools/cron-tool-creator-cap.js";
+import { bindScribeConnectionRead } from "../../tools/installed-skill-tools.js";
 import { applyFinalEffectiveToolPolicy } from "../effective-tool-policy.js";
 import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
@@ -241,12 +242,14 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         bundledTools:
           params.attempt.toolBindings?.scribeReaders === undefined
             ? bundledTools
-            : bundledTools.filter((tool) =>
-                scribeMcpToolAllowed(
-                  params.attempt.toolBindings?.scribeReaders,
-                  getPluginToolMeta(tool)?.mcp,
-                ),
-              ),
+            : bundledTools
+                .filter((tool) =>
+                  scribeMcpToolAllowed(
+                    params.attempt.toolBindings?.scribeReaders,
+                    getPluginToolMeta(tool)?.mcp,
+                  ),
+                )
+                .map((tool) => bindScribeConnectionRead(tool, params.preparedToolBase.scribeReads)),
         config: params.attempt.config,
         workspaceDir: params.setup.effectiveWorkspace,
         metadataSnapshot: bundleMetadataSnapshot,

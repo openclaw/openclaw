@@ -484,10 +484,11 @@ function* createOpenClawToolsSteps(
     workspaceDir: spawnWorkspaceDir,
   };
   const reads =
-    options.runId &&
+    options.scribeReads ??
+    (options.runId &&
     (options.toolBindings?.scribeReaders || options.toolBindings?.knowledge_scribe === "source")
       ? createScribeReads(options.assertInvocationCurrent)
-      : undefined;
+      : undefined);
   const tools: AnyAgentTool[] = [
     ...createInstalledSkillTools(options?.installedSkills ?? [], {
       scribeReaders: options?.toolBindings?.scribeReaders,

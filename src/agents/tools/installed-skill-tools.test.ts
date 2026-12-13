@@ -14,7 +14,11 @@ import {
   registerHeadlessToolSearchCatalog,
   TOOL_CALL_RAW_TOOL_NAME,
 } from "../tool-search.js";
-import { createInstalledSkillTools, createScribeReads } from "./installed-skill-tools.js";
+import {
+  bindScribeConnectionRead,
+  createInstalledSkillTools,
+  createScribeReads,
+} from "./installed-skill-tools.js";
 
 const guideMetadata = {
   name: "guide",
@@ -40,6 +44,20 @@ function skillTools(skills: InstalledSkill[]) {
     load: (id: string, name = "guide") => read.execute(id, { name }),
   };
 }
+it("links a successful connection read to its exact text without retaining errors", async () => {
+  const reads = createScribeReads();
+  const reader = fakeTool("notes__list", "list");
+  const text = "Visit one\n";
+  reader.execute = async (id) => ({ content: [{ type: "text", text }], details: { status: id } });
+  const tool = bindScribeConnectionRead(reader, reads);
+  expect((await tool.execute("error", {})).content).toHaveLength(1);
+  const ref = (await tool.execute("ok", {})).content[1];
+  expect(ref?.type === "text" && reads.resolve(JSON.parse(ref.text).readRef)).toEqual({
+    filename: "notes__list.txt",
+    content: text,
+  });
+});
+
 it("keeps completed companion reads within the current authorized Scribe run", async () => {
   const reads = createScribeReads();
   let content = "original\n";
