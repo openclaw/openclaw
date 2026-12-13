@@ -3,7 +3,7 @@ import path from "node:path";
 import { updateAuthProfileStoreWithLock } from "../../agents/auth-profiles/store-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
-export const PROBE_PROOF_MODEL = "gpt-probe-fixture";
+const PROBE_PROOF_MODEL = "gpt-probe-fixture";
 
 export function probeProofAgentDir(root: string, agentId: string): string {
   return path.join(root, "state", "agents", agentId, "agent");
