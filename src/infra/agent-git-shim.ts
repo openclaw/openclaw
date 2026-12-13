@@ -1,7 +1,6 @@
 export const AGENT_GIT_SANDBOX_BIN = "/openclaw/git-tools";
 export const AGENT_GIT_SANDBOX_SCRIPT = "/tmp/openclaw-agent-git/git";
 
-/** Validate native Git without pinning upgrade-managed symlinks to their current target. */
 export const RESOLVE_AGENT_GIT = `
 remaining=$PATH
 while :; do
@@ -22,7 +21,6 @@ while :; do
 done
 `;
 
-/** A PATH tool contract: local probes, shared history, and partial-clone fetches/hydration. */
 export const AGENT_GIT_SHIM = `
 if [ ! -x "$git" ]; then
   wrapper_bin=\${0%/*}

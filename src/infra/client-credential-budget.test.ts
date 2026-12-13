@@ -41,7 +41,6 @@ it("admits the six-call census identity workload once and bounds its database wo
   }
   const statements = path.join(root, "statements.jsonl");
   const preload = path.join(root, "trace.cjs");
-  // Observe native execution in the real worker; never capture bindings or credential contents.
   fs.writeFileSync(
     preload,
     `
