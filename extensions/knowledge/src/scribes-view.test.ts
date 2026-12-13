@@ -13,16 +13,18 @@ import {
 
 afterEach(() => document.body.replaceChildren());
 
-it("separates what a finished scribe said from writes confirmed in that turn", async () => {
+it.each(["same", "previous"])("verifies saves with the prompt on the %s page", async (page) => {
   const name = "Scribe · Learn from Memory";
+  const prompt = { role: "user", timestamp: 2000, content: "Import from Memory" };
+  const report = {
+    role: "assistant",
+    timestamp: 4000,
+    content: "Scribe status: done — 1 claim written.",
+  };
   const { render, invoke, ui } = fixture({
     sessions: { [name]: { key: "s-mem", sessionId: "memory-1", displayName: name } },
-    history: {
-      "s-mem": [
-        { role: "user", timestamp: 2000, content: "Import from Memory" },
-        { role: "assistant", timestamp: 4000, content: "Scribe status: done — 1 claim written." },
-      ],
-    },
+    history: { "s-mem": page === "same" ? [prompt, report] : [report] },
+    olderHistory: page === "previous" ? { messages: [prompt] } : undefined,
   });
   const write = (ms: number, id: string, kind = "claim") => ({
     at: new Date(ms).toISOString(),

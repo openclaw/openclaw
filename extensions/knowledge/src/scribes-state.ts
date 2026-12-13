@@ -167,11 +167,14 @@ function parseScribeResult(
       isRecord(message) && message.role === "assistant"
         ? statusFromText(messageText(message))
         : undefined;
-    if (result && (!answers || answers(messages[lastSent(messages.slice(0, index))], message))) {
-      return { result, index };
+    if (result) {
+      const prompt = messages[lastSent(messages.slice(0, index))];
+      if (!answers || answers(prompt, message)) {
+        return { result, index, prompt };
+      }
     }
   }
-  return { result: undefined, index: -1 };
+  return { result: undefined, index: -1, prompt: undefined };
 }
 
 const isRunMessage = (sent: unknown) =>
@@ -408,7 +411,7 @@ async function memoryReport(
   const state = memoryImportState(session, history, current, at);
   if (
     isImport(messages[index]) === undefined &&
-    lastSent(messages.slice(0, index)) < 0 &&
+    answer.prompt === undefined &&
     history.olderCursor
   ) {
     const fallback = memoryImportState(session, history);
@@ -417,9 +420,11 @@ async function memoryReport(
         ? await readHistory(host, session, agentId, history.olderCursor)
         : undefined;
     const previous = older?.messages ?? [];
-    if (!older || !isPrompt(previous[lastSent(previous)], older)) {
-      return { result: undefined, index: -1, state: fallback };
+    const prompt = previous[lastSent(previous)];
+    if (!older || !isPrompt(prompt, older)) {
+      return { result: undefined, index: -1, prompt: undefined, state: fallback };
     }
+    return { ...answer, prompt, state };
   }
   return { ...answer, state };
 }
@@ -500,12 +505,10 @@ export async function loadScribes(
         scribe.id === "memory" && session && !session.archived && !job
           ? await memoryReport(host, session, agentId, chat ?? {}, Boolean(feature))
           : undefined;
-      const { result: said, index: resultIndex } = imported ?? parseScribeResult(messages);
+      const latest = imported ?? parseScribeResult(messages);
       const sentIndex = lastSent(messages);
-      let current = resultIndex > sentIndex ? said : undefined;
-      const answer = job
-        ? parseScribeResult(messages, isRunMessage)
-        : { result: said, index: resultIndex };
+      let current = latest.index > sentIndex ? latest.result : undefined;
+      const answer = job ? parseScribeResult(messages, isRunMessage) : latest;
       let result = answer.result;
       const run =
         job && session ? await latestRunResult(host, job, session.key, agentId) : undefined;
@@ -526,12 +529,11 @@ export async function loadScribes(
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (feature && (result?.state === "done" || result?.state === "on")) {
         const history = run?.run;
-        const beforeAnswer = messages.slice(0, answer.index);
         snapshot.savedRecords = await findSavedRecords(
           feature,
           history ? history.sessionKey : session?.key,
           history ? history.sessionId : session?.sessionId,
-          history ? history.runAtMs : messageTime(beforeAnswer[lastSent(beforeAnswer)]),
+          history ? history.runAtMs : messageTime(answer.prompt),
           history ? history.ts : messageTime(messages[answer.index]),
         );
       }
