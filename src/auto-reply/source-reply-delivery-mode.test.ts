@@ -64,7 +64,7 @@ describe("buildHarnessVisibleReplyGuidance", () => {
         requireExplicitMessageTarget: false,
       }),
     ).toBe(
-      "Use `message` with `final=false` for progress. A send to this conversation (`final=true`, or omitted on a solo send) or an added reaction with `final=true` is your complete reply. Do not repeat it. Otherwise OpenClaw delivers your final response automatically.\n\n" +
+      "If a mid-turn update needs a separate message, use `message` with `final=false`. A send to this conversation (`final=true`, or omitted on a solo send) or an added reaction with `final=true` is your complete reply. Do not repeat it. Otherwise OpenClaw delivers your final response automatically.\n\n" +
         "`send`: `message`; current source is default target. Set `target` only elsewhere.\n\n" +
         "Commentary is optional progress and may be hidden. Answer user questions or status requests received during ongoing work with `message(action=send, final=false)`, then continue the task. Before finishing, deliver every still-pending answer through this turn's visible-reply route. Do not repeat answers already delivered.",
     );

@@ -57,7 +57,7 @@ export function buildHarnessVisibleReplyGuidance(params: {
       ? `Visible source replies are not automatically delivered for this run. Use \`message(action=send)\`. For progress, set \`final=false\`. ${omittedFinalCompletes ? "Set `final=true`, or omit it, to finish a solo send; `final=true` also finishes a send in a batch." : "Set `final=true` when complete."} An added reaction with \`final=true\` can finish the reply. Do not repeat it.`
       : "No source-conversation reply can be sent from this turn. Final assistant text remains private and returns to the invoking workflow; it is not automatically delivered to the source conversation."
     : params.messageToolAvailable
-      ? `Use \`message\` with \`final=false\` for progress. A send to this conversation (\`final=true\`${omittedFinalCompletes ? ", or omitted on a solo send" : ""}) or an added reaction with \`final=true\` is your complete reply. Do not repeat it. Otherwise OpenClaw delivers your final response automatically.`
+      ? `If a mid-turn update needs a separate message, use \`message\` with \`final=false\`. A send to this conversation (\`final=true\`${omittedFinalCompletes ? ", or omitted on a solo send" : ""}) or an added reaction with \`final=true\` is your complete reply. Do not repeat it. Otherwise OpenClaw delivers your final response automatically.`
       : "For the current source conversation, reply normally in your final assistant message; OpenClaw will deliver it through the active source conversation.";
   const targetGuidance =
     params.messageToolAvailable && params.requireExplicitMessageTarget !== undefined
