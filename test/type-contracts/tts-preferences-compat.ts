@@ -13,7 +13,6 @@ import type {
   resolveTtsPrefsPath,
 } from "../../src/plugin-sdk/tts-runtime.js";
 
-// Retains the TTS call signatures from the released Plugin SDK.
 type ReleasedPathResolver = (config: ResolvedTtsConfig) => string;
 expectTypeOf<typeof resolveTtsPrefsPath>().toExtend<ReleasedPathResolver>();
 expectTypeOf<typeof resolveAgentTtsPrefsPath>().toExtend<ReleasedPathResolver>();

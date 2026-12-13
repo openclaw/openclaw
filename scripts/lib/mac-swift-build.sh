@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Sourced by the packager and run directly as the per-architecture worker.
+
 source "$(dirname "${BASH_SOURCE[0]}")/mac-disk-image.sh"
 
 build_path_for_arch() {
@@ -30,7 +30,7 @@ helper_bin_for_arch() {
 build_mlx_tts_helper() {
   local arch="$1"
   shift
-  # Swift 6.3 needs Swift Build for Metal and --show-bin-path for its output directory.
+
   swift build --build-system swiftbuild \
     --package-path "$MLX_TTS_HELPER_ROOT" \
     -c "$BUILD_CONFIG" \
@@ -42,8 +42,8 @@ build_mlx_tts_helper() {
 }
 
 sparkle_framework_for_arch() {
-  # Swift Build products do not contain binary dependencies. SwiftPM resolves
-  # the locked XCFramework into the architecture's scratch artifact directory.
+
+
   local framework="$(build_path_for_arch "$1")/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
   if [[ ! -f "$framework/Sparkle" ]]; then
     echo "ERROR: Required Sparkle.framework not found at $framework" >&2
@@ -341,7 +341,7 @@ PY
 
 attach_peekaboo_snapshot() {
   local attempt=1 errors attach_status
-  # Busy hosts can fail attach with EAGAIN after creating devices.
+
   while [[ "$attempt" -le 3 ]]; do
     errors="$(hdiutil attach -readonly -nobrowse -mountpoint "$PEEKABOO_SNAPSHOT_MOUNT" "$PEEKABOO_SNAPSHOT_IMAGE" 2>&1 >/dev/null)" && attach_status=0 || attach_status=$?
     if [[ -n "$errors" ]]; then
@@ -366,7 +366,7 @@ create_verified_peekaboo_snapshot() {
   mkdir -p "$PEEKABOO_SNAPSHOT_ROOT"
   PEEKABOO_SNAPSHOT_IMAGE="$PEEKABOO_SNAPSHOT_ROOT/Peekaboo.dmg"
   mkdir "$PEEKABOO_SNAPSHOT_MOUNT"
-  # -quiet suppresses failure stderr too; discard only routine stdout.
+
   hdiutil create -fs APFS -format UDRO \
     -srcfolder "$source_checkout" \
     -volname OpenClawPeekabooSnapshot \
@@ -501,14 +501,14 @@ cleanup_swift_architecture() {
   fi
   if [[ -d "$PEEKABOO_SNAPSHOT_MOUNT" ]]; then
     hdiutil detach -quiet "$PEEKABOO_SNAPSHOT_MOUNT" >/dev/null 2>&1 || {
-      # An unattached directory is safe to remove; a live mount must be retained.
+
       local mounts
       if ! mounts="$(mount)"; then
         cleanup_status=1
       elif printf '%s\n' "$mounts" | grep -F " on $PEEKABOO_SNAPSHOT_MOUNT (" >/dev/null; then
         cleanup_status=1
       fi
-      # A failed attach can leave the image's devices attached without a mount.
+
       if [[ -e "$PEEKABOO_SNAPSHOT_IMAGE" ]]; then
         detach_disk_image "$PEEKABOO_SNAPSHOT_IMAGE" || cleanup_status=1
       fi
@@ -526,11 +526,11 @@ build_swift_architecture() {
   cd "$SWIFT_PACKAGE_ROOT"
   BUILD_PATH="$(build_path_for_arch "$arch")"
   echo "📦 Resolving Swift packages [$arch]"
-  # The reused scratch path still records local packages under the previous run's
-  # package root. A full resolve (any resolve with Peekaboo edited, or a stale
-  # originHash) drops pins it cannot reach and floats them, e.g. swift-cmark via
-  # OpenClawKit. Lock-file mode rebinds local packages, checks out exactly the
-  # committed pins and returns an interrupted run's edited Peekaboo to its pin.
+
+
+
+
+
   run_with_locked_swift_packages swift package --scratch-path "$BUILD_PATH" resolve --force-resolved-versions
   echo "🔒 Freezing authenticated Peekaboo sources in a read-only snapshot [$arch]"
   create_verified_peekaboo_snapshot "$BUILD_PATH" "$PEEKABOO_LOCKED_SOURCE_COMMIT"
@@ -538,10 +538,10 @@ build_swift_architecture() {
   swift package --scratch-path "$BUILD_PATH" resolve
   verify_snapshot_swift_lock
   patch_swiftpm_resource_lookups "$BUILD_PATH"
-  # SwiftPM compiles each dependency for its own floored platform (KeyboardShortcuts: macOS 12),
-  # and below macOS 13 the weak Clock.sleep(for:) specialization gets a smaller async frame.
-  # The linker coalesces bodies and frame descriptors separately, so mixed targets can pair a
-  # 128-byte body with a 112-byte descriptor. Compile every module for the app's minimum.
+
+
+
+
   local deployment_target
   deployment_target="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$ROOT_DIR/apps/macos/Sources/OpenClaw/Resources/Info.plist")"
   local target_flags=(-Xswiftc -target -Xswiftc "$arch-apple-macosx$deployment_target")

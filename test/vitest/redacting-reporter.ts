@@ -93,7 +93,6 @@ function encodeWorkflowValue(value: string, kind: WorkflowValue): string {
 function redactLogText(text: string): string {
   let output = "";
   let consumed = 0;
-  // Scrub decoded annotation fields independently so values cannot consume wire delimiters.
   for (const match of text.matchAll(/^[\t ]*::(?:error|warning|notice)(?=[\t ]|::)[^\r\n]*/gmu)) {
     const line = match[0];
     const command = line.indexOf("::");
@@ -173,7 +172,6 @@ export default class RedactingReporter implements Reporter {
   }
 
   onInit(ctx: Vitest): void {
-    // onInit is synchronous in Vitest's interface; every later hook joins loading.
     this.initialization = this.initialize(ctx).then(
       () => ({}),
       (cause: unknown) => {
@@ -204,7 +202,6 @@ export default class RedactingReporter implements Reporter {
         if (key === "formatError") {
           return (...args: unknown[]) => redactDiagnostic(Reflect.apply(method, target, args));
         }
-        // printError generates source excerpts through this logger too.
         return method.bind(receiver);
       },
     });
@@ -233,7 +230,6 @@ export default class RedactingReporter implements Reporter {
           const Constructor = ReportersMap[name];
           reporter = new Constructor(options);
         } else {
-          // Keep the registered capture reporter lazy and visible to export analysis.
           const module =
             name === captureReporterPath
               ? await import("../../scripts/lib/vitest-report-capture.mts")
@@ -254,7 +250,6 @@ export default class RedactingReporter implements Reporter {
       }
       const onConsole: unknown = Reflect.get(reporter, "onUserConsoleLog");
       if (typeof onConsole === "function") {
-        // Native reporters can replay buffered console logs from another hook.
         Reflect.set(reporter, "onUserConsoleLog", (...args: unknown[]) =>
           consoleCapture.run(true, () => Reflect.apply(onConsole, reporter, args)),
         );

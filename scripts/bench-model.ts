@@ -1,4 +1,3 @@
-// Bench Model script supports OpenClaw repository automation.
 import { pathToFileURL } from "node:url";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { expectDefined } from "../packages/normalization-core/src/expect.js";
@@ -89,7 +88,6 @@ async function runModel(opts: {
   runs: number;
   prompt: string;
 }): Promise<number[]> {
-  // Keep SDK initialization outside the measured model-call samples.
   const { completeSimple } = await import("openclaw/plugin-sdk/llm");
   const durations: number[] = [];
   for (let i = 0; i < opts.runs; i += 1) {
