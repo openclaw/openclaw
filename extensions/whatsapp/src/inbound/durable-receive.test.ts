@@ -130,34 +130,42 @@ describe("WhatsApp durable receive", () => {
     }
     expect(dispatched).toEqual(ids);
   });
-  it("orders debounced messages before adopting claims and marking read", async () => {
+  it("keeps a debounced group turn ordered when recovery disables debounce", async () => {
     const bodies: string[] = [];
+    let recovering = false;
     const markRead = vi.fn(async () => {});
     const onError = vi.fn();
     const debouncer = createWhatsAppInboundMessageDebouncer({
-      resolveDebounceMs: () => 60_000,
+      resolveDebounceMs: () => (recovering ? 0 : 60_000),
       markRead,
       onError,
       onPendingWorkChanged: () => {},
       onMessage: async (msg) => {
         bodies.push(msg.payload.body);
-        await resolveWhatsAppIngressLifecycle(msg)?.onAdopted();
+        const lifecycle = resolveWhatsAppIngressLifecycle(msg)!;
+        if (recovering) {
+          await lifecycle.onAdopted();
+        } else {
+          await lifecycle.groupHistory!.capture("group", { entries: [] });
+          lifecycle.onDeferred();
+        }
       },
     });
-    const active = monitor(async (inbound, lifecycle) => {
+    const dispatch: Parameters<typeof monitor>[0] = async (inbound, lifecycle) => {
       const id = transportId(inbound);
       await debouncer.enqueue({
         ...createTestWebInboundMessage({
           event: { id, timestamp: Number(inbound.message.messageTimestamp) },
           payload: { body: id },
-          admission: { conversation: { id: JID } },
+          admission: { conversation: { kind: "group", id: JID } },
         }),
         receiveOrder: inbound.receiveOrder,
         turnAdoptionLifecycle: lifecycle,
         readReceipt: { remoteJid: JID, id },
       });
       return { kind: "deferred" };
-    });
+    };
+    let active = monitor(dispatch);
     try {
       for (const [id, timestamp, receiveOrder] of [
         ["third", 2, 3],
@@ -178,6 +186,16 @@ describe("WhatsApp durable receive", () => {
       await debouncer.drain();
       await active.waitForIdle();
       expect(bodies).toEqual(["first\nsecond\nthird"]);
+      expect(markRead.mock.calls).toEqual(
+        ["first", "second", "third"].map((id) => [{ remoteJid: JID, id }]),
+      );
+      await active.stop();
+      recovering = true;
+      markRead.mockClear();
+      active = monitor(dispatch);
+      await active.waitForIdle();
+      await debouncer.drain();
+      expect(bodies).toEqual(["first\nsecond\nthird", "first\nsecond\nthird"]);
       expect(markRead.mock.calls).toEqual(
         ["first", "second", "third"].map((id) => [{ remoteJid: JID, id }]),
       );
