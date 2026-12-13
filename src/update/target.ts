@@ -259,7 +259,7 @@ export async function resolveTarget(params: {
   if (!ref) {
     throw new UpdatePreMutationError(
       "no-release-tag",
-      `Git detection found no release tag or ref for the ${params.channel} channel in ${checkout}. The npm candidate is the other installation path: run \`openclaw update --channel stable\` to update through npm. Nothing changed.`,
+      `Git detection found no release tag or ref for the ${params.channel} channel in ${checkout}. The serving Git release was left unchanged. Updating through npm is optional and explicit: \`openclaw update --channel stable\` switches this installation from Git to a package release; a saved channel alone does not.`,
     );
   }
   const upstream = await git(["rev-parse", "--verify", `${ref}^{commit}`]);

@@ -40,6 +40,9 @@ it("names both candidates when Git detection finds no release tag", async () => 
     expect(error).toBeInstanceOf(UpdatePreMutationError);
     expect(error).toMatchObject({ reason: "no-release-tag" });
     expect((error as Error).message).toContain("npm");
+    // The npm route is an explicit installation switch, not another way to update Git.
+    expect((error as Error).message).toContain("switches this installation from Git");
+    expect((error as Error).message).toContain("left unchanged");
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

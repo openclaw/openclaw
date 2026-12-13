@@ -33,6 +33,20 @@ function expectText(body: string, includes: readonly string[], excludes: Exclude
   }
 }
 
+it("keeps a redacted release-lookup explanation for no-release-tag", async () => {
+  const checkout = "/home/private-operator/.openclaw/git-install/openclaw";
+  const { body } = await report({
+    reason: "no-release-tag",
+    origin: {
+      nextAction: `Git detection found no release tag or ref for the stable channel in ${checkout}.`,
+    },
+  });
+  const lookup = body.split("\n").find((line) => line.startsWith("- Release lookup:"));
+  expect(lookup).toContain("Git installation was left unchanged");
+  expect(body).not.toContain("private-operator");
+  expect(body).not.toContain(checkout);
+});
+
 it.each([
   ["No Git release is available for this channel.", /no Git release/iu],
   ["git rev-parse failed: fatal: Needed a single revision\n", /Git.*requested version/u],

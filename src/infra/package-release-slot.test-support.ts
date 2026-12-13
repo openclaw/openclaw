@@ -1,5 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
+import { packageReleaseLinkTarget } from "./package-release-slot.js";
+
+/** Match the production store: a junction whose target text is absolute on Windows. */
+function linkDirectory(slot: string, target: string) {
+  fs.rmSync(slot, { force: true });
+  // POSIX ignores the type; on Windows a junction needs no administrator rights.
+  fs.symlinkSync(packageReleaseLinkTarget(slot, target), slot, "junction");
+}
 
 /** An owned npm prefix whose package path links to `releases/<id>`. */
 export function createPackageReleasePrefixFixture(dir: string) {
@@ -39,8 +47,7 @@ export function createPackageReleasePrefixFixture(dir: string) {
     return root;
   };
   const linkTo = (id: string) => {
-    fs.rmSync(slot, { force: true });
-    fs.symlinkSync(path.relative(globalRoot, releaseRoot(id)), slot);
+    linkDirectory(slot, releaseRoot(id));
   };
   return {
     prefix,
@@ -91,8 +98,7 @@ export function createResidentPackageReleasePrefixFixture(dir: string) {
     return root;
   };
   const linkTo = (id: string) => {
-    fs.rmSync(slot, { force: true });
-    fs.symlinkSync(path.relative(prefix, releaseRoot(id)), slot);
+    linkDirectory(slot, releaseRoot(id));
   };
   return { prefix, slot, launcher, releaseRoot, addRelease, linkTo };
 }

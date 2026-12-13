@@ -144,7 +144,14 @@ function resolveUpdateTarget(input: UpdateRunRecord): string {
   return isPublicUpdateSelector(selector) ? selector : "[redacted-tag]";
 }
 
+// Fixed text: the refusal names the checkout path, which must not reach a public report.
+const NO_RELEASE_TAG_EXPLANATION =
+  "No release tag was available for the selected update channel; the Git installation was left unchanged.";
+
 function publicTargetFailure(input: UpdateRunRecord): string | undefined {
+  if (input.reason === "no-release-tag") {
+    return NO_RELEASE_TAG_EXPLANATION;
+  }
   if (input.reason !== "no-target") {
     return undefined;
   }

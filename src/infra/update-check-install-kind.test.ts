@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as processExec from "../process/exec.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { packageReleaseLinkTarget } from "./package-release-slot.js";
 import {
   createPackageReleasePrefixFixture,
   createResidentPackageReleasePrefixFixture,
@@ -121,25 +122,28 @@ it("honors GIT_DIR and GIT_WORK_TREE without a marker", async () => {
   });
 });
 
-it("prefers sealed npm release metadata over Git ownership", async () => {
-  const base = makeRoot();
-  const state = path.join(base, "state");
-  await fs.mkdir(state, { recursive: true });
-  await git("init", state);
-  const fixture = createPackageReleasePrefixFixture(path.join(state, "git-install"));
-  const release = fixture.addRelease("r1", "2026.12.2");
-  fixture.linkTo("r1");
+it.skipIf(process.platform === "win32")(
+  "prefers sealed npm release metadata over Git ownership",
+  async () => {
+    const base = makeRoot();
+    const state = path.join(base, "state");
+    await fs.mkdir(state, { recursive: true });
+    await git("init", state);
+    const fixture = createPackageReleasePrefixFixture(path.join(state, "git-install"));
+    const release = fixture.addRelease("r1", "2026.12.2");
+    fixture.linkTo("r1");
 
-  await withEnvAsync({ GIT_DIR: path.join(state, ".git") }, async () => {
-    await expect(resolveKind(release)).resolves.toBe("package");
-    await expect(resolveKind(fixture.slot)).resolves.toBe("package");
-  });
+    await withEnvAsync({ GIT_DIR: path.join(state, ".git") }, async () => {
+      await expect(resolveKind(release)).resolves.toBe("package");
+      await expect(resolveKind(fixture.slot)).resolves.toBe("package");
+    });
 
-  const marked = fixture.addRelease("r2", "2026.12.3");
-  await fs.writeFile(path.join(marked, ".git"), "gitdir: /elsewhere\n");
-  fixture.linkTo("r2");
-  await expect(resolveKind(marked)).resolves.toBe("package");
-});
+    const marked = fixture.addRelease("r2", "2026.12.3");
+    await fs.writeFile(path.join(marked, ".git"), "gitdir: /elsewhere\n");
+    fixture.linkTo("r2");
+    await expect(resolveKind(marked)).resolves.toBe("package");
+  },
+);
 
 it("prefers a resident npm release over the state repository", async () => {
   const base = makeRoot();
@@ -171,8 +175,10 @@ it("keeps a Git release worktree classified as Git", async () => {
   const prefix = path.join(state, "git-install");
   const release = path.join(prefix, "releases", "r1", "openclaw");
   await fs.mkdir(path.dirname(release), { recursive: true });
+  const slot = path.join(prefix, "openclaw");
   await git("-C", state, "worktree", "add", "--detach", release, "HEAD");
-  await fs.symlink(path.relative(prefix, release), path.join(prefix, "openclaw"));
+  // A junction needs no symlink privilege on Windows; POSIX ignores the type.
+  fs.symlink(packageReleaseLinkTarget(slot, release), slot, "junction");
 
   await expect(resolveKind(release)).resolves.toBe("git");
   await expect(resolveKind(path.join(prefix, "openclaw"))).resolves.toBe("git");
