@@ -335,7 +335,7 @@ describe("worker turn execution", () => {
       using createTools = vi
         .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
         .mockImplementation(async (...args) => {
-          observed = args[0].memoryAudience;
+          observed = args[0]?.memoryAudience;
           if (failure === "preparation") {
             expect(isHostMemoryAudience(observed)).toBe(true);
             expect(observed).toEqual(expected);

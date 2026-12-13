@@ -4,8 +4,10 @@ import { bindWorkAccessStopOwner } from "../gateway/work-access-stop-owner.js";
 import {
   captureExecRequestContext,
   captureExecRequestProcessOwnership,
+  currentExecRequestOwners,
   retainExecRequestProcess,
   withExecRequestInvocation,
+  withExecRequestOwners,
 } from "../infra/exec-request-context.js";
 import { createPluginRecord } from "./loader-records.js";
 import { PluginInstance } from "./plugin-instance.js";
@@ -35,7 +37,9 @@ export function createTestPluginWorkAccess(pluginId = "test-plugin") {
     register,
     run: <T>(operation: () => Promise<T>) => withExecRequestInvocation({}, undefined, operation),
     retainIndependentProcess: (settlement: Promise<void>) => {
-      const owners = captureExecRequestProcessOwnership()(true).accessLossOwners;
+      const owners = captureExecRequestProcessOwnership(
+        withExecRequestOwners({}, currentExecRequestOwners()),
+      )(true).accessLossOwners;
       if (!owners?.length) {
         throw new Error("Expected admitted work-access custody");
       }
