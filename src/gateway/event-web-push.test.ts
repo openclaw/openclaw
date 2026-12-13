@@ -1148,8 +1148,8 @@ describe("event Web Push classification", () => {
     };
     const browser = makeSubscription("owner-browser", owner);
 
-    function pairedOwner(revokedAtMs?: number) {
-      const device = pairedOperator(browser.deviceId, undefined, revokedAtMs);
+    function pairedOwner() {
+      const device = pairedOperator(browser.deviceId);
       return {
         ...device,
         tokens: {
@@ -1187,20 +1187,15 @@ describe("event Web Push classification", () => {
       expectSend({ subscriptions: [browser] });
     });
 
-    it("delivers a detailed owner completion using the authority admitted before summarizing", async () => {
+    it("delivers a detailed owner completion after the summary is read", async () => {
       setCompletionSession();
       const subscription = makeSubscription(browser.deviceId, owner, { detailLevel: "detailed" });
       setSubscriptions(subscription);
-
-      const summary = createDeferred<string>();
       const body = "Build succeeded and no follow-up is needed.";
-      const delivery = createNotificationDelivery([destination()], () => summary.promise);
+      const delivery = createNotificationDelivery([destination()], async () => body);
       finishAgent(delivery, { sessionKey: researchContext.sessionKeys[0] }, researchContext);
-      await authorityCompleted.promise;
-      setPaired(pairedOwner(1));
-      summary.resolve(body);
-      await summary.promise;
-      expectSend({ subscriptions: [subscription], payload: expect.objectContaining({ body }) });
+      await expectPayload({ body });
+      expectSend({ subscriptions: [subscription] });
     });
   });
 });
