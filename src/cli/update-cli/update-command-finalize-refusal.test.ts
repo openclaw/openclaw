@@ -108,7 +108,6 @@ vi.mock("./update-command-service-maintenance.js", async (original) => {
           };
         }
         native.stopped = true;
-        // A verified stop can consume the shutdown allowance before ownership clears.
         native.elapsedMs += GATEWAY_SERVICE_STOP_TIMEOUT_MS;
         native.events.push("stop-verified");
       }
@@ -493,7 +492,6 @@ it.each([false, true])(
         runtimeStartedAt = Date.now();
         runtimeTimeoutMs = timeoutMs;
         native.elapsedMs += preparationElapsedMs;
-        // Bracket the synchronous deadline conversion before awaiting the managed stop.
         publicationStartedAt = Date.now();
         const publication = beforePublication?.();
         publicationReturnedAt = Date.now();

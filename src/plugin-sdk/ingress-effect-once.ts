@@ -9,18 +9,6 @@ class IngressEffectRunFailedError extends Error {
   }
 }
 
-/**
- * Create a durable per-event side-effect guard for channel ingress drains.
- *
- * Create one factory per ingress queue/account scope and give that scope a stable, unique
- * `namespacePrefix`; `eventId` only needs to be unique within that queue. Storage failures
- * reject instead of falling back to process memory.
- *
- * `ttlMs` must cover the maximum effect-commit-to-tombstone delay plus the channel's
- * ingress tombstone retention. Older records are dead weight once the tombstone prevents
- * replay. A process death after `run()` succeeds but before the claim commits can still
- * execute the effect again on recovery, as can a storage failure during that commit.
- */
 export function createIngressEffectOnce(params: {
   pluginId: string;
   namespacePrefix: string;
@@ -56,10 +44,8 @@ export function createIngressEffectOnce(params: {
       const key = JSON.stringify([effectParams.effect, effectParams.eventId]);
       const namespace = params.namespacePrefix;
 
-      // The persistent-dedupe namespace path hashes this raw queue/account scope.
       const claim = await runClaimableDedupeClaimLoop(
         () => dedupe.claim(key, { namespace }),
-        // Only an effect failure is safe to retry; commit failures may follow a visible effect.
         (error) => {
           if (error instanceof IngressEffectRunFailedError) {
             return true;
@@ -82,16 +68,13 @@ export function createIngressEffectOnce(params: {
         await dedupe.commit(key, { namespace });
       } catch (error) {
         try {
-          // forget clears the failed commit's memory marker before its durable delete attempt.
           await dedupe.forget(key, {
             namespace,
             onDiskError: (cleanupError) => {
               throw cleanupError;
             },
           });
-        } catch {
-          // Keep the original commit error; the configured hook already reported it.
-        }
+        } catch {}
         throw error;
       }
       return { kind: "executed", value };

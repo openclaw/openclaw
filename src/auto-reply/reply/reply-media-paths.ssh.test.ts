@@ -36,7 +36,6 @@ beforeEach(async () => {
   readFile.mockReset().mockResolvedValue(bytes);
   dispose.mockReset();
   const workspaceDir = state.statePath("workspace");
-  // A stale local copy must never win over the remote canonical file.
   await fs.mkdir(path.join(workspaceDir, "notes"), { recursive: true });
   await fs.writeFile(path.join(workspaceDir, "notes/draft.md"), "stale host draft");
   sandbox = createSandboxTestContext({

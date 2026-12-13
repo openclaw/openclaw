@@ -253,7 +253,6 @@ it("orders async provider defaults by canonical aliases without synchronous cred
 });
 
 it("gives the tool preflight and the generation runtime the same first provider", async () => {
-  // The chat model is a configured alias, so its provider is only known after alias resolution.
   const cfg: OpenClawConfig = {
     agents: {
       defaults: {
@@ -350,7 +349,7 @@ describe("action=list with a provider live catalog", () => {
     modelCatalogProviders: [
       { provider: { provider: "openrouter", kinds: ["image_generation"], liveCatalog } },
     ],
-  } as unknown as PluginRegistry; // Only the catalog hooks are read.
+  } as unknown as PluginRegistry;
   const list = () =>
     createMediaGenerateProviderListActionResult({
       kind: "image_generation",
@@ -409,7 +408,6 @@ describe("action=list with a provider live catalog", () => {
 
 it("lists live image modes as declared, even when capabilities imply generation", async () => {
   const row = { kind: "image_generation", provider: "clawrouter", source: "live" } as const;
-  // ClawRouter's edit-only offer still publishes a generate limit.
   const capabilities: ImageGenerationProviderCapabilities = {
     generate: { maxCount: 2 },
     edit: { enabled: true, maxCount: 2 },
@@ -489,7 +487,7 @@ describe("action=list with a live video catalog that declares per-model capabili
     modelCatalogProviders: [
       { provider: { provider: "openrouter", kinds: ["video_generation"], liveCatalog } },
     ],
-  } as unknown as PluginRegistry; // Only the catalog hooks are read.
+  } as unknown as PluginRegistry;
 
   const list = (
     models: Array<{ model: string; capabilities: VideoGenerationProviderCapabilities }>,
@@ -533,13 +531,9 @@ describe("action=list with a live video catalog that declares per-model capabili
       { model: "vid/no-reference", capabilities: referenceless },
     ]);
     const text = result.content[0]?.text ?? "";
-    // The provider line stays the union; a live model that repeats its mode set adds
-    // nothing, and the per-model numbers would crowd the later providers out of the cap.
     expect(text).toContain("  capabilities: modes=generate/imageToVideo, maxInputImages=4");
     expect(text).not.toContain("  model vid/same-as-provider:");
     expect(text).not.toContain("  model vid/fewer-images:");
-    // A live model that drops the mode itself must be visible to the model, because the
-    // runtime refuses the reference for it instead of silently dropping it.
     expect(text).toContain("  model vid/no-reference: modes=generate");
   });
 });

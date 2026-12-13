@@ -61,7 +61,6 @@ function resolveSiblingGeneratedEnvFilePath(
   if (markerIndex < 0) {
     return undefined;
   }
-  // Custom state dirs can also contain service-env; use the generated env dir closest to the file.
   const serviceEnvDirEnd = markerIndex + serviceEnvMarker.length - 1;
   return `${envFilePath.slice(0, serviceEnvDirEnd)}/${label}.env`;
 }
@@ -134,7 +133,6 @@ async function readLaunchAgentEnvironmentFile(
           ].filter((candidate): candidate is string => Boolean(candidate)),
         ),
       );
-  // Corrupted wrapper args can still point near the generated env dir. Try the
   for (const candidate of candidateEnvFilePaths) {
     try {
       content = await fs.readFile(candidate, "utf8");
@@ -371,7 +369,6 @@ export function launchAgentStartupPolicyKeys(plist: Record<string, unknown> | un
   );
 }
 
-/** Resolve captured plist metadata through the same generated environment owner as file reads. */
 export async function resolveLaunchAgentProgramArguments(
   plist: Awaited<ReturnType<typeof decodeLaunchdPlistMetadata>>,
   plistPath: string,
@@ -390,7 +387,6 @@ export async function resolveLaunchAgentProgramArguments(
   }
   const environment = { ...inlineEnvironment, ...fileEnvironment };
   const environmentValueSources: Record<string, GatewayServiceEnvironmentValueSource> = {};
-  // generated env file and preserve both when they overlap.
   for (const key of Object.keys(environment)) {
     environmentValueSources[key] = !Object.hasOwn(fileEnvironment, key)
       ? "inline"
@@ -398,7 +394,6 @@ export async function resolveLaunchAgentProgramArguments(
         ? "inline-and-file"
         : "file";
   }
-  // Only the existing generated wrapper contract exposes its inner executable.
   if (typeof program === "string" && program) {
     const executable = layout && program === args[0] ? effectiveProgramArguments[0] : program;
     if (executable) {

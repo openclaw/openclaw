@@ -1,4 +1,3 @@
-// Discord tests cover startup status plugin behavior.
 import { expect, it } from "vitest";
 import { formatDiscordStartupStatusMessage } from "./startup-status.js";
 

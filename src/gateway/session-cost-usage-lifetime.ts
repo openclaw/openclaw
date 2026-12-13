@@ -14,13 +14,11 @@ import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { listGatewayAgentsBasic } from "./agent-list.js";
 
-/** Committed publications feed the existing worker queue even when no report is open. */
 export function startSessionCostUsageProjectionLifetime(params: {
   getConfig: () => OpenClawConfig;
   warn: (message: string) => void;
   canStartBackfill?: Promise<boolean>;
 }) {
-  // Publications can borrow startup admission; projection work keeps its own context.
   const inOwnerContext = AsyncLocalStorage.snapshot();
   const work = new AsyncWorkScope();
   let backfillReady = !params.canStartBackfill;
@@ -74,8 +72,6 @@ export function startSessionCostUsageProjectionLifetime(params: {
     ) {
       return;
     }
-    // User/metadata rows join the next usage scan; unqualified publications can
-    // represent rewrites or compaction and must still invalidate the projection.
     if (isRecord(update.message) && !update.message.usage) {
       const role = update.message.role;
       if (role === "user" || role === "system" || role === "toolResult" || role === "custom") {
@@ -103,7 +99,6 @@ export function startSessionCostUsageProjectionLifetime(params: {
         typeof change.scope === "object"
       ) {
         const scope = change.scope;
-        // Default stores are agent-local; custom selectors can share physical storage.
         const agentId =
           !change.factsInvalidated &&
           typeof scope === "object" &&
@@ -137,8 +132,6 @@ export function startSessionCostUsageProjectionLifetime(params: {
       refreshAgents();
     }
   });
-  // On lean hosts the first inventory covers durable changes committed before release.
-  // Foreground usage reports retain their own refresh path throughout startup.
   if (params.canStartBackfill) {
     void params.canStartBackfill.then((canStart) => {
       backfillReady = canStart;

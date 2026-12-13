@@ -18,7 +18,6 @@ async function createErrorCase(expr = "0 0 31 2 *") {
     id: "cron-66019",
     name: "unresolved next run",
     scheduledAt,
-    // February 31 has no next occurrence in either scheduling owner.
     schedule: { kind: "cron", expr, tz: "Asia/Shanghai" },
     payload: { kind: "agentTurn", message: "ping" },
     state: { nextRunAtMs: scheduledAt - 1_000 },
@@ -68,7 +67,6 @@ describe("#66019 unresolved next-run regression", () => {
       expect(run).toHaveBeenCalledOnce();
       expect(state.store?.jobs[0]?.state.nextRunAtMs).toBe(backoffNext);
 
-      // A restored error row can lack its next slot; real schedule maintenance must retain backoff.
       const stored = await loadCronStore(storePath);
       delete stored.jobs[0]!.state.nextRunAtMs;
       delete stored.jobs[0]!.state.pacedNextRunAtMs;

@@ -1,4 +1,3 @@
-// Discord tests cover commands plugin behavior.
 import { expect, it } from "vitest";
 import { resolveDiscordSlashCommandConfig } from "./commands.js";
 

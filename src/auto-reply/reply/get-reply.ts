@@ -130,8 +130,6 @@ async function resolveReplyFromConfig(
   const source = await prepareReplySourceInput(ctx, cfg, opts);
   opts = source.options;
   try {
-    // Retain preparation timings before a stall happens. Whole-turn summaries
-    // include inference and tools, so only profiling warns on their duration.
     const profilerEnabled = isReplyProfilerEnabled({ config: cfg });
     const resolverTiming = createReplyTimingTracker({
       log: replyResolverTimingLog,
@@ -149,9 +147,6 @@ async function resolveReplyFromConfig(
     const finalized = resolverTiming.measureSync("reply.finalize_context", () =>
       finalizeInboundContext(ctx),
     );
-    // Resolve legacy text-slash source lanes before any session-scoped work.
-    // The explicit steer command itself still flows through normal command and
-    // prepared-reply handling; this only gives that path the active owner's key.
     const explicitSteerTargetSessionKey = resolverTiming.measureSync(
       "reply.resolve_explicit_steer_target",
       () => resolveActiveExplicitSteerSessionKey({ cfg, ctx: finalized }),
@@ -323,8 +318,6 @@ async function resolveReplyFromConfig(
 
     const acpWorkspaceProvisioningInput = isImplicitAcpWorkspaceCandidate(cfg, agentId)
       ? await traceGetReplyPhase("reply.resolve_acp_workspace_provisioning", async () => {
-          // Implicit ACP agents need the live session's ACP meta (per-session cwd
-          // from /acp spawn --cwd or /acp cwd) before workspace scaffolding runs.
           const state = await resolveReplySessionPreprocessingState({ ctx: finalized, cfg });
           assertReplyPreprocessingActive(optsWithSkillFilter?.abortSignal);
           return {
@@ -375,8 +368,6 @@ async function resolveReplyFromConfig(
         entry?.skillLibrarySelections ??
         entry?.skillsSnapshot?.librarySelections ??
         finalized.SessionCreation?.skillLibrarySelections;
-      // This write precedes session initialization and media understanding. Give
-      // it the same private-skill isolation identity as the admitted run.
       const stagingSkillsSnapshot = selectedSkills?.length
         ? (
             await (
@@ -419,8 +410,6 @@ async function resolveReplyFromConfig(
     const utilityModelSelectionLocked = isModelSelectionLocked(preprocessingState?.sessionEntry);
 
     if (mediaUnderstandingRequested) {
-      // Native harnesses receive images directly, but generic file attachments
-      // still need host extraction. Only explicitly configured STT runs when locked.
       const mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
         applyMediaUnderstandingIfNeeded({
           ctx: finalized,
@@ -428,8 +417,6 @@ async function resolveReplyFromConfig(
             optsWithSkillFilter?.userTurnTranscriptRecorder?.recordAudioApiKeyFailures,
           ...workspaceContext,
           activeModel: resolveActiveMediaModel(provider, model, preparedModelCatalog?.entries),
-          // Cache and classify now; the final provider and owner policy are
-          // resolved later, immediately before the embedded turn starts.
           selfServeLocalPaths: false,
           restrictToConfiguredAudio: utilityModelSelectionLocked,
         }),
@@ -446,7 +433,6 @@ async function resolveReplyFromConfig(
         }),
       );
     }
-    // Cleanup may resolve after cancellation; hooks must stay inside the reply lifetime.
     assertReplyPreprocessingActive(optsWithSkillFilter?.abortSignal);
     emitPreAgentMessageHooks({
       ctx: finalized,
@@ -528,14 +514,11 @@ async function resolveReplyFromConfig(
         : undefined;
     }
     if (sessionModelSelectionLocked && hasResolvedTurnModelOverride) {
-      // Turn-local overrides cannot retarget a native harness with a locked model.
       provider = defaultProvider;
       model = defaultModel;
       hasResolvedTurnModelOverride = false;
       turnAuthProfile = undefined;
     }
-    // Utility-model narration is turn-local decoration. Initialize the durable
-    // session first, then keep it completely outside model-locked native runs.
     const admittedSessionSettings = optsWithCommandQueueOverride?.admittedSessionSettings;
     const turnToolOverrides = admittedSessionSettings
       ? admittedSessionSettings.toolOverrides
@@ -668,7 +651,6 @@ async function resolveReplyFromConfig(
       provider = resolvedChannelModelOverride.ref.provider;
       model = resolvedChannelModelOverride.ref.model;
     }
-    // An event turn continues on its producing run's model where only the agent default applied.
     const producingRunModel = opts?.internalEventExecution?.producingRunModel;
     if (
       producingRunModel &&
@@ -799,7 +781,6 @@ async function resolveReplyFromConfig(
         resolveDefaultThinkingLevel: modelState.resolveDefaultThinkingLevel,
         provider,
         model,
-        // Inline commands do not inherit the full turn's exec overrides.
         execOverrides: undefined,
         abortedLastRun,
         skillFilter: mergedSkillFilter,
@@ -815,7 +796,6 @@ async function resolveReplyFromConfig(
     const queueModeOverride = inlineActionResult.queueModeOverride;
     const preparedReplyOpts = withExtractedFileImages(resolvedOpts, extractedFileImages);
     abortedLastRun = inlineActionResult.abortedLastRun ?? abortedLastRun;
-    // Commands and directives ran above without a model; an agent turn is the first step that needs one.
     if (!model) {
       return rejectSessionPreparation(new Error(NO_MODEL_CONFIGURED_MESSAGE));
     }
@@ -867,8 +847,6 @@ async function resolveReplyFromConfig(
         runModel = runModelState.model;
       }
     }
-    // Commands keep their projection-only path. Only the final inference selection
-    // prepares a profile, before probe resolution can request thinking defaults.
     const runRuntime = resolveEffectiveAgentRuntime({
       cfg,
       provider: runProvider,
@@ -913,7 +891,6 @@ async function resolveReplyFromConfig(
         )
       : new Map<number, string>();
     let unavailableMediaIndexes: ReadonlySet<number> | undefined;
-    // Already-staged facts or SDK projections must remain a single-stage contract.
     if (
       !useFastTestBootstrap &&
       sessionKey &&
@@ -999,7 +976,6 @@ async function resolveReplyFromConfig(
           : requestedRouteResolution,
         typing,
         opts: queueModeOverride ? { ...preparedReplyOpts, queueModeOverride } : preparedReplyOpts,
-        // The runner falls back to this model id; without a configured model the run's own applies.
         defaultModel: defaultModel ?? runModel,
         timeoutMs,
         isNewSession,

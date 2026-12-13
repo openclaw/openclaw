@@ -1,4 +1,3 @@
-// Discord tests cover capture state plugin behavior.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearVoiceCaptureFinalizeTimer,

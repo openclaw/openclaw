@@ -236,7 +236,6 @@ async function withMatrixFixture(
 }
 
 describe("registered Matrix sender currentness", () => {
-  // The message adapter delegates to outbound; only receipt projection needs both surfaces.
   const registration = "message";
   it(`${registration} stops canceled media preparation before uploading`, async () => {
     await withMatrixFixture(
@@ -473,7 +472,6 @@ describe("registered Matrix sender currentness", () => {
           .poll(queueForRoom(observedSdkClient(sendSpy), secondRoom))
           .toEqual([firstRoom, secondRoom]);
       } else {
-        // Both admissions must precede retiring the first caller while its request holds the queue.
         await expect.poll(() => sendSpy.mock.calls.length).toBe(2);
       }
       expect(timeline).toHaveLength(1);
@@ -555,7 +553,6 @@ describe("registered Matrix sender currentness", () => {
           },
         });
         const queuedRooms = queueForRoom(observedSdkClient(sdkSend), secondRoom);
-        // Admit B before starting C so asynchronous preparation cannot change their queue order.
         await expect.poll(() => queuedRooms()?.includes(secondRoom) ?? false).toBe(true);
         const third = pendingText("next current sender in a third room", {
           to: thirdRoom,
@@ -580,7 +577,6 @@ describe("registered Matrix sender currentness", () => {
           expectAccepted(firstResult, "$first-retried");
         }
         await waitForBoundary(secondResponse.entered, second, "the first survivor request");
-        // B holds the same global queue after A settles; C must still wait for B's response.
         await expect.poll(queuedRooms).toEqual([secondRoom, thirdRoom]);
         expect(requestOrder).toEqual(
           canceled ? [firstRoom, secondRoom] : [firstRoom, firstRoom, secondRoom],

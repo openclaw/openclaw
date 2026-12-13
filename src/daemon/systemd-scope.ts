@@ -104,7 +104,6 @@ export async function isSystemdServiceAbsent(
   if (![...runtimeRoots, ...userRoots].every((dir) => path.posix.isAbsolute(dir))) {
     return false;
   }
-  // Require the complete runtime directory absent so transient/generated units cannot hide.
   const absentPaths = [
     "/run/systemd",
     ...runtimeRoots.map((dir) => path.posix.join(dir, "systemd")),
@@ -167,11 +166,9 @@ function systemdUnitMatchesIdentity(
     return false;
   }
   const { template, instance } = parsed;
-  // Default-profile system templates such as openclaw@.service / openclaw@gateway.service.
   if (!explicit && allowedNames.has(template) && (instance === "" || instance === "gateway")) {
     return true;
   }
-  // Explicit OPENCLAW_SYSTEMD_UNIT=openclaw@gateway.service may only have the
   if (instance !== "") {
     return false;
   }
@@ -589,7 +586,6 @@ export async function isSystemUnitActiveAndEnabled(
   if (res.code !== 0) {
     return false;
   }
-  // generated, and transient (systemctl(1) Table 3). Only a plain `enabled`
   return normalizeLowercaseStringOrEmpty(res.stdout) === "enabled";
 }
 
@@ -601,7 +597,6 @@ export function formatDuelingScopesWarning(
     return null;
   }
   const { user, system } = installation;
-  // Deliberately no copy-paste removal command: this formatter has no ownership
   return (
     `detected BOTH a user-scope (${user.unitPath}) and a system-scope (${system.unitPath}) ` +
     `gateway unit bound to port ${port}; they will SIGTERM each other in a restart loop. ` +

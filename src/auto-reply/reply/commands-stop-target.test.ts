@@ -1,4 +1,3 @@
-// Tests stop command target resolution across active sessions and channel routes.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -55,8 +54,6 @@ vi.mock(import("./abort-operation.js"), async (importOriginal) => {
 // mock-isolation: Do not mutate the process-global abort-memory registry.
 vi.mock("./abort-primitives.js", () => ({ setAbortMemory: vi.fn() }));
 
-// Reply wording is fixed so the test isolates target selection and effects; the outcome
-// reading stays real.
 vi.mock(import("./abort.js"), async (importOriginal) => ({
   ...(await importOriginal()),
   formatAbortReplyText: formatReply,

@@ -109,7 +109,6 @@ afterEach(() => {
 
 describe("process supervisor", () => {
   it("keeps the cleanup error identity without retaining its expired caller", async () => {
-    // Neither Vite's formatter nor a spy's recorded CallSite arguments may retain the caller.
     const formatter = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
     Reflect.deleteProperty(Error, "prepareStackTrace");
     onTestFinished(() => {
