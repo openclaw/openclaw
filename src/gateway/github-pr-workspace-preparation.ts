@@ -19,7 +19,7 @@ import { inspectOwnGitHubPullRequest } from "./github-publication-inspect.js";
 import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-preflight.js";
 import {
   captureGitHubPublicationActionAuthority,
-  prepareGitHubPublicationRequesterV2,
+  admitGitHubPublicationRequester,
 } from "./github-publication-requester.js";
 import { prepareGitHubPublicationTarget } from "./github-publication-target.js";
 import { projectRequesterForProfile } from "./project-access.js";
@@ -77,7 +77,7 @@ export async function performSessionGitHubPreparation(
   const session = { agentId: loaded.agentId, sessionKey: loaded.canonicalKey };
   const binding = entry.worktree?.githubPullRequest;
   const pullRequestUrl = action === "prepare_pr" ? params.pullRequestUrl : binding?.url;
-  const admitted = await prepareGitHubPublicationRequesterV2(options, session);
+  const admitted = await admitGitHubPublicationRequester(session, { request: options });
   using _ = { [Symbol.dispose]: admitted.release };
   const authority = captureGitHubPublicationActionAuthority(admitted.requester);
   const { actor } = admitted.requester.snapshot;

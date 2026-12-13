@@ -233,6 +233,29 @@ export async function runProviderEntry(params: {
   const { maxBytes, maxChars, timeoutMs, prompt, hasConfiguredPrompt } =
     resolveEntryRunOptions(params);
 
+  const sectionRequest = params.config?.request;
+  const resolveSectionRequest = async () => {
+    if (!sectionRequest || !params.request?.resolveModelRequest) {
+      return params.config;
+    }
+    // Resolve only the section credentials this entry does not override.
+    const entryHeaders = new Set(
+      Object.keys(entry.request?.headers ?? {}).map((name) => name.toLowerCase()),
+    );
+    const headerNames = Object.keys(sectionRequest.headers ?? {}).filter(
+      (name) => !entryHeaders.has(name.toLowerCase()),
+    );
+    const useBearer = !entry.request?.auth && sectionRequest.auth?.mode === "authorization-bearer";
+    return {
+      ...params.config,
+      request: await params.request.resolveModelRequest(
+        { request: sectionRequest },
+        headerNames,
+        useBearer,
+      ),
+    };
+  };
+
   if (capability === "image") {
     if (!params.agentDir) {
       throw new Error("Image understanding requires agentDir");
@@ -350,7 +373,12 @@ export async function runProviderEntry(params: {
       params.configuredModelIndex,
       params.request?.resolveModelBearerToken,
     );
-    const transport = resolveProviderRequestContext({ ...params, entry: requestEntry, providerId });
+    const transport = resolveProviderRequestContext({
+      ...params,
+      config: await resolveSectionRequest(),
+      entry: requestEntry,
+      providerId,
+    });
     const providerQuery = resolveProviderQuery({
       ...params,
       providerId,
@@ -460,6 +488,7 @@ export async function runProviderEntry(params: {
   });
   const { baseUrl, headers, request } = resolveProviderRequestContext({
     ...params,
+    config: await resolveSectionRequest(),
     providerId,
   });
   const model =

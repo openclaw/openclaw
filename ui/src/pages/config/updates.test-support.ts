@@ -68,6 +68,8 @@ export function createUpdatesViewProps(overrides: UpdatesViewOverrides = {}): Up
       updateCampaignStatusHydrated: true,
       updateReconciliationPending: false,
       updateRunAcknowledged: false,
+      updateRunRestartScheduled: false,
+      updateRunLive: false,
       controlUiRefreshRequired: false,
       ...overrides.update,
     },

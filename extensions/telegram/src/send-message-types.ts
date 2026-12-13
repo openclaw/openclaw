@@ -90,6 +90,13 @@ export type TelegramSendResult = {
   meta?: {
     telegramDeliveredText?: string;
     telegramHasInlineKeyboard?: boolean;
+    telegramPreparedRoute?: Readonly<{
+      requestedTo: string;
+      requestedThreadId?: number;
+      chatId: string;
+      threadId?: number;
+      threadScope?: "direct-messages" | "dm" | "forum" | "none";
+    }>;
   };
 };
 

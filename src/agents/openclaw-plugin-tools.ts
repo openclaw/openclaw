@@ -167,8 +167,12 @@ function createPluginToolDelivery(params: {
     sessionKey: policySessionKey,
     sessionId,
   };
-  const messageActionAuthorization = resolveMessageActionTurnAuthorization(turnIdentity);
-  if (messageActionAuthorization?.scheduled || messageActionAuthorization?.deliveryAttempt) {
+  const bindingAuthorization = resolveMessageActionTurnAuthorization(turnIdentity);
+  const bindingConfig = params.bindingConfig;
+  if (!bindingAuthorization || !bindingConfig) {
+    return undefined;
+  }
+  if (bindingAuthorization.scheduled || bindingAuthorization.deliveryAttempt) {
     // Cron capabilities are consumed by individual message actions. They do not
     // delegate the source conversation's plugin delivery capability.
     return undefined;
@@ -201,11 +205,6 @@ function createPluginToolDelivery(params: {
     }
     return authorization;
   };
-  const bindingAuthorization = resolveAuthorization();
-  const bindingConfig = params.bindingConfig;
-  if (!bindingConfig) {
-    return undefined;
-  }
   const mediaAccess = resolveAgentScopedOutboundMediaAccess({
     cfg: bindingConfig,
     agentId,
@@ -503,20 +502,32 @@ function* resolveOpenClawPluginToolSteps(
     ? () => caller.approvalSignals?.forEach((signal) => signal.throwIfAborted())
     : undefined;
   const assertRequestCurrent = params.options?.assertInvocationCurrent;
-  const resolution = {
+  const scopedSandbox = params.options?.pluginToolSandbox;
+  const sandbox = scopedSandbox?.context ?? params.options?.sandbox;
+  const bindExecutionCapabilities = preparePluginToolExecutionCapabilities({
+    sandbox: sandbox?.enabled ? sandbox : undefined,
+    skillsSnapshot: params.options?.pluginExecutionSkillsSnapshot,
+    signal: params.options?.abortSignal,
+    authority: params.options?.pluginExecutionAuthority,
+    modelContextWindowTokens: params.options?.modelContextWindowTokens,
+    preparedModelRuntime,
+    config: availabilityConfig,
+    agentId: pluginToolInputs.context.agentId,
+    sessionKey: pluginToolInputs.context.sessionKey,
+    sessionId: pluginToolInputs.context.sessionId,
+  });
+  const resolution: Parameters<typeof resolvePluginTools>[0] = {
     ...pluginToolInputs,
-    bindExecutionCapabilities: preparePluginToolExecutionCapabilities({
-      sandbox: params.options?.sandbox?.enabled ? params.options.sandbox : undefined,
-      skillsSnapshot: params.options?.pluginExecutionSkillsSnapshot,
-      signal: params.options?.abortSignal,
-      authority: params.options?.pluginExecutionAuthority,
-      modelContextWindowTokens: params.options?.modelContextWindowTokens,
-      preparedModelRuntime,
-      config: availabilityConfig,
-      agentId: pluginToolInputs.context.agentId,
-      sessionKey: pluginToolInputs.context.sessionKey,
-      sessionId: pluginToolInputs.context.sessionId,
-    }),
+    bindExecutionCapabilities(assertCurrent, signal, entry) {
+      const capabilities = bindExecutionCapabilities(assertCurrent, signal);
+      if (
+        scopedSandbox &&
+        (entry.pluginId !== scopedSandbox.pluginId || !entry.names.includes(scopedSandbox.toolName))
+      ) {
+        delete capabilities.sandbox;
+      }
+      return capabilities;
+    },
     context: {
       ...pluginToolInputs.context,
       ...(delivery ? { delivery } : {}),

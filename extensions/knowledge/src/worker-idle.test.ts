@@ -101,7 +101,7 @@ it("unwatched storage keeps a queued multi-RPC upload and its verified catalog a
   expect(workerOf(runtime.client)).toBe(worker);
 });
 
-it("finishes an admitted project recall while withholding its result from an expired caller", async () => {
+it("cancels an abandoned project scan and rechecks edits for subsequent recalls", async () => {
   const base = dirs.make("knowledge-recall-expiry-");
   const { config, root } = await createVault(base, {
     writesEnabled: false,
@@ -160,24 +160,90 @@ it("finishes an admitted project recall while withholding its result from an exp
   afterTest(() => admission.mockRestore());
   const request = { kind: "project" as const, limit: 48 };
   const recall = (access = current) =>
-    runtime.enqueue(access.assertCurrent, () =>
-      stores.recallRead(runtime.vaultId, "memoryCandidates", access, request),
-    );
+    stores.recallRead(runtime.vaultId, "memoryCandidates", access, request);
   expireAfterDispatch();
   await expect(recall(expired)).rejects.toThrow("caller expired");
   const settledAt = new Date().toISOString();
   await delay(5);
   const observed = await catalog();
   expect(observed.checkedAt > initial.checkedAt).toBe(true);
-  expect(observed.checkedAt <= settledAt).toBe(true);
-  expect((await recall()).records.map((record) => record.id)).toEqual(["synthetic_release"]);
+  expect(observed.checkedAt > settledAt).toBe(true);
+  admission.mockClear();
+  const results = await Promise.all([recall(), recall()]);
+  expect(admission).toHaveBeenCalledOnce();
+  expect(results.map((result) => result.records.map((record) => record.id))).toEqual([
+    ["synthetic_release"],
+    ["synthetic_release"],
+  ]);
+  admission.mockClear();
+  const workerCheck = new Promise<void>((resolve) => {
+    worker.once("message", () => resolve());
+  });
+  const verifying = recall();
+  await workerCheck;
   await writeFile(path.join(root, "private", "duplicate.md"), raw);
   expect((await recall()).records).toEqual([]);
+  await verifying;
+  expect(admission).toHaveBeenCalledTimes(2);
 
   await writeFile(path.join(root, "vault.json"), "{}");
   await expect(recall()).rejects.toThrow("Knowledge store identity or storage is unavailable");
   expireAfterDispatch();
   await expect(recall(expired)).rejects.toThrow("caller expired");
+});
+
+it("removes cancelled queued work and serves interactive work before background reads", async () => {
+  const base = dirs.make("knowledge-lane-"),
+    { config } = await createVault(base),
+    runtime = new StoreRuntime(config),
+    entered = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  afterTest(() => release.resolve());
+  afterTest(() => runtime.retire());
+  const access = plainAccess();
+  const controller = new AbortController();
+  const first = runtime.enqueue(access.assertCurrent, async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  const background = runtime.enqueue(access.assertCurrent, async () => "background", {
+    background: true,
+  });
+  const cancelledWork = vi.fn(async () => "cancelled");
+  const cancelled = runtime.enqueue(access.assertCurrent, cancelledWork, {
+    signal: controller.signal,
+  });
+  const completed: string[] = [];
+  const interactive = runtime.enqueue(access.assertCurrent, async () => "interactive");
+  void background.then((result) => completed.push(result));
+  void interactive.then((result) => completed.push(result));
+  controller.abort(new Error("request finished"));
+  await expect(cancelled).rejects.toThrow("request finished");
+  expect(completed).toEqual([]);
+  release.resolve();
+  await Promise.all([first, background, interactive]);
+  expect(completed).toEqual(["interactive", "background"]);
+  expect(cancelledWork).not.toHaveBeenCalled();
+});
+
+it("preserves the published result for an identical read queued after a write", async () => {
+  const { config } = await createVault(dirs.make("knowledge-lane-publication-"));
+  const runtime = new StoreRuntime(config);
+  afterTest(() => runtime.retire());
+  const { assertCurrent } = plainAccess();
+  let value = "original";
+  const read = () => runtime.read("private:catalog", assertCurrent, async () => value);
+  const before = read();
+  const write = runtime.enqueue(assertCurrent, async () => {
+    value = "published";
+  });
+  const after = read();
+  await expect(Promise.all([before, write, after])).resolves.toEqual([
+    "original",
+    undefined,
+    "published",
+  ]);
 });
 
 it("registry retirement preserves facts, excludes pending RPCs and joins exit before demand restart", async () => {
