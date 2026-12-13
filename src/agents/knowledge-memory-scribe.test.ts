@@ -40,6 +40,30 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
   expect(rerun.formatReport("Scribe status: failed — Import stopped.")).toBeUndefined();
 });
 
+it("reports the saved-memory outcome independently of workspace progress", async () => {
+  const work = new MemoryScribeWork(["memory-md", "lancedb"]);
+  const file = { path: "MEMORY.md", sha256: "a" };
+  const next = await work.observe({ files: [file], completed: [file.path], expectsLanceDb: true });
+  expect(next).toContain('"operation":"import_lancedb"');
+  expect(work.formatReport("Scribe status: done")).toMatch(/needs attention.*LanceDB/);
+  for (const [lanceDbStatus, hint] of [
+    ["migration-required", "openclaw doctor --fix"],
+    ["plugin-required", "installed, up to date, and allowed"],
+    ["unavailable", "owner’s private chat outside the sandbox"],
+    ["failed", "Could not read saved memories"],
+  ] as const) {
+    const action = await work.observe({ completed: [], lanceDbStatus });
+    expect(action).toContain(hint);
+    expect(work.formatReport("Scribe status: failed — Index busy.")).toContain("Index busy.");
+    expect(work.report()).toMatch(/needs attention.*Already imported: 1 file/);
+  }
+  const row = { path: "lancedb:one", sha256: "b" };
+  await work.observe({ completed: [row.path] }, row);
+  await work.observe({ completed: [row.path], unchanged: true }, row);
+  await work.observe({ completed: ["lancedb"] });
+  expect(work.report()).toMatch(/done.*Processed 1 source.*Skipped 1/);
+});
+
 it("requires each selected workspace source, including missing fixed files and every listed daily note", async () => {
   const work = createEmbeddedRunTerminalRetryState({
     kind: "memory",
