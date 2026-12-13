@@ -39,6 +39,7 @@ import {
 } from "./scribes-catalog.js";
 import {
   detectSources,
+  isOn,
   loadRuns,
   loadScribes,
   neededPluginState,
@@ -46,7 +47,6 @@ import {
   type ScribeJob,
   type ScribeRun,
   type ScribeSnapshot,
-  type ScribeStatus,
 } from "./scribes-state.js";
 import { replacementButton, update, updateNotice, upgradeNotice } from "./scribes-updates.js";
 import { storeLabel, storeOf } from "./stores-view.js";
@@ -62,8 +62,6 @@ const canStart = (ui: Page, scribe: ScribeDefinition) => {
   const { canWrite, canAdmin } = ui.s.context.host.connection;
   return canWrite && (canAdmin || scribe.modes.includes("once"));
 };
-
-const isOn = (status: ScribeStatus) => status !== "available" && status !== "done";
 
 const listText = (items: string[]) =>
   items.length > 1

@@ -191,19 +191,21 @@ type ScribeHistory = {
   inFlightRun?: { runId: string; startedAt?: number };
 };
 
+export const isOn = (status: ScribeStatus) => status !== "available" && status !== "done";
+
 function memoryImportState(
   session: ScribeSession,
-  history: ScribeHistory | undefined,
-  hasCurrentResult: boolean,
-  fromThisTurn: boolean,
-): Pick<ScribeSnapshot, "status" | "importRunId"> | undefined {
+  history: ScribeHistory,
+  result?: ScribeResult,
+  reportedAt?: number,
+): Pick<ScribeSnapshot, "status" | "importRunId"> {
   const key = setupIdempotencyKey("memory", session.key, "");
   const runs = session.activeRunIds?.filter((id) => id.startsWith(key));
-  const live = history?.inFlightRun;
+  const live = history.inFlightRun;
   const running = live && runs?.includes(live.runId) ? live : undefined;
   const importRunId = running?.runId ?? (runs?.length === 1 ? runs[0] : undefined);
   if (importRunId) {
-    const lastMessage = history?.messages?.at(-1);
+    const lastMessage = history.messages?.at(-1);
     const at = messageTime(lastMessage);
     const timedOut =
       running?.startedAt !== undefined &&
@@ -220,16 +222,20 @@ function memoryImportState(
     return { status: "importing" };
   }
   const lastWasImport = session.lastRunId?.startsWith(key);
+  const setupSent = lastSent(history.messages ?? []) >= 0;
   if (session.status === "killed" && lastWasImport) {
-    return hasCurrentResult && fromThisTurn ? undefined : { status: "stopped" };
+    const fromThisTurn =
+      reportedAt !== undefined && session.startedAt !== undefined
+        ? reportedAt >= session.startedAt
+        : setupSent;
+    if (!result || !fromThisTurn) {
+      return { status: "stopped" };
+    }
   }
-  if (hasCurrentResult) {
-    return undefined;
-  }
-  if (session.activeRunIds?.length || lastWasImport === false) {
+  if (!result && (session.activeRunIds?.length || lastWasImport === false)) {
     return { status: "available" };
   }
-  return undefined;
+  return { status: deriveStatus({ session, result, setupSent }) };
 }
 
 const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeout"]);
@@ -386,25 +392,9 @@ async function memoryReport(
   );
   const { index, result } = answer;
   if (!result) {
-    return { ...answer, current: undefined };
+    return { ...answer, state: memoryImportState(session, history) };
   }
   const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
-  if (
-    isImport(messages[index]) === undefined &&
-    lastSent(messages.slice(0, index)) < 0 &&
-    history.olderCursor
-  ) {
-    const affectsCount =
-      latest < 0 && (result.state === "failed" || result.state === "needs-attention");
-    const older =
-      visible || affectsCount
-        ? await readHistory(host, session, agentId, history.olderCursor)
-        : undefined;
-    const previous = older?.messages ?? [];
-    if (!older || !isPrompt(previous[lastSent(previous)], older)) {
-      return { result: undefined, index: -1, current: undefined };
-    }
-  }
   const at = messageTime(messages[index]);
   const stoppedRetry = history.pendingInputs?.items.some(
     (item) =>
@@ -414,7 +404,24 @@ async function memoryReport(
       at !== undefined &&
       item.acceptedAt > at,
   );
-  return { ...answer, current: index > latest && !stoppedRetry ? result : undefined };
+  const current = index > latest && !stoppedRetry ? result : undefined;
+  const state = memoryImportState(session, history, current, at);
+  if (
+    isImport(messages[index]) === undefined &&
+    lastSent(messages.slice(0, index)) < 0 &&
+    history.olderCursor
+  ) {
+    const fallback = memoryImportState(session, history);
+    const older =
+      visible || isOn(state.status) !== isOn(fallback.status)
+        ? await readHistory(host, session, agentId, history.olderCursor)
+        : undefined;
+    const previous = older?.messages ?? [];
+    if (!older || !isPrompt(previous[lastSent(previous)], older)) {
+      return { result: undefined, index: -1, state: fallback };
+    }
+  }
+  return { ...answer, state };
 }
 
 const messageTime = (message: unknown) =>
@@ -490,12 +497,12 @@ export async function loadScribes(
       const feature =
         view && (!view.s.scribe || view.s.scribe === scribe.id) ? view.feature : undefined;
       const imported =
-        scribe.id === "memory" && session && !session.archived && !job && chat
-          ? await memoryReport(host, session, agentId, chat, Boolean(feature))
+        scribe.id === "memory" && session && !session.archived && !job
+          ? await memoryReport(host, session, agentId, chat ?? {}, Boolean(feature))
           : undefined;
       const { result: said, index: resultIndex } = imported ?? parseScribeResult(messages);
       const sentIndex = lastSent(messages);
-      let current = imported ? imported.current : resultIndex > sentIndex ? said : undefined;
+      let current = resultIndex > sentIndex ? said : undefined;
       const answer = job
         ? parseScribeResult(messages, isRunMessage)
         : { result: said, index: resultIndex };
@@ -509,18 +516,9 @@ export async function loadScribes(
           current = run.result;
         }
       }
-      let memory;
-      if (scribe.id === "memory" && session && !session.archived && !job) {
-        const at = messageTime(messages[resultIndex]);
-        const fromThisTurn =
-          at !== undefined && session.startedAt !== undefined
-            ? at >= session.startedAt
-            : sentIndex >= 0;
-        memory = memoryImportState(session, chat, Boolean(current), fromThisTurn);
-      }
       const snapshot: ScribeSnapshot = {
         scribe,
-        ...(memory ?? {
+        ...(imported?.state ?? {
           status: deriveStatus({ session, job, result: current, setupSent: sentIndex >= 0 }),
         }),
         jobs: keyed,

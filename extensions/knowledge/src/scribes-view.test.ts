@@ -1066,10 +1066,35 @@ it("counts the Memory failure whose prompt is on the previous page", async () =>
   expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
 });
 
-it("reads at most one older page only when displaying the completed Memory result", async () => {
+it("excludes a completed Memory import from the count when stopped after its report", async () => {
   const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:first";
+  const session = {
+    key: "memory",
+    displayName: label,
+    status: "killed",
+    lastRunId: runId,
+    startedAt: 1000,
+  };
+  const { ui, render, calls, scribesTab } = fixture({
+    sessions: { [label]: session },
+    history: { memory: [{ ...statusLine("done", "Checked."), timestamp: 2000 }] },
+    olderHistory: { messages: [{ ...userText("Import"), idempotencyKey: runId }] },
+  });
+  const count = await countScribesOn(ui.s.context.host, "main");
+  expect(buttonNamed(await render(), "Details")).toBeDefined();
+  expect(scribesTab.querySelector(".knowledge-tab-count")).toBeNull();
+  expect(count).toBe(0);
+  session.startedAt = 3000;
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(1);
+  expect(calls.filter(([, params]) => params?.cursor)).toHaveLength(2);
+});
+
+it("skips the older page when the completed result cannot change the count", async () => {
+  const label = "Scribe · Learn from Memory";
+  const session = { key: "memory", displayName: label, lastRunId: "question" };
   const { ui, render, calls } = fixture({
-    sessions: { [label]: { key: "memory", displayName: label } },
+    sessions: { [label]: session },
     history: { memory: [statusLine("done", "Checked."), userText("What changed?")] },
     olderHistory: { messages: [], olderCursor: "earlier" },
   });
