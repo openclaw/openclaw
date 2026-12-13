@@ -37,7 +37,6 @@ export function setJsoncOcPath(ast: JsoncAst, path: OcPath, newValue: JsoncValue
   const content = JSON.stringify(
     jsoncValueToJson(newValue, `oc://${path.file}/${target.path.join("/")}`),
   );
-  // Replace the effective node, then format the new range as jsonc-parser's modify does.
   const replaced = applyEdits(ast.raw, [{ offset: node.offset, length: node.length, content }]);
   const range = { offset: node.offset, length: content.length };
   return reparse(

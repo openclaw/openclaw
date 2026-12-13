@@ -1,20 +1,3 @@
-/**
- * Synthetic maintenance owner + actual MessagePort structured-clone measurement.
- * The worker queues its reply before signaling readiness on a separate port.
- * receiveMessageOnPort therefore puts native deserialization inside the measured
- * main-thread task, unlike an ordinary message callback which starts afterward.
- * This isolates receive/apply cost; it does not measure Gateway scheduling.
- *
- * Run via transcript-maintenance-measure.ts --workload code-mode-store. Alternate
- * baseline/candidate processes, five each, and baseline/baseline A/A controls.
- * --owner loads an exact baseline owner with current shared dependencies.
- * --background-mib distributes optional synthetic payload over --sessions; no
- * workspace is generated because this owner never reads workspace files.
- * --fixture-root keeps an explicitly marked synthetic database for paired runs;
- * each run resets only its selected transcript through the replacement owner.
- * --phase unchanged|append|cold-replay isolates allocation sampling workloads.
- * Timing excludes fixture writes and byte tracing; allocation is a separate run.
- */
 import assert from "node:assert/strict";
 import { createCipheriv, hash } from "node:crypto";
 import { once } from "node:events";

@@ -1,16 +1,3 @@
-/**
- * Measure the synchronous deletion guard against offline synthetic Team-shaped state.
- * Seed with team-shape-fixture.ts --sessions 10000 --runs 3981 --settled-runs
- * --team-stress --approvals 0 --cron 0 --projects 0 --transcript-mib 0.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-deletion-blocked-measure.ts
- *   --state-dir <fixture> [--owner <baseline-module.ts>] [--iterations 10000] [--prepared]
- *   [--warmup 100000] [--samples 5]
- *   [--first-use-audit --status-owner <baseline-status.ts> --expected-blocked 4]
- * Alternate base/candidate launches. Timing and sampled allocation are separate;
- * preparation is outside measurement. Both ordinary and inherited snapshot contexts
- * use the real owner and journal worker. This does not measure connected clients,
- * Gateway throughput, or reproduce a production stall.
- */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -117,7 +104,6 @@ try {
   };
   if (values["first-use-audit"]) {
     const reset = async () => {
-      // Task-owned synthetic fixture only; recreate the real optional first-use table.
       runOpenClawStateWriteTransaction(
         ({ db }) => db.exec("DROP TABLE IF EXISTS execution_owner_lifecycle_bindings"),
         options,

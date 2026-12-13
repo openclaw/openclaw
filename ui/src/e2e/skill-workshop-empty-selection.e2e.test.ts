@@ -68,7 +68,6 @@ suite.define(() => {
             },
           });
           await page.goto(new URL("/skills/workshop", suite.server.baseUrl).toString());
-          // No drafts and no changes: the start page opens on Learned skills.
           await page.locator(".sw-row").filter({ hasText: "deploy-staging" }).waitFor();
           await page.getByRole("button", { name: filter + " 0", exact: true }).click();
           const empty = page

@@ -34,7 +34,6 @@ const changedExportMessage =
 const sortedKeys = (labels: string[]) =>
   labels.map((label) => `agent:main:${label}`).toSorted((a, b) => a.localeCompare(b));
 
-// The export owner tests the format matrix; exercise each menu action across distinct UI scopes.
 it.each<
   [string, string[], string, string[], number, "sessions-csv" | "json" | "daily-csv", boolean?]
 >([
@@ -107,7 +106,6 @@ it.each<
     const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
     const { page } = await loadUsagePage(request);
     await showRecentSessions(page);
-    // Match the fixture range so each export interaction renders only its populated day.
     page.read().callbacks.filters.onDatesChange({
       startDate: snapshot.result.startDate,
       endDate: snapshot.result.endDate,
@@ -148,7 +146,6 @@ it.each<
         .toBe(`${query} provider:openai `);
       expect.soft(texts(page.element, ".usage-metric-badge strong")).toEqual(["100", "$1.00", "1"]);
     }
-    // Selection narrows accounting and exports, not the roster available for comparison.
     expect(new Set(texts(page.element, ".session-bar-title"))).toEqual(
       new Set(
         (menuProvider ? expected : query ? ["first", "third"] : ["first", "second", "third"]).map(
@@ -341,7 +338,6 @@ it("exports the detailed latency percentile after refreshing the overview", asyn
   const { page, expectChanged, downloadJson } = await loadSessionExport(
     totals,
     (overview, date) => {
-      // Two quarters contain 100 replies at 100 ms and one at 10,000 ms, respectively.
       const latency = {
         count,
         minMs: 100,

@@ -18,10 +18,8 @@ it("leaves no kit payload in Chromium's heap despite retained vendor listeners",
     const page = await browser.newPage();
     await page.goto("about:blank");
     await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
-    // Random synthetic strings are supplied as values, not embedded in retained script source.
     const marker = `synthetic-kit-${crypto.randomUUID()}`;
     await page.evaluate((payloadMarker) => {
-      // The bundle publishes a test-only global, with its real public adapter signature.
       const adapter = Reflect.get(window, "kitAdapter");
       for (let index = 0; index < 4; index++) {
         const host = document.createElement("div");
@@ -47,10 +45,7 @@ it("leaves no kit payload in Chromium's heap despite retained vendor listeners",
     protocol.on("HeapProfiler.addHeapSnapshotChunk", ({ chunk }) => chunks.push(chunk));
     await protocol.send("HeapProfiler.takeHeapSnapshot", { reportProgress: false });
     const snapshot = JSON.parse(chunks.join(""));
-    // This covers closure contexts as well as DOM; checking only values is insufficient.
     expect(snapshot.strings.some((value: string) => value.includes(marker))).toBe(false);
-    // Native DOM attribute storage is outside V8's string table. Enumerate even
-    // detached elements and inspect their attributes/properties through CDP too.
     const prototype = await protocol.send("Runtime.evaluate", { expression: "Element.prototype" });
     const elements = await protocol.send("Runtime.queryObjects", {
       prototypeObjectId: prototype.result.objectId!,

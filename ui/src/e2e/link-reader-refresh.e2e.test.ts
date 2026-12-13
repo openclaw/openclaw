@@ -73,10 +73,8 @@ it("keeps the retained title readable through refresh failure and retry at every
               retryable: true,
             });
             await expect.poll(() => refresh.isEnabled()).toBe(true);
-            // The failure takes the date's place in the header; the title below stays put.
             const notice = panel.locator(".lr-document-header .lr-notice");
             expect(await notice.textContent()).toBe("Refresh unavailable. Try again.");
-            // The reference gives way before the notice does, even in a phone-width pane.
             expect(await notice.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(
               true,
             );
@@ -107,7 +105,6 @@ it("keeps the retained title readable through refresh failure and retry at every
         });
         const scrollTop = await content.evaluate((node) => node.scrollTop);
         const retry = await gateway.deferNext("forge.detail");
-        // Refresh sits in the document header; a pointer click would scroll back to it first.
         await refresh.dispatchEvent("click");
         expect(
           (await gateway.waitForRequest("forge.detail", { after: retry })).params,

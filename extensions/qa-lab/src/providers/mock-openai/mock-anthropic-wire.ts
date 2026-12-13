@@ -44,8 +44,6 @@ export function convertAnthropicMessagesToResponsesInput(
     if (!Array.isArray(content)) {
       continue;
     }
-    // Role messages must precede tool calls and results, or the current-turn
-    // extractor will fence out the result as belonging to an older turn.
     const textPieces: Array<{ type: "input_text" | "output_text"; text: string }> = [];
     const imagePieces: Array<{ type: "input_image"; image_url: string }> = [];
     const toolResultItems: ResponsesInputItem[] = [];
@@ -62,7 +60,6 @@ export function convertAnthropicMessagesToResponsesInput(
         continue;
       }
       if (block.type === "image") {
-        // Mock only needs to count image inputs; a placeholder URL is fine.
         imagePieces.push({ type: "input_image", image_url: "anthropic-mock:image" });
         continue;
       }
@@ -87,7 +84,6 @@ export function convertAnthropicMessagesToResponsesInput(
     if (textPieces.length > 0 || imagePieces.length > 0) {
       items.push({ role: message.role, content: [...textPieces, ...imagePieces] });
     }
-    // A tool-result-only turn has no user message: it continues the active turn.
     items.push(...toolUseItems, ...toolResultItems);
   }
   return items;
@@ -140,7 +136,6 @@ export function extractAssistantOutputFromEvents(events: StreamEvent[]): Extract
   const toolCalls: ExtractedAssistantOutput["toolCalls"] = [];
   let text = "";
   for (const event of events) {
-    // Failed streams may never finish an output item; retain text emitted before failure.
     if (event.type === "response.output_text.delta") {
       text += event.delta;
       continue;

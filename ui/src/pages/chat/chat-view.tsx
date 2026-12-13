@@ -206,7 +206,6 @@ function ChatComposerView(input: ChatViewInput) {
         goal && destinations?.goal
           ? { ...destinations.goal, value: goal, pending: input.props.goalPending }
           : undefined,
-      // The pane's chat projection already applies the single Show in chat preference.
       progress:
         card && destinations?.onOpenProgress
           ? {
@@ -323,7 +322,6 @@ function ChatComposerCompanion(input: ChatViewInput) {
   );
 }
 
-/** Plugin mountDefault creates a separate root; restore application and conversation context here. */
 function ChatSurfaceContent(input: { view: Component<ChatViewInput>; viewProps: ChatViewInput }) {
   const View = dynamic(() => input.view);
   const mobile = createMemo(() => input.viewProps.props.mobileComposer === true);
@@ -406,7 +404,6 @@ function ChatContent(input: {
   sessionChat?: ChatProps;
   questions: ComposerQuestions;
 }) {
-  // Composer sizing needs the viewport even before the virtualizer has rows.
   const { bind: bindTranscriptViewport, read: getTranscriptElement } =
     connectedElementRef<HTMLDivElement>();
   const { bind: bindScrollToLatestButton, read: getScrollToLatestElement } =
@@ -447,13 +444,11 @@ function ChatContent(input: {
         const composer = getChatComposerState(input.props.paneId).composerTextarea;
         const target =
           replacementElement || (composer && composerInputFocusElement(composer)) || footer;
-        // The fallback is a keyboard destination, not a pointer-focusable editor ancestor.
         if (target === footer) {
           footer?.setAttribute("tabindex", "-1");
         }
         target?.focus({ preventScroll: true });
       },
-      // This view mounts only while its pane's question source exists.
       input.questions.source()!.asyncQuestions,
       () => input.props,
     );
@@ -462,7 +457,6 @@ function ChatContent(input: {
     questions: input.questions,
     props: input.props,
     frame: frame(),
-    // Full chat owns these in Details; the assistant dock has no fallback cards.
     showComposerSessionCards: !input.props.detailsEnabled && !input.props.hideComposerSessionCards,
     presented: presented(),
     application,
@@ -514,7 +508,6 @@ function ChatContent(input: {
     };
     void read.then(settle, settle);
   };
-  // Keep cancellation outside the transcript's native scrolling path.
   const forwardWheel = (event: WheelEvent) =>
     forwardChatWheelToTranscript(event, input.props.transcript.scrollElement);
   const historyFailure = (inline: boolean) => (
@@ -547,7 +540,6 @@ function ChatContent(input: {
   return (
     <section
       class={["chat", { "chat--bubbles": input.props.chatBubbleMode }]}
-      // Person references resolve session-scoped people for callers without directory access.
       data-chat-session-key={input.props.sessionKey}
       style={
         input.props.chatMessageMaxWidth
@@ -680,7 +672,7 @@ function ChatContent(input: {
                         view={ChatTranscript}
                       />
                     </Show>
-                    {/* Keep the affordance mounted so showing it never changes transcript layout. */}
+                    {}
                     <Show when={input.props.onScrollToBottom}>
                       <div class="chat-scroll-to-bottom-wrap" onWheel={forwardWheel}>
                         <button

@@ -127,7 +127,6 @@ it.each([8, 200])(
     const [revision, change] = createSignal(0);
     let idReads = 0;
     let matchReads = 0;
-    // Count the nonmatching rows: reads on the visible result also serve rendering and selection.
     let projects = Array.from({ length: size }, (_, index) => ({
       get id() {
         if (index < size - 1) {
