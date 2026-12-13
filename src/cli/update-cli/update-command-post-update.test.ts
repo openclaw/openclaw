@@ -737,6 +737,11 @@ describe("successful update finalization ordering", () => {
     it.each(["inspection", "revalidation"] as const)(
       "does not restart a stopped sealed service when fresh %s fails",
       async (failure) => {
+        let now = Date.now();
+        vi.spyOn(Date, "now").mockImplementation(() => now);
+        mocks.writeSentinel.mockImplementationOnce(async () => {
+          now += 100;
+        });
         const error = new Error("inspection-secret-canary");
         mocks.readServiceState.mockResolvedValue(managedServiceState());
         if (failure === "inspection") {
