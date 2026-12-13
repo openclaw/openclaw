@@ -34,6 +34,7 @@ beforeEach(() => {
   complete.mockReset();
   fetchMock.mockReset().mockResolvedValue(
     Response.json({
+      status: "completed",
       output: [{ type: "message", content: [{ type: "output_text", text: "native fixture" }] }],
     }),
   );
@@ -140,6 +141,20 @@ describe("native PDF final-effect authority", () => {
     const { outcome } = await runCase("operator", "allowed");
     expect(outcome.error).toBeUndefined();
     expect(outcome.result?.details).toMatchObject({ native: true });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("does not pass incomplete provider text to the caller as a native success", async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        status: "incomplete",
+        incomplete_details: { reason: "max_output_tokens" },
+        output: [{ type: "message", content: [{ type: "output_text", text: "PARTIAL" }] }],
+      }),
+    );
+    const { outcome } = await runCase("operator", "allowed");
+    expect(outcome.result).toBeUndefined();
+    expect(String(outcome.error)).toContain("OpenAI did not complete this PDF analysis");
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
