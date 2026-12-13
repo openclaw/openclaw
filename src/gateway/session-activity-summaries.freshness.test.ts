@@ -1,6 +1,7 @@
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as utilityCompletion from "../agents/utility-completion.js";
+import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   loadSessionEntryReadOnly,
@@ -125,7 +126,7 @@ it("bounds progress text once per transcript entry", async () => {
   expectPrompt(1, "", [`assistant: ${"A".repeat(395)} … ${"B".repeat(400)}`]);
 });
 
-it("prefers the signed final answer when a message includes a tool call", async () => {
+it("counts the signed final answer once across a tool call and its linked delivery", async () => {
   const content = [
     { type: "text", text: "Checking availability." },
     { type: "toolCall", id: "check", name: "check", arguments: {} },
@@ -135,9 +136,29 @@ it("prefers the signed final answer when a message includes a tool call", async 
       textSignature: JSON.stringify({ v: 1, phase: "final_answer" }),
     },
   ];
-  await append([transcriptMessage("answer", null, { role: "assistant", content })]);
+  await append([transcriptMessage("message-3", null, { role: "assistant", content })]);
   await ensure();
   expectPrompt(1, "", ["assistant: Booked."]);
+  await append([delivery("copy", "message-3", "Booked.")]);
+  await ensure();
+  expectPrompt(1, "", ["assistant: Booked."]);
+});
+
+it.each([true, false])("filters a split no_r reply (heartbeat %s)", async (poll) => {
+  await messages(63);
+  await append([
+    transcriptMessage("prompt", "message-62", {
+      role: "user",
+      content: poll ? INTERNAL_WAKE_TRANSCRIPT_PROMPTS.heartbeat : "Repeat the prefix.",
+    }),
+    transcriptMessage("ack", "prompt", { role: "assistant", display: true, content: "no_r" }),
+  ]);
+  await ensure();
+  if (poll) {
+    expectPrompt(1, "", outcomeNotes(63));
+  } else {
+    expectPrompt(2, recap, ["assistant: no_r"]);
+  }
 });
 
 it("keeps an unresolved run failure before a new user turn", async () => {

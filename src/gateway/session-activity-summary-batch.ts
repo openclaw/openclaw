@@ -18,7 +18,11 @@ import {
   projectRecoveredChatMessages,
   type ChatDisplayProjectionOptions,
 } from "./chat-display-projection.core.js";
-import { extractProjectedText } from "./chat-display-projection.helpers.js";
+import {
+  asRoleContentMessage,
+  extractProjectedText,
+  isDisplayHeartbeatAcknowledgement,
+} from "./chat-display-projection.helpers.js";
 import {
   readChatHistoryMessageSeq,
   SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES,
@@ -30,6 +34,15 @@ type Batch = NonNullable<SessionActivitySummaryBatchResult>;
 type Row = { event: unknown; seq: number };
 
 export const ACTIVITY_SUMMARY_MAX_BYTES = 128 * 1024;
+
+function activityMessage({ event, seq }: Row): Record<string, unknown> | undefined {
+  const message = asOptionalRecord(projectTranscriptEntryMessage(event, seq));
+  return message?.role === "assistant" &&
+    Array.isArray(message.content) &&
+    extractAssistantTextForPhase(message, { phase: "final_answer" })
+    ? { ...message, content: sanitizeAssistantPhasedContentBlocks(message.content) }
+    : message;
+}
 
 function activityText(message: Record<string, unknown>) {
   const content = message.content ?? message.text;
@@ -83,15 +96,15 @@ export function selectActivitySummaryBatch(params: {
     resolveCronJobName: () => undefined,
     maxChars: ACTIVITY_SUMMARY_MAX_BYTES,
   };
-  const projectRow = ({ event, seq }: Row) => {
-    const message = projectTranscriptEntryMessage(event, seq);
+  const projectRow = (row: Row) => {
+    const { event, seq } = row;
+    const message = activityMessage(row);
     if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
-      const mirror = asOptionalRecord(asOptionalRecord(message)?.openclawDeliveryMirror);
+      const mirror = asOptionalRecord(message?.openclawDeliveryMirror);
       const id = mirror?.sourceAssistantMessageId ?? asOptionalRecord(event)?.parentId;
       const source = typeof id === "string" ? params.messageById(id) : undefined;
       if (source && source.seq < seq) {
-        const original = projectTranscriptEntryMessage(source.event, source.seq);
-        const pair = projectChatDisplayMessages([original, message], display);
+        const pair = projectChatDisplayMessages([activityMessage(source), message], display);
         const delivered = pair.findLast((entry) => readChatHistoryMessageSeq(entry) === seq);
         if (!delivered) {
           return [];
@@ -118,25 +131,28 @@ export function selectActivitySummaryBatch(params: {
       }
     }
   }
+  const firstSeq = page.events[0]?.seq ?? 0;
   const lastSeq = page.events.at(-1)?.seq ?? 0;
-  const current = [];
-  for (const message of recovery.result().messages) {
-    if ((readChatHistoryMessageSeq(message) ?? Infinity) > lastSeq) {
-      continue;
+  const current = recovery
+    .result()
+    .messages.filter((message) => (readChatHistoryMessageSeq(message) ?? Infinity) <= lastSeq);
+  const first = current[0] && asRoleContentMessage(current[0]);
+  if (covered && first && isDisplayHeartbeatAcknowledgement(first, true)) {
+    const prior = params.readPage(covered - 1, 1).events[0];
+    const prompt = prior && activityMessage(prior);
+    if (prompt?.role === "user") {
+      current.unshift(prompt);
     }
-    current.push(
-      message.role === "assistant" &&
-        Array.isArray(message.content) &&
-        extractAssistantTextForPhase(message, { phase: "final_answer" })
-        ? { ...message, content: sanitizeAssistantPhasedContentBlocks(message.content) }
-        : message,
-    );
   }
   const visible = projectRecoveredChatMessages(current, display).messages;
   const entries = new Map<number, { role: string; answer?: string; progress: string[] }>();
   for (const message of visible) {
     const seq = readChatHistoryMessageSeq(message);
-    if (seq === undefined || (message.role !== "user" && message.role !== "assistant")) {
+    if (
+      seq === undefined ||
+      seq < firstSeq ||
+      (message.role !== "user" && message.role !== "assistant")
+    ) {
       continue;
     }
     const text = activityText(message);
