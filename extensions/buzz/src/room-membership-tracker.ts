@@ -234,15 +234,16 @@ export async function createBuzzRoomMembershipTracker(params: {
     if (state.generation !== state.lastAttemptedGeneration) {
       return;
     }
-    if (limit && room.restoring?.phase === "confirming") {
+    const pending = pendingMemberships.get(channelId);
+    const botPending = pending?.has(params.botPublicKey);
+    if (room.restoring?.phase === "confirming" && (limit || botPending)) {
       stopRestoration(channelId, limit);
       return;
     }
-    const pending = pendingMemberships.get(channelId);
     const denied = deniedMembers.get(channelId);
     if (
       pending &&
-      !pending.has(params.botPublicKey) &&
+      !botPending &&
       [...pending].every(([key, change]) => change.restored && denied?.has(key))
     ) {
       params.onHistoryError?.(

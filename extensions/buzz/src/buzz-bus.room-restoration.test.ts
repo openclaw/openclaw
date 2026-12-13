@@ -408,17 +408,17 @@ it.each(["before", "after"] as const)(
 async function exhaustRosterRetries(
   bus: Awaited<ReturnType<typeof startBus>>,
   snapshot: ReturnType<BuzzRelayFixture["pauseNextMembershipQuery"]>,
-  result: "empty" | "rate-limited" = "empty",
+  rateLimitedAttempts = 0,
 ) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   snapshot.release();
   await bus.refreshDirectory();
-  for (const delay of [100, 500, 1500, 3000]) {
+  for (const [attempt, delay] of [100, 500, 1500, 3000].entries()) {
     expect(fatal).toEqual([]);
     const retry = fixture.pauseNextMembershipQuery();
     await vi.advanceTimersByTimeAsync(delay);
     await retry.started;
-    if (result === "rate-limited") {
+    if (attempt < rateLimitedAttempts) {
       retry.close("rate-limited: retry after 250ms");
     } else {
       retry.release();
@@ -491,22 +491,26 @@ it.each(["delayed grant", "sender removal"] as const)(
   },
 );
 
-it("keeps other rooms connected when the Bot rejoin check stays rate limited", async () => {
-  const { roomId, botPublicKey } = fixture;
-  const unavailable = vi.fn<(error: Error) => void>();
-  const healthy = randomUUID();
-  publishBotRole(healthy, "bot", skipped.createdAt);
-  const bus = await startBus({ channelIds: [healthy, roomId], onRoomUnavailable: unavailable });
-  publishArchive(roomId);
-  await bus.refreshDirectory();
-  memberChange("member_joined", 2, botPublicKey);
-  await exhaustRosterRetries(bus, await restoreToReconciliation(bus), "rate-limited");
-  expect(fatal).toEqual([]);
-  expect(unavailable).toHaveBeenCalledOnce();
-  await bus.sendText({ channelId: healthy, text: "still online" });
-  expect(fixture.hasSubscription(roomSubscriptionIds(roomId).at(-1)!)).toBe(false);
-  expect(fixture.authenticatedSessions()).toBe(1);
-});
+it.each(["stale roster", "rate limit"])(
+  "keeps other rooms connected when the final Bot rejoin check returns a %s",
+  async (last) => {
+    const { roomId, botPublicKey } = fixture;
+    const unavailable = vi.fn<(error: Error) => void>();
+    const healthy = randomUUID();
+    publishBotRole(healthy, "bot", skipped.createdAt);
+    const bus = await startBus({ channelIds: [healthy, roomId], onRoomUnavailable: unavailable });
+    publishArchive(roomId);
+    await bus.refreshDirectory();
+    memberChange("member_joined", 2, botPublicKey);
+    const snapshot = await restoreToReconciliation(bus);
+    await exhaustRosterRetries(bus, snapshot, last === "rate limit" ? 4 : 3);
+    expect(fatal).toEqual([]);
+    expect(unavailable).toHaveBeenCalledOnce();
+    await bus.sendText({ channelId: healthy, text: "still online" });
+    expect(fixture.hasSubscription(roomSubscriptionIds(roomId).at(-1)!)).toBe(false);
+    expect(fixture.authenticatedSessions()).toBe(1);
+  },
+);
 
 it.each(["metadata", "roster", "rejoin", "subscription"] as const)(
   "honors a %s rate limit without disconnecting other rooms",
