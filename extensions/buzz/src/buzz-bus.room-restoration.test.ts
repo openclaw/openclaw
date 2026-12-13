@@ -329,41 +329,65 @@ it("retains a newer non-Bot roster when a later grant query returns an older Bot
   expect(fatal).toEqual([]);
 });
 
-it("keeps a pending removal denied across archive until a confirmed rejoin", async () => {
-  const bus = await startBus();
-  const { roomId, senderPublicKey } = fixture;
-  const memberChange = (type: "member_removed" | "member_joined", offset: number) =>
-    fixture.broadcast(
-      fixture.signRelay({
-        kind: 40099,
-        created_at: skipped.createdAt + offset,
-        content: JSON.stringify({ type, target: senderPublicKey }),
-        tags: [["h", roomId]],
-      }),
-    );
-  const query = fixture.pauseNextMembershipQuery();
-  memberChange("member_removed", 1);
-  await query.started;
-  expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
-  publishArchive(roomId);
-  await bus.refreshDirectory();
-  query.release();
-  await restoreDirectoryRoom(bus, roomId);
-  await vi.waitFor(() => expect(roomSubscriptionIds(roomId)).toHaveLength(2));
-  await bus.refreshDirectory();
-  expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+it.each(["before history", "during reconciliation", "after reconciliation"] as const)(
+  "keeps a pending removal denied across archive until a confirmed rejoin %s",
+  async (phase) => {
+    const { roomId, senderPublicKey } = fixture;
+    const healthy = randomUUID();
+    publishBotRole(healthy, "bot", skipped.createdAt);
+    const bus = await startBus({ channelIds: [healthy, roomId] });
+    const memberChange = (type: "member_removed" | "member_joined", offset: number) =>
+      fixture.broadcast(
+        fixture.signRelay({
+          kind: 40099,
+          created_at: skipped.createdAt + offset,
+          content: JSON.stringify({ type, target: senderPublicKey }),
+          tags: [["h", roomId]],
+        }),
+      );
+    const rejoin = () => {
+      memberChange("member_joined", 3);
+      publishBotRole(roomId, "bot", skipped.createdAt + 3);
+    };
+    const query = fixture.pauseNextMembershipQuery();
+    memberChange("member_removed", 1);
+    await query.started;
+    expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+    publishArchive(roomId);
+    await bus.refreshDirectory();
+    query.release();
 
-  fixture.sendMessage("removed before rejoin");
-  await bus.refreshDirectory();
-  memberChange("member_joined", 3);
-  publishBotRole(roomId, "bot", skipped.createdAt + 3);
-  await vi.waitFor(() => expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(true), {
-    timeout: 6000,
-  });
-  fixture.sendMessage("confirmed rejoin after archive");
-  await vi.waitFor(() => expect(messages).toEqual(["confirmed rejoin after archive"]));
-  expect(fatal).toEqual([]);
-});
+    if (phase === "before history") {
+      rejoin();
+      await restoreDirectoryRoom(bus, roomId);
+    } else {
+      const history = fixture.pauseNextRoomHistory();
+      await restoreDirectoryRoom(bus, roomId);
+      await history.started;
+      const snapshot = fixture.pauseNextMembershipQuery();
+      history.release();
+      await snapshot.started;
+      if (phase === "after reconciliation") {
+        snapshot.release();
+        await bus.refreshDirectory();
+      }
+      expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+      fixture.sendMessage("removed before rejoin");
+      await bus.refreshDirectory();
+      rejoin();
+      snapshot.release();
+    }
+    await vi.waitFor(() => expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(true), {
+      timeout: 6000,
+    });
+    fixture.sendMessage("confirmed rejoin after archive");
+    await vi.waitFor(() => expect(messages).toContain("confirmed rejoin after archive"));
+    await bus.sendText({ channelId: healthy, text: "healthy after rejoin" });
+    expect(messages).toEqual(["confirmed rejoin after archive"]);
+    expect(fixture.authenticatedSessions()).toBe(1);
+    expect(fatal).toEqual([]);
+  },
+);
 
 it.each(["live downgrade", "shutdown during reconciliation", "archive before EOSE"] as const)(
   "retires pending restoration on %s without late work",

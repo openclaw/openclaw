@@ -57,7 +57,7 @@ export async function createBuzzRoomMembershipTracker(params: {
   onRoomMetadataChanged?: (channelId: string) => Promise<void>;
   signal: AbortSignal;
 }) {
-  type ExpectedMembership = "present" | "absent";
+  type ExpectedMembership = { present: boolean; createdAt: number };
   type RefreshState = {
     generation: number;
     lastAttemptedGeneration: number;
@@ -120,7 +120,7 @@ export async function createBuzzRoomMembershipTracker(params: {
     !deniedMembers.get(channelId)?.has(publicKey.trim().toLowerCase()) &&
     memberships.get(channelId)?.members.has(publicKey.trim().toLowerCase()) === true;
 
-  const markSystemEventSeen = (eventId: string): boolean => {
+  const rememberEvent = (eventId: string): boolean => {
     if (seenEventIds.has(eventId)) {
       return false;
     }
@@ -160,6 +160,24 @@ export async function createBuzzRoomMembershipTracker(params: {
       ).get(channelId);
     });
 
+  const confirmPendingChanges = (membership: BuzzRoomMembership): boolean => {
+    const { roomId } = membership;
+    for (const [key, expected] of pendingMemberships.get(roomId) ?? []) {
+      if (
+        membership.members.has(key) !== expected.present ||
+        (expected.present &&
+          deniedMembers.get(roomId)?.has(key) &&
+          membership.createdAt < expected.createdAt)
+      ) {
+        return false;
+      }
+    }
+    pendingMemberships.delete(roomId);
+    deniedMembers.delete(roomId);
+    blockedRooms.delete(roomId);
+    return true;
+  };
+
   const refreshMembership = async (room: Room, state: RefreshState): Promise<void> => {
     const { channelId, signal } = room;
     for (const delayMs of MEMBERSHIP_REFRESH_DELAYS_MS) {
@@ -187,18 +205,9 @@ export async function createBuzzRoomMembershipTracker(params: {
       if (current && isNewerBuzzRevision(current, refreshed)) {
         refreshed = current;
       }
-      const pending = pendingMemberships.get(channelId);
-      const pendingMatches =
-        !pending ||
-        [...pending].every(
-          ([publicKey, expected]) => refreshed.members.has(publicKey) === (expected === "present"),
-        );
-      if (!pendingMatches) {
+      if (!confirmPendingChanges(refreshed)) {
         continue;
       }
-      pendingMemberships.delete(channelId);
-      deniedMembers.delete(channelId);
-      blockedRooms.delete(channelId);
       replaceMembership(refreshed);
       return;
     }
@@ -239,7 +248,7 @@ export async function createBuzzRoomMembershipTracker(params: {
   };
 
   const handleSystemEvent = (room: Room, event: Event): Promise<void> | undefined => {
-    if (!markSystemEventSeen(event.id)) {
+    if (!rememberEvent(event.id)) {
       return undefined;
     }
     const { channelId, restoring } = room;
@@ -254,20 +263,23 @@ export async function createBuzzRoomMembershipTracker(params: {
     if (!change) {
       return undefined;
     }
+    const pending = pendingMemberships.get(channelId) ?? new Map<string, ExpectedMembership>();
     if (restoring?.historical) {
-      // The post-EOSE snapshot reconciles history without treating reverse-order changes as current.
-      return undefined;
+      // History can arrive newest first. Only supersede a change still awaiting confirmation.
+      const previous = pending.get(change.targetPublicKey);
+      if (!previous || event.created_at <= previous.createdAt) {
+        return undefined;
+      }
     }
     if (restoring) {
       restoring.generation += 1;
     }
     // System events invalidate membership; the relay-signed roster decides the
     // final state. Removals deny immediately, while joins wait for confirmation.
-    const expected = change.type === "member_joined" ? "present" : "absent";
-    const pending = pendingMemberships.get(channelId) ?? new Map<string, ExpectedMembership>();
-    pending.set(change.targetPublicKey, expected);
+    const present = change.type === "member_joined";
+    pending.set(change.targetPublicKey, { present, createdAt: event.created_at });
     pendingMemberships.set(channelId, pending);
-    if (expected === "absent") {
+    if (!present) {
       const denied = deniedMembers.get(channelId) ?? new Set<string>();
       denied.add(change.targetPublicKey);
       deniedMembers.set(channelId, denied);
@@ -276,7 +288,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       blockedRooms.add(channelId);
     }
     params.onMembershipsChanged?.(effectiveMemberships());
-    return refreshMembershipOnce(room);
+    return restoring?.historical ? undefined : refreshMembershipOnce(room);
   };
   const handleRoomEvent = (
     room: Room,
@@ -295,6 +307,15 @@ export async function createBuzzRoomMembershipTracker(params: {
     }
     const { restoring } = room;
     if (restoring && isBuzzInboundMessageKind(event.kind)) {
+      if (
+        deniedMembers.get(room.channelId)?.has(event.pubkey) &&
+        (!restoring.historical ||
+          !pendingMemberships.get(room.channelId)?.get(event.pubkey)?.present)
+      ) {
+        // A later rejoin must not admit this message through the recovery query.
+        rememberEvent(event.id);
+        return;
+      }
       // Re-query this bounded range after roster reconciliation; do not commit it to replay yet.
       restoring.until = Math.max(restoring.until ?? event.created_at, event.created_at);
       return;
@@ -315,7 +336,9 @@ export async function createBuzzRoomMembershipTracker(params: {
       return;
     }
     if (isBuzzInboundMessageKind(event.kind)) {
-      params.onMessageEvent(event, isMember, room.signal, reservation);
+      if (!seenEventIds.has(event.id)) {
+        params.onMessageEvent(event, isMember, room.signal, reservation);
+      }
       return;
     }
     void handleSystemEvent(room, event)?.catch((error: unknown) =>
@@ -730,6 +753,7 @@ export async function createBuzzRoomMembershipTracker(params: {
         if (!confirmed) {
           throw new Error(`Buzz room membership missing after restoration for ${channelId}`);
         }
+        confirmPendingChanges(confirmed);
         replaceMembership(confirmed);
         signal.throwIfAborted();
         room.restoring = undefined;
@@ -801,7 +825,7 @@ export async function createBuzzRoomMembershipTracker(params: {
     },
     handleNotification: (notification: BuzzRoomMembershipNotification) => {
       const { roomId, eventId } = notification;
-      if (params.signal.aborted || !markSystemEventSeen(eventId)) {
+      if (params.signal.aborted || !rememberEvent(eventId)) {
         return true;
       }
       const room = rooms.get(roomId);
