@@ -36,9 +36,6 @@ const ChatTopbarNoticesContent = lazy(() => import("./chat-view-notices-content.
 const ChatComposerNoticesContent = lazy(() => import("./chat-view-notices-content.tsx"), {
   export: "ChatComposerNoticesContent",
 });
-const ChatPlacementStartupNotice = lazy(() => import("./chat-view-notices-content.tsx"), {
-  export: "ChatPlacementStartupNotice",
-});
 
 export type ChatPlacementStartupNoticeProps = {
   placementStartup?: ApplicationPlacementStartupStatus | null;
@@ -151,20 +148,16 @@ export function renderChatComposerNotices(props: ChatComposerNoticesProps) {
           </Loading>
         )}
       </Show>
-      <Show when={props.runError || props.providerPolicyNotice || props.workspaceConflict}>
+      <Show
+        when={
+          props.runError ||
+          props.providerPolicyNotice ||
+          props.workspaceConflict ||
+          props.placementStartup
+        }
+      >
         <ChatLazyBoundary>
           <ChatComposerNoticesContent {...props} />
-        </ChatLazyBoundary>
-      </Show>
-      <Show when={props.placementStartup}>
-        <ChatLazyBoundary>
-          <ChatPlacementStartupNotice
-            status={props.placementStartup}
-            messages={props.messages}
-            connected={props.connected}
-            onRetry={props.onRetrySessionPlacementStartup}
-            onDiscard={props.onDiscardSessionPlacementStartup}
-          />
         </ChatLazyBoundary>
       </Show>
       <Show when={props.guestWelcome} keyed>
