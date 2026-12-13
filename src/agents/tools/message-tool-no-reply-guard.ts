@@ -13,11 +13,22 @@ const CORE_MESSAGE_TOOL_PARAMS: ReadonlySet<string> = new Set(
   Object.keys(MessageToolSchema.properties),
 );
 const SILENT_REPLY_TOKEN_LOWER = SILENT_REPLY_TOKEN.toLowerCase();
+// Some channel handlers read another body field before message (Telegram content, Feishu text),
+// so real text in one of these leaves the send to the sender. Caption is not listed: every
+// handler reads a non-empty message before caption, so a caption beside the token is never sent.
+const SEND_TEXT_FIELDS = ["message", "text", "content", "SendMessage"] as const;
 
 function mayCarrySilentReplyText(args: Record<string, unknown>): boolean {
   return Object.values(args).some(
     (value) => typeof value === "string" && value.toLowerCase().includes(SILENT_REPLY_TOKEN_LOWER),
   );
+}
+
+function hasNonTokenText(args: Record<string, unknown>): boolean {
+  return SEND_TEXT_FIELDS.some((field) => {
+    const value = args[field];
+    return typeof value === "string" && value.trim() !== "" && !isSilentReplyText(value);
+  });
 }
 
 function hasChannelPreparedArgument(args: Record<string, unknown>): boolean {
@@ -36,6 +47,7 @@ export async function isNoReplyOnlySend(
 ): Promise<boolean> {
   if (
     !mayCarrySilentReplyText(args) ||
+    hasNonTokenText(args) ||
     readToolStringParam(args, "buffer", { trim: false }) ||
     hasChannelPreparedArgument(args)
   ) {
