@@ -52,7 +52,9 @@ export type UsabilityMeasurements = {
   /** busyPercent: main-thread CPU or event loop utilization, in percent of one core. */
   eventLoop?: { p99Ms: number; busyPercent: number; scope: string };
   health?: Latency;
+  healthUnavailable?: boolean;
   stop?: Latency;
+  stopUnavailable?: boolean;
   restarts?: Array<{
     shutdownMs: number;
     /** The Gateway's own shutdown deadline for that restart (status.shutdownBudget.timeoutMs). */
@@ -162,8 +164,16 @@ export function judgeUsabilityTargets(
       hasBaseline,
     ),
   );
-  rows.push(latencyRow("T3a", "health", m.health, baseline?.health, hasBaseline));
-  rows.push(latencyRow("T3b", "Stop (chat.abort)", m.stop, baseline?.stop, hasBaseline));
+  for (const [id, label, key, unavailable] of [
+    ["T3a", "health", "health", m.healthUnavailable],
+    ["T3b", "Stop (chat.abort)", "stop", m.stopUnavailable],
+  ] as const) {
+    rows.push(
+      unavailable
+        ? { id, target: `${label} responds`, measured: "service request failed", verdict: "FAIL" }
+        : latencyRow(id, label, m[key], baseline?.[key], hasBaseline),
+    );
+  }
   const restarts = m.restarts ?? [];
   const restartEvidenceComplete = restarts.every(
     (r) =>

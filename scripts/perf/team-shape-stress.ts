@@ -336,7 +336,12 @@ export function selectSreBaseline(
     return reject("expected one completed non-smoke run for this mode, pair, side and control");
   }
   const m = isRecord(source.usabilityMeasurements) ? source.usabilityMeasurements[key] : undefined;
-  if (!isRecord(m) || m.invalidFault !== undefined) {
+  if (
+    !isRecord(m) ||
+    m.invalidFault !== undefined ||
+    m.healthUnavailable === true ||
+    m.stopUnavailable === true
+  ) {
     return reject("missing or invalid S0 measurements");
   }
   const chatSend = baselineLatency(m.chatSend);
@@ -390,6 +395,24 @@ export async function stressBuildDigest(directory: string): Promise<string | nul
     return true;
   }
   return (await visit("")) ? digest.digest("hex") : null;
+}
+
+export function requireComparableStressRun(resultDir: string, requiresFaultEvidence: boolean) {
+  if (!requiresFaultEvidence) return;
+  let evidence: unknown;
+  try {
+    evidence = JSON.parse(readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"));
+  } catch {
+    throw new Error("comparison withheld: missing or unreadable fault evidence");
+  }
+  if (
+    !isRecord(evidence) ||
+    evidence.format !== "openclaw-team-sre-faults-v1" ||
+    !isRecord(evidence.storm) ||
+    evidence.storm.valid !== true
+  ) {
+    throw new Error("comparison withheld: invalid fault evidence");
+  }
 }
 
 async function freePort(excluded: Set<number>) {
@@ -703,6 +726,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
           throw new Error(`Expected one measurement output in ${state}`);
         }
         const resultDir = path.join(state, outputs[0]!);
+        requireComparableStressRun(resultDir, options.refusedCallStorm !== undefined);
         runs.push(
           summarizeStressRun({
             resultDir,

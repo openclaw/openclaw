@@ -399,6 +399,11 @@ window and never releases it, so open roots grow by about 20 per minute (T5) and
 a later restart must drain or time out on them (T4). It is synthetic: it names no
 real holder. Counts go to `sre-root-leak.jsonl` in the run's output.
 
+The heap preload refuses to retain memory unless its process is in a verified,
+exclusive, hard-limited memory domain. A V8 heap limit, an environment flag,
+or a shared container is not evidence of containment. Unknown platforms or
+unreadable boundaries are refused before retention.
+
 Preload outputs are diagnostic only. The campaign report does not verify that a
 requested preload took effect, so it does not certify usability targets for
 those runs. Smoke runs likewise retain observations but issue no performance verdict.

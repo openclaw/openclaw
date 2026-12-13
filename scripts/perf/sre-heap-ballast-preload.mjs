@@ -5,6 +5,7 @@
 // critical (90 %) lines, which is where the team Gateway was seen. Workers are untouched.
 import { getHeapStatistics } from "node:v8";
 import { isMainThread } from "node:worker_threads";
+import { requireDedicatedHeapBoundary } from "./team-shape-heap-containment.ts";
 
 const BALLAST_RATIO = 0.8;
 // 128 Ki doubles per chunk, about 1 MiB each, in large-object space.
@@ -12,6 +13,7 @@ const CHUNK_ELEMENTS = 128 * 1024;
 const YOUNG_RESERVE_BYTES = 256 * 1024 * 1024;
 
 if (isMainThread) {
+  requireDedicatedHeapBoundary();
   const before = getHeapStatistics();
   // heap_size_limit also counts the young generation, which old-space ballast cannot use;
   // keep a fixed reserve so small heaps do not abort before the Gateway starts.

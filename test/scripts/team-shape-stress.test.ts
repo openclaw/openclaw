@@ -20,6 +20,7 @@ import {
 } from "../../scripts/perf/team-shape-stress-report.ts";
 import {
   parseStressOptions,
+  requireComparableStressRun,
   selectSreBaseline,
   stressBuildDigest,
 } from "../../scripts/perf/team-shape-stress.ts";
@@ -57,7 +58,13 @@ it("allows a proven optional tool omission, but no loss for exact or full-body v
     sessionKey: "parent",
     messageId: "1",
     session: { hasActiveRun: true },
-    message: { role: "toolResult", toolName: "read", isError: false },
+    message: {
+      role: "toolResult",
+      toolName: "read",
+      toolCallId: "call-1",
+      isError: false,
+      content: [{ type: "text", text: "fixture" }],
+    },
   };
   function check(
     clients: number[],
@@ -99,7 +106,13 @@ it("uses each session's subscription when checking a roster-only tool omission",
       sessionKey: key,
       messageId: "1",
       session: { hasActiveRun: true },
-      message: { role: "toolResult", toolName: "read", isError: false },
+      message: {
+        role: "toolResult",
+        toolName: "read",
+        toolCallId: "call-1",
+        isError: false,
+        content: [{ type: "text", text: "fixture" }],
+      },
     });
   receipts.trackForeground(["child"], false);
   receive(1, "child");
@@ -118,10 +131,72 @@ it("rejects a bodyless envelope delivered to a required full-body viewer", () =>
   const common = { sessionKey: "parent", messageId: "one", session: { hasActiveRun: true } };
   receipts.observe(0, "session.message", {
     ...common,
-    message: { role: "toolResult", toolName: "read", isError: false },
+    message: {
+      role: "toolResult",
+      toolName: "read",
+      toolCallId: "call-1",
+      isError: false,
+      content: [{ type: "text", text: "fixture" }],
+    },
   });
   receipts.observe(1, "session.message", common);
   expect(() => receipts.assertComplete()).toThrow("bodyless");
+});
+
+it("checks empty projections and optional-only delivery without trusting client zero", () => {
+  const real = {
+    role: "toolResult",
+    toolName: "read",
+    toolCallId: "r",
+    isError: false,
+    content: [],
+  };
+  const wire = (message: unknown) => ({
+    sessionKey: "child",
+    messageId: "1",
+    session: { hasActiveRun: true },
+    message,
+  });
+  const check = (viewers: Array<[number, unknown]>, required: boolean) => {
+    const receipts = createTeamStressFanoutReceipts(3, [], {
+      optionalRosterClient: (i) => !required || i === 2,
+      requiresBody: (i) => required && i < 2,
+    });
+    receipts.trackForeground(["child"], false);
+    for (const [client, msg] of viewers) receipts.observe(client, "session.message", wire(msg));
+    receipts.assertComplete();
+  };
+  for (const msg of [{}, { role: "assistant" }, { ...real, content: undefined }]) {
+    expect(() =>
+      check(
+        [
+          [0, real],
+          [1, msg],
+        ],
+        true,
+      ),
+    ).toThrow("bodyless");
+  }
+  expect(() =>
+    check(
+      [
+        [0, real],
+        [1, real],
+      ],
+      true,
+    ),
+  ).not.toThrow();
+  expect(() => check([[2, real]], false)).not.toThrow();
+  expect(() =>
+    check(
+      [
+        [2, real],
+        [2, real],
+      ],
+      false,
+    ),
+  ).toThrow();
+  expect(() => check([[2, { ...real, isError: true }]], false)).toThrow();
 });
 
 it("does not headline PASS for missing required measurements or malformed restart deadlines", () => {
@@ -142,6 +217,13 @@ it("does not headline PASS for missing required measurements or malformed restar
   expect(headline(judgeUsabilityTargets({ ...m, chatSend: undefined }, m))).toBe(
     "### fixture: NOT MEASURED",
   );
+  const unavailable = judgeUsabilityTargets(
+    { ...m, healthUnavailable: true, eventLoop: { ...m.eventLoop, busyPercent: 99 } },
+    m,
+  );
+  expect(unavailable.find((row) => row.id === "T3a")?.verdict).toBe("FAIL");
+  expect(unavailable.find((row) => row.id === "T2a")?.verdict).toBe("FAIL");
+  expect(unavailable.find((row) => row.id === "T3b")?.verdict).toBe("PASS");
   const bad = { shutdownMs: 5, deadlineMs: NaN, deadlineReached: false, exitCode: 0 };
   expect(headline(judgeUsabilityTargets({ ...m, restarts: [bad] }, m))).toBe(
     "### fixture: NOT MEASURED",
@@ -181,6 +263,7 @@ it("rejects a malformed health payload despite a successful transport envelope",
       },
     }),
   });
+  monitor.beginProbeWindow(Date.now());
   await sampled.promise;
   await monitor.stop();
   expect((await monitor.summarize(0)).probes).toMatchObject({
@@ -193,6 +276,7 @@ it("accounts for a call already issued when submissions stop", async () => {
   const issued = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<{ type: "res"; id: string; ok: boolean }>();
   let calls = 0;
+  let closed = false;
   const recorder = await startSreFaultModes({
     connectParams: {},
     paramsFor: () => ({}),
@@ -207,7 +291,10 @@ it("accounts for a call already issued when submissions stop", async () => {
     },
     createClient: () => ({
       waitOpen: async () => {},
-      close: () => {},
+      close: () => {
+        closed = true;
+        reply.reject(new Error("closed"));
+      },
       request: async (method) => {
         if (method === "connect") {
           return { type: "res", id: "fixture", ok: true, payload: { auth: { scopes: [] } } };
@@ -220,8 +307,10 @@ it("accounts for a call already issued when submissions stop", async () => {
   });
   await issued.promise;
   const stopping = recorder.stop();
+  expect(closed).toBe(false);
   reply.resolve({ type: "res", id: "fixture", ok: true });
   await stopping;
+  expect(closed).toBe(true);
   expect(calls).toBe(1);
   expect((await recorder.summarize(0)).storm).toMatchObject({ calls: 1, valid: false });
 });
@@ -235,6 +324,7 @@ it("never awards passing latency for failed probes or a Stop without positive id
     mode: "timing",
     smoke: true,
     durationMs: 1000,
+    workloadWindow: { start: 1, end: 1001 },
     metrics: { eventLoopP99Ms: 2, mainThreadCpuPercent: 5 },
     rpc: {
       "chat.send": { count: 1, p50Ms: 3, p95Ms: 3, p99Ms: 3, maxMs: 3 },
@@ -255,7 +345,16 @@ it("never awards passing latency for failed probes or a Stop without positive id
         format: "openclaw-team-sre-faults-v1",
         startedAtEpochMs: 1,
         stoppedAtEpochMs: 1001,
-        probes: { byMethod: { health, "chat.abort": stop }, rootRequests: roots },
+        probes: {
+          intervalMs: 500,
+          window: run.workloadWindow,
+          coverage: {
+            health: { first: 251, last: 751, longestGapMs: 500 },
+            "chat.abort": { first: 251, last: 751, longestGapMs: 500 },
+          },
+          byMethod: { health, "chat.abort": stop },
+          rootRequests: roots,
+        },
       }),
     );
   expect(usabilityMeasurementsForRun(run).invalidFault).toBeTruthy();
@@ -263,6 +362,23 @@ it("never awards passing latency for failed probes or a Stop without positive id
   const baseline = usabilityMeasurementsForRun(run);
   expect(baseline.invalidFault).toBeUndefined();
   expect(baseline.stop).toEqual({ count: 2, p99Ms: 2 });
+  const mismatch = usabilityMeasurementsForRun({
+    ...run,
+    workloadWindow: { start: 1, end: 600_001 },
+  });
+  expect(mismatch.invalidFault).toContain("does not match the workload window");
+  for (const health of [
+    { count: 0, p99Ms: null, codes: { RPC_TRANSPORT: 1 } },
+    { count: 2, p99Ms: 3, codes: { OK: 2, RPC_ERROR: 1 } },
+  ]) {
+    save(health, good("IDLE"));
+    const outage = usabilityMeasurementsForRun(run);
+    expect(outage.invalidFault).toBeUndefined();
+    expect(outage.healthUnavailable).toBe(true);
+    const rows = judgeUsabilityTargets(outage, baseline);
+    expect(rows.find((row) => row.id === "T3a")?.verdict).toBe("FAIL");
+    expect(rows.find((row) => row.id === "T3b")?.verdict).toBe("PASS");
+  }
   for (const requested of [
     { stormRequested: true, preloadRequested: false },
     { stormRequested: false, preloadRequested: true },
@@ -280,6 +396,20 @@ it("never awards passing latency for failed probes or a Stop without positive id
       "PASS",
     );
   }
+});
+
+it("withholds comparative output for missing or invalid evidence without requiring targets", () => {
+  const output = temporary.make("team-comparison-evidence-");
+  expect(() => requireComparableStressRun(output, false)).not.toThrow();
+  expect(() => requireComparableStressRun(output, true)).toThrow("comparison withheld");
+  fs.writeFileSync(
+    path.join(output, "sre-faults.json"),
+    JSON.stringify({
+      format: "openclaw-team-sre-faults-v1",
+      storm: { valid: false },
+    }),
+  );
+  expect(() => requireComparableStressRun(output, true)).toThrow("comparison withheld");
 });
 
 it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns", () => {

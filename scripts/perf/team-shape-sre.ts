@@ -177,9 +177,11 @@ async function timedRequest(client: WsClient, method: string, params: unknown, t
       code:
         response.ok === true
           ? "OK"
-          : response.ok === false && error?.code === "FORBIDDEN"
-            ? "FORBIDDEN"
-            : "ERROR",
+          : response.ok !== false
+            ? "INVALID_RESPONSE"
+            : error?.code === "FORBIDDEN"
+              ? "FORBIDDEN"
+              : "ERROR",
       message:
         typeof error?.message === "string" && error.message.startsWith("missing scope:")
           ? "missing scope:"
@@ -202,9 +204,14 @@ type ConnectParams = Record<string, unknown> & { scopes?: string[] };
 async function connectClient(
   createClient: () => WsClient,
   connectParams: ConnectParams,
-): Promise<{ client: WsClient; scopes: string[] }> {
+  running: () => boolean,
+  observeScopes?: (scopes: string[]) => void,
+): Promise<WsClient> {
   const client = createClient();
   await client.waitOpen();
+  if (!running()) {
+    return client;
+  }
   const hello = await client.request("connect", connectParams, 60_000);
   if (!hello.ok) {
     client.close();
@@ -212,7 +219,8 @@ async function connectClient(
   }
   const auth = isRecord(hello.payload) && isRecord(hello.payload.auth) ? hello.payload.auth : {};
   const scopes = Array.isArray(auth.scopes) ? auth.scopes.map(String) : [];
-  return { client, scopes };
+  observeScopes?.(scopes);
+  return client;
 }
 
 export type SreFaultSummary = {
@@ -229,6 +237,8 @@ export type SreFaultSummary = {
     byMethod: Record<string, ReturnType<typeof summarize>>;
   };
   probes?: {
+    window: { start: number; end: number } | null;
+    coverage: Record<string, { first: number; last: number; longestGapMs: number }>;
     intervalMs: number;
     byMethod: Record<string, ReturnType<typeof summarize>>;
     /** Set when a probe misbehaved; the run is then not judged. */
@@ -297,6 +307,9 @@ export async function startSreFaultModes(params: {
   let invalidReason: string | undefined;
   let probeClient: WsClient | undefined;
   let probeFailure: string | undefined;
+  const probeStart = Promise.withResolvers<number>();
+  let probeStartAt: number | undefined;
+  const coverage: Record<string, { first: number; last: number; longestGapMs: number }> = {};
   const rootSamples: Array<{ elapsedMs: number; count: number | null }> = [];
   const readRoots = async (client: WsClient) => {
     const result = await timedRequest(client, "status", {}, 60_000);
@@ -318,7 +331,15 @@ export async function startSreFaultModes(params: {
   const recordProbe = (
     method: "health" | "chat.abort",
     result: Awaited<ReturnType<typeof timedRequest>>,
+    issuedAt: number,
   ) => {
+    const observed = coverage[method];
+    if (observed) {
+      observed.longestGapMs = Math.max(observed.longestGapMs, issuedAt - observed.last);
+      observed.last = issuedAt;
+    } else {
+      coverage[method] = { first: issuedAt, last: issuedAt, longestGapMs: 0 };
+    }
     const valid =
       result.ok &&
       (method === "chat.abort"
@@ -338,7 +359,7 @@ export async function startSreFaultModes(params: {
           ? "IDLE"
           : "OK";
     recordCall(probeStats.get(method)!, valid ? result.durationMs : null, code);
-    if (!valid) {
+    if (!valid && (result.ok || result.code === "INVALID_RESPONSE")) {
       probeFailure ??= `${method} probe: ${code}`;
       if (method === "chat.abort" && result.ok) {
         stopController.abort();
@@ -351,20 +372,28 @@ export async function startSreFaultModes(params: {
     for (const method of storm.methods) {
       stormStats.set(method, newStats());
     }
+    const observeScopes = (scopes: string[]) => {
+      if (running()) {
+        stormGrantedScopes = scopes;
+      }
+      if (scopes.includes("operator.read") || scopes.includes("operator.admin")) {
+        invalidReason ??= "unexpected connection privileges";
+        stopController.abort();
+      }
+    };
     // Connect in small batches: a connect burst is not the fault under test.
-    for (let index = 0; index < storm.connections; index += 8) {
+    for (let index = 0; index < storm.connections && running(); index += 8) {
       const batch = await Promise.all(
         Array.from({ length: Math.min(8, storm.connections - index) }, () =>
-          connectClient(params.createClient, { ...params.connectParams, scopes: storm.scopes }),
+          connectClient(
+            params.createClient,
+            { ...params.connectParams, scopes: storm.scopes },
+            running,
+            observeScopes,
+          ),
         ),
       );
-      for (const { client, scopes } of batch) {
-        clients.push(client);
-        stormGrantedScopes = scopes;
-        if (scopes.includes("operator.read") || scopes.includes("operator.admin")) {
-          invalidReason ??= "unexpected connection privileges";
-        }
-      }
+      clients.push(...batch);
     }
     clients.forEach((client, connectionIndex) => {
       for (const method of storm.methods) {
@@ -393,6 +422,7 @@ export async function startSreFaultModes(params: {
                   !result.message?.startsWith("missing scope:"))
               ) {
                 invalidReason = "unexpected response to a measured request";
+                stopController.abort();
               }
               if (running()) {
                 await pause(storm.intervalMs);
@@ -404,21 +434,22 @@ export async function startSreFaultModes(params: {
     });
   }
 
-  if (params.probes) {
+  if (params.probes && running()) {
     const probes = params.probes;
     for (const method of ["health", "chat.abort"]) {
       probeStats.set(method, newStats());
     }
-    probeClient = (await connectClient(params.createClient, params.connectParams)).client;
+    probeClient = await connectClient(params.createClient, params.connectParams, running);
     const client = probeClient;
     // Open root requests once a minute; the first sample is the in-load floor.
     observeLoop(
       "probe",
       (async () => {
+        const from = await probeStart.promise;
         while (running()) {
           const count = await readRoots(client);
           rootSamples.push({
-            elapsedMs: Date.now() - startedAtEpochMs,
+            elapsedMs: Date.now() - from,
             count: running() ? count : null,
           });
           if (running()) {
@@ -430,20 +461,23 @@ export async function startSreFaultModes(params: {
     observeLoop(
       "probe",
       (async () => {
+        await probeStart.promise;
         while (running()) {
+          const healthAt = Date.now();
           const health = await timedRequest(client, "health", {}, 60_000);
-          recordProbe("health", health);
+          recordProbe("health", health, healthAt);
           if (!running()) {
             break;
           }
           // An exact run id that matches no run: the Stop path runs, nothing is stopped.
+          const stopAt = Date.now();
           const stop = await timedRequest(
             client,
             "chat.abort",
             { sessionKey: probes.stopSessionKey, runId: "sre-probe-no-such-run" },
             60_000,
           );
-          recordProbe("chat.abort", stop);
+          recordProbe("chat.abort", stop, stopAt);
           if (running()) {
             await pause(probes.intervalMs);
           }
@@ -454,14 +488,23 @@ export async function startSreFaultModes(params: {
 
   let stoppedAtEpochMs = 0;
   return {
+    beginProbeWindow(start: number) {
+      if (probeStartAt !== undefined || stoppedAtEpochMs)
+        throw new Error("probe window already decided");
+      probeStartAt = start;
+      probeStart.resolve(start);
+    },
     /** Call at the end of the measured window: ends the storm and the probe loops. */
-    async stop(): Promise<void> {
-      stoppedAtEpochMs = Date.now();
+    async stop(end = Date.now()): Promise<void> {
+      stoppedAtEpochMs = end;
       stopController.abort();
-      for (const client of clients) {
-        client.close();
+      probeStart.resolve(end);
+      // Every issued request has a transport-owned deadline and no startup retries.
+      try {
+        await Promise.all(loops);
+      } finally {
+        for (const client of clients) client.close();
       }
-      await Promise.all(loops);
     },
     /**
      * Call after the workload and telemetry have stopped: waits `quiesceMs` with no
@@ -470,9 +513,11 @@ export async function startSreFaultModes(params: {
     async summarize(quiesceMs: number): Promise<SreFaultSummary> {
       let quiesce: { afterMs: number; count: number | null } | undefined;
       if (probeClient) {
-        await delay(quiesceMs);
-        const count = await readRoots(probeClient);
-        quiesce = { afterMs: quiesceMs, count };
+        if (!invalidReason && !probeFailure) {
+          await delay(quiesceMs);
+          const count = await readRoots(probeClient);
+          quiesce = { afterMs: quiesceMs, count };
+        }
         probeClient.close();
       }
       const windowSeconds = Math.max(1, (stoppedAtEpochMs - startedAtEpochMs) / 1000);
@@ -501,6 +546,9 @@ export async function startSreFaultModes(params: {
       }
       if (params.probes) {
         summary.probes = {
+          window:
+            probeStartAt === undefined ? null : { start: probeStartAt, end: stoppedAtEpochMs },
+          coverage,
           intervalMs: params.probes.intervalMs,
           byMethod: Object.fromEntries(
             [...probeStats].map(([method, stats]) => [method, summarize(stats)]),
@@ -527,6 +575,31 @@ function measuredLatency(entry: unknown, code: string) {
     return undefined;
   }
   return { p99Ms: entry.p99Ms, count: entry.count };
+}
+
+function failedProbeCodes(entry: unknown, successCode: string): string[] {
+  if (
+    !isRecord(entry) ||
+    !isCount(entry.count) ||
+    !isRecord(entry.codes) ||
+    (entry.codes[successCode] ?? 0) !== entry.count ||
+    (entry.count === 0 ? entry.p99Ms !== null : !nonnegativeNumber(entry.p99Ms))
+  ) {
+    return [];
+  }
+  const failures: string[] = [];
+  for (const [code, count] of Object.entries(entry.codes)) {
+    if (
+      !isCount(count) ||
+      (code !== successCode && !["RPC_ERROR", "RPC_TRANSPORT", "RPC_FORBIDDEN"].includes(code))
+    ) {
+      return [];
+    }
+    if (code !== successCode && count > 0) {
+      failures.push(code);
+    }
+  }
+  return failures;
 }
 
 function stormEvidenceProblem(storm: unknown): string | undefined {
@@ -640,21 +713,64 @@ export function usabilityMeasurementsForRun(
     }
   }
   const probes = summary?.data.probes;
+  const observedWindow = isRecord(probes) && isRecord(probes.window) ? probes.window : undefined;
+  const window = run.workloadWindow;
+  const bound =
+    window &&
+    isCount(window.start) &&
+    isCount(window.end) &&
+    window.end > window.start &&
+    observedWindow?.start === window.start &&
+    observedWindow.end === window.end;
+  if (!bound) problems.push("probe evidence does not match the workload window");
+  const spansWindow = (method: string) => {
+    if (
+      !bound ||
+      !isRecord(probes) ||
+      !isRecord(probes.coverage) ||
+      !isCount(probes.intervalMs) ||
+      !probes.intervalMs
+    )
+      return false;
+    const span = probes.coverage[method];
+    // Allow one missed probe interval; a cluster of early readings is not a full-window sample.
+    const gap = Math.min(2 * probes.intervalMs, Math.max(1, (window.end - window.start) / 2));
+    return (
+      isRecord(span) &&
+      isCount(span.first) &&
+      isCount(span.last) &&
+      span.first >= window.start &&
+      span.last >= span.first &&
+      span.last <= window.end &&
+      span.first - window.start <= gap &&
+      window.end - span.last <= gap &&
+      isCount(span.longestGapMs) &&
+      span.longestGapMs <= gap
+    );
+  };
   const probeMethods: Record<string, unknown> =
     isRecord(probes) && isRecord(probes.byMethod) ? probes.byMethod : {};
-  const health = measuredLatency(probeMethods.health, "OK");
-  const stop = measuredLatency(probeMethods["chat.abort"], "IDLE");
-  if (isRecord(probes) && probes.failure !== undefined) {
+  const health = spansWindow("health") ? measuredLatency(probeMethods.health, "OK") : undefined;
+  const stop = spansWindow("chat.abort")
+    ? measuredLatency(probeMethods["chat.abort"], "IDLE")
+    : undefined;
+  const healthErrors = failedProbeCodes(probeMethods.health, "OK");
+  const stopErrors = failedProbeCodes(probeMethods["chat.abort"], "IDLE");
+  if (
+    isRecord(probes) &&
+    probes.failure !== undefined &&
+    !healthErrors.some((code) => probes.failure === `health probe: ${code}`) &&
+    !stopErrors.some((code) => probes.failure === `chat.abort probe: ${code}`)
+  ) {
     problems.push("probe reported a failure");
   }
-  if (!health || !stop) {
-    problems.push("missing or unsuccessful health or idle Stop evidence");
+  if ((!health && !healthErrors.length) || (!stop && !stopErrors.length)) {
+    problems.push("missing or malformed health or idle Stop evidence");
   }
   const rootRequests =
-    summary && isRecord(probes) ? measuredRoots(probes.rootRequests, summary.windowMs) : undefined;
-  if (!rootRequests) {
-    problems.push("open root requests not measured");
-  }
+    bound && isRecord(probes)
+      ? measuredRoots(probes.rootRequests, window.end - window.start)
+      : undefined;
 
   const chatSend = run.rpc?.["chat.send"];
   const loopP99 = run.metrics?.eventLoopP99Ms;
@@ -675,7 +791,9 @@ export function usabilityMeasurementsForRun(
     chatSend: chatLatency,
     eventLoop,
     health,
+    ...(healthErrors.length ? { healthUnavailable: true } : {}),
     stop,
+    ...(stopErrors.length ? { stopUnavailable: true } : {}),
     rootRequests,
   };
 }

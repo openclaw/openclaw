@@ -6890,6 +6890,7 @@ try {
         })
       : undefined;
   const measurementStartedAt = Date.now();
+  sreFaults?.beginProbeWindow(measurementStartedAt);
   const wholeSoakCpuBefore = soakScenario ? await readGatewayCpuUsage(gateway) : undefined;
   const measuredGateway = gateway;
   const wholeChatDiagnosticsEnabled =
@@ -8153,7 +8154,8 @@ try {
   if (soakScenario && soakRounds !== undefined) {
     await delay(Math.max(0, durationMs - (Date.now() - measurementStartedAt)));
   }
-  const pendingSreStop = sreFaults?.stop();
+  const workloadCutoffAt = Date.now();
+  const pendingSreStop = sreFaults?.stop(workloadCutoffAt);
   const wholeSoakResourcesAfter =
     soakScenario || values["turn-start-phases"]
       ? await readGatewayResources(gateway, { includeWorkers: true })
@@ -8864,6 +8866,7 @@ try {
     streamStartAllocations: values["stream-start-allocations"],
     activeWorkDiagnostics: values["active-work-diagnostics"],
     measurementStartedAt,
+    workloadCutoffAt,
     measurementEndedAt,
     ...(env.OPENCLAW_PERF_MEDIA_IO || env.OPENCLAW_PERF_FSYNC_DELAY_MS
       ? {

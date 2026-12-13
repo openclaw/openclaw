@@ -23,37 +23,73 @@ export function parseStressSpawnReceipt(text: string) {
   return { runId: accepted.runId, childSessionKey: accepted.childSessionKey };
 }
 
-// Trust only a body-bearing observation. Missing or ambiguous projections keep strict parity.
-function isOptionalToolBody(event: string, payload: Record<string, unknown>) {
-  const message = payload.message;
-  if (
-    event !== "session.message" ||
-    typeof payload.messageId !== "string" ||
-    !isRecord(payload.session) ||
-    payload.session.incognito === true ||
-    !(payload.hasActiveRun === true || payload.session.hasActiveRun === true) ||
-    typeof payload.sessionKey !== "string" ||
-    payload.sessionKey.includes(":cron:") ||
-    !isRecord(message)
-  ) {
-    return false;
-  }
-  const receipt =
-    message.role === "toolResult"
-      ? message
-      : message.customType === "openclaw.nested-tool.v1"
-        ? message.details
-        : undefined;
+function hasBodyContent(value: unknown) {
   return (
-    isRecord(receipt) &&
+    typeof value === "string" ||
+    (Array.isArray(value) &&
+      (value.length === 0 ||
+        value.some(
+          (block: unknown) =>
+            isRecord(block) &&
+            typeof block.type === "string" &&
+            (block.type !== "text" || typeof block.text === "string"),
+        )))
+  );
+}
+
+function nestedToolBody(message: Record<string, unknown>) {
+  const details = message.details;
+  if (isRecord(details) && isRecord(details.result) && hasBodyContent(details.result.content)) {
+    return details;
+  }
+  if (Array.isArray(message.content)) {
+    return message.content.find(
+      (block: unknown): block is Record<string, unknown> =>
+        isRecord(block) && block.type === "toolResult" && hasBodyContent(block.content),
+    );
+  }
+  return undefined;
+}
+
+function messageBody(payload: Record<string, unknown>): "missing" | "required" | "optional" {
+  const message = payload.message;
+  if (!isRecord(message)) {
+    return "missing";
+  }
+  const nested = message.role === "custom" && message.customType === "openclaw.nested-tool.v1";
+  if (message.role !== "toolResult" && !nested) {
+    return (message.role === "assistant" ||
+      message.role === "user" ||
+      message.role === "custom" ||
+      message.role === "system" ||
+      message.role === "tool") &&
+      (hasBodyContent(message.content) || typeof message.text === "string")
+      ? "required"
+      : "missing";
+  }
+  const receipt = nested ? nestedToolBody(message) : hasBodyContent(message.content) && message;
+  if (!receipt) {
+    return "missing";
+  }
+  return typeof payload.messageId === "string" &&
+    isRecord(payload.session) &&
+    payload.session.incognito !== true &&
+    (payload.hasActiveRun === true || payload.session.hasActiveRun === true) &&
+    typeof payload.sessionKey === "string" &&
+    !payload.sessionKey.includes(":cron:") &&
     typeof receipt.toolName === "string" &&
+    receipt.toolName.length > 0 &&
     receipt.toolName !== "agents_wait" &&
     receipt.toolName !== "sessions_spawn" &&
     receipt.isError === false &&
     !receipt.subagentCompletions &&
-    !receipt.subagentCollectionErrors
-  );
+    !receipt.subagentCollectionErrors &&
+    !message.subagentCompletions &&
+    !message.subagentCollectionErrors
+    ? "optional"
+    : "required";
 }
+
 export function createTeamStressFanoutReceipts(
   clientCount: number,
   injectionKeys: string[],
@@ -127,15 +163,14 @@ export function createTeamStressFanoutReceipts(
           payload.ts,
         ]);
         record(receipts, identity, client);
-        if (
-          event === "session.message" &&
-          options.requiresBody?.(client, sessionKey) &&
-          !isRecord(payload.message)
-        ) {
-          missingRequiredBody.add(sessionKey);
-        }
-        if (options.optionalRosterClient && isOptionalToolBody(event, payload)) {
-          record(optionalToolBodies, identity, client);
+        if (event === "session.message" && (options.requiresBody || options.optionalRosterClient)) {
+          const body = messageBody(payload);
+          if (body === "missing" && options.requiresBody?.(client, sessionKey)) {
+            missingRequiredBody.add(sessionKey);
+          }
+          if (body === "optional" && options.optionalRosterClient) {
+            record(optionalToolBodies, identity, client);
+          }
         }
       }
       if (
@@ -179,15 +214,23 @@ export function createTeamStressFanoutReceipts(
           const required = counts.findIndex(
             (_, client) => !options.optionalRosterClient?.(client, key),
           );
-          const witness = Math.max(0, required);
-          const expected = counts[witness]!;
-          const optional = required < 0 ? 0 : (optionalToolBodies.get(identity)?.[witness] ?? 0);
+          const optional = optionalToolBodies.get(identity);
+          if (required < 0 && optional && optional.every((count) => count <= 1)) {
+            const strict = counts[0]! - optional[0]!;
+            if (counts.every((count, client) => count - optional[client]! === strict)) {
+              continue;
+            }
+          }
+          const expected = counts[Math.max(0, required)]!;
+          const allowance = required < 0 ? 0 : (optional?.[required] ?? 0);
           if (
             !expected ||
             counts.some(
               (count, client) =>
                 count > expected ||
-                count < expected - (options.optionalRosterClient?.(client, key) ? optional : 0),
+                (count < expected &&
+                  (!options.optionalRosterClient?.(client, key) ||
+                    expected - count > allowance - (optional?.[client] ?? 0))),
             )
           ) {
             throw new Error(`incomplete foreground fanout ${identity}: ${JSON.stringify(counts)}`);
