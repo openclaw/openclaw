@@ -144,7 +144,13 @@ export function selectCronRunHistoryPage(
         (!jobId || record.jobId === jobId) && cronRunRecordStoreKey(record) === options.storeKey,
     )
     .filter((record) => !agentId || record.agentId === agentId)
-    .map((record) => ({ record, entry: cronRunRecordToRunLogEntry(record) }))
+    .map((record) => {
+      const entry = cronRunRecordToRunLogEntry(record);
+      if (entry?.delivered === true && entry.deliveryStatus === undefined) {
+        entry.deliveryStatus = "delivered";
+      }
+      return { record, entry };
+    })
     .filter((row): row is { record: CronRunRecord; entry: CronRunLogEntry } => row.entry !== null);
   if (runId) {
     const exact = rows.filter(({ entry }) => entry.runId === runId);
@@ -159,9 +165,7 @@ export function selectCronRunHistoryPage(
       if (statuses && (!entry.status || !statuses.includes(entry.status))) {
         return false;
       }
-      const deliveryStatus =
-        entry.deliveryStatus ?? (entry.delivered === true ? "delivered" : "not-requested");
-      if (deliveryStatuses && !deliveryStatuses.includes(deliveryStatus)) {
+      if (deliveryStatuses && !deliveryStatuses.includes(entry.deliveryStatus ?? "not-requested")) {
         return false;
       }
       return (

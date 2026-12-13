@@ -285,6 +285,7 @@ it("includes legacy delivery confirmations before paging cron history", () =>
       { runId: "legacy", delivered: true },
       { runId: "current", deliveryStatus: "delivered" },
       { runId: "local", deliveryStatus: "not-requested" },
+      { runId: "explicit", delivered: true, deliveryStatus: "unknown" },
     ];
     for (const [i, entry] of entries.entries()) {
       recordCronRunInDatabase(db, {
@@ -302,6 +303,10 @@ it("includes legacy delivery confirmations before paging cron history", () =>
     });
     expect(page.total).toBe(2);
     expect(runIds(page.entries)).toEqual(["legacy"]);
+    expect(page.entries[0]?.deliveryStatus).toBe("delivered");
+    const unknown = projectCronRunHistoryPage(records, { storeKey, deliveryStatus: "unknown" });
+    expect(runIds(unknown.entries)).toEqual(["explicit"]);
+    expect(unknown.entries[0]?.deliveryStatus).toBe("unknown");
     const local = projectCronRunHistoryPage(records, { storeKey, deliveryStatus: "not-requested" });
     expect(runIds(local.entries)).toEqual(["local"]);
   }));
