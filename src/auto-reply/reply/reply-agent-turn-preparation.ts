@@ -39,6 +39,7 @@ import {
 } from "./goal-continuation.js";
 import { prepareGroupParticipation } from "./group-participation.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
+import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
 import {
   admitFollowupRunLifecycle,
@@ -345,7 +346,12 @@ export async function prepareReplyAgentTurn<TConfigured>(
       const message = lifecycle?.queuedMessage;
       const outputs = queuedSource?.queuedMessageMedia;
       const render = (body: string) =>
-        outputs?.length ? formatMediaUnderstandingBody({ body, outputs }) : body;
+        normalizeInboundTextNewlines(
+          outputs?.length ? formatMediaUnderstandingBody({ body, outputs }) : body,
+        );
+      const transcript = queuedSource?.transcriptPrompt;
+      const preparedTranscript =
+        message && transcript ? normalizeInboundTextNewlines(transcript) : transcript;
       const original = message?.original && render(message.original);
       const sourceBody = queuedSource?.summaryLine ?? original;
       const promptOffset =
@@ -359,8 +365,8 @@ export async function prepareReplyAgentTurn<TConfigured>(
         original &&
         sourceBody?.startsWith(original) &&
         queuedSource.prompt.endsWith(sourceBody) &&
-        (queuedSource.transcriptPrompt === undefined ||
-          queuedSource.transcriptPrompt.startsWith(
+        (preparedTranscript === undefined ||
+          preparedTranscript.startsWith(
             queuedSource.prompt.slice(0, promptOffset + original.length),
           )) &&
         !recorder?.hasPersisted() &&
@@ -397,9 +403,9 @@ export async function prepareReplyAgentTurn<TConfigured>(
             summaryLine: update(sourceBody, 0),
             prompt: update(queuedSource.prompt, promptOffset),
             transcriptPrompt:
-              queuedSource.transcriptPrompt === undefined
+              preparedTranscript === undefined
                 ? undefined
-                : update(queuedSource.transcriptPrompt, promptOffset),
+                : update(preparedTranscript, promptOffset),
           };
           recorder?.replaceTextBeforePersistence?.(edited.transcriptPrompt ?? edited.prompt);
           Object.assign(queuedSource, edited);

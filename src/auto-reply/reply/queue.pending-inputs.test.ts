@@ -316,14 +316,14 @@ describe("followup queue durable input consumption", () => {
         kind: "audio.transcription" as const,
         attachmentIndex: 0,
         provider: "fixture",
-        text: "Audio",
+        text: "Audio\r\nline 2",
       },
     ];
     const file = "\n\n<file>Audio</file>";
     const body = formatMediaUnderstandingBody({ body: "Audio", outputs }) + file;
     const transcriptPrompt = `[attachment: Audio]\n${body}`;
     const caption = latest ? `User text:\n${latest}\n` : "";
-    const expected = `[attachment: Audio]\n[Audio]\n${caption}Transcript:\nAudio${file}`;
+    const expected = `[attachment: Audio]\n[Audio]\n${caption}Transcript:\nAudio\nline 2${file}`;
     const marker = "\n\n[Image not processed]";
     const recorder = createUserTurnTranscriptRecorder({
       input: { text: transcriptPrompt, idempotencyKey: "edit:user" },
@@ -335,9 +335,9 @@ describe("followup queue durable input consumption", () => {
     const read = vi.fn(async () => latest);
     const run = createQueueTestRun(
       {
-        prompt: transcriptPrompt + marker,
+        prompt: transcriptPrompt.replaceAll("\r\n", "\n") + marker,
         transcriptPrompt,
-        summaryLine: body + marker,
+        summaryLine: body.replaceAll("\r\n", "\n") + marker,
         queuedMessageMedia: outputs,
         messageId: "edit",
         userTurnTranscriptRecorder: recorder,
