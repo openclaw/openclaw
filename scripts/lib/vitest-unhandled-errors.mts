@@ -35,8 +35,6 @@ export function createVitestUnhandledErrorDetector() {
   let errorFirstLine: string | undefined;
   let origin: string | undefined;
 
-  // The output forwarder owns framing separately for each stream, including EOF tails.
-  // Buffering again would join an unterminated stdout tail to a later stderr line.
   const observeLine = (rawLine: string) => {
     const line = stripVitestAnsi(rawLine).trim();
     if (!sawUnhandledBanner) {
