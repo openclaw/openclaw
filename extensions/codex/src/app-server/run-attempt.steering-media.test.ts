@@ -547,7 +547,7 @@ describe("Codex active-run steering media", () => {
       fixture.options.media = [];
       const note = "Attachments are available in /remote/workspace/.inputs/steered-turn.";
       const context = "x".repeat(
-        CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - fixture.message.content.length - 2,
+        CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - fixture.message.content.length - note.length - 4,
       );
       const prepare = vi.fn<NonNullable<AgentWorkspaceAccess["prepareTurnAttachments"]>>(
         async (_turn, assertCurrent) => {
@@ -573,6 +573,9 @@ describe("Codex active-run steering media", () => {
           await vi.waitFor(() => expect(accepted).toHaveBeenCalledExactlyOnceWith(true), fastWait);
           const steer = harness.requests.find((entry) => entry.method === "turn/steer")
             ?.params as SteerRequest;
+          const input = steer.input[0];
+          const text = input?.type === "text" ? input.text : "";
+          expect(text.length).toBe(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS);
           expect(steer.input).toEqual([
             {
               type: "text",
