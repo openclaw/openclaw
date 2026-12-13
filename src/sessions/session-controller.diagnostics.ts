@@ -8,7 +8,6 @@ export {
   logSessionControllerPhase,
 } from "./session-controller.lifecycle-diagnostics.js";
 
-/** Captures the selector's current blockers once per source claim transition. */
 export function logSessionControllerSourceClaim(
   input: SessionControllerInput,
   status: "waiting" | "selected" | "failed",

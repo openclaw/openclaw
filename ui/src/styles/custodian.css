@@ -356,6 +356,11 @@ openclaw-custodian-page {
   margin: 4px 16px 14px 46px;
 }
 
+.custodian__option-card .option-card__choice-copy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .custodian__wizard-step {
   display: grid;
   gap: 12px;

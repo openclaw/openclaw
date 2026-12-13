@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
+import { ShellLayoutOwner } from "../../app/shell-layout-owner.ts";
+import { ShellLayoutProvider } from "../../app/shell-layout-traits-solid.tsx";
 import type { ConfirmDialogOptions } from "../../components/confirm-dialog.ts";
 import type { PortalPanelToggleDetail } from "../../components/panel-toggle-contract.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
@@ -26,8 +28,7 @@ vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog }));
 // mock-isolation: Drive reachability results without issuing network probes from page fixtures.
 vi.mock("./portal-reachability.ts", () => ({ probePortalReachable }));
 import { restorePropertyDescriptor } from "../../test-helpers/property-descriptor.ts";
-import "./portals-page.tsx";
-import type { PortalsPageProps } from "./portals-page.tsx";
+import { PortalsPage, type PortalsPageProps } from "./portals-page.tsx";
 import { portalsRouteSearch, readPortalsRoute } from "./portals-route-search.ts";
 const portal = {
   id: "p3000",
@@ -278,6 +279,22 @@ it.each(["client", "account", "recovery"] as const)("reconnect vs new %s", async
   });
   await waitForTitle(page, identity === "client" ? "Seeded app" : "Replacement app");
   expect(frameOf(page)).not.toBe(frame);
+});
+it("keeps an explicit portal address and its preview together when the Gateway client changes", async () => {
+  const second = { ...portal, id: "p4000", title: "Second app" };
+  const portals = [portal, second];
+  const source = createContext(["portal.list"], async () => ({ portals }));
+  const { page } = await mountPage(source.context, undefined, undefined, {
+    routePortalId: second.id,
+    expanded: false,
+  });
+  await waitForTitle(page, second.title);
+  const replacement = createDeferred<Protocol.PortalListResult>();
+  source.updateSnapshot({ client: createTestGatewayClient(() => replacement.promise) });
+  await waitForSolid(() => expect(frameOf(page)).toBeNull());
+  replacement.resolve({ portals });
+  await waitForTitle(page, second.title);
+  expect(source.replace).not.toHaveBeenCalled();
 });
 it("shows the loading notice for a new portal target while reconnecting", async () => {
   const other = { ...portal, id: "other", title: "Other application" };
@@ -982,6 +999,35 @@ describe("expanded view", () => {
     await waitForRequest(source, "portal.open", { port: other.port });
     await waitForTitle(page, other.title);
     expectText(page).not.toContain("Other app is closed");
+  });
+
+  it("keeps a closed permanent portal's header aligned with its view beside the sidebar", async () => {
+    const closed = { name: "notes", title: other.title, port: other.port };
+    const source = createContext(["portal.list", "portal.open"], async () => ({
+      portals: [portal],
+      closedPermanent: [closed],
+    }));
+    const application = createSolidApplicationContextProvider(source.context);
+    const layout = {
+      owner: new ShellLayoutOwner(),
+      host: document.body,
+      sidebarAlongsidePage: true,
+    };
+    const { container } = mountSolid(
+      () => (
+        <ShellLayoutProvider value={layout}>
+          <PortalsPage presented routePortalId={closed.name} />
+        </ShellLayoutProvider>
+      ),
+      { wrapper: application.wrapper },
+    );
+    await waitForSolid(() => {
+      expect(container.textContent).toContain(`${closed.title} is closed`);
+      expect(container.querySelector(".hub-page-header--wide h1")?.textContent).toBe(closed.title);
+      expect(container.querySelector(".hub-page-header--wide .page-subtitle")?.textContent).toBe(
+        `Port ${closed.port}`,
+      );
+    });
   });
 
   it("reads deep links", () => {

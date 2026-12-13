@@ -438,12 +438,15 @@ function resolveFailoverClassificationFromErrorInternal(
       ...normalizeErrorSignal(err, providerHint),
       message: err.rawError ?? err.message,
     });
-    if (classification?.kind === "reason" && classification.sameModelRetry === false) {
-      return { kind: "reason", reason: err.reason, sameModelRetry: false };
-    }
     return {
       kind: "reason",
       reason: err.reason,
+      ...(classification?.kind === "reason"
+        ? {
+            sameModelRetry: classification.sameModelRetry,
+            retryDelaysMs: classification.retryDelaysMs,
+          }
+        : {}),
     };
   }
   const signal = normalizeErrorSignal(err, providerHint);

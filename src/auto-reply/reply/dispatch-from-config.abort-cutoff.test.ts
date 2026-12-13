@@ -40,8 +40,6 @@ it.each([
     CommandBody: "queued input",
     ...message,
   });
-  // Exercise the production inline owner with dispatch's actual options/state,
-  // then let the real finalizer decide whether a fallback is owed.
   const result = await dispatch.dispatchReplyFromConfig({
     ctx,
     cfg: emptyConfig,

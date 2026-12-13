@@ -144,8 +144,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       : isInternalPromptChannel && opts?.sourceReplyDeliveryMode === undefined
         ? "automatic"
         : opts?.sourceReplyDeliveryMode;
-  // Internal follow-ups retain session delivery policy in CLI binding facts;
-  // their per-turn delivery mode must not rotate a reusable CLI session.
   const isSyntheticTurn = isSyntheticSourceReplyTurn({
     inputProvenance: promptSessionCtx.InputProvenance,
     scheduledAutomation: opts?.scheduledAutomation !== undefined,
@@ -227,8 +225,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       group: isGroupChat ? { activation: conversation.activation, defaultActivation } : undefined,
       participationEligible: Boolean(groupParticipation),
     });
-  // CLI bindings retain their ordinary creation-time prompt; the selected turn
-  // component is projected separately after participation has been assessed.
   const sessionPromptMode = sessionPromptSourceReplyDeliveryMode ?? "automatic";
   const sessionStableConversationContext = sourceConversationContextByMode[sessionPromptMode];
   const replyOperationRunState = resolveReplyOperationRunState(opts);
@@ -258,8 +254,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     groupSystemPrompt,
     execOverridePromptHint,
   ].filter(Boolean);
-  // Metadata, conversation guidance and exec state vary per turn; configured policy does not.
-  // CLI binding facts keep the exec hint, so CLI session reuse is unchanged.
   const turnContextText = [
     inboundMetaPrompt,
     sessionStableConversationContext,
@@ -406,7 +400,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     shouldApplyStartupContext({ cfg, action: startupAction })
       ? await buildSessionStartupContextPrelude({ workspaceDir, cfg })
       : null;
-  // Directive routing already owns stripping and authorization; prepared text is final.
   const baseBodyFinal = isBareSessionReset ? (bareResetPromptState?.prompt ?? "") : baseBody;
   const hasUserBody =
     baseBodyFinal.trim().length > 0 ||
@@ -415,9 +408,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     hasCurrentReplyTargetContext;
   const hasMediaAttachment = hasInboundMedia(sessionCtx) || (opts?.images?.length ?? 0) > 0;
   if (!hasUserBody && !hasMediaAttachment) {
-    // Skip onReplyStart when typing is suppressed (e.g. sendPolicy deny) —
-    // otherwise channels that wire onReplyStart to typing indicators leak
-    // visible signals even though outbound delivery is suppressed.
     if (!suppressTyping) {
       await typing.onReplyStart();
     }
@@ -456,7 +446,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
         incognito: inboundContextSessionEntry?.incognito,
       })
     : () => false;
-  // Current human context reaches all harnesses without changing the stable system/tool prefix.
   const attributionPrompt = () => {
     const prompt = buildPrAttributionPrompt(
       Boolean(requester?.isCurrent()) &&
@@ -465,7 +454,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     );
     return prompt ? `${markInboundContextLabel("PR attribution:")}\n${prompt}` : "";
   };
-  // Synthetic turns retain routing facts without inventing user-role inbound context.
   const buildInboundContextState = () => {
     const context = isInternalEvent
       ? undefined
@@ -512,9 +500,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           context.MediaUnderstanding?.some((output) => output.kind === "audio.transcription") &&
           baseBodyFinal === context.agentText,
       );
-    // Command text intentionally excludes machine transcripts. Prefer the
-    // enriched body only when this event owns an audio output and the body is
-    // still one of its canonical agent-text projections.
     return (
       (hasCompletedAudioBody ? baseBodyFinal : undefined) ??
       normalizeOptionalString(ctx.commandText) ??
@@ -538,9 +523,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     replyExpectation: terminalReplyExpectation,
   });
 
-  // The current event itself is the user turn body; the context block carries
-  // only the marker, the room backlog, and the reply-policy directive so no
-  // fact is stated twice in one request.
   function buildRoomEventContext(roomContext: string): string {
     const roomContextBlock = roomContext.trim() ? `Room context:\n${roomContext.trim()}` : "";
     return [ROOM_EVENT_PROMPT, roomContextBlock, deliveryDirective].filter(Boolean).join("\n\n");
@@ -584,9 +566,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           .filter(Boolean)
           .join("\n\n")
       : baseBodyFinal;
-    // Room-event turns and their transcript rows share one attributed chat line
-    // so the active turn replays byte-identically as history; the room-event
-    // marker and directive stay current-turn context only.
     const roomEventBody = isRoomEvent ? resolveRoomEventTranscriptBody() : undefined;
     const effectiveBaseBody =
       roomEventBody ?? (hasUserBody ? resetModelBody : MEDIA_ONLY_USER_TEXT);
@@ -648,11 +627,10 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     prefixedBody?: string;
     threadContextNote?: string;
     systemEventBlocks?: string[];
-    /** Facts whose model-facing projection is already present in the supplied body. */
     media?: readonly MediaFact[];
   }) => {
     const base = buildReplyPromptEnvelopeBase();
-    const generatedMedia = buildInboundMediaNoteProjection(ctx);
+    const generatedMedia = buildInboundMediaNoteProjection(ctx, params.unavailableMediaIndexes);
     const mediaNote = generatedMedia.text;
     const media = [...generatedMedia.media, ...normalizeMediaFacts(additions.media)];
     const prependMediaNote = (body: string): string =>

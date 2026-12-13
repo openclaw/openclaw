@@ -480,7 +480,6 @@ it("an initial validator finishing after pending cancellation cannot enter the w
     barrier.release();
     expect(await pending).toBe(reason);
     await interruption.released;
-    // Cancellation retains validator custody without acquiring identity protection.
     await mutate({ ...owner, run: async () => {} });
     expect(writer).not.toHaveBeenCalled();
     expect(released).not.toHaveBeenCalled();

@@ -1,5 +1,7 @@
 // Defers scheduler startup until cron is touched by runtime or API handlers.
+import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { DEFAULT_CRON_ENABLED } from "../config/cron-limits.js";
+import { readRuntimeConfig } from "../config/runtime-snapshot.js";
 import {
   getGatewayServiceInstallation,
   withGatewayServiceInstallation,
@@ -211,9 +213,7 @@ export function createLazyGatewayCronState(
       return await runWithInstallation(() => current.cron.readScratch(id, options));
     },
     writeScratch: bindCron((state) => state.cron.writeScratch.bind(state.cron)),
-    getDefaultAgentId() {
-      return loaded?.cron.getDefaultAgentId();
-    },
+    getDefaultAgentId: () => tryResolveAmbientOwnerAgentId(readRuntimeConfig()),
     async prepareWake() {
       await load();
     },

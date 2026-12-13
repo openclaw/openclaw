@@ -36,7 +36,6 @@ export function selectManualCompactTranscriptLines<Snapshot>(
       (line) => readBackgroundResultPlacement(safeParseJsonRecord(line))?.resultEntryIds ?? [],
     ),
   );
-  // Retained placements still own payloads accepted before the tail window.
   const dependencies: string[] = [];
   if (dependencyIds.size > 0) {
     let index = 0;
@@ -103,8 +102,6 @@ function normalizeManualCompactTranscriptLines(
         );
       }
       if (typeof targetId === "string" && targetId.trim() && !retainedIds.has(targetId)) {
-        // The selected branch fell outside the retained window. Select an
-        // empty root instead of accidentally activating abandoned or side rows.
         next = { ...next, targetId: null, appendParentId: null };
       } else if (
         validTargetId &&
@@ -120,8 +117,6 @@ function normalizeManualCompactTranscriptLines(
         const tree = scanSessionTranscriptTree([...normalizedRecords, next]);
         const branchPath = selectSessionTranscriptTreePathNodes(tree, next.id);
         if (!branchPath.some((node) => node.id === firstKeptEntryId)) {
-          // Replay starts at the earliest retained entry on this compaction's
-          // normalized branch, never at an abandoned row earlier in file order.
           next = { ...next, firstKeptEntryId: branchPath[0]?.id ?? next.id };
         }
       }

@@ -88,8 +88,7 @@ function copyUiFixture(root: string, extra: string[] = []): void {
   fs.symlinkSync(procSafeRoot, path.join(nativeModules, "proc-safe"), "junction");
   writeFiles(root, {
     "package.json": '{"type":"module"}\n',
-    "scripts/generate-control-ui-validators.mts":
-      'if (process.argv.at(-1) !== "--check") throw new Error("expected validator freshness check");\n',
+    "scripts/prepare-protocol-validators.mjs": "export {};\n",
   });
   fs.mkdirSync(path.join(root, ".git"));
   for (const name of ["tsx", "@openclaw/fs-safe"]) {
@@ -568,7 +567,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     expect(await run()).toContain("reused content cache");
     const output = path.join(root, "dist/control-ui/index.html");
     const published = fs.readFileSync(output, "utf8");
-    writeFiles(root, { "scripts/generate-control-ui-validators.mts": "process.exitCode = 23;\n" });
+    writeFiles(root, { "scripts/prepare-protocol-validators.mjs": "process.exitCode = 23;\n" });
     const refused = await run(23);
     expect(refused).not.toContain("fixture-bundler-ran");
     expect(refused).not.toContain("reused content cache");

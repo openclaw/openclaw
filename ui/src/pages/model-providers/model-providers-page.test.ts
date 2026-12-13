@@ -495,8 +495,8 @@ describe("ModelProvidersPage agent scope", () => {
 
   it.each([
     ["billing", "Check the provider’s billing or quota"],
-    ["auth", "Enter a different one."],
-  ] as const)("keeps saved-key recovery specific to %s", async (status, guidance) => {
+    ["auth", "The provider didn’t accept this key. Enter a different one."],
+  ] as const)("keeps saved-key feedback specific to %s", async (status, feedback) => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);
     await waitForProviders(page);
@@ -516,7 +516,7 @@ describe("ModelProvidersPage agent scope", () => {
     await saveKey(page, "synthetic-replacement");
     await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("error"));
     const message = page.view.props.messages.openai?.text;
-    expect(message).toContain(guidance);
+    expect(message).toContain(feedback);
     expect(page.view.props.probeResults.openai?.status).toBe(status);
     if (status === "billing") {
       expect(message).toContain("API key saved");
@@ -526,7 +526,7 @@ describe("ModelProvidersPage agent scope", () => {
       const row = await expandProvider(page, "openai");
       expect(
         row.querySelector(".model-providers__inline-form")?.nextElementSibling?.textContent,
-      ).toContain(guidance);
+      ).toBe(feedback);
       expect(row.textContent).not.toMatch(/Authentication failed|Provider diagnostic/u);
       expect(row.querySelector(".model-providers__probe")).toBeNull();
     }
@@ -563,6 +563,52 @@ describe("ModelProvidersPage agent scope", () => {
     );
     expect(row.textContent).toContain("API key saved, but the check didn’t finish. " + label);
   });
+
+  it.each([
+    ["saved", "openai:plan", false],
+    ["inherited", "openai:plan", false],
+    ["config", "openai:plan", true],
+    ["saved", "openai:key", true],
+    ["saved", undefined, true],
+  ] as const)(
+    "uses fresh status after saving a key (source %s, effective account %s)",
+    async (source, effectiveId, tested) => {
+      const { context, request } = createHarness("main");
+      const page = appendPage(context);
+      await waitForProviders(page);
+      const original = request.getMockImplementation()!;
+      const profileId = "openai:key";
+      request.mockImplementation(async (method) => {
+        if (method === "models.authSetApiKey") {
+          return { provider: "openai", profileId };
+        }
+        if (method === "models.authStatus") {
+          return createAuthStatus([
+            {
+              profiles: [
+                { profileId: "openai:plan", type: "oauth", status: "ok" },
+                { profileId, type: "api_key", status: "static", displayName: "Work key", source },
+              ],
+              profileOrder: ["openai:plan"],
+              effectiveProfileOrder: effectiveId ? [effectiveId] : undefined,
+            },
+          ]);
+        }
+        return original(method);
+      });
+      await saveKey(page, "synthetic-replacement");
+      await waitForSolid(() => expect(page.view.props.messages.openai).toBeDefined());
+      const row = await expandProvider(page, "openai");
+      await waitForSolid(() =>
+        expect(row.querySelector(tested ? ".callout.success" : ".callout.info")?.textContent).toBe(
+          tested
+            ? "API key saved and verified."
+            : "Work key is saved but hasn’t been tested. OpenClaw won’t use it automatically. Learn more about including this key in Account priority",
+        ),
+      );
+      expect(requestCount(request, "models.probe")).toBe(tested ? 1 : 0);
+    },
+  );
 
   it("keeps saved-key warnings after providers failure", async () => {
     const { context, runtimeConfig, request } = createHarness("main");

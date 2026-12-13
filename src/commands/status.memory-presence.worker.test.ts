@@ -50,7 +50,6 @@ async function observeWorkerPools() {
   if (!location) {
     throw new Error("Memory status artifact was not resolved");
   }
-  // The public artifact uses its native module graph, outside Vitest's module cache.
   const facadeUrl = new URL("../plugin-sdk/facade-loader.ts", import.meta.url).href;
   const loader = getCachedPluginModuleLoader({
     modulePath: location.modulePath,
@@ -155,7 +154,6 @@ it.each(["populated", "empty", "unrelated", "missing", "unavailable"] as const)(
     const before = kind === "missing" ? undefined : fs.readFileSync(databasePath);
     mocks.resolveMemorySearchConfig.mockReturnValue({ store: { databasePath } });
     if (kind === "unavailable") {
-      // Exercise dispatch rejection without creating a failed native worker.
       poolRun.rejectNextInspection(new Error("Synthetic inspection unavailable"));
     }
     const nativeCalls = [

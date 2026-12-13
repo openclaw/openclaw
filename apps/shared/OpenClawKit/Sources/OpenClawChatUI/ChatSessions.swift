@@ -604,6 +604,14 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var participantCount: Int?
     public var visibility: SessionVisibility?
     public var sharingRole: SessionSharingRole?
+    public var invitedAccess: OpenClawChatSessionAccess?
+
+    var usesSuggestionComposer: Bool {
+        guard self.sharingRole == .member || self.sharingRole == .viewer else { return false }
+        if let invitedAccess { return invitedAccess == .suggest }
+        return self.sharingRole == .viewer && self.visibility == .suggest
+    }
+
     public var hiddenFromInvolvingMe: Bool?
     public var incognito: Bool?
     public var archivedBy: CreatedActor?
@@ -1038,6 +1046,6 @@ public struct OpenClawChatSessionsListResponse: Codable, Sendable {
             peopleSessionCount: container.decodeIfPresent(Int.self, forKey: .peopleSessionCount),
             involvingProfileId: container.decodeIfPresent(String.self, forKey: .involvingProfileId),
             defaults: container.decodeIfPresent(OpenClawChatSessionsDefaults.self, forKey: .defaults),
-            sessions: container.decode([OpenClawChatSessionEntry].self, forKey: .sessions))
+            sessions: ChatSessionSharedFacts.decodeRows(from: decoder))
     }
 }

@@ -82,11 +82,13 @@ export class AgentHarnessPreflightError extends Error {
 export class AgentHarnessToolPolicyError extends AgentHarnessPreflightError {
   readonly runtimeLabel?: string;
 
-  constructor(message: string, runtimeLabel?: string) {
+  constructor(message: string, runtimeLabel?: string, userMessage?: string) {
     super(message, {
-      userMessage: runtimeLabel
-        ? `${runtimeLabel} cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.`
-        : undefined,
+      userMessage:
+        userMessage ??
+        (runtimeLabel
+          ? `${runtimeLabel} cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.`
+          : undefined),
     });
     this.runtimeLabel = runtimeLabel;
   }
@@ -102,6 +104,12 @@ export class SessionControllerAdmissionRequiredError extends AgentHarnessPreflig
     super(message, { userMessage: message });
     this.name = "SessionControllerAdmissionRequiredError";
   }
+}
+
+const AGENT_HARNESS_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
+
+export function isAgentHarnessThreadBusyRefusal(err: unknown): err is AgentHarnessPreflightError {
+  return isAgentHarnessPreflightError(err) && err.code === AGENT_HARNESS_THREAD_BUSY_CODE;
 }
 
 // The host records the selected harness where the attempt runs. Plugins can opt

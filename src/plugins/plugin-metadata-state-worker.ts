@@ -41,7 +41,6 @@ async function readPluginMetadataState(
   return result.rows;
 }
 
-/** Read raw metadata through the shared reader, including retained snapshot scopes. */
 export async function readPluginMetadataStateRow(
   selector: PluginMetadataStateSelector,
   options: { path?: string; env?: NodeJS.ProcessEnv },
@@ -51,7 +50,6 @@ export async function readPluginMetadataStateRow(
   return row ? { value_json: row.value_json } : undefined;
 }
 
-/** Policy and inventory preparation share one worker request and SQLite snapshot. */
 export function readPluginMetadataStateRows(
   stateKeys: readonly PluginMetadataStateKey[],
   options: { path?: string; env?: NodeJS.ProcessEnv },

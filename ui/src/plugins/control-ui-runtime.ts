@@ -93,6 +93,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private firstConnection = true;
   private diagnostics: PluginControlUiDiagnostic[] = [];
   private grantTimer: ReturnType<typeof setInterval> | null = null;
+  private ungranted: PluginControlUiModule[] = [];
 
   constructor(private readonly getContext: () => ApplicationContext) {}
 
@@ -197,10 +198,23 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
 
   start(): void {
     const context = this.getContext();
-    const preload = () =>
+    const preload = () => {
       this.preloads.sync(context.config.current, context.resourceBasePath, (id, error) =>
         this.reportError(id, error),
       );
+      if (
+        this.ungranted.some(
+          (descriptor) =>
+            !controlUiPluginAssetGrantError(
+              descriptor,
+              context.config.current,
+              context.resourceBasePath,
+            ),
+        )
+      ) {
+        void this.refresh(true);
+      }
+    };
     // Owner publications drive asset preloads and revoke obsolete plugin activations synchronously.
     this.stops.push(
       context.config.subscribe(preload),
@@ -227,9 +241,12 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       client,
       connected: snapshot.phase === "connected",
     });
-    const recoveryChanged = this.recoveryScope !== recoveryScope;
+    const previousScope = this.recoveryScope;
     this.recoveryScope = recoveryScope;
-    if (this.client === client && this.connectionId === connectionId && !recoveryChanged) {
+    const sameConnection = this.client === client && this.connectionId === connectionId;
+    const firstScopeDuringLoad =
+      previousScope === undefined && this.loadingCatalog === "pending" && !this.hasPlugins;
+    if (sameConnection && (previousScope === recoveryScope || firstScopeDuringLoad)) {
       return;
     }
     this.retireOwners();
@@ -301,6 +318,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       }
       this.publish();
       const reports: PluginControlUiActivation[] = [];
+      this.ungranted = [];
       if (catalog.plugins.length) {
         const gatewayUrl = new URL(client.gatewayUrl, window.location.href);
         gatewayUrl.protocol = gatewayUrl.protocol.replace(/^ws/u, "http");
@@ -315,6 +333,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
               : controlUiPluginAssetGrantError(descriptor, bootstrap, context.resourceBasePath);
           if (grantError) {
             installed.delete(descriptor.pluginId);
+            if (sameOrigin) {
+              this.ungranted.push(descriptor);
+            }
             const error = new Error(grantError);
             this.reportError(descriptor.pluginId, error);
             reports.push({
@@ -386,7 +407,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       return;
     }
     this.grantTimer = setInterval(() => {
-      if (this.client && this.owners.size) {
+      if (this.client && (this.owners.size || this.ungranted.length)) {
         const context = this.getContext();
         void context.config
           .refresh({ signal: context.lifecycleAbortSignal })

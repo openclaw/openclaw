@@ -12,20 +12,15 @@ const SSE_NONOK_BODY_MAX_BYTES = 64 * 1024;
 const SSE_SANITIZE_BUFFER_MAX_CHARS = 16 * 1024 * 1024;
 const SSE_SANITIZE_BATCH_MAX_CHARS = 32 * 1024;
 const SSE_EVENT_DELIMITER = /\r\n\r\n|\n\n|\r\r/g;
+const SSE_READABLE_DATA_FIELD = /(?:^|[\r\n])data:[^\S\r\n]*\S/u;
 
 export function hasReadableSseData(block: string): boolean {
-  return block
-    .split(/\r\n|\n|\r/)
-    .some((line) => line.startsWith("data:") && line.slice("data:".length).trim().length > 0);
+  return SSE_READABLE_DATA_FIELD.test(block);
 }
 
-export function findSseEventBoundary(
-  buffer: string,
-  startIndex = 0,
-): { index: number; length: number } | undefined {
+export function findSseEventEnd(buffer: string, startIndex = 0): number {
   SSE_EVENT_DELIMITER.lastIndex = startIndex;
-  const match = SSE_EVENT_DELIMITER.exec(buffer);
-  return match ? { index: match.index, length: match[0].length } : undefined;
+  return SSE_EVENT_DELIMITER.test(buffer) ? SSE_EVENT_DELIMITER.lastIndex : -1;
 }
 
 export async function cancelReaderBestEffort(
@@ -113,11 +108,10 @@ export function prepareOpenAISdkSseResponse(
     let batch = "";
     // Batch only the complete events already buffered from the upstream read.
     while (!batch || consumed < SSE_SANITIZE_BATCH_MAX_CHARS) {
-      const boundary = findSseEventBoundary(buffer, scanOffset);
-      if (!boundary) {
+      const end = findSseEventEnd(buffer, scanOffset);
+      if (end === -1) {
         break;
       }
-      const end = boundary.index + boundary.length;
       if (batch && end > SSE_SANITIZE_BATCH_MAX_CHARS) {
         break;
       }

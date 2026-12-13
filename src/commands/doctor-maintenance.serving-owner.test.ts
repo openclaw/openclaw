@@ -40,7 +40,6 @@ const boundary = vi.hoisted(() => ({
   stop: vi.fn<typeof maybeStopManagedServiceBeforeMutableUpdate>(),
 }));
 
-// The service is synthetic; lease storage, physical contention, and Doctor's reader stay real.
 vi.mock("../cli/update-cli/update-command-service-maintenance.js", async (original) => ({
   ...(await original<typeof import("../cli/update-cli/update-command-service-maintenance.js")>()),
   maybeStopManagedServiceBeforeMutableUpdate: boundary.stop,
@@ -268,7 +267,6 @@ it.each([
             await settled;
           }
           expect(boundary.stop).toHaveBeenCalledTimes(live ? 2 : 1);
-          // Includes the service-stop boundary: no lease query may run on this thread.
           expect(leaseQueries()).toEqual([]);
           expect(fs.existsSync(databasePath)).toBe(before !== undefined);
           if (before) {

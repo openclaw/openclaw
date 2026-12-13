@@ -70,7 +70,7 @@ it(
         "agent_message_board_1.sqlite",
         "message_board_guardian_1.sqlite",
       ]) {
-        const writer = new DatabaseSync(path.join(codexHome, name));
+        const writer = new DatabaseSync(path.toNamespacedPath(path.join(codexHome, name)));
         writers.set(name, writer);
         writer.exec(
           "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;" +
@@ -91,7 +91,9 @@ it(
         path.relative(state.stateDir, codexHome),
       );
       for (const name of writers.keys()) {
-        using recovered = new DatabaseSync(path.join(restoredHome, name), { readOnly: true });
+        using recovered = new DatabaseSync(path.toNamespacedPath(path.join(restoredHome, name)), {
+          readOnly: true,
+        });
         expect(recovered.prepare("PRAGMA integrity_check").get()).toEqual({
           integrity_check: "ok",
         });

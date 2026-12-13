@@ -109,9 +109,7 @@ const LOCAL_EXTENSION_API_BARREL_GUARDS =
    vllm whatsapp twitch xai zalo zalouser`.split(/\s+/u);
 
 const LOCAL_EXTENSION_API_BARREL_EXCEPTIONS = [
-  // Avoid accounts.ts -> runtime-api.ts -> plugin api barrel -> accounts.ts.
   bundledPluginFile("matrix", "src/matrix/accounts.ts"),
-  // Config schema stays on the public SDK seam and is covered by dedicated config guardrails.
   bundledPluginFile("msteams", "src/config-schema.ts"),
 ] as const;
 
@@ -179,7 +177,6 @@ function collectExtensionFiles(extensionId: string, excludeApi = false): string[
 }
 
 type ModuleReferences = ReturnType<typeof collectModuleReferencesFromSource>;
-// Keep plain references after each native parser snapshot is disposed.
 const sourceReferences = new Map<() => string[], Map<string, ModuleReferences>>();
 
 function collectSourceReferences(collect: () => string[]) {

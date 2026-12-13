@@ -1,10 +1,5 @@
 import type { ConfigUiHints } from "../shared/config-ui-hints-types.js";
 
-/**
- * Help text for the channel leaves every channel inherits from the shared
- * account shape. Channels declare their own hints for provider-specific keys;
- * without this table those shared keys render as a bare label in the Control UI.
- */
 const SHARED_CHANNEL_FIELD_HELP: Record<string, string> = {
   ackReaction: "Emoji reaction added to an inbound message while the agent works on it.",
   accounts: "Additional named accounts for this channel. Each one takes the same settings.",
@@ -70,17 +65,11 @@ const SHARED_CHANNEL_FIELD_HELP: Record<string, string> = {
   webhookUrl: "Public URL the provider should deliver webhooks to.",
 };
 
-// Only the channel root and its per-account mirror share this vocabulary. Deeper
-// paths (a Discord guild channel's `enabled`, a Slack DM block) mean something
-// narrower, so they keep whatever help their own channel declares.
 const SHARED_CHANNEL_FIELD_PATH = /^channels\.[^.]+(?:\.accounts\.[^.]+)?\.([^.]+)$/;
 
-/** Fill missing help on shared channel leaves without overriding channel hints. */
 export function applySharedChannelFieldHelp(hints: ConfigUiHints): ConfigUiHints {
   const next: ConfigUiHints = { ...hints };
   for (const [path, hint] of Object.entries(hints)) {
-    // Any declared help wins, including "" — that is how a channel suppresses
-    // shared wording that does not fit its provider.
     if (hint?.help !== undefined) {
       continue;
     }

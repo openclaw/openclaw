@@ -407,6 +407,7 @@ export async function prepareDirectCompactionAttempt(
         runtimeModel,
         apiKeyInfo,
         runtimeApiKey,
+        runtimeAuthProfileStore,
         resolvedRuntimeAuthPlan,
         hasRuntimeAuthExchange,
         resolvedWorkspace,

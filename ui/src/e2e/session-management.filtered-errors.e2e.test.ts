@@ -34,6 +34,15 @@ suite.define(() => {
               cases: [
                 { match: { search: "observatory", offset: 50 }, response: matches(50) },
                 { match: { search: "observatory" }, response: matches(0, true) },
+                ...[2, 1, 0].map((offset) => ({
+                  match: { search: "small", ...(offset ? { offset } : {}) },
+                  response: sessionsListResponse(rows.slice(offset, offset + 1), {
+                    offset,
+                    hasMore: offset < 2,
+                    nextOffset: offset < 2 ? offset + 1 : null,
+                    totalCount: 3,
+                  }),
+                })),
                 { match: { search: "latest" }, response: sessionsListResponse([latest]) },
                 {
                   match: { search: "failed" },
@@ -65,11 +74,19 @@ suite.define(() => {
         // Slow runners must not dispatch an intermediate prefix between keystrokes.
         // Cross the search debounce and deliver its nested mock response timer.
         await flushSearch();
-        await roster.getByRole("button", { name: "Load more", exact: true }).click();
+        const more = roster.getByRole("button", { name: "Load more", exact: true });
+        await more.waitFor();
+        expect(
+          (await gateway.getRequests("sessions.list"))
+            .map((request) => requireRecord(request.params))
+            .some((params) => params.search === "observatory" && params.offset === 50),
+        ).toBe(false);
+        await more.scrollIntoViewIfNeeded();
         await gateway.waitForRequest("sessions.list", {
           match: { search: "observatory", offset: 50, limit: 50 },
         });
         await roster.getByText("Match 50", { exact: true }).waitFor();
+        expect(await more.count()).toBe(0);
         const searches = (await gateway.getRequests("sessions.list")).filter(
           (request) => typeof requireRecord(request.params).search === "string",
         );
@@ -108,6 +125,13 @@ suite.define(() => {
         await flushSearch();
         await roster.getByText("Metadata search unavailable", { exact: false }).waitFor();
         expect(await emptyState.count()).toBe(0);
+        await search.fill("small");
+        await roster.getByText("Match 2", { exact: true }).waitFor({ timeout: 8_000 });
+        expect(await more.count()).toBe(0);
+        const smallPages = (await gateway.getRequests("sessions.list"))
+          .map((request) => requireRecord(request.params))
+          .filter((params) => params.search === "small");
+        expect(smallPages.map((params) => params.offset ?? 0)).toEqual([0, 1, 2]);
       },
     );
   });

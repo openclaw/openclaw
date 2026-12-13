@@ -33,7 +33,6 @@ export function prepareSessionArchiveUndoWrite({
   if (!intent || (intent.kind === "invalidate" && previous?.archivedAt === undefined)) {
     return "ready";
   }
-  // Marker changes require the ordinary multi-statement transaction, never a single actor effect.
   if (actorPreparation) {
     return "requires-transaction";
   }
@@ -41,7 +40,6 @@ export function prepareSessionArchiveUndoWrite({
   return "ready";
 }
 
-/** Only called inside the normal entry transaction. Neither the digest nor the former pin bit is session metadata. */
 function applySessionArchiveUndo(
   database: OpenClawAgentDatabase,
   key: string,
@@ -84,7 +82,6 @@ function applySessionArchiveUndo(
   if (previous.archivedAt === undefined || next.archivedAt !== undefined) {
     throw new Error(ARCHIVE_UNDO_CHANGED);
   }
-  // The writer reads the recorded preimage in its own transaction, never the requester's personal flag.
   const marker = queries.read({ key }).rows[0]?.archive_undo_marker;
   if (
     (marker !== `0:${intent.digest}` && marker !== `1:${intent.digest}`) ||

@@ -34,6 +34,7 @@ const dictationHarness = vi.hoisted(() => {
       this.dispatchEvent(new Event("change"));
       return true;
     });
+    finishForSend = vi.fn(() => this.finishActive());
 
     constructor(
       private options: {

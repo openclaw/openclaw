@@ -15,6 +15,7 @@ import {
   resolveUiSessionRowAgentId,
   isSubagentSessionKey,
 } from "../lib/sessions/session-key.ts";
+import { isRejectedSessionMutation } from "../lib/sessions/session-mutation-operations.runtime.ts";
 import { requestSessionListParams } from "../lib/sessions/session-requests.ts";
 import { formatSessionSnoozeWakeTime } from "../lib/sessions/session-snooze.ts";
 import { showToast } from "../lib/toast.ts";
@@ -69,9 +70,18 @@ export async function promoteSession(
   host: SessionActionHost,
   session: SessionActionRow,
   scope: SidebarSessionMutationScope,
+  previewSidebarRoot?: boolean,
+  onRefused?: () => void,
 ) {
   const result = await patchSession(host, session, { sidebarRoot: true }, scope, {
     sessionScope: true,
+    previewSidebarRoot,
+    handleError(error) {
+      if (previewSidebarRoot && isRejectedSessionMutation(error)) {
+        onRefused?.();
+      }
+      return false;
+    },
   });
   if (result === "completed" && host.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({ severity: "success", message: t("sessionsView.sessionMovedToTopLevel") });

@@ -558,12 +558,12 @@ describe("qualified OpenCode replay and native thinking", () => {
     });
   });
 
-  it("keeps explicit native false below catalog effort metadata and outside unrelated routes", async () => {
+  it("keeps explicit native false below catalog effort metadata and infers nothing from names", async () => {
     // Supply a false native fact at the existing resolver seam. The real bundled
     // Qwen positive above independently exercises the actual manifest loader.
-    vi.spyOn(catalogRuntime, "loadBundledModelIdentityFactsResolver").mockResolvedValue(() => ({
-      reasoning: false,
-    }));
+    vi.spyOn(catalogRuntime, "loadBundledModelIdentityFactsResolver").mockResolvedValue(
+      ({ provider }) => (provider === "unrelated" ? undefined : { reasoning: false }),
+    );
     await fixture(routes[1], async ({ model }) => expect(model.reasoning).toBe(false));
     clearLiveCatalogCacheForTests();
     await fixture(
@@ -575,7 +575,7 @@ describe("qualified OpenCode replay and native thinking", () => {
       { modelPatch: { supportedReasoningEfforts: ["low"] } },
     );
     clearLiveCatalogCacheForTests();
-    await fixture(routes[0], async ({ model }) => expect(model.reasoning).toBe(true), {
+    await fixture(routes[0], async ({ model }) => expect(model.reasoning).toBe(false), {
       providerPatch: { id: "unrelated" },
     });
   });

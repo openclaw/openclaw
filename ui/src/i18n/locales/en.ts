@@ -284,14 +284,9 @@ type EnglishCatalog = TranslationMap & {
       | "all"
       | "snoozed"
       | "statusLive"
-      | "statusIdle"
-      | "statusUnknown"
       | "statusQueued"
       | "statusRunning"
-      | "statusDone"
       | "statusFailed"
-      | "statusInterrupted"
-      | "statusKilled"
       | "statusTimeout"
       | "waitingForAnswer"
       | "waitingForApproval"
@@ -303,7 +298,6 @@ type EnglishCatalog = TranslationMap & {
       | "runErrorUnknown"
       | "attentionRequired"
       | "openSession"
-      | "provider"
       | "lastActive"
       | "activeRun"
       | "subagentsWorking"
@@ -420,7 +414,6 @@ const startupEnglish = {
     remove: "Remove",
     dismiss: "Dismiss",
     dismissAndDontShowAgain: "Dismiss and don't show again",
-    unselect: "Unselect",
     enabled: "Enabled",
     disabled: "Disabled",
     failed: "Failed",
@@ -626,17 +619,17 @@ const startupEnglish = {
       externalSupervisorUpdateRequired:
         "Ask whoever manages this deployment to update OpenClaw. The Gateway skipped this attempt because it was externally managed.",
       restartUnhealthy:
-        "The replacement process never became healthy. The previous process stayed up so you can recover.",
+        "OpenClaw couldn’t verify that the expected Gateway was running and healthy. To check its current status, run `openclaw gateway status --deep` on the computer running OpenClaw.",
       restartRevisionMismatch:
-        "The restarted Gateway is running a different revision. Check the service install root and retry.",
+        "The Gateway is running a different Git commit. Check the service install root and retry.",
       restartRevisionUnavailable:
-        "The restarted Gateway could not report its revision. Check the service install root and logs before retrying.",
+        "OpenClaw couldn’t identify the Gateway’s Git commit. Check the service install root and logs before retrying.",
       alreadyCurrent: "This checkout is already at its tracked upstream revision.",
       managedServiceHandoffAlreadyRunning:
         "Another managed update is already running. Wait for it to complete, then refresh update status.",
       managedServiceHandoffUnavailable:
         "No safe Gateway restart path was confirmed. Ask whoever manages this installation how to update it.",
-      doctorFailed: "Doctor repair failed. Run `openclaw doctor --non-interactive` and retry.",
+      doctorFailed: "The Doctor step failed. Run `openclaw doctor --non-interactive`, then retry.",
       managedServiceHandoffFailed:
         "Update outcome unconfirmed. Ask whoever manages this Gateway to check its update status before retrying.",
       managedServiceHandoffSpawnFailed:
@@ -713,14 +706,9 @@ const startupEnglish = {
     all: "All",
     snoozed: "Snoozed",
     statusLive: "Live",
-    statusIdle: "Idle",
-    statusUnknown: "Unknown",
     statusQueued: "Queued",
     statusRunning: "Running",
-    statusDone: "Done",
     statusFailed: "Failed",
-    statusInterrupted: "Interrupted",
-    statusKilled: "Killed",
     statusTimeout: "Timed out",
     waitingForAnswer: "Waiting for your answer",
     waitingForApproval: "Waiting for approval",
@@ -732,7 +720,6 @@ const startupEnglish = {
     runErrorUnknown: "Unknown error",
     attentionRequired: "Session needs attention",
     openSession: "Open session",
-    provider: "Provider",
     lastActive: "Last active {time}",
     activeRun: "Active run",
     waitingForBackgroundProcess: "Waiting for a background command",
@@ -1095,7 +1082,7 @@ const startupEnglish = {
     title: "Assistant sidebar",
     home: "Home",
     toggle: "Talk to your Home agent",
-    openHome: "Open Home full page",
+    openSessionChat: "Open {title} chat",
     close: "Close assistant sidebar",
     resize: "Resize assistant sidebar",
     dockBottom: "Dock assistant sidebar at bottom",
@@ -1509,8 +1496,6 @@ const startupEnglish = {
       startNewSession: "Start a new session",
       harnessUpdatePrompt:
         "My last message in another session failed with this error:\n\n{summary}\n\nDo the update it asks for on this machine, confirm the installed version, and tell me if I still need to restart the OpenClaw Gateway.",
-      continuePrompt:
-        "Continue from where you stopped. Check which actions already completed before retrying anything.",
     },
     errorStartSummary: "Session setup needs attention.",
     checkStatus: "Check status",

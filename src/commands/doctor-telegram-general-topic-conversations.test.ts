@@ -83,7 +83,6 @@ describe("doctor Telegram General-topic conversation repair", () => {
     } as const;
     const legacyRef = buildConversationRef({ ...identity, peerId });
     const canonicalRef = buildConversationRef({ ...identity, peerId: group });
-    // Recreate the released on-disk identity independently of the current session writer.
     runOpenClawAgentWriteTransaction(
       ({ db }) => {
         db.exec("PRAGMA defer_foreign_keys = ON");
@@ -154,7 +153,6 @@ describe("doctor Telegram General-topic conversation repair", () => {
     );
     await resume(group);
     const database = openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteReadScope(scope)));
-    // An observed General-topic route can have a qualified peer and a bare delivery target.
     database.db
       .prepare("UPDATE conversations SET delivery_target = ? WHERE conversation_id = ?")
       .run(`telegram:${group}`, legacyRef);
@@ -198,7 +196,6 @@ describe("doctor Telegram General-topic conversation repair", () => {
     const contribution = initialDoctorHealthContribution(
       "doctor:telegram-general-topic-conversations",
     );
-    // Core contributions read the process environment, as in a Doctor run.
     vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", env.OPENCLAW_CONFIG_PATH);
     const ctx = (shouldRepair: boolean) =>
@@ -209,7 +206,6 @@ describe("doctor Telegram General-topic conversation repair", () => {
       });
     const before = await listConversations(scope, { channel: "telegram" });
 
-    // Doctor's pending check reads the same detect the repair runs, without writing.
     await expect(decideDoctorContributionPending(contribution, ctx(true))).resolves.toBe("work");
     await expect(decideDoctorContributionPending(contribution, ctx(false))).resolves.toBe("none");
     expect(await listConversations(scope, { channel: "telegram" })).toEqual(before);

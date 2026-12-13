@@ -293,7 +293,6 @@ it.each(["UTF-8", "UTF-16le"] as const)(
     );
     await withHistoricalDatabase(async ({ db, pathname, event, publish, migrate }) => {
       const before = legacySnapshot(db);
-      // These entries have no cold fields, start time, or optional references.
       const expectedPreserved = {
         ...before.preserved,
         session_windows: select(
@@ -393,7 +392,6 @@ it.each(["UTF-8", "UTF-16le"] as const)(
       if (typeof cached.value_json !== "string" || !(cached.blob instanceof Uint8Array)) {
         throw new Error("Expected migrated usage envelope/body");
       }
-      // Version-6 reports predate the current pricing rules, so readers rebuild them.
       expect(decodeUsageCostRollup(cached.value_json, "synthetic", cached.blob)).toBeUndefined();
       expect(reader.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
       expect(reader.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
@@ -470,7 +468,6 @@ const archiveUndoFixture = migrationFixture({
   scope: ["schema_meta", "session_nodes"],
   seed(db) {
     const predecessor = getOpenClawAgentMigrationSchema(44);
-    // The exact v44 DDL from upstream main eee7a1bd, independent of the candidate's v45 definition.
     expect(sha256Hex(predecessor)).toBe(
       "8b4399730f3a96d1450de6aa72b44698a4acef4d9a04d1199556ffec719e3007",
     );
@@ -497,7 +494,6 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
     expectVersion(db, 44);
     expect(markerColumn(db)).toBeUndefined();
     expect(nodes(db)).toEqual(before);
-    // An equal-value UPDATE would also preserve the snapshot; reject any node DML.
     db.setAuthorizer((action, table) =>
       table === "session_nodes" &&
       (action === constants.SQLITE_UPDATE ||
@@ -508,7 +504,6 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
     );
     await migrate();
     expectVersion(db, 45);
-    // The nullable marker keeps the v44 reader floor, matching the update preflight.
     expect(readExistingAgentSchemaMeta(db)?.minReader).toBe(44);
     expect(readRow(db, "SELECT access FROM session_members WHERE identity_id='reader'")).toEqual({
       access: "suggest",
@@ -568,6 +563,49 @@ it.each([45, 46])(
   },
 );
 
+it.each([45, 47])(
+  "preserves existing trajectory bytes while migrating schema %i to the archive schema",
+  async (previous) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async ({ path, env }) => {
+      const pathname = path("trajectory-archive-upgrade.sqlite");
+      using db = new DatabaseSync(pathname);
+      db.exec(getOpenClawAgentMigrationSchema(previous));
+      seedVersion(db, previous);
+      db.exec(
+        "INSERT INTO session_nodes(session_key, current_session_id, entry_json, updated_at) VALUES ('agent:main:trace', 'trace', '{}', 2)",
+      );
+      db.exec(
+        "INSERT INTO session_windows(session_id, session_key, created_at, updated_at) VALUES ('trace', 'agent:main:trace', 1, 2)",
+      );
+      const line = '{ "type": "session.ended", "data": "🦞" }';
+      db.prepare(
+        "INSERT INTO trajectory_runtime_events(session_id, seq, run_id, event_json, created_at) VALUES ('trace', 41, 'run', ?, 2)",
+      ).run(line);
+      await withAgentDatabaseMaintenanceLease({ env }, async () => {
+        runSqliteIntegrityOperationSync(
+          ensureOpenClawAgentDatabaseSchemaSteps(db, {
+            agentId: "main",
+            path: pathname,
+            env,
+            versionMigrationOnly: true,
+          }),
+        );
+      });
+      expectVersion(db, OPENCLAW_AGENT_SCHEMA_VERSION);
+      expect(readRow(db, "SELECT seq, event_json FROM trajectory_runtime_events")).toEqual({
+        seq: 41,
+        event_json: line,
+      });
+      expect(readRow(db, "SELECT count(*) AS count FROM trajectory_archive_runs")).toEqual({
+        count: 0,
+      });
+      expect(readRow(db, "SELECT count(*) AS count FROM trajectory_archive_state")).toEqual({
+        count: 0,
+      });
+    });
+  },
+);
+
 it("finishes a version-only v46 upgrade without scanning unchanged session tables", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ path, env }) => {
     const pathname = path("version-only.sqlite");
@@ -598,6 +636,8 @@ it("finishes a version-only v46 upgrade without scanning unchanged session table
         );
         expect(observer.queries.filter((sql) => sql.startsWith("PRAGMA integrity_check"))).toEqual([
           "PRAGMA integrity_check('schema_meta');",
+          "PRAGMA integrity_check('trajectory_archive_runs');",
+          "PRAGMA integrity_check('trajectory_archive_state');",
         ]);
       } finally {
         observer.restore();

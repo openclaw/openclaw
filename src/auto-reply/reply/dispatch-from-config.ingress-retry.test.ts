@@ -311,7 +311,6 @@ describe("dispatch retry after queued ingress abandonment", () => {
         clock += 30_000;
         expect(await drain.drainOnce()).toEqual({ started: 1 });
         await drain.waitForIdle();
-        // The old bug tombstones this retry as a duplicate without invoking the resolver.
         expect(resolver).toHaveBeenCalledTimes(2);
         if (abandonment === "watchdog-after-deferral") {
           expect(finishAbortedFollowup).toHaveBeenCalledOnce();

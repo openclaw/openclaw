@@ -43,7 +43,8 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   // restore discovery for direct-tool or persistence-only turns.
   const isMemoryFlushRun = params.trigger === "memory";
   const disablesToolSearch =
-    params.disableToolSearch || (isMemoryFlushRun && !params.memoryFlushToolSearch);
+    params.disableToolSearch ||
+    (isMemoryFlushRun && params.memoryFlushDispatcher !== "tool-search");
   const toolSearchRuntimeConfig = disablesToolSearch
     ? {
         ...selectedToolConfig,
@@ -99,7 +100,9 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     restrictions.every((allow) => allow.length > 0) &&
     !completionPrivateMessageOnly;
   const codeModeControlsEnabled =
-    toolsAvailable && !isMemoryFlushRun && isCodeModeEngagedForModel(codeModeConfig, params.model);
+    toolsAvailable &&
+    (!isMemoryFlushRun || params.memoryFlushDispatcher === "code-mode") &&
+    isCodeModeEngagedForModel(codeModeConfig, params.model);
   const toolSearchControlsEnabled =
     toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
   return {

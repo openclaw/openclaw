@@ -8,22 +8,29 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const repositorySeeds = useAutoCleanupTempDirTracker(afterAll);
 let seed: ReturnType<typeof buildFixture> | undefined;
 const script = join(process.cwd(), "scripts/release-backport-companions.mjs");
+const followUpDate = "2026-01-01T00:01:00Z";
 
-function git(root: string, args: string[]): string {
+function git(root: string, args: string[], committerDate = "2026-01-01T00:00:00Z"): string {
   return execFileSync("git", ["-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args], {
     cwd: root,
     encoding: "utf8",
+    env: { ...process.env, GIT_AUTHOR_DATE: committerDate, GIT_COMMITTER_DATE: committerDate },
   }).trim();
 }
 
-function commit(root: string, message: string, files: Record<string, string>): string {
+function commit(
+  root: string,
+  message: string,
+  files: Record<string, string>,
+  committerDate?: string,
+): string {
   for (const [path, value] of Object.entries(files)) {
     const target = join(root, path);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, value, "utf8");
   }
   git(root, ["add", "."]);
-  git(root, ["commit", "-qm", message]);
+  git(root, ["commit", "-qm", message], committerDate);
   return git(root, ["rev-parse", "HEAD"]);
 }
 
@@ -155,10 +162,14 @@ describe("release-backport-companions", () => {
       {
         [file]: "refactored\n",
       },
+      followUpDate,
     );
-    const correction = commit(repo.root, "fix: reject broken output\n\nIntroduced by #101.", {
-      [file]: "corrected\n",
-    });
+    const correction = commit(
+      repo.root,
+      "fix: reject broken output\n\nIntroduced by #101.",
+      { [file]: "corrected\n" },
+      followUpDate,
+    );
     git(repo.root, ["switch", "-q", "line"]);
     commit(
       repo.root,

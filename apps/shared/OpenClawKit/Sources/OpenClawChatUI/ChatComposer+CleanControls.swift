@@ -58,10 +58,8 @@ extension OpenClawChatComposer {
                     ChatDictationDiscardButton {
                         ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
                     }
-                } else if expanded {
-                    self.cleanLeadingControls
-                } else {
-                    self.cleanAttachmentMenu
+                } else if !self.viewModel.usesSuggestionComposer {
+                    if expanded { self.cleanLeadingControls } else { self.cleanAttachmentMenu }
                 }
             }
             HStack(spacing: 0) {
@@ -223,7 +221,7 @@ extension OpenClawChatComposer {
     @ViewBuilder
     private var cleanPhoneModelControls: some View {
         // The cold catalog reveals the name and its options together; a cached choice is ready now.
-        if !self.viewModel.isWaitingForComposerModelName {
+        if !self.viewModel.usesSuggestionComposer, !self.viewModel.isWaitingForComposerModelName {
             self.cleanInlineModelPicker(compact: false)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             if self.viewModel.composerOffersEffortChoices {
@@ -365,7 +363,7 @@ extension OpenClawChatComposer {
         // The provider's mark, then the name: it hugs short names and truncates long ones.
         CleanComposerModelChipLabel(
             name: self.viewModel.composerInlineModelChipName,
-            markAsset: self.cleanModelMarkAsset)
+            markAsset: self.viewModel.composerInlineModelMarkAsset)
         {
             self.cleanPhoneMenuChevron
         }
@@ -396,13 +394,6 @@ extension OpenClawChatComposer {
     }
 
     #if os(iOS)
-    private var cleanModelMarkAsset: String? {
-        guard let ref = self.viewModel.composerInlineModelRef,
-              let provider = ChatProviderMarks.markProviderID(provider: ref.provider, modelID: ref.modelID)
-        else { return nil }
-        return ChatProviderMarks.assetName(for: provider)
-    }
-
     private var cleanPhoneMenuChevron: some View {
         Image(systemName: "chevron.down")
             .font(OpenClawChatTypography.composerChevronGlyph)
@@ -734,7 +725,8 @@ struct CleanComposerPhoneLayout: Layout {
             trailing = subviews[2].sizeThatFits(ProposedViewSize(
                 width: max(0, width - leadingEdge - trailingEdge), height: nil))
         }
-        let fieldX = self.expanded ? CleanChatComposerMetrics.editorInlineInset : leadingEdge + leading.width
+        let fieldX = self.expanded || leading.width == 0 ? CleanChatComposerMetrics.editorInlineInset :
+            leadingEdge + leading.width
         let fieldEnd = self.expanded ? width - fieldX : width - trailingEdge - trailing.width - gap
         let fieldWidth = max(0, fieldEnd - fieldX)
         let field = subviews[0].sizeThatFits(ProposedViewSize(width: fieldWidth, height: nil))

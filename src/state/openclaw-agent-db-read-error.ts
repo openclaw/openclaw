@@ -11,7 +11,6 @@ const settledReadOpenFailures = resolveGlobalSingleton(
   () => new WeakSet<object>(),
 );
 
-/** Only the native open owner can classify an unreadable store after successful cleanup. */
 export function recordOpenClawAgentDatabaseReadOpenFailure(error: unknown): void {
   if (error !== null && typeof error === "object" && sqlitePrimaryResultCode(error) !== undefined) {
     settledReadOpenFailures.add(error);
@@ -22,7 +21,6 @@ export function isOpenClawAgentDatabaseReadOpenFailure(error: unknown): boolean 
   return error !== null && typeof error === "object" && settledReadOpenFailures.has(error);
 }
 
-/** Record schema-owner facts after a failed query or admission, never infer them from error prose. */
 export function classifyOpenClawAgentDatabaseReadError(
   db: EngineConnection,
   error: unknown,

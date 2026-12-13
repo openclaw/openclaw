@@ -376,6 +376,10 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       [...visibleMessages.entries()].filter(([id]) => id !== retainedId),
     ).toEqual([[expect.any(Number), expect.stringContaining("Web Search")]]);
     expect(visibleMessages.get(retainedId)).toBe(retainedText);
+    expect(callsFor("sendMessage").map((call) => call.fields.disable_notification)).toEqual([
+      true,
+      true,
+    ]);
 
     draft.retire();
     await eventually(() => visibleMessages.has(retainedId)).toBe(false);

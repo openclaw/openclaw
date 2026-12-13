@@ -1,3 +1,4 @@
+import type { SessionParticipantIdentity } from "@openclaw/gateway-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { createMemo, For, Show } from "solid-js";
 import type { AgentIdentityResult, GatewaySessionRow } from "../../api/types.ts";
@@ -98,7 +99,21 @@ function SessionAgentAvatar(props: {
   return <AgentIdentityAvatar agent={agent()} class="session-row__agent" />;
 }
 
-function SessionStateSlot(props: { row: GatewaySessionRow; idle: string }) {
+function isViewerUnread(row: GatewaySessionRow, viewerProfileId: string | null): boolean {
+  if (!row.unread || !viewerProfileId) {
+    return false;
+  }
+  const isViewer = (identity?: SessionParticipantIdentity) =>
+    identity?.type === "profile" && identity.id === viewerProfileId;
+  return (
+    isViewer(row.createdActor?.identity) ||
+    isViewer(row.owner?.actor.identity) ||
+    (row.expandedParticipants ?? row.participants)?.some(({ identity }) => isViewer(identity)) ===
+      true
+  );
+}
+
+function SessionStateSlot(props: { row: GatewaySessionRow; unread: boolean; idle: string }) {
   const state = createMemo(() => {
     const row = props.row;
     if (row.status === "queued" || isSessionRunStateActive(row)) {
@@ -107,7 +122,7 @@ function SessionStateSlot(props: { row: GatewaySessionRow; idle: string }) {
     if (row.status === "failed" || row.status === "timeout") {
       return "failed" as const;
     }
-    return row.unread === true ? ("unread" as const) : ("idle" as const);
+    return props.unread ? ("unread" as const) : ("idle" as const);
   });
   return (
     <span class="session-row__state">
@@ -163,6 +178,7 @@ export type SessionRowProps = SessionsProps & {
 export function SessionRow(props: SessionRowProps) {
   let menuTrigger: HTMLButtonElement | null = null;
   const row = createMemo(() => props.row);
+  const unread = createMemo(() => isViewerUnread(row(), props.viewerProfileId));
   const title = createMemo(() => sessionTitle(row()));
   const facts = createMemo(() => sessionFacts(row()));
   const agentId = createMemo(() => rowAgentId(row(), props.agentId));
@@ -206,7 +222,7 @@ export function SessionRow(props: SessionRowProps) {
             "session-row--join-bottom": props.selecting && selected() && props.joinsNext,
             "session-row--menu-open": menuOpen(),
             "session-row--archived": props.statusFilter === "all" && row().archived === true,
-            "session-row--unread": row().unread === true,
+            "session-row--unread": unread(),
           },
         ]}
         data-session-key={row().key}
@@ -306,6 +322,7 @@ export function SessionRow(props: SessionRowProps) {
         <span class="session-row__end">
           <SessionStateSlot
             row={row()}
+            unread={unread()}
             idle={
               row().updatedAt ? formatRelativeTimestamp(row().updatedAt, { suffix: false }) : ""
             }
@@ -406,7 +423,11 @@ function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
         </Show>
       </a>
       <span class="session-row__end">
-        <SessionStateSlot row={row()} idle={duration()} />
+        <SessionStateSlot
+          row={row()}
+          unread={isViewerUnread(row(), props.viewerProfileId)}
+          idle={duration()}
+        />
       </span>
     </div>
   );

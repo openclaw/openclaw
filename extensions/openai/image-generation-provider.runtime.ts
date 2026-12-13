@@ -15,6 +15,7 @@ import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
 } from "openclaw/plugin-sdk/provider-onboard";
+import { hasConfiguredSecretInput } from "openclaw/plugin-sdk/secret-input";
 import { isPrivateNetworkOptInEnabled } from "openclaw/plugin-sdk/ssrf-policy";
 import { filterStringRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -274,7 +275,14 @@ async function resolveOptionalImageAuth(req: ImageGenerationRequest, apiKeyOnly 
       cfg: apiKeyOnly ? forceOpenAIImageApiKeyAuth(req.cfg) : req.cfg,
       agentDir: req.agentDir,
       store: req.authStore,
-      ...(apiKeyOnly ? { credentialPrecedence: "env-first" } : {}),
+      ...(apiKeyOnly &&
+      (!hasConfiguredSecretInput(
+        req.cfg?.models?.providers?.openai?.apiKey,
+        req.cfg?.secrets?.defaults,
+      ) ||
+        !isAzureOpenAIBaseUrl(resolveConfiguredOpenAIImageBaseUrl(req.cfg, req.model)))
+        ? { credentialPrecedence: "env-first" }
+        : {}),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "";

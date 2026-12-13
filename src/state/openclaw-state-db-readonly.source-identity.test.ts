@@ -70,7 +70,6 @@ it("rejects successor bytes substituted after fresh validation and before snapsh
   const archived = path.join(root, "original.sqlite");
   seed(options.path, "original");
   seed(replacement, "successor");
-  // The measured read must take fresh snapshot preparation, never the cached native branch.
   await closeState();
   const originalIdentity = readDatabasePathIdentitySync(options.path);
   const replacementIdentity = readDatabasePathIdentitySync(replacement);
@@ -83,7 +82,6 @@ it("rejects successor bytes substituted after fresh validation and before snapsh
   const startPreparation = snapshots.startSqliteReadOnlyLocationAsync;
   vi.spyOn(snapshots, "startSqliteReadOnlyLocationAsync").mockImplementationOnce(
     (pathname, preparationOptions) => {
-      // This real entry is reached only after the original fresh-validation operation settles.
       fs.renameSync(options.path, archived);
       fs.renameSync(replacement, options.path);
       return startPreparation(pathname, preparationOptions);
@@ -117,7 +115,6 @@ it.runIf(process.platform === "darwin" && fs.existsSync("/usr/bin/SetFile"))(
     const stagingRoot = resolvePrivateSqliteSnapshotStagingRoot();
     const stagingBefore = fs.readdirSync(stagingRoot).toSorted();
 
-    // Creation-time metadata can change without retiring the admitted physical file.
     execFileSync("/usr/bin/SetFile", ["-d", "01/02/2000 03:04:05", options.path]);
     const after = fs.statSync(options.path, { bigint: true });
     expect([after.dev, after.ino]).toEqual([before.dev, before.ino]);
@@ -181,7 +178,6 @@ it("reads live-owned state directly while explicit snapshots retain private imag
   } finally {
     owner.release();
   }
-  // Explicit online snapshots still share one backup and keep it until the last reader closes.
   openState(options);
   const sqlite = requireNodeSqlite();
   const backup = sqlite.backup.bind(sqlite);

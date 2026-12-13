@@ -1,4 +1,3 @@
-// No-output timer tests cover idle command timeout and output reset behavior.
 import { describe, expect, it } from "vitest";
 import { runCommandWithTimeout } from "./exec.js";
 
@@ -16,8 +15,6 @@ describe("runCommandWithTimeout no-output timer", () => {
     ].join(";");
     const result = await runCommandWithTimeout([process.execPath, "-e", script], {
       timeoutMs: 10_000,
-      // Leave ample process-startup margin while keeping total runtime above
-      // this threshold, so only output-driven resets let the child finish.
       noOutputTimeoutMs: 1_500,
     });
 

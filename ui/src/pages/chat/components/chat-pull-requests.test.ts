@@ -81,7 +81,9 @@ describe("ChatPullRequests", () => {
       onDismiss: () => {},
     });
     const warning = query(".chat-pr__warning");
-    expect(warning?.getAttribute("aria-label")).toContain("Couldn’t refresh GitHub status");
+    expect(warning?.getAttribute("aria-label")).toBe(
+      "Couldn’t refresh pull request status. If you have a pull request link, check GitHub for the latest.",
+    );
     expect(warning?.getAttribute("aria-label")).not.toContain("rate limit");
     expect(text(".chat-pr__number")).toBe("openclaw/openclaw#103469");
   });
@@ -173,7 +175,7 @@ describe("ChatPullRequests", () => {
       );
       expect(history?.closest("article")).toBeNull();
       expect(history?.querySelector("summary")?.textContent?.trim()).toBe(
-        "Couldn’t publish. Try again.",
+        "Review failed publication",
       );
       expect(history?.open).toBe(false);
       expect(history?.textContent).toContain("Check repository read access before retrying");
@@ -280,7 +282,9 @@ describe("ChatPullRequests", () => {
     const retry = container.querySelector<HTMLButtonElement>(".chat-pr__create");
     expect(retry?.textContent).toContain("Retry publication");
     expect(container.textContent).toContain("Repository write permission is missing.");
-    expect(container.textContent).toContain("The outcome is unknown");
+    expect(container.textContent).toContain(
+      "OpenClaw can’t confirm whether GitHub completed the publication. If you select Retry publication, it uses the original request and account.",
+    );
     expect(query("a.chat-pr__create")).toBeNull();
   });
 });

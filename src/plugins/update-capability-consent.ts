@@ -36,7 +36,6 @@ export function preparePluginUpdateCapabilityConsent(params: {
     beforePersistentEffect: params.beforePersistentEffect,
   });
   let reviewedPluginId = params.pluginId;
-  // New npm generations still inherit configured paths from the old package root.
   const updateArtifact = (artifact: PluginInstallArtifactConsentRequest) => {
     reviewedPluginId = artifact.pluginId;
     return { ...artifact, currentArtifactDir: params.installPath, mode: "update" as const };

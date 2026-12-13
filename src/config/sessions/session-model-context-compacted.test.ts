@@ -21,6 +21,7 @@ import type {
   CompactedContextWorkerInput,
   CompactedContextWorkerResult,
 } from "./session-model-context-compacted.test-support.js";
+import { MODEL_CONTEXT_PAGE_SIZE } from "./session-model-context-pages.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 
@@ -153,7 +154,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 details: { private: "not-model-input" },
               });
               if (kind === "excluded-prefix" && turn < 70) {
-                // Long sessions accumulate excluded rows and settled placements before compaction.
                 message(`excluded-${turn}`, {
                   role: "user",
                   content: `Excluded ${turn}`,
@@ -207,6 +207,11 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               }
               if (turn === 20 && kind === "prior-reset") {
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
+              }
+              if (turn === 40 && kind === "prefix-rewrite") {
+                for (let marker = 0; marker < MODEL_CONTEXT_PAGE_SIZE; marker++) {
+                  add(`marker-${marker}`, { type: "label", targetId: "user-0", label: "history" });
+                }
               }
               if (turn === 40 && kind === "prior-reset") {
                 add("old-compaction", {
@@ -270,7 +275,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       through: kind === "anchor" ? anchor : undefined,
       admission,
     }));
-    // The supported synchronous caller retains the original full-navigation implementation.
     const read = (request: CompactedContextWorkerInput["requests"][number]) =>
       JSON.stringify(
         runWithSessionTranscriptReadFence(request.admission, () =>
@@ -286,6 +290,9 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       }
     });
     expect(actual.map((result) => result.json)).toEqual(expected);
+    if (kind === "compaction" || kind === "prefix-rewrite") {
+      expect(actual[0]!.temporaryActiveGroupSorts).toBe(0);
+    }
     if (kind === "prefix-rewrite") {
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[1]!.navigationRows).toBeGreaterThan(0);
@@ -302,7 +309,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         "excluded-prefix",
       ].includes(kind)
     ) {
-      // The cold read follows the window after the compaction, not the 240+ row prefix.
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[0]!.rows).toBeLessThan(60);
       expect(actual[1]!.navigationRows).toBe(0);
