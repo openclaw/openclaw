@@ -575,31 +575,26 @@ describe("cron.runs session visibility", () => {
       await expectNoOffer(query, jobId);
     }));
 
-  it("makes no script offer for a job with a cyber access program", () =>
-    withCronHistory(async (fixture) => {
-      await recordDiskCheckRuns(fixture);
-      await fixture.cron.update(fixture.jobId, { cyberAccessProgram: "standard" });
-      await expectNoOffer(fixture.query, fixture.jobId);
-    }));
-
-  it("makes no script offer for a job with an event schedule", () =>
+  it.each([
+    ["a cyber access program", { cyberAccessProgram: "standard" }],
+    ["an event schedule", { schedule: { kind: "event", source: "fixture-events", options: {} } }],
+  ] as const)("makes no script offer for a job with %s", (_label, patch) =>
     withCronHistory(async (fixture) => {
       await recordDiskCheckRuns(fixture);
       const registry = createEmptyPluginRegistry();
       registry.services.push({
-        id: "script-offer-events",
-        pluginId: "script-offer-events",
+        id: "fixture-events",
+        pluginId: "fixture-events",
         source: "test",
         origin: "workspace",
-        service: { id: "script-offer-events", start() {} },
+        service: { id: "fixture-events", start() {} },
       });
       await withPluginRuntimeRegistryScope(registry, () =>
-        fixture.cron.update(fixture.jobId, {
-          schedule: { kind: "event", source: "script-offer-events", options: {} },
-        }),
+        fixture.cron.update(fixture.jobId, patch),
       );
       await expectNoOffer(fixture.query, fixture.jobId);
-    }));
+    }),
+  );
 
   it("withdraws an offer and refuses its saved script after binding the parent workspace", () =>
     withCronHistory(
