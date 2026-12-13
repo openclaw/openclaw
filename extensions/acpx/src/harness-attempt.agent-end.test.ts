@@ -499,7 +499,7 @@ it("closes the turn's tools when it refuses a prompt-hook tool restriction", asy
   expect(toolsMock.close).toHaveBeenCalledTimes(1);
 });
 
-function failedToolStream(final?: string) {
+function failedToolStream(final?: string, terminalStatus: "completed" | "cancelled" = "completed") {
   streamMock.consume.mockImplementation(
     async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
       await params.onOutputEvent({
@@ -511,23 +511,32 @@ function failedToolStream(final?: string) {
       if (final) {
         await params.onOutputEvent({ type: "text_delta", stream: "output", text: final });
       }
-      return { sawOutput: true, terminalStatus: "completed" };
+      return { sawOutput: true, terminalStatus };
     },
   );
 }
 
-it.each([undefined, "NO_REPLY"])(
-  "still explains a failed tool when the only send was a progress post (final %s)",
-  async (final) => {
+it.each([
+  { final: undefined, trigger: "user", terminalStatus: "completed", explained: true },
+  { final: "NO_REPLY", trigger: "cron", terminalStatus: "completed", explained: true },
+  { final: "NO_REPLY", trigger: "user", terminalStatus: "cancelled", explained: true },
+  { final: "NO_REPLY", trigger: "user", terminalStatus: "completed", explained: false },
+] as const)(
+  "explains a failed tool after a progress post unless a completed interactive turn chose silence (final $final, trigger $trigger, $terminalStatus)",
+  async ({ final, trigger, terminalStatus, explained }) => {
     toolsMock.close.mockResolvedValue({ didSendViaMessagingTool: true });
-    failedToolStream(final);
-    await runToolsTurn();
+    failedToolStream(final, terminalStatus);
+    const result = await runToolsTurn(makeInput({ trigger }));
     const calls = transcriptMock.appendStrict.mock.calls as unknown as Array<
       [{ message: { content: Array<{ text?: string }> } }]
     >;
-    expect(calls.at(-1)?.[0].message.content.at(-1)?.text).toContain(
-      "reported a failed tool operation",
-    );
+    const text = calls.at(-1)?.[0].message.content.at(-1)?.text;
+    if (explained) {
+      expect(text).toContain("reported a failed tool operation");
+    } else {
+      expect(text).toBe("NO_REPLY");
+      expect(result.assistantTexts).toEqual(["NO_REPLY"]);
+    }
   },
 );
 
