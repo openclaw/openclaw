@@ -175,7 +175,10 @@ export function acquireLinuxChildSubreaper() {
 export async function drainWithinBudget(
   owner: Pick<ReturnType<typeof acquireLinuxChildSubreaper>, "children" | "denied" | "drain">,
   budgetMs: number,
-  sleep: (ms: number) => Promise<unknown> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  sleep: (ms: number) => Promise<unknown> = (ms) =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, ms);
+    }),
   now: () => number = () => performance.now(),
 ): Promise<{ extinct: true } | { extinct: false; denied: number[] }> {
   const startedAt = now();
