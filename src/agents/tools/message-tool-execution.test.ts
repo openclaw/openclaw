@@ -475,7 +475,7 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
         expect(tool.parameters).toHaveProperty("properties.run");
         await expect(
           tool.execute("long", { ...args, run: true, message: "x".repeat(281) }),
-        ).rejects.toThrow("description");
+        ).rejects.toThrow("shorten the request or omit run");
         await expect(
           tool.execute("missing", { ...args, run: true, target: "nextcloud-talk:unbound" }),
         ).rejects.toThrow("bound conversation");
@@ -486,6 +486,13 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
             message: args.message + " [[audio_as_voice]]",
           }),
         ).rejects.toThrow("single text post");
+        await expect(
+          tool.execute("table", {
+            ...args,
+            run: true,
+            message: "| Task | Owner |\n| --- | --- |\n| Agenda | Sam |",
+          }),
+        ).rejects.toThrow("without tables");
         initializeGlobalHookRunner(
           createMockPluginRegistry([
             { hookName: "message_sending", handler: () => ({ content: "x".repeat(281) }) },
@@ -493,7 +500,7 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
         );
         try {
           await expect(tool.execute("expanded", { ...args, run: true })).rejects.toThrow(
-            "description",
+            "shorten the request or omit run",
           );
         } finally {
           resetGlobalHookRunner();

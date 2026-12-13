@@ -32,7 +32,7 @@ function optionalBooleanSchema(description?: string) {
 export const messageRunOption = Type.Optional(
   Type.Boolean({
     description:
-      "With send, submit one direct text post to the bound destination session via sessions_send after delivery. Acceptance may steer an active turn. The answer stays internal. Do not repeat a delivered post.",
+      "With send, post short plain text once without restart recovery, then submit it to the bound session via sessions_send. Acceptance may steer an active turn. The answer stays internal. Do not repeat a delivered post.",
   }),
 );
 

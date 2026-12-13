@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
   normalizeOptionalStringifiedId,
 } from "@openclaw/normalization-core/string-coerce";
+import { findMarkdownTableRanges } from "../../../packages/markdown-core/src/ir.js";
 import { resolveModelResponsePrefixContext } from "../../auto-reply/reply/response-prefix-template.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { isScheduledMessageWriteAction } from "../../channels/plugins/message-action-dispatch.js";
@@ -116,6 +117,7 @@ import {
   suppressPollVoteEcho,
 } from "./poll-vote-echo.js";
 import { readSessionsSendContent } from "./sessions-send-tool.input.js";
+import { SESSIONS_SEND_DESCRIPTION_MAX_LENGTH } from "./sessions-send-tool.schema.js";
 
 const partialRunNotice =
   "Only part of the message was delivered. Do not resend it; inspect the destination.";
@@ -564,7 +566,20 @@ function* createMessageToolSteps(
         }
         caller.assertToolAllowed("sessions_send");
         beforeTextSend = {
-          validate: (message) => readSessionsSendContent({ message }),
+          validate(message) {
+            try {
+              readSessionsSendContent({ message });
+            } catch {
+              throw new Error(
+                `Run needs nonempty text up to ${SESSIONS_SEND_DESCRIPTION_MAX_LENGTH} characters. Nothing was posted; shorten the request or omit run.`,
+              );
+            }
+            if (message !== message.trim() || findMarkdownTableRanges(message).length) {
+              throw new Error(
+                "Run needs plain text without tables or surrounding whitespace. Nothing was posted; use plain text or omit run.",
+              );
+            }
+          },
           bind: async ({ channel, accountId: selectedAccount, target }) => {
             const address = { channel, accountId: selectedAccount, target };
             const binding = await resolveCurrentConversationByDelivery(

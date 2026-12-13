@@ -333,6 +333,17 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       });
     const requireUnknownSendReconciliation =
       params.requireUnknownSendReconciliation ?? params.queuePolicy === "required";
+    if (
+      params.singleTextPost &&
+      (params.queuePolicy === "required" ||
+        requireUnknownSendReconciliation ||
+        params.deliveryCompletion ||
+        params.completionRetention)
+    ) {
+      throw new Error(
+        "Run cannot use required durable delivery. Nothing was posted; omit run for a queued send.",
+      );
+    }
     if (requireUnknownSendReconciliation) {
       const support = await resolveOutboundDurableFinalDeliverySupport({
         cfg,
@@ -401,7 +412,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
           ? { onPlatformSendDispatch: params.onPlatformSendDispatch }
           : {}),
         assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
-        skipQueue: params.skipQueue,
+        skipQueue: params.singleTextPost ? true : params.skipQueue,
         ...(params.onDeliveredPayload ? { onDeliveredPayload: params.onDeliveredPayload } : {}),
       },
       params.conversationDeliveryTarget,

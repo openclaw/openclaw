@@ -156,13 +156,22 @@ describe("runMessageAction core send routing", () => {
     );
     const beforeTextSend = { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() };
     const params = { message: "abcdef", accountId: "default" };
-    await expect(runMessageAction({ params, beforeTextSend })).rejects.toThrow("in one post");
+    const onDeliveryIntent = vi.fn();
+    await expect(
+      runMessageAction({ params, beforeTextSend, onDeliveryIntent, requireQueuePersistence: true }),
+    ).rejects.toThrow("required durable delivery");
+    await expect(runMessageAction({ params, beforeTextSend, onDeliveryIntent })).rejects.toThrow(
+      "in one post",
+    );
+    expect(onDeliveryIntent).not.toHaveBeenCalled();
     expect(sendText).not.toHaveBeenCalled();
     await expect(
-      runMessageAction({ params: { ...params, message: "abc" }, beforeTextSend }),
+      runMessageAction({ params: { ...params, message: "abc" }, beforeTextSend, onDeliveryIntent }),
     ).resolves.toMatchObject({ deliveredText: "abc" });
     expect(sendText).toHaveBeenCalledOnce();
-    await runMessageAction({ params });
+    expect(onDeliveryIntent).not.toHaveBeenCalled();
+    await runMessageAction({ params, onDeliveryIntent });
+    expect(onDeliveryIntent).toHaveBeenCalledOnce();
     expect(sendText).toHaveBeenCalledTimes(3);
     expect(handleAction).not.toHaveBeenCalled();
   });
