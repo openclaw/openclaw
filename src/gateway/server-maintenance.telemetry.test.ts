@@ -272,7 +272,6 @@ describe("gateway telemetry maintenance", () => {
         },
       });
       try {
-        // Finish startup cleanup before the simulated late wake holds channel admission.
         await vi.advanceTimersByTimeAsync(2);
         vi.setSystemTime(Date.now() + 75_000);
         await vi.advanceTimersByTimeAsync(30_000);

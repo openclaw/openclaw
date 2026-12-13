@@ -12,7 +12,6 @@ export function isBindableConversationAddress<
   );
 }
 
-/** Shared Home retains reply addresses even when ingress never observed that participant. */
 export function isUnobservedDirectParticipant(record: ConversationRecord): boolean {
   return record.kind === "direct" && record.role === "participant" && !record.routeContextObserved;
 }
@@ -30,7 +29,6 @@ export type MappedConversationRow = {
   record: ConversationRecord;
 };
 
-/** Newest activity orders the catalogue; current associations own its routing facts. */
 export function selectUniqueConversationRows<Row>(
   rows: Iterable<Row>,
   options: {

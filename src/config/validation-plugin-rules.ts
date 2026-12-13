@@ -245,7 +245,6 @@ export function validatePreparedConfigWithPlugins(
     if (selected) {
       return selected;
     }
-    // A manifest without a schema keeps the generated fallback for this channel.
     const fallback = GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.findLast(
       (entry) => entry.channelId === channelId,
     );

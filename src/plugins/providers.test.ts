@@ -507,7 +507,6 @@ describe("resolvePluginProviders", () => {
       },
     });
 
-    // An unguarded pattern would match and incorrectly claim the model.
     expectModelOwningPluginIds("a", undefined);
   });
 

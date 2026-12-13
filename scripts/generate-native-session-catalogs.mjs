@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Projects native catalog declarations into fresh-config defaults and the macOS resource.
 import fs from "node:fs";
 import path from "node:path";
 

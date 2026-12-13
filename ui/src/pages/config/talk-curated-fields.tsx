@@ -13,7 +13,6 @@ import { SettingsPickerRow, SettingsSelectRow } from "./settings-select-row.tsx"
 import { talkProviderStatus, talkProviderStatusLabel } from "./talk-status.ts";
 import type { TalkCatalogState } from "./talk.tsx";
 
-/** A config scalar as the string a control shows; objects and unset values show nothing. */
 const text = (value: unknown) =>
   typeof value === "string" || typeof value === "number" || typeof value === "boolean"
     ? String(value)
@@ -52,7 +51,6 @@ export function TalkInput(
       title={props.title}
       control={
         props.multiline ? (
-          // A text input strips line breaks; multiline prompts keep them.
           <textarea
             class="settings-input"
             aria-label={props.title}
@@ -269,8 +267,6 @@ function CommandFields(props: FieldsProps) {
               if (value === args().replace(/\r\n?/g, "\n")) {
                 return;
               }
-              // A cleared editor means no arguments; otherwise keep every line,
-              // including a final blank line. Textareas do not append a newline.
               runtimeConfig.patchForm(
                 ["talk", "providers", CUSTOM_COMMAND_PROVIDER, "args"],
                 value === "" ? [] : value.split("\n"),
@@ -288,11 +284,9 @@ export function TalkSplitVoice(props: FieldsProps & { catalog: TalkCatalogState 
   const speech = () => (props.catalog.kind === "ready" ? props.catalog.speech : undefined);
   const selected = () => text(record(props.config?.talk)?.provider);
   const catalogIds = () => new Set(speech()?.providers.map(({ id }) => id));
-  // Engines the user configured by hand appear by name; no engine detection.
   const entries = () => Object.keys(record(record(props.config?.talk)?.providers) ?? {});
   const configured = () =>
     entries().filter((id) => !catalogIds().has(id) && id !== CUSTOM_COMMAND_PROVIDER);
-  // Aliases change the displayed option, not the saved spelling.
   const displayedProvider = createMemo(() => {
     const id = selected();
     if (!id || id === CUSTOM_COMMAND_PROVIDER || entries().includes(id)) {
@@ -304,8 +298,6 @@ export function TalkSplitVoice(props: FieldsProps & { catalog: TalkCatalogState 
       CUSTOM_SPEECH_PROVIDER
     );
   });
-  // The Gateway rejects talk.provider outside a non-empty talk.providers map, and an unset
-  // provider next to several entries, so those choices are shown but cannot be picked.
   const outsideEntries = (id: string) =>
     entries().length > 0 && !entries().some((key) => key.toLowerCase() === id.toLowerCase());
   return (
@@ -356,7 +348,6 @@ export function TalkSplitVoice(props: FieldsProps & { catalog: TalkCatalogState 
               return;
             }
             if (next === CUSTOM_COMMAND_PROVIDER && !entries().includes(CUSTOM_COMMAND_PROVIDER)) {
-              // New empty objects are pruned from config form saves.
               runtimeConfig.patchForm(["talk", "providers", CUSTOM_COMMAND_PROVIDER], { args: [] });
             }
             if (next) {

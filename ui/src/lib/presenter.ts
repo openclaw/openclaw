@@ -57,8 +57,6 @@ export function formatCronSchedule(job: Pick<CronJob, "schedule">) {
     return t("cron.scheduleLabel.every", { duration: duration ?? t("common.na") });
   }
   if (s.kind === "on-exit") {
-    // on-exit jobs carry a watched command (+ optional cwd), not a cron expr;
-    // without this branch they fall through and render "Cron undefined".
     return withCwd(t("cron.scheduleLabel.onExit", { command: s.command }), s.cwd);
   }
   if (s.kind === "event") {
@@ -72,20 +70,14 @@ export function formatCronSchedule(job: Pick<CronJob, "schedule">) {
   return s.tz ? t("cron.scheduleLabel.withTimeZone", { value, timeZone: s.tz }) : value;
 }
 
-/**
- * A short cadence for compact rows: common cron shapes read as words ("Weekly", "Every 6h"),
- * other expressions stay as written, without their time zone.
- */
 export function formatCronCadence(job: Pick<CronJob, "schedule">) {
   const s = job.schedule;
   if (s.kind === "at") {
     return t("cron.scheduleLabel.once");
   }
-  // Intervals read in long units ("Every 20 minutes"), like the rest of the cadence words.
   const every = (value: number | bigint, unit: "minute" | "hour") =>
     t("cron.scheduleLabel.every", { duration: formatUnit({ value, unit, unitDisplay: "long" }) });
   if (s.kind === "every") {
-    // One whole hour, day or week reads as its word, like the matching cron shapes.
     if (s.everyMs === 3_600_000) {
       return t("cron.scheduleLabel.hourly");
     }
@@ -153,7 +145,6 @@ function withCwd(value: string, cwd: string | undefined) {
 
 export function formatCronPayload(job: CronJob) {
   const p = job.payload;
-  // Newer Gateways name the stored kind; its agentTurn payload is only a placeholder.
   if (job.payloadSource?.kind === "pluginCommand") {
     return t("cron.job.pluginCommand", {
       command: job.payloadSource.command,

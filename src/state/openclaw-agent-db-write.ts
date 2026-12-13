@@ -17,7 +17,6 @@ import {
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "./openclaw-agent-write-admission.js";
 
-/** Admit a synchronous mutation without blocking a reclamation worker's parent callback. */
 export async function withOpenClawAgentDatabaseWrite<T>(
   inputOptions: OpenClawAgentDatabaseOptions,
   operation: (database: OpenClawAgentDatabase) => T,
@@ -28,7 +27,6 @@ export async function withOpenClawAgentDatabaseWrite<T>(
     ...inputOptions,
     env: cloneEnvWithPlatformSemantics(inputOptions.env ?? process.env),
   };
-  // Relative paths and legacy-root discovery must not retarget a queued operation.
   options.env.OPENCLAW_STATE_DIR = resolveStateDir(options.env);
   const pathname = resolveOpenClawAgentSqlitePath(options);
   options.path = pathname;
@@ -44,8 +42,6 @@ export async function withOpenClawAgentDatabaseWrite<T>(
     assertExistingDatabaseIdentity(pathname, `file:${identity}`, birthtime);
     const result = operation(database);
     if (isPromiseLike(result)) {
-      // A malformed callback must not leave an admitted tail writing after the
-      // queue is released, even though asynchronous mutations are unsupported.
       await result;
       throw new Error("Agent database write callbacks must remain synchronous");
     }
@@ -63,8 +59,6 @@ export async function withOpenClawAgentDatabaseWrite<T>(
       }
       const release = retainAgentDatabase(expectedDatabase);
       try {
-        // Handle identity is not permission: the caller checks its live manager
-        // and run authority in operation, after this wait and before mutation.
         return await run(database);
       } finally {
         release();

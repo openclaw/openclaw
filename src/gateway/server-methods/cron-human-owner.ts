@@ -22,7 +22,6 @@ import {
 import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
 import type { GatewayClient } from "./types.js";
 
-/** Direct human management never substitutes for an agent turn's narrower capability. */
 export function isHumanCronMutation(method: string): boolean {
   return (
     method === "cron.update" ||
@@ -52,7 +51,6 @@ export function isHumanCronJobOwner(
   return Boolean(ownerId && profileId && ownerId === readResidentUserProfileId(profileId));
 }
 
-/** An offer lets its named recipient review the job, not edit or run it. */
 export function cronTransferRecipient(
   client: GatewayClient | null | undefined,
   job: CronJob,
@@ -96,7 +94,6 @@ export function assertHumanCronJobAccess(
   }
 }
 
-/** Validate the selected profile at the identity owner, retaining its commit-time check. */
 export async function prepareCronOwnerChange(
   client: GatewayClient | null | undefined,
   job: CronJob,
@@ -122,7 +119,6 @@ export async function prepareCronOwnerChange(
   };
 }
 
-/** Owning a schedule does not grant host command execution or arbitrary session routing. */
 export function assertHumanCronExecutionAccess(
   client: GatewayClient | null | undefined,
   job: CronJob,
@@ -141,7 +137,6 @@ export function assertHumanCronExecutionAccess(
     patch?.payload?.kind === "command" ||
     patch?.schedule?.kind === "on-exit" ||
     patch?.schedule?.kind === "stream";
-  // Pause, delete, and transfer remain available without authorizing another host process.
   const currentFields = new Map(Object.entries(job));
   const passivePatch =
     patch &&
@@ -161,7 +156,6 @@ export function assertHumanCronExecutionAccess(
   }
 }
 
-/** Retargeting uses the same agent ceiling and session access as an interactive run. */
 export async function assertHumanCronTargetAccess(
   client: GatewayClient | null,
   cfg: OpenClawConfig,
@@ -187,8 +181,6 @@ export async function assertHumanCronTargetAccess(
       ? resolveAgentMainSessionKey({ cfg, agentId })
       : (resolveCronSessionTargetSessionKey(next.sessionTarget) ?? next.sessionKey);
   const profiles = await prepareSessionSharingProfiles(client);
-  // A handoff starts new execution. Receiving a job is not access to a former owner's
-  // linked conversation or workspace, even when its session target itself is isolated.
   const keys = new Set([
     sessionKey,
     ...(newExecution ? [next.sourceConversation?.sessionKey, next.owner?.sessionKey] : []),

@@ -1,4 +1,3 @@
-// Disposal settlement owns the last cleanup of bindings left by empty successors.
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it } from "vitest";
@@ -201,7 +200,6 @@ it.for(["success", "failure"] as const)(
         ),
         signal,
       );
-      // The old handle must finish while the new generation's close is still blocked.
       await withinTest(
         captured.retire(() => {}),
         signal,

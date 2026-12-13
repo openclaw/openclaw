@@ -1,16 +1,3 @@
-/**
- * Version-maintenance reads across interleaved synthetic sessions with saved prompts.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-maintenance-measure.ts
- *   [--iterations 2000] [--sessions 32] [--prompt-bytes 131072] [--allocations]
- *   [--owner /absolute/base-session-transcript-maintenance-read.ts]
- * Alternate base/candidate processes (five each); sample allocations separately.
- * Accept identical results and unchanged stored-row digests with lower CPU/allocation.
- * Warm owner timing excludes fixture setup and statement tracing; this is not a
- * whole-Gateway or cold-disk latency claim. Fixtures live under .local and are removed.
- * --workload code-mode-store --variant baseline|candidate --iterations 20
- * measures 14,170 ~1 KiB events through a real worker clone. See the companion
- * worker for exact receive timing, optional background scale, and phase controls.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -159,7 +146,6 @@ if (values.workload === "code-mode-store") {
           );
         }
       }, options);
-      // All values below are synthetic. Read full rows outside the timed section only.
       const storedDigest = () =>
         digest([
           database.db.prepare("SELECT * FROM session_nodes ORDER BY session_key").all(),

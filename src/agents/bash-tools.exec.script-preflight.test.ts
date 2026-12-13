@@ -29,7 +29,6 @@ vi.mock("../utils/delivery-context.shared.js", () => ({
 
 const isWin = process.platform === "win32";
 const describeNonWin = isWin ? describe.skip : describe;
-// Commands settle before their fixture cwd is removed.
 const createGuardTool = () =>
   createExecTool({ host: "gateway", security: "full", ask: "on-miss", allowBackground: false });
 const runExec = (command: string, workdir = process.cwd()) =>
@@ -102,7 +101,6 @@ describeNonWin("exec launch preparation", () => {
     expect(releaseSpawn).toHaveBeenCalledOnce();
   });
 
-  // The removed script preflight refused these; Python and Node now report their own errors.
   it.each([
     ["python3 bad.py", { "bad.py": "payload = $DM_JSON\n" }],
     ["cat bad.py | python3", { "bad.py": 'print("ok")\n' }],
@@ -119,7 +117,6 @@ describeNonWin("exec sqlite3 against live OpenClaw state", () => {
     closeOpenClawStateDatabaseForTest();
   });
 
-  // Exec security policy decides whether sqlite3 may run; exec does not parse database paths.
   it.each([
     ["path", (databasePath: string) => JSON.stringify(databasePath)],
     ["file: URI", () => '"file:$OPENCLAW_STATE_DIR/state/openclaw.sqlite?mode=ro"'],

@@ -174,7 +174,6 @@ async function seedStoredBranchEvents(events: Record<string, unknown>[], canonic
   await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
   const header = { type: "session", id: scope.sessionId, version: 3 };
   expect(replaceTranscriptEventsSync(scope, canonical ? [header, ...events] : [header])).toBe(true);
-  // Seed stored rows directly so append-time deduplication cannot erase reader compatibility cases.
   if (!canonical && events.length) {
     runOpenClawAgentWriteTransaction(
       ({ db }) => {

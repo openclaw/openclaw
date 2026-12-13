@@ -1,8 +1,6 @@
-/** Run-scoped Ultra guidance shared by host harnesses; tools remain policy-owned. */
 export function buildProactiveSubagentOrchestrationSection(params: {
   enabled: boolean;
   hasSessionsSpawn: boolean;
-  /** Operator-kept native delegation tools on this run, such as Claude Code's `Agent`. */
   nativeDelegationTools?: readonly string[];
 }): string[] {
   if (!params.enabled) {

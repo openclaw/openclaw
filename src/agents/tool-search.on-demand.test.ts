@@ -1,4 +1,3 @@
-// Legacy on-demand metadata behaves like ordinary deferred catalog metadata.
 import { afterEach, expect, it } from "vitest";
 import { applyCodeModeCatalog, buildCodeModeCatalogPrompt } from "./code-mode.js";
 import { createCodeModeHarness, resetCodeModeTestState } from "./code-mode.test-support.js";
@@ -21,7 +20,6 @@ afterEach(async () => {
   refs.splice(0).forEach((catalogRef) => clearToolSearchCatalog({ catalogRef }));
   await resetCodeModeTestState();
 });
-// Exercise the retained SDK literal without making it part of the production tools.
 const targets = () => [
   createReadTool("/tmp/od"),
   { ...createComputerTool(), catalogMode: "on-demand" as const },

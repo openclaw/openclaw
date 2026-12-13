@@ -1,4 +1,3 @@
-// Skill prompt blobs externalize large session prompts into content-addressed files.
 import fs from "node:fs";
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
@@ -58,15 +57,12 @@ function buildPromptRef(prompt: string): SessionSkillPromptRef {
     bytes: Buffer.byteLength(prompt, "utf8"),
   };
   promptRefCache.set(prompt, ref);
-  // Bounded process cache avoids rehashing repeated prompt snapshots without becoming store state.
   pruneMapToMaxSize(promptRefCache, PROMPT_REF_CACHE_MAX_ENTRIES);
   return ref;
 }
 
 function shouldStorePromptAsBlob(prompt: string): boolean {
   const bytes = Buffer.byteLength(prompt, "utf8");
-  // Small prompts stay inline; oversized prompts stay inline too because blob cleanup only owns
-  // bounded files that can be safely read back during store hydration.
   return prompt.length >= MIN_PROMPT_BLOB_CHARS && bytes <= MAX_PROMPT_BLOB_BYTES;
 }
 
@@ -76,7 +72,6 @@ function rememberValidPromptBlob(blobPath: string, stat: fs.Stats, prompt: strin
 }
 
 function readValidPromptBlob(storePath: string, ref: SessionSkillPromptRef): string | null {
-  // Generated references can bypass persisted-reference admission; keep file reads bounded.
   if (ref.bytes > MAX_PROMPT_BLOB_BYTES) {
     return null;
   }
@@ -110,15 +105,10 @@ async function ensurePromptBlob(storePath: string, prompt: string): Promise<Sess
   if (readValidPromptBlob(storePath, ref) === prompt) {
     try {
       const now = new Date();
-      // Saving a store can reference an existing content-addressed blob before
-      // sessions.json is replaced. Refresh its mtime so orphan cleanup does not
-      // reclaim the blob while the store write is still in flight.
       await fs.promises.utimes(blobPath, now, now);
       rememberValidPromptBlob(blobPath, await fs.promises.stat(blobPath), prompt);
       return ref;
-    } catch {
-      // A concurrent cleanup may have removed it; rewrite below.
-    }
+    } catch {}
   }
   await fs.promises.mkdir(path.dirname(blobPath), { recursive: true });
   await writeTextAtomic(blobPath, prompt, {
@@ -162,7 +152,6 @@ export function projectSessionStoreForPersistence(params: {
       continue;
     }
     if (persisted === params.store) {
-      // Copy-on-write keeps callers that only inspect the projection from seeing partial mutation.
       persisted = { ...params.store };
     }
     persisted[key] = projectedEntry;
@@ -218,8 +207,6 @@ export function hydrateSessionStoreSkillPromptRefs(params: {
     const promptRef = parsePromptRef((snapshot as { promptRef?: unknown }).promptRef);
     const prompt = promptRef ? readValidPromptBlob(params.storePath, promptRef) : null;
     if (!prompt) {
-      // Missing or invalid blob means the snapshot is no longer trustworthy; drop it instead of
-      // leaving a promptRef that downstream prompt assembly cannot dereference.
       const nextEntry = { ...entry };
       delete nextEntry.skillsSnapshot;
       params.store[key] = nextEntry;

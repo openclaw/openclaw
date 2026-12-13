@@ -1,12 +1,3 @@
-/**
- * Synthetic tools.catalog owner microbenchmark: 40 plugins x 25 tools, no real
- * config, registry, credentials, transport, or Gateway latency measurement.
- * node --import ./scripts/tsx.mjs scripts/perf/tools-catalog-copy-measure.ts \
- *   --owner-file .local/base-tools-catalog.ts --iterations 3000 --mode timing
- * Omit --owner-file for the current source. Alternate base/candidate timing runs;
- * run allocation and counts separately because instrumentation changes timing.
- * --mode counts --expect-copies 0 proves removal; the baseline copies 41 arrays.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -38,7 +29,6 @@ assert(
 );
 const ownerUrl = new URL("../../src/gateway/server-methods/tools-catalog.ts", import.meta.url);
 const ownerSource = readFileSync(values["owner-file"] ?? ownerUrl, "utf8");
-// Every owner import is a synthetic boundary; no runtime dependency tree loads.
 const fixtureUrl = `data:text/javascript,${encodeURIComponent(`
 export const sourceTools = Object.freeze(Array.from({length: 1000}, (_, i) => Object.freeze({
   name: 'tool_' + String(999-i).padStart(4, '0'),

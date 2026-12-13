@@ -76,8 +76,6 @@ export function commitSkillUploadInDatabase(
   try {
     archive = assembleArchive(readSkillUploadArchiveChunks(uploadId, options), row.size_bytes);
   } catch (err) {
-    // Another process may commit and delete chunks after our metadata read.
-    // The committed parent row is the idempotent authority in that race.
     const current = requireUploadMetadata(uploadId, options);
     if (current.committed === 1) {
       assertNotExpired(current, Date.now(), options);
@@ -137,7 +135,6 @@ export function commitSkillUploadInDatabase(
       },
     };
   }, options);
-  // The expired-row cleanup must commit before the request error escapes.
   if (outcome.expired) {
     throw new SkillUploadRequestError("upload has expired");
   }

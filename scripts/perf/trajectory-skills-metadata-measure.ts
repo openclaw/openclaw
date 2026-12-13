@@ -1,17 +1,3 @@
-/**
- * Owner proof alongside the canonical Gateway campaign:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/trajectory-skills-metadata-measure.ts \
- *   --state-dir "$PWD/.local/skills-metadata-candidate" --mode timing --iterations 1000
- * Repeat with --mode allocation and a fresh state directory; compare five alternating
- * base/candidate runs. Freeze baseline source in a repository-relative overlay and
- * use OPENCLAW_BENCH_BASELINE_DIR plus --import ./scripts/perf/worker-retained-heap-preload.ts.
- * Pass --compare-golden <baseline>/persisted-normalized.jsonl for exact SQLite bytes.
- * Only metadata/envelope timestamps are normalized. CLI/environment fixture values
- * are fixed across arms; credential-looking strings are synthetic. Timing measures
- * the complete metadata owner; sampling includes collected objects in the main isolate.
- * Projection, fixture construction, persistence and golden verification are untimed.
- * Run the separate canonical team-shape-stress.ts campaign for whole-Gateway proof.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -278,7 +264,6 @@ try {
   };
   goldens.push({ name: "frozen-skill-accessor-before", metadata: capture(fieldAccessorSnapshot) });
   description = "Cookie: synthetic-description-cookie";
-  // Descriptions retain their existing trajectory semantics; exact bytes decide equivalence.
   goldens.push({ name: "frozen-skill-accessor-after", metadata: capture(fieldAccessorSnapshot) });
   const relativeEntry = entry(0, 6);
   relativeEntry.skill.filePath = "synthetic-relative/SKILL.md";
@@ -356,7 +341,6 @@ try {
     process.chdir(originalCwd);
   }
   goldens.push({ name: "mixed-cwd-restored", metadata: capture(mixedCwdSnapshot) });
-  // Keep full captures too: the recorder intentionally bounds inventory arrays to 64.
   const normalizedCapture =
     JSON.stringify(
       goldens.map(({ name, metadata }) => ({
@@ -370,7 +354,6 @@ try {
     ["40-skills", forty, 40],
     ["100-skills", hundred, 100],
   ] as const) {
-    // Production projection creates fresh immutable catalog identities before timing.
     const coldSnapshots: SkillSnapshot[] = [];
     for (let generation = 100; generation < 120; generation++) {
       coldSnapshots.push(await snapshot(count, generation));

@@ -1,5 +1,4 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
-/** Exercises provider runtime loading, ordering, and manifest-backed discovery paths. */
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPluginMetadataSnapshot } from "../config/plugin-auto-enable.test-helpers.js";
@@ -348,7 +347,6 @@ describe("provider-runtime", () => {
     expect(runtime.listProviderUsagePluginDescriptors({ env: process.env })).toEqual([
       { provider: "declared", displayName: "declared" },
     ]);
-    // Manifest contracts answer discovery; descriptor listing must not load plugin runtime.
     expect(resolvePluginProvidersMock).not.toHaveBeenCalled();
   });
 
@@ -712,7 +710,6 @@ describe("provider-runtime", () => {
       expect(
         current?.resolveAuthProfileId?.({ ...context, preferredProfileId: "current-profile" }),
       ).toBe("current/current-profile");
-      // The already-prepared handle owns its selected plugin, while credential inputs stay per-call.
       expect(
         runtime.resolveProviderAuthProfileId({
           provider: DEMO_PROVIDER_ID,
@@ -1224,7 +1221,6 @@ describe("provider-runtime", () => {
     ({ result, expected, laterCalls }) => {
       const later = vi.fn(() => "overloaded" as const);
       registerLoadedProviders([
-        // External JavaScript plugins are not constrained by the TypeScript return type.
         {
           id: "first",
           label: "First",

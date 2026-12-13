@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { expect, it } from "vitest";
@@ -40,7 +39,6 @@ it.each([true, false])(
       const input = { config, agentId: "pro", agentDir: fixture.state.agentDir("pro") };
       await getPreparedModelRuntimeSnapshot(input)!.loadFullModelCatalog!({ refresh: true });
     };
-    // sessions_spawn, /models and other read-only lookups pass the session's project cwd.
     const readProjectCatalog = (config: OpenClawConfig) =>
       withPreparedModelCatalogOwner(
         { config, agentId: "pro", workspaceDir: "/tmp/project-checkout", readOnly: true },
@@ -51,20 +49,17 @@ it.each([true, false])(
     const discoveries = mocks.runPreparedModelCatalogWorker.mock.calls.length;
     const rows = await readProjectCatalog(config);
     if (!gatewayLifecycle) {
-      // Standalone hosts keep discovery scoped to the requested workspace.
       expect(rows).not.toContain("runtime-demo/discovered-row");
       return;
     }
     expect(rows).toEqual(
       expect.arrayContaining(["runtime-demo/shipped-row", "runtime-demo/discovered-row"]),
     );
-    // Plugin hot reload publishes a replacement generation; project reads follow it.
     const reloaded = { ...config, plugins: { entries: { demo: { enabled: true } } } };
     await publish(reloaded, ["shipped-row", "reloaded-row"]);
     expect(await readProjectCatalog(reloaded)).toEqual(
       expect.arrayContaining(["runtime-demo/shipped-row", "runtime-demo/reloaded-row"]),
     );
-    // Read-only lookups never start discovery themselves.
     expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledTimes(discoveries + 1);
   },
 );

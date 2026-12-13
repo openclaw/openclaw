@@ -237,14 +237,14 @@ export function buildInterSessionPromptContext(inputProvenance: InputProvenance 
   const fromParent =
     provenance?.sourceRelation === "parent" && provenance.sourceTool === "sessions_spawn";
   const header = `${fromParent ? PARENT_SESSION_PROMPT_PREFIX_BASE : INTER_SESSION_PROMPT_PREFIX_BASE} ${details.join(" ")}`;
-  const explanation = fromParent
+  const runtimeNote = fromParent
     ? PARENT_SESSION_PROMPT_EXPLANATION
     : INTER_SESSION_PROMPT_EXPLANATION;
   return {
-    text: [header, explanation].join("\n"),
+    text: [header, runtimeNote].join("\n"),
     fragments: [
       { kind: "conversation-data", text: header },
-      { kind: "runtime-instruction", text: explanation },
+      { kind: "runtime-instruction", text: runtimeNote },
     ] satisfies RuntimeContextFragment[],
   };
 }
@@ -259,11 +259,6 @@ const INTER_SESSION_PROMPT_HEADER_FIELDS: ReadonlyMap<
   ["sourceRelation", "sourceRelation"],
 ]);
 
-/**
- * Reads the generated envelope at the start of prompt text. Only the exact
- * header plus explanation counts, so ordinary text that mentions the prefix
- * stays authored by its sender.
- */
 export function readInterSessionPromptEnvelope(
   text: string,
 ): { provenance: InputProvenance; length: number } | undefined {
@@ -277,13 +272,13 @@ export function readInterSessionPromptEnvelope(
   if (headerEnd === -1) {
     return undefined;
   }
-  const explanation = INTER_SESSION_PROMPT_EXPLANATIONS.find((value) =>
+  const runtimeNote = INTER_SESSION_PROMPT_EXPLANATIONS.find((value) =>
     text.startsWith(value, headerEnd + 1),
   );
-  if (!explanation) {
+  if (!runtimeNote) {
     return undefined;
   }
-  const explanationEnd = headerEnd + 1 + explanation.length;
+  const runtimeNoteEnd = headerEnd + 1 + runtimeNote.length;
   const details = text.slice(prefix.length, headerEnd).trim().split(/\s+/u);
   if (details.at(-1) !== "isUser=false") {
     return undefined;
@@ -307,7 +302,7 @@ export function readInterSessionPromptEnvelope(
     }
     provenance[field] = value;
   }
-  const length = text.startsWith("\n", explanationEnd) ? explanationEnd + 1 : explanationEnd;
+  const length = text.startsWith("\n", runtimeNoteEnd) ? runtimeNoteEnd + 1 : runtimeNoteEnd;
   return { provenance, length };
 }
 
@@ -325,15 +320,13 @@ export function stripInterSessionPromptPrefixForDisplay(text: string): string {
   const headerEnd = text.indexOf("\n", index);
   const bodyStart = headerEnd === -1 ? index + prefix.length : headerEnd + 1;
   let body = text.slice(bodyStart);
-  const explanation = INTER_SESSION_PROMPT_EXPLANATIONS.find((value) => body.startsWith(value));
-  if (headerEnd !== -1 && explanation) {
-    // Only the generated explanation owns a following separator newline.
-    body = body.slice(explanation.length).replace(/^\r?\n/u, "");
+  const runtimeNote = INTER_SESSION_PROMPT_EXPLANATIONS.find((value) => body.startsWith(value));
+  if (headerEnd !== -1 && runtimeNote) {
+    body = body.slice(runtimeNote.length).replace(/^\r?\n/u, "");
   }
   return [text.slice(0, index).trimEnd(), body].filter(Boolean).join("\n");
 }
 
-// Idempotently moves the generated provenance envelope to the top of prompt
 export function annotateInterSessionPromptText(
   text: string,
   inputProvenance: InputProvenance | undefined,

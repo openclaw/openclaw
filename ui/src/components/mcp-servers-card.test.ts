@@ -378,7 +378,6 @@ it.each(unavailableLoginCases)(
     expect(card.querySelector('[aria-label="Sign in to docs"]')).toBeNull();
     expect(card.textContent).toContain(alternative);
     if (options.admin === false) {
-      // Reading a server stays open to read-only operators; only changes are blocked.
       const controls = [
         ...card.querySelectorAll<HTMLButtonElement>(
           "button:not(.mcp-server-row__summary, .chat-copy-btn, .settings-section__help-button)",

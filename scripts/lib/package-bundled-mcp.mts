@@ -2,11 +2,6 @@ import { isRecord } from "./record-shared.mjs";
 
 export const PATCHED_MCP_NAME = "chrome-devtools-mcp";
 export const PATCHED_MCP_CLI = "build/src/bin/chrome-devtools-mcp.js";
-// pnpm patches installed bytes; npm consumers must receive that same runtime.
-// Trusted tooling also qualifies frozen targets. Retain the exact 1.8.0 contract
-// shipped in v2026.9.6 (eb377ac59e6c9fd6c7705028034812becf00271b) until supported
-// release targets no longer pin it; a dependency refresh is not its retirement.
-// Never derive expected hashes from the artifact being checked.
 function mcpFileHashes(hashes: {
   main: string;
   cli: string;
@@ -107,10 +102,7 @@ export function isSupportedPatchedMcpVersion(version: unknown): version is strin
   return typeof version === "string" && MCP_FILE_HASHES.has(version);
 }
 
-/** The published MCP bundles contain optional UMD/BiDi imports; exact patches and assets own their artifact contract. */
 export function collectPatchedMcpArtifactErrors({
-  // The node-bootstrap producer checks the current runtime; frozen package
-  // consumers pass their independently checked exact dependency pin.
   declaredVersion = "1.12.0",
   manifest,
   files,

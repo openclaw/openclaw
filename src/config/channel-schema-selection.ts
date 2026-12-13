@@ -13,7 +13,6 @@ export function resolveChannelSchemaSelection(
   env: NodeJS.ProcessEnv = process.env,
 ): ReadonlySet<string> {
   const activationSourceConfig = resolvePluginActivationSourceConfig({ config });
-  // mistake generated enabled entries for the operator's explicit choices.
   const effectiveConfig =
     config === getRuntimeConfigSnapshot()
       ? config

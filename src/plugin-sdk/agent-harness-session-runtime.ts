@@ -1,4 +1,3 @@
-/** Production-private native session coordination for official harness plugins. */
 export {
   createNativeSessionBindingLifecycle,
   createNativeSessionBindingLifecycleV2,

@@ -1,25 +1,3 @@
-/**
- * Sidebar fact-packing owner benchmark: 10k immutable rows, 500-row refreshed pages,
- * 66 interleaved page slots, one replacement row per page. No Gateway/RPC latency claim.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sidebar-fact-sharing-measure.ts \
- *   --owner-file .local/buf268/base.ts --output .local/buf268/base.json --iterations 3000
- * Alternate base/candidate order for five pairs. Run separate --allocations passes
- * (sampled V8 allocation includes collected objects); timing/GC uses untraced passes.
- * Compare packedDigest across revisions: it covers exact sessions/sharedFacts JSON,
- * including property order, but excludes random rowsRevision tokens. Expansion is
- * independently checked against the input pages before measurement.
- * Acceptance: lower allocation or CPU, unchanged bytes, no material controlled harm.
- * Run matched A/A controls before interpreting adverse timing/GC. Sparse tails are context.
- * Add --cold to replace every row identity (includes shallow fixture copying/freezing).
- * --transmit serializes each full response, distinguishing avoided reservation work
- * from work deferred until transport. Default models preparation for conditional replies.
- * Repeat --source-file <path/session-list-view-cache.ts> (or session-row-serialization.ts)
- * to pin those owners independently; each source retains its original basename.
- * Pass --source-file for both baseline and candidate to use the same source transform.
- * --lists 50 --page-size 200 --stream measures fresh row identities across 50 pages.
- * --max-owner-bytes-per-call <bytes> adds an opt-in sampled allocation regression
- * budget; it requires --allocations and is never an ordinary-CI timing threshold.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

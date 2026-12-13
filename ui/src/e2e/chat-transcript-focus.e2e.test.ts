@@ -82,7 +82,6 @@ suite.define(() => {
           await showLatest();
           const composer = page.locator(".agent-chat__composer-combobox textarea");
           await composer.fill("Keep this draft");
-          // Activation without moving focus must leave the editor in control.
           await latest.evaluate((button: HTMLButtonElement) => button.click());
           await latest.waitFor({ state: "hidden" });
           await waitForChatScrollIdle(page);
@@ -114,7 +113,6 @@ suite.define(() => {
         expect(await threadFocused()).toBe(true);
         expect(await composer.inputValue()).toBe("");
       }
-      // Printable keys still start a draft from the transcript.
       await page.keyboard.press("q");
       expect(await composer.evaluate((element) => element === document.activeElement)).toBe(true);
       expect(await composer.inputValue()).toBe("q");
@@ -147,7 +145,6 @@ suite.define(() => {
       sparse: boolean,
       expectedRowKey: string,
     ) => {
-      // Visibility alone can pass on a stale range containing the focused outlier.
       await vi.waitFor(async () => {
         const placement = await thread.evaluate(
           (element, { edge: placementEdge, sparse: isSparse }) => {
@@ -179,7 +176,6 @@ suite.define(() => {
               scrollEdgeDelta: atStart
                 ? element.scrollTop
                 : element.scrollHeight - element.clientHeight - element.scrollTop,
-              // Scroller padding is not missing transcript content.
               uncovered: [
                 normalRows[0]!.getBoundingClientRect().top - Math.max(viewportTop, range.top),
                 Math.min(viewportBottom, range.bottom) -

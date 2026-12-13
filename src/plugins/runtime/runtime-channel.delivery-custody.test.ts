@@ -193,7 +193,6 @@ async function fixture(
     cfg: {},
     storePath,
     entry: {
-      // Session controllers own one physical session per key.
       sessionId: `fixture:${params.sessionKey}`,
       updatedAt: Date.now(),
       ...(options.streaming ? {} : { acp: meta }),
@@ -214,7 +213,6 @@ async function fixture(
     listAcpSessions: async () => [],
     loadSessionEntry: session,
     loadSessionEntryAsync: async (params) => session(params),
-    // ACP turns read session control before running the backend.
     prepareSessionControlRead: async (params) => {
       const readCurrent = async () => {
         params.assertCurrent?.();

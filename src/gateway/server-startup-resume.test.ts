@@ -1,4 +1,3 @@
-// Compile the real Gateway and model runtime before the startup ordering deadline begins.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -363,7 +362,6 @@ it("admits startup sends ahead of unrelated recovery and preserves session input
   expect(calls).toEqual(["healthy", "resume", "fresh"]);
   stage = "run completion";
   for (const { runId } of [healthy, resumed]) {
-    // Join the source's actual completion; this test asserts ordering, not RPC wait latency.
     await withinTest(runExecution.waitForCompletion(runId), signal);
     expect(await gateway.client.request("agent.wait", { runId, timeoutMs: 0 })).toMatchObject({
       status: "ok",

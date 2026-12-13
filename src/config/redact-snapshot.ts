@@ -260,14 +260,6 @@ export function redactConfigObject<T>(value: T, uiHints?: ConfigUiHints): T {
   return redactObject(value, createRedactionContext(uiHints));
 }
 
-/**
- * Returns a copy of the config snapshot with all sensitive fields replaced by
- * {@link REDACTED_SENTINEL}. The `hash` is preserved because it tracks config identity.
- *
- * Both `config` (the parsed object) and `raw` (the JSON5 source) are scrubbed so no credential can
- * leak through either path. Schema hints determine sensitivity when supplied; otherwise path-based
- * detection applies.
- */
 export function redactConfigSnapshot(
   snapshot: ConfigFileSnapshot,
   uiHints?: ConfigUiHints,
@@ -331,13 +323,6 @@ type RedactionResult = {
   humanReadableMessage?: string;
 };
 
-/**
- * Deep-walk `incoming` and replace any {@link REDACTED_SENTINEL} values
- * (on sensitive paths) with the corresponding value from `original`.
- *
- * This is called by config.set / config.apply / config.patch before writing,
- * so that credentials survive a Web UI round-trip unmodified.
- */
 export function restoreRedactedValues(
   incoming: unknown,
   original: unknown,

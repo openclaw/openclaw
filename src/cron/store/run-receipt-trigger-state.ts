@@ -37,6 +37,7 @@ function ensureRetirementsTable(database: EngineConnection): void {
   if (tableExists(database, RETIREMENTS_TABLE)) {
     return;
   }
+  // sqlite-allow-raw -- Canonical first-use DDL rolls back with the owning edit.
   database.exec(
     getOpenClawStateFeatureSchemaSql(RETIREMENTS_TABLE, {
       errorMessage: "OpenClaw cron run trigger-state retirement schema is missing.",

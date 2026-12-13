@@ -291,7 +291,6 @@ it.for([
     });
     const aggregated = createDeferred();
     const release = createDeferred();
-    // Created after the cleanup hook is registered.
     const owned: { projection?: SessionRowProjection; releaseProfileCatalog?: () => void } = {};
     const workerRun = vi.spyOn(WorkerTaskPool.prototype, "run");
     const dispatches = () =>
@@ -305,7 +304,6 @@ it.for([
       );
     const actualReporter = usageOverviewReport.createUsageOverviewReporter;
     let reportRuns = 0;
-    // Hold every worker report after it completes, so access can change before publication.
     const reporter = vi
       .spyOn(usageOverviewReport, "createUsageOverviewReporter")
       .mockImplementation((params) => {
@@ -450,7 +448,6 @@ it.for([
       offset === 0 ? visible.map(({ sessionKey }) => sessionKey) : [],
     );
     if (!revoke) {
-      // Hydrating saved context changes metadata, not this model-only aggregation.
       expect(dispatches()).toEqual(["prepare", "cohorts"]);
       expect(result.sessions[0]).toMatchObject({
         sessionId: sessions[0]!.sessionId,

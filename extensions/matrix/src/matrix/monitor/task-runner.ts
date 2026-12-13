@@ -21,7 +21,6 @@ export function createMatrixMonitorTaskRunner(params: {
     if (closed) {
       return Promise.reject(new Error("Matrix monitor is stopped"));
     }
-    // Retained descendants keep the runner's shutdown signal after their task settles.
     const taskPromise = monitorTaskSignal.run(shutdownController.signal, () =>
       Promise.resolve().then(task),
     );
@@ -42,7 +41,6 @@ export function createMatrixMonitorTaskRunner(params: {
   };
 
   const waitForIdle = async (): Promise<void> => {
-    // The window resets when a task settles. A hung join must not block shutdown.
     while (inFlight.size > 0) {
       const timedOut = await raceWithTimeout(
         Promise.race(inFlight),

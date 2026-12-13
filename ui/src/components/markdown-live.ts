@@ -52,7 +52,6 @@ export function toStreamingMarkdownDomParts(
   streamKey?: string,
 ): [MarkdownContent, MarkdownContent] {
   const renderOptions = normalizeMarkdownRenderOptions(options);
-  // Explicit selections are complete user input, not incremental assistant text.
   if (renderOptions.humanMentions.length) {
     return partitionMarkdownHtml(toSanitizedMarkdownHtml(markdownLocal, options), streamKey);
   }
@@ -80,12 +79,9 @@ export function toStreamingMarkdownDomParts(
   const previous = state?.rendered;
   const renderKey = markdownRenderKey(renderOptions);
   const append = previous && stableMarkdown.startsWith(previous.markdown);
-  // Literal code cannot acquire HTML ownership after its block is complete.
   const hasHtml = append
     ? previous.hasHtml || hasStreamingMarkdownHtml(stableMarkdown.slice(previous.markdown.length))
     : hasStreamingMarkdownHtml(stableMarkdown);
-  // Containers and block-art classification can outlive a completed boundary.
-  // The message parse guard also keeps applying to the complete prefix.
   const incremental =
     previous?.options === renderKey &&
     append &&
@@ -108,7 +104,6 @@ export function toStreamingMarkdownDomParts(
         mathBudget,
       }),
     );
-    // File-label collisions and standalone block art depend on the whole prefix.
     if (
       (stableHtml.length > 0 && isMarkdownBlockArtText(stableAppend)) ||
       (renderOptions.fileLinks &&
@@ -128,8 +123,6 @@ export function toStreamingMarkdownDomParts(
     }
   }
   if (HIGHLIGHTABLE_CODE_RE.test(stableHtml) && markdownHighlightingPending()) {
-    // Keep provisional code in the mutable tail so highlighting can arrive
-    // before its DOM is promoted to stable content, preserving reader controls.
     const retained = previous?.options === renderKey && append ? previous : undefined;
     boundary = retained?.markdown.length ?? 0;
     stableHtml = retained?.html ?? "";
@@ -147,9 +140,6 @@ export function toStreamingMarkdownDomParts(
   if (!streamingTail.trim()) {
     return [stableHtml, ""];
   }
-  // Only the live tail uses direct construction; settled messages and the
-  // completed prefix retain the bulk HTML + DOMPurify path.
-  // The whole input was classified above; an isolated tail is not block art.
   const tailHtml = renderSanitizedMarkdown(
     tailRepairStart === null
       ? streamingTail

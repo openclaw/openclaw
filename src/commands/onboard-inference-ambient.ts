@@ -15,14 +15,8 @@ export type InferenceBackendKind =
 export type InferenceBackendCandidate = {
   kind: InferenceBackendKind;
   modelRef: string;
-  /** Short human label, e.g. "Claude Code CLI". */
   label: string;
-  /** One-line provenance, e.g. "logged in", "ANTHROPIC_API_KEY set". */
   detail: string;
-  /**
-   * Whether passive discovery found usable credential material. Activation still
-   * verifies it; undefined means the login state cannot be read without prompting.
-   */
   credentials?: boolean;
 };
 
