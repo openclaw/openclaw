@@ -719,7 +719,7 @@ describe("recoverable oversized workspace receipts", () => {
   ].join(" ");
   const clipped = truncateSessionRunError(full, 512);
   const project = (error: string, content = fallback, details: Record<string, unknown> = {}) =>
-    projectChatDisplayMessages([
+    projectStable([
       { ...terminal(), content, details: { runId: "run-a", error, ...details } },
     ])[0];
 
@@ -748,6 +748,16 @@ describe("recoverable oversized workspace receipts", () => {
       fallback,
     );
     expect(read(project(clipped, "Operator notice."))).toBe("Operator notice.");
+    expect(read(project(clipped, fallback, { summaryAsTitle: true }))).toBe(fallback);
+    const [existing] = projectStable([
+      {
+        ...terminal(),
+        content: fallback,
+        details: { runId: "run-a", error: clipped },
+        openclawRunError: { runId: "run-a", summary: fallback },
+      },
+    ]);
+    expect(read(existing)).toBe(fallback);
     expect(
       read(project(clipped, fallback, { cause: { provider: "fixture", failoverReason: "auth" } })),
     ).toBe(fallback);
