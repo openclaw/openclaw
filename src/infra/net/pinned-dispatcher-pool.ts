@@ -1,11 +1,10 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { Dispatcher } from "undici";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
+import { resolveOutboundHttpFamily, withOutboundHttpFamily } from "./outbound-http-body-metrics.js";
 import { closeDispatcher } from "./ssrf.js";
 
 const PROVIDER_DISPATCHER_POOL_MAX_ENTRIES = 16;
 const PROVIDER_DISPATCHER_POOL_IDLE_TTL_MS = 60_000;
-
-const runInDispatcherPoolContext = AsyncLocalStorage.snapshot();
 
 export type PinnedDispatcherLease = {
   dispatcher: Dispatcher;
@@ -55,7 +54,12 @@ export class PinnedDispatcherPool {
 
     const entry: PinnedDispatcherPoolEntry = {
       key: params.key,
-      dispatcher: params.createDispatcher(),
+      dispatcher: params.createDispatcher().compose((dispatch) => (options, handler) => {
+        const family = resolveOutboundHttpFamily();
+        return runInDetachedAsyncContext(() =>
+          withOutboundHttpFamily(family, () => dispatch(options, handler)),
+        );
+      }),
       activeLeases: 1,
     };
     this.entries.set(entry.key, entry);
@@ -93,7 +97,7 @@ export class PinnedDispatcherPool {
           await this.startClose(entry);
           return;
         }
-        entry.idleTimer = runInDispatcherPoolContext(() =>
+        entry.idleTimer = runInDetachedAsyncContext(() =>
           setTimeout(() => this.retireEntry(entry), PROVIDER_DISPATCHER_POOL_IDLE_TTL_MS),
         ).unref();
       },
@@ -112,7 +116,7 @@ export class PinnedDispatcherPool {
   }
 
   private startClose(entry: PinnedDispatcherPoolEntry): Promise<void> {
-    entry.closePromise ??= runInDispatcherPoolContext(() => closeDispatcher(entry.dispatcher));
+    entry.closePromise ??= runInDetachedAsyncContext(() => closeDispatcher(entry.dispatcher));
     return entry.closePromise;
   }
 }
