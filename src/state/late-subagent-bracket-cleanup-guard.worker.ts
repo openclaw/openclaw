@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readExactSessionEntryRow } from "../config/sessions/session-accessor.sqlite-entry-read.js";
 import { findTranscriptEventMatchingInDatabase } from "../config/sessions/session-transcript-match-read.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isEligibleRawContinuationBracketEventForRun } from "../sessions/transcript-visible-record.js";
@@ -132,12 +133,35 @@ export function assertNoCommittedLateBracketBeforeCleanupPublish(
   const read = withOpenClawAgentDatabaseReadOnly(
     (database) => {
       let sessionId = explicitSessionId;
+      if (!sessionId && tableExists(database.db, "session_nodes")) {
+        const canonicalSessionId = readExactSessionEntryRow(database, row.child_session_key)?.entry
+          .sessionId;
+        if (typeof canonicalSessionId === "string" && canonicalSessionId.trim()) {
+          sessionId = canonicalSessionId.trim();
+        }
+      }
+      if (!sessionId && tableExists(database.db, "session_nodes")) {
+        const nodeRow: unknown = database.db
+          .prepare("SELECT current_session_id FROM session_nodes WHERE session_key = ? LIMIT 1")
+          .get(row.child_session_key);
+        if (
+          isRecord(nodeRow) &&
+          typeof nodeRow.current_session_id === "string" &&
+          nodeRow.current_session_id.trim()
+        ) {
+          sessionId = nodeRow.current_session_id.trim();
+        }
+      }
       if (!sessionId && tableExists(database.db, "session_windows")) {
         const entryRow: unknown = database.db
           .prepare("SELECT session_id FROM session_windows WHERE session_key = ? LIMIT 1")
           .get(row.child_session_key);
-        if (isRecord(entryRow) && typeof entryRow.session_id === "string") {
-          sessionId = entryRow.session_id;
+        if (
+          isRecord(entryRow) &&
+          typeof entryRow.session_id === "string" &&
+          entryRow.session_id.trim()
+        ) {
+          sessionId = entryRow.session_id.trim();
         }
       }
       if (sessionId && tableExists(database.db, "transcript_events")) {
