@@ -30,6 +30,7 @@ extension OpenClawChatViewModel {
         to replacement: OpenClawChatViewModel) -> @MainActor () -> OpenClawChatViewModel?
     {
         replacement.input = self.input
+        replacement.sessionPresence.mentionPicks = self.composerMentionPicks
         let resolve = replacement.composerModelResolver()
         self.composerDraftSync.replacementComposer = resolve
         return resolve

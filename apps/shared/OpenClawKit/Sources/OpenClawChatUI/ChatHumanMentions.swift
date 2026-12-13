@@ -50,7 +50,7 @@ enum ChatHumanMentions {
     }
 
     /// ui/src/lib/chat/human-mentions.ts `isHumanMention`.
-    private static func isValid(
+    static func isValid(
         _ mention: OpenClawChatHumanMention,
         in units: [UInt16],
         after previousEnd: Int) -> Bool
