@@ -395,9 +395,10 @@ async function memoryReport(
     lastSent(messages.slice(0, index)) < 0 &&
     history.olderCursor
   ) {
-    const affectsCount = result.state === "failed" || result.state === "needs-attention";
+    const affectsCount =
+      latest < 0 && (result.state === "failed" || result.state === "needs-attention");
     const older =
-      (visible || affectsCount) && latest < 0
+      visible || affectsCount
         ? await readHistory(host, session, agentId, history.olderCursor)
         : undefined;
     const previous = older?.messages ?? [];

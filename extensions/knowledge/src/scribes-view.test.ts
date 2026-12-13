@@ -985,6 +985,16 @@ it("keeps the latest import result through later questions until another import 
   messages.shift();
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
   expect(calls).toContainEqual(["chat.history", expect.objectContaining({ cursor: "older" })]);
+  messages.push(start("retry"));
+  Object.assign(session, {
+    status: "running",
+    activeRunIds: ["knowledge:scribe:memory:memory:retry"],
+  });
+  const retry = await render();
+  expect(retry.querySelector(".scribe-status")?.textContent).toBe("Importing");
+  expect(retry.textContent).toContain("One file read.");
+  messages.pop();
+  Object.assign(session, { status: "killed", activeRunIds: [] });
   Object.assign(report, { __openclaw: { runId: "knowledge:scribe:memory:memory:first" } });
   calls.length = 0;
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
