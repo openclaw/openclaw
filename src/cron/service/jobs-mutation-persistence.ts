@@ -88,11 +88,24 @@ export async function persistUpdatedJob(params: {
       scheduleChanged,
     },
     afterCommit: () => {
+      const patch = params.jobMutation.kind === "update" ? params.jobMutation.patch : undefined;
+      const intervalOnly =
+        scheduleChanged &&
+        previousJob.trigger?.once &&
+        previousJob.schedule.kind === "every" &&
+        patch?.schedule?.kind === "every" &&
+        patch.schedule.everyMs !== previousJob.schedule.everyMs &&
+        patch.schedule.anchorMs === undefined &&
+        Object.keys(patch).length === 1 &&
+        previousJob.state.runningScheduleChangeId === undefined;
       publishCronRunReceiptMutation({
         jobId: nextJob.id,
         messageActionAuthorityChanged,
         messageSourceAuthorityChanged,
         scheduleChanged,
+        onceIntervalChangeId: intervalOnly
+          ? findJobOrThrow(state, nextJob.id).state.runningScheduleChangeId
+          : undefined,
       });
       try {
         if (previousJob.ownerProfileId !== nextJob.ownerProfileId) {

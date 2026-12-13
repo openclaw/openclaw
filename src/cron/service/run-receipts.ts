@@ -133,6 +133,7 @@ export function publishCronRunReceiptMutation(params: {
   messageActionAuthorityChanged?: boolean;
   messageSourceAuthorityChanged?: boolean;
   scheduleChanged: boolean;
+  onceIntervalChangeId?: string;
 }): void {
   if (params.messageActionAuthorityChanged) {
     noteActiveCronJobMessageActionAuthorityMutation(params.jobId);
@@ -141,7 +142,7 @@ export function publishCronRunReceiptMutation(params: {
     noteActiveCronJobMessageSourceAuthorityMutation(params.jobId);
   }
   if (params.scheduleChanged) {
-    noteActiveCronJobScheduleMutation(params.jobId);
+    noteActiveCronJobScheduleMutation(params.jobId, params.onceIntervalChangeId);
   }
 }
 
