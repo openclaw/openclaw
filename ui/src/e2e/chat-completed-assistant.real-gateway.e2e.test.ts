@@ -171,9 +171,7 @@ suite.define(() => {
         await composer.press("ArrowUp");
         const topbar = pane.locator(".chat-topbar-notices:visible");
         const notice = topbar.getByRole("alert");
-        await notice
-          .getByText("Reload the chat when you’re back online.", { exact: true })
-          .waitFor();
+        await notice.getByRole("button", { name: "Reload chat", exact: true }).waitFor();
         await instance.stopGateway();
         try {
           await waitForControlUiGatewayReconnecting(page);
@@ -181,7 +179,7 @@ suite.define(() => {
           const dismiss = notice.getByRole("button", { name: "Dismiss error", exact: true });
           expect(await dismiss.evaluate((button) => getComputedStyle(button).opacity)).toBe("1");
           expect(await notice.getByText(/Couldn’t load the full message/).textContent()).toBe(
-            "Couldn’t load the full message. Your draft is unchanged.",
+            "Couldn’t load the full message. Your draft is unchanged. Try Search when you’re back online.",
           );
           const recoveryBox = await notice.boundingBox();
           const bubbleBox = await pane.locator(".chat-group.user .chat-bubble").boundingBox();

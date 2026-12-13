@@ -54,7 +54,9 @@ it.each(["recall", "edit", "cancel", "unavailable"])(
       expect(state.chatMessage).toBe("Unsent draft");
     }
     if (action === "unavailable") {
-      expect(state.chatError).toBe("Couldn’t load the full message. Your draft is unchanged.");
+      expect(state.chatError).toBe(
+        "Couldn’t load the full message. Your draft is unchanged. Try Search when you’re back online.",
+      );
     }
   },
 );

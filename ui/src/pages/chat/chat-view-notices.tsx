@@ -86,7 +86,7 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
       <InlineAlert
         tone={stale() ? "warning" : "danger"}
         role="alert"
-        title={summary() || (stale() ? t("chat.recovery.noticeLoadFailed") : undefined)}
+        title={summary() || t("chat.recovery.noticeLoadFailed")}
         onDismiss={dismissal.onDismiss}
         dismissLabel={t("chat.actions.dismissError")}
         tabindex={dismissal.onDismiss ? -1 : undefined}
@@ -98,13 +98,13 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
             aria-label={stale() ? undefined : t("chat.recovery.noticeRetry")}
             onClick={retry}
           >
-            {stale() ? t("common.reload") : t("common.retry")}
+            {stale() ? t("chat.recovery.noticeReload") : t("common.retry")}
           </button>
         }
       >
-        <span>
-          {stale() ? t("chat.recovery.noticeReload") : t("chat.recovery.noticeLoadFailed")}
-        </span>
+        <Show when={!stale() && summary()}>
+          <span>{t("chat.recovery.noticeLoadFailed")}</span>
+        </Show>
         <ErrorDetails
           error={error()}
           label={t("chat.errorDetails")}

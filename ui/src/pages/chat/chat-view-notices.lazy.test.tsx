@@ -71,10 +71,8 @@ it("keeps request guidance visible and loading diagnostics separate during recov
   await waitForSolid(() => expect(writeText).toHaveBeenCalledWith(expected));
 
   view.getByRole("button", { name: "Retry loading notice" }).click();
-  await waitForSolid(() =>
-    expect(view.getByText("Reload the chat when you’re back online.")).not.toBeNull(),
-  );
-  expect(view.getByRole("button", { name: "Reload" })).not.toBeNull();
+  await waitForSolid(() => view.getByRole("button", { name: "Reload chat" }));
+  expect(view.getByText(`${message} password=[redacted]`)).not.toBeNull();
   notifyBrowserAuthRestored();
   await waitForSolid(() => expect(view.getByText("Recovered notice")).not.toBeNull());
   expect(view.queryByRole("alert")).toBeNull();
@@ -86,7 +84,7 @@ it.each(["automatic", "manual"])(
     const error = new TypeError("Failed to fetch dynamically imported module");
     content.read.mockRejectedValue(error);
     const view = mountNotices({ error: "Request failed", onDismissError: () => view.publish({}) });
-    const reload = await waitForSolid(() => view.getByRole("button", { name: "Reload" }));
+    const reload = await waitForSolid(() => view.getByRole("button", { name: "Reload chat" }));
     const dismiss = view.getByRole("button", { name: "Dismiss error" });
     const replace = stubDocumentNavigation();
     const response = Promise.withResolvers<Response>();
