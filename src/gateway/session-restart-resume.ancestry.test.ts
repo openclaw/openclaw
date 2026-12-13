@@ -228,8 +228,6 @@ it.each([
                 "yielded requester entry",
               );
               expect(initialEntry.endedAt).toBe(120);
-              // The agent-command preparation writer clears terminal display fields before
-              // its backend starts; the preceding yielded lifecycle still owns the row.
               const prepared = await persistAgentSession({
                 ...root,
                 storePath: resolveDefaultSessionStorePath(root.agentId),
@@ -275,7 +273,6 @@ it.each([
         );
         expect(subagentRuns.get(childRunId)?.requesterOperatorSource).toEqual(originalSource);
         releaseAgentRunContext(childRunId, claim);
-        // Once completion custody ends, the current yield needs ordinary root reconciliation.
         subagentRuns.retireCompletionAuthority(child);
         const warn = vi.fn();
         await resumeMarkedSessions({
@@ -368,7 +365,6 @@ it.each(["nested-hidden", "direct-visible"] as const)(
         });
       try {
         await persistRunningSessionsForRestart({ cfg });
-        // The running worker keeps its own marker; finished ancestors are not marked.
         expect(loadExactSessionEntry(root)?.entry.resumeAfterRestart).toBeUndefined();
         for (const sessionKey of children) {
           const marker = loadExactSessionEntry({ agentId: "main", sessionKey })?.entry
@@ -384,8 +380,6 @@ it.each(["nested-hidden", "direct-visible"] as const)(
           subagentRuns.delete(sessionKey);
         }
         if (kind === "nested-hidden") {
-          // This fixture has no host broker for a hidden child's session target; the real-Gateway
-          // restart e2e (`nested`) resumes a hidden leaf end to end.
           return;
         }
         await resumeMarkedSessions({
@@ -464,7 +458,6 @@ it.each(["delegated", "ordinary"] as const)(
       });
       try {
         const controllerInput = expectDefined(rpc.entry, "registered chat").input;
-        // Admit the other store first: neither its route nor its marker may absorb this chat.
         await withSessionTurn(other, () =>
           withSessionTurn({ ...chat, controllerInput }, () =>
             persistRunningSessionsForRestart({ cfg }),

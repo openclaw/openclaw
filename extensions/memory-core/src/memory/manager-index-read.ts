@@ -13,7 +13,6 @@ export type MemoryIndexReadOperations = Pick<
 >;
 export type MemoryIndexReadCommand = SqliteWorkerCommand<MemoryIndexReadOperations>;
 
-/** Published WAL readers and private shadow writers consume the same read kernels. */
 export function readMemoryIndex(db: EngineConnection, command: MemoryIndexReadCommand) {
   switch (command.type) {
     case "index.facts":

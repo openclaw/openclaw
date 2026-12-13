@@ -141,7 +141,6 @@ export function encodeSageDecisionInput(batch: DecisionBatchV2) {
   }
   const nativeContent = content(batch.state);
   const questions = Object.entries(batch.questions).map(([id, q]) => question(id, q));
-  // Enforce vendor limits absent from the admitted Decision contract.
   for (const q of questions) {
     if (
       (q.kind === "scale" && q.levels.length > 26) ||
@@ -205,7 +204,6 @@ export function decodeSageDecisionResult(
           },
         }
       : {}),
-    // Call-level accounting and partial error text stay on an object, never array.meta.
     metadata: { native: response },
   };
   return validateDecisionResultV2(batch, result, capabilities)

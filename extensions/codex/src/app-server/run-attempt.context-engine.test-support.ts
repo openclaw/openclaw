@@ -97,7 +97,6 @@ export async function createCurrentInputContinuityHarness(
   return { harness, params, currentUserMessageId };
 }
 
-/** Keeps native bindings reusable while omitting OpenClaw tools and search. */
 export function runCodexAppServerAttempt(
   params: EmbeddedRunAttemptParams,
   options: Parameters<typeof runSharedCodexAppServerAttempt>[1] = {},

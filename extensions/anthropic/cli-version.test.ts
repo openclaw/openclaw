@@ -99,7 +99,6 @@ function capture(
   if (!wrapper) {
     throw new Error(`Missing ${hook}`);
   }
-  // Direct completion invokes the registered wrapper with an internal dispatch alias.
   const dispatchModel =
     hook === "wrapSimpleCompletionStreamFn"
       ? { ...target, api: "openclaw-provider-simple:anthropic" }
@@ -161,7 +160,6 @@ it.each([
   if (warning) {
     const message = String(subsystemLogMock.warn.mock.calls[0]?.[0]);
     expect(message).toContain(warning);
-    // Diagnostics must never expose subprocess output or raw exception text.
     expect(message).not.toMatch(/synthetic launch failure|unrecognized output/);
   }
 });
@@ -258,7 +256,6 @@ it("recognizes environment OAuth credentials while an explicit API key wins", as
   expect(request.headers(1)?.["user-agent"]).toBe("claude-cli/2.1.400");
 });
 
-// Windows file symlinks require privileges unavailable on some CI runners.
 it.each(process.platform === "win32" ? ["mtime", "size"] : ["mtime", "size", "realpath"])(
   "refreshes OAuth identity after a CLI %s change without restarting",
   async (change) => {

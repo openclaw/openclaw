@@ -157,7 +157,6 @@ function currentSessionApprovalReplay(
     : undefined;
 }
 
-/** Complete replay owns absence; terminal events cannot reappear from the global queue. */
 export function currentInlineSessionApproval(
   state: ApprovalReplayHost & { chatSessionApprovalQueue?: ExecApprovalRequest[] },
   agentId: string,
@@ -177,7 +176,6 @@ export function currentInlineSessionApproval(
   );
 }
 
-/** A complete pending snapshot supersedes the global queue only for this pane's owner. */
 export function recordSessionApprovalReplay(
   state: ApprovalReplayHost,
   value: unknown,
@@ -316,7 +314,6 @@ function applyParticipantApprovalEvent(
   return true;
 }
 
-/** Only the initiating participant sees their notice; no full approval is fetched. */
 export function currentParticipantSessionApproval(
   state: ApprovalReplayHost & { connected?: boolean },
   agentId: string,

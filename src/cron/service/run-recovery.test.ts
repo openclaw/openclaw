@@ -245,7 +245,6 @@ describe("worker-owned startup recovery", () => {
     const entry = job("resident-recovery");
     const store = await recoveryStore([entry]);
     const receipt = await activateManual(store, entry);
-    // A cron reload's replacement leaves a run its predecessor still holds alone.
     expect((await store.recover([receipt.receiptId])).interruptedRuns).toEqual([]);
     const state = makeCronRecoveryState(logger, store.storePath, now + 1_000);
     await ensureLoaded(state);
@@ -451,7 +450,6 @@ describe("worker-owned startup recovery", () => {
     const beforeJob = (await loadCronStore(store.storePath)).jobs[0];
     const beforeHistory = await store.history();
     expect(beforeHistory).toHaveLength(1);
-    // The owner keeps the receipt until its timed-out execution settles.
     await store.recover([receipt.receiptId]);
     expect(store.receiptStatus(receipt.receiptId)).toMatchObject({ status: "running" });
     const result = await store.recover();

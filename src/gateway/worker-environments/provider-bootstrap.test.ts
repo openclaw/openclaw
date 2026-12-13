@@ -32,7 +32,6 @@ describe("worker environment service", () => {
     { bundle: "ordinary", advanceMs: 0 },
     { bundle: "large", advanceMs: 35 * 60_000 + 1 },
   ])("keeps a $bundle bundle bootstrapping until its receipt is durable", async ({ advanceMs }) => {
-    // Leave the monotonic clock on the same native epoch as the SQLite workers.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     if (advanceMs) {
       vi.mocked(testState.prepareInstallation).mockResolvedValue({
@@ -126,7 +125,6 @@ describe("worker environment service", () => {
   });
 
   it("projects bounded bootstrap detail through sessions.describe after failed dispatch", async () => {
-    // Assembled at runtime so review-bundle secret scanners do not flag a key-shaped literal.
     const secret = String.fromCharCode(115, 107) + "-proj-placement-abcdefghijklmnopqrstuvwxyz";
     vi.mocked(testState.bootstrapWorker).mockRejectedValue(
       new Error(`remote bootstrap rejected ${secret} ${"failure ".repeat(200)}`),

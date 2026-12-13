@@ -66,7 +66,6 @@ export function transientSessionKeys(
   for (const key of temporal) {
     keys.add(key);
   }
-  // Raw execution owners can precede their durable registry publication.
   for (const run of subagentRuns.values()) {
     if (typeof run.execution.endedAt !== "number") {
       keys.add(run.childSessionKey);

@@ -1,4 +1,5 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
+import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
@@ -48,13 +49,19 @@ import {
   recordEmbeddedCyberFailoverTargetUnavailable,
   resolveEmbeddedCyberFailoverConfig,
 } from "./embedded-cyber-failover.js";
-import { persistModelFallbackTranscriptNotice } from "./model-fallback-transcript.js";
+import {
+  persistModelFallbackTranscriptNotice,
+  persistAccessProgramTranscriptNotice,
+} from "./model-fallback-transcript.js";
 import {
   classifyEmbeddedAgentRunResultForModelFallback,
   mergeEmbeddedAgentRunResultForModelFallbackExhaustion,
 } from "./result-fallback-classifier.js";
 import { resolveRunEntryModelSelection } from "./run-entry-model-selection.js";
-import { resolveRunEntryCandidateRoute } from "./run-entry-runtime.js";
+import {
+  createRunEntryCandidatePlanner,
+  resolveRunEntryCandidateRoute,
+} from "./run-entry-runtime.js";
 import {
   buildRunEntryTerminal,
   canAdvanceContextEngineTurn,
@@ -79,7 +86,6 @@ type RunEntryCandidate<T> = {
   turnAttempt?: ContextEngineTurnAttemptFacts;
 };
 
-/** Runs one logical turn across model candidates and advances only the accepted winner. */
 export async function runEmbeddedAgentEntry<T extends EmbeddedAgentRunResult>(
   params: EmbeddedAgentRunEntryParams<T>,
 ): Promise<EmbeddedAgentRunEntryResult<T>> {
@@ -106,8 +112,6 @@ export async function runEmbeddedAgentEntry<T extends EmbeddedAgentRunResult>(
       },
       () => withAgentPromptProjects(() => runEmbeddedAgentEntryInternal(params)),
     );
-    // Placement and asynchronous terminal cleanup have finished. Only this
-    // accepted logical result may release children retained across candidates.
     await settleRequesterRun(requester, result.result, () => admission?.assertSourceCurrent());
     return result;
   } catch (error) {
@@ -207,6 +211,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       sessionRuntimeOverride,
       pinnedHarnessId: params.selection.pinnedHarnessId,
     });
+  const planCandidate = createRunEntryCandidatePlanner({
+    cfg: params.selection.cfg,
+    requested: params.selection,
+    agentId: params.identity.agentId,
+    sessionKey: params.harness.sessionKey,
+    sessionEntry: params.selection.sessionEntry,
+    thinking: params.thinking,
+  });
   const clearObservedModel = () => {
     const event = {
       ...params.identity,
@@ -269,7 +281,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       : prepare());
     preparedHarnessRuntimes.add(key);
   };
-  // Result classification and thrown errors must honor the same live delivery custody.
   const canFallback = committedSideEffect
     ? () => !committedSideEffect()
     : readChannelDeliveryEvidence
@@ -305,7 +316,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         ...selection,
         ...params.identity,
         operatorAuthority,
-        // Only the first initial candidate receives a hook reroute; stickiness must not bypass it.
         stickyRateLimitFallback:
           params.behavior.kind !== "maintenance" &&
           !hookOwnsFallbacks &&
@@ -403,7 +413,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             throw new Error("Model fallback attempt is missing routing provenance");
           }
           const isFallbackRetry = runOptions.forceFallbackRetry === true || candidateIndex > 0;
-          // A hook-supplied chain owns subsequent candidates; legacy hooks may reroute each one.
           const resolvedModelSelection = runOptions.forceFallbackRetry
             ? { provider, modelId: model, fallbacksOverride: [] }
             : hookOwnsFallbacks
@@ -417,7 +426,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             | { result: EmbeddedAgentRunResult; value: ModelFallbackResultClassification }
             | undefined;
           const classifyResult = (result: EmbeddedAgentRunResult) => {
-            // Custody can settle between classification and finalization; never cache its veto.
             if (canFallback?.() === false) {
               if (runOptions.captureCyberRefusal) {
                 capturedCyberRefusal = undefined;
@@ -453,9 +461,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 "code" in effectiveClassification &&
                 effectiveClassification.code === EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE;
               if (runOptions.captureCyberRefusal) {
-                // Finalization can replace the result; only its current classification
-                // may authorize escalation. Its physical model includes hook routing;
-                // the fallback callback can still name the pre-hook candidate.
                 const refusal = agentMeta?.providerRefusal;
                 capturedCyberRefusal =
                   cyberRefusal &&
@@ -480,14 +485,21 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             return classified.value;
           };
           let attempted:
-            | { provider?: string; model?: string; requestedFastMode?: FastMode }
+            | {
+                provider?: string;
+                model?: string;
+                requestedFastMode?: FastMode;
+                cyberAccessProgramFallback?: EmbeddedAgentMeta["cyberAccessProgramFallback"];
+              }
             | undefined;
           try {
             const agentHarnessRuntimeOverride = resolveCandidateRuntime(provider, model);
+            const plan = await planCandidate(provider, model, agentHarnessRuntimeOverride);
             const result = await params.runCandidate(provider, model, {
               resolvedModelSelection,
               modelFallbacksOverride: selection.fallbacksOverride,
               agentHarnessRuntimeOverride,
+              plan,
               route: resolveCandidateRoute(
                 provider,
                 model,
@@ -495,9 +507,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 runOptions.forceFallbackRetry ? undefined : options.configuredFallbackProfileId,
               ),
               assistantErrorTranscript,
-              // The original OpenAI refusal proves this turn's credential already
-              // reached the provider. Keep a target-only entitlement rejection from
-              // poisoning shared auth health for ordinary OpenAI model selection.
               ...(runOptions.forceFallbackRetry
                 ? {
                     authProfileFailurePolicy: "local" as const,
@@ -507,6 +516,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 : { authProfileId: options.configuredFallbackProfileId }),
               classifyResult,
               allowTransientCooldownProbe: options.allowTransientCooldownProbe,
+              releaseUnstartedProbe: options.releaseUnstartedProbe,
               isFinalFallbackAttempt: options.isFinalFallbackAttempt,
               isFallbackRetry,
               modelRoutingProvenance: runOptions.forceFallbackRetry
@@ -521,8 +531,22 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 contextEngineTurnCandidate = facts;
               },
             });
-            // Classification may run repeatedly and the selected result can be replaced.
-            // Account physical work once, only after a candidate returns its usage.
+            if (params.thinking) {
+              const thinking = result.meta.requestShaping?.thinking ?? plan.thinkLevel;
+              const thinkingClamp = formatThinkingLevelClampNotice({
+                requested: plan.requestedThinkLevel,
+                effective: thinking,
+                provider: result.meta.agentMeta?.provider ?? provider,
+                model: result.meta.agentMeta?.model ?? model,
+              });
+              if (thinkingClamp) {
+                result.meta.requestShaping = {
+                  ...result.meta.requestShaping,
+                  thinking,
+                  thinkingClamp,
+                };
+              }
+            }
             attempted = result.meta.providerStarted === false ? undefined : result.meta.agentMeta;
             completedCandidates.push(result.meta.agentMeta);
             return {
@@ -541,10 +565,20 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           } finally {
             clearObservedModel();
             if (attempted?.provider && attempted.model) {
+              if (attempted.cyberAccessProgramFallback) {
+                await persistAccessProgramTranscriptNotice(
+                  params,
+                  {
+                    ...attempted.cyberAccessProgramFallback,
+                    provider: attempted.provider,
+                    model: attempted.model,
+                  },
+                  assertCurrent,
+                );
+              }
               const actual = modelKey(attempted.provider, attempted.model);
               const route = options.modelRoutingProvenance;
               if (route.stage === "fallback" && !runOptions.forceFallbackRetry) {
-                // A skipped selection can be reported only when a hook could not have redirected it.
                 const from =
                   previousModel ??
                   (!hookSelection || hookOwnsFallbacks
@@ -588,7 +622,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     const cyberFailover = resolveEmbeddedCyberFailoverConfig(params.selection.cfg);
     const target =
       capturedCyberRefusal && cyberFailover.mode === "auto" ? capturedCyberRefusal : null;
-    // Access denials must not cool down ordinary calls to this same model.
     const authProfileId =
       capturedCyberRefusal?.authProfileId ?? params.selection.userLockedAuthProfileId;
     const authScope = `cyber-blue:${authProfileId ?? ""}`;
@@ -639,7 +672,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           recordTargetUnavailable(targetFallbackResult.attempts);
         }
         const targetResult = targetFallbackResult.result.result;
-        // Retain cancellation or committed work even when the policy retry failed.
         if (
           usable ||
           targetResult.meta.aborted === true ||
@@ -671,8 +703,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           sessionId: params.identity.sessionId,
           lane: params.identity.lane,
         });
-        // Only an ordinary provider failure with no committed work can restore the
-        // original refusal. Terminal stops and coordination failures must propagate.
         if (resolution.kind !== "failover" || hasCommittedSideEffect?.() === true) {
           throw error;
         }
@@ -727,7 +757,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       };
     }
     const outcome = fallbackResult.outcome;
-    // A completed fallback search can still return a failed or interrupted run.
     const terminalOutcome = resolveRunEntryTerminalOutcome({
       result: candidateResult,
       fallbackExhausted: outcome === "exhausted",

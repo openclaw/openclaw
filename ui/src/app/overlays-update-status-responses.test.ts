@@ -168,8 +168,6 @@ describe("application update status response ownership", () => {
     );
     await flushMicrotasks();
     harness.update({ phase: "reconnecting" });
-    // Settings observes runtimeConfig's synchronous publication before the
-    // overlay receives the same connected snapshot.
     harness.replaceSnapshotWithoutPublishing({ phase: "connected", hello: updateHello() });
     const refresh = overlays.refreshUpdateStatus();
     expect(overlays.snapshot.updateStatusRefreshing).toBe(true);

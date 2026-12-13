@@ -17,7 +17,6 @@ export function createWorkerHostExchange<Input, Output>(
   const name = isRecord(request) ? (request.kind ?? request.type) : request;
   return (task.exchange = {
     id: ++task.exchangeSequence,
-    // Retain only a bounded operation label, never callback payloads or paths.
     name:
       typeof name === "string" && /^[a-zA-Z][a-zA-Z0-9._:-]{0,95}$/.test(name) ? name : "unknown",
     pressure: new AbortController(),
@@ -100,7 +99,6 @@ function startJoinOwnedWorkerTask<Input, Output>(
     if (outcome.status === "pending") {
       return outcome;
     }
-    // Automatic cleanup retains its admission charge until an explicit owner observes it.
     if (outcome.status === "rejected" && task.owner?.closing === closing) {
       task.owner.closing = undefined;
     }
@@ -247,7 +245,6 @@ export function prepareWorkerTaskInput<Input, Output>(
   reject: (error: unknown) => void,
   prepareResources?: () => Promise<unknown>,
 ): void {
-  // Release input custody without rebuilding the task's property dictionary.
   const taskInput = task.input!;
   task.input = undefined;
   const preparation = Promise.withResolvers<void>();
@@ -273,7 +270,6 @@ export function prepareWorkerTaskInput<Input, Output>(
     return;
   }
   if (prepareResources) {
-    // Retain preparation custody until cleanup code is loaded, before creating artifacts.
     prepared = Promise.resolve(prepared).then(async (input) => {
       await prepareResources();
       return input;

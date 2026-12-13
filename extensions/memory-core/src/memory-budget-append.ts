@@ -1,6 +1,5 @@
 import { compactMemoryForBudget, type CompactMemoryParams } from "./memory-budget.js";
 
-/** Compose the complete post-promotion file from the bounded compaction result. */
 export function buildBudgetedMemoryAppend(params: CompactMemoryParams): {
   content: string;
   droppedDates: string[];

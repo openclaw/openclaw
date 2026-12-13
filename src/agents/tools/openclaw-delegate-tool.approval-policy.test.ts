@@ -54,8 +54,6 @@ it.each(["inferred", "full", "standing"] as const)(
       });
       callGateway.mockImplementation(async () => {
         const caller = callerScope.getGatewayToolCallerIdentity();
-        // Starting the retained tool consumes its captured posture. The separate
-        // fresh proposal admission is the only consumer of the new host floor.
         expect(caller?.fullPermission).toBe(true);
         const admission = Promise.resolve().then(() => caller?.assertAutoApproveChangesCurrent?.());
         if (mode === "inferred") {

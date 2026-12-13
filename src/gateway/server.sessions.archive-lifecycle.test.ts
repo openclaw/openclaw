@@ -266,7 +266,6 @@ function archiveTest(name: string, run: (fixture: ArchiveCleanup) => Promise<voi
 }
 
 afterEach(async () => {
-  // Vitest cancellation rejects its wrapper before the retained handler body finishes.
   await archiveFixture.cleanup();
   await disposeSessionReadContexts();
 });
@@ -433,7 +432,6 @@ archiveTest(
         },
       }).then(
         (lease) => {
-          // Unexpected admission still owns a lease; the assertion below rejects the result.
           lease.release();
           return lease;
         },
@@ -756,6 +754,9 @@ test("sessions.patch returns its drain timeout while cleanup still fences admiss
     await successor;
     successor = undefined;
     expect(successorEntered).toBe(true);
+    const retry = await archiveSession(sessionKey, sessionId, { context: active.context });
+    expect(retry.ok).toBe(true);
+    expect(loadSessionEntry({ storePath, sessionKey })?.archivedAt).toEqual(expect.any(Number));
   } finally {
     persistence.resolve();
     await archive;
@@ -1046,9 +1047,7 @@ test.each([true, false])(
       for (const pid of pids) {
         try {
           process.kill(pid, "SIGKILL");
-        } catch {
-          // Already stopped.
-        }
+        } catch {}
       }
     }
   },

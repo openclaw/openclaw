@@ -3,8 +3,6 @@ import { loadDeviceIdentityIfPresentAsync } from "../infra/device-identity-async
 
 const localNodeIdByStateDir = new Map<string, string | Promise<string | null>>();
 
-// Keep successful primary identity reads process-stable, without creating credentials.
-// Misses remain retryable because a node may create its identity after Gateway startup.
 export async function resolveLocalNodeId(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | null> {
@@ -13,7 +11,6 @@ export async function resolveLocalNodeId(
   if (cached) {
     return cached;
   }
-  // Concurrent catalog providers must not enqueue separate cold identity reads.
   const pending = loadDeviceIdentityIfPresentAsync({ env }).then(
     (identity) => {
       const nodeId = identity?.deviceId ?? null;

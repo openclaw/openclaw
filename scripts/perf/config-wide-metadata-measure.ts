@@ -1,10 +1,3 @@
-// Config-wide metadata owner: eight agents and forty synthetic plugins.
-// Set an isolated OPENCLAW_STATE_DIR, then run each revision with:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/config-wide-metadata-measure.ts cold timing 1000
-// Repeat with warm and allocation, counterbalancing revision order. Cold means a metadata
-// cache miss with admitted file facts retained; full process/Gateway startup is separate proof.
-// Add --owner /absolute/saved-io.plugin-metadata.ts to compare source in the same import graph.
-// Allocation uses 32 KiB sampling including objects collected by minor and major GC.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { Session } from "node:inspector/promises";

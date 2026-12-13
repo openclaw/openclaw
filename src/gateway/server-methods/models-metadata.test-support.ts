@@ -1,6 +1,5 @@
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 
-/** Synthetic plugin metadata shared by model-list protocol tests. */
 export async function createModelPluginMetadataSnapshot() {
   const { buildPluginMetadataProviderFacts } =
     await import("../../plugins/plugin-metadata-provider-facts.js");
@@ -53,8 +52,6 @@ export async function createModelPluginMetadataSnapshot() {
   const index = {
     ...empty.index,
     policyHash: "models-test-plugin-policy",
-    // A real isolated bundled snapshot has no installed-index rows; bundled
-    // manifest records remain the authoritative graph for this fixture.
   };
   return {
     ...empty,

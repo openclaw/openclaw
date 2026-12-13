@@ -5,7 +5,6 @@ import { AsyncWorkScope, isAsyncWorkScopeActiveHere } from "../shared/async-work
 type ReleasableResource = { release: () => Promise<void> };
 type RegistryAcquisition = ReleasableResource & { registry: PluginRegistry };
 
-/** The executable owns installed command callbacks until their actual work and cleanup settle. */
 export class CliPluginInvocationResources {
   private readonly work = new AsyncWorkScope();
   private readonly cleanupWork = new AsyncWorkScope();
@@ -30,7 +29,6 @@ export class CliPluginInvocationResources {
   }
 
   acquire(load: () => Promise<RegistryAcquisition>): Promise<PluginRegistry> {
-    // Retained cleanup can need its first registry after ordinary admission has closed.
     if (
       this.phase !== "open" &&
       !(this.phase === "cleanup" && isAsyncWorkScopeActiveHere(this.work))
@@ -40,7 +38,6 @@ export class CliPluginInvocationResources {
     const work = this.phase === "cleanup" ? this.cleanupWork : this.work;
     return work.track(async () => {
       const acquisition = await load();
-      // Admitted loads may finish during shutdown; the work scope joins them before disposal.
       this.resources.add(acquisition);
       return acquisition.registry;
     });
@@ -67,11 +64,9 @@ export class CliPluginInvocationResources {
     }
   }
 
-  /** Invoke cleanup in this owner so cooperating descendants join its physical lifetime. */
   runCleanup = <T>(run: () => T | Promise<T>): Promise<T> =>
     this.work.track(() => this.cleanupWork.track(run));
 
-  /** Stop admission and cancel cooperating work; final release still owns cleanup ordering. */
   beginClose(reason?: unknown): void {
     if (this.phase === "open") {
       this.phase = "cleanup";
@@ -79,7 +74,6 @@ export class CliPluginInvocationResources {
     this.work.beginClose(reason);
   }
 
-  /** Settle admitted work before callers close the resources that work depends on. */
   async settleWork(): Promise<void> {
     this.beginClose();
     await AsyncWorkScope.runWhenAllIdle(
@@ -93,20 +87,17 @@ export class CliPluginInvocationResources {
       if (this.phase === "open") {
         this.phase = "cleanup";
       }
-      // Publish the result before drain delivers synchronous abort callbacks.
       this.released = Promise.resolve().then(() => this.releaseResources());
     }
     return this.released;
   }
 
   private async releaseResources(): Promise<void> {
-    // Registration disposers can capture this context; terminal closure must follow them.
     this.beginClose();
     const results = await AsyncWorkScope.runWhenAllIdle(
       () => [this.work, this.cleanupWork],
       () =>
         this.runCleanup(() => {
-          // Seal in the same continuation that observes idle, before selecting physical releases.
           this.phase = "disposing";
           return Promise.allSettled(
             [...this.resources].map((acquisition) =>
@@ -115,7 +106,6 @@ export class CliPluginInvocationResources {
           );
         }),
     );
-    // Command cancellation must not abort the reads and descendants needed to release resources.
     await this.cleanupWork.runWhenIdle(() => {});
     await this.cleanupWork.drain();
     await this.work.drain();

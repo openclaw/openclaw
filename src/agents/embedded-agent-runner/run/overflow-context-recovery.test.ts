@@ -208,7 +208,6 @@ describe("earlier-history rejection", () => {
 
       expect([first, second]).toEqual([{ action: "retry" }, { action: "none" }]);
       expect(compact).toHaveBeenCalledOnce();
-      // The rejected row usually sits in the configured tail; this compaction summarizes it.
       expect(recorders[0]).toMatchObject({ minimumTail: true });
       expect(onCompactionHookMessages).toHaveBeenCalledExactlyOnceWith({
         phase: "after",

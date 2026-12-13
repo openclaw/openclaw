@@ -781,7 +781,6 @@ it.each([
   );
   const config = { ...snapshot.config, cronConfig: { skipMissedJobs: skip !== undefined } };
   scheduler.start(now, { snapshot: { config } });
-  // A late wake moves wall and monotonic time together; a clock jump moves only the wall.
   const atMs = now + (skip?.endsWith("jump") ? 60 : elapsed) * minute;
   if (skip === "refreshed jump") {
     scheduler.refresh({ nowMs: atMs, monotonicMs: elapsed * minute });
@@ -822,7 +821,6 @@ it("backs off one deferred occurrence through restart and runs it once when admi
     expect(scheduler.receipts()).toHaveLength(1);
     atMs += delay;
     if (index === 5) {
-      // An elapsed wait remains the same occurrence, even with agent catch-up deferral enabled.
       await scheduler.restart(atMs + 1, { deferAgentWork: true });
       expect(scheduler.job("waiting").state.nextRunAtMs).toBe(dueAt);
       atMs += 2;

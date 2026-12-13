@@ -69,8 +69,6 @@ function MarkdownAttachment(props: { text: string; label: string; onBrowseFiles?
       mode: "document",
       remoteImages: false,
       codeBlockInteraction: "interactive",
-      // Detached attachments have no source folder. Decorate authored links only;
-      // the selected catalog row, never this reference, owns the eventual file read.
       documentFileLinks: props.onBrowseFiles ? "select" : false,
     }),
   }));
@@ -128,7 +126,6 @@ function MarkdownAttachment(props: { text: string; label: string; onBrowseFiles?
 
 const CSV_PREVIEW_MAX_CELLS = 10_000;
 
-// RFC 4180: quoted fields may hold commas, doubled quotes and line breaks.
 function parseCsvRows(text: string): string[][] | null {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -248,7 +245,6 @@ type TextRead =
 
 function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<TextAttachmentProps>) {
   host.style.display = "contents";
-  // A different attachment starts in preview mode; renewed tickets keep the chosen view.
   const identity = createMemo(() => props.sourceIdentity);
   const [source, setSource] = createSignal(() => {
     identity();
@@ -275,7 +271,6 @@ function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<Tex
     return /\.(?:md|markdown)$/i.test(props.label) ? "markdown" : null;
   });
   const htmlDocument = () => previewKind() === "html";
-  // Ticket renewal retains a reader; changed identity or validation retires its observers.
   const readScope = createMemo(
     () => ({
       src: props.src,
@@ -298,7 +293,6 @@ function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<Tex
         (after.identity ? Boolean(before.src) === Boolean(after.src) : before.src === after.src),
     },
   );
-  // Keep one pending presentation through metadata resolution and the first body read.
   const skeleton = <AttachmentPreviewSkeleton />;
   const readSource = (scope: ReturnType<typeof readScope>) => {
     const result = createMemo<TextRead>(async (previous) => {
@@ -333,10 +327,8 @@ function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<Tex
         );
         value = { status: "ready", text };
       } catch (error) {
-        // Commit failure too: a renewed URL must not resurrect previously discarded text.
         value = { status: "failed", error };
       }
-      // The bridge prepares content before connection; only adoption requires a connected host.
       return host.isConnected && isCurrent() ? value : (previous ?? { status: "empty" });
     });
     const reader = createMemo(
@@ -420,7 +412,7 @@ function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<Tex
           </span>
         </div>
         <Loading fallback={skeleton}>
-          {/* Errored retains children; retire the reader separately so its observers stop. */}
+          {}
           <Show when={reader()} keyed>
             {(content) => (
               <>
