@@ -676,7 +676,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const sessions = this.context.sessions;
     if (this.inputs.sidebarAgentsMode === "roster") {
       this.retireFilteredSessions();
-      return;
+      return undefined;
     }
     const normalizedAgentId = normalizeAgentId(this.inputs.expandedAgentId());
     const query = this.sessionListQuery(normalizedAgentId);
