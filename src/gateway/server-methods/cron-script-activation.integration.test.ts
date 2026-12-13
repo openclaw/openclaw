@@ -181,8 +181,18 @@ it("runs a script copy only with the cloner’s authority across another operato
       staleSource.executionRevision = "retained-stale-execution";
       await saveCronStore(storePath, stored);
       await expect(toggle(true)).rejects.toThrow(/sign-in.*Automations/i);
+      for (const patch of [
+        { enabled: true },
+        { schedule: { kind: "every", everyMs: 7_200_000 } },
+      ] as const) {
+        await expect(rpc(cloner, "cron.update", { id, patch })).rejects.toThrow(
+          /sign-in.*Automations/i,
+        );
+        expect((await loadCronStore(storePath)).jobs).toEqual(stored.jobs);
+      }
       for (const caller of [
         manager,
+        cloner,
         { ...cloner, internal: { ...cloner.internal, authenticatedControlUi: undefined } },
       ]) {
         await rpc(caller, "cron.update", { id, patch: { description: "Metadata only" } });

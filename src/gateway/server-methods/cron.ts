@@ -480,6 +480,23 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
+      const scriptCopyResave =
+        currentJob.requiresOperatorSource &&
+        Object.keys(patch).some(
+          (key) =>
+            ![
+              "name",
+              "description",
+              "displayName",
+              "schedule",
+              "enabled",
+              "deleteAfterRun",
+              "pacing",
+              "activeHours",
+              "idleOnly",
+              "ownerProfileId",
+            ].includes(key),
+        );
       const authenticatedSave =
         !creatorScope &&
         isDirectGatewayUserClient(client) &&
@@ -488,6 +505,8 @@ export const cronHandlers: GatewayRequestHandlers = {
       const renewScriptCopy =
         authenticatedSave &&
         currentJob.requiresOperatorSource &&
+        (scriptCopyResave ||
+          sealed?.executionRevision === resolveCronOperatorExecutionRevision(currentJob)) &&
         currentJob.createdActor?.type === "human" &&
         currentJob.createdActor.source === "profile" &&
         currentJob.createdActor.id === client?.authenticatedUserProfile?.profileId &&
@@ -503,7 +522,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         (currentJob.requiresOperatorSource
           ? renewScriptCopy ||
             (authenticatedSave &&
-              (touchesToolRuntime || "name" in patch) &&
+              scriptCopyResave &&
               sealed?.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) ||
             resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
               resolveCronOperatorExecutionRevision(currentJob)
