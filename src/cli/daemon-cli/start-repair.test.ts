@@ -85,7 +85,7 @@ function repairFixture(command: Partial<ServiceCommand> = {}, loaded = true) {
     running: false,
     env: {},
     command: {
-      programArguments: ["/usr/bin/openclaw", "gateway", "run"],
+      programArguments: ["fixture/bin/openclaw", "gateway", "run"],
       environment: homeEnv,
       ...command,
     },
@@ -177,7 +177,7 @@ describe("repairLoadedGatewayServiceForStart", () => {
     const failure = new Error("Runtime pin migration pending; run openclaw doctor.");
     pinMigrationMock.mockRejectedValueOnce(failure);
     const { service, params } = repairFixture({
-      programArguments: ["/usr/bin/node", "/fixture/openclaw.mjs", "gateway"],
+      programArguments: ["fixture/bin/node", "/fixture/openclaw.mjs", "gateway"],
     });
     await expect(repairLoadedGatewayServiceForStart(params)).rejects.toBe(failure);
     expect(pinSnapshotMock).not.toHaveBeenCalled();
@@ -201,7 +201,7 @@ describe("repairLoadedGatewayServiceForStart", () => {
     "explains $reason without exposing raw details or doing config/token work",
     async ({ guidance, ...capability }) => {
       const { service, state, params } = repairFixture({
-        programArguments: ["/usr/bin/openclaw", "gateway"],
+        programArguments: ["fixture/bin/openclaw", "gateway"],
       });
       state.env = homeEnv;
       const guarded = {
@@ -237,7 +237,7 @@ describe("repairLoadedGatewayServiceForStart", () => {
       TELEGRAM_DEFAULT_BOTTOKEN: "existing-env-file-token",
     };
     const existingEnvironmentValueSources = { TELEGRAM_DEFAULT_BOTTOKEN: "file" as const };
-    const programArguments = ["/usr/bin/node", "/usr/local/bin/openclaw", "gateway"];
+    const programArguments = ["fixture/bin/node", "/usr/local/bin/openclaw", "gateway"];
     const { service, state, params } = repairFixture({
       programArguments,
       environment: {
@@ -267,6 +267,10 @@ describe("repairLoadedGatewayServiceForStart", () => {
     expect(plan.existingCommand).toBe(state.command);
     expect(plan.existingEnvironment).toBe(existingEnvironment);
     expect(plan.existingEnvironmentValueSources).toBe(existingEnvironmentValueSources);
+    expect(plan).toMatchObject({
+      existingEnvironment: { TELEGRAM_DEFAULT_BOTTOKEN: "existing-env-file-token" },
+      existingEnvironmentValueSources: { TELEGRAM_DEFAULT_BOTTOKEN: "file" },
+    });
     expect(plan.env).not.toHaveProperty("OPERATOR_DROPIN_ONLY");
     expect(plan.pinnedRuntimePath).toBe("/inactive/bun");
     expect(resolveOpenClawWrapperPathMock).toHaveBeenCalledWith("/usr/bin/openclaw");
@@ -294,7 +298,7 @@ describe("repairLoadedGatewayServiceForStart", () => {
         ...(sqliteSelectionError ? { sqliteSelectionError: selectionError } : {}),
       });
       const { service, params } = repairFixture({
-        programArguments: ["/home/openclaw/.bun/bin/bun", "openclaw", "gateway", "--port", "18789"],
+        programArguments: ["fixture/bin/bun", "openclaw", "gateway", "--port", "18789"],
         environment: { ...homeEnv, OPENCLAW_GATEWAY_PORT: "18789" },
       });
       const repair = repairLoadedGatewayServiceForStart(params);
@@ -307,7 +311,7 @@ describe("repairLoadedGatewayServiceForStart", () => {
         await repair;
         expect(installPlan()).toMatchObject({
           runtime: "bun",
-          runtimePath: "/home/openclaw/.bun/bin/bun",
+          runtimePath: "fixture/bin/bun",
         });
       }
     },
@@ -328,7 +332,7 @@ describe("repairLoadedGatewayServiceForStart", () => {
         Object.defineProperty(process, "platform", { value: platform });
         try {
           const managedDefinition = {
-            programArguments: ["/usr/bin/openclaw", "gateway", "run"],
+            programArguments: ["fixture/bin/openclaw", "gateway", "run"],
             workingDirectory: "/srv/openclaw",
             environment: homeEnv,
           };
@@ -365,7 +369,7 @@ describe("repairLoadedGatewayServiceForStart", () => {
       writeOptions: { expectedConfigPath: configPath },
     });
     const { service, params } = repairFixture({
-      programArguments: ["/usr/bin/openclaw", "gateway", "--port", "18789"],
+      programArguments: ["fixture/bin/openclaw", "gateway", "--port", "18789"],
       environment: { ...homeEnv, OPENCLAW_GATEWAY_PORT: "18789" },
     });
     await expect(repairLoadedGatewayServiceForStart(params)).rejects.toThrow(
@@ -383,7 +387,7 @@ describe("repairLoadedGatewayServiceForStart", () => {
   it("refuses repair when a legacy service does not identify its installed state directory", async () => {
     vi.stubEnv("HOME", "/home/ambient-user");
     const { service, params } = repairFixture({
-      programArguments: ["/usr/bin/openclaw", "gateway", "--port", "18789"],
+      programArguments: ["fixture/bin/openclaw", "gateway", "--port", "18789"],
       environment: { OPENCLAW_GATEWAY_PORT: "18789" },
     });
     await expect(repairLoadedGatewayServiceForStart(params)).rejects.toThrow(
