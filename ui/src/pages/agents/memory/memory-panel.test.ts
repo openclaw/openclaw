@@ -4,7 +4,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getByRole } from "@solidjs/testing-library";
 import { createComponent, createSignal, flush } from "solid-js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createDeferred as deferred } from "../../../../../test/helpers/promise.js";
+import {
+  createDeferred as deferred,
+  nextEventLoopTurn,
+} from "../../../../../test/helpers/promise.js";
 import { ShellLayoutOwner } from "../../../app/shell-layout-owner.ts";
 import { ShellLayoutProvider } from "../../../app/shell-layout-traits-solid.tsx";
 import { showConfirmDialog } from "../../../components/confirm-dialog.ts";
@@ -534,49 +537,23 @@ it("toasts a confirmed archive copy failure without replacing the repair receipt
   expect(copy.disabled).toBe(false);
 });
 
-it("shows the replacement agent's diary while the retired action is pending", async () => {
-  const pending = deferred<unknown>();
-  const method = "doctor.memory.backfillDreamDiary";
-  const page = await createPage(
-    (name, params) =>
-      name === method
-        ? pending.promise
-        : name === DIARY
-          ? diary(`Sample ${String(asOptionalRecord(params)?.agentId)} diary`)
-          : emptyReply(name),
-    "main",
-    gatewayHelloForMethods([STATUS, DIARY, method], ["operator.read", "operator.write"]),
-  );
-  try {
-    await waitForSolid(() =>
-      expect(page.text(".dreams-diary__prose")).toContain("Sample main diary"),
-    );
-    page.dreaming.onBackfillDiary();
-    await waitForSolid(() => expect(page.state.diaryActionBusy()).toBe(true));
-    page.setAgentId("support");
-    await waitForSolid(() =>
-      expect(page.text(".dreams-diary__prose")).toContain("Sample support diary"),
-    );
-    expect(page.state.diaryActionBusy()).toBe(false);
-  } finally {
-    pending.resolve({ written: 1 });
-    await pending.promise;
-  }
-});
-
-it("keeps a replacement agent's diary action busy after the old action settles", async () => {
+it("shows the replacement agent's diary and keeps its backfill busy when the old action settles", async () => {
   const oldAction = deferred<unknown>();
   const nextAction = deferred<unknown>();
   const method = "doctor.memory.backfillDreamDiary";
   const page = await createPage(
-    (name, params) =>
-      name === method
-        ? asOptionalRecord(params)?.agentId === "main"
-          ? oldAction.promise
-          : nextAction.promise
-        : emptyReply(name),
+    (name, params) => {
+      const agentId = asOptionalRecord(params)?.agentId;
+      if (name === method) {
+        return agentId === "main" ? oldAction.promise : nextAction.promise;
+      }
+      return name === DIARY ? diary(`Sample ${String(agentId)} diary`) : emptyReply(name);
+    },
     "main",
     gatewayHelloForMethods([STATUS, DIARY, method], ["operator.read", "operator.write"]),
+  );
+  await waitForSolid(() =>
+    expect(page.text(".dreams-diary__prose")).toContain("Sample main diary"),
   );
   page.dreaming.onBackfillDiary();
   await waitForSolid(() => expect(page.state.diaryActionBusy()).toBe(true));
@@ -584,14 +561,17 @@ it("keeps a replacement agent's diary action busy after the old action settles",
   expect(page.request.mock.calls.filter(([name]) => name === method)).toHaveLength(1);
 
   page.setAgentId("support");
-  await waitForSolid(() => expect(page.state.diaryActionBusy()).toBe(false));
+  await waitForSolid(() =>
+    expect(page.text(".dreams-diary__prose")).toContain("Sample support diary"),
+  );
+  expect(page.state.diaryActionBusy()).toBe(false);
   page.dreaming.onBackfillDiary();
   await waitForSolid(() => expect(page.state.diaryActionBusy()).toBe(true));
   const working = () =>
     page.container.querySelector(".settings-section__actions .settings-status")?.textContent;
   await waitForSolid(() => expect(working()).toBe("Working…"));
   oldAction.resolve({ written: 1 });
-  await oldAction.promise;
+  await nextEventLoopTurn();
   flush();
   expect(page.state.diaryActionBusy()).toBe(true);
   expect(working()).toBe("Working…");

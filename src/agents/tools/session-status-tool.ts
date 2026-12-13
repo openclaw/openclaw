@@ -1,4 +1,5 @@
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
 import type {
   ElevatedLevel,
   ReasoningLevel,
@@ -7,6 +8,13 @@ import type {
 } from "../../auto-reply/thinking.js";
 import { resolveSessionStorePathCore, type SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  applySessionYieldWait,
+  prepareGatewaySessionBackgroundProcessScope,
+  type SessionActivityFields,
+} from "../../gateway/session-utils-core.js";
+import type { GatewaySessionRow } from "../../gateway/session-utils.types.js";
+import { isGatewayTransportTimeoutError } from "../../gateway/transport-error.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import {
   buildAgentMainSessionKey,
@@ -35,11 +43,13 @@ import {
   resolveAgentWorkspaceDir,
   resolveSessionAgentIds,
 } from "../agent-scope.js";
+import { readBackgroundProcessActivity } from "../bash-process-observation.js";
 import type { EmbeddedRunFastModeParam } from "../embedded-agent-runner/run/types.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { resolveThinkingDefault } from "../model-thinking-default.js";
 import { loadPublishedPreparedModelCatalog } from "../prepared-model-catalog.js";
 import { resolveSessionModelIdentityRef } from "../session-model-ref.js";
+import { readLiveSessionSubagentYieldWait } from "../subagents/registry/subagent-registry-read.js";
 import {
   describeSessionStatusTool,
   SESSION_STATUS_TOOL_DISPLAY_SUMMARY,
@@ -88,6 +98,7 @@ import {
   resolveSessionReadToolContext,
   resolveSessionToolContext,
   resolveVisibleSessionReference,
+  sessionToolActivity,
   shouldResolveSessionIdInput,
 } from "./sessions-helpers.js";
 
@@ -523,28 +534,45 @@ export function createSessionStatusTool(opts?: {
         requestedKeyInput,
       );
       let scopedResolved = resolved;
-      const assertStatusVisible = async () => {
+      const currentSessionKey = opts?.runSessionKey?.trim() ?? effectiveRequesterLookupKey;
+      const isCurrentSession = () =>
+        agentId === requesterAgentId &&
+        normalizeVisibilityTargetSessionKey(scopedResolved.key, agentId) ===
+          normalizeVisibilityTargetSessionKey(currentSessionKey, requesterAgentId);
+      const assertStatusVisible = async (stage: "admission" | "result") => {
         operatorSelection.assertCurrent();
-        const currentSessionKey = opts?.runSessionKey?.trim() ?? effectiveRequesterLookupKey;
         if (
-          !operatorSelection.operatorAuthority ||
           !scopedResolved.persisted ||
-          (agentId === requesterAgentId &&
-            normalizeVisibilityTargetSessionKey(scopedResolved.key, agentId) ===
-              normalizeVisibilityTargetSessionKey(currentSessionKey, requesterAgentId))
+          isCurrentSession() ||
+          (!operatorSelection.operatorAuthority && (stage === "admission" || !gatewayScoped))
         ) {
-          return;
+          return undefined;
         }
-        const described = await gatewayCall<{ session: { sessionId?: string } | null }>({
-          method: "sessions.describe",
-          params: { key: scopedResolved.key, agentId },
-        });
-        operatorSelection.assertCurrent();
+        let described: { session: GatewaySessionRow | null };
+        try {
+          described = await gatewayCall({
+            method: "sessions.describe",
+            params: { key: scopedResolved.key, agentId },
+          });
+        } catch (error) {
+          if (
+            !operatorSelection.operatorAuthority &&
+            ((error instanceof GatewayProtocolRequestTimeoutError &&
+              error.method === "sessions.describe") ||
+              isGatewayTransportTimeoutError(error))
+          ) {
+            return undefined;
+          }
+          throw error;
+        } finally {
+          operatorSelection.assertCurrent();
+        }
         if (described.session?.sessionId !== scopedResolved.entry.sessionId) {
           throw new Error(`Session not visible from session tools: ${requestedKeyInput}`);
         }
+        return described.session;
       };
-      await assertStatusVisible();
+      await assertStatusVisible("admission");
 
       return await runWithScopedSessionAccess({
         cfg,
@@ -724,7 +752,42 @@ ${JSON.stringify(routeDetails)}
             stateChanges ? formatSessionStateChanges({ stateVersion, stateChanges }) : undefined,
             capabilities ? formatSessionCapabilities(capabilities) : undefined,
           ].filter((block): block is string => Boolean(block));
-          const visibleStatusText = [statusText, ...extraBlocks].join("\n\n");
+          const visibleSession = await assertStatusVisible("result");
+          const activity: SessionActivityFields = visibleSession
+            ? sessionToolActivity(visibleSession)
+            : {};
+          if (scopedResolved.persisted && isCurrentSession()) {
+            const { key, entry } = scopedResolved;
+            const scope = prepareGatewaySessionBackgroundProcessScope({ cfg, key, agentId, entry });
+            applySessionYieldWait(activity, {
+              background: readBackgroundProcessActivity(scope),
+              subagent: readLiveSessionSubagentYieldWait({
+                sessionKey: key,
+                agentId,
+                storePath,
+                entry,
+              }),
+            });
+          }
+          const waitLabels = {
+            children: "child results",
+            "background-command": "a command to finish",
+            message: "a message",
+          };
+          const waitingFor = activity.yieldWaitReasons
+            ?.map((reason) => waitLabels[reason])
+            .join(", ");
+          const activityText = [
+            activity.backgroundProcessCount !== undefined
+              ? `Background commands: ${activity.backgroundProcessCount}`
+              : undefined,
+            waitingFor ? `Waiting for ${waitingFor}.` : undefined,
+          ]
+            .filter(Boolean)
+            .join("\n");
+          const visibleStatusText = [statusText, activityText, ...extraBlocks]
+            .filter(Boolean)
+            .join("\n\n");
           const modelOverrideForResult =
             modelRaw === undefined
               ? undefined
@@ -734,7 +797,6 @@ ${JSON.stringify(routeDetails)}
                   : resultOverrideModel
                 : null;
 
-          await assertStatusVisible();
           return textResult(visibleStatusText, {
             ok: true,
             sessionKey: scopedResolved.key,
@@ -752,6 +814,7 @@ ${JSON.stringify(routeDetails)}
                 }
               : {}),
             statusText: visibleStatusText,
+            ...activity,
             ...(capabilities ? { capabilities } : {}),
             ...routeDetails,
           });

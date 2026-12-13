@@ -241,7 +241,7 @@ suite.define(() => {
       expect(await composer.evaluate((element) => document.activeElement === element)).toBe(true);
       await Promise.all([
         expectRequestCountStable(gateway, "chat.send", 1),
-        expectRequestCountStable(gateway, "chat.abort", aborts),
+        expectRequestCountStable(gateway, "sessions.abort", aborts),
       ]);
     };
     await preview.waitFor({ state: "visible" });
@@ -287,13 +287,13 @@ suite.define(() => {
     await expectDraft(composingDraft);
 
     await page.keyboard.press("Escape");
-    const abort = await gateway.waitForRequest("chat.abort");
+    const abort = await gateway.waitForRequest("sessions.abort");
     const interrupted = pane.locator(".chat-bubble [role=status]", { hasText: "Interrupted" });
     await interrupted.waitFor({ state: "visible" });
     expect(await interrupted.textContent()).toContain("Interrupted");
     expect(await pane.getByLabel("Run status: Interrupted").count()).toBe(0);
     await expectText(pane.locator(".agent-chat__run-status-announcement"), "Interrupted");
-    expect(requireRecord(abort.params)).toEqual({ sessionKey, runId, userInitiated: true });
+    expect(requireRecord(abort.params)).toEqual({ key: sessionKey, userInitiated: true });
     await stop.waitFor({ state: "detached" });
     await expectDraft(composingDraft, 1);
   });
@@ -306,8 +306,7 @@ suite.define(() => {
     );
     await composer.fill("Keep this run active.");
     await button("Send message").click();
-    const sendParams = requireRecord((await gateway.waitForRequest("chat.send")).params);
-    const runId = requireString(sendParams.idempotencyKey, "active run");
+    await gateway.waitForRequest("chat.send");
     const stop = button("Stop");
     await stop.waitFor({ state: "visible" });
 
@@ -322,16 +321,15 @@ suite.define(() => {
       .toBe(true);
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
-    await expectRequestCountStable(gateway, "chat.abort", 0);
+    await expectRequestCountStable(gateway, "sessions.abort", 0);
     expect(await stop.isVisible()).toBe(true);
 
     // Focus in the transcript, or on the page after a reload, still stops the run.
     await pane.locator(".chat-thread").focus();
     await page.keyboard.press("Escape");
-    const abort = await gateway.waitForRequest("chat.abort");
+    const abort = await gateway.waitForRequest("sessions.abort");
     expect(requireRecord(abort.params)).toEqual({
-      sessionKey: defaultSessionKey,
-      runId,
+      key: defaultSessionKey,
       userInitiated: true,
     });
     await stop.waitFor({ state: "detached" });
@@ -346,7 +344,7 @@ suite.define(() => {
     await composer.evaluate((element) => element.blur());
     expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
     await page.keyboard.press("Escape");
-    await gateway.waitForRequest("chat.abort");
+    await gateway.waitForRequest("sessions.abort");
     await button("Stop").waitFor({ state: "detached" });
   });
 

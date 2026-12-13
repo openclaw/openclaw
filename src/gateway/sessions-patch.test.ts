@@ -1141,6 +1141,33 @@ describe("gateway sessions patch", () => {
     expect(entry.thinkingLevel).toBe("xhigh");
   });
 
+  test.each(["codex", "openclaw"] as const)(
+    "saves Persistent only on an eligible %s route",
+    async (id) => {
+      const ref = "openai/gpt-6.3-astra";
+      const cfg = modelConfig(ref, { models: { [ref]: { agentRuntime: { id } } } });
+      const row = catalogEntry(ref, {
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        reasoning: true,
+        compat:
+          id === "codex"
+            ? { supportedReasoningEfforts: ["medium", "persistent"] }
+            : { thinkingLevels: ["medium", "persistent"] },
+      });
+      const patch = { cfg, thinkingLevel: "PERSISTENT" };
+      const entry = await patchOk({ ...patch, loadGatewayModelCatalog: async () => [row] });
+      expect(entry.thinkingLevel).toBe("persistent");
+      const rejected = await runPatch({
+        ...patch,
+        loadGatewayModelCatalog: async () => [
+          { ...row, compat: { supportedReasoningEfforts: ["medium"] } },
+        ],
+      });
+      expectPatchError(rejected, 'thinkingLevel "persistent" is not supported');
+    },
+  );
+
   test.each(["configured", "session"] as const)(
     "validates Ultra with the %s runtime override",
     async (source) => {

@@ -1,6 +1,6 @@
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
-import { createJsonPrefixFitter } from "./code-mode-json-fit.js";
+import { createJsonTextFitter } from "./code-mode-json-fit.js";
 import {
   fitCodeModeResultReference,
   type CodeModeResultReference,
@@ -73,10 +73,6 @@ function retainSource(
         tail: truncateUtf8Suffix(tail, Math.floor(maxBytes / 2)),
         originalBytes,
       };
-}
-
-function reverseCodePoints(text: string): string {
-  return Array.from(text).toReversed().join("");
 }
 
 /** Capture after guest conversion, before any public projection discards source facts. */
@@ -155,14 +151,17 @@ function createTruncationMarker(
     suffix: "",
   };
   const originalDigits = String(originalBytes).length;
-  const fixedBytes = jsonUtf8Bytes(marker) - 4 - originalDigits;
+  const fixedJson = JSON.stringify(marker);
+  const fixedBytes = Buffer.byteLength(fixedJson, "utf8") - 4 - originalDigits;
   let fixedBudget: ReturnType<typeof jsonBudget> | undefined;
-  const fitHead = createJsonPrefixFitter(source.json, maxBytes, () => 0);
-  const fitTail = createJsonPrefixFitter(
-    reverseCodePoints(source.kind === "prefix" ? source.tail : source.json.slice(-maxBytes - 1)),
+  const fitHead = createJsonTextFitter(source.json, maxBytes);
+  const fitTail = createJsonTextFitter(
+    (source.kind === "prefix" ? source.tail : source.json).slice(-maxBytes - 1),
     maxBytes,
-    () => 0,
+    0,
+    "tail",
   );
+  truncationMarkers.add(marker);
   return (limit: number) => {
     const available = Math.min(limit - fixedBytes - originalDigits, originalBytes + 4);
     const suffix = fitTail(Math.floor(available / 2));
@@ -170,17 +169,13 @@ function createTruncationMarker(
     const omittedBytes = originalBytes - prefix.bytes - suffix.bytes;
     return {
       marker() {
-        const fitted = {
-          ...marker,
-          omittedBytes,
-          prefix: prefix.text,
-          suffix: reverseCodePoints(suffix.text),
-        };
-        truncationMarkers.add(fitted);
-        return fitted;
+        marker.omittedBytes = omittedBytes;
+        marker.prefix = prefix.text;
+        marker.suffix = suffix.text;
+        return marker;
       },
       budget() {
-        const fixed = (fixedBudget ??= jsonBudget(JSON.stringify(marker)));
+        const fixed = (fixedBudget ??= jsonBudget(fixedJson));
         const digits = String(omittedBytes).length - originalDigits;
         return {
           chars: fixed.chars - 4 + digits + prefix.budget.chars + suffix.budget.chars,
@@ -200,7 +195,7 @@ function createTruncationMarker(
 
 function createErrorFitter(error: string, maxBytes: number) {
   const suffix = " [error truncated]";
-  const fit = createJsonPrefixFitter(error, maxBytes, () => suffix.length);
+  const fit = createJsonTextFitter(error, maxBytes, suffix.length);
   return (limit: number) => {
     const prefix = fit(limit);
     return {
@@ -421,8 +416,9 @@ export class CodeModeOutputState {
       ? retainedMarker({ ...reference, shape: "", preview: "", previewTruncated: true }, Infinity)
       : undefined;
     const referenceBytes = minimumReference ? jsonUtf8Bytes(minimumReference) : 0;
-    const minimumOutputBytes = reference
-      ? Math.min(outputBytes, createTruncationMarker(source, this.maxBytes)(0).jsonBytes + 2)
+    let outputMarker = reference ? createTruncationMarker(source, this.maxBytes) : undefined;
+    const minimumOutputBytes = outputMarker
+      ? Math.min(outputBytes, outputMarker(0).jsonBytes + 2)
       : 0;
     const errorBytes = fullError === undefined ? 0 : jsonUtf8Bytes(fullError);
     // Reuse decoded channels only within this fit; later deliveries need fresh objects.
@@ -432,7 +428,6 @@ export class CodeModeOutputState {
     let completeOutputBudget: ReturnType<typeof jsonBudget> | undefined;
     let completeValueBudget: ReturnType<typeof jsonBudget> | undefined;
     let completeErrorBudget: ReturnType<typeof jsonBudget> | undefined;
-    let outputMarker: ReturnType<typeof createTruncationMarker> | undefined;
     let valueMarker: ReturnType<typeof createTruncationMarker> | undefined;
     let errorFitter: ReturnType<typeof createErrorFitter> | undefined;
     const sourceLimit = this.maxBytes;

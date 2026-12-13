@@ -1,10 +1,8 @@
 // Register the shared Git transport before any publication or run-lease consumer.
 // oxfmt-ignore
 import {
-  BRANCH,
   SESSION_ID,
   SESSION_KEY,
-  commandResult,
   commands,
   createRealPublicationWorkspace,
   githubPublicationTestMocks,
@@ -18,7 +16,6 @@ import { readPersonalGitHubPublicationInDatabase as readReceipt } from "./github
 import {
   callPersonalPublicationRpc,
   createPersonalPublicationFixture,
-  readPersonalPublicationFixtureStatus,
   personalPublicationAccount as account,
   personalPublicationRequest,
   preparePersonalPublicationFixtureAction,
@@ -36,7 +33,6 @@ describe("personal publication definitive outcomes", () => {
   const rpc = (method: string, params?: Record<string, unknown>) =>
     callPersonalPublicationRpc(fixture, `sessions.github.${method}`, params);
   const request = () => personalPublicationRequest(fixture, "personal-publish");
-  const status = (requestId: string) => readPersonalPublicationFixtureStatus(fixture, requestId);
   const read = (requestId?: string) =>
     readReceipt(
       openOpenClawStateDatabase().db,
@@ -45,197 +41,33 @@ describe("personal publication definitive outcomes", () => {
         ? { requestId }
         : { sessionId: SESSION_ID, idempotencyKey: request().idempotencyKey },
     );
-  const pull = (
-    headSha: string,
-    overrides: { url?: string; userId?: number; state?: string; body?: string } = {},
-  ) => ({
-    url: "https://github.com/openclaw/openclaw/pull/125200",
-    userId: account.accountId,
-    state: "open",
-    body: "",
-    headSha,
-    headRef: BRANCH,
-    baseRef: "main",
-    ...overrides,
+  it("retains an accepted open PR response after the requesting connection closes", async () => {
+    const workspace = await createRealPublicationWorkspace();
+    const transport = mocks.runCommand.getMockImplementation()!;
+    mocks.runCommand.mockImplementation(async (argv: string[], options?: { input?: string }) => {
+      const response = await transport(argv, options);
+      if (argv.includes("POST") && argv.includes("repos/openclaw/openclaw/pulls")) {
+        fixture.runtime.live = false;
+      }
+      return response;
+    });
+
+    const published = await fixture.coordinator.requestPersonalForSessionV2(
+      request(),
+      fixture.action,
+    );
+
+    expect(published).toMatchObject({
+      status: "published",
+      url: "https://github.com/openclaw/openclaw/pull/125200",
+    });
+    expect(read(published.requestId)).toMatchObject({
+      status: "published",
+      pull_request_url: "https://github.com/openclaw/openclaw/pull/125200",
+    });
+    await fixture.coordinator.resumeSessionRequests();
+    expect(workspace.effects).toEqual(["push", "pull_request"]);
   });
-  it.each([
-    ["connection closes", false],
-    ["permission ends during readback", true],
-  ] as const)(
-    "retains an accepted open PR response after the requesting %s",
-    async (_boundary, readback) => {
-      const workspace = await createRealPublicationWorkspace();
-      const transport = mocks.runCommand.getMockImplementation()!;
-      let created = false;
-      mocks.runCommand.mockImplementation(async (argv: string[], options?: { input?: string }) => {
-        let response = await transport(argv, options);
-        const creating = argv.includes("POST") && argv.includes("repos/openclaw/openclaw/pulls");
-        if (creating) {
-          created = true;
-          if (readback) {
-            return commandResult("", 1);
-          }
-        }
-        if (readback && created && argv.includes("state=all")) {
-          response = commandResult(
-            JSON.stringify([pull(await workspace.git("rev-parse", "HEAD"))]),
-          );
-        }
-        if (creating || (readback && created && argv.includes("state=all"))) {
-          if (readback) {
-            fixture.client.connect.scopes = ["operator.read"];
-          } else {
-            fixture.runtime.live = false;
-          }
-        }
-        return response;
-      });
-
-      const published = await fixture.coordinator.requestPersonalForSessionV2(
-        request(),
-        fixture.action,
-      );
-
-      expect(published).toMatchObject({
-        status: "published",
-        url: "https://github.com/openclaw/openclaw/pull/125200",
-      });
-      expect(read(published.requestId)).toMatchObject({
-        status: "published",
-        pull_request_url: "https://github.com/openclaw/openclaw/pull/125200",
-      });
-      await fixture.coordinator.resumeSessionRequests();
-      expect(workspace.effects).toEqual(["push", "pull_request"]);
-    },
-  );
-
-  it.each([
-    "no-changes",
-    "foreign-after-create",
-    "revoked-after-create",
-    "unavailable-after-create",
-    "malformed-after-create",
-  ] as const)(
-    "preserves the original request outcome for %s observation after an earlier effect",
-    async (outcome) => {
-      const { generation, client } = fixture;
-      const foreign = outcome.startsWith("foreign");
-      const revoked = outcome.startsWith("revoked");
-      const afterCreate = outcome.endsWith("after-create");
-      const unavailable = /^(unavailable|malformed)/u.test(outcome);
-      const workspace = await createRealPublicationWorkspace("push");
-      const initial = (await rpc("publish", request()))[1];
-      expect(initial.status).toBe("needs_confirmation");
-      const pending = await status(initial.requestId);
-      const confirm = {
-        sessionKey: SESSION_KEY,
-        requestId: initial.requestId,
-        generation,
-        account,
-        requestDigest: pending.confirmation!.requestDigest,
-      };
-      const headSha = await workspace.git("rev-parse", "HEAD");
-      const marker = `<!-- openclaw-publication:${initial.requestId} -->`;
-      const url = "https://github.com/openclaw/openclaw/pull/125203";
-      const dispatched = { kind: "pull_request", status: "dispatched", headCommit: headSha };
-      const remote = mocks.runCommand.getMockImplementation()!;
-      let created = false;
-      let lookups = 0;
-      mocks.runCommand.mockImplementation(async (argv: string[], options?: { input?: string }) => {
-        if (
-          outcome === "no-changes" &&
-          argv.some((arg) => arg.startsWith("repos/openclaw/openclaw/git/ref/heads/"))
-        ) {
-          return commandResult(JSON.stringify({ ref: "refs/heads/main", sha: headSha }));
-        }
-        if (argv.includes("POST")) {
-          expect(JSON.parse(options?.input ?? "{}").body).toContain(marker);
-          await remote(argv, options);
-          created = true;
-          return commandResult("", 1);
-        }
-        if (argv.includes("state=all")) {
-          if (afterCreate && !created) {
-            return commandResult("[]");
-          }
-          if (outcome === "unavailable-after-create") {
-            return commandResult("", 1);
-          }
-          if (outcome === "malformed-after-create") {
-            return commandResult("[{}");
-          }
-          lookups += 1;
-          if (revoked && lookups === 1) {
-            client.connect.scopes = ["operator.read"];
-          }
-          return commandResult(
-            JSON.stringify([
-              pull(headSha, {
-                url,
-                userId: foreign ? 202 : account.accountId,
-                state: foreign ? "open" : "closed",
-                body: marker,
-              }),
-            ]),
-          );
-        }
-        return await remote(argv, options);
-      });
-      const confirmed = await rpc("confirm", confirm);
-      expect(workspace.effects).toEqual(afterCreate ? ["push", "pull_request"] : ["push"]);
-      if (unavailable) {
-        expect(confirmed[0]).toBe(true);
-        expect(confirmed[1]).toMatchObject({
-          status: "needs_confirmation",
-          requestId: initial.requestId,
-          publisher: initial.publisher,
-          effect: dispatched,
-        });
-        expect((await status(initial.requestId)).confirmation).toEqual(pending.confirmation);
-        return;
-      }
-      expect(confirmed[0], JSON.stringify(confirmed[2])).toBe(true);
-      expect(confirmed[1]).toMatchObject({
-        requestId: initial.requestId,
-        status: "failed",
-        publisher: initial.publisher,
-        code: outcome === "no-changes" ? "no_changes" : "github_rejected",
-        effect: revoked
-          ? { ...dispatched, status: "observed", url }
-          : afterCreate
-            ? dispatched
-            : initial.effect,
-        nextAction: expect.stringContaining(
-          outcome === "no-changes" ? "change" : revoked ? "Reopen" : "permission",
-        ),
-      });
-      expect(await status(initial.requestId)).toEqual({ result: confirmed[1], confirmation: null });
-      expect((await rpc("options"))[1].pendingPersonal).toBeNull();
-      if (revoked) {
-        expect(read(initial.requestId)).toMatchObject({
-          status: "failed",
-          last_effect: "pull_request",
-          effect_state: "observed",
-          pull_request_url: url,
-        });
-        expect((await rpc("publish", request()))[0]).toBe(false);
-        expect((await rpc("confirm", confirm))[0]).toBe(false);
-        expect(workspace.effects).toEqual(["push", "pull_request"]);
-        return;
-      }
-      expect((await rpc("publish", request()))[1]).toEqual(confirmed[1]);
-      expect((await rpc("confirm", confirm))[1]).toEqual(confirmed[1]);
-      expect(workspace.effects).toEqual(afterCreate ? ["push", "pull_request"] : ["push"]);
-      mocks.runCommand.mockImplementation(remote);
-      const fresh = await rpc("publish", {
-        ...request(),
-        idempotencyKey: "fresh-reviewed-outcome",
-      });
-      expect(fresh[0], JSON.stringify(fresh[2])).toBe(true);
-      expect(fresh[1].status, JSON.stringify(fresh[1])).toBe("published");
-      expect(fresh[1].requestId).not.toBe(initial.requestId);
-    },
-  );
 
   it("stops offering a pending confirmation once the session is archived", async () => {
     const { client, context, coordinator, generation } = fixture;

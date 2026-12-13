@@ -290,6 +290,7 @@ export function createChatViewFrame(
     queuedMessageAction: props.placementStartup?.initialTurn
       ? {
           id: props.placementStartup.initialTurn.id,
+          waitingForPlacement: props.placementStartup.phase !== "sending",
           onAction: props.connected ? props.onRetrySessionPlacementStartup : undefined,
           onDiscard: props.onDiscardSessionPlacementStartup,
         }

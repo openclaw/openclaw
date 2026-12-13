@@ -1,4 +1,3 @@
-/** Parses the JSON-with-comments syntax accepted by root model catalogs. */
 export function parseModelCatalogJson(input: string, generated = false): unknown {
   if (generated) {
     try {

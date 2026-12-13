@@ -57,6 +57,7 @@ export async function withSessionCreateAdmission(
     params.commitGuard?.();
   };
   const admission = await beginSessionEffect({
+    producer: "session-create",
     agentId: selectedAgent.agentId,
     scope: `agent:${selectedAgent.agentId}`,
     identities: [params.key ?? selectedAgent.agentId],

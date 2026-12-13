@@ -40,9 +40,9 @@ import {
 import {
   clampWithDefault,
   deriveSessionName,
+  formatProcessListLabel,
   readEnvInt,
   sliceLogLines,
-  truncateMiddle,
 } from "./bash-tools.shared.js";
 import { recordCommandPoll, resetCommandPollCount } from "./command-poll-backoff.js";
 import { encodeKeySequence, encodePaste, hasCursorModeSensitiveKeys } from "./pty-keys.js";
@@ -366,7 +366,7 @@ export function createProcessTool(
             ),
           );
         const lines = sessions.map((s) => {
-          const label = s.name ? truncateMiddle(s.name, 80) : truncateMiddle(s.command, 120);
+          const label = formatProcessListLabel(s.command);
           const timeoutReason =
             "exitReason" in s &&
             (s.exitReason === "overall-timeout" || s.exitReason === "no-output-timeout")

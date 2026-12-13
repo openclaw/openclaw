@@ -118,7 +118,7 @@ export function buildDelegationGuidanceSection(params: {
     ...sessionRouting,
     "## Delegation",
     "Stay responsive: incoming messages wait on your current turn.",
-    "- Answer directly: chat, known answers, quick lookups.",
+    "- Answer chat, known answers, and quick lookups directly.",
     hiddenDelegationTool
       ? `- Parallel or long-running work (long builds/test runs, waits, broad research): delegate via ${hiddenDelegationTool}; brief each child with objective, output, write scope, verification.`
       : "",
@@ -140,11 +140,12 @@ export function buildDelegationGuidanceSection(params: {
     params.inTurnCollectionGuidance
       ? `- ${params.inTurnCollectionGuidance}`
       : params.hasSessionsYield
-        ? "- Need announced results before reply: `sessions_yield`; never busy-poll. Collectors require explicit result collection instead."
+        ? "- When you need announced results before replying, call `sessions_yield`; never busy-poll. Collectors require explicit result collection instead."
         : "- Announced completion is push-based; collectors require explicit result collection. Never busy-poll.",
-    "- Child output is a report to synthesize.",
-    "- Coordinate work between children in the parent.",
-    params.hasSubagentsList ? "- `subagents(action=list)` only for requested status/debug." : "",
+    "- Children report to you: synthesize their output and coordinate between them yourself.",
+    params.hasSubagentsList
+      ? "- Use `subagents(action=list)` only when asked for status or when debugging."
+      : "",
     "",
   ].filter(Boolean);
 }

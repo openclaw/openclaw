@@ -15,7 +15,11 @@ import type {
   ModelFallbackRouteResolution,
 } from "../model-fallback.types.js";
 import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
-import type { RunEntryCandidateRoute } from "./run-entry-runtime.js";
+import type {
+  RunEntryCandidatePlan,
+  RunEntryCandidateRoute,
+  RunEntryThinkingInput,
+} from "./run-entry-runtime.js";
 import type {
   EmbeddedAgentRunEntryTerminal,
   RunEntryTerminalBehavior,
@@ -43,6 +47,7 @@ export type RunEntryCandidateOptions = {
   modelFallbacksOverride?: string[];
   agentHarnessRuntimeOverride: string | undefined;
   route: RunEntryCandidateRoute;
+  plan: RunEntryCandidatePlan;
   assistantErrorTranscript: AssistantErrorTranscript;
   authProfileFailurePolicy?: AuthProfileFailurePolicy;
   /** Turn-local Access escalation; preserves the refused attempt's account. */
@@ -109,6 +114,7 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
       configuredFallbackProfileId: string | undefined,
     ) => string | undefined;
   };
+  thinking?: RunEntryThinkingInput;
   behavior: RunEntryTerminalBehavior;
   sessionOverride:
     | { kind: "preserve" }

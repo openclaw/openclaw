@@ -6,7 +6,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import type { ControlUiReadinessOutlet } from "../../app/control-ui-readiness.ts";
 import { consumeSessionNavigationHandoff } from "../../lib/sessions/navigation-handoff.ts";
 import { CHAT_ROUTE_READY_EVENT } from "../chat/chat-history-events.ts";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { StartedSessionNavigation } from "./started-session-navigation.ts";
 
 type Fixture = ReturnType<typeof createDraftFixture>;
@@ -26,11 +26,7 @@ function expectCalls(context: Fixture["context"], navigations = 1, creates = 1) 
 }
 const route = (path: string, search = "", hash = "") => ({ pathname: path, search, hash });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  sessionStorage.clear();
-  localStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 describe("confirmed session navigation", () => {
   it.each([

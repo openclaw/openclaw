@@ -479,6 +479,35 @@ function rememberNativeHookRelayPermissionAllowAlways(
   pruneMapToMaxSize(permissionAllowAlwaysApprovals, MAX_PERMISSION_ALLOW_ALWAYS_ENTRIES);
 }
 
+export function hasHostPermissionAllowAlways(scope: readonly unknown[]): boolean {
+  return hasNativeHookRelayPermissionAllowAlways(hostPermissionAllowAlwaysKey(scope));
+}
+
+export function rememberHostPermissionAllowAlways(params: {
+  scopeId: string;
+  scope: readonly unknown[];
+}): void {
+  rememberNativeHookRelayPermissionAllowAlways({
+    key: hostPermissionAllowAlwaysKey(params.scope),
+    relayId: params.scopeId,
+    mcpTool: false,
+  });
+}
+
+export function forgetHostPermissionAllowAlways(scopeId: string): void {
+  for (const [key, entry] of permissionAllowAlwaysApprovals) {
+    if (entry.relayId === scopeId) {
+      permissionAllowAlwaysApprovals.delete(key);
+    }
+  }
+}
+
+function hostPermissionAllowAlwaysKey(scope: readonly unknown[]): string {
+  return createHash("sha256")
+    .update(JSON.stringify(["host", ...scope]))
+    .digest("hex");
+}
+
 export function pruneNativeHookRelayPermissionAllowAlways(now = Date.now()): void {
   for (const [key, entry] of permissionAllowAlwaysApprovals) {
     if (entry.expiresAtMs !== undefined && entry.expiresAtMs <= now) {

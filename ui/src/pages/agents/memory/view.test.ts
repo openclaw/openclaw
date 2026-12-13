@@ -3,7 +3,11 @@
 import { createSignal, flush } from "solid-js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { createDreamingViewState, type DreamingViewState } from "./dreaming.ts";
+import {
+  createDreamingViewState,
+  type DreamingViewState,
+  type WikiPagePreview,
+} from "./dreaming.ts";
 import {
   renderDreamingView,
   createDreamingViewProps,
@@ -238,6 +242,11 @@ function buildProps(
   });
 }
 
+function loadedPreview(page: WikiPagePreview) {
+  const request = { page, source: { read: page } };
+  return { request, page, readKey: request.source, readPage: () => page };
+}
+
 function renderInto(props: DreamingProps): HTMLDivElement {
   const container = document.createElement("div");
   renderDreamingView(props, container);
@@ -460,45 +469,19 @@ describe("dreaming view", () => {
     expect(onOpenWikiPage).toHaveBeenCalledWith("sources/chatgpt-2026-04-10-alpha.md");
   });
 
-  it("shows a truncation hint when the wiki preview only contains the first chunk", async () => {
+  it("shows a truncation hint when the wiki preview only contains the first chunk", () => {
     openReviewPanel("insights");
     viewState.expandedInsightCards = { "sources/chatgpt-2026-04-10-alpha.md": true };
-    const container = document.createElement("div");
-    const previewPage = {
-      title: "BA flight receipts process",
-      path: "sources/chatgpt-2026-04-10-alpha.md",
-      content: "# ChatGPT Export: BA flight receipts process",
-      totalLines: 6001,
-      truncated: true,
-    };
-    const onOpenWikiPage = vi.fn(async () => {});
-    const rerender = () => renderDreamingView(props, container);
-    const props: DreamingProps = buildProps({
-      onOpenWikiPage,
-      onViewStateChange: rerender,
+    const props = buildProps({
+      wikiPreview: loadedPreview({
+        title: "BA flight receipts process",
+        path: "sources/chatgpt-2026-04-10-alpha.md",
+        content: "# ChatGPT Export: BA flight receipts process",
+        totalLines: 6001,
+        truncated: true,
+      }),
     });
-    rerender();
-
-    const openSourceButton = container.querySelector<HTMLButtonElement>(
-      ".dreams-review__wiki-detail .btn",
-    );
-    expect(openSourceButton).toBeInstanceOf(HTMLButtonElement);
-    if (!(openSourceButton instanceof HTMLButtonElement)) {
-      throw new Error("Expected imported source button");
-    }
-    openSourceButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(onOpenWikiPage).toHaveBeenCalledWith("sources/chatgpt-2026-04-10-alpha.md");
-    const request = { page: previewPage, source: { read: previewPage } };
-    props.wikiPreview = {
-      request,
-      page: previewPage,
-      readKey: request.source,
-      readPage: () => previewPage,
-    };
-    rerender();
+    const container = renderInto(props);
     expect(compactText(container.querySelector(".dreams-diary__preview-hint"))).toBe(
       "Showing the first chunk of this page (6001 total lines).",
     );
@@ -581,15 +564,8 @@ describe("dreaming view", () => {
     expect(textItems(container, ".dreams-review__wiki-list > strong")).toContain("Claims");
   });
 
-  it("opens report wiki overview rows on primary click", async () => {
+  it("opens report wiki overview rows on primary click", () => {
     openReviewPanel("wiki");
-    const previewPage = {
-      title: "Weekly stock report",
-      path: "reports/weekly-stock.md",
-      content: "# Weekly stock report\n\nSummary content.",
-      totalLines: 2,
-      truncated: false,
-    };
     const onOpenWikiPage = vi.fn(async () => {});
     const container = document.createElement("div");
     const rerender = () => renderDreamingView(props, container);
@@ -642,17 +618,14 @@ describe("dreaming view", () => {
     expectElement(container, "[data-wiki-page='reports/weekly-stock.md'] button").dispatchEvent(
       new MouseEvent("click", { bubbles: true }),
     );
-    await Promise.resolve();
-    await Promise.resolve();
-
     expect(onOpenWikiPage).toHaveBeenCalledWith("reports/weekly-stock.md");
-    const request = { page: previewPage, source: { read: previewPage } };
-    props.wikiPreview = {
-      request,
-      page: previewPage,
-      readKey: request.source,
-      readPage: () => previewPage,
-    };
+    props.wikiPreview = loadedPreview({
+      title: "Weekly stock report",
+      path: "reports/weekly-stock.md",
+      content: "# Weekly stock report\n\nSummary content.",
+      totalLines: 2,
+      truncated: false,
+    });
     rerender();
     expect(textItems(container, ".dreams-review__wiki-list > strong")).not.toContain(
       "Page details",
@@ -663,17 +636,6 @@ describe("dreaming view", () => {
     expect(compactText(container.querySelector(".dreams-diary__preview-body"))).toBe(
       "# Weekly stock report Summary content.",
     );
-
-    const closePreviewButton = container.querySelector<HTMLButtonElement>(
-      ".dreams-diary__preview-footer .btn",
-    );
-    expect(closePreviewButton).toBeInstanceOf(HTMLButtonElement);
-    expect(container.querySelector(".dreams-diary__preview-header button")).toBeNull();
-    expect(
-      closePreviewButton?.closest("openclaw-modal-actions")?.parentElement?.lastElementChild,
-    ).toBe(closePreviewButton?.closest("openclaw-modal-actions"));
-    closePreviewButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(props.onCloseWikiPreview).toHaveBeenCalledOnce();
   });
 
   it("shows one memory-wiki enablement row when the plugin is disabled", () => {

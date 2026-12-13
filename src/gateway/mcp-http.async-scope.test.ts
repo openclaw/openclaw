@@ -154,9 +154,10 @@ it("serves fresh request scopes after its replacement creator closes", async () 
   await creator.drain();
   expect(await callTool()).toMatchObject({ result: { ...completed, isError: false } });
   expect(await callTool()).toMatchObject({ result: { ...completed, isError: false } });
-  expect(resolveTools).toHaveBeenCalledTimes(1);
-  expect(constructionScopes.map((signal) => signal?.aborted)).toEqual([false]);
+  expect(resolveTools).toHaveBeenCalledTimes(2);
+  expect(constructionScopes.map((signal) => signal?.aborted)).toEqual([false, false]);
   expect(executionScopes.map((signal) => signal?.aborted)).toEqual([true, true]);
+  expect(constructionScopes[1]).toBe(constructionScopes[0]);
   expect(new Set([creator.signal, ...constructionScopes, ...executionScopes]).size).toBe(4);
   await closeMcpLoopbackServer();
   expect(constructionScopes[0]?.aborted).toBe(true);

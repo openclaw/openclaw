@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import {
   isDeliverableMessageChannel,
@@ -29,6 +30,7 @@ export function buildRequesterSettleWakeMessage(params: {
   children: readonly SubagentRunRecord[];
   /** Members of the same yielded batch that are still working and report later. */
   pendingMembers?: readonly SubagentRunRecord[];
+  requesterIsSubagent?: boolean;
   completionChannel?: string;
   requesterOrigin: DeliveryContext | undefined;
 }): string {
@@ -84,6 +86,11 @@ export function buildRequesterSettleWakeMessage(params: {
     ...(pending.length
       ? [
           `[Subagent Context] These results are ready, but ${pending.length} other subagent(s) from this batch are still working: ${pendingNames.join("; ")}. Each remaining result arrives later as its own completion. If the request needs those results before you answer, call sessions_yield to wait for them; otherwise act on the ready results now without reporting the batch as finished.`,
+          ...(params.requesterIsSubagent
+            ? []
+            : [
+                `[Subagent Context] If nothing needs the user's attention before the remaining results arrive, reply with exactly ${SILENT_REPLY_TOKEN}: this turn ends quietly and each remaining result wakes this session again.`,
+              ]),
         ]
       : [
           params.descendantsUnsettled

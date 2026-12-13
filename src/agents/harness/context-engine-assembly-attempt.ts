@@ -1,3 +1,4 @@
+import { registerTurnObject } from "../../infra/turn-object-census.js";
 import { AsyncContext } from "../../shared/async-context.js";
 import type {
   EmbeddedRunAttemptParams,
@@ -26,6 +27,7 @@ const assemblyAttempt = new AsyncContext<AssemblyAttempt>(
 /** Each concrete retry owns its assembly facts; rejected and concurrent attempts share none. */
 export async function runWithContextEngineAssemblyAttempt<T>(run: () => Promise<T>) {
   const attempt: AssemblyAttempt = {};
+  registerTurnObject("turn_async_store", attempt);
   const result = await assemblyAttempt.run(attempt, run);
   return { result, assembly: attempt.snapshot };
 }

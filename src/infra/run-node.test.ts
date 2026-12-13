@@ -308,6 +308,38 @@ describe("run-node script", () => {
     },
   );
 
+  it.for(["EACCES", "EROFS", "ENOSPC"])(
+    "preserves the source artifact failure before starting the CLI (%s)",
+    async (code, { tmp }) => {
+      const cause = Object.assign(new Error("fixture mkdir failure"), { code });
+      const spawn = vi.fn(() => createExitedProcess(0));
+      const result = runNodeCommand(tmp, {
+        args: ["users", "list", "--json"],
+        env: { OPENCLAW_FORCE_BUILD: "1", OPENCLAW_RUN_NODE_OUTPUT_LOG: "" },
+        fs: {
+          ...fsSync,
+          mkdirSync(dir) {
+            expect(dir).toBe(path.join(tmp, ".artifacts"));
+            throw cause;
+          },
+        },
+        spawn,
+      });
+      if (code === "ENOSPC") {
+        await expect(result).rejects.toBe(cause);
+      } else {
+        await expect(result).rejects.toMatchObject({
+          code,
+          message: expect.stringContaining(`Cannot prepare source-runner artifacts (${code})`),
+        });
+        await expect(result).rejects.toSatisfy(
+          (error: unknown) => error instanceof Error && error.cause === cause,
+        );
+      }
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
+
   it("returns the canonical build failure without starting the CLI", async ({ tmp }) => {
     const spawn = vi.fn((cmd: string, args: string[] = []) => {
       if (cmd === process.execPath && isTsxScriptArgs(args, "scripts/build-all.mts")) {

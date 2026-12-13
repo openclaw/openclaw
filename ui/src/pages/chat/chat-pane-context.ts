@@ -396,6 +396,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       // A reconnect can retain the browser client. Keep async ownership tied
       // to the logical connection, not only the transport object identity.
       this.connectionGeneration += 1;
+      if (state.chatInputRecall) {
+        state.chatInputRecall.pending = undefined;
+      }
       this.retireReplyMessages();
       this.retireHeaderSessionMutations();
       invalidateChatAvatarCache(state);
@@ -477,7 +480,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       state.chatLoading = isChatHistoryLoading(getChatHistoryLoadState(state));
     }
     const resumedHistory =
-      !wasConnected && state.connected ? resumePendingChatHistoryLoad(state) : undefined;
+      !wasConnected && state.connected
+        ? resumePendingChatHistoryLoad(state, !catalogRouteKey)
+        : undefined;
     if (sourceChanged) {
       retireSessionWorkspaceCheckout(state);
     }

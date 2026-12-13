@@ -5,10 +5,6 @@ description: Benchmark, diagnose, and optimize OpenClaw test and plugin-suite ru
 
 # OpenClaw Test Performance
 
-Use evidence first. The goal is real `pnpm test`, plugin-suite, and
-plugin-inspector speed/RSS improvement with coverage intact, not runner tuning by
-guesswork.
-
 ## Workflow
 
 1. Read the relevant local `AGENTS.md` files before editing:
@@ -20,7 +16,7 @@ guesswork.
      `src/channels/plugins/contracts/test-helpers/AGENTS.md` for shared contract
      helpers.
    - `src/infra/outbound/AGENTS.md` for outbound/media/action tests.
-2. Establish a baseline before changing code:
+2. Establish a `pnpm test` or plugin baseline before changing code:
    - Prefer `pnpm test:perf:groups --full-suite --allow-failures --output <file>`
      for full-suite ranking.
    - For bundled plugin breadth, run the smallest relevant `pnpm
@@ -30,41 +26,12 @@ guesswork.
      `/usr/bin/time -l pnpm test <file-or-files> --maxWorkers=1 --reporter=verbose`
    - For import-heavy suspicion add:
      `OPENCLAW_VITEST_IMPORT_DURATIONS=1 OPENCLAW_VITEST_PRINT_IMPORT_BREAKDOWN=1`.
-3. Separate wall/runner noise from real file cost:
-   - Compare Vitest duration, test body timing, import breakdown, wall time, and
-     max RSS.
-   - Re-run single files when grouped/full-suite numbers look stale or noisy.
-   - If a full-suite grouped run reports a lane failure but JSON says tests
-     passed, report the discrepancy and inspect the lane exit and logs. A passing file rerun does not explain a failed lane.
-4. Pick the next attack by return and risk:
-   - High return: one file/test dominates seconds or RSS and has a clear root.
-   - High leverage: one plugin or SDK barrel causes every plugin-inspector or
-     extension-batch run to load broad runtime.
-   - Lower risk: static descriptors, target parsing, routing, auth bypass,
-     setup hints, registry fixtures, or test server lifecycle.
-   - Higher risk: real memory/runtime behavior, live providers, protocol
-     contracts, or broad production refactors.
-5. Fix the root cause, not the symptom:
-   - Move static metadata/parsing into narrow helpers or lightweight artifacts
-     reused by full runtime and fast paths.
-   - Prefer dependency injection, loaded-plugin-only lookup, explicit fixtures,
-     and pure helpers over broad mocks.
-   - Reuse suite-level servers/clients when a fresh handshake is irrelevant.
-   - Keep schedulers/background loops off unless the test proves scheduling.
-   - In plugin paths, move static metadata into manifest/lightweight artifacts
-     and keep runtime plugin loads behind explicit execution boundaries.
-6. Preserve coverage shape:
-   - Do not delete a slow integration proof unless the exact production
-     composition is extracted into a named helper and tested.
-   - Keep one cheap integration smoke when cross-component wiring matters.
-   - State explicitly what incidental coverage was removed, if any.
-7. Re-benchmark the same command after the change and compute seconds plus
-   percent gain.
-8. Update the running report when requested or when this thread is tracking one.
-   Include before/after commands, artifacts, coverage notes, verification, and
-   next attack order.
-9. Stage the intended paths, commit with standard Git, and push when the
-   user asked for commits/pushes. Stage only files touched for this attack.
+3. Compare body, import, Vitest and wall times plus max RSS. Rerun noisy files. If grouped execution fails despite passing JSON, report the discrepancy and inspect lane exit and logs. A passing file cannot explain it.
+4. Prioritize dominant files and shared runtime loads. Start with static metadata, parsing, fixtures and setup before changing protocols, providers or memory behavior.
+5. Share lightweight metadata and pure parsers. Load plugin runtimes only for execution. Prefer injected fixtures and loaded plugins over broad mocks. Reuse servers unless handshakes matter. Disable background loops unless testing scheduling.
+6. Remove slow integration proof only after extracting and testing the exact production composition in a named helper. Keep a cheap wiring smoke where needed. Disclose lost incidental coverage.
+7. Repeat the baseline command. Report seconds and percent gained. Update any requested or active report with commands, artifacts, coverage, verification and priorities.
+8. Only when requested, stage this change alone, commit with standard Git and push as authorized.
 
 ## Plugin-Suite Workflow
 
@@ -87,11 +54,7 @@ same command. For Testbox comparisons, use the same `tbx_...` id when possible.
 | CPU/user/sys    | CPU-bound vs wait-bound split      | `/usr/bin/time -l` locally, Testbox job timing when local CPU is noisy      |
 | heap evidence   | real leak vs retained module graph | `openclaw-test-heap-leaks` workflow                                         |
 
-Local scoped command with CPU/RSS:
-
-```bash
-timeout 240 /usr/bin/time -l pnpm test <file> --maxWorkers=1 --reporter=verbose
-```
+See [scoped timings](#benchmark-commands) for CPU and RSS.
 
 Plugin import memory profile:
 
@@ -123,15 +86,7 @@ leak until snapshots or retainers support it.
 
 ## Common Root Causes
 
-- Full bundled channel/plugin runtime loaded for static data.
-- `getChannelPlugin()` fallback used when an already-loaded fixture or pure
-  parser would suffice.
-- Broad `api.ts`, `runtime-api.ts`, `test-api.ts`, or plugin-sdk barrels pulled
-  into hot tests.
-- SDK root aliases or package barrels pulling focused subpaths back into a broad
-  plugin graph.
-- Plugin-inspector loading runtime code just to render metadata, reports, or CI
-  policy scores.
+- Static lookups or inspector reports loading runtime via `getChannelPlugin()`, `api.ts`, `runtime-api.ts`, `test-api.ts`, SDK aliases or package barrels.
 - Bundled plugin capture reusing real config/home state instead of synthetic,
   redacted, isolated state.
 - Partial-real mocks using `importActual()` around broad modules.
@@ -222,15 +177,4 @@ pnpm test:perf:groups --report <vitest-json> \
 
 ## Handoff
 
-Keep the final concise:
-
-- Root cause.
-- Suite/plugin scope.
-- Files changed.
-- Before/after wall, Vitest/import, CPU, and RSS numbers where available.
-- Leak classification if memory was involved: real leak, retained module graph,
-  or inconclusive.
-- Coverage retained.
-- Verification commands.
-- Testbox ID or workflow URL for remote proof.
-- Commit hash and push status.
+Report cause, suite/plugin, changed files, wall/Vitest/import/CPU/RSS deltas, memory classification (leak, retained graph or inconclusive), coverage, commands, remote Testbox ID or run URL, commit and push status.

@@ -122,9 +122,14 @@ export type ChatReplyTarget = {
   sourceMessageId?: string | null;
 };
 
-export type ChatGoalDraftMode = { sessionId?: string } & (
+export type ChatInputDraft = {
+  chatMessage: string;
+  chatMentions?: readonly HumanMention[];
+};
+
+export type ChatGoalDraftMode<Draft = ChatInputDraft> = { sessionId?: string } & (
   | { action: "start"; fromCommand?: true }
-  | { action: "edit"; goalId: string; previousDraft: string }
+  | { action: "edit"; goalId: string; previousDraft: Draft }
 );
 
 export type ChatGoalDraft = { sessionId?: string } & (
@@ -135,13 +140,8 @@ export type ChatGoalDraft = { sessionId?: string } & (
 type ChatGoalAction = "pause" | "resume" | "clear";
 export type ChatGoalActionHandler = (goalId: string, action: ChatGoalAction, note?: string) => void;
 
-export type ChatGoalRecovery = {
-  pending: boolean;
-  goalId?: string;
-  action?: ChatGoalAction | "edit" | "replace" | "complete" | "block";
-  retired?: "expired" | "invalid";
-  onCheck: () => Promise<boolean>;
-};
+/** An in-flight goal mutation; there is no saved state once it settles. */
+export type ChatGoalPending = { goalId: string; action: ChatGoalMutationAction["action"] };
 
 export type ChatComposerMemoryFallback = {
   incognito?: boolean;

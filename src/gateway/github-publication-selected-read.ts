@@ -7,14 +7,14 @@ import {
 } from "./github-publication-availability.js";
 import { inspectOwnGitHubPullRequest } from "./github-publication-inspect.js";
 import { createGitHubPublicationJsonReader } from "./github-publication-json-read.js";
-import type { GitHubPublicationRequesterPolicyV2 } from "./github-publication-requester.js";
+import type { GitHubPublicationRequesterV2 } from "./github-publication-requester.js";
 
 /** Read an already selected target under the native requester's lifetime, never adopt a URL. */
 export async function prepareSelectedGitHubPullRequestReader(params: {
   session: { agentId: string; sessionKey: string; sessionId: string };
   pullRequest: Pick<SessionGitHubPublicationPublished, "url" | "repository" | "branch">;
   binding?: SessionGitHubPullRequestBinding;
-  requester: GitHubPublicationRequesterPolicyV2;
+  requester: GitHubPublicationRequesterV2;
   assertCurrent: () => void;
 }) {
   const { session, pullRequest, binding, requester } = params;

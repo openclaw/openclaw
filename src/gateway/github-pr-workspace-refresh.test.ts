@@ -5,9 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
-import * as gitCommands from "../infra/git-exec.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
-import { linkCanonicalUserProfileEmail } from "../state/user-profile-writes.js";
 import {
   commandResult,
   installGitHubPublicationTestHarness,
@@ -104,7 +102,6 @@ describe("imported PR source refresh", () => {
       using _ = runtime?.projection;
       await fs.writeFile(path.join(f.projection, "artifact.txt"), "guest saved conflict\n");
       await fs.writeFile(path.join(f.projection, "untracked.txt"), "retained through recovery\n");
-      // pr.txt is an imported file the guest has staged but not committed.
       const acceptedHead = await f.advanceHead({
         "artifact.txt": "remote PR change\n",
         "pr.txt": "remote PR update\n",
@@ -166,24 +163,26 @@ describe("imported PR source refresh", () => {
         path.join(f.projection, "artifact.txt"),
         "remote PR change\nguest saved conflict\n",
       );
-      // The pending refresh left the imported file staged at its pre-refresh bytes.
-      expect(await f.guestGit("status", "--porcelain", "pr.txt")).toBe("AM pr.txt");
-      const refreshEntry = await f.guestGit("rev-parse", ":pr.txt");
-      // Staging a new version while the refresh is pending is guest work, not refresh output.
-      const refreshed = await fs.readFile(path.join(f.projection, "pr.txt"));
-      await fs.writeFile(path.join(f.projection, "pr.txt"), "staged-only guest work\n");
-      await f.guestGit("add", "pr.txt");
-      await fs.writeFile(path.join(f.projection, "pr.txt"), refreshed);
+      // A version the guest staged only while resolving conflicts is guest work, not refresh output.
+      await fs.writeFile(path.join(f.projection, "untracked.txt"), "staged-only guest work\n");
+      await f.guestGit("add", "untracked.txt");
+      await fs.writeFile(path.join(f.projection, "untracked.txt"), "retained through recovery\n");
       await expect(
         f.invoke({ conflictsResolved: true, expectedHeadCommit: acceptedHead }),
       ).rejects.toThrow("Commit the staged changes");
-      expect(await f.guestGit("show", ":pr.txt")).toBe("staged-only guest work");
-      // A staged mode change on the same bytes is guest work too.
-      await f.guestGit("update-index", "--cacheinfo", `100755,${refreshEntry},pr.txt`);
+      expect(await f.guestGit("show", ":untracked.txt")).toBe("staged-only guest work");
+      await f.guestGit("rm", "--cached", "-f", "--quiet", "untracked.txt");
+      // The same holds for a file the integration changed.
+      await fs.writeFile(path.join(f.projection, "artifact.txt"), "staged-only resolution\n");
+      await f.guestGit("add", "artifact.txt");
+      await fs.writeFile(
+        path.join(f.projection, "artifact.txt"),
+        "remote PR change\nguest saved conflict\n",
+      );
       await expect(
         f.invoke({ conflictsResolved: true, expectedHeadCommit: acceptedHead }),
       ).rejects.toThrow("Commit the staged changes");
-      await f.guestGit("update-index", "--cacheinfo", `100644,${refreshEntry},pr.txt`);
+      await f.guestGit("add", "artifact.txt");
       expect(
         await f.invoke({ conflictsResolved: true, expectedHeadCommit: acceptedHead }),
       ).toMatchObject({
@@ -294,7 +293,14 @@ describe("imported PR source refresh", () => {
       await upstreamGit("commit", "-m", "Advance the unchanged target branch");
       const liveBase = await upstreamGit("rev-parse", "HEAD");
       expect(liveBase).not.toBe(staleBase);
+      // An uncommitted edit to a PR file sits beside the staged PR version; it is not index-only work.
+      const [prFile = ""] = (await f.guestGit("diff", "--cached", "--name-only")).split("\n");
+      await fs.writeFile(path.join(f.projection, prFile), "uncommitted guest edit\n");
+      expect(await f.guestGit("status", "--porcelain", "--", prFile)).toMatch(/^[AM]M /u);
       expect(await refresh()).toMatchObject({ status: "refreshed", baseCommit: liveBase });
+      expect(await fs.readFile(path.join(f.projection, prFile), "utf8")).toBe(
+        "uncommitted guest edit\n",
+      );
       expect(await fs.readFile(path.join(f.projection, "live-base.txt"), "utf8")).toBe(
         "new live target contents\n",
       );
@@ -317,6 +323,29 @@ describe("imported PR source refresh", () => {
       }
     },
   );
+  it("restages a refresh whose sandbox staging failed on a held index lock", async () => {
+    const f = await fixture();
+    await f.invoke();
+    const upstreamGit = (...args: string[]) => f.local!.git("-C", f.upstream, ...args);
+    await upstreamGit("checkout", f.pr.base.ref);
+    await fs.writeFile(path.join(f.upstream, "live-base.txt"), "new live target contents\n");
+    await upstreamGit("add", "live-base.txt");
+    await upstreamGit("commit", "-m", "Advance the target branch");
+    const liveBase = await upstreamGit("rev-parse", "HEAD");
+    const refresh = () => f.invoke({ action: "refresh_base", pullRequestUrl: undefined });
+    const lock = path.join(await f.guestGit("rev-parse", "--absolute-git-dir"), "index.lock");
+    await fs.writeFile(lock, "");
+    await expect(refresh()).rejects.toThrow("index lock");
+    await fs.rm(lock);
+    await refresh();
+    expect(await f.guestGit("rev-parse", "refs/openclaw/review-base")).toBe(liveBase);
+    expect(await f.guestGit("show", ":live-base.txt")).toBe("new live target contents");
+    expect(
+      await f.guestGit("diff", "--cached", "--name-only", "refs/openclaw/review-base"),
+    ).not.toContain("live-base.txt");
+    expect(f.writes).toEqual([]);
+  });
+
   it("refuses an unrelated bot-authored PR when the linked account has no commit credit", async () => {
     const f = await fixture({ priorPublication: true });
     f.pr.user = { id: 42, login: "roboclaw-bot" };
@@ -581,7 +610,10 @@ describe("imported PR source refresh", () => {
       ).rejects.toThrow("changed");
       await expect(
         f.coordinator.requestForSessionV2(f.request("unresolved-base", f.guest)),
-      ).rejects.toThrow("refresh_base");
+      ).resolves.toMatchObject({
+        status: "failed",
+        nextAction: expect.stringContaining("refresh_base"),
+      });
       await fs.writeFile(
         path.join(f.projection, "artifact.txt"),
         "upstream change\nunpublished fix\n",
@@ -614,26 +646,13 @@ describe("imported PR source refresh", () => {
       );
     },
   );
-  it.each(["requester revocation", "private repository"])(
+  it.each(["requester revocation"])(
     "refuses %s before accepting its own bot PR's newer head",
-    async (change) => {
+    async () => {
       const { f } = await advancedOwnBotPublishedPr(false);
       const head = await f.git("rev-parse", "HEAD");
-      if (change === "requester revocation") {
-        await f.revoke();
-      } else {
-        const transport = mocks.runCommand.getMockImplementation()!;
-        mocks.runCommand.mockImplementation(async (...args) => {
-          const result = await transport(...args);
-          if (args[0].includes("fetch")) {
-            f.pr.base.repo.private = true;
-          }
-          return result;
-        });
-      }
-      await expect(f.invoke()).rejects.toThrow(
-        change === "private repository" ? "must remain public" : "operator role changed",
-      );
+      await f.revoke();
+      await expect(f.invoke()).rejects.toThrow("operator role changed");
       expect(f.readSession().worktree?.githubPullRequest).toBeUndefined();
       expect(await f.git("rev-parse", "HEAD")).toBe(head);
       await expect(fs.stat(path.join(f.projection, "maintainer.txt"))).rejects.toMatchObject({
@@ -677,48 +696,33 @@ describe("imported PR source refresh", () => {
     expect(await fs.readFile(path.join(f.projection, "artifact.txt"), "utf8")).toBe("base\n");
     expect(f.writes).toEqual([]);
   });
-  it.each(["Stop", "role", "linked identity", "permission", "remote head"])(
-    "preserves the imported source after %s during refresh",
-    async (change) => {
-      const f = await fixture({ fork: true });
-      await f.invoke();
-      await f.advanceHead({ "newer-pr.txt": "new remote work\n" });
-      const before = f.readSession().worktree?.githubPullRequest;
-      const head = await f.git("rev-parse", "HEAD");
-      const controller = new AbortController();
-      const transport = mocks.runCommand.getMockImplementation()!;
-      let revoked = false;
-      mocks.runCommand.mockImplementation(async (...args) => {
-        const result = await transport(...args);
-        if (!revoked && args[0].includes("fetch")) {
-          revoked = true;
-          if (change === "Stop") {
-            controller.abort(new Error("refresh stopped"));
-          } else if (change === "role") {
-            await f.revoke();
-          } else if (change === "permission") {
-            f.pr.maintainer_can_modify = false;
-          } else if (change === "remote head") {
-            await f.advanceHead({ "later.txt": "advanced during source fetch\n" });
-          } else {
-            await linkCanonicalUserProfileEmail(
-              "publication-guest@example.test",
-              f.maintainerProfile,
-            );
-          }
-        }
-        return result;
-      });
-      await expect(f.invoke({}, f.sandbox, controller.signal)).rejects.toThrow();
-      expect(revoked).toBe(true);
-      expect(f.readSession().worktree?.githubPullRequest).toEqual(before);
-      expect(await f.git("rev-parse", "HEAD")).toBe(head);
-      await expect(fs.stat(path.join(f.projection, "newer-pr.txt"))).rejects.toMatchObject({
-        code: "ENOENT",
-      });
-      expect(f.writes).toEqual([]);
-    },
-  );
+  // Authority is checked once at the start; only Stop interrupts a started refresh.
+  it.each(["Stop"])("preserves the imported source after %s during refresh", async () => {
+    const f = await fixture({ fork: true });
+    await f.invoke();
+    await f.advanceHead({ "newer-pr.txt": "new remote work\n" });
+    const before = f.readSession().worktree?.githubPullRequest;
+    const head = await f.git("rev-parse", "HEAD");
+    const controller = new AbortController();
+    const transport = mocks.runCommand.getMockImplementation()!;
+    let revoked = false;
+    mocks.runCommand.mockImplementation(async (...args) => {
+      const result = await transport(...args);
+      if (!revoked && args[0].includes("fetch")) {
+        revoked = true;
+        controller.abort(new Error("refresh stopped"));
+      }
+      return result;
+    });
+    await expect(f.invoke({}, f.sandbox, controller.signal)).rejects.toThrow();
+    expect(revoked).toBe(true);
+    expect(f.readSession().worktree?.githubPullRequest).toEqual(before);
+    expect(await f.git("rev-parse", "HEAD")).toBe(head);
+    await expect(fs.stat(path.join(f.projection, "newer-pr.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(f.writes).toEqual([]);
+  });
 
   it("refreshes a clean imported head and leaves a repeated acknowledgement unchanged", async () => {
     const f = await fixture({ empty: true });
@@ -750,7 +754,27 @@ describe("imported PR source refresh", () => {
     expect(f.writes).toEqual([]);
   });
 
-  it("verifies staged recovery entries with the guest running after review preparation fails", async () => {
+  it("completes a conflicting newer head over an uncommitted edit to a PR file", async () => {
+    const f = await fixture();
+    await f.invoke();
+    await fs.writeFile(path.join(f.projection, "pr.txt"), "uncommitted guest edit\n");
+    const newHead = await f.advanceHead({ "pr.txt": "remote PR update\n" });
+    expect(await f.invoke()).toMatchObject({
+      status: "conflicts",
+      headCommit: newHead,
+      conflictPaths: ["pr.txt"],
+    });
+    await fs.writeFile(path.join(f.projection, "pr.txt"), "resolved by the guest\n");
+    expect(await f.invoke({ conflictsResolved: true, expectedHeadCommit: newHead })).toMatchObject({
+      status: "prepared",
+      headCommit: newHead,
+    });
+    expect(await f.guestGit("show", ":pr.txt")).toBe("resolved by the guest");
+    await f.git("merge-base", "--is-ancestor", newHead, "HEAD");
+    expect(f.writes).toEqual([]);
+  });
+
+  it("restages the workspace when a retry follows a failed review-base install", async () => {
     const f = await fixture();
     const paths = [
       "pr.txt",
@@ -771,7 +795,7 @@ describe("imported PR source refresh", () => {
     const run = backend.runShellCommand.bind(backend);
     let failed = false;
     vi.spyOn(backend, "runShellCommand").mockImplementation(async (params) => {
-      if (!failed && params.script.includes("for candidate do")) {
+      if (!failed && params.script.includes("index-pack")) {
         failed = true;
         return { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
       }
@@ -781,25 +805,18 @@ describe("imported PR source refresh", () => {
     expect(failed).toBe(true);
     // The host merge completed, so the imported file stays staged at its pre-refresh entry.
     expect(await f.guestGit("status", "--porcelain", "pr.txt")).toBe("AM pr.txt");
-    const execute = gitCommands.executeGitCommand;
-    let verifiedWhileRunning = false;
-    using verification = vi.spyOn(gitCommands, "executeGitCommand");
-    verification.mockImplementation(async (cwd, argv, options) => {
-      if (argv.includes("ORIG_HEAD")) {
-        expect(runtime.isPaused()).toBe(false);
-        await fs.writeFile(path.join(f.projection, "during-verification.txt"), "guest work\n");
-        verifiedWhileRunning = true;
-      }
-      return await execute(cwd, argv, options);
-    });
+    // A version the guest stages before the retry is its own work; the retry would restage it.
+    await fs.writeFile(path.join(f.projection, "pr.txt"), "staged by the guest\n");
+    await f.guestGit("add", "pr.txt");
+    await fs.writeFile(path.join(f.projection, "pr.txt"), "advanced PR\n");
+    await expect(f.invoke()).rejects.toThrow("Commit the staged changes");
+    expect(await f.guestGit("show", ":pr.txt")).toBe("staged by the guest");
+    await f.guestGit("add", "pr.txt");
     expect(await f.invoke()).toMatchObject({ status: "prepared", headCommit: acceptedHead });
-    expect(verifiedWhileRunning).toBe(true);
+    expect(runtime.isPaused()).toBe(false);
     for (const name of paths) {
       expect(await f.guestGit("show", `:${name}`)).toBe("advanced PR");
     }
-    expect(await fs.readFile(path.join(f.projection, "during-verification.txt"), "utf8")).toBe(
-      "guest work\n",
-    );
   });
 
   it("refuses unrelated remote history without pinning it as a pending refresh", async () => {

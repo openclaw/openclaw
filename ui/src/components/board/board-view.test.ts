@@ -736,6 +736,192 @@ describe("openclaw-board-view", () => {
     await vi.waitFor(() => expectText(view.querySelector(".board-announcer"), "Moved Beta chart"));
   });
 
+  it("previews a native report in both tabs and restores it on refusal", async () => {
+    const save = deferred();
+    const applyOps = vi.fn(() => save.promise);
+    const initial = snapshot();
+    const report = boardWidget({
+      contentKind: "plugin",
+      pluginKind: "session:report",
+      instanceId: "report-instance",
+      props: { blocks: [{ type: "text", text: "Schedule ready" }] },
+    });
+    initial.widgets[0] = report;
+    const view = await mount({ snapshot: initial, callbacks: callbacks({ applyOps }) });
+    const [cell, sibling] = cellsOf(view);
+    await openBoardMenu(cell!);
+    view.querySelector<HTMLButtonElement>('[data-value="move:ops"]')!.click();
+    await settleCells(view);
+
+    expect(applyOps).toHaveBeenCalledExactlyOnceWith([
+      { kind: "widget_move", name: "alpha", tabId: "ops", position: 1 },
+    ]);
+    expect(cell!.hidden).toBe(true);
+    expect(sibling!.hidden).toBe(false);
+    expect(view.querySelector(".board-announcer")?.textContent).toBe("");
+    view.activeTabId = "ops";
+    await settleCells(view);
+    expect(cell!.hidden).toBe(false);
+    expect(cell!.widget).toBe(report);
+    expect(cell!.querySelector(".board-widget")?.getAttribute("aria-posinset")).toBe("2");
+    expect(cell!.querySelector("iframe")).toBeNull();
+    const reportCard = cell!.querySelector<HTMLElement>(".board-widget")!;
+    const destinationNeighbor = cellsOf(view)
+      .find((entry) => entry.widget?.name === "ops-only")!
+      .querySelector<HTMLElement>(".board-widget")!;
+    reportCard.focus();
+    keyDown(reportCard, "ArrowLeft");
+    await vi.waitFor(() => expect(document.activeElement).toBe(destinationNeighbor));
+
+    save.reject(new Error("The report move was refused"));
+    await vi.waitFor(() =>
+      expectText(view.querySelector(".board-view__error"), "Couldn’t save the dashboard change."),
+    );
+    expect(cell!.hidden).toBe(true);
+    view.activeTabId = "main";
+    await settleCells(view);
+    expect(cell!.hidden).toBe(false);
+    expect(cellsOf(view)).toContain(sibling);
+    expect(cell!.widget).toBe(report);
+  });
+
+  it.each([false, true])(
+    "retires a report preview on snapshot replacement (reply first: %s)",
+    async (replyFirst) => {
+      const save = deferred();
+      const applyOps = vi.fn(() => save.promise);
+      const initial = snapshot();
+      const report = boardWidget({
+        contentKind: "plugin",
+        pluginKind: "session:report",
+        instanceId: "original-report",
+      });
+      initial.widgets[0] = report;
+      const view = await mount({ snapshot: initial, callbacks: callbacks({ applyOps }) });
+      await openBoardMenu(cellsOf(view)[0]!);
+      view.querySelector<HTMLButtonElement>('[data-value="move:ops"]')!.click();
+      await settleCells(view);
+      expect(cellsOf(view)[0]!.hidden).toBe(true);
+
+      if (replyFirst) {
+        save.resolve();
+        await vi.waitFor(() => expectText(view.querySelector(".board-announcer"), "Moved"));
+        expect(cellsOf(view)[0]!.hidden).toBe(true);
+      }
+      const replacement = { ...report, instanceId: "replacement-report" };
+      view.snapshot = {
+        ...initial,
+        revision: 2,
+        widgets: [replacement, ...initial.widgets.slice(1)],
+      };
+      await settleCells(view);
+      const cell = cellsOf(view).find((entry) => entry.widget === replacement);
+      expect(cell?.hidden).toBe(false);
+      save.resolve();
+      await settleCells(view);
+      expect(cell?.hidden).toBe(false);
+      expect(cell?.widget).toBe(replacement);
+    },
+  );
+
+  it("keeps the acknowledged report move through unrelated geometry edits on the held snapshot", async () => {
+    const move = deferred();
+    const resize = deferred();
+    const nudge = deferred();
+    const applyOps = vi
+      .fn()
+      .mockReturnValueOnce(move.promise)
+      .mockReturnValueOnce(resize.promise)
+      .mockReturnValueOnce(nudge.promise);
+    const initial = snapshot();
+    const report = boardWidget({
+      contentKind: "plugin",
+      pluginKind: "session:report",
+      instanceId: "report-instance",
+    });
+    initial.widgets[0] = report;
+    initial.widgets.push(boardWidget({ name: "third", position: 2 }));
+    const view = await mount({ snapshot: initial, callbacks: callbacks({ applyOps }) });
+    const [cell, sibling] = cellsOf(view);
+    const siblingFrame = sibling!.querySelector("iframe");
+    expect(siblingFrame).not.toBeNull();
+    await openBoardMenu(cell!);
+    view.querySelector<HTMLButtonElement>('[data-value="move:ops"]')!.click();
+    move.resolve();
+    await vi.waitFor(() => expectText(view.querySelector(".board-announcer"), "Moved"));
+    expect(view.snapshot).toBe(initial);
+    expect(cell!.hidden).toBe(true);
+
+    await openBoardMenu(sibling!);
+    sibling!.querySelector<HTMLButtonElement>('[data-value="resize:sm"]')!.click();
+    await settleCells(view);
+    expect(applyOps).toHaveBeenLastCalledWith([
+      { kind: "widget_resize", name: "beta", sizeW: 3, sizeH: 3, heightMode: "fixed" },
+    ]);
+    expect(cell!.hidden).toBe(true);
+    expect(sibling!.rect?.w).toBe(3);
+    expect(sibling!.querySelector("iframe")).toBe(siblingFrame);
+    resize.reject(new Error("Resize refused"));
+    await vi.waitFor(() => expect(view.querySelector(".board-view__error")).not.toBeNull());
+    expect(cell!.hidden).toBe(true);
+    expect(sibling!.rect?.w).toBe(6);
+
+    // The old snapshot still gives the source widgets positions 1 and 2, but
+    // the Gateway compacted them after accepting the report move.
+    const third = cellsOf(view).find((entry) => entry.widget?.name === "third")!;
+    const thirdCard = third.querySelector<HTMLElement>(".board-widget")!;
+    thirdCard.focus();
+    keyDown(thirdCard, "ArrowLeft", true);
+    await settleCells(view);
+    expect(applyOps).toHaveBeenLastCalledWith([
+      { kind: "widget_move", name: "third", position: 0 },
+    ]);
+    expect(thirdCard.getAttribute("aria-posinset")).toBe("1");
+    expect(cell!.hidden).toBe(true);
+    nudge.resolve();
+    await settleCells(view);
+
+    view.activeTabId = "ops";
+    await settleCells(view);
+    expect(cell!.hidden).toBe(false);
+    expect(cell!.widget).toBe(report);
+    view.snapshot = {
+      ...initial,
+      revision: 2,
+      widgets: [{ ...report, tabId: "ops", position: 1 }, ...initial.widgets.slice(1)],
+    };
+    await settleCells(view);
+    expect(cell!.hidden).toBe(false);
+    expect(cell!.layoutPreview).toBeUndefined();
+  });
+
+  it("leaves a live HTML widget in place until its menu move is confirmed", async () => {
+    const save = deferred();
+    const applyOps = vi.fn(() => save.promise);
+    const initial = snapshot();
+    const view = await mount({ snapshot: initial, callbacks: callbacks({ applyOps }) });
+    const cell = cellsOf(view)[0]!;
+    const frame = cell.querySelector("iframe");
+    expect(frame).not.toBeNull();
+    await openBoardMenu(cell);
+    view.querySelector<HTMLButtonElement>('[data-value="move:ops"]')!.click();
+    await settleCells(view);
+    expect(applyOps).toHaveBeenCalledExactlyOnceWith([
+      { kind: "widget_move", name: "alpha", tabId: "ops", position: 1 },
+    ]);
+    expect(cell.hidden).toBe(false);
+    expect(cell.querySelector("iframe")).toBe(frame);
+    view.snapshot = {
+      ...initial,
+      revision: 2,
+      widgets: [{ ...initial.widgets[0]!, tabId: "ops", position: 1 }, ...initial.widgets.slice(1)],
+    };
+    save.resolve();
+    await settleCells(view);
+    expect(cell.hidden).toBe(true);
+    expect(cell.querySelector("iframe")).toBe(frame);
+  });
+
   it("leaves arrow keys from nested widget controls untouched", async () => {
     const applyOps = vi.fn(async () => undefined);
     const view = await mount({ callbacks: callbacks({ applyOps }) });
@@ -847,7 +1033,7 @@ describe("openclaw-board-view", () => {
     expect(applyOps).not.toHaveBeenCalled();
   });
 
-  it("places excess tabs in an accessible overflow menu", async () => {
+  it("leaves tabs accessible when layout cannot be measured", async () => {
     const source = snapshot({
       tabs: Array.from({ length: 8 }, (_entry, position) => ({
         tabId: `tab-${position}`,
@@ -863,13 +1049,10 @@ describe("openclaw-board-view", () => {
       activeTabId: "tab-7",
       callbacks: callbacks({ selectTab }),
     });
-    expect(view.querySelector(".board-tabs__overflow-trigger")?.getAttribute("aria-label")).toBe(
-      "More dashboard tabs",
-    );
-    await openBoardMenu(view, ".board-tabs__overflow-trigger");
-    expect(view.querySelectorAll(".board-tabs__overflow-item")).toHaveLength(2);
-    const firstOverflowTab = view.querySelector<HTMLButtonElement>(".board-tabs__overflow-item")!;
-    firstOverflowTab.click();
-    await vi.waitFor(() => expect(selectTab).toHaveBeenCalledWith(firstOverflowTab.dataset.value));
+    const tabs = [...view.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    expect(tabs).toHaveLength(8);
+    expect(tabs.at(-1)?.getAttribute("aria-selected")).toBe("true");
+    tabs[6]!.click();
+    await vi.waitFor(() => expect(selectTab).toHaveBeenCalledWith("tab-6"));
   });
 });

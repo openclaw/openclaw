@@ -299,14 +299,12 @@ describe("backupVerifyCommand", () => {
         ];
       }
       const manifest = encodeTarEntry({
-        // Repeated separators are accepted archive spelling, including for a final manifest.
         path: `${TEST_ARCHIVE_ROOT}//manifest.json`,
         contents: JSON.stringify(content),
       });
       const global = await createRegisteredAgentPayload("main", agentPath);
       const opaque = Buffer.from("opaque candidate");
       const payload = Buffer.concat([
-        // Discover this owner from the later global database, after its bytes have passed.
         ...(hasGlobal
           ? [
               encodeTarEntry({
@@ -1053,7 +1051,6 @@ describe("backupVerifyCommand", () => {
       await expectRejectedArchive(
         {
           manifestAssetArchivePath: payloadArchivePath,
-          // Inventory failures must win over a manifest body collected earlier in the scan.
           manifestContent: "{invalid",
           payloads: options.payloads,
           buildTarEntries: options.buildTarEntries,

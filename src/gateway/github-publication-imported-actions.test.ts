@@ -291,9 +291,7 @@ describe("actions on the imported original PR", () => {
       expectedHeadCommit: headCommit,
       assignee: "contributor",
     };
-    await expect(f.invoke("guest", args)).rejects.toThrow(/scope|permission/iu);
-    expect(f.writes).toEqual([]);
-    const first = (await f.invoke("admin", args)).details;
+    const first = (await f.invoke("guest", args)).details;
     expect(first).toMatchObject({ assignment: { status: "assigned", login: "Contributor" } });
     expect(Value.Check(SessionGitHubActionResultSchema, first)).toBe(true);
     expect((await f.invoke("admin", args)).details).toMatchObject({
@@ -305,6 +303,23 @@ describe("actions on the imported original PR", () => {
         endpoint: "repos/example/repository/issues/7/assignees",
         input: { assignees: ["contributor"] },
       },
+    ]);
+  });
+
+  it("closes an explicit PR only when it is the person's own", async () => {
+    const f = await fixture(false, false, false);
+    const args = { action: "close", pullRequestUrl: url, expectedHeadCommit: headCommit };
+    f.state.user = { id: 999, login: "unrelated" };
+    f.setPermission("read");
+    await expect(f.invoke("guest", args)).rejects.toThrow(/not authored/u);
+    expect(f.writes).toEqual([]);
+    f.state.user = { id: 101, login: "contributor" };
+    expect((await f.invoke("guest", args)).details).toMatchObject({
+      state: "closed",
+      pullRequest: { url },
+    });
+    expect(f.writes).toEqual([
+      { endpoint: "repos/example/repository/pulls/7", input: { state: "closed" } },
     ]);
   });
 
@@ -680,12 +695,13 @@ describe("actions on the imported original PR", () => {
     },
   );
 
-  it("keeps full-write inspect/merge separate from later guest turns", async () => {
+  it("keeps merge full-write while the guest manages its own bound PR", async () => {
     const f = await fixture();
-    await expect(
-      f.invoke("guest", { action: "inspect" }, SESSION_KEY, { raw: true }),
-    ).rejects.toThrow(/scope|permission/iu);
+    expect(
+      (await f.invoke("guest", { action: "inspect" }, SESSION_KEY, { raw: true })).details,
+    ).toMatchObject({ state: "draft", headCommit });
     await f.act("ready");
+    await expect(f.act("merge", { mergeMethod: "squash" })).rejects.toThrow(/scope|permission/iu);
     const merged = await f.invoke("admin", {
       action: "merge",
       mergeMethod: "squash",
@@ -709,7 +725,7 @@ describe("actions on the imported original PR", () => {
     const worktree = structuredClone(loadSessionEntryReadOnly(f.scope)?.worktree);
     await expect(
       f.invoke("guest", { action: "inspect", pullRequestUrl: url }, undefined, { raw: true }),
-    ).rejects.toThrow(/scope|permission/iu);
+    ).rejects.toThrow(/not authored/u);
     await expect(
       f.invoke("admin", {
         action: "merge",

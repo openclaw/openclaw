@@ -444,8 +444,8 @@ describe("minimax provider hooks", () => {
               });
         const selectedThinkingLevel =
           thinkingLevel ?? profile?.requestedDefaultLevel ?? profile?.defaultLevel ?? undefined;
-        if (selectedThinkingLevel === "ultra") {
-          throw new Error("MiniMax does not expose ultra effort");
+        if (selectedThinkingLevel === "ultra" || selectedThinkingLevel === "persistent") {
+          throw new Error(`MiniMax does not expose ${selectedThinkingLevel} mode`);
         }
         const expectedEffort =
           profileDefault !== undefined && provider.id === "minimax-portal" && !thinkingLevel

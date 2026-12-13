@@ -12,7 +12,7 @@ import { resolveUserPath } from "../infra/home-dir.js";
 import { retryAsync } from "../infra/retry.js";
 import { decodeNativeWorkerFailure } from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { exactWorkspaceEntryExists } from "../memory/root-memory-files.js";
+import { readWorkspaceEntryNames } from "../memory/root-memory-files.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
 import { omitIdentityAvatarDataUrls } from "./identity-file.js";
 import { getAgentWorkspaceAccess } from "./workspace-access.js";
@@ -251,15 +251,18 @@ export async function loadWorkspaceBootstrapFiles(
 
   // The canonical list bounds fan-out. Join every read before releasing workspace
   // access on failure, then project results in prompt order, not completion order.
+  let rootNames: Promise<string[] | undefined> | undefined;
   const loadedFiles = await settleCurrentReadPreparations(
     entries.map(async (entry) => {
       if (
         !access &&
-        (entry.name === DEFAULT_MEMORY_FILENAME || entry.name === DEFAULT_USER_FILENAME) &&
-        // Lookup failures still need a guarded read for content or an unreadable diagnostic.
-        !(await exactWorkspaceEntryExists(resolvedDir, entry.name).catch(() => true))
+        (entry.name === DEFAULT_MEMORY_FILENAME || entry.name === DEFAULT_USER_FILENAME)
       ) {
-        return undefined;
+        rootNames ??= readWorkspaceEntryNames(resolvedDir).catch(() => undefined);
+        const namesOnDisk = await rootNames;
+        if (namesOnDisk && !namesOnDisk.includes(entry.name)) {
+          return undefined;
+        }
       }
       const loaded = await readWorkspaceFileWithGuards({
         filePath: entry.filePath,

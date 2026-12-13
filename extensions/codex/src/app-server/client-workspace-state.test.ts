@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { expectCollected, useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   readCodexWorkspaceModelContext,
+  readCodexWorkspaceSessionMeta,
   type CodexClientWorkspaceState,
 } from "./client-workspace-state.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -25,6 +26,30 @@ function workspaceState(): CodexClientWorkspaceState {
     workspaceReferences: new Map(),
   };
 }
+
+it("releases old rollout metadata after the byte budget fills on a live client", async () => {
+  const sessionsRoot = tempDirs.make("codex-metadata-residency-");
+  const state = workspaceState();
+  const read = (id: string) =>
+    readCodexWorkspaceSessionMeta(client, state, sessionsRoot, path.join(sessionsRoot, id), id, 64);
+  const older: WeakRef<object>[] = [];
+  for (let index = 0; index < 6; index++) {
+    const id = `thread-${index}`;
+    await fs.writeFile(
+      path.join(sessionsRoot, id),
+      line("session_meta", { id, dynamic_tools: [{ name: id, description: id.repeat(112_500) }] }),
+    );
+    const metadata = await read(id);
+    if (index < 2) {
+      older.push(new WeakRef(metadata));
+    }
+  }
+
+  const newest = await read("thread-5");
+  await expectCollected(...older);
+  expect(await read("thread-5")).toBe(newest);
+  await expect(read("thread-0")).resolves.toMatchObject({ id: "thread-0" });
+});
 
 describe("readCodexWorkspaceModelContext", () => {
   it("follows Codex's recorded base instructions and current AGENTS.md across appends", async () => {

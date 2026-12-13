@@ -133,6 +133,24 @@ it.each([
   },
 );
 
+it("keeps last-used thinking when only another provider lists the default model ID", async () => {
+  const { context, control, changed } = setup([
+    testModel("two", "fast-model", { reasoning: false }),
+  ]);
+  context.config.current.newSessionModelDefaults = "last-used";
+  const defaults = context.sessions.state.result!.defaults!;
+  defaults.modelProvider = "one";
+  defaults.model = "fast-model";
+
+  control.load(context, "main", true, {
+    agent: { id: "main" },
+    preference: { thinkingLevel: "high" },
+  });
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  expect(control.thinkingLevel).toBe("high");
+  expect(changed).not.toHaveBeenCalled();
+});
+
 it("reuses runtime resolution until model inputs change, including mutable defaults", async () => {
   const local = { id: "local", source: "model" as const };
   const hosted = { id: "hosted", source: "model" as const };
@@ -626,6 +644,33 @@ it.each(["auto", "ultrafast"] as const)(
   },
 );
 
+it("keeps a saved Fast preference without offering it on a route that excludes priority", async () => {
+  const { context, control, draw, find } = setup([
+    {
+      ...luna,
+      reasoning: true,
+      available: true,
+      supportsFastMode: true,
+      supportsServiceTierRecovery: true,
+      serviceTiers: ["default", "ultrafast"],
+    },
+  ]);
+  control.load(context, "main", true, { preference: { fastMode: true } });
+  await waitForFast(() => expect(control.fastMode).toBe(true));
+  draw();
+  expect(find("speed-option", "on")).toBeNull();
+  expect(find("speed-option", "off")?.getAttribute("aria-checked")).toBe("true");
+  expect(find("speed-option", "ultrafast")?.getAttribute("aria-checked")).toBe("false");
+  expect(control.fastMode).toBe(true);
+  find("speed-option", "ultrafast")!.click();
+  draw();
+  expect(control.fastMode).toBe("ultrafast");
+  expect(find("speed-option", "on")).toBeNull();
+  expect(find("speed-option", "ultrafast")?.getAttribute("aria-checked")).toBe("true");
+  find("speed-option", "off")!.click();
+  expect(control.fastMode).toBe(false);
+});
+
 it("clears speed when switching to a provider without a wire mapping", async () => {
   const { context, control, find } = setup([
     { ...luna, reasoning: true },
@@ -680,7 +725,9 @@ it.each(["blue", "red"])(
     if (color === "blue") {
       expect(find("speed-option", "on")?.getAttribute("aria-checked")).toBe("true");
     } else {
-      expect(find("speed-option")).toBeNull();
+      expect(control.fastMode).toBeUndefined();
+      expect(find("speed-option", "off")?.getAttribute("aria-checked")).toBe("false");
+      expect(find("speed-option", "on")).toBeNull();
     }
     expect(find("speed-option", "ultrafast")).toBeNull();
     expect(container.querySelector("[data-chat-speed-option]:disabled")).toBeNull();
@@ -893,16 +940,17 @@ const daybreakCyber: ModelCatalogEntry = {
 };
 
 it.each([
-  { programs: { cyber: ["standard"] }, expected: undefined },
+  { programs: { cyber: ["standard"] }, expected: "standard" },
+  { programs: { cyber: [] }, expected: "standard" },
   { programs: undefined, expected: "daybreak_blue" },
 ] satisfies {
   programs: ModelCatalogEntry["availableAccessPrograms"];
   expected: CyberAccessProgram | undefined;
-}[])("submits a saved draft choice with advertised programs $programs", async (scenario) => {
+}[])("submits a compatible draft choice with advertised programs $programs", async (scenario) => {
   const model: ModelCatalogEntry = {
     ...sol,
     availableAccessPrograms: scenario.programs,
-    cyberAccessProgramDefault: "standard",
+    cyberAccessProgramDefault: "daybreak_blue",
   };
   const { context, control } = setup([daybreakMainline, model]);
   const agent = { id: "main", model: { primary: `openai/${model.id}` } };
@@ -916,7 +964,7 @@ it.each([
   expect(control.draftSelection("main")?.cyberAccessProgram).toBe(scenario.expected);
 });
 
-it("saves one model selection with mandatory Daybreak, then follows the new model back", async () => {
+it("never escalates to Daybreak Red on model switch, and downgrades explicit Red back to Blue", async () => {
   const { context, control, changed } = setup([daybreakMainline, daybreakCyber]);
   const agent = { id: "main", model: { primary: "openai/" + daybreakMainline.id } };
   control.load(context, "main", true, { agent });
@@ -926,9 +974,11 @@ it("saves one model selection with mandatory Daybreak, then follows the new mode
   expect(changed).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       model: "openai/" + daybreakCyber.id,
-      cyberAccessProgram: "daybreak_red",
     }),
   );
+  expect(control.accessProgramForSubmission()).toBe("standard");
+  const props = control.renderProps({ context, agentId: "main", agent, sending: false });
+  props.onAccessProgramSelect?.("daybreak_red", props.sessionKey);
   expect(control.accessProgramForSubmission()).toBe("daybreak_red");
   control.selectModel("openai/" + daybreakMainline.id);
   expect(control.draftSelection("main")?.cyberAccessProgram).toBe("daybreak_blue");
@@ -949,10 +999,13 @@ it("keeps a configured Daybreak default on when switching to a Standard-default 
   expect(control.accessProgramForSubmission()).toBe("daybreak_blue");
 });
 
-it("carries a first-use mandatory Daybreak draft over as Blue", async () => {
+it("downgrades an explicit Red draft to Blue when switching to a Blue model", async () => {
   const { context, control } = setup([daybreakMainline, daybreakCyber]);
   const agent = { id: "main", model: { primary: "openai/" + daybreakCyber.id } };
-  control.load(context, "main", true, { agent });
+  control.load(context, "main", true, {
+    agent,
+    preference: { cyberAccessProgram: "daybreak_red" },
+  });
   await control.metadataRead;
   expect(control.accessProgramForSubmission()).toBe("daybreak_red");
   control.selectModel("openai/" + daybreakMainline.id);
@@ -965,7 +1018,7 @@ it.each([
     model: { ...daybreakMainline, cyberAccessProgramDefault: "daybreak_blue" },
     expected: "daybreak_blue",
   },
-  { model: daybreakCyber, expected: "daybreak_red" },
+  { model: daybreakCyber, expected: "standard" },
 ] satisfies { model: ModelCatalogEntry; expected: string }[])(
   "commits the displayed first-use Access as $expected",
   async ({ model, expected }) => {

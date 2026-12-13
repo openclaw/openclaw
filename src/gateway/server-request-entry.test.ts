@@ -142,7 +142,6 @@ describe("Gateway request entry lifetime", { concurrent: false }, () => {
     kernel.kernel.setDispatchReady(true);
   });
   afterEach(async () => {
-    // Release gates and join requests before disposing the kernel, even after an assertion fails.
     releases.forEach((release) => release());
     try {
       await Promise.all(pending);

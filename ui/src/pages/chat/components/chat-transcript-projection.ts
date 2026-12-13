@@ -409,7 +409,7 @@ export function projectChatTranscript(
       channelAvatar: props.channelAvatar,
       onRetryQueuedMessage: actions.onRetryQueuedMessage,
       connected: props.connected,
-      onDiscardQueuedMessage: props.onDiscardQueuedMessage,
+      onDiscardQueuedMessage: actions.onDiscardQueuedMessage,
       queuedMessageAction: props.queuedMessageAction,
       personActivity: actions.personActivity,
       avatarPlacement,
@@ -518,7 +518,7 @@ export function projectChatTranscript(
     Boolean(props.onRetryQueuedMessage),
     Boolean(props.onSteerNow),
     props.connected,
-    props.onDiscardQueuedMessage,
+    Boolean(props.onDiscardQueuedMessage),
     props.queuedMessageAction?.id,
     props.queuedMessageAction?.label,
     props.queuedMessageAction?.onAction,
@@ -571,6 +571,18 @@ export function projectChatTranscript(
     });
   }
   const transcriptRows = projectTranscriptRows(rows, contentRows, !searchFiltering);
+  const contextDependencies = {
+    onRetryRun: props.onRetryRun,
+    retryTimer: props.retryTimer,
+    onStartNewSession: props.onStartNewSession,
+    failureActionsRunId: props.failureActionsRunId,
+    modelCatalog: props.modelCatalog,
+    displayFacts: props.displayFacts,
+    replyMessageAccess: props.replyMessageAccess,
+    sessionKey: props.sessionKey,
+    currentAgentId: props.currentAgentId,
+    fullMessageAgentId: props.fullMessageAgentId,
+  };
   const renderDependencies = createTranscriptRenderDependencies(
     state.transcriptRenderDependencies,
     (item) => {
@@ -586,7 +598,7 @@ export function projectChatTranscript(
       return [
         liveStatusSignature(item),
         item.kind === "stream" || item.key === liveItem?.key ? resolveLiveStream : undefined,
-        ...transcriptContextDependencies(item, loadedReplySources, props, presented),
+        ...transcriptContextDependencies(item, loadedReplySources, contextDependencies, presented),
         ...(pendingSteerForMessage
           ? groups.flatMap((group) =>
               group.messages.map(({ message }) => pendingSteerForMessage(message)),
@@ -598,6 +610,7 @@ export function projectChatTranscript(
         hasQuestions ? asyncQuestionGeneration : undefined,
         hasTools ? presented : undefined,
         hasTools ? sharedMessageRenderOptions.toolMessageSource : undefined,
+        hasTools ? props.retainGroupedToolOutput : undefined,
         readsRoster ? subagents.rowsKey : undefined,
         hasTools ? recordedStopNamesKey : undefined,
         hasTools

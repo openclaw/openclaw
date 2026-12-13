@@ -21,18 +21,21 @@ import {
   type createSessionRowDeltaDiffer,
   type SessionRowDeltaFields,
 } from "./session-row-delta-fields.js";
-import { serializeSessionRow } from "./session-row-serialization.js";
 
 const MAX_ROWS = 128;
 const MAX_CONTENT_CHARS = 128 * 1024;
 const EMPTY_HISTORY = {};
 
-type PublicationFields = { identity: object; rows: WeakMap<SessionRow, SessionRowDeltaFields> };
+type PublicationRows = {
+  fields: (row: SessionRow, primary: boolean) => SessionRowDeltaFields;
+  serialize: (row: SessionRow) => string;
+};
 const fixedFullRowBytes = new WeakMap<SessionRow, number>();
 
 function fullRowByteLength(
   row: SessionRow,
   header: { key: string; agentId: string | undefined; version: number },
+  publication: PublicationRows | undefined,
 ): number {
   let bytes = fixedFullRowBytes.get(row);
   if (bytes === undefined) {
@@ -40,7 +43,7 @@ function fullRowByteLength(
     bytes =
       Buffer.byteLength(JSON.stringify({ ...header, version: 0, full: null })) -
       5 +
-      Buffer.byteLength(serializeSessionRow(row));
+      Buffer.byteLength(publication ? publication.serialize(row) : JSON.stringify(row));
     fixedFullRowBytes.set(row, bytes);
   }
   return bytes + String(header.version).length;
@@ -178,7 +181,7 @@ export class ConnectionSessionRows {
     rows: SessionRow[],
     diff: ReturnType<typeof createSessionRowDeltaDiffer>,
     ancestors: ReturnType<typeof prepareSessionAncestor>[] | undefined,
-    publication: PublicationFields | undefined,
+    publication: PublicationRows | undefined,
   ) {
     const updates = new Map<string, SessionEventRowBaseline | undefined>();
     let count = this.#wireRows.size;
@@ -219,11 +222,7 @@ export class ConnectionSessionRows {
         encoded.push(undefined);
         return { ...header, full: row, retain: false };
       }
-      let fields = publication?.rows.get(row);
-      if (!fields) {
-        fields = prepareSessionRowDeltaFields(row, primary ? publication?.identity : undefined);
-        publication?.rows.set(row, fields);
-      }
+      const fields = publication?.fields(row, primary) ?? prepareSessionRowDeltaFields(row);
       const sameGeneration =
         previousFields &&
         previousFields.fingerprints.get("sessionId") === fields.fingerprints.get("sessionId") &&
@@ -258,7 +257,10 @@ export class ConnectionSessionRows {
         }
         const patchBytes = prefixBytes + serialized.utf8Bytes;
         // Each serialized member needs at least `"":0,` (five bytes), plus the outer braces.
-        if (patchBytes < 5 * fields.fieldCount + 1 || patchBytes < fullRowByteLength(row, header)) {
+        if (
+          patchBytes < 5 * fields.fieldCount + 1 ||
+          patchBytes < fullRowByteLength(row, header, publication)
+        ) {
           result = { ...patchHeader, ...delta.patch };
           encoding = serialized.headers.get(prefix);
           if (encoding === undefined) {
@@ -345,7 +347,7 @@ export class ConnectionSessionRows {
     revision = randomUUID(),
     diff?: ReturnType<typeof createSessionRowDeltaDiffer>,
     certifyAncestors = true,
-    publication?: PublicationFields,
+    publication?: PublicationRows,
   ) {
     const ancestor = ancestors && this.#prepareAncestors(ancestors, revision, Boolean(diff));
     const rows =

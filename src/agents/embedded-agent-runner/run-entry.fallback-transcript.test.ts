@@ -12,6 +12,7 @@ import {
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import * as transcript from "../../config/sessions/transcript.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE } from "../../shared/access-program-notice.js";
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { FailoverError } from "../failover-error.js";
@@ -55,6 +56,7 @@ describe("run entry durable fallback notices", () => {
       unadmittedPrimary?: boolean;
       entry?: Partial<InternalSessionEntry>;
       repeatedRoute?: boolean;
+      accessFallback?: boolean;
       onCandidate?: (provider: string, runId: string) => void;
     } = {},
   ) {
@@ -129,6 +131,21 @@ describe("run entry durable fallback notices", () => {
               reason: "model_not_found",
             });
           }
+          if (options.accessFallback) {
+            return makeResult({
+              provider,
+              model,
+              text: "Completed answer",
+              meta: {
+                agentMeta: {
+                  sessionId: identity.sessionId,
+                  provider,
+                  model,
+                  cyberAccessProgramFallback: { previous: "daybreak_blue", program: "standard" },
+                },
+              },
+            });
+          }
           if (provider === "openai") {
             throw new FailoverError("private provider error: synthetic-secret", {
               provider,
@@ -141,6 +158,26 @@ describe("run entry durable fallback notices", () => {
       });
     return { scope, entry, candidates, steps, run, [Symbol.dispose]: () => admission.close() };
   }
+
+  it("completes repeated turns with one durable System Access notice outside model context", async () => {
+    using f = await fixture({ accessFallback: true });
+    for (let turn = 0; turn < 2; turn += 1) {
+      const result = await f.run();
+      expect(result.result.payloads).toEqual([{ text: "Completed answer" }]);
+      expect(result.result.meta.aborted).toBe(false);
+    }
+    const notices = (await loadTranscriptEvents(f.scope)).filter(
+      (event) => asOptionalRecord(event)?.customType === ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE,
+    );
+    expect(notices).toEqual([
+      expect.objectContaining({
+        type: "custom_message",
+        display: true,
+        excludeFromContext: true,
+        content: "Access level `blue` not available on this model, falling back to `standard`.",
+      }),
+    ]);
+  });
 
   it("persists a real transition once, preserving callbacks and source-session binding", async () => {
     using f = await fixture();

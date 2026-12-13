@@ -7,6 +7,13 @@ export type AcpDisconnectContext = {
   reason: string;
 };
 
+export type AcpSessionMessageSubscription = {
+  key: string;
+  subscriptionId: string;
+  legacyRelease?: (() => Promise<void>) | false;
+  ready?: Promise<void> | true;
+};
+
 export type AcpPendingPrompt = {
   sessionId: string;
   sessionKey: string;
@@ -14,7 +21,7 @@ export type AcpPendingPrompt = {
   idempotencyKey: string;
   sendAccepted?: boolean;
   confirmAcceptance?: () => Promise<void>;
-  restoreSubscription?: () => Promise<void>;
+  messageSubscription: AcpSessionMessageSubscription;
   subscriptionError?: Error;
   disconnectContext?: AcpDisconnectContext;
   resolve: (response: PromptResponse) => void;

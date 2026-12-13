@@ -1,6 +1,3 @@
-/**
- * Shared contract fixtures for agent prompt overlay runtime behavior.
- */
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 
 export const GPT5_CONTRACT_MODEL_ID = "gpt-5.4";

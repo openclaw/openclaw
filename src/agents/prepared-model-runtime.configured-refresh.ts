@@ -203,7 +203,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
       existing?.provenance === "configured" ? existing : undefined,
     );
     owner.onPluginGenerationRetired = context.onPluginGenerationRetired.bind(undefined, owner);
-    owner.catalogInventory = inventories.get(
+    owner.catalogInventory ??= inventories.get(
       ownerKey({ ...input, runtimePluginSelections: undefined }),
     );
     return owner;
@@ -218,6 +218,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     // candidates, while a newer config epoch stops every remaining build in this publication.
     isBuildCurrent: isPublicationCurrent,
     onBuildStats: options.onBuildStats,
+    retainNativeInventory: options.retainNativeInventory,
     selectPluginGeneration: options.preservePluginGenerations
       ? (owner) => owner.pluginGeneration
       : undefined,

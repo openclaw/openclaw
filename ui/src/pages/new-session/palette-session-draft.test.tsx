@@ -17,6 +17,7 @@ import { NewSessionDraftPersistence } from "./draft-persistence.ts";
 import {
   backgroundCreateOptions,
   createDraftFixture,
+  resetSubmissionMocks,
 } from "./draft-submission-flow.test-support.ts";
 import { PALETTE_PREFERENCE_KEY, PREFS_MIGRATION_KEY } from "./preferences.ts";
 
@@ -59,10 +60,7 @@ async function preservePrompt(host: PaletteDraftHost) {
 
 afterEach(() => {
   cleanupSolid();
-  document.body.replaceChildren();
-  localStorage.clear();
-  sessionStorage.clear();
-  vi.restoreAllMocks();
+  resetSubmissionMocks();
 });
 
 describe("PaletteSessionDraft", () => {

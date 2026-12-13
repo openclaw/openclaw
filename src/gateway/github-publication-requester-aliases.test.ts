@@ -31,10 +31,7 @@ import {
   restorePublicationMemberRequester as restore,
   memberRetryMismatchCases,
 } from "./github-publication-member.test-support.js";
-import {
-  prepareGitHubPublicationRequesterV2,
-  prepareGitHubPublicationTaskRequester,
-} from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   capturePublicationGuest as captureGuest,
   guestScopes,
@@ -159,7 +156,13 @@ it.each(forBackends(["captured alias", "later alias"] as const))(
   },
 );
 
-it.each(forBackends(["later alias removed", "request cancelled"] as const))(
+it.each(
+  forBackends([
+    "later alias removed",
+    "request cancelled",
+    "request cancelled during pull request lookup",
+  ] as const),
+)(
   "checks the accepted $backend policy during an immediate retry with $change",
   async ({ backend, change }) => {
     const f = await fixture(backend);
@@ -173,19 +176,26 @@ it.each(forBackends(["later alias removed", "request cancelled"] as const))(
 
     await linkCanonicalUserProfileEmail(later, f.guestProfile);
     const controller = new AbortController();
-    const retry = await prepareGitHubPublicationRequesterV2(
-      {
+    const retry = await admitGitHubPublicationRequester(original.session, {
+      request: {
         client: original.client,
         context: original.context,
         signal: controller.signal,
       },
-      original.session,
-    );
+    });
     onTestFinished(retry.release);
     expect(retry.requester.snapshot.grant?.aliasBindingIds).toHaveLength(2);
     await releaseClaim(f, claim);
     const prepare = mocks.prepareIdentity.getMockImplementation()!;
     let preparations = 0;
+    if (change === "request cancelled during pull request lookup") {
+      // A first publication: no PR is found, so the publisher would push and create one next.
+      f.hooks.onCommand = (argv) => {
+        if (argv.some((arg) => arg.includes("pulls?head="))) {
+          controller.abort(new Error("publication retry cancelled"));
+        }
+      };
+    }
     mocks.prepareIdentity.mockImplementation(async (...args) => {
       const identity = await prepare(...args);
       preparations += 1;
@@ -193,7 +203,7 @@ it.each(forBackends(["later alias removed", "request cancelled"] as const))(
       if (preparations === 2) {
         if (change === "later alias removed") {
           await linkCanonicalUserProfileEmail(later, other.id);
-        } else {
+        } else if (change === "request cancelled") {
           controller.abort(new Error("publication retry cancelled"));
         }
         expect(original.requester.assertCurrent).not.toThrow();
@@ -208,13 +218,13 @@ it.each(forBackends(["later alias removed", "request cancelled"] as const))(
     expect(result).toMatchObject({
       requestId: queued.requestId,
       status: change === "later alias removed" ? "published" : "failed",
-      ...(change === "request cancelled" ? { code: "identity_changed" } : {}),
+      ...(change === "later alias removed" ? {} : { code: "identity_changed" }),
     });
     expect(f.readRequester(queued.requestId)).toEqual(original.requester.snapshot);
     expect(f.readReceipt(queued.requestId)?.request_digest).toBe(accepted.request_digest);
     expect(await visitors.store.lookup(email)).toEqual(grant);
     expect(f.publishedTitles).toEqual(change === "later alias removed" ? [input.title] : []);
-    if (change === "request cancelled") {
+    if (change !== "later alias removed") {
       expect(f.externalWrites).toEqual([]);
     }
   },
@@ -336,16 +346,15 @@ it("publishes under the assigned profile role with a null grant despite the visi
     owner: entry.owner,
     parentSessionKey: parent.sessionKey,
   });
-  const transferred = await prepareGitHubPublicationTaskRequester(
-    source.requester,
-    target,
-    {
+  const transferred = await admitGitHubPublicationRequester(target, {
+    transfer: source.requester,
+    origin: {
       ...parent,
       sessionId: entry.sessionId,
       lifecycleRevision: entry.lifecycleRevision ?? null,
     },
-    source.context.getCommittedRuntimeConfig,
-  );
+    getCommittedRuntimeConfig: source.context.getCommittedRuntimeConfig,
+  });
   onTestFinished(transferred.release);
   expect(transferred.requester.assertCurrent).not.toThrow();
   source.release();

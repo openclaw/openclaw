@@ -2,6 +2,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
+import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import type { SessionEntry } from "../../sessions/session-manager-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { resolveToolSearchConfig } from "../../tool-search-config.js";
@@ -85,6 +86,10 @@ async function openSession(sessionId: string) {
       toolBase: {
         codeModeControlsEnabledForRun: false,
         toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
+        runtimeCapabilityProfile: resolveConversationCapabilityProfile({
+          config: {},
+          agentId: "main",
+        }),
       },
       toolCatalog: {
         installToolListingPin: async () => false,

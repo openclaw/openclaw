@@ -144,7 +144,7 @@ export function resolveMcpTransport(
     : resolved.headers;
   const endpoint = new URL(resolved.url);
   const errorRedactor = createMcpHttpErrorRedactor(endpoint, headers);
-  const baseFetch = buildMcpHttpFetch({
+  const httpFetchOptions = {
     sslVerify: resolved.sslVerify,
     clientCert: resolved.clientCert,
     clientKey: resolved.clientKey,
@@ -152,7 +152,8 @@ export function resolveMcpTransport(
     requestTimeoutMs: resolved.requestTimeoutMs,
     beforeRequest: options?.beforeRequest,
     observeAuthorization: dynamicAuthorization ? errorRedactor.observeAuthorization : undefined,
-  });
+  };
+  const baseFetch = buildMcpHttpFetch(httpFetchOptions);
   const resourceFetch = withSameOriginMcpHttpHeaders({
     fetchFn: baseFetch,
     headers,
@@ -211,6 +212,10 @@ export function resolveMcpTransport(
   }
   const sseHeaders: Record<string, string> = { ...headers };
   const hasHeaders = Object.keys(sseHeaders).length > 0;
+  const sharedStream = !dynamicAuthorization && !requesterScope && !options?.beforeRequest;
+  const streamFetch = sharedStream
+    ? buildMcpHttpFetch({ ...httpFetchOptions, dedicatedConnection: true })
+    : httpFetch;
   return {
     transport: new OpenClawSSEClientTransport(
       endpoint,
@@ -218,10 +223,11 @@ export function resolveMcpTransport(
         requestInit: resolved.auth === "oauth" || !hasHeaders ? undefined : { headers: sseHeaders },
         fetch: httpFetch,
         eventSourceInit: {
-          fetch: buildSseEventSourceFetch(resolved.auth === "oauth" ? {} : sseHeaders, httpFetch),
+          fetch: buildSseEventSourceFetch(resolved.auth === "oauth" ? {} : sseHeaders, streamFetch),
         },
       },
       errorRedactor.redact,
+      sharedStream,
     ),
     transportType: "sse",
     ...metadata,

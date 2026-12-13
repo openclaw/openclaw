@@ -67,11 +67,12 @@ type TalkViewProps = {
   voiceWake?: {
     readState: () => VoiceWakeEditorState;
     scope?: object | null;
+    readPending: boolean;
     saving: boolean;
     canRetry: boolean;
     onRetry: () => void;
     onInput: (text: string) => void;
-    onRefresh: () => void;
+    onRefresh: () => boolean;
   };
   selection: TalkRealtimeSelection;
   catalog: TalkCatalogState;
@@ -703,6 +704,7 @@ export function Talk(props: TalkViewProps) {
           <VoiceWakeEditor
             readState={props.voiceWake.readState}
             scope={props.voiceWake.scope}
+            readPending={props.voiceWake.readPending}
             saving={props.voiceWake.saving}
             canRetry={props.voiceWake.canRetry}
             onRetry={props.voiceWake.onRetry}

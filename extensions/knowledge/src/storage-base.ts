@@ -28,6 +28,7 @@ import type { Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import { RealVault, type StoreConfig } from "./real-vault.js";
 import { observeWithdrawals } from "./retrieval.js";
+import type { ScanDirectories } from "./scan-primitives.js";
 import { readSourceDescriptor, recordSourceDependencies } from "./source-records.js";
 import type { StorageTables } from "./storage-tables.js";
 import {
@@ -54,8 +55,11 @@ export class StorageBase {
     git?: GitHistory,
   ) {
     this.git = git ?? new GitHistory(config.root);
-    this.real = new RealVault(config, store, (records, access, evidence, manifest, files) =>
-      this.observe(records, access, evidence, manifest, files),
+    this.real = new RealVault(
+      config,
+      store,
+      (records, access, evidence, manifest, files, directories) =>
+        this.observe(records, access, evidence, manifest, files, directories),
     );
   }
   async run<T>(access: VaultAccess, operation: (vault: SampleVault) => Promise<T>): Promise<T> {
@@ -432,6 +436,7 @@ export class StorageBase {
     evidence: EvidenceInspector,
     manifest: Manifest,
     parsed: ScanCache["files"],
+    directories: ScanDirectories | undefined,
   ) {
     const scope = access.scope;
     access.assertCurrent();
@@ -447,7 +452,7 @@ export class StorageBase {
       let changes: GitChange[] = [];
       if (this.config.writesEnabled) {
         const files = new PublicationFiles(this.config.root);
-        const snapshot = files.snapshot(key, true);
+        const snapshot = files.snapshot(key, true, directories);
         // Content hashes per file, re-read only when its stamp changed.
         const current = new Map<string, string>();
         const originals = new Map<string, string>();
@@ -457,7 +462,10 @@ export class StorageBase {
             continue;
           }
           const scanned = parsed?.get(relative.slice(key.length + 1));
-          if (scanned?.record && scanned.stamp === stamp) {
+          if (
+            scanned?.record &&
+            (scanned.stamp === stamp || (directories && scanned.stamp === null))
+          ) {
             current.set(relative, scanned.record.hash);
             continue;
           }
@@ -530,6 +538,10 @@ export class StorageBase {
         changes = [...current]
           .filter(([p, hash]) => prior.get(p) !== hash)
           .map(([file, hash]) => {
+            const scanned = parsed?.get(file.slice(key.length + 1))?.record;
+            if (scanned?.hash === hash) {
+              return { path: file, raw: scanned.raw };
+            }
             const raw = files.read(file);
             if (raw === null || digest(raw) !== hash) {
               throw new Error("Vault changed during Git observation.");

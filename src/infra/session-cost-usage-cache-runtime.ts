@@ -812,6 +812,9 @@ async function runQueuedUsageCostRefresh(
             sessionFiles: fullRefreshRequested ? undefined : sessionFiles,
             background: true,
             maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
+            onMissingTranscripts: () => {
+              state.fullRefreshRequested = true;
+            },
             onRemaining: (files) => {
               for (const { sessionFile, rollupId } of files) {
                 state.pendingSessionFiles.set(sessionFile, null);
@@ -866,11 +869,21 @@ async function runQueuedUsageCostRefresh(
           busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
         }
       } catch (error) {
-        if (signal?.aborted && !(error instanceof AggregateError) && isAbortError(error)) {
-          return;
+        const memoryFailure = isUsageCostMemoryFailure(error);
+        if (signal?.aborted && (!memoryFailure || error instanceof AggregateError)) {
+          if (
+            !(error instanceof AggregateError) &&
+            (error === signal.reason || isAbortError(error))
+          ) {
+            return;
+          }
+          for (const completion of state.readingSessionFiles.values()) {
+            completion.reject(error);
+          }
+          state.readingSessionFiles.clear();
         }
         logger.warn(`background refresh failed: ${formatErrorMessage(error)}`, { error });
-        if (isUsageCostMemoryFailure(error)) {
+        if (memoryFailure) {
           const retryAfter = monotonicNow() + USAGE_COST_MEMORY_RETRY_MS;
           const scopeKey = memoryFailureKey(state.databasePath, state);
           // Discovery would select the same failing transcript again.
@@ -902,8 +915,8 @@ async function runQueuedUsageCostRefresh(
         if (signal?.aborted || !partialBatch || recoveredPartialFailure) {
           return;
         }
-        // A queued identity can disappear on reset or deletion. Rediscover once;
-        // persistent failures wait for the next publication instead of spinning.
+        // Retry against the current inventory once; persistent failures wait
+        // for the next publication instead of spinning.
         recoveredPartialFailure = true;
         state.fullRefreshRequested = true;
         for (const file of state.readingSessionFiles.keys()) {
@@ -914,6 +927,10 @@ async function runQueuedUsageCostRefresh(
   } finally {
     offActivity();
     for (const completion of state.readingSessionFiles.values()) {
+      if (signal?.aborted) {
+        completion.resolve();
+        continue;
+      }
       completion.reject(
         new Error("Usage refresh ended before the requested session was refreshed"),
       );

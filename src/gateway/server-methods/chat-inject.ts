@@ -35,7 +35,6 @@ import type { GatewayRequestContext } from "./types.js";
 export type GatewayAssistantInjection = {
   sessionKey: string;
   agentId?: string;
-  /** Internal producer's physical conversation; never accepted from chat.inject wire params. */
   expectedTarget?: {
     agentId: string;
     storePath: string;
@@ -43,12 +42,11 @@ export type GatewayAssistantInjection = {
     lifecycleRevision?: string;
   };
   message: string;
-  /** Trusted in-process display content; never accepted from chat.inject wire params. */
   content?: Array<Record<string, unknown>>;
   label?: string;
   idempotencyKey?: string;
   humanMentions?: readonly HumanMention[];
-  /** Keep host-authored text as written instead of parsing model delivery directives. */
+  notificationHash?: string;
   literal?: true;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
 };
@@ -58,7 +56,6 @@ export type GatewayAssistantInjectionContext = Pick<
   "getRuntimeConfig" | "broadcast" | "nodeSendToSession"
 >;
 
-/** Append and publish one Gateway-authored assistant message in an existing session. */
 export async function injectGatewayAssistantMessage(
   context: GatewayAssistantInjectionContext,
   params: GatewayAssistantInjection,
@@ -121,6 +118,7 @@ export async function injectGatewayAssistantMessage(
   let appended: Awaited<ReturnType<typeof appendInjectedAssistantMessageToTranscript>>;
   try {
     const admission = await beginSessionEffect({
+      producer: "chat-inject",
       agentId,
       target: captureSessionTarget({
         storeScope: storePath,
@@ -158,8 +156,8 @@ export async function injectGatewayAssistantMessage(
           label: params.label,
           idempotencyKey: params.idempotencyKey,
           humanMentions: params.humanMentions,
+          notificationHash: params.notificationHash,
           ...(params.literal ? { literal: true as const } : {}),
-          // Authority can end while the write waits for its target or queue.
           ...(sessionMutationCommitGuard ? { assertCurrent: sessionMutationCommitGuard } : {}),
           onMessageCommitted: params.onMessageCommitted,
           sessionId,
@@ -185,7 +183,6 @@ export async function injectGatewayAssistantMessage(
     );
   }
   if (appended.replayed) {
-    // The original append already published this message.
     return ok({ messageId: appended.messageId, replayed: true });
   }
 

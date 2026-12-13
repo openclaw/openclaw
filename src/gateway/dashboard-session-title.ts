@@ -310,7 +310,7 @@ async function generateDashboardSessionTitle(params: {
   const sessionRuntime = resolveSessionRuntimeOverrideForProvider({
     provider: sessionPrimary.primaryProvider,
     entry:
-      params.entry?.agentRuntimeOverrideSource === "user"
+      params.entry?.agentRuntimeOverrideSource === "user" || params.entry?.modelSelectionLocked
         ? params.entry
         : { ...params.entry, agentRuntimeOverride: undefined },
     cfg: params.cfg,

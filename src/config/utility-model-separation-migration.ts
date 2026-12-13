@@ -22,13 +22,8 @@ export function hasUtilityModelSeparationMigrationMarker(raw: unknown): boolean 
   );
 }
 
-/** The model that releases through 2026.11.6 ran when config named none. */
 export const LEGACY_IMPLICIT_PRIMARY_MODEL_REF = "openai/gpt-6-astra";
 
-/**
- * The shipped implicit primary: a configured provider row, unless OpenAI listed the
- * legacy default itself. It never excluded a separately configured utility model.
- */
 export function resolveLegacyImplicitPrimaryModelRef(cfg: OpenClawConfig): string {
   const legacyModelId = LEGACY_IMPLICIT_PRIMARY_MODEL_REF.slice("openai/".length);
   const listsLegacyDefault = findNormalizedProviderValue(
@@ -108,7 +103,6 @@ function hasCatalogRoute(config: OpenClawConfig, primary: string): boolean {
 }
 
 function canPinLegacyPrimary(previous: OpenClawConfig, primary: string): boolean {
-  // Loaded configs have lost mixed env-template text; the writer owns the authored source.
   if (
     getConfigResolutionFacts(previous) !== null ||
     primary.includes("${") ||
@@ -116,7 +110,6 @@ function canPinLegacyPrimary(previous: OpenClawConfig, primary: string): boolean
   ) {
     return false;
   }
-  // Any dynamic row can become the selected fallback after a later environment change.
   return Object.values(previous.models?.providers ?? {}).every(
     (provider) =>
       !Array.isArray(provider?.models) ||
@@ -136,7 +129,6 @@ function deferSeparation(cfg: OpenClawConfigWithLegacyRoster): {
   return { config: { ...cfg, meta: { ...cfg.meta, migrations } }, changes: [] };
 }
 
-/** Preserve the previous config's implicit primary before separating utility selection. */
 export function materializeUtilityModelSeparation(
   cfg: OpenClawConfigWithLegacyRoster,
   previousConfig: unknown = cfg,
@@ -262,7 +254,6 @@ export function materializeUtilityModelSeparation(
   return { config, changes };
 }
 
-/** Utility provider preparation must not change an implicit route whose conversion is deferred. */
 export function resolveUtilityModelSeparationError(config: OpenClawConfig): string | undefined {
   if (hasUtilityModelSeparationMigrationMarker(config)) {
     return undefined;

@@ -105,7 +105,7 @@ afterEach(() => {
 });
 
 describe("method scope resolution and authorization", () => {
-  it("admits own PR preparation while retaining full-write admission for privileged actions", () => {
+  it("admits every own-PR action at session write while merge keeps full-write admission", () => {
     for (const action of [
       "inspect_pr",
       "prepare_pr",
@@ -114,16 +114,17 @@ describe("method scope resolution and authorization", () => {
       "request_review",
       "ready",
       "upload_evidence",
+      "inspect",
+      "close",
+      "add_assignee",
     ]) {
       allow("sessions.github.action", [OWN_WRITE], { action });
     }
-    deny(WRITE, "sessions.github.action", [OWN_WRITE], {
+    allow("sessions.github.action", [OWN_WRITE], {
       action: "ready",
       publishingSessionKey: "agent:main:child",
     });
-    for (const action of ["inspect", "merge", "close", "unknown"]) {
-      deny(WRITE, "sessions.github.action", [OWN_WRITE], { action });
-    }
+    deny(WRITE, "sessions.github.action", [OWN_WRITE], { action: "merge" });
   });
   const incognitoKey = "agent:main:dashboard:incognito-parent";
   const guarded = {

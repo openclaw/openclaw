@@ -99,7 +99,6 @@ async function pausedShell(script: string, cwd: string) {
   return result;
 }
 
-// Stock Bun and the current CI pin lack the capability required by the native route.
 describe.runIf(Boolean(process.versions.bun) && process.platform !== "win32" && hasFlowControl)(
   "Bun native terminal PTY",
   () => {
@@ -184,7 +183,6 @@ describe.runIf(Boolean(process.versions.bun) && process.platform !== "win32" && 
       descendants.push(childPid);
       expect(isPidAlive(childPid)).toBe(true);
       handle.kill();
-      // Session signaling has no completion promise for an adopted slave-holding child.
       await waitForDead(childPid, signal);
       expect(isPidAlive(childPid)).toBe(false);
     });
@@ -222,7 +220,6 @@ describe.runIf(Boolean(process.versions.bun) && process.platform !== "win32" && 
         cwd,
       );
       await vi.waitFor(() => expect(fs.existsSync(path.join(cwd, "written"))).toBe(true), deadline);
-      // macOS holds an exiting session leader until its PTY output drains.
       expect(observed).toEqual({ output: "READY\r\n" });
       handle.resume();
       await vi.waitFor(() => expect(observed.exit?.exitCode).toBe(9), deadline);
@@ -233,12 +230,10 @@ describe.runIf(Boolean(process.versions.bun) && process.platform !== "win32" && 
       const cwd = tempDirs.make("openclaw-bun-pty-kill-");
       const payload = path.join(cwd, "payload");
       fs.writeFileSync(payload, "x".repeat(4 * 1024 * 1024));
-      // A shell can exit with its killed child's status before the tree kill reaches it.
       const { handle, observed, exited, waitForOutput } = await start([payload], {
         file: "/bin/cat",
         cwd,
       });
-      // A viewer whose backlog stays full pauses again on every chunk it receives.
       handle.onData(() => handle.pause());
       await waitForOutput("x", signal);
       expect(observed.exit).toBeUndefined();
@@ -248,7 +243,6 @@ describe.runIf(Boolean(process.versions.bun) && process.platform !== "win32" && 
         exitCode: 0,
         signal: constants.signals.SIGKILL,
       });
-      // Teardown delivered the dying tree's output before exit; nothing trails it.
       const atExit = observed.output.length;
       expect(atExit).toBeGreaterThan(beforeKill);
       handle.resume();
@@ -257,7 +251,6 @@ describe.runIf(Boolean(process.versions.bun) && process.platform !== "win32" && 
   },
 );
 
-// Drives the native adapter through controlled Bun.spawn terminal callbacks.
 function spawnControlledBunPty() {
   const runtime = bun ?? { spawn: vi.fn() };
   if (!bun) {

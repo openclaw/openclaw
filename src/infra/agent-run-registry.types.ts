@@ -1,5 +1,6 @@
 import type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 import type { VerboseLevel } from "../auto-reply/thinking.shared.js";
+import type { ProjectMemoryBudget } from "../plugins/project-memory-budget.js";
 import type {
   AgentRunApprovalLeases,
   AgentRunApprovalClosureReason,
@@ -42,6 +43,7 @@ export type AgentRunContext = {
   eventState?: AgentRunEventState;
   /** Model request numbering survives provider fallback within this registered run. */
   modelCallSequence?: { value: number };
+  projectMemoryBudget?: ProjectMemoryBudget;
   /**
    * Set when a candidate handed its settled, replay-unsafe turn to model fallback.
    * Later candidates of this run continue the transcript instead of resubmitting input.

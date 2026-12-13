@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { text, id, Envelope } from "./model.js";
+import { text, id, Envelope, Evidence } from "./model.js";
 import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 
 /** Largest conversation excerpt one remember call retains; one attachment chunk. */
@@ -7,13 +7,20 @@ export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
 /** Most claims one remember call may save. */
 const REMEMBER_ITEMS_MAX = 20;
 
+const excerptGuidance = "Use one continuous passage from the source.";
+const userQuoteSource =
+  "Quote the current user message, including steering, or a user message in the prepared flush.";
+const claimGrouping =
+  "If a sentence supports several facts, quote it whole once and put each fact in items[].text.";
+export const NOTHING_SAVED = "Nothing was saved.";
+export const UNVERIFIED_USER_EXCERPT = `${NOTHING_SAVED} The excerpt must match the user's words. ${excerptGuidance} ${userQuoteSource} ${claimGrouping}`;
+
 export const RememberItem = Type.Object(
   {
     text: Type.String({
       minLength: 1,
       maxLength: 500,
-      description:
-        "One claim in plain words; becomes the claim body (titles longer than 200 characters are shortened).",
+      description: "The claim body in plain words. Titles over 200 characters are shortened.",
     }),
     kind: Type.Required(Type.Pick(Envelope, ["claim_kind"])).properties.claim_kind,
     subject: Type.Optional(
@@ -21,15 +28,14 @@ export const RememberItem = Type.Object(
         minLength: 1,
         maxLength: 200,
         description:
-          "Exact page ID, title or alias of what the claim is about. A unique match links the claim; otherwise it is saved unlinked. Omit it to infer the subject from a name in the text. Never creates a page.",
+          "Existing page ID, title or alias. Link only a unique match. Omit to infer from the text.",
       }),
     ),
     about: Type.Optional(
       Type.String({
         minLength: 1,
         maxLength: 200,
-        description:
-          'What the claim is about, in your own words from context (e.g. "bundled plugin hot reload"); no lookup needed. Stored with the claim and used to link it now or by later maintenance.',
+        description: "Topic in your own words. Used for linking now or later. No lookup needed.",
       }),
     ),
     infer_subject: Type.Optional(
@@ -53,29 +59,44 @@ export const RememberItem = Type.Object(
 );
 export type RememberItem = Static<typeof RememberItem>;
 
+const documentLines = Type.Required(Type.Pick(Evidence, ["start_line", "end_line"])).properties;
+const attribution = Type.Union([
+  Type.String({
+    minLength: 1,
+    maxLength: 1000,
+    description: "Speaker of the quoted user message.",
+  }),
+  Type.Object(
+    { filePath: text(4096), ...documentLines, sha256: Type.Optional(Evidence.properties.sha256) },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { ...Type.Required(Type.Pick(Evidence, ["source"])).properties, ...documentLines },
+    { additionalProperties: false },
+  ),
+]);
+
 export const RememberInput = Type.Object(
   {
     requestId: Type.Optional(
       Type.String({
         ...requestId,
         description:
-          "Omit for a new save. For exact recovery across calls or Code Mode cell executions, retain a fresh UUID before saving and reuse it with identical input.",
+          "Omit for a new save. To retry across calls, reuse the original UUID and input.",
       }),
     ),
     expectedVaultId: Type.Optional(requestId),
-    attribution: Type.String({
-      minLength: 1,
-      maxLength: 1000,
-      description:
-        'Short provenance: who said it, where and when, e.g. "user in openclaw session 8f3a, 2026-10-19".',
-    }),
+    attribution,
     excerpt: Type.String({
       minLength: 1,
       maxLength: REMEMBER_EXCERPT_MAX_BYTES,
-      description:
-        "The actual conversation text supporting these claims, retained as their evidence. An excerpt, not a transcript; never paraphrase or invent.",
+      description: `${excerptGuidance} For a speaker, quote the active user input or prepared flush. For a file, quote the cited lines.`,
     }),
-    items: Type.Array(RememberItem, { minItems: 1, maxItems: REMEMBER_ITEMS_MAX }),
+    items: Type.Array(RememberItem, {
+      minItems: 1,
+      maxItems: REMEMBER_ITEMS_MAX,
+      description: claimGrouping,
+    }),
   },
   { additionalProperties: false },
 );

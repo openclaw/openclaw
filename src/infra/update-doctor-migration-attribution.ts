@@ -261,6 +261,7 @@ function* updateSqliteMigrationSteps<T>(
               await import("./update-candidate-state.inspection.js");
             const pair = await readUpdateSqliteDatabaseGenerationPairIsolated([pathname], {
               signal,
+              verifiedDatabases: capture.verifiedDatabases,
             });
             const observed = pair.committed[pathname];
             before =
@@ -374,7 +375,10 @@ function* updateSqliteMigrationSteps<T>(
         async readAsync(signal) {
           const { readUpdateSqliteDatabaseGenerationPairIsolated } =
             await import("./update-candidate-state.inspection.js");
-          const pair = await readUpdateSqliteDatabaseGenerationPairIsolated([pathname], { signal });
+          const pair = await readUpdateSqliteDatabaseGenerationPairIsolated([pathname], {
+            signal,
+            verifiedDatabases: capture.verifiedDatabases,
+          });
           after = pair.committed[pathname];
         },
       };

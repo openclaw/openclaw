@@ -16,6 +16,7 @@ import {
   resolveImageToolFactoryAvailable,
   resolveOptionalMediaToolFactoryPlan,
 } from "./openclaw-tools.media-factory-plan.js";
+import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "./tool-policy.js";
 import * as pdfModelConfigModule from "./tools/pdf-tool.model-config.js";
 
@@ -116,6 +117,32 @@ function installSnapshot(
 }
 
 describe("optional media tool factory planning", () => {
+  it("requires a filesystem bridge for sandboxed media tools", () => {
+    const config = createExplicitMediaModelConfig();
+    installSnapshot(config, createStandardMediaPlugins());
+    const authStore = createAuthStore(["media-owner", "image-owner", "video-owner", "music-owner"]);
+    const base = { config, authStore, agentDir: "/agent", modelHasVision: true };
+    expect(resolveImageToolFactoryAvailable(base)).toBe(true);
+    expect(resolveOptionalMediaToolFactoryPlan(base)).toEqual({
+      imageGenerate: true,
+      videoGenerate: true,
+      musicGenerate: true,
+      pdf: true,
+    });
+    const missing = { ...base, sandboxed: true, sandboxRoot: "/sandbox" };
+    expect(resolveImageToolFactoryAvailable(missing)).toBe(false);
+    expect(resolveOptionalMediaToolFactoryPlan(missing)).toEqual({
+      imageGenerate: false,
+      videoGenerate: false,
+      musicGenerate: false,
+      pdf: false,
+    });
+    const contained = { ...missing, sandboxFsBridge: createHostSandboxFsBridge("/sandbox") };
+    expect(resolveImageToolFactoryAvailable(contained)).toBe(true);
+    expect(resolveOptionalMediaToolFactoryPlan(contained)).toEqual(
+      resolveOptionalMediaToolFactoryPlan(base),
+    );
+  });
   beforeEach(() => {
     resetPluginRuntimeStateForTest();
     clearSecretsRuntimeSnapshot();

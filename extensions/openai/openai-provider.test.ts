@@ -317,6 +317,39 @@ describe("buildOpenAIProvider", () => {
     },
   );
 
+  it("enriches only the listed GPT-6.3 Astra ID when the account supplies no metadata", async () => {
+    const { provider } = await runCatalogWithFetchGuard({
+      auth: { mode: "api_key", apiKey: "openai-test-astra", source: "env" },
+      fetchGuard: async ({ url }) => ({
+        response: Response.json(
+          url.endsWith("/v1/models")
+            ? { data: [{ id: "gpt-6.3-astra" }, { id: "gpt-6.3-astra-test" }] }
+            : { models: [] },
+        ),
+        finalUrl: url,
+        release: async () => {},
+      }),
+    });
+    expect(provider.models[0]?.compat).not.toHaveProperty("supportedReasoningEfforts");
+    expect(provider.models[0]).not.toHaveProperty("contextWindows");
+    expect(provider.models).toMatchObject([
+      {
+        id: "gpt-6.3-astra",
+        name: "GPT-6.3 Astra",
+        contextWindow: 1_050_000,
+        contextTokens: 272_000,
+        maxTokens: 128_000,
+        input: ["text", "image"],
+        compat: {
+          supportedServiceTiers: ["default", "priority"],
+          supportsTopP: false,
+          cachesInstructions: false,
+        },
+      },
+      { id: "gpt-6.3-astra-test", name: "gpt-6.3-astra-test", input: ["text"] },
+    ]);
+  });
+
   registerOpenAIServiceTierCatalogTests({
     runCatalogWithFetchGuard,
   });

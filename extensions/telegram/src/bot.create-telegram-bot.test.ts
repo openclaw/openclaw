@@ -948,7 +948,7 @@ describe("createTelegramBot", () => {
         text: "",
         message: {
           text: undefined,
-          caption: "stop",
+          caption: "/stop",
           document: {
             file_id: "caption-document",
             file_unique_id: "caption-document-unique",
@@ -1524,7 +1524,7 @@ describe("createTelegramBot", () => {
           update: { update_id: 105 },
           message: {
             chat: { id: chatId, type: "supergroup", title: "OpenClaw Ops" },
-            text: "stop",
+            text: "/stop",
             date: 1736380805,
             message_id: 105,
             from: { id: 42, first_name: "Ada" },
