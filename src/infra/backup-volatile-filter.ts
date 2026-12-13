@@ -7,11 +7,19 @@ const CHROMIUM_SINGLETON_FILES = new Set(["SingletonCookie", "SingletonLock", "S
 // Chromium regenerates these disk caches on launch; archiving them bloats the backup
 // and the SQLite header probe with tens of thousands of dispensable files (issue #217300).
 //
-// Matched by layout, not by bare name: only `<user-data>/<cache>` and
-// `<user-data>/<profile>/<cache>` count. `Service Worker/CacheStorage` is deliberately
-// absent: it backs the Cache API, so an application's offline response has no other
-// copy and must stay in the archive. `WebStorage/<bucket>/CacheStorage` stays too.
-const CHROMIUM_REGENERABLE_CACHE_DIRECTORIES = new Set([
+// Matched at the one position where the name is unambiguous: `<user-data>/<profile>/<cache>`.
+// OpenClaw launches the managed browser with `--user-data-dir=<state>/browser/<name>/user-data`
+// and never sets `--profile-directory`, so the profile directory is Chromium's own and every
+// one of these names directly inside it is a cache. The same names one level higher are
+// ambiguous: `browser.extraArgs` is forwarded, and Chromium accepts any `--profile-directory`
+// value, so `user-data/Cache` can be an operator's profile whose bookmarks, preferences, and
+// offline app data must survive a verified backup. Those roots stay archived, as does any
+// cache-named directory nested deeper (`<profile>/Extensions/<id>/Cache`).
+//
+// `Service Worker/CacheStorage` is deliberately absent: it backs the Cache API, so an
+// application's offline response has no other copy and must stay in the archive.
+// `WebStorage/<bucket>/CacheStorage` stays too.
+const CHROMIUM_PROFILE_CACHE_DIRECTORIES = new Set([
   "Cache",
   "Code Cache",
   "GPUCache",
@@ -73,16 +81,14 @@ function relativePathParts(filePosix: string, root: string): string[] {
 }
 
 /**
- * True for a Chromium cache root and everything below it. Chromium writes disk
- * caches either at `<user-data>/<cache>` (GPU and shader caches) or at
- * `<user-data>/<profileDir>/<cache>`; deeper matches are deliberately ignored so
- * profile data that merely shares a cache name keeps being archived.
+ * True for a Chromium per-profile cache root and everything below it. Only the
+ * `<user-data>/<profileDir>/<cache>` position is matched; see the note above on why
+ * the same names at the user-data root stay archived.
  */
 function isChromiumCacheRoot(userDataParts: readonly string[]): boolean {
-  const cacheRootDepth = userDataParts.findIndex((part) =>
-    CHROMIUM_REGENERABLE_CACHE_DIRECTORIES.has(part),
+  return (
+    userDataParts.length >= 2 && CHROMIUM_PROFILE_CACHE_DIRECTORIES.has(userDataParts[1] ?? "")
   );
-  return cacheRootDepth === 0 || cacheRootDepth === 1;
 }
 
 type VolatileFilterPlan = {
@@ -116,9 +122,8 @@ export function isVolatileBackupPath(absolutePath: string, plan: VolatileFilterP
     ) {
       return true;
     }
-    // Chromium disk caches sit either directly under user-data/ or one profile
-    // directory below it. Matching the cache root itself (not only its children)
-    // lets both the tar walker and SQLite discovery skip the directory unopened.
+    // Matching the cache root itself, not just its children, lets both the tar walker
+    // and SQLite discovery skip the directory unopened instead of enumerating it.
     if (browserParts[1] === "user-data" && isChromiumCacheRoot(browserParts.slice(2))) {
       return true;
     }

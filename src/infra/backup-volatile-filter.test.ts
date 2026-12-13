@@ -33,13 +33,20 @@ it.each([
   [`${stateDir}/browser/openclaw/user-data/Default/Cache/Cache_Data/data_1`, true],
   [`${stateDir}/browser/openclaw/user-data/Default/Code Cache`, true],
   [`${stateDir}/browser/openclaw/user-data/Default/Code Cache/js/abc.123`, true],
-  [`${stateDir}/browser/openclaw/user-data/GPUCache`, true],
-  [`${stateDir}/browser/openclaw/user-data/GPUCache/file_0`, true],
-  [`${stateDir}/browser/openclaw/user-data/ShaderCache/cache.dat`, true],
-  [`${stateDir}/browser/openclaw/user-data/GrShaderCache/log.txt`, true],
-  [`${stateDir}/browser/openclaw/user-data/DawnWebGPUCache/entry`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/GPUCache/file_0`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/ShaderCache/cache.dat`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/GrShaderCache/log.txt`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/DawnWebGPUCache/entry`, true],
   // A second profile shares the same cache rules.
   [`${stateDir}/browser/other/user-data/Default/Cache/file`, true],
+  // `browser.extraArgs` is forwarded and Chromium accepts any `--profile-directory`,
+  // so a cache-shaped name at the user-data root is a profile, not a regenerable
+  // cache. Its durable data must survive a verified backup.
+  [`${stateDir}/browser/openclaw/user-data/Cache/Bookmarks`, false],
+  [`${stateDir}/browser/openclaw/user-data/Cache/Preferences`, false],
+  [`${stateDir}/browser/openclaw/user-data/GPUCache/Bookmarks`, false],
+  [`${stateDir}/browser/openclaw/user-data/Code Cache/History`, false],
+  [`${stateDir}/browser/openclaw/user-data/ShaderCache/Preferences`, false],
   // Cache API storage has no network copy; an offline response must stay archived.
   [`${stateDir}/browser/openclaw/user-data/Default/Service Worker/CacheStorage/file`, false],
   [`${stateDir}/browser/openclaw/user-data/Default/Service Worker/CacheStorage`, false],

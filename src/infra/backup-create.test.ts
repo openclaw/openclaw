@@ -747,32 +747,27 @@ describe("createBackupArchive", () => {
           agents: { entries: { main: { workspace: state.workspaceDir } } },
         });
         await fs.mkdir(outputDir, { recursive: true });
-        const profile = "browser/openclaw/user-data";
+        const profile = "browser/openclaw/user-data/Default";
         const cacheRoots = [
-          `${profile}/Default/Cache`,
-          `${profile}/Default/Code Cache`,
+          `${profile}/Cache`,
+          `${profile}/Code Cache`,
           `${profile}/GPUCache`,
           `${profile}/ShaderCache`,
           `${profile}/GrShaderCache`,
           `${profile}/DawnWebGPUCache`,
         ];
-        const pruned = [
-          `${cacheRoots[0]}/index`,
-          `${cacheRoots[0]}/Cache_Data/data_1`,
-          `${cacheRoots[1]}/js/abc.123`,
-          `${cacheRoots[2]}/file_0`,
-          `${cacheRoots[3]}/cache.dat`,
-          `${cacheRoots[4]}/log.txt`,
-          `${cacheRoots[5]}/entry`,
-        ];
+        const pruned = cacheRoots.map((cacheRoot) => `${cacheRoot}/entry`);
         const retained = [
-          `${profile}/Default/Bookmarks`,
-          `${profile}/Default/Cookies`,
-          `${profile}/Default/Local Storage/leveldb/000003.log`,
-          `${profile}/Default/IndexedDB/example.indexeddb.leveldb/LOG`,
+          `${profile}/Bookmarks`,
+          `${profile}/Cookies`,
+          `${profile}/Local Storage/leveldb/000003.log`,
+          `${profile}/IndexedDB/example.indexeddb.leveldb/LOG`,
           // Cache API storage is the only copy of an app's offline response.
-          `${profile}/Default/Service Worker/CacheStorage/index.txt`,
-          `${profile}/Default/Extensions/abc/manifest.json`,
+          `${profile}/Service Worker/CacheStorage/index.txt`,
+          `${profile}/Extensions/abc/manifest.json`,
+          // `browser.extraArgs` can name a profile after a cache; it is a profile.
+          "browser/openclaw/user-data/Cache/Bookmarks",
+          "browser/openclaw/user-data/GPUCache/Preferences",
         ];
         for (const relativePath of [...pruned, ...retained]) {
           await state.writeText(relativePath, `${path.basename(relativePath)} payload\n`);
@@ -805,13 +800,26 @@ describe("createBackupArchive", () => {
         });
         const cacheApiEntry = expectDefined(
           entries.find((entry) =>
-            entry.endsWith(`${profile}/Default/Service Worker/CacheStorage/index.txt`),
+            entry.endsWith(`${profile}/Service Worker/CacheStorage/index.txt`),
           ),
           "Cache API entry",
         );
         expect(await fs.readFile(path.join(restored.targetPath, cacheApiEntry), "utf8")).toBe(
           "index.txt payload\n",
         );
+        // A profile named after a cache must come back whole, not just its cache-less
+        // siblings.
+        for (const profileNamedLikeCache of ["Cache/Bookmarks", "GPUCache/Preferences"]) {
+          const entry = expectDefined(
+            entries.find((archiveEntry) =>
+              archiveEntry.endsWith(`browser/openclaw/user-data/${profileNamedLikeCache}`),
+            ),
+            profileNamedLikeCache,
+          );
+          expect(await fs.readFile(path.join(restored.targetPath, entry), "utf8")).toBe(
+            `${path.basename(profileNamedLikeCache)} payload\n`,
+          );
+        }
       },
     );
   });
