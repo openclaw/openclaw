@@ -475,33 +475,22 @@ export function observeTextareaOverflow(
     getTranscriptElement,
     getContext,
   };
-  // Measuring during the mount commit would force a layout before its other
-  // writes land. Read the width with the frame's other layout reads; the
-  // observer's first delivery then measures the overflow before the paint.
   let width: number | undefined;
   const observer = new ResizeObserver((entries) => {
     state.cappedValue = undefined;
-    // Other observers in this delivery may have written styles, so use the
-    // delivered size; a field missing from the delivery kept its width.
-    const nextWidth =
-      entries.find((entry) => entry.target === el)?.borderBoxSize[0]?.inlineSize ?? width;
+    const nextWidth = entries[0]?.borderBoxSize[0]?.inlineSize ?? width;
     if (width !== undefined && nextWidth !== width) {
       width = nextWidth;
-      if (composerTextareaResizeObservers.get(el) === state && state.adjustmentFrame === null) {
+      if (state.adjustmentFrame === null) {
         state.adjustmentFrame = requestAnimationFrame(() => {
           state.adjustmentFrame = null;
-          if (composerTextareaResizeObservers.get(el) === state) {
-            adjustTextareaHeight(el);
-          }
+          adjustTextareaHeight(el);
         });
       }
       return;
     }
     width = nextWidth;
     updateTextareaOverflow(el, false);
-  });
-  scheduleLayout(observer, () => {
-    width ??= el.getBoundingClientRect().width;
   });
   state.observer = observer;
   composerTextareaResizeObservers.set(el, state);
@@ -548,10 +537,7 @@ export function disconnectTextareaOverflowObserver(el: HTMLTextAreaElement) {
   if (!state) {
     return;
   }
-  if (state.observer) {
-    state.observer.disconnect();
-    cancelLayout(state.observer);
-  }
+  state.observer?.disconnect();
   state.stopPaneLayout?.();
   for (const frame of [state.adjustmentFrame, state.overflowFrame]) {
     if (frame !== null) {

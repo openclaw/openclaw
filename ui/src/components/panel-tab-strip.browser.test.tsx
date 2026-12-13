@@ -165,7 +165,7 @@ describe.skipIf(!hasBrowserLayout)("panel tab strip browser lifecycle", () => {
       const initialActive = await expectControlledSelection(container, activeId);
       initialActive.focus({ preventScroll: true });
       await settleTabLayout();
-      scrollPort.scrollTop =
+      scrollPort.scrollTop +=
         initialActive.getBoundingClientRect().top - scrollPort.getBoundingClientRect().top + 8;
       const ancestorScrollTop = scrollPort.scrollTop;
       const scrollY = window.scrollY;

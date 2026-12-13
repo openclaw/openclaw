@@ -29,9 +29,6 @@ function ColumnCap(props: {
   transcript: () => HTMLElement | null | undefined;
   shell: () => HTMLElement | undefined;
 }) {
-  // Effects re-run whenever their input recomputes, even to the same value, and
-  // the parent passes new options on every commit. Compare the element so only a
-  // new transcript measures synchronously.
   const transcript = createMemo(() => props.transcript());
   const cap = () => {
     const element = transcript();

@@ -98,8 +98,7 @@ export function createTabList(
       : tab.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 
   if (options.revealActive) {
-    const revealOwner = {};
-    onCleanup(() => cancelLayout(revealOwner));
+    onCleanup(() => cancelLayout(nodes));
     const layoutKey = createMemo(() =>
       JSON.stringify([active(), items().map((item) => item.value)]),
     );
@@ -120,7 +119,7 @@ export function createTabList(
             if (!root().isConnected || !selected) {
               return;
             }
-            scheduleLayout(revealOwner, () => {
+            scheduleLayout(nodes, () => {
               const current = nodes.get(active() ?? "");
               if (root().isConnected && current) {
                 revealTab(current);

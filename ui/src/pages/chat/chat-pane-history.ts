@@ -222,9 +222,6 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   }
 
   protected reconcileHistoryAfterRender(): void {
-    // The commit's DOM writes are still pending layout. Reading the transcript
-    // size now would force an extra layout pass, so read it with the frame's
-    // other layout reads. The paint still comes after that read.
     scheduleLayout(this, () => {
       this.evaluateHistoryEdge();
     });

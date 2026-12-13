@@ -112,8 +112,6 @@ defineSolidBridge<ResizableDividerProps>(
       host.dispatchEvent(
         new CustomEvent(type, {
           detail: { splitRatio },
-          // A bubbling `resize` reaches window, where every viewport resize
-          // listener would take each drag frame for a window resize.
           bubbles: type !== "resize",
           composed: true,
         }),
