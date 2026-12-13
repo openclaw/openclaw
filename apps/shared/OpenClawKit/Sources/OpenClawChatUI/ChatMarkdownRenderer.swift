@@ -1224,22 +1224,7 @@ private struct ChatStreamingTailRenderer: TextRenderer {
             return self.frame.fading.first { $0.characterRange == word.range }?.opacity
         }
         ChatInlineCodeRenderer.fillCode(in: layout, context: &context) { fade(for: $0) ?? 1 }
-        for line in layout {
-            guard line.contains(where: { fade(for: $0) != nil }) else {
-                context.draw(line)
-                continue
-            }
-            for run in line {
-                if let opacity = fade(for: run) {
-                    guard opacity > 0 else { continue }
-                    var faded = context
-                    faded.opacity *= opacity
-                    faded.draw(run)
-                } else {
-                    context.draw(run)
-                }
-            }
-        }
+        ChatInlineCodeRenderer.drawText(layout, in: &context, opacity: fade)
     }
 }
 #endif
@@ -1247,14 +1232,38 @@ private struct ChatStreamingTailRenderer: TextRenderer {
 #if os(iOS)
 struct ChatInlineCodeMark: TextAttribute {
     let inset: CGFloat
+    var swatch: ChatInlineCodeSwatch?
 }
 
 /// Draws the fill behind inline code; the kerning set with the mark leaves room for it on both sides.
 struct ChatInlineCodeRenderer: TextRenderer {
     func draw(layout: SwiftUI.Text.Layout, in context: inout GraphicsContext) {
         Self.fillCode(in: layout, context: &context)
+        Self.drawText(layout, in: &context)
+    }
+
+    /// Draws the glyphs; code with a color sample moves right into the room its kerning left.
+    static func drawText(
+        _ layout: SwiftUI.Text.Layout,
+        in context: inout GraphicsContext,
+        opacity: (SwiftUI.Text.Layout.Run) -> Double? = { _ in nil })
+    {
         for line in layout {
-            context.draw(line)
+            guard line.contains(where: { opacity($0) != nil || $0[ChatInlineCodeMark.self]?.swatch != nil }) else {
+                context.draw(line)
+                continue
+            }
+            for run in line {
+                var layer = context
+                if let alpha = opacity(run) {
+                    guard alpha > 0 else { continue }
+                    layer.opacity *= alpha
+                }
+                if let swatch = run[ChatInlineCodeMark.self]?.swatch {
+                    layer.translateBy(x: swatch.advance, y: 0)
+                }
+                layer.draw(run)
+            }
         }
     }
 
@@ -1284,6 +1293,16 @@ struct ChatInlineCodeRenderer: TextRenderer {
                         cornerRadius: OpenClawChatTypography.Reading.inlineCodeRadius,
                         style: .continuous),
                     with: .color(fill))
+                if let swatch = mark.swatch {
+                    let size = swatch.size
+                    let sample = Path(
+                        roundedRect: CGRect(x: glyphs.minX, y: rect.midY - size / 2, width: size, height: size),
+                        cornerRadius: swatch.cornerRadius,
+                        style: .continuous)
+                    layer.fill(sample, with: .color(swatch.color))
+                    // Keeps samples close to the fill (white on light, black on dark) visible.
+                    layer.stroke(sample, with: .color(OpenClawChatTheme.divider), lineWidth: 0.5)
+                }
             }
         }
     }
