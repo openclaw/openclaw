@@ -395,7 +395,7 @@ function createResponsesTransportExecutor(config: {
             missingDeadline &&
             options &&
             modelRequestBodyState(options).hasFinalPolicy
-              ? preserveCompactedWireTransition(request, missingDeadline)
+              ? preserveCompactedWireTransition(request)
               : undefined;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
             client,

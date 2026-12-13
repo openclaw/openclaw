@@ -36,6 +36,7 @@ import {
   outputItem,
   userMessage,
   wireCall,
+  wireMessage,
 } from "./openai-stream-cases.test-support.js";
 import { buildProviderReplayContext } from "./provider-replay-context.js";
 
@@ -358,6 +359,12 @@ describe("native OpenAI Responses SSE continuation", () => {
     "fixed reply with developer preface",
     "fixed reply with final policy preface",
     "fixed reply with final policy redacting user",
+    "fixed reply with final policy redacting assistant",
+    "fixed reply with final policy redacting ambiguous assistant",
+    "fixed reply with final policy copying truncated text",
+    "fixed reply with final policy changing assistant identity",
+    "fixed reply with earlier assistant text redacted",
+    "fixed reply with unstored tool commentary",
     "fixed reply with final policy moving activation",
     "fixed reply with final policy restoring reminder",
     "fixed reply duplicated by hook",
@@ -558,6 +565,17 @@ describe("native OpenAI Responses SSE continuation", () => {
     configureAiTransportHost({ ...host, transformTransportMessages: convert });
     if (scenario.startsWith("fixed reply")) {
       const { openclawResponsesInputReplay: _timing, ...fixed } = last;
+      const redactsAmbiguous =
+        scenario === "fixed reply with final policy redacting ambiguous assistant" ||
+        scenario === "fixed reply with final policy copying truncated text";
+      if (scenario === "fixed reply with earlier assistant text redacted" || redactsAmbiguous) {
+        messages.push({
+          ...fixed,
+          responseId: "partial",
+          stopReason: "length",
+          content: [{ type: "text", text: "Earlier partial reply.", textSignature: "msg_partial" }],
+        });
+      }
       if (scenario === "fixed reply removed from request") {
         messages.push({
           ...fixed,
@@ -570,7 +588,13 @@ describe("native OpenAI Responses SSE continuation", () => {
         ...fixed,
         responseId: "fixed",
         stopReason: scenario === "fixed reply truncated" ? "length" : "stop",
-        content: [{ type: "text", text: "Fixed-effort reply." }],
+        content: [
+          {
+            type: "text",
+            text: "Fixed-effort reply.",
+            ...(redactsAmbiguous ? { textSignature: "msg_fixed" } : {}),
+          },
+        ],
       });
       if (scenario === "fixed reply followed by truncation") {
         messages.push(userMessage("another question"), {
@@ -602,6 +626,19 @@ describe("native OpenAI Responses SSE continuation", () => {
         },
       };
       messages.push(deferred);
+    }
+    if (scenario === "fixed reply with unstored tool commentary") {
+      const output = [
+        { ...deadline, id: "rd_new" },
+        { ...wireMessage("msg_progress", "Looking that up."), phase: "commentary" },
+        wireCall("fresh", "lookup"),
+      ];
+      sseState.outcomes.push(
+        sdkEvents(
+          ...output.map((item, index) => outputItem("done", item, index)),
+          completedResponse("resp_lookup", output, { store: false }),
+        ),
+      );
     }
     sseState.outcomes.push(sdkUncitedCompletion("resp_new", "ack"));
     const native = createOpenAIResponsesTransportStreamFn();
@@ -641,6 +678,22 @@ describe("native OpenAI Responses SSE continuation", () => {
                 id: "ctr_two",
                 current_time: "2026-12-07T14:01:00Z",
               });
+            } else if (scenario === "fixed reply with final policy changing assistant identity") {
+              const reply = payload.input.findLast((item) => item.role === "assistant");
+              reply.id = "msg_replacement";
+            } else if (scenario === "fixed reply with final policy redacting ambiguous assistant") {
+              for (const reply of payload.input.filter((item) => item.role === "assistant")) {
+                reply.content[0].text = "Redacted answer";
+              }
+            } else if (
+              scenario === "fixed reply with final policy redacting assistant" ||
+              scenario === "fixed reply with final policy copying truncated text"
+            ) {
+              const reply = payload.input.findLast((item) => item.role === "assistant");
+              reply.content[0].text =
+                scenario === "fixed reply with final policy copying truncated text"
+                  ? "Earlier partial reply."
+                  : "Redacted answer";
             } else if (scenario === "fixed reply with final policy redacting user") {
               const lastUser = payload.input.findLast((item) => item.role === "user");
               lastUser.content = [{ type: "input_text", text: "Redacted question" }];
@@ -667,6 +720,18 @@ describe("native OpenAI Responses SSE continuation", () => {
       sessionId: "session-1",
       [PROVIDER_STATE_SCOPE]: claimConversationProviderState("session-1"),
       onPayload: (() => {
+        if (scenario === "fixed reply with earlier assistant text redacted") {
+          return (payload: unknown) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected Responses input");
+            }
+            const earlier = payload.input.find(
+              (item) =>
+                item.role === "assistant" && item.content[0]?.text === "Earlier partial reply.",
+            );
+            earlier.content[0].text = "Redacted partial reply";
+          };
+        }
         if (scenario === "fixed reply with developer preface") {
           return (payload: unknown) => {
             if (!isRecord(payload) || !Array.isArray(payload.input)) {
@@ -711,6 +776,41 @@ describe("native OpenAI Responses SSE continuation", () => {
         return undefined;
       })(),
     };
+    if (scenario === "fixed reply with unstored tool commentary") {
+      const execute = vi.fn(async () => ({
+        content: [{ type: "text" as const, text: "found" }],
+        details: {},
+      }));
+      const agent = new Agent({
+        initialState: {
+          model: requestModel,
+          thinkingLevel: "high",
+          messages,
+          tools: [{ ...functionTool("lookup"), label: "Lookup", execute }],
+        },
+        streamFn: stream,
+        getApiKey: () => "synthetic-key",
+        sessionId: "session-1",
+        transport: "sse",
+      });
+      await agent.continue();
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+      expect(sseState.requests).toHaveLength(2);
+      const replay = sseState.requests[1]?.input;
+      if (!Array.isArray(replay)) {
+        throw new Error("Expected a full replay");
+      }
+      expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
+      expect(replay.slice(-4)).toMatchObject([
+        { type: "reasoning_deadline", id: "rd_new" },
+        { role: "assistant", phase: "commentary", id: "msg_progress" },
+        { type: "function_call", call_id: "call_fresh" },
+        { type: "function_call_output", call_id: "call_fresh", output: "found" },
+      ]);
+      expect(replay.filter((item) => item.type === "configuration_update")).toHaveLength(1);
+      return;
+    }
     const send = async () =>
       (await stream(requestModel, { messages, tools: [functionTool("lookup")] }, options)).result();
     const succeeds = [
@@ -720,6 +820,8 @@ describe("native OpenAI Responses SSE continuation", () => {
       "yield and failed wakes",
       "fixed reply before return",
       "fixed reply with final policy redacting user",
+      "fixed reply with final policy redacting assistant",
+      "fixed reply with earlier assistant text redacted",
       "fixed reply with final policy preface",
       "fixed reply with developer preface",
       "fixed reply with copied payload",
@@ -729,6 +831,9 @@ describe("native OpenAI Responses SSE continuation", () => {
       if (
         scenario === "fixed reply with final policy restoring reminder" ||
         scenario === "fixed reply with final policy moving activation" ||
+        scenario === "fixed reply with final policy redacting ambiguous assistant" ||
+        scenario === "fixed reply with final policy copying truncated text" ||
+        scenario === "fixed reply with final policy changing assistant identity" ||
         scenario === "fixed reply replaced in place" ||
         scenario === "fixed reply duplicated by hook" ||
         scenario === "fixed reply with second reminder moved" ||
@@ -754,6 +859,18 @@ describe("native OpenAI Responses SSE continuation", () => {
       throw new Error("Expected full history");
     }
     expect(convert).toHaveBeenCalledTimes(1);
+    if (scenario === "fixed reply with earlier assistant text redacted") {
+      expect(input.at(-4)).toMatchObject({
+        role: "assistant",
+        content: [{ text: "Redacted partial reply" }],
+      });
+    }
+    if (scenario === "fixed reply with final policy redacting assistant") {
+      expect(input.at(-3)).toMatchObject({
+        role: "assistant",
+        content: [{ text: "Redacted answer" }],
+      });
+    }
     if (scenario === "fixed reply with final policy redacting user") {
       expect(input.at(-1)).toMatchObject({
         role: "user",

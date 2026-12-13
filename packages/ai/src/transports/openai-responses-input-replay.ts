@@ -217,28 +217,37 @@ export function responsesInputFingerprint(item: unknown): string {
   return sha256Hex(stableStringify(item));
 }
 
-function dialogueKey(item: unknown): string | undefined {
+function dialogueKey(item: unknown, includeText = true): string | undefined {
   if (!isRecord(item)) {
     return undefined;
   }
   if (item.role === "user") {
     return "user";
   }
-  return item.role === "assistant" ? responsesInputFingerprint(projectJsonObject(item)) : undefined;
+  if (item.role !== "assistant") {
+    return undefined;
+  }
+  const message =
+    !includeText && Array.isArray(item.content)
+      ? {
+          ...item,
+          content: item.content.map((part: unknown) =>
+            isRecord(part) && part.type === "output_text" && typeof part.text === "string"
+              ? { ...part, text: "" }
+              : part,
+          ),
+        }
+      : item;
+  return responsesInputFingerprint(projectJsonObject(message));
 }
 
-export function preserveCompactedWireTransition(
-  request: unknown,
-  evidence: CompactedDeadlineEvidence,
-): (payload: unknown) => unknown {
-  const replies = new Set(
-    evidence.dialogue.filter((entry) => entry.completed).map((entry) => entry.key),
-  );
+export function preserveCompactedWireTransition(request: unknown): (payload: unknown) => unknown {
   const controls = (payload: unknown) => {
     if (!isRecord(payload) || !Array.isArray(payload.input)) {
       return undefined;
     }
     const input: unknown[] = [];
+    const assistants: string[] = [];
     for (const item of payload.input) {
       if (!isRecord(item)) {
         return undefined;
@@ -248,21 +257,38 @@ export function preserveCompactedWireTransition(
       } else if (item.role === "system" || item.role === "developer") {
         continue;
       } else if (item.role === "assistant") {
-        const key = dialogueKey(item);
-        input.push(key && replies.has(key) ? key : "assistant");
+        assistants.push(responsesInputFingerprint(projectJsonObject(item)));
+        input.push(dialogueKey(item, false));
       } else {
         input.push([item.role ?? item.type, item.call_id ?? null]);
       }
     }
-    return [
-      payload.previous_response_id ?? null,
-      projectJsonObject({ reasoning: payload.reasoning }),
-      input,
-    ];
+    return {
+      transition: [
+        payload.previous_response_id ?? null,
+        projectJsonObject({ reasoning: payload.reasoning }),
+        input,
+      ],
+      assistants,
+    };
   };
   const admitted = controls(request);
   return (payload) => {
-    if (!admitted || !projectedJsonEqual(admitted, controls(payload))) {
+    const candidate = controls(payload);
+    const origins = new Map(admitted?.assistants.map((key) => [key, key]));
+    if (
+      !admitted ||
+      !candidate ||
+      !projectedJsonEqual(admitted.transition, candidate.transition) ||
+      candidate.assistants.some((key, index) => {
+        const original = admitted.assistants[index];
+        if (original === undefined || (origins.has(key) && origins.get(key) !== original)) {
+          return true;
+        }
+        origins.set(key, original);
+        return false;
+      })
+    ) {
       throw new Error(
         "Persistent lost the response chain. Check completed tool actions before starting another turn.",
       );
@@ -276,15 +302,18 @@ export function matchCompletedReplies(
   dialogue: CompactedDeadlineEvidence["dialogue"],
 ): ReadonlySet<number> {
   const matched = new Set<number>();
-  const actual: Array<{ key: string; index: number }> = [];
+  const actual: Array<{ key: string; shape?: string; index: number }> = [];
+  const matches = (source: (typeof dialogue)[number] | undefined, item: (typeof actual)[number]) =>
+    source && source.key === (source.completed ? item.key : item.shape);
   const first: number[] = [];
   for (const [index, item] of input.entries()) {
     const key = dialogueKey(item);
     if (key !== undefined) {
-      if (dialogue[first.length]?.key === key) {
+      const entry = { key, shape: dialogueKey(item, false), index };
+      if (matches(dialogue[first.length], entry)) {
         first.push(actual.length);
       }
-      actual.push({ key, index });
+      actual.push(entry);
     }
   }
   if (first.length === dialogue.length) {
@@ -292,7 +321,7 @@ export function matchCompletedReplies(
     for (let i = actual.length - 1; expected >= 0 && i >= 0; --i) {
       const item = actual[i];
       const source = dialogue[expected];
-      if (item && source && item.key === source.key) {
+      if (item && source && matches(source, item)) {
         if (source.completed && first[expected] === i) {
           matched.add(item.index);
         }
@@ -310,7 +339,8 @@ export function recordCompactedDeadlineEvidence(
 ) {
   evidence.dialogue.length = 0;
   let unanchored = true;
-  for (const item of input) {
+  const lastUser = input.findLastIndex((item) => "role" in item && item.role === "user");
+  for (const [index, item] of input.entries()) {
     const timing: unknown = item;
     if (unanchored && isTimingItem(timing)) {
       if (timing.type === "reasoning_deadline") {
@@ -319,9 +349,12 @@ export function recordCompactedDeadlineEvidence(
         evidence.timingIds.add(timing.id);
       }
     }
-    const key = dialogueKey(item);
-    if (key !== undefined) {
-      evidence.dialogue.push({ key, completed: completed.has(item) });
+    if (index <= lastUser) {
+      const done = completed.has(item);
+      const key = dialogueKey(item, done);
+      if (key !== undefined) {
+        evidence.dialogue.push({ key, completed: done });
+      }
     }
   }
 }
