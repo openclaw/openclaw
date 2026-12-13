@@ -183,6 +183,7 @@ export type SessionEventExecution = {
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;
   requesterOrigin?: RequesterOrigin;
+  requesterSteerEligible?: true;
   pinnedWidgetAuthoring?: true;
   prepareInput?: (
     recorder: UserTurnTranscriptRecorder,

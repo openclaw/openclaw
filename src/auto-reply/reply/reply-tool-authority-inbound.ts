@@ -69,6 +69,7 @@ export function captureReplyToolAuthorityContinuation({
   channelOwner,
   inputChannel,
   wakeRequesterOrigin,
+  wakeSteerEligible,
 }: {
   snapshot: ReplyToolAuthorityInput;
   caller: ReplyToolAuthorityCaller | undefined;
@@ -77,6 +78,7 @@ export function captureReplyToolAuthorityContinuation({
   channelOwner: ReturnType<typeof getCommandOwnerAuthority>;
   inputChannel: string | undefined;
   wakeRequesterOrigin?: RequesterOrigin;
+  wakeSteerEligible?: true;
 }): Pick<
   ReplyToolAuthorityCallerBinding,
   "continuationKind" | "allowPendingUserInputAnswer" | "assertCurrent"
@@ -152,7 +154,7 @@ export function captureReplyToolAuthorityContinuation({
     !snapshot.disableTools &&
     !snapshot.run.scheduledToolPolicy &&
     ((!snapshot.toolsAllow && isSubagentCompletionTurn(snapshot)) ||
-      Boolean(wakeRequesterOrigin)) &&
+      (Boolean(wakeRequesterOrigin) && wakeSteerEligible === true)) &&
     isSameReplyToolAuthorityConversation(
       origin
         ? {

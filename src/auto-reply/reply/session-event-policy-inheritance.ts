@@ -15,6 +15,32 @@ export function narrowSessionEventSettings(
   };
 }
 
+type SessionEventPolicyLayer = {
+  agentId: string;
+  sessionKey: string;
+  sessionEventToolsAllow?: readonly string[];
+  sessionEventSteerEligible?: true;
+};
+
+function inheritSessionEventSteerEligible(
+  identity: SessionEventPolicyLayer,
+  owner?: SessionEventPolicyLayer,
+): true | undefined {
+  if (
+    owner &&
+    (owner.agentId !== identity.agentId.trim() || owner.sessionKey !== identity.sessionKey.trim())
+  ) {
+    return undefined;
+  }
+  const layers = [identity, owner].filter(
+    (layer): layer is SessionEventPolicyLayer =>
+      layer?.sessionEventToolsAllow !== undefined || layer?.sessionEventSteerEligible === true,
+  );
+  return layers.length > 0 && layers.every((layer) => layer.sessionEventSteerEligible === true)
+    ? true
+    : undefined;
+}
+
 export function inheritSessionEventToolPolicy(
   identity: {
     agentId: string;
@@ -22,6 +48,7 @@ export function inheritSessionEventToolPolicy(
     sessionEventToolsAllow?: readonly string[];
     sessionEventToolsAllowSessionScoped?: true;
     sessionEventToolsAllowHostPrepared?: true;
+    sessionEventSteerEligible?: true;
   },
   owner?: {
     agentId: string;
@@ -29,6 +56,7 @@ export function inheritSessionEventToolPolicy(
     sessionEventToolsAllow?: readonly string[];
     sessionEventToolsAllowSessionScoped?: true;
     sessionEventToolsAllowHostPrepared?: true;
+    sessionEventSteerEligible?: true;
   },
 ) {
   return {
@@ -55,5 +83,6 @@ export function inheritSessionEventToolPolicy(
         (!owner.sessionEventToolsAllow || owner.sessionEventToolsAllowSessionScoped))
         ? identity.sessionEventToolsAllowSessionScoped
         : undefined,
+    sessionEventSteerEligible: inheritSessionEventSteerEligible(identity, owner),
   };
 }

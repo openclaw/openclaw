@@ -68,6 +68,9 @@ export function createCodingToolsGatewayCaller(params: {
           !toolPolicyRestrictsTools(capabilityProfile.policy.senderPolicy)
             ? { sessionEventToolsAllowSessionScoped: true as const }
             : {}),
+          ...(options.sessionEventSteerEligible
+            ? { sessionEventSteerEligible: true as const }
+            : {}),
           sessionEventSettings: params.sessionEventSourcePolicy?.settings ?? {
             permissionMode: options.pluginExecutionAuthority?.participationCeiling
               ? options.sessionPermissionPolicy?.sourceMode

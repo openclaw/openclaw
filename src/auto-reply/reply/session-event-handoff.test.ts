@@ -68,6 +68,7 @@ import {
 import {
   prepareSessionEventTargetForHost as prepareTarget,
   readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetRequesterSteerEligible,
 } from "./session-event-target.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 const dispatch = vi.hoisted(() =>
@@ -1015,10 +1016,20 @@ describe("session event requester origin", () => {
     delivery?: DeliveryContext | null;
     lazy?: true;
     principalTurn?: boolean;
+    unattested?: true;
+    inheritedEligible?: true;
   };
 
   async function withCaller<T>(
-    { callerKey = sessionKey, origin = alice, runId, scheduled, inherited }: OriginOpts,
+    {
+      callerKey = sessionKey,
+      origin = alice,
+      runId,
+      scheduled,
+      inherited,
+      unattested,
+      inheritedEligible,
+    }: OriginOpts,
     run: () => Promise<T> | T,
   ): Promise<T> {
     if (runId) {
@@ -1027,6 +1038,7 @@ describe("session event requester origin", () => {
         sessionKey: callerKey,
         sessionEventScheduledOrigin: scheduled,
         sessionEventRequesterOrigin: inherited,
+        sessionEventRequesterSteerEligible: inheritedEligible,
       });
     }
     try {
@@ -1035,6 +1047,7 @@ describe("session event requester origin", () => {
           agentId: "main",
           sessionKey: callerKey,
           requesterOrigin: origin,
+          ...(unattested ? {} : { sessionEventSteerEligible: true as const }),
           operationalRunInstance: runId ? createOperationalRunInstanceRef(runId) : undefined,
         },
         run,
@@ -1049,9 +1062,21 @@ describe("session event requester origin", () => {
   const originCases: Array<[string, OriginOpts, RequesterOrigin | undefined]> = [
     ["visible exec wake keeps origin", { source: "exec" }, alice],
     ["lazy plugin wake keeps origin", { source: "plugin", lazy: true }, alice],
+    ["unattested caller keeps origin without eligibility", { unattested: true }, alice],
     [
       "chained wake inherits",
-      { runId: "w1", inherited: alice, origin: noConv, principalTurn: false },
+      {
+        runId: "w1",
+        inherited: alice,
+        inheritedEligible: true,
+        origin: noConv,
+        principalTurn: false,
+      },
+      alice,
+    ],
+    [
+      "chained wake from an unattested producer stays ineligible",
+      { runId: "w3", inherited: alice, origin: noConv, principalTurn: false },
       alice,
     ],
     [
@@ -1105,6 +1130,11 @@ describe("session event requester origin", () => {
       expect(dispatch).toHaveBeenCalledTimes(1);
       const call = dispatch.mock.calls[0]?.[0];
       expect(call?.replyOptions?.internalEventExecution?.requesterOrigin).toEqual(expectedOrigin);
+      const expectedEligible =
+        expectedOrigin && (opts.inherited ? opts.inheritedEligible : !opts.unattested);
+      expect(call?.replyOptions?.internalEventExecution?.requesterSteerEligible).toBe(
+        expectedEligible ? true : undefined,
+      );
       expect(call?.ctx?.SenderIsOwner).not.toBe(true);
       if (opts.principalTurn !== undefined) {
         expect(call?.replyOptions?.sessionPrincipalTurn).toBe(opts.principalTurn);
@@ -1115,17 +1145,25 @@ describe("session event requester origin", () => {
   it("combines targets: keeps matching origin across default-account spellings and drops mismatch", async ({
     state: { env },
   }) => {
-    const capture = (origin: RequesterOrigin) =>
-      withCaller({ origin }, () => captureTarget("main", sessionKey, { env }));
+    const capture = (origin: RequesterOrigin, unattested?: true) =>
+      withCaller({ origin, unattested }, () => captureTarget("main", sessionKey, { env }));
     const defaultAlice = makeOrigin({ agentAccountId: "default" });
-    const [a1, a2, bob] = await Promise.all([
+    const [a1, a2, bob, unattested] = await Promise.all([
       capture(defaultAlice),
       capture(makeOrigin({ agentAccountId: undefined, messageThreadId: "42" })),
       capture(makeOrigin({ agentAccountId: "default", senderId: "1003" })),
+      capture(defaultAlice, true),
     ]);
     const read = (pair: [typeof a1, typeof a1]) =>
       readSessionEventTargetRequesterOrigin(combineSessionEventTargetsForHost(pair));
+    const eligible = (pair: [typeof a1, typeof a1]) =>
+      readSessionEventTargetRequesterSteerEligible(combineSessionEventTargetsForHost(pair));
     expect(read([a1, a2])).toEqual(defaultAlice);
+    expect(eligible([a1, a2])).toBe(true);
     expect(read([a1, bob])).toBeUndefined();
+    expect(eligible([a1, bob])).toBeUndefined();
+    expect(read([unattested, a1])).toEqual(defaultAlice);
+    expect(eligible([unattested, a1])).toBeUndefined();
+    expect(eligible([a1, unattested])).toBeUndefined();
   });
 });

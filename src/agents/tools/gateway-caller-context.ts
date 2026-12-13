@@ -72,6 +72,7 @@ type GatewayToolCallerIdentity = {
   sessionEventToolsAllow?: readonly string[];
   sessionEventToolsAllowSessionScoped?: true;
   sessionEventToolsAllowHostPrepared?: true;
+  sessionEventSteerEligible?: true;
   sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   sessionEventDelivery?: false;
   sessionEventModel?: ModelRef;

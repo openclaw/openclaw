@@ -352,6 +352,12 @@ export function prepareReplyToolAuthority(
   const wakeRequesterOrigin = decodedWakeOrigin?.conversationId?.trim()
     ? decodedWakeOrigin
     : undefined;
+  const wakeSteerEligible =
+    wakeRequesterOrigin &&
+    isRecord(rawInternalEventExecution) &&
+    rawInternalEventExecution.requesterSteerEligible === true
+      ? (true as const)
+      : undefined;
   const requesterPrincipalKey = resolveRequesterPrincipalKey({
     ...snapshot.run,
     messageChannel: snapshot.originatingChannel,
@@ -615,6 +621,7 @@ export function prepareReplyToolAuthority(
       channelOwner,
       inputChannel,
       wakeRequesterOrigin,
+      wakeSteerEligible,
     });
     const assertCurrent = () => {
       assertActive();

@@ -90,6 +90,7 @@ export type OpenClawCodingToolsOptions = {
   conversationToolPolicy?: GroupToolPolicyConfig;
   inputProvenance?: InputProvenance;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
+  sessionEventSteerEligible?: true;
 } & OpenClawSharedToolsOptions &
   Omit<ModelAwareToolContext, "requesterAgentIdOverride"> &
   AgentRunClientContext &

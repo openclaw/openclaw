@@ -114,33 +114,41 @@ it.skipIf(process.platform === "win32").each([
     name: "owner joins the visible wake turn in a direct chat",
     sender: "qa-operator",
     kind: "direct" as const,
-    restricted: false,
+    restriction: "none" as const,
     expectJoin: true,
   },
   {
     name: "owner joins the visible wake turn in a group",
     sender: "qa-operator",
     kind: "group" as const,
-    restricted: false,
+    restriction: "none" as const,
     expectJoin: true,
   },
   {
-    name: "participant follow-up into their own wake is never lost",
+    name: "non-owner joins their own visible wake turn",
     sender: "alice",
     kind: "group" as const,
-    restricted: false,
-    expectJoin: undefined,
+    restriction: "none" as const,
+    expectJoin: true,
   },
   {
-    name: "tool-restricted requester waits for one ordinary followup turn",
+    name: "sender-restricted requester waits for one ordinary followup turn",
     sender: "alice",
     kind: "group" as const,
-    restricted: true,
+    restriction: "sender" as const,
+    expectJoin: false,
+  },
+  {
+    name: "group-restricted owner waits for one ordinary followup turn",
+    sender: "qa-operator",
+    kind: "group" as const,
+    restriction: "group" as const,
     expectJoin: false,
   },
 ])(
   "$name",
-  async ({ sender, kind, restricted, expectJoin }) => {
+  async ({ sender, kind, restriction, expectJoin }) => {
+    const restricted = restriction !== "none";
     const state = createQaBusState();
     const transport = createQaChannelTransport(state);
     const bus = await startQaBusServer({ state });
@@ -181,7 +189,10 @@ it.skipIf(process.platform === "win32").each([
             groups: {
               [conversation.id]: {
                 requireMention: false,
-                ...(restricted ? { toolsBySender: { "id:alice": { deny: ["browser"] } } } : {}),
+                ...(restriction === "sender"
+                  ? { toolsBySender: { "id:alice": { deny: ["browser"] } } }
+                  : {}),
+                ...(restriction === "group" ? { tools: { deny: ["browser"] } } : {}),
               },
             },
           },
@@ -251,6 +262,7 @@ it.skipIf(process.platform === "win32").each([
         );
     const firstTurn = requests[0]!;
     const firstFollowup = requests.find((request) => followupIndex(request) >= 0);
+    const wakeRequest = requests.find((request) => isFirstWakeRequest(request.body.input));
     const last = requests.at(-1)!;
     const doneReplies = outbound().filter((text) => text.includes("QA-OWNER-COMPLETION-DONE"));
     const summary = {
@@ -267,19 +279,24 @@ it.skipIf(process.platform === "win32").each([
       doneReplies: doneReplies.length,
       ordinaryTools: toolNames(firstTurn).length,
       followupTools: firstFollowup ? toolNames(firstFollowup).length : null,
+      wakeTools: wakeRequest ? toolNames(wakeRequest).length : null,
+      wakeToolsMatchProducer: wakeRequest
+        ? JSON.stringify(toolNames(wakeRequest)) === JSON.stringify(toolNames(firstTurn))
+        : null,
       sameToolList: firstFollowup
         ? JSON.stringify(toolNames(firstFollowup)) === JSON.stringify(toolNames(firstTurn))
         : null,
       outbound: outbound().map((text) => text.slice(0, 60)),
     };
     await writeFile(
-      `/tmp/wake-steer-${sender}-${kind}-${restricted ? "restricted" : "open"}.json`,
-      JSON.stringify({ ...summary, sender, kind }),
+      `/tmp/wake-steer-${sender}-${kind}-${restriction}.json`,
+      JSON.stringify({ ...summary, sender, kind, restriction }),
     ).catch(() => {});
     expect(JSON.stringify(inputItems(firstTurn))).toContain("Owner completion QA check");
     expect(firstFollowup).toBeDefined();
+    expect(summary.wakeToolsMatchProducer).toBe(true);
     expect(summary.followupCopiesInFinalInput).toBe(1);
-    if (expectJoin === false || (expectJoin === undefined && summary.followupAfterWakeReply)) {
+    if (!expectJoin) {
       expect(summary.followupAfterWakeReply).toBe(true);
       expect(doneReplies).toHaveLength(2);
       expect(summary.sameToolList).toBe(true);

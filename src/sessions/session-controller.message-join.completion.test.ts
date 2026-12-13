@@ -47,6 +47,7 @@ type Case = {
   runConversationId?: string;
   thread?: number;
   ordinary?: true;
+  unattested?: true;
 };
 
 const webchatBob: Case = {
@@ -99,6 +100,17 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
   ],
   ["cron wake keeps a followup", "deferred", { wake: "cron" }],
   ["exec wake without origin keeps a followup", "deferred", { wake: "exec", omitOrigin: true }],
+  ["unattested exec wake keeps a followup", "deferred", { wake: "exec", unattested: true }],
+  [
+    "unattested exec wake with toolsAllow keeps a followup",
+    "deferred",
+    { wake: "exec", unattested: true, toolsAllow: ["read", "exec", "message"] },
+  ],
+  [
+    "collaborator cannot guide an unattested requester-bound wake",
+    "deferred",
+    { ...webchatBob, unattested: true },
+  ],
   ["other inter-session input keeps a followup", "deferred", { sourceTool: "sessions_send" }],
   ["private completion keeps a followup", "rejected", { hidden: true }],
 ])("steers a requester completion turn: %s", async (name, outcome, c) => {
@@ -156,6 +168,7 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
         ? {
             internalEventExecution: {
               requesterOrigin: origin,
+              ...(c.unattested ? {} : { requesterSteerEligible: true }),
               onStarted: () => {},
               onTerminal: () => {},
             },

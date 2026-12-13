@@ -49,6 +49,7 @@ import {
   resolveSessionPermissionExecMode,
   type PreparedSessionPermissionPolicy,
 } from "../../tool-fs-policy.js";
+import { isSessionEventSteerEligible } from "../../tool-policy-scope.js";
 import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import { listsFixedToolSet } from "../../tool-search-config.js";
@@ -321,6 +322,14 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       pluginMetadataSnapshot: attempt.preparedModelRuntime?.metadataSnapshot,
     });
   const { policy } = runtimeCapabilityProfile;
+  const sessionEventSteerEligible = isSessionEventSteerEligible({
+    disableTools: attempt.disableTools,
+    toolsAllow: attempt.toolsAllow,
+    scheduled: attempt.scheduledToolPolicy !== undefined,
+    runtimePluginToolGrant: attempt.runtimePluginToolGrant,
+    swarmCollector: attempt.swarmCollector,
+    policy,
+  });
   const computerAllowed =
     shouldConstructTools &&
     allowsConversationTool(
@@ -405,6 +414,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         prepareHostFileMutation: assertActive?.prepareSessionSourceStorageEffect,
         agentId: params.setup.sessionAgentId,
         spillOwner,
+        ...(sessionEventSteerEligible ? { sessionEventSteerEligible: true as const } : {}),
         ...buildConversationContext(),
         toolBindings: {
           ...attempt.toolBindings,

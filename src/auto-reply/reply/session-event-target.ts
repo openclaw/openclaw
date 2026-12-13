@@ -82,6 +82,7 @@ const targetScopes = resolveGlobalSingleton(
         scheduledOrigin?: true;
         producingRunModel?: ModelRef;
         requesterOrigin?: RequesterOrigin;
+        requesterSteerEligible?: true;
         runtimePolicySessionKey?: string;
         commandOwner?: {
           authority: PreparedCommandOwnerAuthority;
@@ -297,6 +298,14 @@ export async function captureSessionEventTargetForHost(
       resolveSessionEventKey(agentId, originSessionKey) === sessionKey
         ? captureRequesterOrigin({ requesterOrigin: origin })
         : undefined;
+    const requesterSteerEligible =
+      requesterOrigin &&
+      !options.producerPolicy &&
+      (inheritedOrigin
+        ? callerRun?.sessionEventRequesterSteerEligible
+        : caller?.sessionEventSteerEligible)
+        ? (true as const)
+        : undefined;
     targetScopes.set(target, {
       env,
       operatorAuthority,
@@ -304,6 +313,7 @@ export async function captureSessionEventTargetForHost(
       scheduledOrigin,
       producingRunModel,
       requesterOrigin,
+      requesterSteerEligible,
       runtimePolicySessionKey: options.runtimePolicySessionKey,
       ...(options.scheduledRequester ||
       options.operatorSource ||
@@ -568,6 +578,12 @@ export function readSessionEventTargetRequesterOrigin(
   return targetScopes.get(target)?.requesterOrigin;
 }
 
+export function readSessionEventTargetRequesterSteerEligible(
+  target: SessionEventTarget,
+): true | undefined {
+  return targetScopes.get(target)?.requesterSteerEligible;
+}
+
 export function readSessionEventTargetRuntimePolicySessionKey(
   target: SessionEventTarget,
 ): string | undefined {
@@ -688,7 +704,15 @@ export function combineSessionEventTargetsForHost(
     })
       ? firstOrigin
       : undefined;
-  targetScopes.set(combined, { ...targetScopes.get(first), requesterOrigin });
+  targetScopes.set(combined, {
+    ...targetScopes.get(first),
+    requesterOrigin,
+    requesterSteerEligible:
+      requesterOrigin &&
+      retained.every((target) => targetScopes.get(target)?.requesterSteerEligible === true)
+        ? true
+        : undefined,
+  });
   bindGatewayContextResolver(combined, getGatewayContextResolver(first));
   return combined;
 }
