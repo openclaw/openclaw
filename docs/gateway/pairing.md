@@ -139,8 +139,9 @@ operates on this state, whether through a planned downgrade or a rollback. An
 [automatic update rollback](/install/updating/rollback-and-recovery#protected-release-rollback)
 can start the previous release without an operator step. This matters for a
 personal device enrolled while the first release with this feature is in its
-update trial, when that update then fails and the release does not keep a
-rollback image of the state database. Existing shared-node pairings are
+update trial, when that update then fails. The rollback discards such an
+enrollment only when the update raised the state database's reader version;
+otherwise the enrollment stays for the previous release. Existing shared-node pairings are
 unchanged by this feature.
 </Warning>
 
