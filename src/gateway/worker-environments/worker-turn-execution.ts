@@ -131,7 +131,6 @@ export async function executeWorkerTurn(
     }
     params.assertRunCurrent();
     turn.abortSignal?.throwIfAborted();
-    // Keep credential discovery independent of the brokered publication request tool.
     readGitHubPublicationFact(placement);
 
     const startedAt = Date.now();
@@ -168,7 +167,6 @@ export async function executeWorkerTurn(
         blocked = true;
       },
     };
-    // Project the wire handshake; the receipt also carries storage-only provenance.
     const { bundleHash, openclawVersion, protocolFeatures } = bootstrapReceipt;
     const workerAdmission = protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE);
     let blockedResult: Awaited<ReturnType<typeof gateWorkerTurnInput>>;
@@ -229,8 +227,6 @@ export async function executeWorkerTurn(
         placement.environmentId,
         placement.activeOwnerEpoch,
       )) === true;
-    // The receipt identifies the installed bundle, while the reconnect-scoped
-    // declaration identifies the process supervisor actually parsing this plan.
     const {
       requesterProcessStop: supervisorSupportsRequesterProcessStop,
       toolNames: launchToolNames,
@@ -261,7 +257,6 @@ export async function executeWorkerTurn(
       model,
       placement,
       turn,
-      // Retained skill tools run in RPC callbacks outside this turn's async context.
       assertCurrent: assertSourceCurrent,
       computerAvailable: Boolean(computer),
     });
@@ -294,8 +289,6 @@ export async function executeWorkerTurn(
       ? AbortSignal.any([turn.abortSignal, authorityAbort.signal])
       : authorityAbort.signal;
     const cancel = () => authorityAbort.abort(new Error("Worker turn authority closed"));
-    // Keep exact closure wired through transfer and launch dispatch, including awaited
-    // node readiness. The workspace/tunnel lifetime alone outlives this admitted turn.
     const stopWatchingRun = registerAgentRunDelegatedAuthorityClosedHandler((closed) => {
       if (closed === authority) {
         cancel();
@@ -337,8 +330,6 @@ export async function executeWorkerTurn(
           return false;
         }
       };
-      // These turn-local inputs do not depend on tools or prompt assembly. Keep fresh
-      // resource reads and credential preparation off the end of the serial launch path.
       const identityTokenSigner = prepareAgentRuntimeIdentityTokenSigner();
       const skillResourcePreparation = prepareSkillResourceDelivery(
         turn.skillsSnapshot,
@@ -350,16 +341,13 @@ export async function executeWorkerTurn(
         turn.explicitSkillSelections,
         turn.workspaceDir,
       );
-      // Preserve the original error if another preparation fails before these are consumed.
       void identityTokenSigner.catch(() => {});
       void skillResourcePreparation.catch(() => {});
-      // Worker turns author only the personal library, never Workshop.
       const skillLibraryAuthoring = turn.skillLibraryAuthoring && {
         ...turn.skillLibraryAuthoring,
         defaultTarget: "personal" as const,
       };
       const skillLibrary = skillLibraryAuthoring && createSkillLibraryTool(skillLibraryAuthoring);
-      // Launch authority covers the tools this turn may call, not every listed definition.
       let callableToolNames: ReadonlySet<string> = new Set();
       toolRuntime = createWorkerGatewayToolRuntime({
         assertCurrent: assertToolSurfaceCurrent,
@@ -406,10 +394,8 @@ export async function executeWorkerTurn(
                     modelId: modelRef.model,
                     modelContextWindowTokens: toolPolicy.modelContextWindowTokens,
                     runtimeToolAllowlist: turn.toolsAllow,
-                    // Suppresses Workshop; the skill_library adapter replaces this tool by name.
                     skillLibraryAuthoring,
                     computerTransport: null,
-                    // Plugin tools recheck the turn's tool surface, as worker gateway tools do.
                     assertInvocationCurrent: assertToolSurfaceCurrent,
                   },
                   undefined,
@@ -422,7 +408,6 @@ export async function executeWorkerTurn(
                   await releaseConfiguredMcp();
                   return [];
                 }
-                // A session lists one tool set; the turn allowlist refuses calls instead.
                 const sessionKey = turn.sandboxSessionKey ?? placement.sessionKey;
                 const fixedListing = listsFixedToolSet(sessionKey);
                 const listedCodingTools = fixedListing
@@ -571,12 +556,9 @@ export async function executeWorkerTurn(
           contextEngineAdmission.contextEngineLogicalTurnLease.effectiveEnginePluginId,
         assertCurrent: assertActive,
       };
-      // Stale-worker recovery may retry preparation. Check compatibility before running prompt
-      // hooks, even when a later prompt restriction could remove the last matching tool.
       bindWorkerTurnPlacementToolAdmission(params, promptPreparation, runPrepared, signal);
       const promptContext = await runPrepared(() => prepareWorkerTurnPrompt(promptPreparation));
       using mcpQuestions = new DisposableStack();
-      // Prompt hooks may refuse more tools after construction; launch only what stays callable.
       const launchCallableNames = toolRuntime.filterCallableToolNames(callableToolNames);
       const { allowedToolNames, issueAuthority, bindAuthority } = await prepareWorkerLaunchTools({
         ...turnOwner,
@@ -784,8 +766,6 @@ export async function executeWorkerTurn(
         mcpQuestions.dispose();
         await handoffPending;
       }
-      // Node launches return only after the exact launch journal receipt is terminal,
-      // including any admission re-arms. Transport failures never reach this fact.
       if (environment.nodeDeviceId && environment.sshEndpoint === null) {
         params.onTerminal();
       }

@@ -360,7 +360,6 @@ describe("secret reload model-runtime publication", () => {
         agentDir: state.agentDir(),
       });
       expect(published.config).toBe(current);
-      // The canonical restore retains this now-resolved Ref, rather than the cold predecessor bytes.
       expect(current.models?.providers?.["recoverable-fixture"]?.apiKey).toBe(
         "recovered-fixture-key",
       );

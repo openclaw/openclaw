@@ -18,7 +18,6 @@ export type SlackMessageUserProfile = {
 };
 
 const SLACK_USER_PROFILE_CACHE_MAX_ENTRIES = 2048;
-// One bounded cache per account, shared by the monitor and message reads.
 const profileCaches = new Map<string, Map<string, SlackUserProfile>>();
 
 function accountCache(accountId: string): Map<string, SlackUserProfile> {
@@ -32,11 +31,9 @@ function accountCache(accountId: string): Map<string, SlackUserProfile> {
 
 type SlackUserProfileScope = { accountId: string; teamId?: string; token?: string };
 
-// A token belongs to one workspace, so the token and team together name the directory answering.
 const cacheKey = (scope: SlackUserProfileScope, userId: string) =>
   `${scope.token ? createSlackTokenCacheKey(scope.token) : "client"}\0${scope.teamId ?? ""}\0${userId}`;
 
-/** Starts an empty cache for the account, so a monitor start reads current names. */
 export function resetSlackUserProfileCache(accountId: string): void {
   profileCaches.set(accountId, new Map());
 }
@@ -48,7 +45,6 @@ export function readCachedSlackUserProfile(
   return readLruMapEntry(accountCache(scope.accountId), cacheKey(scope, userId));
 }
 
-/** Returns the cached profile or calls users.info; failures throw and are not cached. */
 export async function resolveSlackUserProfile(
   params: SlackUserProfileScope & { userId: string; client: WebClient },
 ): Promise<SlackUserProfile> {
@@ -79,7 +75,6 @@ export async function resolveSlackUserProfile(
   return entry;
 }
 
-// Slack writes a user mention as <@U…> or <@U…|label> in text and as a "user" element in blocks.
 const MENTION_PATTERN = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
 
 function blockMentions(node: unknown, ids: Set<string>) {
@@ -93,7 +88,6 @@ function blockMentions(node: unknown, ids: Set<string>) {
   }
 }
 
-/** The users a message mentions, from its text and blocks. */
 function mentionedUsers(message: { text?: string; blocks?: unknown[] }) {
   const ids = new Set<string>();
   for (const match of message.text?.matchAll(MENTION_PATTERN) ?? []) {
@@ -103,11 +97,6 @@ function mentionedUsers(message: { text?: string; blocks?: unknown[] }) {
   return ids;
 }
 
-/**
- * Adds `user_profile` names to messages and answers the names of the users they mention, by
- * user ID. Each uncached author or mentioned user is looked up once, in parallel; one whose lookup
- * fails keeps only its ID.
- */
 export async function addSlackUserProfiles<
   T extends {
     user?: string;

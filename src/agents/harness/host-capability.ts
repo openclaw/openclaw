@@ -98,15 +98,12 @@ import { openHarnessToolLoopback } from "./host-tool-loopback.js";
 import { bindHarnessTrajectory } from "./host-trajectory.js";
 import { createSessionNodeAuthorities } from "./node-execution-authority.js";
 
-/** Creates a closure-bound capability before plugin invocation. */
 export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapabilityParams) {
   const attempt = params.attempt;
   const readToolPolicyConfig = captureHostToolPolicyConfigReader(attempt);
-  // Set by host policy preparation; a plugin cannot widen continuation lifetime through options.
   let toolPolicyScope: "conversation" | "turn" | undefined;
   const prepareContinuationRetryCount = attempt.prepareContinuationRetryCount;
   const requestCustody = captureExecRequestCustody(attempt);
-  // Capture authority by value before any plugin handoff can mutate the attempt.
   const runtimePluginToolGrant = attempt.runtimePluginToolGrant
     ? Object.freeze({
         pluginId: attempt.runtimePluginToolGrant.pluginId,
@@ -123,8 +120,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
   const { sessionKey, onAgentEvent } = attempt;
-  // Capture the selected harness declaration before plugin code can mutate it.
-  // Full must not cover other commands merely because the same plugin owns them.
   const requiredNodeCommands = new Set(params.requiredNodeCommands);
   const nativeModelPolicySupported = params.nativeModelPolicySupport === "exact";
   const denyToolCalls = params.toolCalls === "deny";
@@ -151,16 +146,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       : undefined;
   let personalToolParticipants = sourceCaller?.personalToolParticipants;
   const inactiveError = (message: string) => {
-    // Gateway closure can precede the run's abort marker. Keep its captured
-    // reason without replacing an earlier user cancellation or deadline.
     throwAgentRunRestartAbortReason(
       attemptSignal?.aborted ? attemptSignal.reason : workSignal?.reason,
     );
     return new Error(message);
   };
-  // Only a Gateway captured at admission participates in host liveness.
-  // A supplied resolver that currently returns no context is a retired binding;
-  // only a genuinely absent resolver is exempt from the Gateway liveness fence.
   const boundGatewayContext = getGatewayContextResolver(attempt.admittedRunContext);
   const assertActive = bindHarnessHostSourceAuthority({
     attempt,
@@ -194,7 +184,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     }
   };
   const requester = buildHarnessHostRequester(attempt);
-  // Standalone callers and plugin config values can still supply mutable data.
   const config =
     attempt.config &&
     !(getRuntimeConfigCapture(attempt.config) && isDeeplyFrozenPlainData(attempt.config))
@@ -429,7 +418,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     nativeModelPolicySupported
       ? (model) => bindHarnessModelExecution(attempt.admittedRunContext, model, assertActive)
       : undefined;
-  // Sandboxes use their materialized snapshot paths, never host library pins.
   const skillResourceSnapshot = (options: HostToolSurfaceOptions) =>
     !requiredWorkspace &&
     !hostSandboxEnabled &&
@@ -452,12 +440,8 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       options: {
         ...effectiveOptions,
         readDelegationConfig,
-        // Availability belongs to this prepared host, not mutable plugin inputs.
         ...toolConstructionFacts,
-        // Native harnesses own creation-time listings and have no embedded prompt pin.
         githubPublicationConfigurationAware: undefined,
-        // One host owns selection and launch. A plugin's mutable config or exec
-        // overrides cannot replace the identity captured before its handoff.
         exec: { ...effectiveOptions.exec, preparedRunEnvironment },
         ...(conversationScribeToolBindings
           ? {
@@ -482,7 +466,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         assertInvocationCurrent: assertCurrent,
         prepareHostFileMutation: assertActive.prepareSessionSourceStorageEffect,
         nativeHarnessExecution: !denyToolCalls ? nativeLocalExecution : undefined,
-        // Tool creation cannot certify the harness's additional execution gates.
         unverifiedExecutionPolicy: true as const,
       },
       skillReadResources: prepareSkillReadResources(resourceSnapshot, libraryEntries),
@@ -492,8 +475,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     sourceTools: AnyAgentTool[],
     bindingOptions?: Readonly<{ cwd?: string }>,
   ) => {
-    // Only host-created core tools can seed TTS provenance. Plugin-bound tools
-    // must not replay a retained core result into this attempt's authority set.
     const tools = bindTools(sourceTools, bindingOptions, (result, toolName) => {
       observeCoreTtsToolResult(result);
       conversationScribe?.observe(

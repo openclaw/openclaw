@@ -387,7 +387,6 @@ it.each([undefined, false, true])(
     const working = child("working");
     const finished = Array.from({ length: 21 }, (_, index): GatewaySessionRow => ({
       ...child(`finished-${index}`),
-      // The continuation stays reachable even before the desktop Done group exists.
       status: index < 10 ? "failed" : "done",
       hasActiveRun: false,
       activeRunIds: [],
@@ -742,7 +741,6 @@ it.each([undefined, true])(
       ),
     );
     if (mobile) {
-      // Touch navigation need not focus its row button.
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }

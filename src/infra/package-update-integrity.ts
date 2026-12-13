@@ -18,11 +18,6 @@ import {
 import * as fileHashing from "./package-update-integrity-hasher.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "./update-run-timeouts.js";
 
-// The shared deadline bounds elapsed time. At ~200 bytes per entry, 500,000
-// entries budget ~100 MB for observations and bound directory enumeration.
-// Hashing streams bytes; 8 GiB bounds total input rather than a buffer allocation.
-// Both allow roughly 10x a ~50,000-entry / ~570 MiB installation to grow without
-// making ordinary package size a verification failure, while retaining finite caps.
 const MAX_TREE_BYTES = 8 * 1024 * 1024 * 1024;
 const MAX_TREE_ENTRIES = 500_000;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
@@ -34,7 +29,6 @@ export type PackageIntegrityFingerprint = { digest: string; identity: string; ve
 export type PackageDirectoryIdentity = Pick<PackageIntegrityFingerprint, "identity" | "version">;
 
 type EntryObservation = { fields: Map<string, string>; retained: string; reusable: boolean };
-// Observations live only as long as their in-process fingerprint; journals stay compact.
 const observations = new WeakMap<PackageIntegrityFingerprint, Map<string, EntryObservation>>();
 const fullModeDigests = new WeakMap<PackageIntegrityFingerprint, string>();
 const permissionRepairs = new WeakMap<
@@ -46,7 +40,6 @@ const settlementObservations = new WeakMap<
   Array<{ file: string; stat: BigIntStats }>
 >();
 
-/** Old receipts may have sealed npm's public modes; keep their exact digest valid. */
 export function packageIntegrityMatches(
   expected: PackageIntegrityFingerprint,
   actual: PackageIntegrityFingerprint,
@@ -63,7 +56,6 @@ export function repairPackageIntegrityPermissions(
   assertCurrent: () => void,
   onWarning: (message: string) => void,
 ): void {
-  // Windows stat permission bits do not represent POSIX group/other access.
   if (process.platform === "win32") {
     return;
   }
@@ -101,7 +93,6 @@ export function repairPackageIntegrityPermissions(
   }
 }
 
-/** Revalidate the remount proof at the synchronous durable-settlement boundary. */
 export function assertPackageIntegritySettlementUnchanged(
   fingerprint: PackageIntegrityFingerprint,
 ) {
@@ -172,7 +163,6 @@ export function packageLauncherDifferences(
   options?: { checkMode?: boolean },
 ): string[] {
   const symlink = expected.type === "symlink" && actual.type === "symlink";
-  // Symlink modes vary with umask. Exact-object mutation authority is checked separately.
   return (["type", "mode", "contents"] as const)
     .filter(
       (field) =>
@@ -192,7 +182,6 @@ export class PackageIntegrityTimeoutError extends Error {
   }
 }
 
-/** Resource exhaustion is distinct from a filesystem-integrity failure. */
 export class PackageIntegrityLimitError extends Error {
   constructor(readonly resource: "entry" | "byte") {
     super(`Package rollback verification ${resource} limit exceeded`);
@@ -248,8 +237,6 @@ function packageTreeStatMismatchError(
     );
   }
   const { fields, changes } = packageStatChanges(stat, current);
-  // Keep relative paths and primitive values locally; public reports
-  // project only closed classifications in differences.
   return new PackageIntegrityMismatchError(
     `Package rollback tree changed during verification; entry=${entry}; changes=${changes}${
       confirmed ? `; ${confirmed} changed` : ""
@@ -258,10 +245,6 @@ function packageTreeStatMismatchError(
   );
 }
 
-/**
- * Read-only, bounded observations. These do not exclude writers or seal an inode.
- * Accepted metadata-only drift is reported to `warnings` when the caller passes it.
- */
 export function createPackageIntegrityReader(
   timeoutMs = UPDATE_RUNNER_TIMEOUT_MS,
   { warnings }: { warnings?: string[] } = {},
@@ -278,8 +261,6 @@ export function createPackageIntegrityReader(
       now,
     );
     if (value === ABSOLUTE_DEADLINE_EXPIRED) {
-      // An OS read cannot always be canceled. Close late descriptors and never
-      // continue the walk after returning a timeout to the swap owner.
       if (pending && closeLate) {
         void pending
           .then(
@@ -332,8 +313,6 @@ export function createPackageIntegrityReader(
       () => fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK),
       (late) => late.close(),
     );
-    // Metadata-only drift does not invalidate the bytes read here. Every caller
-    // compares its observed stat again afterwards and confirms drifted bytes.
     const stable = (current: BigIntStats) =>
       packageStatUnchanged(stat, current) || packageStatMetadataOnlyDrift(stat, current);
     try {
@@ -344,7 +323,6 @@ export function createPackageIntegrityReader(
       const buffer = Buffer.allocUnsafe(64 * 1024);
       const size = Number(stat.size);
       let position = 0;
-      // The final stat detects growth; an extra EOF read costs one OS call per file.
       while (position < size) {
         const { bytesRead } = await read(() =>
           handle.read(buffer, 0, Math.min(buffer.length, size - position), position),
@@ -371,8 +349,6 @@ export function createPackageIntegrityReader(
     legacy = false,
     historicalDevices?: ReadonlyMap<string, string>,
   ): Promise<PackageIntegrityFingerprint> {
-    // Projection affects digest encoding only. Hashing, reuse and stability checks
-    // always use the actual current stat identity, never historical device values.
     const digestIdentity = (stat: BigIntStats) => {
       if (!historicalDevices) {
         return identity(stat);
@@ -387,7 +363,6 @@ export function createPackageIntegrityReader(
     const digest = createHash("sha256");
     const fullModeDigest = createHash("sha256");
     const observed: Array<{ file: string; stat: BigIntStats }> = [];
-    // One chmod covers every alias; a second repair would use a pre-chmod stat.
     const permissive = new Map<string, { file: string; stat: BigIntStats }>();
     const entriesObserved = new Map<string, EntryObservation>();
     const directoryChildren = new Map<string, string[]>();
@@ -402,8 +377,6 @@ export function createPackageIntegrityReader(
       reusable: boolean;
     };
     type Outcome = { entry: HashedEntry } | { error: unknown };
-    // DFS post-order: settled entries (reused files, directories, links) wait only
-    // behind earlier hashes, then drain with them.
     const pending: Array<{ entry: HashedEntry } | { outcome: Promise<Outcome> }> = [];
     const hasher = fileHashing.createPackageFileHasher(
       async (file, stat) => (await hashFile(file, stat, Number(stat.size))).digest,
@@ -449,7 +422,6 @@ export function createPackageIntegrityReader(
         outcomes.push(next);
       }
       pendingFiles -= pending.splice(0, count).filter((item) => "outcome" in item).length;
-      // Journal digests and refusal precedence follow DFS order, not IO completion order.
       for (const outcome of outcomes) {
         if ("error" in outcome) {
           throw outcome.error;
@@ -480,14 +452,9 @@ export function createPackageIntegrityReader(
         rootIdentity = identity(stat);
       }
       observed.push({ file, stat });
-      // Package contents retain npm's public read/execute modes, unlike private
-      // activation controls. Group bits also bound named POSIX ACL write grants.
       if ((stat.isFile() || stat.isDirectory()) && (stat.mode & 0o022n) !== 0n) {
         permissive.set(identity(stat), { file, stat });
       }
-      // npm's disposable hidden lockfile is a cache, not package content:
-      // https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json#hidden-lockfiles
-      // Keep the observation so a mid-scan substitution still refuses recovery.
       if (
         !legacy &&
         stat.isFile() &&
@@ -497,10 +464,6 @@ export function createPackageIntegrityReader(
       }
       const info = metadata(stat);
       const fields = new Map(Object.entries(info));
-      // npm bin repair chmods files; external hardlink removal changes nlink/ctime.
-      // Keep inode, owner permissions and hashes strict; directory clocks/size also
-      // change when npm replaces its hidden cache. Within-read checks stay strict.
-      // Symlink mode bits are not access grants and cannot be portably chmodded.
       const mode = stat.isSymbolicLink() ? stat.mode : stat.mode & ~0o077n;
       const retained = [digestIdentity(stat), String(mode), info.uid, info.gid];
       if (!stat.isDirectory()) {
@@ -512,8 +475,6 @@ export function createPackageIntegrityReader(
           originalRoot,
           path.resolve(path.dirname(path.join(originalRoot, relative)), target),
         );
-        // Reject segment/.. after a non-parent component: a symlink there can
-        // make lexical normalization disagree with filesystem traversal.
         let descended = false;
         for (const segment of target.split(/[\\/]+/)) {
           if (!segment || segment === ".") {
@@ -548,16 +509,10 @@ export function createPackageIntegrityReader(
         ) {
           fields.set("sha256", previousDigest);
           retained.push("file", previousDigest);
-          // Keep reused entries behind earlier hashes without consuming a hash slot.
           settled({ relative, fields, retained, reusable: true });
           return;
         }
         pendingFiles++;
-        // Userspace cannot set ctime, but coarse filesystem clocks can hide same-tick
-        // writes, so reuse only bytes read well after the last change; admission
-        // precedes the worker or fallback read. Like the final sweep, this observes
-        // rather than excludes writers: a store to an already dirty shared mapping
-        // need not update timestamps.
         const admittedAtNs = BigInt(Date.now()) * 1_000_000n;
         const reusable = stat.ctimeNs + SETTLED_CTIME_MARGIN_NS <= admittedAtNs;
         pending.push({
@@ -580,8 +535,6 @@ export function createPackageIntegrityReader(
       } else if (stat.isDirectory()) {
         const children = await entries(file, remainingEntries);
         directoryChildren.set(relative, children);
-        // Reserve pending siblings before descending so wide ancestor lists
-        // cannot each retain another full tree budget.
         remainingEntries -= children.length;
         for (const child of children) {
           await visit(path.join(file, child), relative ? `${relative}/${child}` : child);
@@ -597,21 +550,16 @@ export function createPackageIntegrityReader(
         await visit(root, "");
         await drainFiles();
       } catch (error) {
-        // A deadline abandons OS work; all other refusals join admitted hashes
-        // so a later walk error cannot hide an earlier DFS hash failure.
         if (!(error instanceof PackageIntegrityTimeoutError)) {
           await drainFiles();
         }
         throw error;
       }
-      // JSON parsing buffers the manifest, unlike the streamed tree hash. Bound
-      // that allocation separately, including growth after hashing.
       const version = await read(() => readPackageVersion(root, { maxBytes: MAX_MANIFEST_BYTES }));
       if (!version) {
         throw new Error("Package rollback version is unavailable");
       }
       const drifted = await sweepPackageTreeObservations(observed, {
-        // Legacy digests seal change times, so drift there cannot match its record.
         acceptMetadataDrift: !legacy,
         relative: (file) => path.relative(root, file).split(path.sep).join("/"),
         lstat: (file) => read(() => fs.lstat(file, { bigint: true })),
@@ -623,7 +571,6 @@ export function createPackageIntegrityReader(
         entries: (directory) => entries(directory),
       });
       for (const { current } of drifted) {
-        // Later owner checks (permission repair) compare the accepted stat.
         const repair = permissive.get(identity(current));
         if (repair) {
           repair.stat = current;
@@ -687,8 +634,6 @@ export function createPackageIntegrityReader(
     if (!packageStatUnchanged(stat, await read(() => fs.lstat(root, { bigint: true })))) {
       throw new Error("Package rollback link changed while reading");
     }
-    // npm owns this pointer, not the external checkout it names. A sibling
-    // rename changes ctime but must preserve the link identity and raw target.
     return { kind: "link", metadata: Object.values(metadata(stat)).slice(0, -1), target };
   }
 
@@ -718,8 +663,6 @@ export function createPackageIntegrityReader(
       : (await hashFile(file, stat, MAX_LAUNCHER_BYTES)).digest;
     const current = await read(() => fs.lstat(file, { bigint: true }));
     if (symlink && current.isSymbolicLink()) {
-      // npm can relink an equivalent bin while it is observed. Verify the raw
-      // target again without following it, including when it is dangling.
       const target = await read(() => fs.readlink(file));
       if (target !== contents) {
         throw new Error(
@@ -759,8 +702,6 @@ export function createPackageIntegrityReader(
     if (!before || !after) {
       throw new Error("Package copy verification requires the source inventory.");
     }
-    // New inodes and timestamps are expected; bytes, links, permissions and
-    // ownership must survive before the copy can become rollback custody.
     const fields = ["mode", "uid", "gid", "sha256", "target"];
     const matches =
       before.size === after.size &&

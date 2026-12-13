@@ -145,7 +145,6 @@ describe("cloud worker run ownership", () => {
             request.onDispatchReady?.();
             workerSignal = request.signal;
             launched.resolve();
-            // User cancellation retains producer custody through its final receipt.
             await (cancellation === "user"
               ? finishLaunch.promise
               : new Promise<void>((resolve) => {
@@ -531,7 +530,6 @@ describe("cloud worker run ownership", () => {
         created = owner;
         return owner;
       });
-      // Attach a rejection observer while the test controls the preparation boundary.
       const settled = attempt.then(
         () => undefined,
         (error: unknown) => error,

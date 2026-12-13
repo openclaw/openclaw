@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
   generate: vi.fn(),
 }));
 // mock-isolation: Replace external carrier HTTP and model inference. Signature
-// verification, webhook handling, call management, storage, and TwiML stay real.
+
 vi.mock("./providers/shared/guarded-json-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./providers/shared/guarded-json-api.js")>()),
   guardedJsonApiRequest: mocks.api,
@@ -123,7 +123,6 @@ async function fixture(direction: "inbound" | "outbound" = "outbound") {
     req.push(null);
     const res = new ServerResponse(req);
     const end = vi.spyOn(res, "end").mockReturnValue(res);
-    // Exercise the HTTP handler without binding a socket or sending network traffic.
     await server["handleRequest"](req, res, config.serve.path);
     return { status: res.statusCode, body: String(end.mock.calls[0]?.[0]) };
   };
@@ -178,8 +177,6 @@ it("renews silent gathers and delivers the next reply through the signed webhook
   let { redirect, action } = listening(f.updates().at(-1)!);
   const beforeSilence = f.updates().length;
   for (let i = 0; i < 2; i++) {
-    // Real silence callbacks can have identical form fields. Each returned
-    // redirect must avoid being mistaken for a replay of the previous callback.
     const response = await f.post(redirect);
     expect(response.status).toBe(200);
     const next = listening(response.body);

@@ -35,7 +35,6 @@ export function parseClawHubPluginCapabilities(
     result.recommendedPrompts = prompts.recommendedPrompts;
   }
   const ui = validatePluginUiCapabilities(summary.uiCapabilities);
-  // Older readers ignored this advisory field; invalid UI metadata must not hide the package.
   if (ui.ok && ui.capabilities !== undefined) {
     result.uiCapabilities = ui.capabilities;
   }
@@ -99,8 +98,6 @@ export function parseClawHubPluginMcpServer(
     try {
       const parsed = new URL(rawUrl);
       const host = parsed.hostname.replace(/\.$/u, "");
-      // Public manifest metadata never exposes private endpoints or credential URLs.
-      // The URL is display-only; any future network use still needs its own SSRF checks.
       if (
         rawUrl.length <= 2048 &&
         parsed.protocol === "https:" &&
@@ -116,9 +113,7 @@ export function parseClawHubPluginMcpServer(
       ) {
         url = rawUrl;
       }
-    } catch {
-      // Malformed external endpoints are withheld without hiding the server's other metadata.
-    }
+    } catch {}
     endpointRedacted = !url;
   }
   return {

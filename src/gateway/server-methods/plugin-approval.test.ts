@@ -260,14 +260,10 @@ describe("createPluginApprovalHandlers", () => {
 
     it("sanitizes title/description/detail at creation so every surface gets safe text", async () => {
       const { opts, respond, pending, id } = await startRequest({
-        // Bidi override + zero-width space: the classic reviewer-spoof pair.
         title: "Deploy‮yolped",
         description: "safe​text",
-        // Passes the protocol's 16,384 raw cap but expands past it once
-        // invisibles become \u{...} escapes — the storage cap must re-apply.
         detail: `line‪one${"‮".repeat(2_100)}`,
         severity: "warning",
-        // Metadata is interpolated into channel approval text lines.
         pluginId: "plug‮in",
         toolName: "tool​run",
         agentId: "agent‪x",
@@ -281,11 +277,8 @@ describe("createPluginApprovalHandlers", () => {
         agentId: "agent\\u{202A}x",
       });
       expect(stored?.detail?.startsWith("line\\u{202A}one")).toBe(true);
-      // Stored detail is capped like the durable presentation's copy.
       expect(Array.from(stored?.detail ?? "").length).toBeLessThanOrEqual(16_384);
       expect(stored?.detail?.endsWith("…[truncated]")).toBe(true);
-      // The live broadcast payload is built from the stored record, so it is
-      // now safe for channels/push/web without per-surface re-sanitizing.
       const requestedBroadcast = broadcastCall(opts);
       expect(requestedBroadcast.payload.request).toMatchObject({
         title: "Deploy\\u{202E}yolped",
@@ -348,8 +341,6 @@ describe("createPluginApprovalHandlers", () => {
     });
 
     it("rejects a title whose sanitized form exceeds the display limit", async () => {
-      // 20 invisibles expand to \u{202E} escapes (8 chars each = 160 > 80 cap)
-      // while the raw title passes protocol validation at 26 code points.
       const respond = await call("request", {
         title: `spoof${"‮".repeat(20)}x`,
         description: "plain description",

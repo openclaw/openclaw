@@ -12,7 +12,6 @@ const suite = createControlUiE2eSuite({ name: "Retained chat pane eviction" });
 suite.define(() => {
   it("keeps a surviving pane warm when an older conversation is evicted", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
-      // Eviction changes lexical order from [A, B, C] to [B, D, C].
       const keys = [
         "agent:main:render-actions",
         "agent:main:render-empty",

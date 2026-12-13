@@ -20,13 +20,11 @@ const LEGACY_FILE = {
 };
 const USER_FILE = { type: "user", file: "/home/test/.codex/config.toml", profile: null };
 
-// config/read shapes captured from Codex 0.164.0 with /etc/codex/managed_config.toml.
 const legacy = (features: Record<string, unknown>, originKeys: string[], name = LEGACY_FILE) => ({
   config: { features },
   origins: Object.fromEntries(originKeys.map((key) => [key, { name, version: "sha256:x" }])),
   layers: [],
 });
-// An active managed layer as config/read lists it with includeLayers.
 const managedLayer = (config: Record<string, unknown>) => ({
   name: LEGACY_FILE,
   version: "sha256:x",
@@ -34,18 +32,14 @@ const managedLayer = (config: Record<string, unknown>) => ({
   disabledReason: null,
 });
 const LEGACY_PINS = {
-  // [features] multi_agent_v2 = true reports its origin on the enabled field.
   boolean: legacy({ multi_agent_v2: true }, ["features.multi_agent_v2.enabled"]),
-  // [features.multi_agent_v2] enabled = true
   table: legacy({ multi_agent_v2: { enabled: true, tool_namespace: "x" } }, [
     "features.multi_agent_v2.enabled",
     "features.multi_agent_v2.tool_namespace",
   ]),
-  // [features] collab = true
   alias: legacy({ collab: true }, ["features.collab"]),
 };
 
-/** Feature restrictions must fail closed when managed config pins the feature on. */
 export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtures): void {
   const run = (restriction: string, configRead: unknown, requirements: unknown) => {
     const { sessionFile, workspaceDir } = fixtures.createPaths();
@@ -90,13 +84,11 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
     { restriction: "leaf", feature: "multi_agent" },
     { restriction: "leaf", feature: "multi_agent_v2" },
     { restriction: "leaf", feature: "collab" },
-    // Goal and plugin-management denies fail closed when managed policy pins Codex counterparts on.
     { restriction: "get_goal", feature: "goals" },
     { restriction: "create_goal", feature: "goals" },
     { restriction: "update_goal", feature: "goals" },
     { restriction: "plugins", feature: "tool_suggest" },
     { restriction: "plugins", feature: "recommended_plugins" },
-    // Question and web-search denies fail closed when managed policy pins Codex counterparts on.
     { restriction: "ask_user", feature: "default_mode_request_user_input" },
     { restriction: "web_search", feature: "standalone_web_search" },
     { restriction: "web_search", feature: "web_search_cached" },
@@ -111,7 +103,6 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
           featureRequirements: { [feature]: true },
         },
       );
-      // A leaf has no tools.deny entry to remove; its denial comes from the depth cap.
       const recovery =
         restriction === "leaf"
           ? "raise agents.defaults.subagents.maxSpawnDepth so this subagent is below the nesting limit"
@@ -205,7 +196,6 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
     {
       name: "tools.experimental_request_user_input.enabled in raw legacy layer",
       denied: "ask_user",
-      // Matches Codex 0.172.0 config/read where config.tools omits experimental_request_user_input.
       configRead: {
         config: { tools: { web_search: null } },
         origins: {
@@ -258,7 +248,6 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
 
   it.each([
     {
-      // Codex 0.172.0 emits built-in feature defaults (such as tool_suggest: true) with no origin.
       name: "built-in default tool_suggest without an origin",
       denied: "plugins",
       configRead: { config: { features: { tool_suggest: true } }, origins: {}, layers: [] },

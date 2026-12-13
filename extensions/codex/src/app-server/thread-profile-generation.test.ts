@@ -28,8 +28,6 @@ const origin = {
 let prepared: ReturnType<typeof prepareCodexThreadPrompt>;
 let outer: ReturnType<typeof buildAgentRuntimePlan>;
 
-// The shared setup retires plugin instances after each case. Reuse profile data
-// within a case, without retaining its live provider prompt across that boundary.
 beforeEach(() => {
   outer = buildAgentRuntimePlan({
     config: {},

@@ -1,5 +1,3 @@
-/** Gateway system.info method tests. */
-
 import os from "node:os";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -58,8 +56,6 @@ const mountedVolumeOutput = () => ({
   stderr: "",
 });
 
-// Keep every real export available: other modules in the import graph may pull
-// parse/select helpers from this module, and a partial factory would break them.
 vi.mock("../../infra/advertised-lan-host.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/advertised-lan-host.js")>()),
   resolveAdvertisedLanHostCore: mocks.resolveAdvertisedLanHostCore,
@@ -350,7 +346,6 @@ describe("system.info", () => {
       availableBytes: 1024,
     }));
     const respond = vi.fn();
-    // Unavailable native discovery exercises the state-directory fallback entry too.
     mocks.runCommandWithTimeout.mockRejectedValueOnce(new Error("unavailable"));
     for (const scopes of [["operator.read"], ["operator.read", "operator.admin"]]) {
       await requestSystemInfo(respond, {}, { connect: { scopes } });

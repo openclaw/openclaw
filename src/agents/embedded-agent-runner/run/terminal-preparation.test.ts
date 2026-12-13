@@ -570,7 +570,6 @@ describe("prepareEmbeddedRunTerminal", () => {
             { type: "toolCall" as const, id: "yield-call", name: "sessions_yield", arguments: {} },
           ],
         };
-        // A background exec that only reported "running" is not a wake source by itself.
         const attempt = attemptResult({
           terminal: { kind: "aborted", source: "yield_cleanup" },
           assistantTexts: [],

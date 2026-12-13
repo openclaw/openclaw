@@ -36,8 +36,6 @@ async function fixture(files: Record<string, string>) {
   const bin = path.join(f.home, "fixture-bin");
   await fs.mkdir(bin);
   const nodeExecutable = resolveTestNodeExecPath();
-  // Linux selects tools beside process.execPath; a symlink to host Node would select host tools.
-  // A separate copier keeps writable Node descriptors out of sibling Vitest forks.
   execFileSync(nodeExecutable, [
     "-e",
     'const fs = require("node:fs"); fs.copyFileSync(process.execPath, process.argv[1], fs.constants.COPYFILE_FICLONE)',

@@ -1,4 +1,3 @@
-// Implements initialize, tools/list, tools/call, and notification handling.
 import crypto from "node:crypto";
 import type { ContentBlock } from "@modelcontextprotocol/client";
 import { ContentBlockSchema } from "@modelcontextprotocol/core";
@@ -38,9 +37,6 @@ function stringifyMcpContent(value: unknown): string {
 
 const MCP_LOOPBACK_CONTENT_TYPES = new Set<ContentBlock["type"]>(["text", "image", "resource"]);
 
-// Tool implementations may return MCP content blocks, plain strings, or
-// arbitrary JSON. Preserve the valid block types shared by every protocol revision
-// this server advertises; newer and malformed shapes remain visible as text.
 function normalizeToolCallContent(result: unknown): ContentBlock[] {
   const content = (result as { content?: unknown })?.content;
   if (Array.isArray(content)) {
@@ -63,16 +59,13 @@ function normalizeToolCallContent(result: unknown): ContentBlock[] {
   ];
 }
 
-/** Handles one MCP loopback JSON-RPC message and returns a response or notification null. */
 export async function handleMcpJsonRpc(params: {
   message: JsonRpcRequest;
   tools: McpLoopbackTool[];
   toolSchema: McpToolSchemaEntry[];
-  /** Upstream guidance for bridged configured MCP servers, sent on initialize. */
   serverInstructions?: string;
   hookContext?: HookContext;
   signal?: AbortSignal;
-  /** Revalidate short-lived client authority immediately before side effects. */
   authorizeToolCall?: () => boolean;
   onToolCallResult?: (
     call: {
@@ -89,8 +82,6 @@ export async function handleMcpJsonRpc(params: {
   switch (method) {
     case "initialize": {
       const clientVersion = (methodParams?.protocolVersion as string) ?? "";
-      // Prefer the client-requested protocol when supported, otherwise fall
-      // back to the newest/first supported version advertised by this server.
       const negotiated =
         MCP_LOOPBACK_SUPPORTED_PROTOCOL_VERSIONS.find((version) => version === clientVersion) ??
         MCP_LOOPBACK_SUPPORTED_PROTOCOL_VERSIONS[0];
@@ -112,9 +103,6 @@ export async function handleMcpJsonRpc(params: {
     case "tools/call": {
       const requestedToolName =
         typeof methodParams?.name === "string" ? methodParams.name.trim() : "";
-      // "cron" is a permanently accepted inbound alias for the scheduler tool
-      // (owner decision, RFC 0026; same contract as bash -> exec). Resolve it to
-      // the published canonical tool without re-advertising it in tools/list.
       const toolName =
         !params.toolSchema.some((tool) => tool.name === requestedToolName) &&
         isAutomationsToolName(requestedToolName)
@@ -205,9 +193,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
         args: executedToolArgs,
         ...outcome,
       });
-    } catch {
-      // Observability callbacks must never alter the tool result returned to the MCP client.
-    }
+    } catch {}
   };
   try {
     if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
@@ -227,9 +213,6 @@ export async function executeMcpLoopbackToolCall<T>(params: {
         })
       : toolArgs;
     executedToolArgs = preparedToolArgs as Record<string, unknown>;
-    // Gateway before-tool hooks still run for loopback MCP calls so policy
-    // and audit behavior matches native tool calls from normal chat runs.
-    // Preserve prepared params so exec can restore private workdir/env state after hooks.
     const hookResult = await runBeforeToolCallHook({
       toolName,
       params: preparedToolArgs,
@@ -256,9 +239,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     executedToolArgs = finalizedToolArgs as Record<string, unknown>;
     try {
       params.onToolCallPrepared?.({ toolName, args: executedToolArgs });
-    } catch {
-      // Observability callbacks must never alter the tool result returned to the MCP client.
-    }
+    } catch {}
     if (params.validateFinalArgs) {
       await params.validateFinalArgs(executedToolArgs);
     }
@@ -300,8 +281,6 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     );
     return { value: params.present(result, failureKind !== undefined) };
   } catch (error) {
-    // A disconnected request does not identify the enclosing run outcome,
-    // but its payload may prove partial delivery and prevent a duplicate send.
     const message = formatToolExecutionErrorMessage(error, "tool execution failed");
     reportToolCallResult(
       {

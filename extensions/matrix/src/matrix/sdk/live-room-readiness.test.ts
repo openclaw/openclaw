@@ -55,7 +55,6 @@ vi.mock("matrix-js-sdk/lib/matrix.js", async (importOriginal) => {
       const client = actual.createClient(...args);
       fixture.sdk = client;
       vi.spyOn(client, "initRustCrypto").mockImplementation(fixture.init);
-      // Mock only readiness; uploads retain the real SDK transport.
       vi.mocked(vi.spyOn(client, "getCrypto"), { partial: true }).mockReturnValue({
         isEncryptionEnabledInRoom: fixture.probe,
       });

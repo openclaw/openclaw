@@ -1,4 +1,3 @@
-/** Tests credential validation during cross-agent OAuth settlement. */
 import { describe, expect, it, vi } from "vitest";
 import { resolveOpenAICodexAuthIdentity } from "../../plugin-sdk/provider-openai-chatgpt-auth.js";
 import {

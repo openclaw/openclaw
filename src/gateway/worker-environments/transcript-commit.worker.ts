@@ -55,7 +55,6 @@ export type WorkerTranscriptCustody = {
   relocation?: string;
 };
 
-/** The canonical agent actor owns the connection and writer admission. */
 export function bindSqliteWorkerBackend(
   _input: undefined,
   context: SqliteWorkerDatabaseContext,
