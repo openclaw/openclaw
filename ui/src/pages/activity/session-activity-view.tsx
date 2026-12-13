@@ -135,9 +135,13 @@ function DaySessions(props: {
   );
 }
 
-function renderActivityLoading() {
+function renderActivityLoading(scrollOffset = 0) {
   return (
-    <section class="activity-feed__loading" aria-busy="true">
+    <section
+      class="activity-feed__loading"
+      aria-busy="true"
+      style={{ "min-height": scrollOffset > 0 ? `calc(100dvh + ${scrollOffset}px)` : undefined }}
+    >
       <span class="sr-only" role="status">
         {t("common.loading")}
       </span>
@@ -183,16 +187,18 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   const [readingScope, setReadingScope] = createSignal<string>();
   let main!: HTMLDivElement;
   let page: Element | null;
-  const away = () => main.scrollTop > 1 || (page?.scrollTop ?? 0) > 1;
+  let readingOffset = 0;
+  const scrollOffset = () => Math.max(main.scrollTop, page?.scrollTop ?? 0);
   const settle = createTimeout(() => {
-    if (!away()) {
+    if (scrollOffset() <= 1) {
       setReadingScope(undefined);
     }
   }, 180);
   onSettled(() => {
     page = main.closest("main.content");
     const scroll = () => {
-      if (away()) {
+      readingOffset = scrollOffset();
+      if (readingOffset > 1) {
         settle.cancel();
         setReadingScope(scope());
       } else {
@@ -321,12 +327,13 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       </Errored>
     </Loading>
   );
+  const loadingRows = () => renderActivityLoading(props.filters.personId ? readingOffset : 0);
   const loadingRegion = () => (
     <Errored fallback={() => null}>
-      <Loading on={request()} fallback={!props.result ? renderActivityLoading() : undefined}>
+      <Loading on={request()} fallback={!props.result ? loadingRows() : undefined}>
         {
           (latest(read),
-          (props.loading || isPending(read)) && !props.result ? renderActivityLoading() : undefined)
+          (props.loading || isPending(read)) && !props.result ? loadingRows() : undefined)
         }
       </Loading>
     </Errored>
@@ -424,7 +431,6 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
             </a>
           </nav>
         </Show>
-        {loadingRegion()}
         <Show when={props.filters.personId && !identity()}>
           <div class="activity-feed__feedback activity-profile__feedback">{feedbackRegion()}</div>
         </Show>
@@ -464,6 +470,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
             )}
           </Show>
         </Show>
+        {loadingRegion()}
         {props.result && (!props.filters.personId || identity()) ? sessionList() : undefined}
       </div>
     </div>
