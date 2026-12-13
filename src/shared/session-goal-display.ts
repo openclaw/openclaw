@@ -56,7 +56,6 @@ export function formatGoalSummary(goal: SessionGoal): string {
   return usage ? `${status} (${usage})` : status;
 }
 
-/** Wall-clock time spent on the goal; frozen at the status timestamp once not active. */
 export function goalElapsedMs(goal: SessionGoal, now: number): number {
   const stoppedAt =
     goal.status === "active" ? now : (goal[GOAL_STOP_TIMESTAMPS[goal.status]] ?? goal.updatedAt);

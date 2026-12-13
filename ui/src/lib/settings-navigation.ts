@@ -105,7 +105,6 @@ function normalizeSettingsSearchText(value: string): string {
   return foldSearchCase(normalizeLowercaseStringOrEmpty(value)).normalize("NFC");
 }
 
-/** Lower ranks first: exact title, title prefix, title match, then no title match. */
 export function settingsSearchTitleRank(titles: readonly string[], query: string): number {
   const normalizedQuery = normalizeSettingsSearchText(query);
   const candidates = titles.map(normalizeSettingsSearchText);
@@ -115,17 +114,16 @@ export function settingsSearchTitleRank(titles: readonly string[], query: string
   if (candidates.some((title) => title.startsWith(normalizedQuery))) {
     return 1;
   }
-  return titles.some((title) => settingsSearchTextMatches(title, query)) ? 2 : 3;
+  return candidates.some((title) => matchesNormalizedText(title, normalizedQuery)) ? 2 : 3;
 }
 
-export function settingsSearchTextMatches(value: string, query: string): boolean {
-  const candidate = normalizeSettingsSearchText(value);
+export function createSettingsSearchTextMatcher(query: string): (value: string) => boolean {
   const normalizedQuery = normalizeSettingsSearchText(query);
-  if (!normalizedQuery) {
-    return false;
-  }
-  if (normalizedQuery.length > 2) {
-    return candidate.includes(normalizedQuery);
-  }
-  return settingsSearchHasWordPrefix(candidate, normalizedQuery);
+  return (value) => matchesNormalizedText(normalizeSettingsSearchText(value), normalizedQuery);
+}
+
+function matchesNormalizedText(candidate: string, query: string): boolean {
+  return query.length > 2
+    ? candidate.includes(query)
+    : Boolean(query) && settingsSearchHasWordPrefix(candidate, query);
 }

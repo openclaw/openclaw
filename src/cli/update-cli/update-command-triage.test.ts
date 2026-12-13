@@ -42,7 +42,6 @@ const failedUpdate = resultFixture(undefined, {
 async function createInstalledTriage(rejectRepair = false) {
   const root = await fs.realpath(tempDirs.make("openclaw-update-triage-"));
   await fs.mkdir(path.join(root, "dist"));
-  // The real child consumes the failure export and environment after the caller unwinds.
   await fs.writeFile(
     path.join(root, "dist", "index.js"),
     `

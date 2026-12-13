@@ -21,7 +21,6 @@ export const streamSimpleGoogleVertex = streams.streamSimple;
 
 function createClient(model: Model<"google-vertex">, options?: GoogleVertexOptions): GoogleGenAI {
   const apiKey = resolveApiKey(options);
-  // Authentication is resolved before construction; the SDK also retains the host fetch policy.
   const credentials = apiKey
     ? { apiKey: getAiTransportHost().resolveSecretSentinel(apiKey) }
     : { project: resolveProject(options), location: resolveLocation(options) };

@@ -147,6 +147,13 @@ export function buildAssignableAgentPickerOptions(
   const hasCurrent = currentId
     ? configuredAgents.some((agent) => agent.id === currentId) || currentIsSystem
     : true;
+  const agentsById = new Map<string, WorkboardAgentRow>();
+  for (const agent of agentsList?.agents ?? []) {
+    const id = agent.id;
+    if (!agentsById.has(id)) {
+      agentsById.set(id, agent);
+    }
+  }
   return [
     {
       id: "",
@@ -172,7 +179,7 @@ export function buildAssignableAgentPickerOptions(
         ]),
   ].map((option) => {
     const effectiveId = option.id || defaultAgentId;
-    const agent = agentsList?.agents.find((entry) => entry.id === effectiveId);
+    const agent = agentsById.get(effectiveId);
     return {
       value: option.id,
       label: agentDisplayName(agent, option.id ? option.label : defaultAgentId || option.label),

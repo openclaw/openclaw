@@ -53,7 +53,6 @@ export type TranscriptReportWorkerTarget = {
   >;
 };
 
-/** Domain binding borrows the existing SQLite broker's canonical writer. */
 export function bindSqliteWorkerBackend(
   target: TranscriptReportWorkerTarget,
   context: {

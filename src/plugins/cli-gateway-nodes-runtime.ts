@@ -9,8 +9,6 @@ import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "./runtime/types.js";
 
-// Help builds plugin CLI registrations but never calls runtime.nodes. Keep the
-// live Gateway/TLS graph behind the first node RPC so one-shot help stays inert.
 const gatewayCallModuleLoader = createLazyImportLoader(() => import("../gateway/call.js"));
 
 export const pluginCliGatewayNodesRuntime: PluginRuntime["nodes"] = {

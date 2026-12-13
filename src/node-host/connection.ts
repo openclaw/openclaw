@@ -1,4 +1,3 @@
-/** Connection-scoped publication shared by the CLI and native app node transports. */
 import { isDeepStrictEqual } from "node:util";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/schema/frames.js";
 import {
@@ -131,12 +130,10 @@ export function startNodeHostConnection({
     const connectionClient = publicationClient;
     let failureLogged = false;
     const publish = async () => {
-      // A queued timer or late rejection must never act for a replacement connection.
       if (generation !== gatewayConnectionGeneration || !gatewayHelloReceived) {
         return;
       }
       try {
-        // payloadJSON keeps the native bridge's fire-and-forget node-event frame usable.
         const params = buildNodeEventParams(NODE_HOST_STATS_EVENT, sampleNodeHostStats());
         await connectionClient.request("node.event", params);
       } catch (error) {
@@ -235,9 +232,6 @@ export function startNodeHostConnection({
                 state.pendingParams = undefined;
               }
             } else {
-              // A timeout or transport failure can occur after the Gateway applied
-              // the update. Forget the acknowledged baseline so the next desired
-              // value is never skipped against an uncertain remote state.
               state.publishedParams = undefined;
               if (!state.pendingParams || isDeepStrictEqual(state.pendingParams, nextParams)) {
                 state.pendingParams = nextParams;
@@ -412,7 +406,6 @@ export function startNodeHostConnection({
     writeStderrLine(`node host worker hosting disabled: ${redactSensitiveText(reason)}`);
     publishRunnerInventory();
   };
-  // Preparation failures have no supervisor left to report them. Emit once before hello.
   if (prepared.workerHostingDisabledReason) {
     onWorkerHostingDisabled(prepared.workerHostingDisabledReason);
   }
@@ -440,7 +433,6 @@ export function startNodeHostConnection({
       if (!gatewayHelloReceived) {
         return;
       }
-      // Retained processes outlive invocation routes; the current connection owns publication.
       const generation = gatewayConnectionGeneration;
       void publicationClient
         .request("node.event", buildNodeEventParams("worker.processes.changed", binding))
@@ -468,8 +460,6 @@ export function startNodeHostConnection({
       if (previous?.retryTimer) {
         clearTimeout(previous.retryTimer);
       }
-      // Approval retires the Gateway's declaration without replacing this transport.
-      // Retire its acknowledgment too, including requests still settling in flight.
       optionalPublicationStates.delete(NODE_RUNNER_INVENTORY_UPDATE_METHOD);
       publishRunnerInventory();
     },

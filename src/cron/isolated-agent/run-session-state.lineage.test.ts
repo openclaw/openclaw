@@ -97,7 +97,6 @@ it("stamps the occurrence's parent only through cron run preparation", async () 
   await continuation.recordScheduledMemoryParent(parent);
   expect(load()?.scheduledMemoryParent).toEqual(parent);
 
-  // Plugin session writes can neither forge nor replace the receipt.
   const forged: Partial<SessionEntry> = Object.assign(
     { label: "forged" },
     { scheduledMemoryParent: { ...parent, sessionId: "x" } },
@@ -114,7 +113,6 @@ it("stamps the occurrence's parent only through cron run preparation", async () 
   expect(load("agent:main:dashboard:forged")).toMatchObject({ label: "forged" });
   expect(load("agent:main:dashboard:forged")?.scheduledMemoryParent).toBeUndefined();
 
-  // A retried attempt whose occurrence has no parent clears the earlier receipt.
   await continuation.recordScheduledMemoryParent(undefined);
   expect(load()?.scheduledMemoryParent).toBeUndefined();
   await continuation.recordScheduledMemoryParent(parent);

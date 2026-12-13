@@ -196,8 +196,6 @@ export function registerMaintenanceCommands(
           opts.json === true,
         );
       }
-      // Each handler completes one operation. Reject competing requests before
-      // importing a handler so its precedence cannot silently discard another.
       const requestedOperationCount = [
         opts.lint === true,
         opts.postUpgrade === true,
@@ -310,7 +308,6 @@ export function registerMaintenanceCommands(
           exitCliAfterOutput(defaultRuntime, 0);
         });
       } catch (error) {
-        // Completed reports retain their status and the shared output-drain lifecycle.
         if (error instanceof ExitError || (!lintMode && !opts.json)) {
           throw error;
         }
@@ -342,7 +339,6 @@ export function registerMaintenanceCommands(
     )
     .option("--update-result <path>", "Include update-failure diagnostics from this JSON artifact")
     .action(async (opts) => {
-      // Triage runs Doctor's inspections; a closed terminal must still remove their copies.
       if (hasCliProcessScope()) {
         installCliDoctorSignalExitHandlers();
       }

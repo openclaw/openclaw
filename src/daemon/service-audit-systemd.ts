@@ -89,8 +89,6 @@ function parseSystemdUnit(directives: UnitDirective[]) {
   let delegate: string | undefined;
   let delegateSubgroup: string | undefined;
   let stopTimeoutMs = SYSTEMD_DEFAULT_STOP_TIMEOUT_MS;
-  // Parse only unit keys relevant to service resilience; this is not a full
-  // systemd parser. Stop timeout directives belong only to [Service].
   for (const { section, key, value } of directives) {
     if (key === "TimeoutStopSec" && section === "[Service]") {
       const parsed = parseSystemdTimeSpanMs(value);
@@ -172,7 +170,6 @@ export async function auditSystemdUnit(
           definitions.set(file, readUnitDirectives(await fs.readFile(file, "utf8")));
         }
       }
-      // Values emitted by stable releases; other explicit values are not attributed to an upgrade.
       const released: Record<string, readonly string[]> = {
         "Unit.StartLimitBurst": ["5"],
         "Unit.StartLimitIntervalSec": ["60"],
@@ -269,7 +266,6 @@ export async function auditSystemdUnit(
                       sourcePath !== unitPath
                         ? "Operator drop-in overrides installer policy."
                         : "The installer would replace a custom directive in the managed unit.",
-                    // Ignored application metadata still belongs to the operator during rewrites.
                     message:
                       SYSTEMD_DIRECTIVES.has(key) || /(?:^|\.)X-/.test(key)
                         ? `Custom systemd ${key}; not changed.`
@@ -287,10 +283,6 @@ export async function auditSystemdUnit(
     }
   }
 
-  // The manager owns merged drop-ins and dependency links. Fall back wholesale
-  // to the base unit only when its bounded effective-state query fails.
-  // `systemctl show` still exits 0 for masked and not-found units, with empty
-  // After/Wants and RestartUSec=100ms defaults. Those are not loaded settings.
   const manager = await withServiceInspectionBudget(() =>
     execSystemctlUser(
       env,
@@ -339,8 +331,6 @@ export async function auditSystemdUnit(
       entries &&
       parsed.delegateSubgroup === undefined &&
       parseSystemdUnit(directives).delegateSubgroup === "gateway";
-    // The user manager can enable controllers in its own slices on demand, but
-    // a Gateway drop-in cannot request controllers the manager itself lacks.
     const upstream =
       missing.length && userManager ? await missingExecControllers(userManager, missing) : [];
     const advice = [];
@@ -382,8 +372,6 @@ export async function auditSystemdUnit(
       `${unitPath}: ${parsed.stopTimeoutMs / 1_000}s (${entries ? "systemd manager" : "base unit; manager unavailable"})`,
     );
   }
-  // Host shutdown stops the enclosing user manager under its own timeout.
-  // Inspect only the Gateway's actual cgroup; unavailable host state is best effort.
   if (managerUnit) {
     const host = await withServiceInspectionBudget(() =>
       execSystemctl(

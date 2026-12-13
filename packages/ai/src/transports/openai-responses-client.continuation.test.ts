@@ -131,7 +131,6 @@ function sdkCompletion(responseId: string, content: string): SdkResponse {
   return sdkEvents(completedEvent(responseId, content));
 }
 
-/** A completion without url_citation, for tool-flow tests whose replies cite nothing. */
 function sdkUncitedCompletion(responseId: string, content: string): SdkResponse {
   const event = completedEvent(responseId, content);
   for (const item of event.response.output) {
@@ -582,8 +581,21 @@ describe("native OpenAI Responses SSE continuation", () => {
   it.each([true, false])("links settled Persistent turns only when stored: %s", async (stored) => {
     const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
     const first = completedEvent("resp_done", "finished");
+    const deadline = {
+      type: "reasoning_deadline",
+      id: "rd_first",
+      deadline: "2026-12-12T12:00:00Z",
+      reason: "activated",
+    };
     sseState.outcomes.push(
-      sdkEvents({ ...first, response: { ...first.response, store: stored } }),
+      sdkEvents(outputItem("done", deadline, 0), {
+        ...first,
+        response: {
+          ...first.response,
+          store: stored,
+          output: [deadline, ...first.response.output],
+        },
+      }),
       sdkUncitedCompletion("resp_next", "next"),
     );
     const messages: Context["messages"] = [userMessage("start", 1)];
@@ -612,7 +624,12 @@ describe("native OpenAI Responses SSE continuation", () => {
       expect(sseState.requests[1]?.input).toHaveLength(1);
     } else {
       expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
-      expect(sseState.requests[1]?.input).toHaveLength(3);
+      expect(sseState.requests[1]?.input).toMatchObject([
+        { role: "user" },
+        deadline,
+        { role: "assistant" },
+        { role: "user" },
+      ]);
     }
   });
 
@@ -877,7 +894,6 @@ describe("native OpenAI Responses SSE continuation", () => {
     const tools = [functionTool("lookup")];
     const messages: Context["messages"] = [userMessage("first question", 1)];
     const first = await run({ messages, tools }, { onPayload }, astra);
-    // Sources reach the visible reply; the server keeps only the provider prose.
     expect(first.content).toContainEqual(
       expect.objectContaining({
         type: "text",
@@ -1044,7 +1060,6 @@ describe("native OpenAI Responses SSE continuation", () => {
     await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
     const manager = SessionManager.open(scope, dir);
     for (const message of messages) {
-      // This append traverses the production transcript redactor and SQLite store.
       manager.appendMessage(message);
     }
     cleanupSessionResources();
@@ -1203,7 +1218,6 @@ describe("native OpenAI Responses SSE continuation", () => {
       }),
       sdkUncitedCompletion("resp_final", "used lookup result"),
     );
-    // plugins is synchronous but cannot collect async results (cron surfaces lack sessions_yield).
     const agent = new Agent({
       initialState: {
         model: astra,

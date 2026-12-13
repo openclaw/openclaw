@@ -329,7 +329,7 @@ async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, 
   }
   const captured = intent ?? currentChatAbortIntent(state, client);
   // Session cancellation still answers to the run that owned the Stop action.
-  const target = scope ? currentChatAbortIntent(state, client, scope) : captured;
+  const target = scope ? { ...captured, runId: null } : captured;
   const result = await requestChatAbort(client, { ...target, userInitiated: true });
   return settleChatAbortResponse(state, captured, result);
 }

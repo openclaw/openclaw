@@ -14,7 +14,6 @@ import {
 
 type GatewayCloseFn = GatewayServer["close"];
 
-/** Register against collection-time mocks, never a reset registry module instance. */
 export function registerGatewayLogSettlementTests({
   closeLogTempDirs,
   gatewayLog,

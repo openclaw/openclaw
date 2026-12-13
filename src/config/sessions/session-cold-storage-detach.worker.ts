@@ -1,4 +1,3 @@
-import { statSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { requireDirectorySync, syncDirectorySync } from "../../infra/directory-durability.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
@@ -19,17 +18,13 @@ import {
 import {
   decodeSessionColdRecords,
   resolveSessionColdArchivePath,
+  sessionColdFileRevision,
   verifyPublishedSessionColdArchive,
 } from "./session-cold-storage-codec.js";
 import { prepareArchivedSessionDetachment } from "./session-cold-storage-detach-prepare.worker.js";
 import { detachedSessionManifestName } from "./session-cold-storage-detached-manifest.js";
 import type { SessionDetachmentCandidate } from "./session-cold-storage-selection.js";
 import type { SessionEntry } from "./types.js";
-
-function fileRevision(path: string): string {
-  const { dev, ino, mtimeNs, ctimeNs, size } = statSync(path, { bigint: true });
-  return `${dev}:${ino}:${mtimeNs}:${ctimeNs}:${size}`;
-}
 
 export function prepareColdDetachmentInWorker(
   options: OpenClawAgentDatabaseOptions & { path: string },
@@ -58,9 +53,9 @@ export function prepareColdDetachmentInWorker(
           },
           (archiveName, verify) => {
             const filename = resolveSessionColdArchivePath(options.path, archiveName);
-            const revision = fileRevision(filename);
+            const revision = sessionColdFileRevision(filename);
             const result = verify();
-            if (fileRevision(filename) !== revision) {
+            if (sessionColdFileRevision(filename) !== revision) {
               throw new Error("Cold transcript archive changed during detachment preparation");
             }
             fileRevisions.set(filename, revision);
@@ -97,7 +92,7 @@ export function detachArchivedSessionInTransaction(
     }
   }
   for (const [filename, revision] of prepared.fileRevisions) {
-    if (fileRevision(filename) !== revision) {
+    if (sessionColdFileRevision(filename) !== revision) {
       authorize();
       return false;
     }

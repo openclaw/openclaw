@@ -81,7 +81,6 @@ it.each(["matching", "conflicting", "malformed", "pending-plugin"] as const)(
     for (const dir of [store.sessionDir, siblingDir]) {
       fs.writeFileSync(path.join(dir, "new-session.jsonl"), jsonl(...newEvents));
     }
-    // Observe the real session gate without running unrelated plugin discovery and hooks.
     using laterRepair = vi
       .spyOn(pluginDoctor, "runPostSessionPluginDoctorStateRepairs")
       .mockResolvedValue({ changes: [], warnings: [] });

@@ -3,10 +3,9 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 import { createChangeListeners } from "../../../shared/listeners.js";
 import { monotonicNow } from "../../../shared/monotonic-time.js";
 import { observeAgentRunApprovalWait } from "../../agent-run-approval-wait.js";
-import { readToolTurnHandoff } from "../../agent-tools.abort.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { log } from "../logger.js";
-import { SESSIONS_YIELD_ABORT_REASON } from "./attempt-sessions-yield.js";
+import { isAcceptedTurnHandoff } from "./attempt-sessions-yield.js";
 import {
   resolveRunTimeoutDuringCompaction,
   shouldFlagCompactionTimeout,
@@ -53,10 +52,7 @@ export function prepareEmbeddedAttemptTimeout(input: {
   const deadlineChanged = createChangeListeners();
   const approvalWait = observeAgentRunApprovalWait(attempt);
   const oneShotStop = attempt.oneShotCliRun ? new AbortController() : undefined;
-  const isYieldHandoff = () =>
-    oneShotStop &&
-    (runAbortSignal.reason === SESSIONS_YIELD_ABORT_REASON ||
-      readToolTurnHandoff(runAbortSignal.reason) !== undefined);
+  const isYieldHandoff = () => oneShotStop && isAcceptedTurnHandoff(runAbortSignal.reason);
   const onRunAbort = () => {
     if (isYieldHandoff()) {
       return;

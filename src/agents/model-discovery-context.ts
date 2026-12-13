@@ -1,8 +1,3 @@
-/**
- * Shared context resolvers for model discovery.
- * Keeps callers from reaching into runtime config or plugin metadata snapshot
- * plumbing directly.
- */
 import { readRuntimeConfig as getRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -21,15 +16,9 @@ export function resolveModelWorkspaceDir(
   if (explicitWorkspaceDir !== undefined || !cfg) {
     return explicitWorkspaceDir;
   }
-  // The caller may already own an authorized agent; reuse it instead of
-  // re-resolving a default, which throws on multi-agent configs.
   return resolveAgentWorkspaceDir(cfg, agentId ?? resolveDefaultAgentId(cfg));
 }
 
-/**
- * Explicit snapshots win for tests and prepared runtimes. Otherwise we prefer
- * the current process snapshot, then fall back to resolving from config/env.
- */
 export function resolveModelPluginMetadataSnapshot(params: {
   allowWorkspaceScopedCurrent?: boolean;
   config?: OpenClawConfig;
@@ -48,15 +37,12 @@ export function resolveModelPluginMetadataSnapshot(params: {
         env,
         ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
       });
-      // An admitted runtime already owns discovery; mutable snapshots still need config checks.
       if (current && isCurrentPluginMetadataSnapshotRuntimeGeneration(current)) {
         return current;
       }
     }
     const config = params.config ?? getRuntimeConfig();
     return (
-      // Current snapshots are already lifecycle-owned; discovery should reuse
-      // them before doing config/env-based resolution.
       getCurrentPluginMetadataSnapshot({
         allowWorkspaceScopedSnapshot: true,
         env,
@@ -73,8 +59,6 @@ export function resolveModelPluginMetadataSnapshot(params: {
       })
     );
   } catch {
-    // Discovery is best-effort here; callers can continue with core/static
-    // models when plugin metadata is not available.
     return undefined;
   }
 }

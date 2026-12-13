@@ -83,7 +83,6 @@ it.each([...producers, "native bootstrap"] as const)(
           database.close();
         }
       } else if (creation !== "gateway") {
-        // Setup must complete its own profile, even before the first Gateway start.
         expect(readDaemonRuntimePinMigrationPending(state.env)).toBe(false);
       }
       const ready = await runStartupConfigPreflight({ gateway: true, observe: false });
