@@ -25,7 +25,6 @@ function bindingMatchKey(match: AgentRouteBinding["match"]) {
 
 function bindingMatchIdentityKey(match: AgentRouteBinding["match"]) {
   const roles = Array.isArray(match.roles) ? normalizeSortedUniqueStringEntries(match.roles) : [];
-  // Match runtime routing's trim/lowercase identity without expanding chat aliases.
   return JSON.stringify([
     normalizeLowercaseStringOrEmpty(match.channel),
     match.peer?.kind ?? "",
@@ -236,8 +235,6 @@ export function parseBindingSpecs(params: {
     if (!trimmed) {
       continue;
     }
-    // Bind specs are exactly <channel> or <channel>:<account>; extra colon
-    // segments would silently change the requested account if truncated.
     const [channelRaw, accountRaw, ...extraSegments] = trimmed.split(":");
     if (extraSegments.length > 0) {
       errors.push(
@@ -249,7 +246,6 @@ export function parseBindingSpecs(params: {
     if (!channel) {
       const normalized = normalizeOptionalString(channelRaw)?.toLowerCase();
       if (normalized) {
-        // One parse owns the inventory; blank, extra-colon, and bundled specs never need it.
         manifestChannelIds ??= new Set(
           listPluginContributionIds({
             contribution: "channels",

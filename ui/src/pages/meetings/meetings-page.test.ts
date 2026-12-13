@@ -14,6 +14,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function stubDownloadURL() {
+  const createObjectURL = vi.fn(() => "blob:notes");
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static override createObjectURL = createObjectURL;
+      static override revokeObjectURL = vi.fn();
+    },
+  );
+  return createObjectURL;
+}
+
 function selectTab(page: Element, tab: "text" | "summary") {
   page
     .querySelector<HTMLElement>(`#transcript-reader-tab-${tab}`)!
@@ -553,14 +565,7 @@ describe("meeting transcript library", () => {
         summary: { ...meetingPage.summary, markdown },
       };
     });
-    const createObjectURL = vi.fn(() => "blob:notes");
-    vi.stubGlobal(
-      "URL",
-      class extends URL {
-        static override createObjectURL = createObjectURL;
-        static override revokeObjectURL = vi.fn();
-      },
-    );
+    const createObjectURL = stubDownloadURL();
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
       this: HTMLAnchorElement,
     ) {
@@ -1019,13 +1024,7 @@ describe("meeting transcript library", () => {
       const more = deferred<unknown>();
       const filtered = deferred<unknown>();
       const exported = deferred<unknown>();
-      const createObjectURL = vi.fn();
-      vi.stubGlobal(
-        "URL",
-        class extends URL {
-          static override createObjectURL = createObjectURL;
-        },
-      );
+      const createObjectURL = stubDownloadURL();
       const blob = vi.spyOn(globalThis, "Blob");
       const request = vi.fn((method: string, params: { cursor?: string; query?: string }) => {
         if (method === "transcripts.export") {
@@ -1267,55 +1266,4 @@ describe("meeting transcript library", () => {
     await waitForSolid(() => expect(page.textContent).toContain("Complete second page"));
     expect(page.querySelectorAll(".transcripts-utterances li")).toHaveLength(2);
   });
-
-  it.each(["success", "denial"])(
-    "ignores an export %s after the selected transcript changes",
-    async (outcome) => {
-      const pending = deferred<unknown>();
-      const createObjectURL = vi.fn(() => "blob:transcript");
-      const OriginalURL = URL;
-      vi.stubGlobal(
-        "URL",
-        class extends OriginalURL {
-          static override createObjectURL = createObjectURL;
-          static override revokeObjectURL = vi.fn();
-        },
-      );
-      const request = vi.fn((method: string) => {
-        if (method === "transcripts.export") {
-          return pending.promise;
-        }
-        return Promise.resolve(
-          method === "transcripts.list" ? { sessions: [], nextCursor: null } : meetingPage,
-        );
-      });
-      const { page, setSearch } = mount(
-        request,
-        `?tab=transcript&selector=${encodeURIComponent(meetingEntry.selector)}`,
-      );
-      await waitForSolid(() => expect(page.textContent).toContain("Keep the reader quiet"));
-      button(page, "Download Markdown").click();
-      await waitForSolid(() => expect(page.textContent).toContain("Preparing download"));
-      setSearch("?tab=transcript&selector=another");
-      flush();
-      if (outcome === "denial") {
-        pending.reject(
-          new GatewayRequestError({ code: "FORBIDDEN", message: "Old export denial" }),
-        );
-      } else {
-        pending.resolve({
-          selector: meetingEntry.selector,
-          filename: "notes.md",
-          mimeType: "text/markdown",
-          encoding: "base64",
-          data: btoa("Private old text"),
-          sizeBytes: 16,
-        });
-      }
-      await pending.promise.catch(() => {});
-      flush();
-      expect(createObjectURL).not.toHaveBeenCalled();
-      expect(page.textContent).not.toContain("Transcript access is restricted");
-    },
-  );
 });

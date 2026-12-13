@@ -46,9 +46,6 @@ import {
 
 export { createChannelProgressWorkCounter } from "./progress-work-counter.js";
 
-// A recent model preamble remains the primary status; utility narration fills
-// the slot only after the model has been quiet for this interval. Exported for
-// the narrator, deliberately not re-exported through the SDK barrels.
 export const PROGRESS_STATUS_PREAMBLE_FRESH_MS = 20_000;
 
 export type {
@@ -56,7 +53,6 @@ export type {
   ChannelProgressDraftCompositorSnapshot,
 } from "./progress-draft-compositor.types.js";
 
-// Line kinds a quiet draft still stores: they need the user or report run state.
 const QUIET_STORED_LINE_KINDS = new Set(["approval", "operation-status", "subagent-status"]);
 
 export function createChannelProgressDraftCompositor(params: ChannelProgressDraftCompositorParams) {
@@ -81,7 +77,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
   const quietProgress = params.presentation === "summary" || !previewToolProgressEnabled;
   const commentaryProgressEnabled =
     params.active && resolveChannelStreamingProgressCommentary(params.entry, false, params.mode);
-  // Reasoning is authored text, not tool telemetry: a quiet draft keeps it.
   const thinkingProgressEnabled = params.active && (params.reasoningGate ?? true);
   const suppressDefaultToolProgressMessages =
     params.active &&
@@ -113,13 +108,8 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
   let lastReasoningLine: string | undefined;
   let lastReasoningSnapshot: { text: string; normalized: string } | undefined;
   let reasoningBeforeWork: typeof lastReasoningSnapshot;
-  // Id-less commentary streams as cumulative snapshots ("Checking" → "Checking
-  // the workspace"). Remember the open line so successive snapshots replace in
-  // place instead of appending one line per growing prefix.
   let lastIdLessCommentaryId: string | undefined;
   let lastIdLessCommentaryBare = "";
-  // Model preambles and narration share the status slot while tool lines keep
-  // accumulating underneath for turns where neither source is available.
   let preambleText = "";
   let preambleItemId: string | undefined;
   let preambleAt: number | undefined;
@@ -176,8 +166,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
   ) => {
     const status = resolveStatusText();
     const narration = status.text || undefined;
-    // Channels that render the rolling lines themselves (from `update`'s
-    // `lines`) would print them twice if they also appeared in this text.
     const linesRenderedByChannel =
       params.rendersRollingLinesNatively === true && Boolean(narration || planSteps?.length);
     return formatChannelProgressDraftTextForStreaming({
@@ -265,7 +253,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     ) {
       return false;
     }
-    // Capture transferred totals before the transport callback can change its source snapshot.
     const renderedDiffStat = diffStat && {
       files: diffStat.files,
       added: diffStat.added,
@@ -340,7 +327,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     if (!gate?.hasStarted) {
       return false;
     }
-    // Startup already rendered; preserve its acceptance without publishing twice.
     return alreadyStarted ? await render(options) : lastStartRendered;
   };
 
@@ -354,7 +340,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     if (!isTurnActive() || !params.update || (params.mode === "progress" && !gate?.hasStarted)) {
       return false;
     }
-    // Labels decorate activity; they must not keep a retracted card alive.
     if (
       lines.length ||
       resolveStatusText().text ||
@@ -364,10 +349,8 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       return await publish();
     }
     if (!params.deleteCurrent) {
-      // Transports without deletion replace an existing preview with its neutral label.
       return lastRenderedText ? await publish() : false;
     }
-    // Release the retiring baseline before an identical replacement can publish.
     lastRenderedText = "";
     await params.deleteCurrent();
     return true;
@@ -407,13 +390,10 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       return false;
     }
     const progressLine = typeof line === "object" ? line : normalized;
-    // Approvals require a user decision; intermediate tool failures belong to the tool log.
-    // A channel's reasoning rows are authored text, not tool telemetry: a quiet draft keeps them.
     const shouldStoreLine =
       !quietProgress ||
       options?.reasoningLine === true ||
       (typeof progressLine === "object" && QUIET_STORED_LINE_KINDS.has(progressLine.kind));
-    // Failure visibility does not grant protected capacity in the rolling tool log.
     const needsAttention =
       shouldStoreLine &&
       (isChannelProgressPriorityLine(progressLine) ||
@@ -427,16 +407,12 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     if (shouldStoreLine && !lineChanged && !hasUnconfirmedRender && !diffStatChanged) {
       return false;
     }
-    // Hidden work still delimits reasoning bursts so unrelated thoughts do not
-    // concatenate; a row that is the reasoning's own projection does not.
     if (!options?.reasoningLine && (quietProgress || (shouldStoreLine && lineChanged))) {
       reasoningBeforeWork = lastReasoningSnapshot;
       reasoningProgress.reset();
       lastReasoningLine = undefined;
     }
     if (shouldStoreLine && params.update && params.tryNativeUpdate) {
-      // Native draft updates get unformatted text; if the channel accepts it,
-      // keep local state aligned without sending a generic draft message.
       const text = formatDraftText(nextLines, { formatted: false });
       if (text && (await params.tryNativeUpdate(text))) {
         lines = nextLines;
@@ -449,7 +425,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     if (params.mode !== "progress") {
       return shouldStoreLine ? await publish() : false;
     }
-    // Attention bypasses startup delay and adapter batching even with the tool log enabled.
     if (options?.startImmediately || params.shouldStartNow?.(line) || shouldStartImmediately) {
       const flush = options?.flush === true || needsAttention;
       return await startAndRender(flush ? { flush: true } : undefined);
@@ -494,8 +469,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     markFinalReplyStarted() {
       finalReplyStarted = true;
       modelWaitText = "";
-      // Final delivery must disarm the delayed start before async delivery work.
-      // Queued turns reopen the gate through beginNewTurn().
       gate?.cancel();
       clearPreambleExpiryTimer();
     },
@@ -504,8 +477,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       modelWaitText = "";
       clearPreambleExpiryTimer();
     },
-    // Authoritative queued admission may force reset after a silent turn;
-    // ordinary assistant boundaries still require a settled final.
     beginNewTurn(options?: { force?: boolean }) {
       if (options?.force !== true && !finalReplyStarted) {
         return false;
@@ -522,7 +493,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       clearActivityState(options?.suppressed === true);
     },
     beginAssistantMessage() {
-      // Model messages delimit cumulative text, not the task's card or tool history.
       if (progressSuppressed) {
         clearActivityState(false);
       }
@@ -548,7 +518,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
         return false;
       }
       if (options?.startImmediately) {
-        // Explicit activity flushes even after startup; other updates can batch.
         return await startAndRender({ flush: true });
       }
       return await noteWorkAndRender();
@@ -560,8 +529,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
         if (!canUpdateProgress()) {
           return false;
         }
-        // Backend waits override the headline only; the prior work status stays intact.
-        // A wait renders no tool row, so it must not split a consecutive tool run.
         modelWaitText = payload.phase === "end" ? "" : (payload.progressText ?? "");
         return modelWaitText
           ? await startAndRender({ flush: true })
@@ -572,8 +539,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
         const current = lines.find(
           (line) => typeof line === "object" && line.kind === "operation-status",
         );
-        // A late result for another operation must not replace the operation
-        // the user is currently watching. Retractions still use the real item id.
         if (
           status &&
           (payload.kind === "subagent" ||
@@ -633,12 +598,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       if (!canUpdateProgress()) {
         return false;
       }
-      // The opt-in commentary lane already renders every preamble as an
-      // interleaved 💬 line; letting the headline also consume it would
-      // replace those documented lines with a duplicate status paragraph.
-      // Deliberate: the headline itself is default-on presentation of the
-      // typed preamble; `commentary` only picks the
-      // interleaved-lane presentation, it is not a preamble kill switch.
       if (commentaryProgressEnabled) {
         return false;
       }
@@ -647,8 +606,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
         .replace(/\s+/g, " ")
         .trim();
       if (!normalized) {
-        // Retractions must identify the currently displayed preamble. A late
-        // retraction for an older item must not clear a newer headline.
         if (!itemId || itemId !== preambleItemId) {
           return false;
         }
@@ -668,8 +625,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       preambleText = normalized;
       preambleAt = now();
       schedulePreambleExpiryRefresh();
-      // Work activity owns the delayed start gate. Retain preambles from fast
-      // turns without making their draft visible.
       return gate?.hasStarted ? await render() : false;
     },
     async pushNarrationProgress(text?: string) {
@@ -682,17 +637,12 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       }
       transferredStatus = undefined;
       if (!normalized) {
-        // Release stopped narration without retracting the model's headline;
-        // raw tool lines return only when no preamble remains.
         narrationText = "";
         clearPreambleExpiryTimer();
         return await render();
       }
       narrationText = normalized;
       schedulePreambleExpiryRefresh();
-      // Tool activity owns the delayed start gate. Narration may arrive while
-      // that timer is pending; retain the newest text without flashing a draft
-      // for a turn that finishes inside the grace period.
       return gate?.hasStarted ? await render() : false;
     },
     async pushReasoningProgress(text?: string, options?: { snapshot?: boolean }) {
@@ -701,8 +651,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       }
       let normalized = reasoningProgress.merge(text, options);
       lastReasoningSnapshot = options?.snapshot ? { text, normalized } : undefined;
-      // Codex joins reasoning items with a blank line. Match the full prior item,
-      // not a shared opening phrase, and slice only text the normalizer admitted.
       if (
         options?.snapshot &&
         reasoningBeforeWork &&
@@ -722,8 +670,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
         return false;
       }
       const displayLine = `${reasoningLinePrefix}${compactLine}`;
-      // Reasoning streams usually arrive as deltas. Replace the previous
-      // reasoning line so the draft stays compact instead of appending noise.
       const priorIndex =
         lastReasoningLine === undefined ? -1 : lines.lastIndexOf(lastReasoningLine);
       if (params.presentation === "summary") {
@@ -756,8 +702,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
         return false;
       }
       const normalized = normalizeCommentaryProgressText(text ?? "");
-      // Compare bare (de-italicized) text so cumulative snapshots still match
-      // after normalizeCommentaryProgressText wraps each line in _…_.
       const bareNormalized = stripLaneItalics(normalized);
       const lineId = resolveCommentaryLineId({
         itemId,
@@ -767,8 +711,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
         lastIdLessCommentaryBare,
       });
       if (!normalized) {
-        // Empty commentary with an item id means the producer retracted that
-        // item; remove its draft line if it was already rendered.
         if (lineId) {
           await clearLine(lineId);
         }
@@ -776,8 +718,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       }
       const line: ChannelProgressDraftLine = {
         id: lineId,
-        // The lane marker (such as 💬 for commentary) is a per-channel
-        // presentation choice supplied via commentaryLinePrefix; default none.
         text: `${commentaryLinePrefix}${commentaryItalics ? normalized : bareNormalized}`,
         kind: "item",
         label: "Commentary",

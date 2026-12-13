@@ -342,7 +342,6 @@ describe("administrative CLI state owner routing", () => {
     });
     const { result, succeeded } = await runOwned(
       operation.args,
-      // Default CLI saves have always normalized legacy string allowlist entries.
       JSON.stringify(
         operation.kind === "native-commit"
           ? {

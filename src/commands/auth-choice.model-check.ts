@@ -39,12 +39,6 @@ type DefaultModelAuthStatus =
       | { status: "incompatible"; message: string }
     ));
 
-/**
- * Resolve the default model ref and its auth readiness. A catalog observation
- * makes transport-specific auth exact; absent observations remain
- * indeterminate when provider facts cannot choose one route. Shared by the
- * onboarding model check and the finalize hatch gating.
- */
 export async function resolveDefaultModelAuthStatus(
   config: OpenClawConfig,
   options?: DefaultModelAuthOptions,
@@ -62,8 +56,6 @@ export async function resolveDefaultModelAuthStatus(
     ...(ref.provider === "openai" ? { externalCliProviderIds: ["openai"] } : {}),
     readOnly: true,
   });
-  // Pending wizard credentials are transaction-local; include them without
-  // publishing or persisting them before setup commits.
   const pendingAuthProfiles = options?.pendingAuthProfiles ?? [];
   const authStore = pendingAuthProfiles.length
     ? { ...store, profiles: { ...store.profiles } }
@@ -125,7 +117,6 @@ type DefaultModelCatalogFacts = {
   observedRoutes?: readonly ModelRouteObservation[];
 };
 
-/** Resolve logical model identity and every physical route represented by a catalog. */
 export function resolveDefaultModelCatalogFacts(
   config: OpenClawConfig,
   catalog: readonly ModelCatalogEntry[],
@@ -148,7 +139,6 @@ export function resolveDefaultModelCatalogFacts(
   return observedRoutes.length > 0 ? { observedRoutes } : {};
 }
 
-/** Warn when the selected default model does not have confirmed usable credentials. */
 export async function warnIfModelConfigLooksOff(
   config: OpenClawConfig,
   prompter: WizardPrompter,
