@@ -44,7 +44,9 @@ extension OpenClawChatView {
         transcript: ChatTranscriptPresentation,
         inputs: ChatRowPassInputs) -> some View
     {
-        if let part = cell.part {
+        if let first = cell.forwardedUpdates.first, let source = self.viewModel.forwardedSource(for: first) {
+            ChatForwardedUpdatesRow(messages: cell.forwardedUpdates, source: source, variant: self.markdownVariant)
+        } else if let part = cell.part {
             self.runPart(part, metadata: transcript.metadata, inputs: inputs)
         } else {
             self.liveAssistantContent(transcript).chatBehaviorProbe(.runTail)

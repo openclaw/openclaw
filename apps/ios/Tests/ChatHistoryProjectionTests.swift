@@ -7,6 +7,41 @@ import XCTest
 
 @MainActor
 final class ChatHistoryProjectionTests: XCTestCase {
+    func testForwardedUpdatesFoldOnlyConsecutiveTextFromOneSessionOutsideSearch() throws {
+        func forwarded(_ key: String) throws -> OpenClawChatMessage {
+            try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"assistant","content":"Update","provenance":{"kind":"inter_session","sourceTool":"sessions_send"},\
+            "senderSession":{"sessionKey":"\(key)","label":"Field notes"}}
+            """.utf8))
+        }
+        let first = try forwarded("agent:main:field"), second = try forwarded("agent:main:field")
+        let other = try forwarded("agent:other:field"), resumed = try forwarded("agent:main:field")
+        let ordinary = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "text", text: "Reply")],
+            timestamp: nil)
+        var media = try forwarded("agent:main:field")
+        media.content = [.init(type: "image", mimeType: "image/png")]
+        let messages = [first, second, other, resumed, media, ordinary]
+        let model = self.model()
+        defer { model.detachTransport() }
+        let history = ChatAssistantListCell.History()
+        func cells(_ search: Bool) -> [ChatAssistantListCell] {
+            history.project(
+                rows: messages.map(ChatTranscriptRow.message),
+                model: model,
+                liveRunID: nil,
+                hasLive: false,
+                search: search)
+        }
+        let folded = cells(false)
+        XCTAssertEqual(folded.map(\.id), [first, other, resumed, media, ordinary].map { .row($0.id) })
+        XCTAssertEqual(folded.first?.forwardedUpdates.map(\.id), [first.id, second.id])
+        XCTAssertEqual(folded.first?.readingMembers, ["message:\(first.id)", "message:\(second.id)"])
+        XCTAssertTrue(folded.dropFirst().allSatisfy(\.forwardedUpdates.isEmpty))
+        XCTAssertEqual(cells(true).map(\.id), messages.map { .row($0.id) })
+    }
+
     func testWorkReplyClassificationPreservesVisibleText() {
         let cases: [([OpenClawChatMessageContent], Bool)] = [
             ([.init(type: "text", text: " Answer ")], true),
