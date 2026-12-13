@@ -267,7 +267,7 @@ export function createSessionsListTool(opts?: {
       }> = [];
       const seenSessions = new Set<string>();
       const outputLimit = Math.min(limit ?? 100, 200);
-      const splitFirstPage = requireSessionReadOwner && outputLimit < 200;
+      const splitFirstPage = requireSessionReadOwner && Boolean(search) && outputLimit < 200;
       let offset = initialOffset;
       let nextOffset: number | undefined;
       for (let pageIndex = 0; sessions.length < outputLimit; pageIndex += 1) {
@@ -301,7 +301,9 @@ export function createSessionsListTool(opts?: {
           includeUnknown: !restrictToSpawned,
           spawnedBy: restrictToSpawned ? effectiveRequesterKey : undefined,
         };
-        sessionToolListPages.add(pageParams);
+        if (search) {
+          sessionToolListPages.add(pageParams);
+        }
         const page = await gatewayCall<{
           sessions?: GatewaySessionListRow[];
           hasMore?: boolean;

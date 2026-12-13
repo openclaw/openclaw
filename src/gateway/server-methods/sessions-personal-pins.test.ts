@@ -144,13 +144,15 @@ it("shares ordered sidebar pins with session RPCs, not rail-only shortcuts, lega
       const query = { agentId: "main", search: "agent:main:", limit: 2, offset };
       const standard = await rpc(alice, "sessions.list", query);
       const toolPage = await rpc(alice, "sessions.list", query, true);
+      expect(toolPage.nextOffset).toBe(standard.nextOffset);
       expect(toolPage).toMatchObject({
         hasMore: standard.hasMore,
-        nextOffset: standard.nextOffset,
-        sessions: standard.sessions.map(({ key, pinned }: { key: string; pinned?: boolean }) => ({
-          key,
-          pinned,
-        })),
+        sessions: standard.sessions.map(
+          ({ key: sessionKey, pinned }: { key: string; pinned?: boolean }) => ({
+            key: sessionKey,
+            pinned,
+          }),
+        ),
       });
     }
     // A restricted browser owns its layout locally. Select ordinary recency before

@@ -1465,7 +1465,9 @@ try {
     maxEventLoopDelayMs: eventLoopDelay.max / 1_000_000,
     retainedBytesPerCall: (retainedHeapBytes - heapBefore) / (iterations * searchConcurrency),
     retainedSpaceBytes,
-    mainThreadAllocatedBytesPerCall: allocatedDelta / (iterations * searchConcurrency),
+    ...(Number.isFinite(allocatedDelta)
+      ? { mainThreadAllocatedBytesPerCall: allocatedDelta / (iterations * searchConcurrency) }
+      : {}),
     mainThreadCpuMsPerCall: listCpuMicros / 1000 / iterations / searchConcurrency,
     identifiedViewer: values["identified-viewer"],
     plainResult: values["plain-result"],

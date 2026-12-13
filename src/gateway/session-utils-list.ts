@@ -464,6 +464,8 @@ export function prepareProjectedSessionList(params: {
   const visibility = disclose && !invited ? params.visibility : undefined;
   const { personalPins } = params;
   const personalPinRank = createPersonalSessionPinRank(personalPins, now);
+  const entriesSorted =
+    ignoreSharedPins || personalPins === undefined || (opts.sortBy ?? "updatedAt") !== "updatedAt";
   const filters: SessionListFilterParams = {
     ...prepared,
     entries:
@@ -494,7 +496,7 @@ export function prepareProjectedSessionList(params: {
             }
           }
         : prepared.entries,
-    pageOnly: params.pageOnly,
+    pageOnly: params.pageOnly && entriesSorted,
     subagentViewFor: opts.subagentView
       ? (key, includeDisplayDeadline) => {
           const target = prepared.getTarget(key)!;
@@ -531,10 +533,7 @@ export function prepareProjectedSessionList(params: {
         }
       : undefined,
     identityNames: params.searchIdentities?.names,
-    entriesSorted:
-      ignoreSharedPins ||
-      params.personalPins === undefined ||
-      (opts.sortBy ?? "updatedAt") !== "updatedAt",
+    entriesSorted,
     // Undefined preserves historical ordering; null has neither a shared rank nor a personal fact.
     personalPins: params.personalPins ?? undefined,
     personalPinRank,
