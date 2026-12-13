@@ -279,7 +279,7 @@ export async function applyStagedWorkerWorkspace(
       basePack: snapshot.basePack,
     };
     params.assertCurrent?.();
-    await params.journal.begin?.(journal, snapshot.publicationPack);
+    await params.journal.begin?.(journal, snapshot.publicationPack?.slice());
     try {
       params.onPhase?.("apply");
       const temporary = await prepareWorkspaceTemporaryDirectory("openclaw-workspace-apply-input-");
