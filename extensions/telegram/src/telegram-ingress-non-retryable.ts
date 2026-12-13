@@ -32,7 +32,7 @@ export function resolveTelegramIngressNonRetryableFailure(err: unknown) {
         candidate.error_code === 400 &&
         (candidate.method === "sendMessage" || candidate.method === "editMessageText") &&
         typeof candidate.description === "string" &&
-        /\bmessage is too long\b/iu.test(candidate.description)
+        /\b(?:message is too long|MESSAGE_TOO_LONG)\b/iu.test(candidate.description)
       ) {
         return { reason: "callback-message-too-long" as const, message };
       }

@@ -91,11 +91,15 @@ function callbackPayload(updateId: number) {
   } satisfies TelegramSpooledUpdatePayload;
 }
 
-function telegramSendError(errorCode: number, description: string): GrammyError {
+function telegramApiError(
+  errorCode: number,
+  description: string,
+  method = "sendMessage",
+): GrammyError {
   return new GrammyError(
-    "Call to 'sendMessage' failed",
+    `Call to '${method}' failed`,
     { ok: false, error_code: errorCode, description },
-    "sendMessage",
+    method,
     { chat_id: 111 },
   );
 }
@@ -154,18 +158,15 @@ async function waitPending(queue: Queue, rows: Array<Record<string, unknown>>) {
 
 describe("createTelegramIngressMonitor", () => {
   it.each([
-    ...(["sendMessage", "editMessageText"] as const).map((method) => ({
-      name: `oversized callback ${method}`,
-      callback: true,
-      error: new GrammyError(
-        `Call to '${method}' failed`,
-        { ok: false, error_code: 400, description: "Bad Request: message is too long" },
-        method,
-        { chat_id: 111 },
-      ),
-      reason: "callback-message-too-long",
-      message: "message is too long",
-    })),
+    ...["sendMessage", "editMessageText"].flatMap((method) =>
+      ["message is too long", "MESSAGE_TOO_LONG"].map((message) => ({
+        name: `oversized callback ${method}: ${message}`,
+        callback: true,
+        error: telegramApiError(400, `Bad Request: ${message}`, method),
+        reason: "callback-message-too-long",
+        message,
+      })),
+    ),
     {
       name: "expired callback query",
       callback: true,
@@ -185,7 +186,7 @@ describe("createTelegramIngressMonitor", () => {
     },
     {
       name: "blocked Telegram recipient",
-      error: telegramSendError(403, "Forbidden: bot was blocked by the user"),
+      error: telegramApiError(403, "Forbidden: bot was blocked by the user"),
       reason: "recipient-unreachable",
       message: "bot was blocked by the user",
     },
@@ -261,15 +262,24 @@ describe("createTelegramIngressMonitor", () => {
     { code: 429, description: "Too Many Requests: retry after 1", callback: true },
     { code: 503, description: "Service Unavailable", callback: true },
     { code: 400, description: "Bad Request: message is too long", callback: false },
+    { code: 400, description: "Bad Request: MESSAGE_TOO_LONG", callback: false },
+    { code: 429, description: "Bad Request: MESSAGE_TOO_LONG", callback: true },
+    { code: 503, description: "Bad Request: MESSAGE_TOO_LONG", callback: true },
+    {
+      code: 400,
+      description: "Bad Request: MESSAGE_TOO_LONG",
+      callback: true,
+      method: "answerCallbackQuery",
+    },
   ])(
     "keeps $code failures retryable and ordered (callback=$callback)",
-    async ({ code, description, callback }) => {
+    async ({ code, description, callback, method }) => {
       await withTempState(async ({ queue, monitor: makeMonitor, enqueue }) => {
         const { eventId } = await enqueue(3, callback);
         await enqueue(4);
         const dispatch = vi.fn(async () => ({
           kind: "failed-retryable" as const,
-          error: telegramSendError(code, description),
+          error: telegramApiError(code, description, method),
         }));
         const monitor = makeMonitor({ dispatch });
         try {
