@@ -69,6 +69,15 @@ import { reconcileAuthoritativeTerminalHistory } from "./terminal-message-identi
 import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
+const rejectedCursors = new WeakMap<
+  NonNullable<ChatState["chatHistoryCursor"]>,
+  {
+    client: NonNullable<ChatState["client"]>;
+    connectionEpoch: number;
+    projection: ReturnType<typeof getChatSessionProjection>;
+  }
+>();
+
 export async function hydrateChatHistory(
   state: ChatHistoryHost,
   client: NonNullable<ChatState["client"]>,
@@ -78,7 +87,10 @@ export async function hydrateChatHistory(
   requestAgentId: string | undefined,
   method: "chat.history" | "chat.startup",
   inputRunIds: string[],
-  requestKeyPrefix: string,
+  historyKey: (
+    cursor: string | undefined,
+    history: ReturnType<typeof readChatHistoryState>,
+  ) => string,
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
   requests.historyRead?.abort();
@@ -124,7 +136,7 @@ export async function hydrateChatHistory(
     const initialHistory = requests.initialHistory;
     delete requests.initialHistory;
     const historyState = readChatHistoryState(state, requestedCursor);
-    const key = `${requestKeyPrefix}${requestedCursor === undefined ? "page" : `cursor:${requestedCursor}`}${JSON.stringify(historyState?.stateRevision ?? null)}`;
+    const key = historyKey(requestedCursor, historyState);
     const load = requests.historyLoad;
     // Keep pane-level coalescing aligned with the cursor actually sent.
     if (load.phase === "in-flight") {
@@ -199,6 +211,8 @@ export async function hydrateChatHistory(
     // The snapshot covers activity emitted before the foreground observer was
     // admitted; subsequent activity arrives through its acknowledged full stream.
     const cursor = readChatHistoryCursor(state);
+    const receipt = state.chatHistoryCursor;
+    let beforeCursorRead = cursor === undefined ? undefined : getChatSessionProjection(state);
     const compactReceipt = matchesOpeningReceipt(true);
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
@@ -228,6 +242,14 @@ export async function hydrateChatHistory(
     if (cursorReset) {
       // Retain the rejected cursor until publication so a superseding read
       // repeats the reset and fills any held prefix before adopting its tail.
+      if (receipt && beforeCursorRead) {
+        const prior = rejectedCursors.get(receipt);
+        if (prior?.client === client && prior.connectionEpoch === connectionEpoch) {
+          beforeCursorRead = prior.projection;
+        } else {
+          rejectedCursors.set(receipt, { client, connectionEpoch, projection: beforeCursorRead });
+        }
+      }
       response = await request();
       if (!isCurrent()) {
         return undefined;
@@ -250,10 +272,14 @@ export async function hydrateChatHistory(
     }
     // First history has no held transcript to reconcile. Load recovery only
     // after other async prerequisites, before capturing the state it may retain.
-    const { fillHeldHistoryGap, reconcileHistoryTail } =
+    const {
+      fillHeldHistoryGap,
+      reconcileHistoryTail,
+      resetHistoryVisibility,
+    }: Partial<typeof import("./chat-history-held-gap.ts")> =
       !isHistoryCursor(response) && state.currentSessionId
         ? await import("./chat-history-held-gap.ts")
-        : { fillHeldHistoryGap: undefined, reconcileHistoryTail: undefined };
+        : {};
     if (!isCurrent()) {
       return undefined;
     }
@@ -424,7 +450,12 @@ export async function hydrateChatHistory(
       {
         type: "snapshotLoaded",
         messages: authoritativeMessages,
-        options: { shouldIncludeMessage: isVisibleChatHistoryMessage },
+        options: {
+          shouldIncludeMessage:
+            cursorReset && beforeCursorRead && resetHistoryVisibility && !nextPagination.hasMore
+              ? resetHistoryVisibility(state, beforeCursorRead, res, authoritativeMessages)
+              : isVisibleChatHistoryMessage,
+        },
       },
       {
         scope,

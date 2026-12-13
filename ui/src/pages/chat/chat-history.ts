@@ -95,16 +95,21 @@ export async function loadChatHistory(
   const connectionIsCurrent = () => ownsConnection() && state.sessions === sessions;
   const targetIsCurrent = () => matchesChatHistoryTarget(state, sessionKey, requestAgentId);
   const deltaCursor = readChatHistoryCursor(state);
-  const requestModeKey = deltaCursor === undefined ? "page" : `cursor:${deltaCursor}`;
   const inputRunIds = readChatInputRunIds(state);
-  const requestKeyPrefix = JSON.stringify([
-    connectionEpoch,
-    method,
-    sessionKey,
-    requestAgentId ?? "",
-    inputRunIds,
-  ]);
-  const requestKey = `${requestKeyPrefix}${requestModeKey}${JSON.stringify(readChatHistoryState(state, deltaCursor)?.stateRevision ?? null)}`;
+  const historyKey = (
+    cursor: string | undefined,
+    history: ReturnType<typeof readChatHistoryState>,
+  ) =>
+    JSON.stringify([
+      connectionEpoch,
+      method,
+      sessionKey,
+      requestAgentId,
+      inputRunIds,
+      cursor,
+      history?.stateRevision,
+    ]);
+  const requestKey = historyKey(deltaCursor, readChatHistoryState(state, deltaCursor));
   const inFlight = requests.historyLoad;
   // Retire stale publication immediately, but let its raw read settle before
   // issuing one fresh snapshot for all changes observed while it was pending.
@@ -162,7 +167,7 @@ export async function loadChatHistory(
     requestAgentId,
     method,
     inputRunIds,
-    requestKeyPrefix,
+    historyKey,
   ).then((result) => {
     const current = requests.historyLoad;
     if (current.phase === "in-flight" && current.request === promise) {
