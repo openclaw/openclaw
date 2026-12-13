@@ -534,7 +534,7 @@ export async function prepareSlackMessage(params: {
   const seedTopLevelRoomThreadBySource =
     opts.wasMentioned === true ||
     explicitlyMentioned ||
-    (isRoom && (channelConfig?.requireMention ?? ctx.defaultRequireMention) === false);
+    (isRoom && !(channelConfig?.requireMention ?? ctx.defaultRequireMention));
   const resolveMessageRouting = (seedTopLevelRoomThread: boolean) =>
     resolveSlackRoutingContext({
       ctx,

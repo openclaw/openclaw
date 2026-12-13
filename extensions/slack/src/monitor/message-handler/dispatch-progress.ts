@@ -243,7 +243,7 @@ export function createSlackProgressRuntime(runtimeParams: {
     commentaryRows,
     compositor: () => progressDraft,
     admits: (line) => nativeStream.admitsRow(line),
-    flushQueued: () => withNativeStreamOrder(nativeStream.drainBeforeClose),
+    flushQueued: () => withNativeStreamOrder(() => nativeStream.drainBeforeClose()),
     noteQueued: () => nativeUpdates.update(true),
   });
   // A long turn fills a message past Slack's size or row cap, or outlives
@@ -366,7 +366,7 @@ export function createSlackProgressRuntime(runtimeParams: {
 
   const drainNativeProgressBeforeClose = async () => {
     if (useNativeProgressStreaming && !nativeStream.completionSent) {
-      await withNativeStreamOrder(nativeStream.drainBeforeClose);
+      await withNativeStreamOrder(() => nativeStream.drainBeforeClose());
     }
   };
 
