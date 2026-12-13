@@ -1,26 +1,32 @@
 import path from "node:path";
 import { isCanonicalDottedDecimalIPv4, isLoopbackIpAddress } from "@openclaw/net-policy/ip";
-import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
+import { withAgentRosterFactsBatch } from "../agents/agent-roster.js";
 import {
   listAgentEntries,
   listAgentEntriesWithSource,
-  listAgentIds,
   resolveAgentWorkspaceDir,
   resolveConfiguredAgentId,
   resolveAmbientOwnerAgentId,
-  tryResolveAmbientOwnerAgentId,
 } from "../agents/agent-scope.js";
 import { resolveSandboxDockerEnv, resolveSandboxScope } from "../agents/sandbox/config-contract.js";
+import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
 import { LEGACY_AGENT_ROSTER_RULES } from "../commands/doctor/shared/legacy-config-migrations.runtime.entries.js";
+import {
+  isToolPolicyPath,
+  TOOL_POLICY_ROOTS,
+} from "../commands/doctor/shared/legacy-tool-policy-scopes.js";
 import { collectLegacyToolsBySenderIssues } from "../commands/doctor/shared/legacy-tools-by-sender.js";
 import { getContainerEnvFileEntryIssue } from "../infra/container-env-file.js";
 import { isPathInside } from "../infra/path-guards.js";
-import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { LINEAR_MATCHER_SOURCES } from "../logging/redact-linear-matchers.js";
+import { parseRedactPatternSource } from "../logging/redact-pattern-runtime.js";
+import { PEM_REDACT_PATTERN_SOURCE } from "../logging/redact-pem.js";
+import { compileConfigRegex } from "../security/config-regex.js";
 import {
-  hasAvatarUriScheme,
   isAvatarDataUrl,
   isAvatarHttpUrl,
-  isWindowsAbsolutePath,
+  isAvatarWorkspacePath,
 } from "../shared/avatar-policy.js";
 import {
   formatUnsafeGatewayTailscaleNoAuthMessage,
@@ -30,12 +36,9 @@ import { isRecord } from "../utils.js";
 import { findDuplicateAgentDirs, formatDuplicateAgentDirError } from "./agent-dirs.js";
 import { attachAgentListProjection } from "./agent-list-projection.js";
 import { applyImplicitAgentRosterDefaults } from "./implicit-agent-roster.js";
-import { findLegacyConfigRuleIssues } from "./legacy.js";
+import { findLegacyConfigRuleIssues } from "./legacy.shared.js";
 import { materializeRuntimeConfig } from "./materialize.js";
-import {
-  createModelPolicyRefValidator,
-  parseOperatorModelPolicyWildcardRef,
-} from "./model-policy-ref.js";
+import { createModelPolicyRefValidator } from "./model-policy-ref.js";
 import { isBuiltInModelProviderOverlayId } from "./model-provider-overlay-ids.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
 import { collectRawBundledChannelConfigIssues } from "./validation-channel-rules.js";
@@ -48,23 +51,84 @@ import {
 import { OpenClawSchema } from "./zod-schema.js";
 import { McpServerNameSchema, NodeHostMcpServerNameSchema } from "./zod-schema.root-support.js";
 
-export function collectHeartbeatOwnerWarnings(config: OpenClawConfig): ConfigValidationIssue[] {
-  const agentEntries = listAgentEntries(config);
-  // Match heartbeat enrollment so validation never warns for an owner the runner can use.
-  const unresolved =
-    listAgentIds(config).length > 1 &&
-    !agentEntries.some((entry) => Boolean(entry.heartbeat)) &&
-    !config.agents?.defaults?.heartbeat &&
-    tryResolveAmbientOwnerAgentId(config) === undefined;
-  return unresolved
-    ? [
-        {
-          path: "agents.defaults.heartbeat.agentId",
-          message:
-            "Multi-agent config has no ambient heartbeat owner; heartbeats stay disabled until agents.defaults.heartbeat.agentId or agents.defaults.systemAgent.agentId is set.",
-        },
-      ]
-    : [];
+// The schema accepts any string, but log redaction drops entries the safe-regex compiler
+// rejects; warn so operators do not rely on a mask that never applies.
+export function collectRedactPatternWarnings(config: OpenClawConfig): ConfigValidationIssue[] {
+  const patterns = config.logging?.redactPatterns;
+  if (!Array.isArray(patterns)) {
+    return [];
+  }
+  const warnings: ConfigValidationIssue[] = [];
+  patterns.forEach((raw, index) => {
+    // Built-in sources resolve to their own matchers before regex compilation.
+    if (raw === PEM_REDACT_PATTERN_SOURCE || LINEAR_MATCHER_SOURCES.has(raw)) {
+      return;
+    }
+    const compiled = compileConfigRegex(...parseRedactPatternSource(raw));
+    if (compiled?.reason) {
+      const repair =
+        compiled.reason === "invalid-regex"
+          ? "Fix the regex syntax"
+          : "Rewrite the nested repetition, for example (a+)+ as a+";
+      warnings.push({
+        path: `logging.redactPatterns.${index}`,
+        message: `Redaction pattern is ignored (${compiled.reason}); values it should mask stay visible in logs and diagnostics. ${repair}, then run openclaw config validate again.`,
+      });
+    }
+  });
+  return warnings;
+}
+
+export function collectDeniedWritePatchWarnings(config: OpenClawConfig): ConfigValidationIssue[] {
+  const warnings: ConfigValidationIssue[] = [];
+  const visit = (value: unknown, segments: string[]): void => {
+    if (Array.isArray(value)) {
+      value.forEach((entry, index) => visit(entry, [...segments, String(index)]));
+      return;
+    }
+    if (!isRecord(value)) {
+      return;
+    }
+    const { allow, deny } = value;
+    if (
+      isToolPolicyPath(segments) &&
+      Array.isArray(allow) &&
+      allow.length > 0 &&
+      allow.every((entry): entry is string => typeof entry === "string") &&
+      Array.isArray(deny) &&
+      deny.length > 0 &&
+      deny.every((entry): entry is string => typeof entry === "string")
+    ) {
+      const explicitlyAllows = createToolPolicyMatcher({ allow }, false);
+      if (
+        explicitlyAllows("write") &&
+        !createToolPolicyMatcher({ deny })("write") &&
+        !explicitlyAllows("apply_patch") &&
+        !createToolPolicyMatcher({ allow, deny })("apply_patch")
+      ) {
+        warnings.push(
+          withConfigIssuePath(
+            {
+              path: segments.join("."),
+              errorCode: "tool-policy-denied-write-patch",
+              message:
+                "write matches both allow and deny. Deny wins, so this policy does not grant apply_patch through write. If patching is intended, explicitly allow apply_patch; other restrictions still apply.",
+            },
+            segments,
+          ),
+        );
+      }
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      visit(entry, [...segments, key]);
+    }
+  };
+  for (const root of TOOL_POLICY_ROOTS) {
+    if (root !== "gateway") {
+      visit(config[root], [root]);
+    }
+  }
+  return warnings;
 }
 
 function materializeBundledModelProviderOverlays(config: OpenClawConfig): OpenClawConfig {
@@ -178,7 +242,7 @@ function validateIdentityAvatar(
     if (!avatar || isAvatarDataUrl(avatar) || isAvatarHttpUrl(avatar)) {
       continue;
     }
-    if (avatar.startsWith("~") || (hasAvatarUriScheme(avatar) && !isWindowsAbsolutePath(avatar))) {
+    if (!isAvatarWorkspacePath(avatar)) {
       issues.push(
         createIdentityAvatarIssue(
           source,
@@ -248,24 +312,20 @@ function collectModelPolicyAllowIssues(config: OpenClawConfig): ConfigValidation
     refs: readonly string[] | undefined,
     configPath: string,
     agentModels?: typeof defaultModels,
-    allowModelPrefix = false,
   ) => {
     if (!refs?.length) {
       return;
     }
     const isValidRef = createModelPolicyRefValidator(defaultModels, agentModels);
     for (const [index, raw] of refs.entries()) {
-      if (isValidRef(raw) || (allowModelPrefix && parseOperatorModelPolicyWildcardRef(raw))) {
+      if (isValidRef(raw)) {
         continue;
       }
       issues.push({
         path: `${configPath}.${index}`,
         message:
           `invalid model policy ref: ${sanitizeForLog(JSON.stringify(raw))}. ` +
-          'Use a configured alias, an exact "provider/model" ref, or a trailing prefix wildcard such as "provider/*" or "provider/namespace/*".' +
-          (allowModelPrefix
-            ? ' Role policies also accept a model-name prefix such as "provider/family-*".'
-            : ""),
+          'Use a configured alias, an exact "provider/model" ref, or a trailing prefix wildcard such as "provider/*", "provider/namespace/*" or "provider/family-*".',
       });
     }
   };
@@ -296,8 +356,8 @@ function collectModelPolicyAllowIssues(config: OpenClawConfig): ConfigValidation
       continue;
     }
     const models = listAgentEntries(config).find((agent) => agent.id === sourceAgent)?.models;
-    validateRefs(policy.allow, `${pathPrefix}.allow`, models, true);
-    validateRefs(policy.deny, `${pathPrefix}.deny`, models, true);
+    validateRefs(policy.allow, `${pathPrefix}.allow`, models);
+    validateRefs(policy.deny, `${pathPrefix}.deny`, models);
   }
   return issues;
 }
@@ -376,7 +436,7 @@ function collectSandboxContainerEnvIssues(
 }
 
 /**
- * Validates config without applying runtime defaults.
+ * Validates config as loaded (with the implicit `main` roster) without applying runtime defaults.
  * Use this when you need the raw validated config (e.g., for writing back to file).
  */
 export function validateConfigObjectRaw(
@@ -391,7 +451,7 @@ export function validateConfigObjectRaw(
   },
 ): { ok: true; config: OpenClawConfig } | { ok: false; issues: ConfigValidationIssue[] } {
   const normalizedRaw = stripPreservedLegacyRootKeysForValidation(
-    raw,
+    applyImplicitAgentRosterDefaults(raw),
     opts?.preservedLegacyRootKeys,
   );
   const rosterIssues = findLegacyConfigRuleIssues(normalizedRaw, LEGACY_AGENT_ROSTER_RULES);
@@ -447,7 +507,10 @@ export function validateConfigObjectRaw(
   if (sandboxContainerEnvIssues.length > 0) {
     return { ok: false, issues: sandboxContainerEnvIssues };
   }
-  const duplicates = findDuplicateAgentDirs(validatedConfig, opts);
+  // The parsed roster is private to this validation, so directory lookups can share one index.
+  const duplicates = withAgentRosterFactsBatch(validatedConfig, () =>
+    findDuplicateAgentDirs(validatedConfig, opts),
+  );
   if (duplicates.length > 0) {
     return {
       ok: false,
@@ -471,20 +534,15 @@ export function validateConfigObjectRaw(
 export function validateConfigObject(
   raw: unknown,
   opts?: {
-    manifestRegistry?: Pick<PluginMetadataSnapshot, "manifestRegistry">["manifestRegistry"];
     sourceRaw?: unknown;
   },
 ): { ok: true; config: OpenClawConfig } | { ok: false; issues: ConfigValidationIssue[] } {
-  const result = validateConfigObjectRaw(applyImplicitAgentRosterDefaults(raw), opts);
+  const result = validateConfigObjectRaw(raw, opts);
   if (!result.ok) {
     return result;
   }
   return {
     ok: true,
-    config: attachAgentListProjection(
-      materializeRuntimeConfig(result.config, {
-        manifestRegistry: opts?.manifestRegistry,
-      }),
-    ),
+    config: attachAgentListProjection(materializeRuntimeConfig(result.config)),
   };
 }

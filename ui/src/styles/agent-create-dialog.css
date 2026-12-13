@@ -1,0 +1,54 @@
+.agent-create-modal {
+  --openclaw-modal-width: 440px;
+}
+
+.oc-dialog.agent-create-dialog {
+  width: 100%;
+  height: 540px;
+  max-height: calc(100dvh - 48px);
+  overflow: hidden;
+}
+
+/* Keep the title on one line and give the header link the remaining space. */
+.oc-dialog__header:has(.agent-create-dialog__templates) {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+a.agent-create-dialog__templates {
+  flex: 0 1 max-content;
+  grid-auto-flow: column;
+  gap: 6px;
+  margin-inline: auto var(--space-1);
+  padding-inline: var(--space-2);
+  overflow: hidden;
+  font-size: var(--control-ui-text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+
+  @media (max-width: 400px) {
+    svg {
+      display: none;
+    }
+  }
+}
+
+.agent-create-dialog__preview {
+  display: grid;
+  grid-template: 76px / 76px;
+  min-height: 92px;
+  place-content: center;
+  align-items: center;
+}
+
+.agent-create-dialog__name {
+  margin-block: 12px;
+}
+
+.agent-create-dialog__name input {
+  width: 100%;
+  height: 42px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  text-align: center;
+}

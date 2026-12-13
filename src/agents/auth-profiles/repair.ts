@@ -17,10 +17,7 @@ import type { AuthProfileIdRepairResult, AuthProfileStore } from "./types.js";
 // matching email/lastGood/current OAuth profile instead of guessing broadly.
 function getProfileSuffix(profileId: string): string {
   const idx = profileId.indexOf(":");
-  if (idx < 0) {
-    return "";
-  }
-  return profileId.slice(idx + 1);
+  return idx < 0 ? "" : profileId.slice(idx + 1);
 }
 
 function isEmailLike(value: string): boolean {
@@ -83,11 +80,7 @@ export function suggestOAuthProfileIdForLegacyDefault(params: {
   }
 
   const emailLike = nonLegacy.filter((id) => isEmailLike(getProfileSuffix(id)));
-  if (emailLike.length === 1) {
-    return emailLike[0] ?? null;
-  }
-
-  return null;
+  return emailLike.length === 1 ? (emailLike[0] ?? null) : null;
 }
 
 /** Migrates config auth profile references away from a legacy OAuth default id. */
@@ -121,7 +114,7 @@ export function repairOAuthProfileIdMismatch(params: {
   // Skip repair if destination profile already exists as a separate
   // user-configured account. Overwriting it would destroy the existing
   // account's config (displayName, email, etc.) and collapse two distinct
-  // accounts into one. See #97522.
+  // accounts into one.
   if (params.cfg.auth?.profiles?.[toProfileId]) {
     return { config: params.cfg, changes: [], migrated: false };
   }
@@ -177,7 +170,5 @@ export function repairOAuthProfileIdMismatch(params: {
     config: nextCfg,
     changes,
     migrated: true,
-    fromProfileId: legacyProfileId,
-    toProfileId,
   };
 }

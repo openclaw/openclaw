@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
 // Guards database-first state ownership by blocking legacy store writes in runtime code.
+import { spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import * as ts from "typescript/unstable/ast";
-import type { Checker } from "typescript/unstable/sync";
+import { parseArgs } from "node:util";
+import * as ts from "typescript/ast";
 import {
   explicitUndefinedLegacyObjectPropertyValue,
   mergeConditionalLegacyObjectPropertyValue,
@@ -15,10 +16,8 @@ import {
   type LegacyObjectPropertyValue as LegacyPropertyValue,
   type LegacyPathBranchAssignment,
 } from "./lib/legacy-store-path-domain.mts";
-import {
-  createNativeTypeScriptParser,
-  createNativeTypeScriptProject,
-} from "./lib/native-typescript.mts";
+import { createLegacyStorePreflightBindingProof } from "./lib/legacy-store-preflight.mts";
+import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import { runAsScript, toLine, unwrapExpression } from "./lib/ts-guard-utils.mts";
 
@@ -94,6 +93,25 @@ type BranchWrapperAssignment = { index: number; name: string; value: WrapperValu
 
 const databaseFirstLegacyStoreSourceRoots = ["src", "extensions", "packages"];
 const databaseFirstNativeSourceRoots = ["apps/macos/Sources/OpenClaw"];
+const legacyStoreAnalysisInputs = new Set([
+  "scripts/check-database-first-legacy-stores.mts",
+  "scripts/lib/direct-run.mjs",
+  "scripts/lib/legacy-store-path-domain.mts",
+  "scripts/lib/legacy-store-preflight.mts",
+  "scripts/lib/local-check-runtime.mts",
+  "scripts/lib/managed-cleanup-handoff.mts",
+  "scripts/lib/native-typescript.mts",
+  "scripts/lib/repo-root.mjs",
+  "scripts/lib/ts-guard-utils.mts",
+  "scripts/lib/tsx-cli-shim.mjs",
+  "scripts/tsx.mjs",
+  ".npmrc",
+  "node-version.mjs",
+  "package.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "tsconfig.json",
+]);
 const nativeLegacyPortGuardianMigrationPath =
   "apps/macos/Sources/OpenClaw/PortGuardianRecordStore.swift";
 const nativeLegacyPortGuardianFilenamePattern = /\bport-guard\.(?:json|lock)\b/u;
@@ -221,7 +239,8 @@ const legacyStorePattern = new RegExp(
     /\bcron\/(?:runs\/[^"'`]+\.jsonl|jobs\.json|jobs-state\.json)\b/u,
     /\b(?:process-leases|session-toggles|known-users|msteams-conversations|msteams-polls|msteams-sso-tokens|bot-storage|sync-store|thread-bindings|inbound-dedupe|startup-verification|storage-meta|crypto-idb-snapshot|command-deploy-cache|plugin-binding-approvals|plugins\/installs|config-health|port-guard|restart-sentinel|gateway-restart-intent|gateway-supervisor-restart-handoff)\.json\b/u,
     /\b(?:calls|ref-index|config-audit|audit\/(?:file-transfer|openclaw|system-agent|crestodian))\.jsonl\b/u,
-    /\b(?:reply-cache|sent-echoes|events|claims)\.jsonl\b/u,
+    /\b(?:reply-cache|sent-echoes|claims)\.jsonl\b/u,
+    /(?:^|[/\\])events\.jsonl$/u,
     /\bplugin-state\/state\.sqlite\b/u,
     /\btasks\/(?:runs\.sqlite|flows\/registry\.sqlite)\b/u,
     /\bopenclaw-state\.sqlite\b/u,
@@ -239,8 +258,6 @@ const legacyStorePattern = new RegExp(
 const allowedRuntimeMigrationPaths = [
   "src/commands/doctor/",
   "src/commands/doctor-usage-cost-cache.ts",
-  "src/infra/session-state-migration.ts",
-  "src/infra/state-migrations.acp-replay.ts",
   "src/infra/state-migrations.tui-last-session.ts",
   "src/infra/state-migrations.managed-outgoing-images.ts",
   "src/infra/state-migrations.apns.ts",
@@ -252,8 +269,6 @@ const allowedRuntimeMigrationPaths = [
   "src/infra/state-migrations.node-host.ts",
   "src/infra/state-migrations.device-identity.ts",
   "src/infra/state-migrations.rescue-pending.ts",
-  "src/commands/session-state-migration.ts",
-  "src/commands/doctor-state-migrations.test.ts",
 ];
 
 const allowedFixturePaths = new Set(["extensions/qa-lab/src/providers/shared/auth-store.ts"]);
@@ -324,25 +339,23 @@ function isSourceFile(filePath: string) {
   return sourceFileExtensions.has(path.extname(filePath));
 }
 
-function isGeneratedAssetSourceFile(filePath: string) {
+function isIgnoredSourcePath(filePath: string) {
   const normalized = filePath.replaceAll(path.sep, "/");
   return (
-    /(?:^|\/)extensions\/[^/]+\/(?:assets|dist)\/.+\.[cm]?js$/u.test(normalized) ||
-    /(?:^|\/)extensions\/canvas\/src\/host\/a2ui\/[^/]+\.bundle\.js$/u.test(normalized) ||
-    /(?:^|\/)packages\/[^/]+\/dist\/.+\.[cm]?js$/u.test(normalized)
-  );
-}
-
-function isGeneratedAssetSourcePath(filePath: string) {
-  return (
-    /(?:^|\/)extensions\/[^/]+\/(?:assets|dist)(?:\/|$)/u.test(
-      filePath.replaceAll(path.sep, "/"),
-    ) || /(?:^|\/)packages\/[^/]+\/dist(?:\/|$)/u.test(filePath.replaceAll(path.sep, "/"))
+    normalized.split("/").includes("node_modules") ||
+    /(?:^|\/)extensions\/[^/]+\/(?:assets|dist)(?:\/|$)/u.test(normalized) ||
+    /(?:^|\/)packages\/[^/]+\/dist(?:\/|$)/u.test(normalized)
   );
 }
 
 function isTestLikeSourceFile(filePath: string) {
   return sourceTestSuffixes.some((suffix) => filePath.endsWith(suffix));
+}
+
+function isProductionSourceFile(filePath: string) {
+  return (
+    isSourceFile(filePath) && !isTestLikeSourceFile(filePath) && !isIgnoredSourcePath(filePath)
+  );
 }
 
 async function collectFiles(
@@ -352,7 +365,7 @@ async function collectFiles(
 ): Promise<string[]> {
   let stat;
   try {
-    stat = await fs.stat(targetPath);
+    stat = await fs.lstat(targetPath);
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
       return [];
@@ -362,6 +375,9 @@ async function collectFiles(
 
   if (stat.isFile()) {
     return includeFile(targetPath) ? [targetPath] : [];
+  }
+  if (!stat.isDirectory()) {
+    return [];
   }
 
   const entries = await fs.readdir(targetPath, { withFileTypes: true });
@@ -385,11 +401,8 @@ async function collectFiles(
 function collectSourceFiles(targetPath: string) {
   return collectFiles(
     targetPath,
-    (filePath) =>
-      isSourceFile(filePath) &&
-      !isTestLikeSourceFile(filePath) &&
-      !isGeneratedAssetSourceFile(filePath),
-    (entryPath, entry) => entry.name === "node_modules" || isGeneratedAssetSourcePath(entryPath),
+    isProductionSourceFile,
+    (entryPath, entry) => entry.isDirectory() && isIgnoredSourcePath(entryPath),
   );
 }
 
@@ -425,7 +438,7 @@ function importSource(node: ts.ImportDeclaration) {
 function isLegacyRestartSentinelPreflightDetection(
   node: ts.StringLiteralLikeNode,
   relativePath: string,
-  checker: Checker | undefined,
+  isFsImport: ((identifier: ts.Identifier) => boolean) | undefined,
 ) {
   if (
     relativePath !== legacyRestartSentinelPreflightPath ||
@@ -467,49 +480,38 @@ function isLegacyRestartSentinelPreflightDetection(
     ts.isIdentifier(someCall.arguments[0]!.expression) &&
     someCall.arguments[0]!.expression.text === "fs" &&
     someCall.arguments[0]!.name.text === "existsSync" &&
-    checker
-      ?.getSymbolAtPosition(
-        node.getSourceFile().fileName,
-        someCall.arguments[0]!.expression.getStart(),
-      )
-      ?.declarations.some((handle) => {
-        const declaration = handle.resolve();
-        return (
-          declaration !== undefined &&
-          ts.isImportClause(declaration) &&
-          declaration.phaseModifier !== ts.SyntaxKind.TypeKeyword &&
-          ts.isImportDeclaration(declaration.parent) &&
-          ts.isStringLiteral(declaration.parent.moduleSpecifier) &&
-          declaration.parent.moduleSpecifier.text === "node:fs"
-        );
-      }) === true
+    isFsImport?.(someCall.arguments[0]!.expression) === true
   );
 }
 
-function collectLegacyFileBoundaryViolations(sourceFile: ts.SourceFile, relativePath: string) {
-  const preflightConfig = path.join(
-    path.dirname(sourceFile.fileName),
-    ".openclaw-restart-preflight.tsconfig.json",
-  );
-  using preflightProject =
+type ExpressionSyntaxRange = {
+  callStart: number;
+  callEnd: number;
+  segmentStart: number;
+  segmentEnd: number;
+};
+
+function collectLegacyStoreSyntaxFacts(sourceFile: ts.SourceFile, relativePath: string) {
+  const isFsImport =
     relativePath === legacyRestartSentinelPreflightPath
-      ? createNativeTypeScriptProject({
-          cwd: path.dirname(sourceFile.fileName),
-          configFileName: preflightConfig,
-          files: {
-            [sourceFile.fileName]: sourceFile.getFullText(),
-            [preflightConfig]: JSON.stringify({
-              compilerOptions: { noLib: true, noResolve: true, types: [] },
-              files: [sourceFile.fileName],
-            }),
-          },
-        })
+      ? createLegacyStorePreflightBindingProof(sourceFile)
       : undefined;
   const checkRestartSentinel = relativePath !== legacyRestartSentinelMigrationPath;
   const checkExecApprovals =
     relativePath !== legacyExecApprovalsMigrationPath &&
     relativePath !== legacyExecApprovalsConfigPath &&
     relativePath !== stableExecApprovalsPolicyUriPath;
+  const calls: ts.CallExpression[] = [];
+  const segments: Array<{ text: string; identifier: boolean }> = [];
+  const expressionRanges = new WeakMap<ts.Expression, ExpressionSyntaxRange>();
+  const literalCandidates = new WeakMap<ts.Expression, string[]>();
+  const createRequireBindings = new Set<string>();
+  const bridgeNodes = new Set<ts.Node>();
+  // Type annotations can seed fs receivers too, including nested structural types.
+  let hasFilesystemSource =
+    /\btypeof\s+import\s*\(\s*["'](?:node:fs|node:fs\/promises|fs|fs\/promises)["']\s*\)/u.test(
+      sourceFile.text,
+    );
   const restartViolations: LegacyStoreViolation[] = [];
   const approvalViolations: LegacyStoreViolation[] = [];
   const seenRestartViolations = new Set<string>();
@@ -524,15 +526,50 @@ function collectLegacyFileBoundaryViolations(sourceFile: ts.SourceFile, relative
   }
 
   function visit(node: ts.Node) {
+    const range = {
+      callStart: calls.length,
+      callEnd: 0,
+      segmentStart: segments.length,
+      segmentEnd: 0,
+    };
+    if (ts.isCallExpression(node) && node.arguments.length >= 2) {
+      calls.push(node);
+    }
+    if (ts.isStringLiteralLikeNode(node) || ts.isIdentifier(node)) {
+      segments.push({ text: node.text, identifier: ts.isIdentifier(node) });
+    }
+    if (ts.isStringLiteralLikeNode(node) && fsModuleSpecifiers.has(node.text)) {
+      hasFilesystemSource = true;
+    }
+    if (ts.isImportDeclaration(node)) {
+      const source = importSource(node);
+      hasFilesystemSource ||= isHelperWriteModuleSource(source);
+      const bindings = node.importClause?.namedBindings;
+      if (
+        (source === "node:module" || source === "module") &&
+        bindings &&
+        ts.isNamedImports(bindings)
+      ) {
+        for (const element of bindings.elements) {
+          if ((element.propertyName?.text ?? element.name.text) === "createRequire") {
+            createRequireBindings.add(element.name.text);
+          }
+        }
+      }
+    }
+    if (
+      (ts.isStringLiteralLikeNode(node) ||
+        ts.isIdentifier(node) ||
+        ts.isTemplateExpression(node)) &&
+      bridgeMarkerPattern.test(node.getText(sourceFile))
+    ) {
+      bridgeNodes.add(node);
+    }
     if (
       checkRestartSentinel &&
       ts.isStringLiteralLikeNode(node) &&
       legacyRestartSentinelFilenamePattern.test(node.text) &&
-      !isLegacyRestartSentinelPreflightDetection(
-        node,
-        relativePath,
-        preflightProject?.project.checker,
-      )
+      !isLegacyRestartSentinelPreflightDetection(node, relativePath, isFsImport)
     ) {
       addRestartViolation(node, "legacy restart sentinel reference");
     }
@@ -564,10 +601,23 @@ function collectLegacyFileBoundaryViolations(sourceFile: ts.SourceFile, relative
       });
     }
     node.forEachChild(visit);
+    if (ts.isExpression(node)) {
+      range.callEnd = calls.length;
+      range.segmentEnd = segments.length;
+      expressionRanges.set(node, range);
+    }
   }
   visit(sourceFile);
-  // Preserve rule-family ordering and the restart rule's distinct deduplication policy.
-  return [...restartViolations, ...approvalViolations];
+  return {
+    boundaryViolations: [...restartViolations, ...approvalViolations],
+    bridgeNodes,
+    calls,
+    createRequireBindings,
+    expressionRanges,
+    hasFilesystemSource,
+    literalCandidates,
+    segments,
+  };
 }
 
 function isHelperWriteModuleSource(source: string) {
@@ -577,26 +627,6 @@ function isHelperWriteModuleSource(source: string) {
     fsSafePackageModulePattern.test(source) ||
     helperWriteModulePattern.test(source)
   );
-}
-
-function collectCreateRequireBindings(sourceFile: ts.SourceFile) {
-  const bindings = new Set<string>();
-  function visit(node: ts.Node) {
-    if (ts.isImportDeclaration(node) && ["node:module", "module"].includes(importSource(node))) {
-      const namedBindings = node.importClause?.namedBindings;
-      if (namedBindings && ts.isNamedImports(namedBindings)) {
-        for (const element of namedBindings.elements) {
-          const importedName = element.propertyName?.text ?? element.name.text;
-          if (importedName === "createRequire") {
-            bindings.add(element.name.text);
-          }
-        }
-      }
-    }
-    node.forEachChild(visit);
-  }
-  visit(sourceFile);
-  return bindings;
 }
 
 function isFsRequireExpression(
@@ -701,6 +731,23 @@ function collectFsBindings(sourceFile: ts.SourceFile) {
   return { fsModuleBindings, fsWriteAliases, fsSafeStoreFactoryAliases };
 }
 
+function dynamicFsImportThenCallback(node: ts.CallExpression) {
+  const callee = unwrapExpression(node.expression);
+  if (
+    !ts.isPropertyAccessExpression(callee) ||
+    callee.name.text !== "then" ||
+    !isFsDynamicImportExpression(callee.expression)
+  ) {
+    return null;
+  }
+  const [callback] = node.arguments;
+  return callback && ts.isFunctionLikeDeclaration(callback) ? callback : null;
+}
+
+function isTypeSyntaxNode(node: ts.Node) {
+  return node.kind >= ts.SyntaxKind.FirstTypeNode && node.kind <= ts.SyntaxKind.LastTypeNode;
+}
+
 function templateCandidateText(current: ts.TemplateExpression) {
   let text = current.head.text;
   for (const span of current.templateSpans) {
@@ -709,7 +756,15 @@ function templateCandidateText(current: ts.TemplateExpression) {
   return text || "*";
 }
 
-function legacyCandidateTexts(sourceFile: ts.SourceFile, node: ts.Expression) {
+function legacyCandidateTexts(
+  sourceFile: ts.SourceFile,
+  node: ts.Expression,
+  syntax: ReturnType<typeof collectLegacyStoreSyntaxFacts>,
+) {
+  const cached = syntax.literalCandidates.get(node);
+  if (cached) {
+    return cached;
+  }
   const candidates = node.pos >= 0 && node.end >= 0 ? [node.getText(sourceFile)] : [];
   const stringSegments: string[] = [];
 
@@ -757,17 +812,20 @@ function legacyCandidateTexts(sourceFile: ts.SourceFile, node: ts.Expression) {
     candidates.push(segments.join("/"));
   }
 
-  function visit(current: ts.Node) {
-    maybeAddCallPathCandidate(current);
-    if (ts.isStringLiteralLikeNode(current)) {
-      stringSegments.push(current.text);
-    }
-    current.forEachChild(visit);
+  const range = syntax.expressionRanges.get(node)!;
+  for (let index = range.callStart; index < range.callEnd; index++) {
+    maybeAddCallPathCandidate(syntax.calls[index]!);
   }
-  visit(node);
+  for (let index = range.segmentStart; index < range.segmentEnd; index++) {
+    const segment = syntax.segments[index]!;
+    if (!segment.identifier) {
+      stringSegments.push(segment.text);
+    }
+  }
   if (stringSegments.length > 1) {
     candidates.push(stringSegments.join("/"));
   }
+  syntax.literalCandidates.set(node, candidates);
   return candidates;
 }
 
@@ -780,18 +838,23 @@ export function collectDatabaseFirstLegacyStoreViolations(
   sourceFile: ts.SourceFile,
 ): LegacyStoreViolation[] {
   const relativePath = inputRelativePath.replaceAll("\\", "/");
-  const boundaryViolations = collectLegacyFileBoundaryViolations(sourceFile, relativePath);
+  const syntax = collectLegacyStoreSyntaxFacts(sourceFile, relativePath);
+  const { boundaryViolations, createRequireBindings } = syntax;
   if (isAllowedLegacyOwnerPath(relativePath)) {
     return boundaryViolations;
   }
 
-  const createRequireBindings = collectCreateRequireBindings(sourceFile);
-  const { fsModuleBindings, fsWriteAliases, fsSafeStoreFactoryAliases } =
-    collectFsBindings(sourceFile);
+  // Without a filesystem source, aliases and local wrappers cannot create a
+  // writer. Marker-bearing files keep the ordered walk (including wrapper replay).
+  if (!syntax.hasFilesystemSource && syntax.bridgeNodes.size === 0) {
+    return boundaryViolations;
+  }
   const violations: LegacyStoreViolation[] = [...boundaryViolations];
   const seenViolations = new Set(
     boundaryViolations.map((violation) => `${violation.line}:${violation.kind}`),
   );
+  const { fsModuleBindings, fsWriteAliases, fsSafeStoreFactoryAliases } =
+    collectFsBindings(sourceFile);
   const fsModuleBindingScopes = [
     new Map<string, boolean>([...fsModuleBindings].map((name) => [name, true])),
   ];
@@ -1028,28 +1091,28 @@ export function collectDatabaseFirstLegacyStoreViolations(
     return scopeForRead(knownUndefinedScopes, name)?.get(name) === true;
   }
 
+  function combineSegmentOptions(left: string[], right: string[]) {
+    const joined = left.flatMap((leftOption) =>
+      right.map((rightOption) => `${leftOption}${rightOption}`),
+    );
+    return joined.length > 32 ? joined.slice(0, 32) : joined;
+  }
+
+  function joinPathOptions(segments: string[][]) {
+    return segments.reduce(
+      (prefixes, options) =>
+        prefixes
+          .flatMap((prefix) =>
+            options.map((option) => (prefix.length === 0 ? option : `${prefix}/${option}`)),
+          )
+          .slice(0, 32),
+      [""],
+    );
+  }
+
   function expressionLiteralCandidateTexts(node: ts.Expression) {
-    const candidates = legacyCandidateTexts(sourceFile, node);
+    const candidates = [...legacyCandidateTexts(sourceFile, node, syntax)];
     const segmentOptions: string[][] = [];
-
-    function combineSegmentOptions(left: string[], right: string[]) {
-      const joined = left.flatMap((leftOption) =>
-        right.map((rightOption) => `${leftOption}${rightOption}`),
-      );
-      return joined.length > 32 ? joined.slice(0, 32) : joined;
-    }
-
-    function joinPathOptions(segments: string[][]) {
-      return segments.reduce(
-        (prefixes, options) =>
-          prefixes
-            .flatMap((prefix) =>
-              options.map((option) => (prefix.length === 0 ? option : `${prefix}/${option}`)),
-            )
-            .slice(0, 32),
-        [""],
-      );
-    }
 
     function expressionSegmentOptions(current: ts.Expression): string[] {
       const unwrapped = unwrapExpression(current);
@@ -1093,25 +1156,25 @@ export function collectDatabaseFirstLegacyStoreViolations(
       candidates.push(...joinPathOptions(argumentOptions));
     }
 
-    function visitCandidate(current: ts.Node) {
-      maybeAddCallLiteralCandidate(current);
-      if (ts.isStringLiteralLikeNode(current)) {
-        segmentOptions.push([current.text]);
-        return;
-      }
-      if (ts.isIdentifier(current)) {
-        const texts = resolveLiteralTextIdentifier(current.text);
-        if (texts.length > 0) {
-          segmentOptions.push(texts);
-        }
-      }
-      current.forEachChild(visitCandidate);
-    }
     const expressionOptions = expressionSegmentOptions(node);
     if (expressionOptions.some((option) => option !== "*")) {
       candidates.push(...expressionOptions);
     }
-    visitCandidate(node);
+    const range = syntax.expressionRanges.get(node)!;
+    for (let index = range.callStart; index < range.callEnd; index++) {
+      maybeAddCallLiteralCandidate(syntax.calls[index]!);
+    }
+    for (let index = range.segmentStart; index < range.segmentEnd; index++) {
+      const segment = syntax.segments[index]!;
+      if (!segment.identifier) {
+        segmentOptions.push([segment.text]);
+      } else {
+        const texts = resolveLiteralTextIdentifier(segment.text);
+        if (texts.length > 0) {
+          segmentOptions.push(texts);
+        }
+      }
+    }
     if (segmentOptions.length > 1) {
       candidates.push(...joinPathOptions(segmentOptions));
     }
@@ -1410,19 +1473,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
         definitionScanDepth -= 1;
       }
     });
-  }
-
-  function dynamicFsImportThenCallback(node: ts.CallExpression) {
-    const callee = unwrapExpression(node.expression);
-    if (
-      !ts.isPropertyAccessExpression(callee) ||
-      callee.name.text !== "then" ||
-      !isFsDynamicImportExpression(callee.expression)
-    ) {
-      return null;
-    }
-    const [callback] = node.arguments;
-    return callback && ts.isFunctionLikeDeclaration(callback) ? callback : null;
   }
 
   function isFsModuleExpression(expression: ts.Expression) {
@@ -1991,10 +2041,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
       current = current.parent;
     }
     return false;
-  }
-
-  function isTypeSyntaxNode(node: ts.Node) {
-    return node.kind >= ts.SyntaxKind.FirstTypeNode && node.kind <= ts.SyntaxKind.LastTypeNode;
   }
 
   function objectLiteralPropertyLegacyValue(
@@ -3999,12 +4045,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
       }
     }
 
-    if (
-      (ts.isStringLiteralLikeNode(node) ||
-        ts.isIdentifier(node) ||
-        ts.isTemplateExpression(node)) &&
-      bridgeMarkerPattern.test(node.getText(sourceFile))
-    ) {
+    if (syntax.bridgeNodes.has(node)) {
       addViolation(node, "legacy transcript bridge marker");
     }
 
@@ -4020,11 +4061,55 @@ export function collectDatabaseFirstLegacyStoreViolations(
  */
 export async function main() {
   const repoRoot = resolveRepoRoot(import.meta.url);
+  const {
+    values: { base },
+  } = parseArgs({ options: { base: { type: "string" } } });
+  const diff =
+    base &&
+    spawnSync(
+      "git",
+      [
+        "diff",
+        "--no-renames",
+        "--name-status",
+        "-z",
+        "--end-of-options",
+        `${base}^{commit}`,
+        "HEAD",
+        "--",
+      ],
+      { cwd: repoRoot, encoding: "utf8", env: { ...process.env, GIT_NO_LAZY_FETCH: "1" } },
+    );
+  const entries = diff && diff.status === 0 ? diff.stdout.split("\0").slice(0, -1) : null;
+  const fullScan =
+    !entries ||
+    entries.some(
+      (file, index) =>
+        index % 2 === 1 && (legacyStoreAnalysisInputs.has(file) || file.startsWith("patches/")),
+    );
+  const changedFiles = fullScan
+    ? null
+    : entries.filter((_, index) => index % 2 === 1 && entries[index - 1] !== "D");
+  const scanTargets = (roots: string[]) =>
+    (
+      changedFiles?.filter((file) => roots.some((root) => file.startsWith(`${root}/`))) ?? roots
+    ).map((file) => path.join(repoRoot, file));
+  const files = await collectDatabaseFirstLegacyStoreSourceFiles(
+    scanTargets(databaseFirstLegacyStoreSourceRoots),
+  );
+  const nativeFiles = (
+    await Promise.all(scanTargets(databaseFirstNativeSourceRoots).map(collectNativeSourceFiles))
+  ).flat();
+  if (changedFiles) {
+    console.log(
+      `Scanning ${files.length + nativeFiles.length} changed production files for legacy-store writes.`,
+    );
+  } else if (base !== undefined) {
+    console.log(
+      `Scanning the full tree: ${entries ? "legacy-store analysis inputs changed" : "PR diff unavailable"}.`,
+    );
+  }
   using parser = createNativeTypeScriptParser({ cwd: repoRoot });
-  const sourceRoots = databaseFirstLegacyStoreSourceRoots.map((root) => path.join(repoRoot, root));
-  const files = await collectDatabaseFirstLegacyStoreSourceFiles(sourceRoots);
-  const nativeSourceRoots = databaseFirstNativeSourceRoots.map((root) => path.join(repoRoot, root));
-  const nativeFiles = (await Promise.all(nativeSourceRoots.map(collectNativeSourceFiles))).flat();
   const violations = [];
   // Amortize native root reloads while releasing syntax trees after each batch.
   const batchSize = 32;

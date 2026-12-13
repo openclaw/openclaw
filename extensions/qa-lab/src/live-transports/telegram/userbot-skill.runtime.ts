@@ -26,13 +26,13 @@ export type TelegramTestCredential = TelegramUserCredential & {
 type RestoredTelegramTestCredential = TelegramTestCredential & {
   driverEnv: Record<string, string>;
   stateRoot: string;
-  userDriverDir: string;
 };
 
 type TelegramTestApiProxy = {
   apiRoot: string;
   close(): Promise<void>;
   drainUpdates(token: string): Promise<void>;
+  messageWriteStatuses(): string[];
 };
 
 type TelegramUserbotSkillRuntime = {
@@ -88,22 +88,17 @@ function parseRestoredCredential(value: unknown): RestoredTelegramTestCredential
       return [key, entry];
     }),
   );
-  return {
-    ...credential,
-    driverEnv,
-    stateRoot: requireString(value, "stateRoot"),
-    userDriverDir: requireString(value, "userDriverDir"),
-  };
+  const stateRoot = requireString(value, "stateRoot");
+  requireString(value, "userDriverDir");
+  return { ...credential, driverEnv, stateRoot };
 }
 
 export async function loadTelegramUserbotSkillRuntime(params?: {
-  env?: NodeJS.ProcessEnv;
   repoRoot?: string;
 }): Promise<TelegramUserbotSkillRuntime> {
-  const env = params?.env ?? process.env;
   const repoRoot = params?.repoRoot ?? process.cwd();
   const skillDir = path.resolve(
-    env.TELEGRAM_E2E_SKILL_DIR?.trim() ||
+    process.env.TELEGRAM_E2E_SKILL_DIR?.trim() ||
       path.join(repoRoot, ".agents", "skills", "telegram-e2e-userbot"),
   );
   const credentialPath = path.join(skillDir, "scripts", "telegram-test-credential.mjs");
@@ -176,12 +171,14 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
         !isRecord(value) ||
         typeof value.apiRoot !== "string" ||
         typeof value.close !== "function" ||
-        typeof value.drainUpdates !== "function"
+        typeof value.drainUpdates !== "function" ||
+        typeof value.getRequestLog !== "function"
       ) {
         throw new Error("Telegram userbot Test Bot API proxy returned an invalid runtime.");
       }
       const close = value.close;
       const drainUpdates = value.drainUpdates;
+      const getRequestLog = value.getRequestLog;
       return {
         apiRoot: value.apiRoot,
         async close() {
@@ -189,6 +186,28 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
         },
         async drainUpdates(token) {
           await Reflect.apply(drainUpdates, value, [token]);
+        },
+        messageWriteStatuses() {
+          const rows: unknown = Reflect.apply(getRequestLog, value, []);
+          return Array.isArray(rows)
+            ? rows.flatMap((row: unknown) => {
+                if (!isRecord(row)) {
+                  return [];
+                }
+                const { method, status } = row;
+                switch (method) {
+                  case "sendMessage":
+                  case "sendRichMessage":
+                  case "editMessageText":
+                  case "editMessageRichMessage":
+                    return [
+                      `${method}:${typeof status === "number" && Number.isInteger(status) ? status : "no response"}`,
+                    ];
+                  default:
+                    return [];
+                }
+              })
+            : [];
         },
       };
     },

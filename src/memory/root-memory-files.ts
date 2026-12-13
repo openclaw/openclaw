@@ -23,14 +23,20 @@ export function resolveRootMemoryRepairDir(workspaceDir: string): string {
   return path.join(workspaceDir, ".openclaw-repair", "root-memory");
 }
 
+export async function readWorkspaceEntryNames(dir: string): Promise<string[]> {
+  try {
+    return await fs.readdir(dir);
+  } catch (error) {
+    if (isMissingPathError(error)) {
+      return [];
+    }
+    throw error;
+  }
+}
+
 /** Checks for an exact directory entry without case-folded path lookup. */
 export async function exactWorkspaceEntryExists(dir: string, name: string): Promise<boolean> {
-  try {
-    const entries = await fs.readdir(dir);
-    return entries.includes(name);
-  } catch {
-    return false;
-  }
+  return (await readWorkspaceEntryNames(dir)).includes(name);
 }
 
 /** Resolves the canonical root memory file only when it is a real file, not a symlink. */

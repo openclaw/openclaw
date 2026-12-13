@@ -11,6 +11,7 @@ import {
   projectWorkspaceResultConflict,
   WORKSPACE_CONFLICT_CLEARED_TRANSCRIPT_TYPE,
   WORKSPACE_CONFLICT_TRANSCRIPT_TYPE,
+  WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE,
   WORKSPACE_RECOVERY_FAILURE_TRANSCRIPT_TYPE,
   type WorkerWorkspaceConflictReport,
   type WorkspaceResultConflictLookup,
@@ -131,6 +132,22 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
         "Recovered cloud workspace conflict",
       );
     },
+    reportNote: async (note: string) => {
+      await withWorkerTranscript(
+        () =>
+          appendSessionTranscriptReport(target, {
+            kind: "custom",
+            customTypes: [WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE],
+            selectReport: (latestNote) => {
+              const content = boundedWorkerError(note, 768);
+              return latestNote?.content === content
+                ? undefined
+                : { customType: WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE, content, display: true };
+            },
+          }),
+        "Cloud workspace history note",
+      );
+    },
     reportFailure: async (failure: string) => {
       await withWorkerTranscript(
         () =>
@@ -139,7 +156,7 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
             customTypes: [WORKSPACE_RECOVERY_FAILURE_TRANSCRIPT_TYPE],
             selectReport: (latestRecovery) => {
               const error = boundedWorkerError(failure, 768);
-              const content = `Cloud workspace recovery attempt failed: ${error}. OpenClaw preserved the result and will retry.`;
+              const content = `Cloud workspace recovery attempt failed: ${error}`;
               if (latestRecovery?.content !== content) {
                 return {
                   customType: WORKSPACE_RECOVERY_FAILURE_TRANSCRIPT_TYPE,

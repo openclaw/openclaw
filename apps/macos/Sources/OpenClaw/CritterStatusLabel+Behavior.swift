@@ -31,7 +31,10 @@ extension CritterStatusLabel {
                         let now = Date()
                         let delay = await MainActor.run {
                             self.tick(now)
-                            return self.nextTickDelay(after: now)
+                            return Self.nextAnimationTickDelay(
+                                now: now,
+                                isWorking: self.isWorkingNow,
+                                deadlines: [self.nextBlink, self.nextWiggle, self.nextLegWiggle, self.nextEarWiggle])
                         }
                         try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                     }
@@ -92,13 +95,6 @@ extension CritterStatusLabel {
         (self.effectiveAnimationsEnabled ? 1 : 0) |
             (self.earBoostActive ? 2 : 0) |
             (self.isWorkingNow ? 4 : 0)
-    }
-
-    private func nextTickDelay(after now: Date) -> TimeInterval {
-        Self.nextAnimationTickDelay(
-            now: now,
-            isWorking: self.isWorkingNow,
-            deadlines: [self.nextBlink, self.nextWiggle, self.nextLegWiggle, self.nextEarWiggle])
     }
 
     static func nextAnimationTickDelay(
@@ -365,6 +361,7 @@ extension CritterStatusLabel {
         case .remote:
             return GatewayConnectionPresentation(state: controlState).needsAttention
         case .local:
+            if ControlChannel.protectedTokenFailure(controlState, in: .local) != nil { return true }
             guard !isSleeping else { return false }
             switch gatewayStatus {
             case .failed, .stopped:
@@ -379,6 +376,9 @@ extension CritterStatusLabel {
         if self.connectionMode == .remote,
            GatewayConnectionPresentation(state: self.controlChannelState).needsAttention
         {
+            return .red
+        }
+        if ControlChannel.protectedTokenFailure(self.controlChannelState, in: self.connectionMode) != nil {
             return .red
         }
         switch self.gatewayStatus {

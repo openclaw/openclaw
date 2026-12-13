@@ -1,19 +1,26 @@
-import type { OpenClawConfig } from "../types.openclaw.js";
 import type {
-  SessionTranscriptTurnMutation,
-  SessionTranscriptTurnMutationResult,
-} from "./goals-operations.types.js";
-import type { CliHistoryWriterFacts } from "./session-accessor.sqlite-cli-history-boundary.js";
+  ClientVoiceRunBinding,
+  ClientVoiceSessionRecord,
+} from "../../talk/client-voice-session-store.js";
+import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import type {
-  SessionPendingInputWorkerFacts,
-  SessionPendingInputWorkerReceipt,
-} from "./session-accessor.sqlite-pending-inputs.js";
-import type {
+  ResolvedSessionTranscriptRuntimeTarget,
   SessionTranscriptTurnMessageAppend,
+  SessionTranscriptWriteScope,
   SessionTranscriptTurnPersistOptions,
   TranscriptMessageAppendResult,
 } from "./session-accessor.types.js";
+import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
+import type {
+  SessionPendingInputWorkerFacts,
+  SessionPendingInputWorkerReceipt,
+} from "./session-pending-input.types.js";
+import type {
+  PreparedSessionSourceAuthority,
+  SessionSourcePredicate,
+} from "./session-source-authority.js";
+import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type {
   SessionLifecycleRevisionExpectation,
   SessionTranscriptTurnExpectedState,
@@ -21,7 +28,9 @@ import type {
 } from "./session-transcript-turn-lifecycle.types.js";
 import type { SessionEntry } from "./types.js";
 export type SqliteExpectedSessionTranscriptTurnResult = {
-  sessionTurnMutationResult?: SessionTranscriptTurnMutationResult;
+  runtimeTarget?: ResolvedSessionTranscriptRuntimeTarget;
+  voiceSession?: ClientVoiceSessionRecord;
+  transcriptVersion?: SessionTranscriptContextVersion;
   appendedMessages: TranscriptMessageAppendResult<unknown>[];
   rejectedReason?: "session-rebound";
   predicateSkipped?: boolean;
@@ -30,8 +39,11 @@ export type SqliteExpectedSessionTranscriptTurnResult = {
 };
 
 export type SqliteSessionTurnOptions = {
+  resolveRuntimeTarget?: true;
+  /** Same-store voice bookkeeping commits atomically with its reserved transcript event. */
+  voiceTranscript?: ClientVoiceRunBinding & { failureKey: string; role: "user" | "assistant" };
+  ownerSource?: PreparedSessionSourceAuthority;
   workerPrepared?: true;
-  preparedGoalId?: string;
   assertCurrent?: () => void;
   acceptedResultGuard?: SessionTranscriptTurnPersistOptions["acceptedResultGuard"];
   atomicGroup?: boolean;
@@ -40,6 +52,7 @@ export type SqliteSessionTurnOptions = {
   cwd?: string;
   expectedLifecycleRevision?: SessionLifecycleRevisionExpectation;
   expectedWriterRunId?: SessionTranscriptTurnExpectedState["expectedWriterRunId"];
+  expectedOwner?: SessionTranscriptWriteScope["expectedOwner"];
   expectedSessionState?: SessionTranscriptTurnExpectedState;
   expectedSessionId: string;
   selectedSessionId?: string | null;
@@ -47,8 +60,8 @@ export type SqliteSessionTurnOptions = {
   initialSessionEntry?: SessionEntry;
   messages: readonly SessionTranscriptTurnMessageAppend[];
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
+  onCommittedSource?: (source: CapturedSessionEntryReadSource, entry: SessionEntry) => void;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
-  sessionTurnMutation?: SessionTranscriptTurnMutation;
   sessionFile: string;
   touchSessionEntry?: boolean;
 };
@@ -56,11 +69,16 @@ export type SqliteSessionTurnOptions = {
 export type SessionTurnPlan = {
   agentId: string;
   sessionKey: string;
+  prepareColdTranscript?: true;
   options: Omit<
     SqliteSessionTurnOptions,
-    "messages" | "onMessageCommitted" | "assertCurrent" | "sessionTurnMutation" | "config"
+    | "messages"
+    | "onMessageCommitted"
+    | "onCommittedSource"
+    | "assertCurrent"
+    | "config"
+    | "ownerSource"
   > & {
-    sessionTurnMutation?: Omit<SessionTranscriptTurnMutation, "assertCurrent">;
     messages: Array<
       Omit<
         SessionTranscriptTurnMessageAppend,
@@ -69,18 +87,23 @@ export type SessionTurnPlan = {
         | "shouldAppendInTransaction"
         | "prepareMessageAfterIdempotencyCheck"
         | "beforeFreshMessageCommit"
+        | "prepareMentionInvitation"
         | "workerPreparation"
+        | "preparation"
       > & {
-        preparation?: {
-          expected: { messageId: string; message: unknown } | undefined;
+        preparationVersion?: SessionTranscriptContextVersion;
+        sources?: SessionSourcePredicate[];
+        freshGuard?: true;
+        preparedMessage?: {
+          prepared: boolean;
           message: unknown;
         };
       }
     >;
   };
+  ownerSources?: SessionSourcePredicate[];
   custody?: SessionPendingInputWorkerFacts;
   relocation?: string;
-  cliWriter?: CliHistoryWriterFacts;
 };
 export type SessionTurnCommitted = {
   kind: "session-turn";
@@ -88,5 +111,6 @@ export type SessionTurnCommitted = {
   sequences: Array<number | undefined>;
   projectionNeedsReconcile: boolean;
   custody?: SessionPendingInputWorkerReceipt;
+  authority?: import("./session-pending-input-authority.js").SessionPendingInputAuthorityFacts;
   publication?: SessionEntryReplacementPublication;
 };

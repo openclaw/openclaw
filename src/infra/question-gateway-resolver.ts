@@ -3,7 +3,11 @@ import type {
   QuestionGetResult,
   QuestionResolveResult,
 } from "../../packages/gateway-protocol/src/schema/questions.js";
-import { bindAgentToolGatewayRequest } from "../agents/tools/in-process-gateway.js";
+import type { ChannelQuestionCaller } from "../agents/harness/gateway-question.js";
+import {
+  bindAgentToolGatewayRequest,
+  getInProcessGatewayToolContext,
+} from "../agents/tools/in-process-gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { callGateway } from "../gateway/call.js";
 
@@ -20,16 +24,16 @@ export type ResolveQuestionOverGatewayResult =
  */
 export type QuestionResolutionAuthorizer = () => boolean | Promise<boolean>;
 
-/** Only a caller that supplies an authorizer can receive this. */
+/** Native callers and callers that supply an authorizer can receive this. */
 export type ResolveQuestionOverGatewayDenial = { status: "denied" };
 
-export type ResolveQuestionOverGatewayParams = {
+type QuestionResolutionBase = {
   cfg: OpenClawConfig;
   questionId: string;
-  senderId?: string | null;
-  gatewayUrl?: string;
   clientDisplayName?: string;
-} & (
+};
+
+type QuestionResolutionChoice =
   | {
       /** Rendered option value carried by the pressed control (reactions). */
       optionValue: string;
@@ -47,22 +51,45 @@ export type ResolveQuestionOverGatewayParams = {
       customInput: true;
       optionIndex?: never;
       optionValue?: never;
-    }
-);
+    };
 
-function readTerminalReason(error: unknown): "already-terminal" | "not-found" | undefined {
+/** Retained operator-level resolver contract for third-party reaction integrations. */
+export type ResolveQuestionOverGatewayParams = QuestionResolutionBase &
+  QuestionResolutionChoice & {
+    senderId?: string | null;
+    gatewayUrl?: string;
+    version?: never;
+    caller?: never;
+  };
+
+/** Native controls carry their verified sender to the hosted question owner. */
+export type ResolveQuestionOverGatewayParamsV2 = QuestionResolutionBase &
+  QuestionResolutionChoice & {
+    version: 2;
+    caller: ChannelQuestionCaller;
+    authorize?: QuestionResolutionAuthorizer;
+    senderId?: never;
+    gatewayUrl?: never;
+  };
+
+function terminalResolution(
+  error: unknown,
+): Extract<ResolveQuestionOverGatewayResult, { status: "already-terminal" }> {
   if (!(error instanceof Error) || error.name !== "GatewayClientRequestError") {
-    return undefined;
+    throw error;
   }
   const details = (error as Error & { details?: unknown }).details;
   if (!details || typeof details !== "object" || Array.isArray(details)) {
-    return undefined;
+    throw error;
   }
   const reason = (details as { reason?: unknown }).reason;
   if (reason === "QUESTION_ALREADY_TERMINAL") {
-    return "already-terminal";
+    return { status: "already-terminal", reason: "already-terminal" };
   }
-  return reason === "QUESTION_NOT_FOUND" ? "not-found" : undefined;
+  if (reason === "QUESTION_NOT_FOUND") {
+    return { status: "already-terminal", reason: "not-found" };
+  }
+  throw error;
 }
 
 /** Params for the overload that re-checks access before the resolve write. */
@@ -71,8 +98,11 @@ export type AuthorizedResolveQuestionOverGatewayParams = ResolveQuestionOverGate
 };
 
 /** Resolves one rendered choice or validates a custom-input transition. */
-// Only the authorized overload widens the result, so callers that never opt in
+// Only the opt-in overloads widen the result, so legacy callers
 // keep the result union they already exhaust.
+export async function resolveQuestionOverGateway(
+  params: ResolveQuestionOverGatewayParamsV2,
+): Promise<ResolveQuestionOverGatewayResult | ResolveQuestionOverGatewayDenial>;
 export async function resolveQuestionOverGateway(
   params: AuthorizedResolveQuestionOverGatewayParams,
 ): Promise<ResolveQuestionOverGatewayResult | ResolveQuestionOverGatewayDenial>;
@@ -80,7 +110,9 @@ export async function resolveQuestionOverGateway(
   params: ResolveQuestionOverGatewayParams,
 ): Promise<ResolveQuestionOverGatewayResult>;
 export async function resolveQuestionOverGateway(
-  params: ResolveQuestionOverGatewayParams & { authorize?: QuestionResolutionAuthorizer },
+  params:
+    | (ResolveQuestionOverGatewayParams & { authorize?: QuestionResolutionAuthorizer })
+    | ResolveQuestionOverGatewayParamsV2,
 ): Promise<ResolveQuestionOverGatewayResult | ResolveQuestionOverGatewayDenial> {
   if (!QUESTION_RECORD_ID_PATTERN.test(params.questionId)) {
     throw new Error("question resolution requires a valid question record id");
@@ -95,12 +127,18 @@ export async function resolveQuestionOverGateway(
   if (params.optionValue !== undefined && !params.optionValue) {
     throw new Error("question resolution requires a non-empty option value");
   }
+  if (params.version === 2) {
+    const context = getInProcessGatewayToolContext();
+    if (params.gatewayUrl || !context || context.localEmbedded) {
+      throw new Error("native question resolution requires the hosted Gateway");
+    }
+  }
+  const senderId = params.version === 2 ? params.caller.senderId : params.senderId;
   const gatewayOptions = {
     config: params.cfg,
     url: params.gatewayUrl,
     scopes: ["operator.questions" as const],
-    clientDisplayName:
-      params.clientDisplayName ?? `Question (${params.senderId?.trim() || "unknown"})`,
+    clientDisplayName: params.clientDisplayName ?? `Question (${senderId?.trim() || "unknown"})`,
   };
   const request = params.gatewayUrl?.trim()
     ? callGateway
@@ -113,11 +151,7 @@ export async function resolveQuestionOverGateway(
       params: { id: params.questionId },
     });
   } catch (error) {
-    const reason = readTerminalReason(error);
-    if (reason) {
-      return { status: "already-terminal", reason };
-    }
-    throw error;
+    return terminalResolution(error);
   }
 
   const record = getResult.question;
@@ -127,6 +161,20 @@ export async function resolveQuestionOverGateway(
   const question = record.questions.length === 1 ? record.questions[0] : undefined;
   if (!question || question.multiSelect || question.isSecret) {
     throw new Error("question button resolution requires one tappable question");
+  }
+  if (params.version === 2) {
+    const { authorizePendingAgentQuestionChannelAnswer } =
+      await import("../agents/harness/gateway-question.js");
+    if (
+      !(await authorizePendingAgentQuestionChannelAnswer({
+        cfg: params.cfg,
+        questionId: params.questionId,
+        sessionKey: record.sessionKey,
+        caller: params.caller,
+      }))
+    ) {
+      return { status: "denied" };
+    }
   }
   if (params.customInput === true) {
     if (!question.isOther) {
@@ -149,15 +197,11 @@ export async function resolveQuestionOverGateway(
       params: {
         id: params.questionId,
         answers: { answers: { [question.questionId]: [optionValue] } },
-        resolvedBy: params.senderId?.trim() || undefined,
+        resolvedBy: senderId?.trim() || undefined,
       },
     });
   } catch (error) {
-    const reason = readTerminalReason(error);
-    if (reason) {
-      return { status: "already-terminal", reason };
-    }
-    throw error;
+    return terminalResolution(error);
   }
   return { status: "answered", questionId: question.questionId, optionValue };
 }

@@ -8,6 +8,11 @@ import {
 import type { ChannelPresentationCapabilities } from "../outbound.types.js";
 import { adaptMessagePresentationForChannel } from "./presentation-limits.js";
 
+function withoutPresentation(payload: ReplyPayload): ReplyPayload {
+  const { presentation: _presentation, presentationTextMode: _mode, ...rest } = payload;
+  return rest;
+}
+
 /** Apply the same native rendering and fallback policy to every channel delivery path. */
 export async function renderPresentationForDelivery(
   handler: {
@@ -28,6 +33,7 @@ export async function renderPresentationForDelivery(
     capabilities: handler.presentationCapabilities,
   });
   const textIsFallback = payload.presentationTextMode === "fallback";
+  const authoredFallbackText = textIsFallback && payload.text?.trim() ? payload.text : undefined;
   const countDataBlocks = (blocks: readonly MessagePresentationBlock[]) =>
     blocks.filter((block) => block.type === "table" || block.type === "chart").length;
   const hasInteractiveBlocks = presentation.blocks.some(
@@ -37,18 +43,12 @@ export async function renderPresentationForDelivery(
   // remains, the producer's authored fallback text beats generic block
   // flattening; skip the channel renderer so that text survives verbatim.
   if (
-    textIsFallback &&
-    payload.text?.trim() &&
+    authoredFallbackText &&
     !hasInteractiveBlocks &&
     countDataBlocks(presentation.blocks) > 0 &&
     countDataBlocks(adaptedPresentation.blocks) === 0
   ) {
-    const {
-      presentation: _degradedPresentation,
-      presentationTextMode: _degradedPresentationTextMode,
-      ...authoredFallback
-    } = payload;
-    return authoredFallback;
+    return withoutPresentation(payload);
   }
   const adaptedPayload = {
     ...payload,
@@ -59,26 +59,16 @@ export async function renderPresentationForDelivery(
     ? await handler.renderPresentation(adaptedPayload, presentation)
     : null;
   if (rendered) {
-    const {
-      presentation: _presentation,
-      presentationTextMode: _presentationTextMode,
-      ...withoutPresentation
-    } = rendered;
-    return withoutPresentation;
+    return withoutPresentation(rendered);
   }
-  const {
-    presentation: _presentation,
-    presentationTextMode: _presentationTextMode,
-    ...withoutPresentation
-  } = payload;
   // Native controls may be clipped or split; plain fallback must retain authored labels.
   return {
-    ...withoutPresentation,
-    text: textIsFallback
-      ? (payload.text ?? renderMessagePresentationFallbackText({ presentation }))
-      : renderMessagePresentationFallbackText({
-          text: payload.text,
-          presentation,
-        }),
+    ...withoutPresentation(payload),
+    text:
+      authoredFallbackText ??
+      renderMessagePresentationFallbackText({
+        text: textIsFallback ? undefined : payload.text,
+        presentation,
+      }),
   };
 }

@@ -10,26 +10,19 @@ import {
 } from "../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerStore } from "../../infra/sqlite-worker-store.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { isIncognitoSessionKey, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
-import { attachSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
-  runOpenClawAgentWriteTransaction,
-  type OpenClawAgentDatabase,
-} from "../../state/openclaw-agent-db.js";
-import {
-  isIncognitoOpenClawAgentSqlitePath,
-  resolveOpenClawAgentSqlitePath,
-} from "../../state/openclaw-agent-db.paths.js";
-import type { IncognitoAgentDatabaseExecution } from "../../state/openclaw-agent-execution-incognito.js";
+  attachSessionTranscriptRunId,
+  readSessionTranscriptRunId,
+} from "../../sessions/transcript-events.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { toAgentExecutionConstraints } from "../../state/openclaw-agent-execution-scope.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { openOpenClawAgentSqliteWorkerStore } from "../../state/openclaw-agent-worker-store.js";
-import { getCliHistoryWriter } from "./cli-history-boundary.js";
 import type {
   SessionTranscriptWriteScope,
   TranscriptAppendRefusal,
 } from "./session-accessor.sqlite-contract.js";
 import { publishSessionEntryWorkerMetadataInvalidation } from "./session-accessor.sqlite-entry-cache.js";
-import { readSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
 import { publishTranscriptUpdate } from "./session-accessor.sqlite-events.js";
 import { prepareSessionEntryReplacementDatabase } from "./session-accessor.sqlite-replacement-worker.js";
 import {
@@ -37,177 +30,48 @@ import {
   assertSqliteTranscriptWriteIdentity,
   prepareSqliteScope,
   resolveSqliteScope,
-  resolveSqliteTranscriptScope,
   resolveSqliteWriteAdmissionScope,
   runExclusiveSqliteSessionWrite,
   toDatabaseOptions,
-  type ResolvedTranscriptScope,
 } from "./session-accessor.sqlite-scope.js";
 import { prepareTranscriptMessageAppend } from "./session-accessor.sqlite-transcript-message-append.js";
-import {
-  appendAbortedSessionTranscriptPartialInTransaction,
-  appendSessionTranscriptReportInTransaction,
-  prepareCustomTranscriptReport,
-  prepareTranscriptReportSelection,
-} from "./session-accessor.sqlite-transcript-reports.kernel.js";
+import { prepareCustomTranscriptReport } from "./session-accessor.sqlite-transcript-reports.kernel.js";
 import type {
   CustomMessageReport,
   AbortedSessionTranscriptPartial,
   AbortedSessionTranscriptPartialResult,
   TranscriptReport,
+  TranscriptReportCommit,
   TranscriptReportWorkerOperations,
-  StartupSessionSettlement,
-  StartupSessionSettlementOutcome,
 } from "./session-accessor.sqlite-transcript-reports.types.js";
 import type { TranscriptReportWorkerTarget } from "./session-accessor.sqlite-transcript-reports.worker.js";
 import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
+import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
+import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
+import { withMemoryReportWorker } from "./session-actor-transcript-reports.js";
 import { assertSessionEntryCurrentAdmission } from "./session-entry-current-admission.js";
 import type { SessionEntryCurrentCheck } from "./session-entry-current.types.js";
-import type { IncognitoSessionAuthority } from "./session-incognito-contract.js";
-import type { IncognitoTranscriptOperations } from "./session-incognito-transcript-contract.js";
 import {
   assertSessionStoreReadCandidate,
   captureSessionStoreCandidateIdentities,
 } from "./session-store-read-candidates.js";
 import { captureSessionStoreReadCandidates } from "./session-store-target-inventory.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
+import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import {
-  reconcileSessionTranscriptIndexes,
-  startSessionTranscriptIndexReconcile,
-} from "./session-transcript-reconcile.js";
+  withSessionHistoryWorkerDatabase,
+  type SessionHistoryWorkerDatabase,
+} from "./session-transcript-worker-runtime.js";
+import { parseTranscriptAppendRefusal } from "./session-transcript-writer-claim-error.js";
 import { applyAssistantDeliveryDirectives } from "./transcript-assistant-delivery.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import {
-  assertOwnedTranscriptWriteCommit,
   captureOwnedTranscriptWriteAssertion,
   SessionTranscriptWriterClaimReboundError,
   withOwnedSessionTranscriptWriterFence,
-  withSessionTranscriptWriteAssertion,
 } from "./transcript-write-context.js";
 
 const log = createSubsystemLogger("sessions/transcript-reports");
-
-export type IncognitoTranscriptReportBinding = {
-  actor: IncognitoAgentDatabaseExecution;
-  authority: IncognitoSessionAuthority;
-};
-
-/** Inactive composition: routing must supply the already captured actor at activation. */
-function withIncognitoReportWorker<T>(
-  scope: SessionTranscriptWriteScope,
-  binding: IncognitoTranscriptReportBinding,
-  run: Parameters<typeof withReportWorker<T>>[2],
-): Promise<Result<T, TranscriptAppendRefusal>> {
-  const { actor, authority: source } = binding;
-  const fenced = withOwnedSessionTranscriptWriterFence({
-    ...scope,
-    env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
-  });
-  assertSqliteTranscriptWriteIdentity(fenced);
-  if (!isIncognitoSessionKey(fenced.sessionKey)) {
-    throw new Error("An incognito report requires an incognito session key");
-  }
-  const resolved = resolveSqliteTranscriptScope(fenced);
-  if (resolved.agentId !== actor.agentId || resolved.path !== actor.path) {
-    throw new Error("Transcript report differs from its retained incognito actor");
-  }
-  const assertOwned = captureOwnedTranscriptWriteAssertion(fenced);
-  const assertCurrent = () => {
-    actor.assertCurrent();
-    source.assertCurrent();
-    assertOwned();
-  };
-  assertCurrent();
-  const authority: IncognitoSessionAuthority = {
-    assertCurrent,
-    authorize: (stage, facts) => source.authorize?.(stage, facts),
-  };
-  const target = {
-    sessionKey: resolved.sessionKey,
-    sessionId: resolved.sessionId,
-    fence: {
-      expectedLifecycleRevision: fenced.expectedLifecycleRevision,
-      expectedWriterRunId: fenced.expectedWriterRunId,
-    },
-  };
-  return actor.sessions.withSharedState(async () => {
-    let prepared:
-      | IncognitoTranscriptOperations["session.report.append"]["input"]["prepared"]
-      | undefined;
-    let reconcile = false;
-    const commands: {
-      [Key in keyof TranscriptReportWorkerOperations]: (
-        input: TranscriptReportWorkerOperations[Key]["input"],
-      ) => Promise<TranscriptReportWorkerOperations[Key]["output"]>;
-    } = {
-      prepare: async (selection) => {
-        prepared = undefined;
-        const result = await actor.sessions.transcript(authority, {
-          type: "session.report.prepare",
-          input: { ...target, selection },
-        });
-        if (!result.ok) {
-          return result;
-        }
-        prepared = result.value.prepared;
-        return ok(result.value.facts);
-      },
-      append: (report) => {
-        if (!prepared) {
-          throw new Error("Incognito report append requires its prepared selection");
-        }
-        return actor.sessions.transcript(authority, {
-          type: "session.report.append",
-          input: { ...target, prepared, report },
-        });
-      },
-      assistant: (report) =>
-        actor.sessions.transcript(authority, {
-          type: "session.report.assistant",
-          input: { ...target, report },
-        }),
-      startupSettlement: async () => {
-        throw new Error("Startup settlement requires a durable session");
-      },
-      abortedPartial: (report) =>
-        actor.sessions.transcript(authority, {
-          type: "session.report.abortedPartial",
-          input: { ...target, report },
-        }),
-    };
-    const result = await settleReportOperation(
-      () =>
-        run(
-          { execute: ({ type, input }) => commands[type](input) },
-          assertCurrent,
-          (publication) => {
-            // The actor installs committed entry facts before returning its receipt.
-            reconcile ||= publication.projectionNeedsReconcile;
-          },
-        ),
-      async () => {
-        if (reconcile) {
-          await reconcileSessionTranscriptIndexes(
-            {
-              agentId: actor.agentId,
-              path: actor.path,
-              env: fenced.env,
-              preferredSessionId: target.sessionId,
-            },
-            {
-              actor,
-              authority,
-              target: { ...target, lifecycleRevision: fenced.expectedLifecycleRevision },
-            },
-          );
-        }
-      },
-    );
-    if (!result.ok && fenced.expectedWriterRunId !== undefined) {
-      throw new SessionTranscriptWriterClaimReboundError(result.error);
-    }
-    return result;
-  });
-}
 
 async function settleReportOperation<T>(
   operation: () => Promise<T>,
@@ -241,82 +105,92 @@ async function settleReportOperation<T>(
   return result.value;
 }
 
-async function withNativeCurrentTranscript<T>(
-  scope: SessionTranscriptWriteScope,
-  run: (database: OpenClawAgentDatabase, resolved: ResolvedTranscriptScope) => T,
-): Promise<Result<T, TranscriptAppendRefusal>> {
-  const fenced = withOwnedSessionTranscriptWriterFence(scope);
-  const resolved = resolveSqliteTranscriptScope(fenced);
-  return runExclusiveSqliteSessionWrite(
-    resolved,
-    async () =>
-      runOpenClawAgentWriteTransaction(
-        (database) => {
-          assertOwnedTranscriptWriteCommit(fenced);
-          const refusal = resolveTranscriptAppendRefusal(
-            readSessionEntryRow(database, resolved.sessionKey, "list")?.entry,
-            resolved,
-            fenced,
-          );
-          if (refusal) {
-            if (fenced.expectedWriterRunId !== undefined) {
-              throw new SessionTranscriptWriterClaimReboundError(refusal);
-            }
-            return err(refusal);
-          }
-          const result = run(database, resolved);
-          assertOwnedTranscriptWriteCommit(fenced);
-          const rebound = resolveTranscriptAppendRefusal(
-            readSessionEntryRow(database, resolved.sessionKey, "list")?.entry,
-            resolved,
-            fenced,
-          );
-          if (rebound) {
-            throw new SessionTranscriptWriterClaimReboundError(rebound);
-          }
-          return ok(result);
-        },
-        toDatabaseOptions(resolved),
-        { operationLabel: "session.transcript.report" },
-      ),
-    "session.transcript.report",
-  );
-}
-
 async function withReportWorker<T>(
   scope: SessionTranscriptWriteScope,
-  kind: "read" | "append",
   run: (
     operation: Pick<SqliteWorkerStore<TranscriptReportWorkerOperations>, "execute">,
     assertCurrent: () => void,
-    publish: (result: {
-      projectionNeedsReconcile: boolean;
-      cliHistoryChanged?: boolean;
-      sessionEntryChanged?: boolean;
-    }) => void,
+    publish: (
+      result: Pick<
+        TranscriptReportCommit,
+        "projectionNeedsReconcile" | "sessionEntryChanged" | "entry" | "fullEntry"
+      >,
+    ) => void,
+    requireColdRestore: () => never,
   ) => Promise<Result<T, TranscriptAppendRefusal>>,
   sessionEntryCurrent?: SessionEntryCurrentCheck,
-  incognito?: IncognitoTranscriptReportBinding,
+  read?: (
+    reader: SessionHistoryWorkerDatabase,
+    target: Pick<TranscriptReportWorkerTarget, "resolved" | "fence"> & { env: NodeJS.ProcessEnv },
+  ) => Promise<Result<T, TranscriptAppendRefusal>>,
 ): Promise<Result<T, TranscriptAppendRefusal>> {
-  if (incognito) {
+  let coldSelection: SessionTranscriptColdError | undefined;
+  const sessionId = scope.sessionId;
+  const requireColdRestore = (): never => {
+    coldSelection = new SessionTranscriptColdError(sessionId);
+    throw coldSelection;
+  };
+  const assertCaller = captureOwnedTranscriptWriteAssertion(scope);
+  const authority = { assertCurrent: assertCaller, authorize: assertCaller };
+  const namespace = captureSessionActorStorageOwner(scope, authority);
+  const inherited = withOwnedSessionTranscriptWriterFence(scope);
+  if (
+    (scope.expectedOwner &&
+      (scope.expectedOwner.lifecycleRevision !== inherited.expectedOwner?.lifecycleRevision ||
+        scope.expectedOwner.activeWriterRunId !== inherited.expectedOwner?.activeWriterRunId)) ||
+    (scope.expectedWriterRunId !== undefined &&
+      scope.expectedWriterRunId !== inherited.expectedWriterRunId) ||
+    (scope.expectedLifecycleRevision !== undefined &&
+      inherited.expectedLifecycleRevision !== undefined &&
+      scope.expectedLifecycleRevision !== inherited.expectedLifecycleRevision)
+  ) {
+    throw new SessionTranscriptWriterClaimReboundError();
+  }
+  const fence = {
+    expectedWriterRunId: inherited.expectedWriterRunId,
+    expectedOwner: inherited.expectedOwner && { ...inherited.expectedOwner },
+    expectedLifecycleRevision:
+      scope.expectedLifecycleRevision ?? inherited.expectedLifecycleRevision,
+  };
+  if (namespace) {
+    const target = { ...scope, ...fence };
     if (sessionEntryCurrent) {
-      throw new Error("A file session source cannot authorize an incognito transcript report");
+      throw new Error("A file session source cannot authorize a memory transcript report");
     }
-    try {
-      return await withIncognitoReportWorker(scope, incognito, run);
-    } catch (error) {
-      if (error instanceof Error && error.name === "SyntaxError") {
-        throw new SyntaxError(error.message, { cause: error });
-      }
-      throw error;
+    const result = await withSessionActorStorage(
+      target,
+      {
+        authority,
+        lifetime: { assertCurrent: assertCaller, assertReadable: assertCaller },
+      },
+      (memory) =>
+        withMemoryReportWorker(target, memory, (...args) => run(...args, requireColdRestore)),
+    );
+    if (result) {
+      return result;
     }
+    const refusal = resolveTranscriptAppendRefusal(
+      undefined,
+      {
+        agentId: namespace.agentId,
+        path: namespace.path,
+        sessionKey: scope.sessionKey ?? "",
+        sessionId: scope.sessionId ?? "",
+      },
+      target,
+    )!;
+    if (target.expectedWriterRunId !== undefined) {
+      throw new SessionTranscriptWriterClaimReboundError(refusal);
+    }
+    return err(refusal);
   }
   // Preserve the logical target for live authority and pin the physical owner before yielding.
-  const fenced = withOwnedSessionTranscriptWriterFence({
+  const fenced = {
     ...scope,
+    ...fence,
     ...(scope.storePath ? { storePath: path.resolve(scope.storePath) } : {}),
     env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
-  });
+  };
   const assertOwned = captureOwnedTranscriptWriteAssertion(fenced);
   assertSqliteTranscriptWriteIdentity(fenced);
   assertOwned();
@@ -339,7 +213,7 @@ async function withReportWorker<T>(
   };
   assertSourceCurrent();
   const targetScope = { ...fenced, storePath };
-  const admission = resolveSqliteWriteAdmissionScope(targetScope);
+  const admission = read ? undefined : resolveSqliteWriteAdmissionScope(targetScope);
   const prepare = async () => {
     const resolved = captureLifecycleDatabaseScope({
       ...(await prepareSqliteScope(targetScope)),
@@ -372,47 +246,40 @@ async function withReportWorker<T>(
       assertOwned();
     };
     assertTargetCurrent();
+    const { env: _env, ...workerResolved } = resolved;
+    if (read) {
+      const result = await withSessionHistoryWorkerDatabase(
+        {
+          ...options,
+          readIdentity: identity,
+          readCustody: [{ sourcePath: options.path, candidates }],
+        },
+        async (reader) => {
+          const value = await read(reader, { env: fenced.env, resolved: workerResolved, fence });
+          reader.assertCurrent();
+          return value;
+        },
+      );
+      assertTargetCurrent();
+      if (!result.ok && fenced.expectedWriterRunId !== undefined) {
+        throw new SessionTranscriptWriterClaimReboundError(result.error);
+      }
+      return result;
+    }
     const operate = async () => {
       assertTargetCurrent();
       const execution = captureOpenClawAgentDatabaseExecution(
         options,
-        identity.key.startsWith("file:")
-          ? {
-              expectedIdentity: {
-                kind: "file",
-                physicalIdentity: identity.key.slice("file:".length),
-                nativeLocation: identity.canonicalPath,
-                birthtime: identity.birthtime,
-              },
-            }
-          : { expectedCreationIdentity: identity },
+        toAgentExecutionConstraints(identity),
       );
-      const cliWriter =
-        kind === "append"
-          ? getCliHistoryWriter({ ...resolved, storePath: resolveOpenClawAgentSqlitePath(options) })
-          : undefined;
       const assertCurrent = () => {
         execution.assertCurrent();
         assertTargetCurrent();
-        cliWriter?.assertCurrent();
       };
-      const { env: _env, ...workerResolved } = resolved;
       const target: TranscriptReportWorkerTarget = {
         resolved: workerResolved,
         sessionEntryCurrentSource: sessionEntryCurrent?.source,
-        ...(cliWriter
-          ? {
-              cliWriter: {
-                runId: cliWriter.runId,
-                authFingerprint: cliWriter.authFingerprint,
-                lifecycleRevision: cliWriter.lifecycleRevision,
-              },
-            }
-          : {}),
-        fence: {
-          expectedLifecycleRevision: fenced.expectedLifecycleRevision,
-          expectedWriterRunId: fenced.expectedWriterRunId,
-        },
+        fence,
       };
       try {
         const result = await settleReportOperation(
@@ -432,32 +299,42 @@ async function withReportWorker<T>(
                     runtimeProcessEntrypoints.sessionTranscriptReports,
                   ),
                   input: target,
-                  assertAdmission: (request) =>
-                    request.stage === "transaction" || request.stage === "commit"
-                      ? assertSessionEntryCurrentAdmission(request, sessionEntryCurrent)
-                      : request,
+                  assertAdmission: (request) => {
+                    const admitted =
+                      request.stage === "transaction" || request.stage === "commit"
+                        ? assertSessionEntryCurrentAdmission(request, sessionEntryCurrent)
+                        : request;
+                    return admitted;
+                  },
                 },
               );
             return settleReportOperation(
               () =>
                 worker.run(
                   (operation) =>
-                    run(operation, assertCurrent, (publication) => {
-                      if (publication.cliHistoryChanged || publication.sessionEntryChanged) {
-                        publishSessionEntryWorkerMetadataInvalidation({
-                          agentId: resolved.agentId,
-                          storePath: execution.path,
-                          databaseIdentity,
-                          sessionKey: resolved.sessionKey,
-                        });
-                      }
-                      if (publication.projectionNeedsReconcile) {
-                        startSessionTranscriptIndexReconcile({
-                          ...options,
-                          preferredSessionId: resolved.sessionId,
-                        });
-                      }
-                    }),
+                    run(
+                      operation,
+                      assertCurrent,
+                      (publication) => {
+                        if (publication.sessionEntryChanged) {
+                          publishSessionEntryWorkerMetadataInvalidation({
+                            agentId: resolved.agentId,
+                            storePath: execution.path,
+                            databaseIdentity,
+                            sessionKey: resolved.sessionKey,
+                            entry: publication.entry,
+                            fullEntry: publication.fullEntry,
+                          });
+                        }
+                        if (publication.projectionNeedsReconcile) {
+                          startSessionTranscriptIndexReconcile({
+                            ...options,
+                            preferredSessionId: resolved.sessionId,
+                          });
+                        }
+                      },
+                      requireColdRestore,
+                    ),
                   assertCurrent,
                 ),
               () => worker.close(),
@@ -477,26 +354,52 @@ async function withReportWorker<T>(
         throw error;
       }
     };
-    return admission
-      ? operate()
-      : runExclusiveSqliteSessionWrite(resolved, operate, "session.transcript.report");
+    const enqueue = () =>
+      runExclusiveSqliteSessionWrite(admission ?? resolved, operate, "session.transcript.report");
+    try {
+      return admission ? await operate() : await enqueue();
+    } catch (error) {
+      // The cold writer cannot admit an arbitrary current-entry predicate.
+      if (!coldSelection || error !== coldSelection || source) {
+        throw error;
+      }
+      // Restoration takes its own writer reservation. Release this one first, then
+      // prepare against the original physical target before calling the selector.
+      return async (): Promise<Result<T, TranscriptAppendRefusal>> => {
+        const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");
+        try {
+          await restoreSessionColdTranscript(
+            { ...fenced, storePath: options.path, agentId: resolved.agentId },
+            assertTargetCurrent,
+            { target: resolved },
+            {
+              kind: "locked",
+              agentId: resolved.agentId,
+              sessionKey: resolved.sessionKey,
+              sources: [],
+              fence,
+            },
+          );
+        } catch (restoreError) {
+          if (
+            restoreError instanceof SessionTranscriptWriterClaimReboundError &&
+            fenced.expectedWriterRunId === undefined
+          ) {
+            const refusal = parseTranscriptAppendRefusal(restoreError.cause);
+            if (refusal) {
+              return err(refusal);
+            }
+          }
+          throw restoreError;
+        }
+        return enqueue();
+      };
+    }
   };
-  return admission
-    ? runExclusiveSqliteSessionWrite(admission, prepare, "session.transcript.report")
-    : prepare();
-}
-
-function isProcessHeldTranscript(scope: SessionTranscriptWriteScope): boolean {
-  return (
-    isIncognitoSessionKey(scope.sessionKey) ||
-    Boolean(
-      scope.storePath &&
-      isIncognitoOpenClawAgentSqlitePath(scope.storePath, {
-        agentId: scope.agentId ?? resolveAgentIdFromSessionKey(scope.sessionKey),
-        env: scope.env,
-      }),
-    )
-  );
+  const result = admission
+    ? await runExclusiveSqliteSessionWrite(admission, prepare, "session.transcript.report")
+    : await prepare();
+  return typeof result === "function" ? result() : result;
 }
 
 /** Fills a hot transcript only when its settled registered producer left no authoritative answer. */
@@ -505,13 +408,10 @@ export async function appendAbortedSessionTranscriptPartial(
   partial: AbortedSessionTranscriptPartial & {
     config?: import("../types.openclaw.js").OpenClawConfig;
   },
-  incognito?: IncognitoTranscriptReportBinding,
 ): Promise<Result<AbortedSessionTranscriptPartialResult, TranscriptAppendRefusal>> {
   const publicationScope = {
     ...scope,
-    ...(incognito
-      ? { env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env) }
-      : {}),
+    env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
   };
   const { config, ...input } = partial;
   const preparedMessage = prepareTranscriptMessageAppend({
@@ -521,37 +421,24 @@ export async function appendAbortedSessionTranscriptPartial(
   if (!preparedMessage || preparedMessage.persistedMessage.role !== "assistant") {
     throw new Error("Aborted partial requires prepared assistant storage bytes");
   }
-  const settlement =
-    !incognito && isProcessHeldTranscript(publicationScope)
-      ? await withNativeCurrentTranscript(publicationScope, (database, resolved) =>
-          appendAbortedSessionTranscriptPartialInTransaction(
-            database,
-            resolved,
-            input,
-            preparedMessage,
-          ),
-        )
-      : await withReportWorker(
-          publicationScope,
-          "append",
-          async (operation, _assertCurrent, publish) => {
-            const result = await operation.execute({
-              type: "abortedPartial",
-              input: { ...input, message: preparedMessage.persistedMessage, preparedMessage },
-            });
-            if (!result.ok) {
-              return result;
-            }
-            const receipt = result.value.abortedPartial;
-            if (!receipt) {
-              throw new Error("Aborted partial worker returned no settlement receipt");
-            }
-            publish(result.value);
-            return ok(receipt);
-          },
-          undefined,
-          incognito,
-        );
+  const settlement = await withReportWorker(
+    publicationScope,
+    async (operation, _assertCurrent, publish) => {
+      const result = await operation.execute({
+        type: "abortedPartial",
+        input: { ...input, message: preparedMessage.persistedMessage, preparedMessage },
+      });
+      if (!result.ok) {
+        return result;
+      }
+      const receipt = result.value.abortedPartial;
+      if (!receipt) {
+        throw new Error("Aborted partial worker returned no settlement receipt");
+      }
+      publish(result.value);
+      return ok(receipt);
+    },
+  );
   if (settlement.ok && !settlement.value.skipped && settlement.value.append.appended) {
     const { append, lifecycleRevision, messageSeq } = settlement.value;
     await publishTranscriptUpdate(publicationScope, {
@@ -569,70 +456,26 @@ export async function appendAbortedSessionTranscriptPartial(
 export async function readLatestSessionTranscriptReport(
   scope: SessionTranscriptWriteScope,
   customTypes: readonly string[],
-  incognito?: IncognitoTranscriptReportBinding,
 ): Promise<Result<CustomMessageReport | undefined, TranscriptAppendRefusal>> {
   const selectedTypes = [...customTypes];
-  if (!incognito && isProcessHeldTranscript(scope)) {
-    // Process-held incognito databases retain their sole native owner.
-    return withNativeCurrentTranscript(
-      scope,
-      (database, resolved) =>
-        prepareTranscriptReportSelection(database, resolved, {
-          kind: "custom",
-          customTypes: selectedTypes,
-        }).latest,
-    );
-  }
   return withReportWorker(
     scope,
-    "read",
-    async (operation, assertCurrent) => {
+    async (operation, assertCurrent, _publish, requireColdRestore) => {
       const prepared = await operation.execute({
         type: "prepare",
         input: { kind: "custom", customTypes: selectedTypes },
       });
       assertCurrent();
-      return prepared.ok ? ok(prepared.value.latest) : prepared;
+      if (!prepared.ok) {
+        return prepared;
+      }
+      if (prepared.value === "cold") {
+        return requireColdRestore();
+      }
+      return ok(prepared.value.latest);
     },
     undefined,
-    incognito,
-  );
-}
-
-/** Startup recovery supplies data; the existing worker owns the atomic entry/report settlement. */
-export async function settleStartupSession(
-  scope: SessionTranscriptWriteScope,
-  input: StartupSessionSettlement,
-  assertCommitAllowed: () => void,
-): Promise<Result<StartupSessionSettlementOutcome, TranscriptAppendRefusal>> {
-  if (isProcessHeldTranscript(scope)) {
-    throw new Error("Startup settlement requires a durable session");
-  }
-  return withSessionTranscriptWriteAssertion(scope, assertCommitAllowed, () =>
-    withReportWorker<StartupSessionSettlementOutcome>(
-      scope,
-      "append",
-      async (operation, _assertCurrent, publish) => {
-        const result = await operation.execute({ type: "startupSettlement", input });
-        if (!result.ok) {
-          return result;
-        }
-        if (result.value.committed) {
-          publish(result.value);
-        }
-        return ok(result.value.outcome);
-      },
-    ),
-  );
-}
-
-/** Process-held incognito databases retain their native transaction owner. */
-async function appendSessionTranscriptReportNative(
-  scope: SessionTranscriptWriteScope,
-  report: TranscriptReport,
-): Promise<Result<void, TranscriptAppendRefusal>> {
-  return withNativeCurrentTranscript(scope, (database, resolved) =>
-    appendSessionTranscriptReportInTransaction(database, resolved, report),
+    (reader, target) => reader.readLatestReport({ ...target, customTypes: selectedTypes }),
   );
 }
 
@@ -642,15 +485,8 @@ export async function appendSessionTranscriptReport(
   report: TranscriptReport,
   options?: {
     sessionEntryCurrent?: SessionEntryCurrentCheck;
-    incognito?: IncognitoTranscriptReportBinding;
   },
 ): Promise<Result<void, TranscriptAppendRefusal>> {
-  if (!options?.incognito && isProcessHeldTranscript(scope)) {
-    if (options?.sessionEntryCurrent) {
-      throw new Error("A file session source cannot authorize a process-held transcript report");
-    }
-    return appendSessionTranscriptReportNative(scope, report);
-  }
   if (report.kind === "assistant") {
     const preparedMessage = prepareTranscriptMessageAppend({
       message: applyAssistantDeliveryDirectives(report.message),
@@ -659,36 +495,49 @@ export async function appendSessionTranscriptReport(
       throw new Error("Assistant report requires prepared transcript storage bytes");
     }
     const input = { ...report, message: preparedMessage.persistedMessage, preparedMessage };
+    const publicationScope = {
+      ...scope,
+      env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
+    };
     return withReportWorker(
-      scope,
-      "append",
+      publicationScope,
       async (operation, _assertCurrent, publish) => {
         const result = await operation.execute({ type: "assistant", input });
         if (!result.ok) {
           return result;
         }
         publish(result.value);
+        if (result.value.assistantUpdate) {
+          await publishTranscriptUpdate(publicationScope, {
+            ...result.value.assistantUpdate,
+            message: input.message,
+            runId: readSessionTranscriptRunId(input.message),
+          });
+        }
         return ok(undefined);
       },
       options?.sessionEntryCurrent,
-      options?.incognito,
     );
   }
   const selection = {
     kind: report.kind,
     customTypes: [...report.customTypes],
-    suppressWhenAssistantRun: report.suppressWhenAssistantRun,
   };
   const selectReport = report.selectReport;
   return withReportWorker(
     scope,
-    "append",
-    async (operation, assertCurrent, publish) => {
+    async (operation, assertCurrent, publish, requireColdRestore) => {
       for (let attempt = 0; attempt < 3; attempt++) {
         const prepared = await operation.execute({ type: "prepare", input: selection });
         assertCurrent();
         if (!prepared.ok) {
           return prepared;
+        }
+        if (prepared.value === "cold") {
+          if (attempt > 0) {
+            throw new SessionTranscriptColdError(scope.sessionId);
+          }
+          return requireColdRestore();
         }
         if (prepared.value.suppressed) {
           return ok(undefined);
@@ -713,6 +562,5 @@ export async function appendSessionTranscriptReport(
       throw new Error("Session transcript kept changing while selecting its report");
     },
     options?.sessionEntryCurrent,
-    options?.incognito,
   );
 }

@@ -1,0 +1,53 @@
+import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { captureSessionActiveSteerTarget } from "../../config/sessions/session-active-steer.js";
+import type { ReplyMessageInjectionTarget } from "../../sessions/session-controller.js";
+import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
+import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
+import type { NormalizedChatSendRequest } from "./chat-send-request.js";
+import type { RespondFn } from "./response-types.js";
+
+/** A message to people never steers a run. Retain even an absent target across placement waits. */
+export function captureChatSendReplyTargets(
+  request: NormalizedChatSendRequest,
+  steer: ReplyMessageInjectionTarget | undefined,
+  entry: RpcSourceRef | undefined,
+) {
+  return {
+    expectedActiveReplyOperation: entry?.input.mailbox.owner.active,
+    target: request.activeSteer
+      ? steer
+      : entry?.input.policy.mode === "steer" && !request.humanAddressed && !request.participating
+        ? captureCurrentReplyMessageInjectionTarget(entry.input.mailbox.owner.id)
+        : undefined,
+  };
+}
+
+/** Capture the exact backend synchronously, before admission can yield. */
+export function prepareActiveSteerInput(
+  request: { activeSteer?: { runId: string } },
+  session: Omit<Parameters<typeof captureSessionActiveSteerTarget>[0], "runId" | "sessionId"> & {
+    requestedSessionId?: string;
+  },
+  respond: RespondFn,
+) {
+  const target = request.activeSteer
+    ? captureSessionActiveSteerTarget({
+        ...session,
+        sessionId: session.requestedSessionId,
+        runId: request.activeSteer.runId,
+      })
+    : undefined;
+  if (request.activeSteer && !target) {
+    respond(
+      false,
+      undefined,
+      errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        "The requested run is not active or does not support steering.",
+        { details: { reason: "active-steer-unavailable" } },
+      ),
+    );
+    return { ok: false as const };
+  }
+  return { ok: true as const, target };
+}

@@ -3,16 +3,22 @@ import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   type AgentsFilesGetParams,
+  type AgentsFilesGetResult,
   ErrorCodes,
-  errorShape,
   validateAgentsFilesGetParams,
   validateAgentsFilesListParams,
   validateAgentsFilesSetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
-import { buildIdentityMarkdownForWrite } from "../../agents/identity-file.js";
+import {
+  buildIdentityMarkdownForWrite,
+  loadAgentIdentityFromWorkspaceAsync,
+} from "../../agents/identity-file.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
-import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../../agents/workspace-bootstrap-read.js";
+import {
+  MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
+  workspaceBootstrapFileMaxBytes,
+} from "../../agents/workspace-bootstrap-read.js";
 import {
   DEFAULT_BOOTSTRAP_FILENAME,
   DEFAULT_IDENTITY_FILENAME,
@@ -25,7 +31,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { root, FsSafeError, type ReadResult } from "../../infra/fs-safe.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
-import type { GatewayRequestHandlers, RespondFn } from "./types.js";
+import { respondError } from "./response.js";
+import type { GatewayClient, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 import { enqueueWorkspaceFileUpdate } from "./workspace-fs.js";
 
@@ -51,18 +58,19 @@ function resolveAgentWorkspaceFileOrRespondError(
   params: AgentsFilesGetParams,
   respond: RespondFn,
   cfg: OpenClawConfig,
+  client: GatewayClient | null,
 ): {
   agentId: string;
   workspaceDir: string;
   name: string;
 } | null {
-  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond);
+  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
   if (!agentId) {
     return null;
   }
   const name = params.name.trim();
   if (!ALLOWED_FILE_NAMES.has(name)) {
-    respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, `unsupported file "${name}"`));
+    respondError(respond, ErrorCodes.INVALID_REQUEST, `unsupported file "${name}"`);
     return null;
   }
   return { agentId, workspaceDir: resolveAgentWorkspaceDir(cfg, agentId), name };
@@ -89,41 +97,8 @@ async function statWorkspaceFileSafely(
   }
 }
 
-async function listAgentFiles(workspaceDir: string, options?: { hideBootstrap?: boolean }) {
-  const access = getAgentWorkspaceAccess(workspaceDir);
-  const workspaceRoot = access ? null : await root(workspaceDir).catch(() => null);
-  const names = options?.hideBootstrap ? CORE_FILE_NAMES_POST_ONBOARDING : CORE_FILE_NAMES;
-  return await Promise.all(
-    names.map(async (name) => {
-      let meta: FileMeta | null;
-      if (access) {
-        const stat = await access.bridge.stat({ filePath: name });
-        if (getAgentWorkspaceAccess(workspaceDir) !== access) {
-          throw new Error("Workspace access changed while listing Agent documents");
-        }
-        meta =
-          stat?.type === "file" ? { size: stat.size, updatedAtMs: Math.floor(stat.mtimeMs) } : null;
-      } else {
-        meta = await statWorkspaceFileSafely(workspaceRoot, name);
-      }
-      return Object.assign(
-        {
-          name,
-          path: path.join(workspaceDir, name),
-          missing: meta === null,
-        },
-        meta ?? { expectedAbsent: isExpectedAbsentBootstrapFile(name) },
-      );
-    }),
-  );
-}
-
 function respondWorkspaceFileUnsafe(respond: RespondFn, name: string): void {
-  respond(
-    false,
-    undefined,
-    errorShape(ErrorCodes.INVALID_REQUEST, `unsafe workspace file "${name}"`),
-  );
+  respondError(respond, ErrorCodes.INVALID_REQUEST, `unsafe workspace file "${name}"`);
 }
 
 export async function writeWorkspaceFileOrRespond(params: {
@@ -135,7 +110,7 @@ export async function writeWorkspaceFileOrRespond(params: {
 }): Promise<boolean> {
   const access = getAgentWorkspaceAccess(params.workspaceDir);
   if (access) {
-    if (Buffer.byteLength(params.content) > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+    if (Buffer.byteLength(params.content) > workspaceBootstrapFileMaxBytes(params.name)) {
       throw new Error("Workspace document exceeds its write bound");
     }
     params.assertCurrent?.();
@@ -170,14 +145,12 @@ async function readWorkspaceFileContent(
   try {
     const access = getAgentWorkspaceAccess(workspaceDir);
     if (access) {
-      const data = await access.bridge.readFile({
-        filePath: name,
-        maxBytes: MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
-      });
+      const maxBytes = workspaceBootstrapFileMaxBytes(name);
+      const data = await access.bridge.readFile({ filePath: name, maxBytes });
       if (getAgentWorkspaceAccess(workspaceDir) !== access) {
         throw new Error("Workspace access changed while reading Agent identity");
       }
-      if (data.length > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+      if (data.length > maxBytes) {
         throw new Error("Workspace document exceeds its read bound");
       }
       return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
@@ -213,31 +186,6 @@ export async function buildIdentityMarkdownOrRespondUnsafe(params: {
   }
 }
 
-function respondWorkspaceFileMissing(params: {
-  respond: RespondFn;
-  agentId: string;
-  workspaceDir: string;
-  name: string;
-  filePath: string;
-}): void {
-  params.respond(
-    true,
-    {
-      agentId: params.agentId,
-      workspace: params.workspaceDir,
-      // Clients merge this entry over the listed one, so it must carry the same
-      // absence classification or a picked optional file re-renders as a fault.
-      file: {
-        name: params.name,
-        path: params.filePath,
-        missing: true,
-        expectedAbsent: isExpectedAbsentBootstrapFile(params.name),
-      },
-    },
-    undefined,
-  );
-}
-
 async function readWorkspaceFileHash(
   workspaceRoot: WorkspaceRoot,
   name: string,
@@ -260,16 +208,17 @@ function respondWorkspaceFileConflict(
   name: string,
   currentHash: string | undefined,
 ) {
-  respond(
-    false,
-    undefined,
-    errorShape(ErrorCodes.INVALID_REQUEST, `agent file "${name}" changed since it was read`, {
+  respondError(
+    respond,
+    ErrorCodes.INVALID_REQUEST,
+    `agent file "${name}" changed since it was read`,
+    {
       details: {
         type: "agent_file_conflict",
         name,
         ...(currentHash ? { currentHash } : {}),
       },
-    }),
+    },
   );
 }
 
@@ -277,12 +226,12 @@ export const agentFileHandlers: Pick<
   GatewayRequestHandlers,
   "agents.files.list" | "agents.files.get" | "agents.files.set"
 > = {
-  "agents.files.list": async ({ params, respond, context }) => {
+  "agents.files.list": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateAgentsFilesListParams, "agents.files.list", respond)) {
       return;
     }
     const cfg = context.getRuntimeConfig();
-    const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond);
+    const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
     if (!agentId) {
       return;
     }
@@ -293,10 +242,37 @@ export const agentFileHandlers: Pick<
     } catch {
       // Fall back to showing BOOTSTRAP if workspace state cannot be read.
     }
-    const files = await listAgentFiles(workspaceDir, { hideBootstrap });
+    const access = getAgentWorkspaceAccess(workspaceDir);
+    const workspaceRoot = access ? null : await root(workspaceDir).catch(() => null);
+    const names = hideBootstrap ? CORE_FILE_NAMES_POST_ONBOARDING : CORE_FILE_NAMES;
+    const files = await Promise.all(
+      names.map(async (name) => {
+        let meta: FileMeta | null;
+        if (access) {
+          const stat = await access.bridge.stat({ filePath: name });
+          if (getAgentWorkspaceAccess(workspaceDir) !== access) {
+            throw new Error("Workspace access changed while listing Agent documents");
+          }
+          meta =
+            stat?.type === "file"
+              ? { size: stat.size, updatedAtMs: Math.floor(stat.mtimeMs) }
+              : null;
+        } else {
+          meta = await statWorkspaceFileSafely(workspaceRoot, name);
+        }
+        return Object.assign(
+          {
+            name,
+            path: path.join(workspaceDir, name),
+            missing: meta === null,
+          },
+          meta ?? { expectedAbsent: isExpectedAbsentBootstrapFile(name) },
+        );
+      }),
+    );
     respond(true, { agentId, workspace: workspaceDir, files }, undefined);
   },
-  "agents.files.get": async ({ params, respond, context }) => {
+  "agents.files.get": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateAgentsFilesGetParams, "agents.files.get", respond)) {
       return;
     }
@@ -304,12 +280,29 @@ export const agentFileHandlers: Pick<
       params,
       respond,
       context.getRuntimeConfig(),
+      client,
     );
     if (!resolved) {
       return;
     }
     const { agentId, workspaceDir, name } = resolved;
     const filePath = path.join(workspaceDir, name);
+    const respondFile = (file?: Omit<AgentsFilesGetResult["file"], "name" | "path" | "missing">) =>
+      respond(
+        true,
+        {
+          agentId,
+          workspace: workspaceDir,
+          file: {
+            name,
+            path: filePath,
+            missing: file === undefined,
+            // Missing entries retain the same absence classification as the file list.
+            ...(file ?? { expectedAbsent: isExpectedAbsentBootstrapFile(name) }),
+          },
+        },
+        undefined,
+      );
     const access = getAgentWorkspaceAccess(workspaceDir);
     let file: FileMeta & { hash: string; content: string };
     if (access) {
@@ -318,7 +311,7 @@ export const agentFileHandlers: Pick<
         throw new Error("Workspace access changed while reading an Agent document");
       }
       if (!stat) {
-        respondWorkspaceFileMissing({ respond, agentId, workspaceDir, name, filePath });
+        respondFile();
         return;
       }
       const data = await access.bridge.readFile({
@@ -346,7 +339,7 @@ export const agentFileHandlers: Pick<
         });
       } catch (err) {
         if (isMissingPathError(err)) {
-          respondWorkspaceFileMissing({ respond, agentId, workspaceDir, name, filePath });
+          respondFile();
           return;
         }
         if (err instanceof FsSafeError) {
@@ -362,22 +355,9 @@ export const agentFileHandlers: Pick<
         content: safeRead.buffer.toString("utf-8"),
       };
     }
-    respond(
-      true,
-      {
-        agentId,
-        workspace: workspaceDir,
-        file: {
-          name,
-          path: filePath,
-          missing: false,
-          ...file,
-        },
-      },
-      undefined,
-    );
+    respondFile(file);
   },
-  "agents.files.set": async ({ params, respond, context }) => {
+  "agents.files.set": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateAgentsFilesSetParams, "agents.files.set", respond)) {
       return;
     }
@@ -385,20 +365,31 @@ export const agentFileHandlers: Pick<
       params,
       respond,
       context.getRuntimeConfig(),
+      client,
     );
     if (!resolved) {
       return;
     }
     const { agentId, workspaceDir, name } = resolved;
+    // Admit against the draft's target; the entire write below stays on this captured workspace.
+    if (params.expectedWorkspace !== undefined && params.expectedWorkspace !== workspaceDir) {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        `Agent workspace changed since "${name}" was read. Your draft is preserved. Reload to use the current workspace file, or Overwrite to save this draft there.`,
+        { details: { type: "agent_file_conflict", name } },
+      );
+      return;
+    }
     const access = getAgentWorkspaceAccess(workspaceDir);
     const filePath = path.join(workspaceDir, name);
     const content = params.content;
     let workspaceRoot: WorkspaceRoot | null = null;
     let conflict: { currentHash: string | undefined } | undefined;
+    if (Buffer.byteLength(params.content) > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+      throw new Error("Workspace document exceeds its write bound");
+    }
     if (access) {
-      if (Buffer.byteLength(params.content) > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
-        throw new Error("Workspace document exceeds its write bound");
-      }
       const assertCurrent = () => {
         if (getAgentWorkspaceAccess(workspaceDir) !== access) {
           throw new Error("Workspace access changed while saving an Agent document");
@@ -406,13 +397,10 @@ export const agentFileHandlers: Pick<
       };
       const createFileExclusive = access.bridge.createFileExclusive;
       if (params.expectedMissing && !createFileExclusive) {
-        respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.INVALID_REQUEST,
-            "This workspace host cannot safely create a missing Agent document. Update its workspace provider, or create the file on that host and reload it before saving.",
-          ),
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          "This workspace host cannot safely create a missing Agent document. Update its workspace provider, or create the file on that host and reload it before saving.",
         );
         return;
       }
@@ -495,6 +483,11 @@ export const agentFileHandlers: Pick<
     const meta: Partial<FileMeta> | null = access
       ? { size: Buffer.byteLength(content) }
       : await statWorkspaceFileSafely(workspaceRoot, name);
+    if (name === DEFAULT_IDENTITY_FILENAME) {
+      // Drain reads admitted before the write before clients start their replacement read.
+      await loadAgentIdentityFromWorkspaceAsync(workspaceDir);
+      context.broadcast("agent.identity.changed", { agentId });
+    }
     respond(
       true,
       {

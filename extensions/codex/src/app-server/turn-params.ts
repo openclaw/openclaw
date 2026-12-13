@@ -1,13 +1,14 @@
 import {
   buildTemporalContextText,
   buildHarnessVisibleReplyGuidance,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveCodexCyberAccessProgram } from "./access-program.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { codexSandboxPolicyForTurn, type CodexAppServerRuntimeOptions } from "./config.js";
 import {
   neutralizeCodexExplicitMentionSigils,
@@ -38,22 +39,15 @@ type CodexCurrentSender = {
   username?: string;
 };
 
-function readCodexCurrentSender(params: EmbeddedRunAttemptParams): CodexCurrentSender | undefined {
+function readCodexCurrentSender(params: CodexRunAttemptParams): CodexCurrentSender | undefined {
   const metadata = asOptionalRecord(
     asOptionalRecord(params.userTurnTranscriptRecorder?.message)?.["__openclaw"],
   );
-  const recorded = [
-    normalizeOptionalString(metadata?.["senderId"]),
-    normalizeOptionalString(metadata?.["senderName"]),
-    normalizeOptionalString(metadata?.["senderUsername"]),
-  ] as const;
+  const fields = ["senderId", "senderName", "senderUsername"] as const;
+  const recorded = fields.map((key) => normalizeOptionalString(metadata?.[key]));
   const [id, name, username] = recorded.some(Boolean)
     ? recorded
-    : [
-        normalizeOptionalString(params.senderId),
-        normalizeOptionalString(params.senderName),
-        normalizeOptionalString(params.senderUsername),
-      ];
+    : fields.map((key) => normalizeOptionalString(params[key]));
   if (!id && !name && !username) {
     return undefined;
   }
@@ -66,7 +60,7 @@ function readCodexCurrentSender(params: EmbeddedRunAttemptParams): CodexCurrentS
 }
 
 export function buildCodexHistoryProvenancePrefix(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
 ): string | undefined {
   const sender = readCodexCurrentSender(params);
   // A label is not identity. Native thread history must only attach provenance
@@ -78,8 +72,8 @@ export function buildCodexHistoryProvenancePrefix(
     : undefined;
 }
 
-export function buildTurnStartParams(
-  params: EmbeddedRunAttemptParams,
+export async function buildTurnStartParams(
+  params: CodexRunAttemptParams,
   options: {
     threadId: string;
     cwd: string;
@@ -99,10 +93,10 @@ export function buildTurnStartParams(
     requireExplicitMessageTarget?: boolean;
     historyProvenancePrefix?: string;
   },
-): CodexTurnStartParams {
+): Promise<CodexTurnStartParams> {
   const modelSelection = options.preserveNativeTurnSettings
     ? undefined
-    : resolveCodexAppServerRequestModelSelection({
+    : await resolveCodexAppServerRequestModelSelection({
         homeScope: options.appServer.start.homeScope,
         model: options.model ?? params.modelId,
         modelProvider: options.modelProvider,
@@ -111,11 +105,14 @@ export function buildTurnStartParams(
         agentDir: params.agentDir,
         config: params.config,
       });
-  const collaborationMode = modelSelection
-    ? buildTurnCollaborationMode(params, {
-        model: modelSelection.model,
-      })
-    : undefined;
+  // Collaboration settings override native effort too. With no requested level,
+  // omit the whole override so the thread keeps its current effort.
+  const collaborationMode =
+    modelSelection && params.thinkLevel !== undefined
+      ? buildTurnCollaborationMode(params, {
+          model: modelSelection.model,
+        })
+      : undefined;
   if (collaborationMode && options.parentLocalEgress) {
     // Catalog collaboration stays native; parent-local context exists only at inference egress.
     collaborationMode.settings.developer_instructions = null;
@@ -123,7 +120,7 @@ export function buildTurnStartParams(
   const useThreadPermissionProfile = options.appServer.networkProxy && !options.sandboxPolicy;
   const currentSender = params.trigger === "user" ? readCodexCurrentSender(params) : undefined;
   // Codex emits only changed values and cannot retract omitted fragments from model history.
-  // Always send configured-or-host context so warm threads see rollover and removed overrides.
+  // Always send the current calendar so warm threads see sender changes, rollover and removed overrides.
   const additionalContext: NonNullable<CodexTurnStartParams["additionalContext"]> = {
     ...buildCodexTemporalAdditionalContext(params, {
       sessionStatusAvailable: options.sessionStatusAvailable === true,
@@ -142,7 +139,14 @@ export function buildTurnStartParams(
         buildHarnessVisibleReplyGuidance({
           sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
           messageToolAvailable: options.messageToolAvailable === true,
+          currentConversation: {
+            agentSessionKey: params.sessionKey,
+            currentChannelProvider: params.messageChannel ?? params.messageProvider,
+            currentChannelId: params.currentChannelId,
+            currentMessagingTarget: params.currentMessagingTarget,
+          },
           requireExplicitMessageTarget: options.requireExplicitMessageTarget,
+          messageToolFinalByDefault: params.messageToolFinalByDefault,
         }),
       ].join("\n"),
     },
@@ -154,16 +158,10 @@ export function buildTurnStartParams(
       value: JSON.stringify({ sender: currentSender }),
     };
   }
-  if (params.permissionChange?.notice) {
-    // Application context is a developer message in Codex 0.151.0 and also
-    // reaches native-preserved threads without overriding their turn settings.
-    additionalContext.openclaw_permission_change = {
-      kind: "application",
-      value: params.permissionChange.notice,
-    };
-  }
+  const cyberAccessProgram = resolveCodexCyberAccessProgram(params);
   return {
     threadId: options.threadId,
+    ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
     ...(params.trigger ? { turnTrigger: params.trigger } : {}),
     // codex-rs/app-server-protocol/src/protocol/v2/turn.rs:292-324 at 91d6f48992ad defines
     // UserInput::Skill; skills/src/selection.rs:60-92 blocks those names from duplicate text
@@ -221,13 +219,14 @@ export function buildTurnStartParams(
 }
 
 export function buildCodexTemporalAdditionalContext(
-  params: Pick<EmbeddedRunAttemptParams, "config">,
+  params: Pick<CodexRunAttemptParams, "config" | "userTurnTranscriptRecorder">,
   options: { sessionStatusAvailable: boolean },
 ): NonNullable<CodexTurnStartParams["additionalContext"]> {
   return {
     openclaw_temporal_context: {
       kind: "application",
       value: buildTemporalContextText({
+        userMessage: params.userTurnTranscriptRecorder?.message,
         configuredTimezone: params.config?.agents?.defaults?.userTimezone,
         sessionStatusAvailable: options.sessionStatusAvailable,
       }),
@@ -238,7 +237,7 @@ export function buildCodexTemporalAdditionalContext(
 type CodexTurnCollaborationMode = NonNullable<CodexTurnStartParams["collaborationMode"]>;
 
 export function buildTurnCollaborationMode(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   options: {
     model?: string;
   } = {},
@@ -248,41 +247,31 @@ export function buildTurnCollaborationMode(
     mode: "default",
     settings: {
       model,
-      reasoning_effort: resolveCodexAppServerReasoningEffort({
-        thinkLevel: params.thinkLevel,
-        modelId: model,
-        supportedReasoningEfforts: readCodexSupportedReasoningEfforts(params.model?.compat),
-      }),
-      developer_instructions:
-        params.trigger === "cron" ? buildCronCollaborationInstructions() : null,
+      reasoning_effort:
+        resolveCodexAppServerReasoningEffort({
+          thinkLevel: params.thinkLevel,
+          modelId: model,
+          supportedReasoningEfforts: readCodexSupportedReasoningEfforts(params.model?.compat),
+        }) ?? null,
+      developer_instructions: params.trigger === "cron" ? CRON_COLLABORATION_INSTRUCTIONS : null,
     },
   };
 }
 
+/** Stable shared context rides the cached thread carrier; only the personal overlay stays parent-local. */
 export function buildCodexParentLocalInstructions(
-  params: EmbeddedRunAttemptParams,
-  options: {
-    personaInstructions?: string;
-    skillsInstructions?: string;
-    memoryInstructions?: string;
-  } = {},
+  params: CodexRunAttemptParams,
+  personalPersonaInstructions?: string,
 ): string | null {
-  const contextInstructions = joinPresentSections(
-    options.personaInstructions,
-    options.skillsInstructions,
-    options.memoryInstructions,
-  );
   if (params.trigger === "cron") {
-    return joinPresentSections(buildCronCollaborationInstructions(), contextInstructions);
+    return joinPresentSections(CRON_COLLABORATION_INSTRUCTIONS, personalPersonaInstructions);
   }
-  return contextInstructions || null;
+  return personalPersonaInstructions || null;
 }
 
-function buildCronCollaborationInstructions(): string {
-  return [
-    "This is an OpenClaw cron automation turn. Apply these instructions only to this scheduled job; ordinary chat turns should stay in Codex Default mode.",
-    "Execute the cron payload directly. If it asks you to run an exact command, run that command before doing any investigation, planning, memory review, or workspace bootstrap.",
-    "Use context already provided by the runtime, but do not spend time loading or re-reading workspace bootstrap, memory, or project-doc files before executing the cron payload. Inspect those files only if the payload asks for them or the command fails and they are needed to diagnose it.",
-    "Keep output concise and automation-oriented. Prefer the final command result or a short failure summary over status narration.",
-  ].join("\n\n");
-}
+const CRON_COLLABORATION_INSTRUCTIONS = [
+  "This is an OpenClaw cron automation turn. Apply these instructions only to this scheduled job; ordinary chat turns should stay in Codex Default mode.",
+  "Execute the cron payload directly. If it asks you to run an exact command, run that command before doing any investigation, planning, memory review, or workspace bootstrap.",
+  "Use context already provided by the runtime, but do not spend time loading or re-reading workspace bootstrap, memory, or project-doc files before executing the cron payload. Inspect those files only if the payload asks for them or the command fails and they are needed to diagnose it.",
+  "Keep output concise and automation-oriented. Prefer the final command result or a short failure summary over status narration.",
+].join("\n\n");

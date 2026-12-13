@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { DEFAULT_RESET_TRIGGERS } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isResetAuthorizedForContext } from "../command-auth.js";
+import { projectChannelCommandText, readChannelCommandSource } from "../command-source.js";
 import { normalizeCommandBody } from "../commands-registry.js";
 import type { MsgContext } from "../templating.js";
 import { parseSoftResetCommand } from "./commands-reset-mode.js";
@@ -14,7 +15,6 @@ import { stripMentions } from "./mentions.js";
 
 type ResolvedSessionResetCommand = {
   matchedResetTriggerLower?: string;
-  normalizedResetBody: string;
   payload?: string;
   softResetMatched: boolean;
   triggerBodyNormalized: string;
@@ -33,17 +33,9 @@ type AnchoredResetCommand = SessionResetCommandContext & {
   commandText: string;
 };
 
-function skipWhitespace(source: string, start: number): number {
+function skipWhitespace(source: string, start: number, whitespace = /\s/): number {
   let cursor = start;
-  while (/\s/.test(source[cursor] ?? "")) {
-    cursor += 1;
-  }
-  return cursor;
-}
-
-function skipHorizontalWhitespace(source: string, start: number): number {
-  let cursor = start;
-  while (source[cursor] === " " || source[cursor] === "\t") {
+  while (whitespace.test(source[cursor] ?? "")) {
     cursor += 1;
   }
   return cursor;
@@ -71,9 +63,7 @@ function matchesKnownSenderPrefix(prefix: string, ctx: MsgContext): boolean {
     ctx.SenderName && senderUsername ? `${ctx.SenderName} (@${senderUsername})` : undefined,
   ];
   return candidates.some(
-    (candidate) =>
-      typeof candidate === "string" &&
-      normalizeLowercaseStringOrEmpty(candidate) === normalizedPrefix,
+    (candidate) => normalizeLowercaseStringOrEmpty(candidate) === normalizedPrefix,
   );
 }
 
@@ -92,7 +82,7 @@ function resolveExplicitMessageStart(source: string, ctx: MsgContext): number | 
     if (startsWithHistoryMarker(source, cursor)) {
       return undefined;
     }
-    cursor = skipHorizontalWhitespace(source, envelopeEnd + 1);
+    cursor = skipWhitespace(source, envelopeEnd + 1, /[ \t]/);
   }
 
   const lineEnd = source.indexOf("\n", cursor);
@@ -101,7 +91,7 @@ function resolveExplicitMessageStart(source: string, ctx: MsgContext): number | 
   if (senderPrefixEnd !== -1 && senderPrefixEnd < effectiveLineEnd) {
     const senderPrefix = source.slice(cursor, senderPrefixEnd).trim();
     if (senderPrefix && senderPrefix.length <= 120 && matchesKnownSenderPrefix(senderPrefix, ctx)) {
-      cursor = skipHorizontalWhitespace(source, senderPrefixEnd + 1);
+      cursor = skipWhitespace(source, senderPrefixEnd + 1, /[ \t]/);
     }
   }
 
@@ -110,11 +100,10 @@ function resolveExplicitMessageStart(source: string, ctx: MsgContext): number | 
 
 function stripLeadingMention(params: AnchoredResetCommand & { start: number }): number | undefined {
   const triggerLower = normalizeLowercaseStringOrEmpty(params.trigger);
-  if (
-    normalizeLowercaseStringOrEmpty(
-      params.source.slice(params.start, params.start + params.trigger.length),
-    ) === triggerLower
-  ) {
+  const matchesTriggerAt = (index: number) =>
+    normalizeLowercaseStringOrEmpty(params.source.slice(index, index + params.trigger.length)) ===
+    triggerLower;
+  if (matchesTriggerAt(params.start)) {
     return params.start;
   }
   if (!params.isGroup) {
@@ -123,10 +112,7 @@ function stripLeadingMention(params: AnchoredResetCommand & { start: number }): 
 
   let triggerStart = -1;
   for (let index = params.start; index < params.source.length; index += 1) {
-    if (
-      normalizeLowercaseStringOrEmpty(params.source.slice(index, index + params.trigger.length)) ===
-      triggerLower
-    ) {
+    if (matchesTriggerAt(index)) {
       triggerStart = index;
       break;
     }
@@ -165,10 +151,9 @@ function isRecognizedCommandSuffix(
   return !stripMentions(`@${params.suffix}`, params.ctx, params.cfg, params.agentId).trim();
 }
 
-function resolveAnchoredResetPayload(params: AnchoredResetCommand): string | undefined {
-  if (params.source === "") {
-    return undefined;
-  }
+function resolveAnchoredResetPayload(
+  params: AnchoredResetCommand,
+): { start: number; payload: string } | undefined {
   const messageStart = resolveExplicitMessageStart(params.source, params.ctx);
   if (messageStart === undefined) {
     return undefined;
@@ -182,11 +167,7 @@ function resolveAnchoredResetPayload(params: AnchoredResetCommand): string | und
   if (params.source[payloadStart] === "@") {
     const suffixStart = payloadStart + 1;
     payloadStart = suffixStart;
-    while (
-      params.source[payloadStart] !== undefined &&
-      params.source[payloadStart] !== ":" &&
-      !/\s/.test(params.source[payloadStart] ?? "")
-    ) {
+    while (/[^:\s]/.test(params.source[payloadStart] ?? "")) {
       payloadStart += 1;
     }
     const suffix = params.source.slice(suffixStart, payloadStart);
@@ -197,32 +178,25 @@ function resolveAnchoredResetPayload(params: AnchoredResetCommand): string | und
 
   const delimiter = params.source[payloadStart];
   if (delimiter === undefined) {
-    return "";
+    return { start: params.source.length, payload: "" };
   }
   if (delimiter === ":") {
     payloadStart += 1;
   } else if (!/\s/.test(delimiter)) {
     return undefined;
   }
-  return params.source.slice(payloadStart).trimStart();
+  return { start: payloadStart, payload: params.source.slice(payloadStart).trimStart() };
 }
 
 function resolveCommandTextForSession(
   params: SessionResetCommandContext & { commandText: string },
 ): string {
-  const messageStart = resolveExplicitMessageStart(params.commandText, params.ctx);
-  const anchored =
-    messageStart === undefined ? params.commandText.trim() : params.commandText.slice(messageStart);
+  // commandText is the authoritative sender projection. Unwrap raw transport
+  // envelopes only when extracting the payload of an already admitted reset.
   const withoutMentions = params.isGroup
-    ? stripMentions(anchored, params.ctx, params.cfg, params.agentId)
-    : anchored;
+    ? stripMentions(params.commandText, params.ctx, params.cfg, params.agentId)
+    : params.commandText;
   return withoutMentions.replace(/\\n/g, " ").trim();
-}
-
-function isTranscriptOnlyCommand(ctx: MsgContext, commandText: string): boolean {
-  return (
-    typeof ctx.Transcript === "string" && commandText === ctx.Transcript.replace(/\\n/g, " ").trim()
-  );
 }
 
 export function resolveSessionResetCommand(
@@ -239,7 +213,6 @@ export function resolveSessionResetCommand(
   });
   const softResetMatched = parseSoftResetCommand(normalizedResetBody).matched;
   const result = {
-    normalizedResetBody,
     softResetMatched,
     triggerBodyNormalized,
   } satisfies ResolvedSessionResetCommand;
@@ -247,7 +220,8 @@ export function resolveSessionResetCommand(
   if (
     !params.resetAuthorized ||
     softResetMatched ||
-    isTranscriptOnlyCommand(params.ctx, params.commandText)
+    (params.ctx.Transcript !== undefined &&
+      params.commandText === params.ctx.Transcript.replace(/\\n/g, " ").trim())
   ) {
     return result;
   }
@@ -266,11 +240,21 @@ export function resolveSessionResetCommand(
     ) {
       continue;
     }
-    const payload = resolveAnchoredResetPayload({
-      ...params,
-      source: params.rawText,
-      trigger,
-    });
+    const source = readChannelCommandSource(params.ctx);
+    const projection = source ? projectChannelCommandText(source) : undefined;
+    const sourceMatches =
+      projection !== undefined &&
+      normalizeCommandBody(projection, {
+        botUsername: params.ctx.BotUsername,
+        preserveArguments: true,
+      }).trim() === params.commandText.trim();
+    const projectedPayload = sourceMatches
+      ? resolveAnchoredResetPayload({ ...params, source: projection, trigger })
+      : undefined;
+    const payload =
+      projectedPayload !== undefined && source
+        ? source.text.slice(projectedPayload.start).trimStart()
+        : resolveAnchoredResetPayload({ ...params, source: params.rawText, trigger })?.payload;
     if (payload === undefined) {
       continue;
     }
@@ -284,10 +268,10 @@ export function resolveSessionResetCommand(
   return result;
 }
 
-export function resolveAuthorizedSessionResetCommand(
+export async function resolveAuthorizedSessionResetCommand(
   params: SessionResetCommandContext & { commandAuthorized: boolean },
-): { resetAuthorized: boolean; resetCommand: ResolvedSessionResetCommand } {
-  const resetAuthorized = isResetAuthorizedForContext(params);
+): Promise<{ resetAuthorized: boolean; resetCommand: ResolvedSessionResetCommand }> {
+  const resetAuthorized = await isResetAuthorizedForContext(params);
   return {
     resetAuthorized,
     resetCommand: resolveSessionResetCommand({

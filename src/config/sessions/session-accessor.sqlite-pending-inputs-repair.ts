@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import {
   executeSqliteQuerySync,
@@ -12,11 +13,12 @@ import {
   SESSION_PENDING_INPUTS_TABLE,
 } from "../../state/openclaw-agent-pending-inputs-schema.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
+import { readSessionPendingInputByKey } from "./session-accessor.sqlite-pending-inputs.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import {
   isFinalInputCompletion,
-  readSessionPendingInputByKey,
-} from "./session-accessor.sqlite-pending-inputs.js";
-import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+  isRetryableSessionPendingInputEndCause,
+} from "./session-pending-input-value.js";
 
 type PendingInputDatabase = Pick<OpenClawAgentDatabase, "db" | "path">;
 
@@ -32,12 +34,20 @@ export function copySessionPendingInputsForRepair(
   }
   const db = getSessionKysely(destination.db);
   if (source.db === destination.db) {
+    ensureSessionPendingInputsSchema(destination.db);
     executeSqliteQuerySync(
       destination.db,
       db
         .updateTable("session_pending_inputs")
         .set((eb) => ({
           session_key: canonicalKey,
+          end_cause: eb
+            .case()
+            .when("consumed_event_id", "is", null)
+            .then(eb.fn.coalesce("end_cause", eb.val("restart-unrecoverable")))
+            .else(eb.ref("end_cause"))
+            .end(),
+          origin_source_json: null,
           state: eb
             .case()
             .when("state", "=", "cancelled")
@@ -79,12 +89,21 @@ export function copySessionPendingInputsForRepair(
       ) {
         throw new Error("Canonical repair found conflicting accepted inputs");
       }
+      const consumedEventId = existing.consumed_event_id ?? row.consumed_event_id ?? null;
       executeSqliteQuerySync(
         destination.db,
         db
           .updateTable("session_pending_inputs")
           .set({
-            consumed_event_id: existing.consumed_event_id ?? row.consumed_event_id ?? null,
+            consumed_event_id: consumedEventId,
+            // A deliberate retirement in either copy must not become retryable.
+            end_cause:
+              (isRetryableSessionPendingInputEndCause(existing.end_cause)
+                ? row.end_cause
+                : undefined) ??
+              existing.end_cause ??
+              (consumedEventId === null ? "restart-unrecoverable" : null),
+            origin_source_json: null,
             state:
               existing.state === "cancelled" || row.state === "cancelled"
                 ? "cancelled"
@@ -101,9 +120,23 @@ export function copySessionPendingInputsForRepair(
         ...record,
         session_key: canonicalKey,
         state: row.state === "cancelled" ? "cancelled" : "interrupted",
+        end_cause:
+          row.end_cause ?? (row.consumed_event_id == null ? "restart-unrecoverable" : null),
+        origin_source_json: null,
       }),
     );
   }
+}
+
+export class UnreadableInputCompletionError extends Error {}
+
+function isFinalRepairReceipt(json: string): boolean {
+  const outcome = safeParseJsonRecord(json);
+  if (!outcome) {
+    throw new UnreadableInputCompletionError("Doctor could not read a saved input result.");
+  }
+  // SAFETY: completion writers store typed outcomes; repair only compares their finality.
+  return isFinalInputCompletion(outcome as AgentRunTerminalOutcome);
 }
 
 /** Transfer terminal facts without transferring the old admission's execution authority. */
@@ -159,16 +192,12 @@ export function copySessionInputCompletionsForRepair(
       ) {
         throw new Error("Canonical repair found conflicting input completions");
       }
-      // SAFETY: the feature-owned receipt writer persists typed terminal outcomes.
-      const existingOutcome = JSON.parse(existing.outcome_json) as AgentRunTerminalOutcome;
       // A Stop is final even though it is not successful. Never replace a final
       // destination receipt with an older/retryable source attempt.
-      if (isFinalInputCompletion(existingOutcome)) {
+      if (isFinalRepairReceipt(existing.outcome_json)) {
         continue;
       }
-      // SAFETY: repair preserves feature-owned typed outcomes, just like the receipt reader.
-      const outcome = JSON.parse(row.outcome_json) as AgentRunTerminalOutcome;
-      if (!isFinalInputCompletion(outcome) && existing.completed_at >= row.completed_at) {
+      if (!isFinalRepairReceipt(row.outcome_json) && existing.completed_at >= row.completed_at) {
         continue;
       }
     }

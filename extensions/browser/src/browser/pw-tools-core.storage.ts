@@ -1,6 +1,7 @@
-import { readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { BrowserContext } from "playwright-core";
+import { withPageDocumentRead } from "./pw-document-policy.js";
 import { getPageForTargetId } from "./pw-session.js";
+import { withPageScopedCdpClient } from "./pw-session.page-cdp.js";
 import {
   assertInteractionCurrent,
   type InteractionTargetOptions,
@@ -8,13 +9,48 @@ import {
 
 type PlaywrightCookieInput = Parameters<BrowserContext["addCookies"]>[0][number];
 
-export async function cookiesGetViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-}): Promise<{ cookies: unknown[] }> {
+export async function cookiesGetViaPlaywright(
+  opts: InteractionTargetOptions & {
+    partition?: "unpartitioned";
+    signal?: AbortSignal;
+  },
+): Promise<{ cookies: unknown[]; cookiePartition?: "unpartitioned" }> {
+  opts.signal?.throwIfAborted();
   const page = await getPageForTargetId(opts);
-  const cookies = await page.context().cookies();
-  return { cookies };
+  return await withPageDocumentRead(page, opts, async () => {
+    if (opts.partition === "unpartitioned") {
+      return await withPageScopedCdpClient({
+        page,
+        fn: async (send) => {
+          await assertInteractionCurrent(opts);
+          opts.signal?.throwIfAborted();
+          // Page-scoped Network binds the selected storage partition. Storage.getCookies
+          // without a browser-context id instead reads the default browser context.
+          const result = await send("Network.getAllCookies");
+          await assertInteractionCurrent(opts);
+          opts.signal?.throwIfAborted();
+          if (
+            !result ||
+            !Array.isArray(result.cookies) ||
+            result.cookies.some(
+              (cookie) => !cookie || typeof cookie !== "object" || Array.isArray(cookie),
+            )
+          ) {
+            throw new Error("Invalid browser cookie response");
+          }
+          // Filter before Playwright drops opaque/nonce markers. Presence, even false
+          // or malformed metadata, never certifies an ordinary cookie. Keep selected
+          // rows intact rather than joining them to a second, lossy cookie snapshot.
+          const cookies = result.cookies.filter(
+            (cookie) => !("partitionKey" in cookie) && !("partitionKeyOpaque" in cookie),
+          );
+          return { cookies, cookiePartition: "unpartitioned" };
+        },
+      });
+    }
+    const cookies = await page.context().cookies();
+    return { cookies };
+  });
 }
 
 export async function cookiesSetViaPlaywright(
@@ -24,15 +60,11 @@ export async function cookiesSetViaPlaywright(
 ): Promise<void> {
   const page = await getPageForTargetId(opts);
   const cookie = opts.cookie;
-  if (!cookie.name || cookie.value === undefined) {
+  if (!cookie.name) {
     throw new Error("cookie name and value are required");
   }
-  const hasUrl = typeof cookie.url === "string" && cookie.url.trim();
-  const hasDomainPath =
-    typeof cookie.domain === "string" &&
-    cookie.domain.trim() &&
-    typeof cookie.path === "string" &&
-    cookie.path.trim();
+  const hasUrl = cookie.url?.trim();
+  const hasDomainPath = cookie.domain?.trim() && cookie.path?.trim();
   if (!hasUrl && !hasDomainPath) {
     throw new Error("cookie requires url, or domain+path");
   }
@@ -98,37 +130,39 @@ export async function cookiesClearViaPlaywright(opts: InteractionTargetOptions):
 
 type StorageKind = "local" | "session";
 
-export async function storageGetViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  kind: StorageKind;
-  key?: string;
-}): Promise<{ values: Record<string, string> }> {
+export async function storageGetViaPlaywright(
+  opts: InteractionTargetOptions & {
+    kind: StorageKind;
+    key?: string;
+  },
+): Promise<{ values: Record<string, string> }> {
   const page = await getPageForTargetId(opts);
   const kind = opts.kind;
-  const key = readStringValue(opts.key);
+  const key = opts.key;
   // Entry pairs preserve keys that Playwright omits when deserializing objects.
-  const entries = await page.evaluate(
-    ({ kind: kind2, key: key2 }): Array<[string, string]> => {
-      const store = kind2 === "session" ? window.sessionStorage : window.localStorage;
-      if (key2) {
-        const value = store.getItem(key2);
-        return value === null ? [] : [[key2, value]];
-      }
-      const out: Array<[string, string]> = [];
-      for (let i = 0; i < store.length; i += 1) {
-        const k = store.key(i);
-        if (k === null) {
-          continue;
+  const entries = await withPageDocumentRead(page, opts, () =>
+    page.evaluate(
+      ({ kind: kind2, key: key2 }): Array<[string, string]> => {
+        const store = kind2 === "session" ? window.sessionStorage : window.localStorage;
+        if (key2) {
+          const value = store.getItem(key2);
+          return value === null ? [] : [[key2, value]];
         }
-        const v = store.getItem(k);
-        if (v !== null) {
-          out.push([k, v]);
+        const out: Array<[string, string]> = [];
+        for (let i = 0; i < store.length; i += 1) {
+          const k = store.key(i);
+          if (k === null) {
+            continue;
+          }
+          const v = store.getItem(k);
+          if (v !== null) {
+            out.push([k, v]);
+          }
         }
-      }
-      return out;
-    },
-    { kind, key },
+        return out;
+      },
+      { kind, key },
+    ),
   );
   return { values: Object.fromEntries(entries) };
 }
@@ -141,10 +175,6 @@ export async function storageSetViaPlaywright(
   },
 ): Promise<void> {
   const page = await getPageForTargetId(opts);
-  const key = opts.key;
-  if (!key) {
-    throw new Error("key is required");
-  }
   if (opts.assertCurrent) {
     await assertInteractionCurrent(opts);
   }
@@ -153,7 +183,7 @@ export async function storageSetViaPlaywright(
       const store = kind === "session" ? window.sessionStorage : window.localStorage;
       store.setItem(k, value);
     },
-    { kind: opts.kind, key, value: opts.value },
+    { kind: opts.kind, key: opts.key, value: opts.value },
   );
 }
 

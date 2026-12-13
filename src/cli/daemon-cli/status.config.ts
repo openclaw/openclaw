@@ -2,31 +2,27 @@
 import fs from "node:fs/promises";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import JSON5 from "json5";
+import { applyImplicitAgentRosterDefaults } from "../../config/implicit-agent-roster.js";
 import type {
   OpenClawConfig,
   ConfigFileSnapshot,
   GatewayControlUiConfig,
 } from "../../config/types.js";
 import { hasErrnoCode } from "../../infra/errno.js";
-import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { safeParseWithSchema } from "../../utils/zod-parse.js";
 
-type ConfigSummary = {
-  path: string;
-  exists: boolean;
-  valid: boolean;
-  issues?: Array<{ path: string; message: string }>;
-  warnings?: ConfigFileSnapshot["warnings"];
-  controlUi?: GatewayControlUiConfig;
-};
-
 type StatusConfigRead = {
-  summary: ConfigSummary;
+  summary: {
+    path: string;
+    exists: boolean;
+    valid: boolean;
+    issues?: Array<{ path: string; message: string }>;
+    warnings?: ConfigFileSnapshot["warnings"];
+    controlUi?: GatewayControlUiConfig;
+  };
   cfg: OpenClawConfig;
   mode: "fast" | "full";
 };
-
-const loadConfigIoRuntime = createLazyPromise(() => import("../../config/io.runtime.js"));
 
 async function resolveInvalidStatusConfig(value: unknown): Promise<OpenClawConfig> {
   const [{ GatewayConfigSchema }, { SecretsConfigSchema }, { LoggingConfigSchema }] =
@@ -101,7 +97,7 @@ async function readFastStatusConfig(
     return null;
   }
   const { validateConfigObjectRaw } = await import("../../config/validation-core.js");
-  const validated = validateConfigObjectRaw(parsed, { env });
+  const validated = validateConfigObjectRaw(applyImplicitAgentRosterDefaults(parsed), { env });
   const cfg = validated.ok ? validated.config : await resolveInvalidStatusConfig(parsed);
 
   return {
@@ -117,17 +113,23 @@ async function readFastStatusConfig(
   };
 }
 
-async function readFullStatusConfig(params: {
+export async function readDaemonStatusConfig(params: {
   env: NodeJS.ProcessEnv;
   configPath: string;
-  pluginValidation?: "full" | "skip";
+  deep?: boolean;
 }): Promise<StatusConfigRead> {
-  const { createConfigIO } = await loadConfigIoRuntime();
+  if (!params.deep) {
+    const fast = await readFastStatusConfig(params.configPath, params.env);
+    if (fast) {
+      return fast;
+    }
+  }
+  const { createConfigIO } = await import("../../config/io.runtime.js");
   const io = createConfigIO({
     env: params.env,
     configPath: params.configPath,
     observe: false,
-    pluginValidation: params.pluginValidation ?? "skip",
+    pluginValidation: params.deep ? "full" : "skip",
     logger: {
       error: () => {},
       warn: () => {},
@@ -150,19 +152,4 @@ async function readFullStatusConfig(params: {
     cfg,
     mode: "full",
   };
-}
-
-export async function readDaemonStatusConfig(params: {
-  env: NodeJS.ProcessEnv;
-  configPath: string;
-  deep?: boolean;
-}): Promise<StatusConfigRead> {
-  return (
-    (params.deep ? null : await readFastStatusConfig(params.configPath, params.env)) ??
-    (await readFullStatusConfig({
-      env: params.env,
-      configPath: params.configPath,
-      pluginValidation: params.deep ? "full" : "skip",
-    }))
-  );
 }

@@ -157,11 +157,7 @@ export function packageHasScript(packageRoot: string, scriptName: string) {
   }
 }
 
-export function normalizeWindowsInstalledCliPath(cliPath: string) {
-  return normalizeWindowsCommandShimPath(cliPath);
-}
-
-function normalizeWindowsCommandShimPath(commandPath: string) {
+export function normalizeWindowsInstalledCliPath(commandPath: string) {
   if (typeof commandPath !== "string") {
     return commandPath;
   }
@@ -639,7 +635,7 @@ export function readInstalledMetadata(prefixDir: string) {
   return readInstalledMetadataFromPackageRoot(installedPackageRoot(prefixDir));
 }
 
-function readInstalledMetadataFromPackageRoot(packageRoot: string) {
+export function readInstalledMetadataFromPackageRoot(packageRoot: string) {
   const { packageJson } = readInstalledPackageManifestFromPackageRoot(packageRoot);
   const buildInfoPath = join(packageRoot, "dist", "build-info.json");
   if (!existsSync(buildInfoPath)) {

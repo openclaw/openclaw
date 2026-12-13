@@ -1,21 +1,17 @@
 import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
-import { formatConfigMutationError } from "./config-draft-model.ts";
 import type { RuntimeConfigState } from "./config-state-model.ts";
 
 // Publication and read-recovery outcomes outrank nested pre-write conflict text.
 export function configMutationFailure(
   state: RuntimeConfigState,
   error: unknown,
-  submittedRaw?: string | null,
+  formattedMessage = formatUiError(error),
 ) {
-  let message =
-    submittedRaw !== undefined
-      ? formatConfigMutationError(error, submittedRaw)
-      : formatUiError(error);
+  let message = formattedMessage;
   const details =
     error instanceof GatewayRequestError && isRecord(error.details) ? error.details : null;
   const hasRecoveryOutcome =

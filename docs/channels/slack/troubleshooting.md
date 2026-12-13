@@ -41,10 +41,11 @@ openclaw logs --follow
 openclaw doctor
 ```
 
-    When preparation rejects an inbound event, the info-level log records
-    `Slack inbound event rejected during preparation` with a reason and routing IDs.
-    Records describe attempts: a rejected `message` event can still be followed by a
-    successful `app_mention` event for the same post. Self-message loop prevention stays quiet.
+    Each inbound message event that reaches preparation logs one info-level line:
+    `Slack inbound admitted: …` or `Slack inbound dropped: reason=<reason> …` with
+    routing IDs (never message text). Lines describe attempts: a dropped `message` event
+    can still be followed by an admitted `app_mention` event for the same post.
+    Self-message loop prevention stays quiet.
 
   </Accordion>
 
@@ -117,8 +118,8 @@ openclaw pairing list slack
     snapshots, the HTTP account is configured but the current runtime could not
     resolve the SecretRef-backed signing secret.
 
-    A repeated `slack: webhook path ... already registered` log means two HTTP
-    accounts are using the same `webhookPath`; give each account a distinct path.
+    A `plugin: route conflict at ...` log means a webhook path is already owned.
+    Give each HTTP account a distinct `webhookPath` that does not overlap another plugin route.
 
   </Accordion>
 

@@ -1,22 +1,35 @@
 // Real CLI scope selection, Gateway handlers, and token storage with in-process transport.
 // Authentication mode is supplied by the fixture; device scope grants use the real verifier.
+import { createServer } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Command } from "commander";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { resetConfigRuntimeState } from "../config/config.js";
+import type { OpenClawConfig } from "../config/types.js";
 import type { GatewayClientOptions } from "../gateway/client.js";
 import { authorizeOperatorScopesForMethod } from "../gateway/method-scopes.js";
 import { deviceHandlers } from "../gateway/server-methods/devices.js";
 import type { GatewayRequestHandlerOptions } from "../gateway/server-methods/types.js";
+import { GatewayTransportError } from "../gateway/transport-error.js";
+import { resetDatabaseEngineSelectionForTest } from "../infra/database-engine/context.test-support.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import {
   revokeDeviceToken,
   rotateDeviceToken,
   verifyDeviceToken,
 } from "../infra/device-pairing-tokens.js";
-import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
+import {
+  getPairedDevice,
+  getPendingDevicePairing,
+  requestDevicePairing,
+} from "../infra/device-pairing.js";
+import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
+import type { GatewayLockIdentity } from "../infra/gateway-lock.js";
 import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { registerDevicesCli } from "./devices-cli.js";
 
 const transport = vi.hoisted(() => ({
@@ -25,13 +38,19 @@ const transport = vi.hoisted(() => ({
       (scopes: string[], method: string, params: Record<string, unknown>) => Promise<unknown>
     >(),
   runtime: { log: vi.fn(), error: vi.fn(), writeJson: vi.fn(), exit: vi.fn() },
+  activeOwner: vi.fn<() => Promise<GatewayLockIdentity | undefined>>(),
+  readConfig: vi.fn<() => OpenClawConfig>(),
 }));
 
-vi.mock("../config/gateway-dispatch-config.js", () => ({
-  readGatewayDispatchConfig: () => ({ gateway: { auth: { mode: "none" } } }),
-  readGatewayDispatchConfigWithShellEnvFallback: async () => ({
-    gateway: { auth: { mode: "none" } },
-  }),
+vi.mock("../infra/gateway-lock.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/gateway-lock.js")>()),
+  readActiveGatewayLockIdentity: transport.activeOwner,
+}));
+
+vi.mock("../config/gateway-dispatch-config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/gateway-dispatch-config.js")>()),
+  readGatewayDispatchConfig: transport.readConfig,
+  readGatewayDispatchConfigWithShellEnvFallback: async () => transport.readConfig(),
 }));
 
 vi.mock("../runtime.js", async (importOriginal) => ({
@@ -70,20 +89,34 @@ const roots = createSuiteTempRootTracker({ prefix: "openclaw-devices-cli-scopes-
 const targetDeviceId = "device-1";
 const warn = vi.fn();
 
-beforeAll(async () => {
-  await roots.setup();
-});
+beforeAll(() => roots.setup());
 beforeEach(async () => {
   vi.clearAllMocks();
+  transport.activeOwner.mockResolvedValue(undefined);
+  transport.readConfig.mockReturnValue({ gateway: { auth: { mode: "none" } } });
   vi.stubEnv("OPENCLAW_STATE_DIR", await roots.make());
 });
 afterEach(() => {
   closeOpenClawStateDatabaseForTest();
+  resetConfigRuntimeState();
   vi.unstubAllEnvs();
 });
-afterAll(async () => {
-  await roots.cleanup();
-});
+afterAll(() => roots.cleanup());
+
+function unavailable(requestDispatched = false) {
+  return new GatewayTransportError({
+    kind: "closed",
+    connectionDetails: { url: "ws://127.0.0.1:18789", urlSource: "local loopback", message: "" },
+    message: "Gateway not reachable",
+    ...(requestDispatched ? { requestDispatched } : {}),
+  });
+}
+
+async function run(...args: string[]) {
+  const program = new Command();
+  registerDevicesCli(program);
+  await program.parseAsync(["devices", ...args], { from: "user" });
+}
 
 async function pairOperator(deviceId: string, scopes: string[], tokenScopes = scopes) {
   const pending = await requestDevicePairing({
@@ -129,6 +162,11 @@ async function installTransport(callerDeviceId?: string) {
         client: {
           isDeviceTokenAuth: Boolean(callerDeviceId),
           connect: { scopes, device: callerDeviceId ? { id: callerDeviceId } : undefined },
+          ...(callerDeviceId
+            ? {
+                internal: { operatorDeviceTokenIdentity: { deviceId: callerDeviceId, key: "key" } },
+              }
+            : {}),
         },
         context: { logGateway: { info: vi.fn(), warn }, broadcast: vi.fn() },
       } as unknown as GatewayRequestHandlerOptions);
@@ -143,55 +181,28 @@ async function installTransport(callerDeviceId?: string) {
 }
 
 async function runTokenCommand(command: string, scopes?: string[]) {
-  const program = new Command();
-  registerDevicesCli(program);
-  const argv = [
-    "devices",
+  await run(
     command,
     "--device",
     ` ${targetDeviceId} `,
     "--role",
     " operator ",
     "--json",
-  ];
-  for (const scope of scopes ?? []) {
-    argv.push("--scope", scope);
-  }
-  await program.parseAsync(argv, { from: "user" });
+    ...(scopes ?? []).flatMap((scope) => ["--scope", scope]),
+  );
 }
 
-it.each([
-  {
-    command: "rotate",
-    caller: "self",
-    scopes: ["operator.pairing", "operator.write"],
-    requested: undefined,
-    connection: ["operator.pairing", "operator.read", "operator.write"],
-  },
-  {
-    command: "revoke",
-    caller: "self",
-    scopes: ["operator.pairing", "operator.read"],
-    requested: undefined,
-    connection: ["operator.pairing", "operator.read"],
-  },
-  {
-    command: "rotate",
-    caller: "admin-cross-device",
-    scopes: ["operator.admin"],
-    requested: ["operator.read"],
-    connection: ["operator.admin"],
-  },
-  {
-    command: "rotate",
-    caller: "shared",
-    scopes: ["operator.pairing", "operator.write"],
-    requested: ["operator.admin"],
-    connection: ["operator.admin"],
-  },
+const pairingRead = ["operator.pairing", "operator.read"];
+const pairingWrite = ["operator.pairing", "operator.write"];
+const admin = ["operator.admin"];
+it.each<[string, string, string[], string[] | undefined, string[]]>([
+  ["rotate", "self", pairingWrite, undefined, [...pairingRead, "operator.write"]],
+  ["revoke", "self", pairingRead, undefined, pairingRead],
+  ["rotate", "admin-cross-device", admin, ["operator.read"], admin],
+  ["rotate", "shared", pairingWrite, admin, admin],
 ])(
-  "$command with $caller authority preserves the approval ceiling",
-  async ({ command, caller, scopes, requested, connection }) => {
+  "%s with %s authority preserves the approval ceiling",
+  async (command, caller, scopes, requested, connection) => {
     await pairOperator(targetDeviceId, ["operator.admin"], scopes);
     if (caller === "admin-cross-device") {
       await pairOperator("caller", ["operator.admin"]);
@@ -272,3 +283,142 @@ it("does not attempt rotation when listing fails", async () => {
   expect(transport.request.mock.calls.map(([, method]) => method)).toEqual(["device.pair.list"]);
   expect(transport.runtime.writeJson).not.toHaveBeenCalled();
 });
+
+it("resolves PostgreSQL before a device-list fallback can open local state", async () => {
+  await withOpenClawTestState({ label: "devices-pg-fallback" }, async (state) => {
+    await state.writeConfig({
+      database: {
+        engine: "postgres",
+        postgres: {
+          connection: { source: "env", provider: "default", id: "MISSING_DEVICE_DSN" },
+        },
+      },
+      plugins: { enabled: false },
+    });
+    resetDatabaseEngineSelectionForTest();
+    transport.request.mockRejectedValue(unavailable());
+    try {
+      await expect(run("list", "--json")).rejects.toThrow("SecretRef is unresolved");
+      expect(
+        (await listDirectoryTreeStrict(state.stateDir))
+          .map((walkEntry) => walkEntry.relativePath)
+          .filter((file) => file.endsWith(".sqlite")),
+      ).toEqual([]);
+    } finally {
+      resetDatabaseEngineSelectionForTest();
+    }
+  });
+});
+
+it.each([
+  ["list", "the configured listener"],
+  ["approve", "the configured listener"],
+  ["list", "a Gateway owner on another port"],
+] as const)(
+  "%s without credentials refuses local fallback while %s is active",
+  async (command, activeGateway) => {
+    const deviceId = "offline-device";
+    const { request } = await requestDevicePairing({
+      deviceId,
+      publicKey: "offline-public-key",
+      role: "operator",
+      scopes: ["operator.read"],
+    });
+    for (const name of [
+      "OPENCLAW_GATEWAY_TOKEN",
+      "OPENCLAW_GATEWAY_PASSWORD",
+      "OPENCLAW_GATEWAY_URL",
+      "OPENCLAW_GATEWAY_PORT",
+    ]) {
+      vi.stubEnv(name, undefined);
+    }
+    const ownerOnAnotherPort = activeGateway === "a Gateway owner on another port";
+    const port = await reserveTestPortListener({
+      offsets: ownerOnAnotherPort ? [0, 1] : [0],
+      createListener: () => createServer((socket) => socket.destroy()),
+    });
+    const configuredPort = ownerOnAnotherPort ? port.claim.port + 1 : port.claim.port;
+    transport.readConfig.mockReturnValue({ gateway: { mode: "local", port: configuredPort } });
+    if (ownerOnAnotherPort) {
+      transport.activeOwner.mockResolvedValue({
+        pid: process.pid + 1,
+        port: port.claim.port,
+        ownerId: "external-gateway",
+        createdAt: "2026-10-09T00:00:00.000Z",
+      });
+    }
+    const args = command === "list" ? ["list", "--json"] : ["approve", request.requestId, "--json"];
+    try {
+      try {
+        await expect(run(...args)).rejects.toThrow(
+          "requires credentials before opening a websocket",
+        );
+        expect(transport.runtime.writeJson).not.toHaveBeenCalled();
+        expect(await getPendingDevicePairing(request.requestId)).toMatchObject({ deviceId });
+      } finally {
+        await port.releaseListener();
+      }
+      transport.activeOwner.mockResolvedValue(undefined);
+      await run(...args);
+      if (command === "list") {
+        expect(transport.runtime.writeJson).toHaveBeenCalledWith(
+          expect.objectContaining({ pending: [expect.objectContaining({ deviceId })] }),
+        );
+      } else {
+        expect(await getPendingDevicePairing(request.requestId)).toBeNull();
+        expect(await getPairedDevice(deviceId)).toMatchObject({ scopes: ["operator.read"] });
+      }
+    } finally {
+      await port.claim.release();
+    }
+  },
+);
+
+it.each(["live", "offline", "uncertain"] as const)(
+  "approval fallback preserves %s Gateway ownership",
+  async (mode) => {
+    const pending = await requestDevicePairing({
+      deviceId: "bootstrap-device",
+      publicKey: "bootstrap-public-key",
+      role: "operator",
+      scopes: ["operator.read"],
+    });
+    const requestId = pending.request.requestId;
+    // Discovery is the external-process seam; admission and SQLite writes are real.
+    transport.activeOwner.mockResolvedValue(
+      mode === "live"
+        ? {
+            pid: process.pid + 1,
+            port: 18789,
+            ownerId: "external-gateway",
+            createdAt: "2026-10-09T00:00:00.000Z",
+          }
+        : undefined,
+    );
+    transport.request.mockRejectedValue(
+      mode === "live"
+        ? new Error(`device pairing required (requestId: ${requestId})`)
+        : unavailable(mode === "uncertain"),
+    );
+    const approval = run("approve", requestId, "--json");
+    if (mode === "offline") {
+      await approval;
+      expect(await getPendingDevicePairing(requestId)).toBeNull();
+      expect(await getPairedDevice("bootstrap-device")).toMatchObject({
+        scopes: ["operator.read"],
+      });
+      expect(transport.runtime.writeJson).toHaveBeenCalledWith(
+        expect.objectContaining({ requestId }),
+      );
+    } else {
+      await expect(approval).rejects.toThrow(
+        mode === "live" ? "stop the Gateway" : "Gateway not reachable",
+      );
+      expect(await getPendingDevicePairing(requestId)).toMatchObject({
+        deviceId: "bootstrap-device",
+      });
+      expect(await getPairedDevice("bootstrap-device")).toBeNull();
+      expect(transport.runtime.writeJson).not.toHaveBeenCalled();
+    }
+  },
+);

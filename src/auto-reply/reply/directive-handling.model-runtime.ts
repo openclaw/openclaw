@@ -1,4 +1,3 @@
-/** Resolves and applies explicit runtime selections attached to `/model`. */
 import {
   isDefaultAgentRuntimeId,
   normalizeOptionalAgentRuntimeId,
@@ -11,13 +10,14 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 type ModelRuntimeDirectiveResolution =
   | { kind: "unchanged" }
   | { kind: "clear" }
-  | { kind: "set"; runtime: string }
+  | { kind: "set"; runtime: string; source?: "user"; replace?: true }
   | { kind: "invalid"; runtime: string; errorText: string };
 
-/** Preserves compatible runtime pins and validates explicit runtime selections. */
+/** Keeps a compatible pin within its provider and validates explicit runtime selections. */
 export function resolveModelRuntimeDirective(params: {
   rawRuntime?: string;
   provider: string;
+  previousProvider?: string;
   cfg: OpenClawConfig;
   sessionEntry?: Pick<SessionEntry, "agentRuntimeOverride">;
 }): ModelRuntimeDirectiveResolution {
@@ -33,17 +33,26 @@ export function resolveModelRuntimeDirective(params: {
   }
 
   const provider = normalizeProviderId(params.provider);
+  if (
+    !requestedRuntime &&
+    params.previousProvider &&
+    normalizeProviderId(params.previousProvider) !== provider
+  ) {
+    return { kind: "clear" };
+  }
   const compatibleRuntime = resolveCompatibleAgentRuntimeForProvider({
     provider,
     runtime,
     cfg: params.cfg,
   });
   if (compatibleRuntime) {
-    return requestedRuntime ? { kind: "set", runtime: compatibleRuntime } : { kind: "unchanged" };
+    return requestedRuntime
+      ? { kind: "set", runtime: compatibleRuntime, source: "user" }
+      : { kind: "unchanged" };
   }
 
   if (!requestedRuntime) {
-    // A pin from the previous provider must not block the selected model's configured route.
+    // A stored pin can outlive changes to the runtime's provider support.
     return { kind: "clear" };
   }
 
@@ -56,26 +65,40 @@ export function resolveModelRuntimeDirective(params: {
 
 /** Applies a validated runtime choice, clearing consent with an incompatible or reset pin. */
 export function applyModelRuntimeDirective(
-  entry: Pick<SessionEntry, "agentRuntimeOverride" | "nativeRuntimeConsent">,
+  entry: Pick<
+    SessionEntry,
+    "agentRuntimeOverride" | "agentRuntimeOverrideSource" | "nativeRuntimeConsent"
+  >,
   resolution: ModelRuntimeDirectiveResolution,
 ): { updated: boolean } {
+  if (resolution.kind !== "clear" && resolution.kind !== "set") {
+    return { updated: false };
+  }
+  const runtime = resolution.kind === "set" ? resolution.runtime : undefined;
+  const runtimeChanged = entry.agentRuntimeOverride !== runtime;
+  const retiresPin = resolution.kind === "clear" || resolution.replace === true;
+  const source =
+    resolution.kind === "set"
+      ? (resolution.source ??
+        (retiresPin || runtimeChanged ? undefined : entry.agentRuntimeOverrideSource))
+      : undefined;
+  const consentChanged =
+    entry.nativeRuntimeConsent !== undefined &&
+    (runtimeChanged || retiresPin || entry.nativeRuntimeConsent !== runtime);
+  const updated = runtimeChanged || consentChanged || entry.agentRuntimeOverrideSource !== source;
   if (resolution.kind === "clear") {
-    const updated =
-      entry.agentRuntimeOverride !== undefined || entry.nativeRuntimeConsent !== undefined;
     delete entry.agentRuntimeOverride;
+  }
+  if (runtimeChanged || consentChanged || retiresPin) {
     delete entry.nativeRuntimeConsent;
-    return { updated };
+  }
+  if (source) {
+    entry.agentRuntimeOverrideSource = source;
+  } else {
+    delete entry.agentRuntimeOverrideSource;
   }
   if (resolution.kind === "set") {
-    const updated =
-      entry.agentRuntimeOverride !== resolution.runtime ||
-      (entry.nativeRuntimeConsent !== undefined &&
-        entry.nativeRuntimeConsent !== resolution.runtime);
-    if (updated) {
-      delete entry.nativeRuntimeConsent;
-    }
     entry.agentRuntimeOverride = resolution.runtime;
-    return { updated };
   }
-  return { updated: false };
+  return { updated };
 }

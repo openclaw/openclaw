@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { definePluginEntry, type OpenClawPluginService } from "openclaw/plugin-sdk/plugin-entry";
+import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSandboxBackend } from "openclaw/plugin-sdk/sandbox";
 import {
   CRABBOX_SANDBOX_BACKEND_ID,
@@ -72,6 +72,7 @@ export default definePluginEntry({
       openclawRoot: resolveOpenClawRoot(api.rootDir),
       wallpaperPath: workerWallpaperPath,
       warn: (message) => api.logger.warn(message),
+      info: (message) => api.logger.info(message),
       warmImagePolicy: resolveCrabboxWarmImagePolicy(api.pluginConfig),
     });
     for (const action of ["pin", "delete", "rollback"] as const) {
@@ -111,13 +112,18 @@ export default definePluginEntry({
         },
       });
     }
-    // Worker sidecars stop first; plugin services own generation-wide heartbeat cleanup.
-    api.registerService({
+    // Recovery can start heartbeats before plugin services start, including failed startup.
+    api.lifecycle.registerRuntimeLifecycle({
       id: "crabbox-worker-cleanup",
-      start() {},
-      stop() {
-        return provider.dispose();
+      async cleanup({ reason, sessionKey, runId }) {
+        if (
+          sessionKey === undefined &&
+          runId === undefined &&
+          (reason === "disable" || reason === "restart")
+        ) {
+          await provider.dispose();
+        }
       },
-    } satisfies OpenClawPluginService);
+    });
   },
 });

@@ -1,4 +1,5 @@
 import type { AgentToolParam } from "openai/resources/beta/agents/agents";
+import { resolveStoredSessionPermissionPolicy } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   applyEmbeddedAttemptToolsAllow,
   buildAgentHookContextChannelFields,
@@ -23,6 +24,7 @@ import {
   normalizeAgentRuntimeTools,
   projectRuntimeToolInputSchema,
   resolveAgentDir,
+  resolveMessageToolSourceReplyFinal,
   resolveToolExecutionErrorKind,
   runAgentHarnessAfterToolCallHook,
   sanitizeToolResult,
@@ -36,6 +38,7 @@ import {
   extractMessagingToolSourceReplyPayload,
   isAsyncStartedToolResult,
   readAsyncStartedTaskIds,
+  readToolExecutionRefusal,
   normalizeAcceptedSessionSpawnResult,
   recordAgentHarnessMessagingDelivery,
   recordAgentHarnessToolResultMedia,
@@ -63,7 +66,6 @@ type ToolDelivery = AgentHarnessMessagingDeliveryFacts &
   >;
 
 export type AgentsApiToolExecutionResult = AgentsApiFunctionResult & {
-  sourceReplyDelivered?: true;
   terminate?: true;
 };
 
@@ -75,6 +77,24 @@ export type AgentsApiToolSurface = {
   toolMetas: AgentHarnessAttemptResult["toolMetas"];
   readonly lastToolError: AgentHarnessAttemptResult["lastToolError"];
 };
+
+/**
+ * The function output: each text block, and a placeholder for each other block, one per line.
+ * Without `withText` it is only what serialization adds, which the result bound reserves. The
+ * bound never adds a block (its notice goes into a text block it keeps, and it only removes
+ * others), so the reserve computed before the cut covers the output after it.
+ */
+function serializeFunctionOutput(content: readonly unknown[], withText = true): string {
+  return content
+    .map((block) =>
+      isRecord(block) && block.type === "text" && typeof block.text === "string"
+        ? withText
+          ? block.text
+          : ""
+        : "[Image result omitted from Agents API function output]",
+    )
+    .join("\n");
+}
 
 /** Gateway functions retain host authority; shell and file tools stay in the hosted VM. */
 export async function buildAgentsApiToolSurface(
@@ -117,6 +137,12 @@ export async function buildAgentsApiToolSurface(
           agentDir: params.agentDir ?? resolveAgentDir(params.config ?? {}, agentId),
           workspaceDir: params.workspaceDir,
           cwd,
+          sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(
+            params,
+            params.workspaceDir,
+          ),
+          requireWorkspaceOnly: params.requireWorkspaceOnly,
+          exec: { ...params.execOverrides, config: params.config, elevated: params.bashElevated },
           spawnWorkspaceDir: params.workspaceDir,
           preparedModelRuntime: params.preparedModelRuntime,
           skillsSnapshot: params.skillsSnapshot,
@@ -238,10 +264,12 @@ export async function buildAgentsApiToolSurface(
   let lastToolError: AgentsApiToolSurface["lastToolError"];
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const contextTokens = params.contextTokenBudget ?? params.model.contextWindow;
-  const maxChars =
-    typeof contextTokens === "number" && Number.isFinite(contextTokens) && contextTokens > 0
-      ? resolveLiveToolResultMaxChars({ contextWindowTokens: contextTokens })
-      : DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS;
+  // Image placeholders this adapter serializes can still exceed the cap after the bound, which
+  // keeps image blocks; errors arrive already bounded.
+  const maxOutputChars =
+    contextTokens === undefined
+      ? DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS
+      : resolveLiveToolResultMaxChars({ contextWindowTokens: contextTokens });
 
   return {
     declarations,
@@ -256,7 +284,7 @@ export async function buildAgentsApiToolSurface(
       signal.throwIfAborted();
       const entry = toolMap.get(call.name);
       let startedAt: number;
-      let executedArgs = isRecord(call.arguments) ? call.arguments : {};
+      let executedArgs: Record<string, unknown> = {};
       let executionBoundary: ReturnType<
         ReturnType<typeof createAgentHarnessToolExecutionBoundaryRegistry>["begin"]
       >;
@@ -344,7 +372,10 @@ export async function buildAgentsApiToolSurface(
         }
       };
       const dispatchAfterHook = (result?: unknown, error?: string) => {
-        if (afterHookDispatched) {
+        if (
+          afterHookDispatched ||
+          readToolExecutionRefusal(entry?.tool.execute)?.pureGate === true
+        ) {
           return;
         }
         afterHookDispatched = true;
@@ -392,6 +423,13 @@ export async function buildAgentsApiToolSurface(
         runId: params.runId,
         signal,
         boundaries: executionBoundaries,
+        // File tools run in the hosted VM, which cannot open a Gateway file: size-only notice.
+        // The bound reserves the separators and placeholders this adapter adds when it serializes.
+        resultBound: {
+          contextWindowTokens: contextTokens,
+          spill: false,
+          reservedChars: (content) => serializeFunctionOutput(content, false).length,
+        },
         prepareArguments: (args) => {
           if (!isRecord(args)) {
             throw new Error(`Arguments for OpenClaw tool ${call.name} must be an object`);
@@ -455,25 +493,88 @@ export async function buildAgentsApiToolSurface(
                 result: raw,
                 isError: rawIsError,
               });
+              // An omitted final takes the run's default; cron sends do not end the turn.
+              const messageFinal = resolveMessageToolSourceReplyFinal(
+                executedArgs,
+                params.messageToolFinalByDefault,
+              );
               terminate =
-                sourceReplyDelivered ||
-                (raw.terminate === true && !(sourceRouteDelivered && executedArgs.final === false));
+                (sourceReplyDelivered && messageFinal) ||
+                (raw.terminate === true && !(sourceRouteDelivered && !messageFinal));
               if (sourceReplyDelivered) {
                 delivery.sourceReplyDelivered = true;
               }
               if (sourceRouteDelivered || sourceReplyDelivered) {
                 delivery.didDeliverSourceReplyViaMessageTool = true;
               }
-              recordDelivery(
-                tool,
-                executedArgs,
-                raw,
-                params,
-                messagingContext,
-                delivery,
-                signal,
-                sourceRouteDelivered ? executedArgs.final !== false : undefined,
-              );
+              function recordDelivery(sourceReplyFinal?: boolean): void {
+                const args = executedArgs;
+                if (
+                  isMessagingTool(tool.name) &&
+                  isDeliveredMessagingToolResult({ toolName: tool.name, args, result: raw })
+                ) {
+                  const payload = extractMessagingToolSourceReplyPayload(raw);
+                  if (payload) {
+                    recordAgentHarnessMessagingDelivery({
+                      facts: delivery,
+                      sourceReplyPayload: payload,
+                      sourceReplyFinal: messageFinal,
+                    });
+                  } else {
+                    const routedArgs = {
+                      provider: params.messageChannel ?? params.messageProvider,
+                      ...args,
+                    };
+                    const pending = extractMessagingToolSend(
+                      tool.name,
+                      routedArgs,
+                      messagingContext,
+                    );
+                    const text = ["message", "text", "content", "body"]
+                      .map((key) => args[key])
+                      .find(
+                        (value): value is string =>
+                          typeof value === "string" && value.trim().length > 0,
+                      );
+                    const mediaUrls = collectMessagingMediaUrlsFromRecord(args);
+                    recordAgentHarnessMessagingDelivery({
+                      facts: delivery,
+                      messageAction: tool.name === "message" ? args.action : undefined,
+                      target: pending ? extractMessagingToolSendResult(pending, raw) : undefined,
+                      text,
+                      mediaUrls,
+                      sourceReplyFinal,
+                    });
+                  }
+                }
+                if (signal.aborted || isToolResultError(raw)) {
+                  return;
+                }
+                const pluginMeta = getPluginToolMeta(tool);
+                const trustedTools = pluginMeta
+                  ? new Set(pluginMeta.trustedLocalMedia === true ? [tool.name] : [])
+                  : undefined;
+                // A plugin named after a core tool cannot inherit that core owner's media trust.
+                const mediaToolName =
+                  pluginMeta && pluginMeta.trustedLocalMedia !== true ? undefined : tool.name;
+                const media = recordAgentHarnessToolResultMedia({
+                  facts: delivery,
+                  toolName: mediaToolName,
+                  result: raw,
+                  trustedLocalMediaToolNames: trustedTools,
+                });
+                if (!media) {
+                  return;
+                }
+                if (
+                  media.trustedLocalMedia &&
+                  (!pluginMeta || pluginMeta.trustedLocalMedia === true) &&
+                  media.mediaUrls.length
+                ) {
+                  delivery.toolTrustedLocalMedia = true;
+                }
+              }
+              recordDelivery(sourceRouteDelivered ? messageFinal : undefined);
               // Presentation failures cannot downgrade a completed host mutation's receipt.
               observeTerminal(
                 raw,
@@ -488,7 +589,10 @@ export async function buildAgentsApiToolSurface(
           assertCurrent();
           signal.throwIfAborted();
           dispatchAfterHook(presented);
-          const text = serializeToolText(presented.content, maxChars);
+          const text = sliceToolResultTextToBudget(
+            serializeFunctionOutput(presented.content) || "Tool completed with no text output.",
+            maxOutputChars,
+          );
           return {
             transcriptResult: observed,
             ...(isError
@@ -498,6 +602,7 @@ export async function buildAgentsApiToolSurface(
         },
         onError: ({
           error,
+          message,
           boundary,
           executedArguments,
           rawResult,
@@ -506,9 +611,6 @@ export async function buildAgentsApiToolSurface(
           executionBoundary = boundary;
           executedArgs = executedArguments;
           startedAt = invocationStartedAt;
-          const message = sanitizeToolResult(
-            formatToolExecutionErrorMessage(error, "OpenClaw tool failed"),
-          );
           const disposition =
             getBeforeToolCallFailureDisposition(error) ??
             (signal.aborted ? "cancelled" : resolveToolExecutionErrorKind(error));
@@ -518,11 +620,7 @@ export async function buildAgentsApiToolSurface(
           signal.throwIfAborted();
           assertCurrent();
           dispatchAfterHook(undefined, message);
-          return {
-            transcriptResult: failed,
-            success: false,
-            error: sliceToolResultTextToBudget(message, maxChars),
-          };
+          return { transcriptResult: failed, success: false, error: message };
         },
       });
       await recordAgentsApiToolTranscript(
@@ -534,94 +632,8 @@ export async function buildAgentsApiToolSurface(
       );
       return {
         ...nativeResult,
-        ...(sourceReplyDelivered ? { sourceReplyDelivered: true as const } : {}),
         ...(terminate ? { terminate: true as const } : {}),
       };
     },
   };
-}
-
-function recordDelivery(
-  tool: AnyAgentTool,
-  args: Record<string, unknown>,
-  raw: Awaited<ReturnType<AnyAgentTool["execute"]>>,
-  params: AgentHarnessAttemptParamsV2,
-  messagingContext: Parameters<typeof extractMessagingToolSend>[2],
-  delivery: ToolDelivery,
-  signal: AbortSignal,
-  sourceReplyFinal?: boolean,
-): void {
-  if (
-    isMessagingTool(tool.name) &&
-    isDeliveredMessagingToolResult({ toolName: tool.name, args, result: raw })
-  ) {
-    const payload = extractMessagingToolSourceReplyPayload(raw);
-    if (payload) {
-      recordAgentHarnessMessagingDelivery({
-        facts: delivery,
-        sourceReplyPayload: payload,
-        sourceReplyFinal: args.final !== false,
-      });
-    } else {
-      const routedArgs = {
-        provider: params.messageChannel ?? params.messageProvider,
-        ...args,
-      };
-      const pending = extractMessagingToolSend(tool.name, routedArgs, messagingContext);
-      const text = ["message", "text", "content", "body"]
-        .map((key) => args[key])
-        .find((value): value is string => typeof value === "string" && value.trim().length > 0);
-      const mediaUrls = collectMessagingMediaUrlsFromRecord(args);
-      recordAgentHarnessMessagingDelivery({
-        facts: delivery,
-        target: pending ? extractMessagingToolSendResult(pending, raw) : undefined,
-        text,
-        mediaUrls,
-        sourceReplyFinal,
-      });
-    }
-  }
-  if (signal.aborted || isToolResultError(raw)) {
-    return;
-  }
-  const pluginMeta = getPluginToolMeta(tool);
-  const trustedTools = pluginMeta
-    ? new Set(pluginMeta.trustedLocalMedia === true ? [tool.name] : [])
-    : undefined;
-  // A plugin named after a core tool cannot inherit that core owner's media trust.
-  const mediaToolName = pluginMeta && pluginMeta.trustedLocalMedia !== true ? undefined : tool.name;
-  const media = recordAgentHarnessToolResultMedia({
-    facts: delivery,
-    toolName: mediaToolName,
-    result: raw,
-    trustedLocalMediaToolNames: trustedTools,
-  });
-  if (!media) {
-    return;
-  }
-  if (
-    media.trustedLocalMedia &&
-    (!pluginMeta || pluginMeta.trustedLocalMedia === true) &&
-    media.mediaUrls.length
-  ) {
-    delivery.toolTrustedLocalMedia = true;
-  }
-}
-
-function serializeToolText(
-  content: Awaited<ReturnType<AnyAgentTool["execute"]>>["content"],
-  maxChars: number,
-): string {
-  let text = "";
-  for (const block of content) {
-    if (text.length >= maxChars) {
-      break;
-    }
-    const next =
-      block.type === "text"
-        ? sanitizeToolResult(block.text)
-        : "[Image result omitted from Agents API function output]";
-    text += `${text ? "\n" : ""}${sliceToolResultTextToBudget(next, maxChars - text.length)}`;
-  }
-  return sliceToolResultTextToBudget(text || "Tool completed with no text output.", maxChars);
 }

@@ -21,6 +21,7 @@ import {
   type QaBusMessage,
 } from "./bus-client.js";
 import { QA_CHANNEL_ID } from "./channel-base.js";
+import { collectQaMediaUrls, sendQaChannelMediaBatch } from "./outbound.js";
 import type { CoreConfig } from "./types.js";
 
 function listQaChannelActions(
@@ -75,16 +76,9 @@ function readQaSendTarget(params: Record<string, unknown>) {
   return undefined;
 }
 
-type QaMessageTarget = {
-  conversationId: string;
-  conversationKind: QaBusMessage["conversation"]["kind"];
-  threadId: string | null;
-};
+type QaMessageTarget = ReturnType<typeof readQaMessageTarget>;
 
-function readQaMessageTarget(
-  params: Record<string, unknown>,
-  action: ChannelMessageActionName,
-): QaMessageTarget {
+function readQaMessageTarget(params: Record<string, unknown>, action: ChannelMessageActionName) {
   const rawTarget = readQaSendTarget(params);
   if (!rawTarget) {
     throw new Error(`qa-channel ${action} requires a target`);
@@ -156,7 +150,8 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
   },
   handleAction: async (context) => {
     const { action, cfg, accountId, params } = context;
-    const account = resolveQaChannelAccount({ cfg: cfg as CoreConfig, accountId });
+    const coreCfg = cfg as CoreConfig;
+    const account = resolveQaChannelAccount({ cfg: coreCfg, accountId });
     const baseUrl = account.baseUrl;
     // These aliases shipped before QA adopted the shared message-action fields.
     // Canonical fields win while direct API consumers retain compatibility.
@@ -188,6 +183,27 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
           threadId: readStringParam(params, "threadId"),
         });
         const parsed = resolved.target;
+        const replyToId =
+          readStringParam(params, "replyTo") ?? readStringParam(params, "replyToId");
+        const mediaUrls = collectQaMediaUrls(
+          readStringParam(params, "media"),
+          ...(Array.isArray(params.mediaUrls) ? params.mediaUrls : []),
+        );
+        if (mediaUrls.length > 0) {
+          const sent = await sendQaChannelMediaBatch({
+            cfg: coreCfg,
+            accountId: account.accountId,
+            to,
+            text,
+            threadId: resolved.threadId,
+            replyToId,
+            mediaUrls,
+            mediaAccess: context.mediaAccess,
+            mediaLocalRoots: context.mediaLocalRoots,
+            mediaReadFile: context.mediaReadFile,
+          });
+          return jsonResult({ messageId: sent.messageId, mediaUrls });
+        }
         const { message } = await sendQaBusMessage({
           baseUrl,
           accountId: account.accountId,
@@ -199,7 +215,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
           senderId: account.botUserId,
           senderName: account.botDisplayName,
           threadId: resolved.threadId,
-          replyToId: readStringParam(params, "replyTo") ?? readStringParam(params, "replyToId"),
+          replyToId,
         });
         return jsonResult({ message });
       }

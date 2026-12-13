@@ -4,11 +4,6 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { ControlledSubagentRunsReadContext } from "../../../agents/subagents/registry/subagent-control-scope.js";
 import type { SubagentRunRecord } from "../../../agents/subagents/registry/subagent-registry.types.js";
-import {
-  resolveInternalSessionKey,
-  resolveMainSessionAlias,
-} from "../../../agents/tools/sessions-helpers.js";
-import { isNativeCommandTurn, resolveCommandTurnContext } from "../../command-turn-context.js";
 import { commandReply } from "../command-gates.js";
 import type { CommandHandler, CommandHandlerResult } from "../commands-types.js";
 import { formatRunLabel } from "../subagents-utils.js";
@@ -43,11 +38,6 @@ export function resolveSubagentEntryForToken(
     const entry = numericOrder[Number.parseInt(trimmed, 10) - 1];
     return entry ? { entry } : fail(`Invalid subagent index: ${trimmed}`);
   }
-  if (trimmed.includes(":")) {
-    const entry = latest.find((run) => run.childSessionKey === trimmed);
-    return entry ? { entry } : fail(`Unknown subagent session: ${trimmed}`);
-  }
-  const lowered = normalizeLowercaseStringOrEmpty(trimmed);
   const match = (entries: SubagentRunRecord[], ambiguity: string) => {
     if (entries.length > 1) {
       return fail(`${ambiguity}: ${trimmed}`);
@@ -55,51 +45,43 @@ export function resolveSubagentEntryForToken(
     const entry = entries[0];
     return entry ? { entry } : undefined;
   };
+  // Both IDs are command aliases for the visible worker after it resumes.
+  const matchRun = (allowPrefix: boolean) =>
+    match(
+      latest.filter((run) => {
+        const aliases = [run.runId, run.taskRunId];
+        return aliases.includes(trimmed) || (allowPrefix && run.runId.startsWith(trimmed));
+      }),
+      allowPrefix ? "Ambiguous run id prefix" : "Ambiguous subagent run id",
+    );
+  if (trimmed.includes(":")) {
+    const entry = latest.find((run) => run.childSessionKey === trimmed);
+    return entry ? { entry } : (matchRun(false) ?? fail(`Unknown subagent session: ${trimmed}`));
+  }
+  const lowered = normalizeLowercaseStringOrEmpty(trimmed);
+  const matchLabel = (prefix: boolean) => {
+    const matches = (value: string | undefined) => {
+      const label = normalizeLowercaseStringOrEmpty(value);
+      return prefix ? label.startsWith(lowered) : label === lowered;
+    };
+    const ambiguity = `Ambiguous subagent label${prefix ? " prefix" : ""}`;
+    return (
+      match(
+        numericOrder.filter((entry) => matches(entry.taskName)),
+        ambiguity,
+      ) ??
+      match(
+        latest.filter((entry) => matches(formatRunLabel(entry))),
+        ambiguity,
+      )
+    );
+  };
   return (
-    match(
-      numericOrder.filter((entry) => normalizeLowercaseStringOrEmpty(entry.taskName) === lowered),
-      "Ambiguous subagent label",
-    ) ??
-    match(
-      latest.filter((entry) => normalizeLowercaseStringOrEmpty(formatRunLabel(entry)) === lowered),
-      "Ambiguous subagent label",
-    ) ??
-    match(
-      numericOrder.filter((entry) =>
-        normalizeLowercaseStringOrEmpty(entry.taskName).startsWith(lowered),
-      ),
-      "Ambiguous subagent label prefix",
-    ) ??
-    match(
-      latest.filter((entry) =>
-        normalizeLowercaseStringOrEmpty(formatRunLabel(entry)).startsWith(lowered),
-      ),
-      "Ambiguous subagent label prefix",
-    ) ??
-    match(
-      latest.filter((entry) => entry.runId.startsWith(trimmed)),
-      "Ambiguous run id prefix",
-    ) ??
+    matchLabel(false) ??
+    matchLabel(true) ??
+    matchRun(true) ??
     fail(`Unknown subagent id: ${trimmed}`)
   );
-}
-
-export function resolveRequesterSessionKey(
-  params: SubagentsCommandParams,
-  opts?: { preferCommandTarget?: boolean },
-): string | undefined {
-  const commandTarget = normalizeOptionalString(params.ctx.CommandTargetSessionKey);
-  const commandSession = normalizeOptionalString(params.sessionKey);
-  const shouldPreferCommandTarget =
-    opts?.preferCommandTarget ?? isNativeCommandTurn(resolveCommandTurnContext(params.ctx));
-  const raw = shouldPreferCommandTarget
-    ? commandTarget || commandSession
-    : commandSession || commandTarget;
-  if (!raw) {
-    return undefined;
-  }
-  const { alias } = resolveMainSessionAlias(params.cfg);
-  return resolveInternalSessionKey({ key: raw, alias });
 }
 
 export function buildSubagentsHelp() {
@@ -114,6 +96,6 @@ export function buildSubagentsHelp() {
     "- /session idle <duration|off>",
     "- /session max-age <duration|off>",
     "",
-    "Ids: use the list index (#), runId/session prefix, label, or full session key.",
+    "Ids: use the list index (#), label, full session key, current run ID, or original spawn ID.",
   ].join("\n");
 }

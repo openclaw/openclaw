@@ -1,42 +1,42 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { recordGoalCommandSettlement } from "../../auto-reply/reply/goal-continuation.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
-import { buildRestartRecoveryClaimCleanupPatch } from "../../config/sessions/restart-recovery-state.js";
-import type { RestartRecoveryTerminalDeliveryEvidenceResult } from "../../config/sessions/restart-recovery-types.js";
+import {
+  captureSessionActorStorageOwner,
+  readCapturedSessionActorEntry,
+} from "../../config/sessions/session-actor-storage-binding.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
-import {
-  buildRestartRecoveryTerminalDeliveryEvidence,
-  constrainRestartRecoveryDeliveryPayloads,
-  shouldPersistCurrentRunSessionCleanup,
-  shouldPersistRestartRecoveryCleanup,
-} from "../agent-command-restart-recovery.js";
-import { normalizeAgentRunTerminalDeliverySnapshot } from "../agent-run-terminal-delivery.js";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
   classifyAgentRunTerminalOutcome,
   mergeAgentRunTerminalOutcome,
 } from "../agent-run-terminal-outcome.js";
-import { normalizeAgentRunTerminalReceipt } from "../agent-run-terminal-receipt.js";
-import { normalizeAgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../agent-runtime-id.js";
-import { isHeartbeatLifecycleRunKind } from "../bootstrap-mode.js";
 import type { AcceptedCompactionSuccessor } from "../embedded-agent-runner/compaction-successor.js";
-import { buildMainSessionRecoveryClearPatch } from "../main-session-recovery/main-session-recovery-clear.js";
-import { inspectRecoveryLifecycleEvent } from "../main-session-recovery/main-session-recovery-lifecycle.js";
-import { persistPendingFinalDeliveryMarker } from "../pending-final-delivery-marker.js";
-import type { AgentRunSessionTarget } from "../run-session-target.types.js";
 import {
-  createAgentRunRestartAbortError,
-  throwAgentRunRestartAbortReason,
-} from "../run-termination.js";
-import type { SessionMaintenanceRequest } from "../session-maintenance/run.js";
+  advancePendingFinalDeliveryCompletion,
+  persistPendingFinalDeliveryMarker,
+  type PendingFinalDeliverySource,
+} from "../pending-final-delivery-marker.js";
+import { throwAgentRunRestartAbortReason } from "../run-termination.js";
+import {
+  prepareSessionMaintenanceRequest,
+  type SessionMaintenanceRequest,
+} from "../session-maintenance/run.js";
+import { SessionFollowupCompletion } from "../subagents/completion/session-followup-completion.js";
 import { persistAssistantTranscriptRepairRecord } from "./assistant-transcript-repair.js";
 import { persistAgentSession } from "./attempt-execution.shared.js";
 import {
@@ -60,105 +60,8 @@ type EmbeddedAgentAttempt = Awaited<ReturnType<typeof runEmbeddedAgentAttempt>>;
 
 const log = createSubsystemLogger("agents/agent-command");
 
-export async function clearCommandRecoveryClaim(params: {
-  prepared: Pick<
-    PreparedAgentCommandExecution,
-    "sessionStore" | "sessionKey" | "storePath" | "runId" | "sessionAgentId"
-  >;
-  sessionEntry?: SessionEntry;
-  runOwnedSessionId: string;
-  sessionReboundDuringRun: boolean;
-  trackedRestartRecoveryDeliveryClaim: boolean;
-  terminalDeliveryEvidence?: RestartRecoveryTerminalDeliveryEvidenceResult;
-  terminalEvent: Parameters<typeof inspectRecoveryLifecycleEvent>[0]["event"];
-  abortSignal?: AbortSignal;
-}): Promise<void> {
-  const { sessionStore, sessionKey, storePath, runId } = params.prepared;
-  const interruptedForRestart = () =>
-    inspectRecoveryLifecycleEvent({ event: params.terminalEvent, abortSignal: params.abortSignal })
-      .interrupted;
-  if (
-    params.sessionReboundDuringRun ||
-    !params.trackedRestartRecoveryDeliveryClaim ||
-    !sessionStore ||
-    !sessionKey ||
-    interruptedForRestart()
-  ) {
-    return;
-  }
-  try {
-    const entry = sessionStore[sessionKey] ?? params.sessionEntry;
-    if (entry?.restartRecoveryDeliveryRunId === runId) {
-      await persistAgentSession({
-        agentId: params.prepared.sessionAgentId,
-        sessionStore,
-        sessionKey,
-        storePath,
-        initialEntry: entry,
-        entry: {
-          ...entry,
-          ...buildRestartRecoveryClaimCleanupPatch({
-            entry,
-            recordTerminalSource: true,
-            terminalRunId: runId,
-            terminalDeliveryEvidence: params.terminalDeliveryEvidence,
-          }),
-          ...buildMainSessionRecoveryClearPatch(entry),
-          updatedAt: Date.now(),
-        },
-        assertCommitAllowed: () => {
-          if (interruptedForRestart()) {
-            throw createAgentRunRestartAbortError();
-          }
-        },
-        shouldPersist: (current) =>
-          !interruptedForRestart() &&
-          shouldPersistRestartRecoveryCleanup(current, params.runOwnedSessionId, runId),
-      });
-    }
-  } catch (error) {
-    log.warn(
-      `failed to clear restart recovery delivery context for ${sessionKey}: ${coerceErrorMessage(error)}`,
-    );
-  }
-}
-
-export function createCompactionSessionIdReporter(
-  sessionId: string,
-  onSessionIdChanged: AgentCommandOpts["onSessionIdChanged"],
-) {
-  let notifiedSessionId = sessionId;
-  let pendingCompactionSessionId: string | undefined;
-  const notifySessionIdChanged = (nextSessionId: string) => {
-    notifiedSessionId = nextSessionId;
-    pendingCompactionSessionId = undefined;
-    onSessionIdChanged?.(nextSessionId);
-  };
-  return {
-    onSessionIdChanged: notifySessionIdChanged,
-    onCompactionCommitted: (nextSessionId: string | undefined) => {
-      if (nextSessionId !== undefined) {
-        pendingCompactionSessionId = nextSessionId;
-      }
-    },
-    reportCommitted: () => {
-      // Compaction can commit before abort or maintenance fails. The command's
-      // finally reports it outside commit bookkeeping so cleanup targets its row.
-      if (
-        pendingCompactionSessionId !== undefined &&
-        pendingCompactionSessionId !== notifiedSessionId
-      ) {
-        try {
-          notifySessionIdChanged(pendingCompactionSessionId);
-        } catch (error) {
-          log.warn(`failed to report settled session identity: ${coerceErrorMessage(error)}`);
-        }
-      }
-    },
-  };
-}
-
 export async function finalizeEmbeddedAgentCommand(params: {
+  admittedDeliverySource?: PendingFinalDeliverySource;
   prepared: PreparedAgentCommandExecution;
   opts: AgentCommandOpts;
   deps: CliDeps;
@@ -173,13 +76,9 @@ export async function finalizeEmbeddedAgentCommand(params: {
     runOwnedSessionId: string;
     sessionReboundDuringRun: boolean;
   };
-  trackInternalModelRunTarget: (target: AgentRunSessionTarget | undefined) => void;
   onSessionOwnershipChanged: (
     ownership: { runOwnedSessionId: string; sessionReboundDuringRun: boolean },
     committedCompactionSessionId?: string,
-  ) => void;
-  onTerminalDeliveryEvidenceChanged: (
-    evidence: RestartRecoveryTerminalDeliveryEvidenceResult,
   ) => void;
 }) {
   const operatorAuthority = params.opts.operatorAuthority;
@@ -200,6 +99,15 @@ export async function finalizeEmbeddedAgentCommand(params: {
     outboundSession,
     runId,
   } = params.prepared;
+  const sessionSource = sessionKey
+    ? captureSessionActorStorageOwner(
+        { agentId: sessionAgentId, storePath, sessionKey },
+        {
+          assertCurrent: () => assertSourceCurrent?.(),
+          authorize() {},
+        },
+      )
+    : undefined;
   const {
     fallbackProvider,
     fallbackModel,
@@ -207,6 +115,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
     provider,
     model,
     effectiveTurnThinkLevel,
+    effectiveTurnThinkingCatalog,
     internalSessionTarget,
     attemptExecutionRuntime,
     messageChannel,
@@ -219,19 +128,12 @@ export async function finalizeEmbeddedAgentCommand(params: {
     lifecycleGeneration,
   } = params.attempt;
   const { skillsSnapshot, runContext } = params.embeddedSessionState;
-  const interruptedForRestart = () =>
-    inspectRecoveryLifecycleEvent({
-      event: { data: { phase: "end", ...terminal.outcome } },
-      abortSignal: deferredLifecycle.signal,
-    }).interrupted;
   const effectiveCwd = cwd ?? workspaceDir;
-  const isHeartbeatLifecycleRun = isHeartbeatLifecycleRunKind(params.opts.bootstrapContextRunKind);
   let sessionEntry = params.sessionEntry;
   // Return the same producer-owned facts published to agent.wait. Payloads and
   // display history cannot reconstruct a yielded or intentionally empty result.
-  const terminalReply = normalizeAgentRunTerminalReplySnapshot(terminal.metadata.terminalReply);
-  const terminalReceipt = normalizeAgentRunTerminalReceipt(terminal.metadata.terminalReceipt);
-  let result = {
+  const { terminalReply, terminalReceipt } = terminal.metadata;
+  const result = {
     ...params.attempt.result,
     meta: {
       ...params.attempt.result.meta,
@@ -246,13 +148,11 @@ export async function finalizeEmbeddedAgentCommand(params: {
   let terminalError: string | undefined;
   let maintenanceRequest: SessionMaintenanceRequest | undefined;
   let { runOwnedSessionId, sessionReboundDuringRun } = params.sessionOwnership;
-  const publishSessionOwnership = (committedCompactionSessionId?: string) => {
-    // Outer restart-recovery cleanup runs even after later delivery failures.
+  const publishSessionOwnership = (committedCompactionSessionId?: string) =>
     params.onSessionOwnershipChanged(
       { runOwnedSessionId, sessionReboundDuringRun },
       committedCompactionSessionId,
     );
-  };
 
   try {
     await fallbackTrajectoryRecorder?.flush();
@@ -262,16 +162,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
     const assistantTranscriptOwned =
       finalVisiblePayload !== undefined &&
       getReplyPayloadMetadata(finalVisiblePayload)?.assistantTranscriptOwned === true;
-    if (params.opts.internalDeliveryMediaUrls !== undefined) {
-      result = {
-        ...result,
-        payloads: constrainRestartRecoveryDeliveryPayloads(
-          result.payloads,
-          params.opts.internalDeliveryMediaUrls,
-          params.opts.internalDeliverySuppressText === true,
-        ),
-      };
-    }
     const resultErrorPayload = result.payloads?.find((payload) => payload.isError === true);
     if (resultErrorPayload) {
       const message =
@@ -280,7 +170,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
           : undefined;
       params.opts.onResultErrorPayload?.(message);
     }
-    params.onTerminalDeliveryEvidenceChanged(buildRestartRecoveryTerminalDeliveryEvidence(result));
 
     const compactionFact = params.attempt.compactionAccounting;
     const effectiveSessionId =
@@ -302,21 +191,14 @@ export async function finalizeEmbeddedAgentCommand(params: {
         result,
         compactionAccounting: compactionFact,
         touchInteraction:
-          params.opts.bootstrapContextRunKind !== "cron" &&
-          !isHeartbeatLifecycleRun &&
-          !params.opts.internalEvents?.length,
-        // Cron output counts as unread-worthy activity; heartbeat and
-        // internal-event turns must not re-flag the session unread.
-        touchActivity: !isHeartbeatLifecycleRun && !params.opts.internalEvents?.length,
+          params.opts.bootstrapContextRunKind !== "cron" && !params.opts.internalEvents?.length,
         preserveRuntimeModel:
+          result.meta.providerStarted === false ||
           fallbackExhausted ||
           fallbackProvider !== provider ||
           fallbackModel !== model ||
-          isHeartbeatLifecycleRun ||
           params.preserveUserFacingSessionModelState,
         preserveUserFacingSessionModelState: params.preserveUserFacingSessionModelState,
-        clearRestartRecoveryForceSafeTools:
-          params.opts.forceRestartSafeTools === true && params.opts.deliver !== true,
       });
       sessionEntry = sessionStore[sessionKey] ?? sessionEntry;
     }
@@ -331,6 +213,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
           body,
           transcriptBody,
           inputProvenance: params.opts.inputProvenance,
+          privateCompletion: params.opts.privateCompletion,
           result,
           sessionId: effectiveSessionId,
           sessionKey: internalSessionTarget?.sessionKey ?? sessionKey ?? effectiveSessionId,
@@ -341,6 +224,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
           threadId: params.opts.threadId,
           sessionCwd: effectiveCwd,
           config: cfg,
+          runId,
           skipAssistantTurn: assistantTranscriptOwned,
           skipUserTurn:
             suppressUserTurnPersistence ||
@@ -386,10 +270,12 @@ export async function finalizeEmbeddedAgentCommand(params: {
     }
 
     const payloads = result.payloads ?? [];
+    let deliverySource = compactionFact?.target ?? params.admittedDeliverySource;
     const pendingFinalDeliveryMarker = await persistPendingFinalDeliveryMarker({
+      // The runner fact already names the committed writer and accepted successor.
+      admittedSource: deliverySource,
       assertCurrent: () => {
         assertSourceCurrent?.();
-        operatorAuthority?.assertCurrent();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
       },
       commandOwnerReference: params.opts.assertSourceCurrent?.recoveryReference,
@@ -406,19 +292,33 @@ export async function finalizeEmbeddedAgentCommand(params: {
       runOwnedSessionId,
     });
     sessionEntry = pendingFinalDeliveryMarker.sessionEntry;
+    let deliveryLifecycleRevision = sessionEntry?.lifecycleRevision;
 
     const resolveFreshSessionEntryForDelivery =
       sessionStore && sessionKey && !params.suppressVisibleSessionEffects
         ? async (): Promise<SessionEntry | undefined> => {
-            const { loadSessionEntryReadOnly } = await loadSessionStoreRuntime();
-            const freshEntry = loadSessionEntryReadOnly({
-              agentId: sessionAgentId,
-              storePath,
-              sessionKey,
-              readConsistency: "latest",
-              clone: false,
-            });
-            if (!freshEntry || freshEntry.sessionId !== runOwnedSessionId) {
+            const assertCurrent = () => {
+              assertSourceCurrent?.();
+              assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+            };
+            assertCurrent();
+            const freshEntry = sessionSource
+              ? readCapturedSessionActorEntry(sessionSource, normalizeStoreSessionKey(sessionKey))
+              : await readSessionEntryReadOnlyInWorker(
+                  {
+                    agentId: sessionAgentId,
+                    storePath,
+                    sessionKey,
+                    readConsistency: "latest",
+                    clone: false,
+                  },
+                  assertCurrent,
+                );
+            if (
+              !freshEntry ||
+              freshEntry.sessionId !== runOwnedSessionId ||
+              freshEntry.lifecycleRevision !== deliveryLifecycleRevision
+            ) {
               return undefined;
             }
             sessionStore[sessionKey] = freshEntry;
@@ -426,10 +326,11 @@ export async function finalizeEmbeddedAgentCommand(params: {
           }
         : undefined;
     const agentMeta = result.meta.agentMeta;
+    const maintenanceProfiles = params.attempt.maintenanceProfiles;
     const embeddedMaintenance =
       transcriptPersistenceRunner === "embedded" &&
       agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID &&
-      params.attempt.maintenanceAuthProfile !== undefined &&
+      maintenanceProfiles !== undefined &&
       !fallbackExhausted &&
       terminal.outcome.status === "ok" &&
       !resultErrorPayload &&
@@ -445,10 +346,9 @@ export async function finalizeEmbeddedAgentCommand(params: {
       sessionStore &&
       !params.suppressVisibleSessionEffects &&
       !sessionReboundDuringRun &&
-      !isHeartbeatLifecycleRun &&
       cfg.agents?.defaults?.compaction?.enabled !== false &&
       embeddedMaintenance
-        ? {
+        ? await prepareSessionMaintenanceRequest({
             prepared: { cfg, sessionKey, storePath, timeoutMs },
             followupRun: createCommandMaintenanceFollowup({
               prepared: params.prepared,
@@ -457,7 +357,8 @@ export async function finalizeEmbeddedAgentCommand(params: {
               provider: agentMeta?.provider ?? fallbackProvider,
               model: agentMeta?.model ?? fallbackModel,
               thinkLevel: effectiveTurnThinkLevel,
-              auth: params.attempt.maintenanceAuthProfile,
+              thinkingCatalog: effectiveTurnThinkingCatalog,
+              profiles: maintenanceProfiles,
               senderIsOwner: params.opts.senderIsOwner,
             }),
             sessionId: runOwnedSessionId,
@@ -465,9 +366,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
             lifecycleGeneration,
             startedAt: params.attempt.startedAt,
             oneShotCliRun: params.opts.oneShotCliRun,
-            agentHarnessId: agentMeta?.agentHarnessId,
-            compactionRequestBudget: params.attempt.compactionRequestBudget,
-          }
+          })
         : undefined;
 
     // Generic CLI backends may rely on this sole host-compaction path. Keep its
@@ -488,25 +387,33 @@ export async function finalizeEmbeddedAgentCommand(params: {
       const authorize = () => {
         throwAgentRunRestartAbortReason(params.opts.abortSignal?.reason);
         assertSourceCurrent?.();
-        operatorAuthority?.assertCurrent();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
         return (
           maintenance.remainingMs() > 0 && !maintenance.signal.aborted && !sessionReboundDuringRun
         );
       };
       const onCommitted = (accepted: AcceptedCompactionSuccessor) => {
+        advancePendingFinalDeliveryCompletion({
+          payloads,
+          intentId: pendingFinalDeliveryMarker.pendingFinalDeliveryIntentId,
+          transition: accepted.admissionTransition,
+          entry: accepted.entry,
+        });
         sessionEntry = accepted.entry;
         maintenanceLifecycleRevision = accepted.entry.lifecycleRevision;
+        deliverySource = accepted.entry;
+        deliveryLifecycleRevision = accepted.entry.lifecycleRevision;
         runOwnedSessionId = accepted.sessionId;
         publishSessionOwnership(
           accepted.previousSessionId === undefined ? undefined : accepted.sessionId,
         );
       };
-      const assertActive = () => {
+      const assertActive = composeSessionSourceAssertion([assertSourceCurrent], (assertSources) => {
+        assertSources();
         if (!authorize()) {
           throw new Error("Command compaction is no longer active");
         }
-      };
+      });
       try {
         if (maintenance.remainingMs() > 0) {
           const { runCliTurnCompactionLifecycle } = await loadCliCompactionRuntime();
@@ -524,6 +431,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
               agentDir,
               provider: agentMeta?.provider ?? provider,
               model: agentMeta?.model ?? model,
+              cliBackendId: result.meta.executionTrace?.winnerProvider,
               skillsSnapshot,
               messageChannel,
               agentAccountId: runContext.accountId,
@@ -572,7 +480,16 @@ export async function finalizeEmbeddedAgentCommand(params: {
       }
     }
 
-    await params.opts.beforeTerminalDelivery?.();
+    await params.opts.beforeTerminalDelivery?.(
+      sessionReboundDuringRun
+        ? undefined
+        : {
+            payloads,
+            sessionId: runOwnedSessionId,
+            lifecycleRevision: sessionEntry?.lifecycleRevision,
+            storePath,
+          },
+    );
     const { deliverAgentCommandResult } = await loadDeliveryRuntime();
     const deliveryParams = {
       cfg,
@@ -583,25 +500,31 @@ export async function finalizeEmbeddedAgentCommand(params: {
       sessionEntry,
       result,
       payloads,
-      assertDeliveryCurrent: () => {
-        params.opts.assertSourceCurrent?.();
+      assertDeliveryCurrent: composeSessionSourceAssertion([assertSourceCurrent], (check) => {
+        check();
         params.opts.abortSignal?.throwIfAborted();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
-      },
-      onDeliveryResult: (delivered: AgentCommandDeliveryResult) => {
+      }),
+      onDeliveryResult: (
+        delivered: AgentCommandDeliveryResult,
+        preparedPayloads: ReplyPayload[],
+      ) => {
+        const producer = deliverySource;
+        if (sessionKey && !sessionReboundDuringRun && producer) {
+          SessionFollowupCompletion.recordPreparedReply(runId, sessionKey, () => ({
+            chat: chatRef({ agentId: sessionAgentId, storePath, sessionKey }),
+            sessionId: runOwnedSessionId,
+            lifecycleRevision: producer.lifecycleRevision,
+            payloads: selectSourceDeliverablePayloads(preparedPayloads, params.opts),
+          }));
+        }
         const deliveryStatus = delivered.deliveryStatus;
-        const terminalDelivery = normalizeAgentRunTerminalDeliverySnapshot(
-          deliveryStatus && {
+        if (deliveryStatus) {
+          terminal.metadata.terminalDelivery = {
             status: deliveryStatus.status,
             resultCount: deliveryStatus.resultCount ?? 0,
-          },
-        );
-        if (terminalDelivery) {
-          terminal.metadata.terminalDelivery = terminalDelivery;
+          };
         }
-        params.onTerminalDeliveryEvidenceChanged(
-          buildRestartRecoveryTerminalDeliveryEvidence(delivered),
-        );
       },
     };
     deliveryResult = await deliverAgentCommandResult(
@@ -620,7 +543,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
       !isSubagentSessionKey(sessionKey) &&
       !params.suppressVisibleSessionEffects &&
       !sessionReboundDuringRun &&
-      !interruptedForRestart()
+      !deferredLifecycle.signal.aborted
     ) {
       const entry =
         (await resolveFreshSessionEntryForDelivery?.()) ?? sessionStore[sessionKey] ?? sessionEntry;
@@ -636,18 +559,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
       const clearOwnedPendingFinal =
         deliveryResult?.deliverySucceeded === true &&
         pendingFinalDeliveryMarker.pendingFinalDeliveryIntentId !== undefined;
-      // Preserve the exact claim snapshot through sibling session writes, then
-      // revalidate its durable owner immediately before committing cleanup.
-      const recoveryClaimEntry =
-        entry.restartRecoveryDeliveryRunId === runId
-          ? entry
-          : sessionEntry?.restartRecoveryDeliveryRunId === runId
-            ? sessionEntry
-            : params.sessionEntry?.restartRecoveryDeliveryRunId === runId
-              ? params.sessionEntry
-              : undefined;
-      const clearsRecoveryCycle = entry.restartRecoveryDeliveryRunId === runId;
-      if (clearOwnedPendingFinal || clearStaleTransportOnly || recoveryClaimEntry) {
+      if (clearOwnedPendingFinal || clearStaleTransportOnly) {
         const now = Date.now();
         sessionEntry = await persistAgentSession({
           agentId: sessionAgentId,
@@ -655,38 +567,15 @@ export async function finalizeEmbeddedAgentCommand(params: {
           sessionKey,
           storePath,
           initialEntry: entry,
-          entry: {
-            ...(clearOwnedPendingFinal || clearStaleTransportOnly
-              ? clearPendingFinalDelivery(entry, now)
-              : { ...entry, updatedAt: now }),
-            ...(recoveryClaimEntry
-              ? buildRestartRecoveryClaimCleanupPatch({
-                  entry: {
-                    ...recoveryClaimEntry,
-                    restartRecoveryTerminalDeliveryEvidence:
-                      entry.restartRecoveryTerminalDeliveryEvidence,
-                    restartRecoveryTerminalRunIds: entry.restartRecoveryTerminalRunIds,
-                  },
-                  recordTerminalSource: true,
-                  terminalDeliveryEvidence: buildRestartRecoveryTerminalDeliveryEvidence(
-                    deliveryResult ?? result,
-                  ),
-                  terminalRunId: runId,
-                })
-              : {}),
-            ...(clearsRecoveryCycle ? buildMainSessionRecoveryClearPatch(entry) : {}),
-          },
+          entry: clearPendingFinalDelivery(entry, now),
           assertCommitAllowed: () => {
-            if (interruptedForRestart()) {
-              throw createAgentRunRestartAbortError();
-            }
+            assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+            deferredLifecycle.signal.throwIfAborted();
           },
           shouldPersist: (current) =>
-            !interruptedForRestart() &&
-            shouldPersistCurrentRunSessionCleanup(current, runOwnedSessionId) &&
-            (!recoveryClaimEntry ||
-              current?.restartRecoveryDeliveryRunId === runId ||
-              (!clearsRecoveryCycle && current?.restartRecoveryDeliveryRunId === undefined)) &&
+            !deferredLifecycle.signal.aborted &&
+            current?.sessionId === runOwnedSessionId &&
+            current.lifecycleRevision === entry.lifecycleRevision &&
             (!clearOwnedPendingFinal ||
               current?.pendingFinalDelivery?.intentId ===
                 pendingFinalDeliveryMarker.pendingFinalDeliveryIntentId) &&
@@ -725,13 +614,13 @@ export async function finalizeEmbeddedAgentCommand(params: {
         }),
       )
     : terminal.outcome;
+  const succeeded =
+    !hasResultError &&
+    classifyAgentRunTerminalOutcome(outcome) === "success" &&
+    (params.opts.deliver !== true || deliveryResult?.deliverySucceeded === true);
+  recordGoalCommandSettlement({ runId, sessionKey, result, succeeded });
   return {
-    maintenance:
-      classifyAgentRunTerminalOutcome(outcome) === "success" &&
-      !hasResultError &&
-      (params.opts.deliver !== true || deliveryResult?.deliverySucceeded === true)
-        ? maintenanceRequest
-        : undefined,
+    maintenance: succeeded ? maintenanceRequest : undefined,
     deliveryResult: recordAgentRunTerminalOutcome(
       deliveryResult,
       hasResultError || classifyAgentRunTerminalOutcome(outcome) !== "success"

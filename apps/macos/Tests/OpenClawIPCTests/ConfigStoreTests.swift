@@ -62,10 +62,10 @@ struct ConfigStoreTests {
             })
         })
         let gateway = GatewayConnection(
-            configProvider: { (URL(string: "ws://127.0.0.1:49343/")!, nil, nil) },
+            configProvider: { (URL(string: "ws://gateway.home.arpa:49343/")!, nil, nil) },
             sessionBox: WebSocketSessionBox(session: session))
         do {
-            try await self.withOverrides(.init(isRemoteMode: { true }, notificationCenter: NotificationCenter())) {
+            try await self.withOverrides(mode: .remote, .init(notificationCenter: NotificationCenter())) {
                 for enabled in [false, true, false] {
                     var document = await ConfigStore.load(gateway: gateway)
                     document.root["browser"] = ["enabled": enabled]
@@ -88,8 +88,7 @@ struct ConfigStoreTests {
     @Test func `load uses remote in remote mode`() async {
         var localHit = false
         var remoteHit = false
-        let result = await self.withOverrides(.init(
-            isRemoteMode: { true },
+        let result = await self.withOverrides(mode: .remote, .init(
             loadLocal: { localHit = true
                 return ["local": true]
             },
@@ -106,8 +105,7 @@ struct ConfigStoreTests {
     @Test func `load uses local in local mode`() async {
         var localHit = false
         var remoteHit = false
-        let result = await self.withOverrides(.init(
-            isRemoteMode: { false },
+        let result = await self.withOverrides(mode: .local, .init(
             loadLocal: { localHit = true
                 return ["local": true]
             },
@@ -133,8 +131,7 @@ struct ConfigStoreTests {
         { note in changeCount.record(note) }
         defer { notificationCenter.removeObserver(observer) }
 
-        try await self.withOverrides(.init(
-            isRemoteMode: { true },
+        try await self.withOverrides(mode: .remote, .init(
             saveLocal: { _ in localHit = true },
             loadRemote: { [:] },
             saveRemote: { _ in
@@ -158,8 +155,7 @@ struct ConfigStoreTests {
     @Test func `save routes to local in local mode`() async throws {
         var localHit = false
         var remoteHit = false
-        try await self.withOverrides(.init(
-            isRemoteMode: { false },
+        try await self.withOverrides(mode: .local, .init(
             loadLocal: { [:] },
             saveLocal: { _ in localHit = true },
             saveRemote: { _ in remoteHit = true }))
@@ -181,8 +177,7 @@ struct ConfigStoreTests {
         { note in changeCount.record(note) }
         defer { notificationCenter.removeObserver(observer) }
 
-        await self.withOverrides(.init(
-            isRemoteMode: { true },
+        await self.withOverrides(mode: .remote, .init(
             loadRemote: { [:] },
             saveRemote: { _ in
                 // Concurrent same-name traffic must not look like a ConfigStore announcement.
@@ -209,19 +204,16 @@ struct ConfigStoreTests {
             .appendingPathComponent("openclaw-state-\(UUID().uuidString)", isDirectory: true)
         let configPath = stateDir.appendingPathComponent("openclaw.json")
         defer { try? FileManager().removeItem(at: stateDir) }
-        let environment = [
-            "OPENCLAW_STATE_DIR": stateDir.path,
-            "OPENCLAW_CONFIG_PATH": configPath.path,
-        ]
 
         let failure = NSError(domain: "Gateway", code: 0, userInfo: [
             NSLocalizedDescriptionKey: "config changed since last load; re-run config.get and retry",
         ])
-        let overrides = ConfigStore.Overrides(
-            isRemoteMode: { false },
+        try await self.withOverrides(mode: .local, .init(
             loadLocal: { OpenClawConfigFile.loadDict() },
-            saveGateway: { _ in throw failure })
-        try await self.withOverrides(overrides, env: environment) {
+            saveGateway: { _ in throw failure }), env: [
+            "OPENCLAW_STATE_DIR": stateDir.path,
+            "OPENCLAW_CONFIG_PATH": configPath.path,
+        ]) {
             OpenClawConfigFile.saveDict([
                 "gateway": [
                     "mode": "local",
@@ -246,34 +238,50 @@ struct ConfigStoreTests {
         }
     }
 
-    @Test func `local save can fall back to protected direct write when gateway is unavailable`() async throws {
+    @Test func `gateway save timeout does not write redacted secrets to the config file`() async throws {
         let stateDir = FileManager().temporaryDirectory
             .appendingPathComponent("openclaw-state-\(UUID().uuidString)", isDirectory: true)
         let configPath = stateDir.appendingPathComponent("openclaw.json")
         defer { try? FileManager().removeItem(at: stateDir) }
-        let environment = [
+
+        let redacted = "__OPENCLAW_REDACTED__"
+        let timeout = NSError(domain: "Gateway", code: 5, userInfo: [
+            NSLocalizedDescriptionKey: "gateway request timed out after 10000ms",
+        ])
+        try await self.withOverrides(mode: .local, .init(
+            // The shape config.get returns: secrets replaced by the redaction sentinel.
+            loadLocal: { [
+                "gateway": ["mode": "local", "auth": ["mode": "token", "token": redacted]],
+                "channels": ["telegram": ["botToken": redacted]],
+                "browser": ["enabled": true],
+            ] },
+            saveGateway: { _ in throw timeout }), env: [
             "OPENCLAW_STATE_DIR": stateDir.path,
             "OPENCLAW_CONFIG_PATH": configPath.path,
-        ]
-
-        let overrides = ConfigStore.Overrides(
-            isRemoteMode: { false },
-            loadLocal: { OpenClawConfigFile.loadDict() },
-            saveGateway: { _ in
-                throw NSError(domain: "Gateway", code: 0, userInfo: [
-                    NSLocalizedDescriptionKey: "gateway not configured",
-                ])
-            })
-        try await self.withOverrides(overrides, env: environment) {
-            try await self.saveLoadedDocument([
-                "gateway": ["mode": "local"],
-                "browser": ["enabled": false],
+        ]) {
+            OpenClawConfigFile.saveDict([
+                "gateway": [
+                    "mode": "local",
+                    "auth": ["mode": "token", "token": "test-gateway-token"], // pragma: allowlist secret
+                ],
+                "channels": ["telegram": ["botToken": "test-bot-token"]], // pragma: allowlist secret
+                "browser": ["enabled": true],
             ])
+            let before = try String(contentsOf: configPath, encoding: .utf8)
+            var document = await ConfigStore.load()
+            document.root["browser"] = ["enabled": false]
+            var didThrow = false
+            do {
+                // Tailscale saves allow Gateway auth mutation; the file must stay intact either way.
+                try await ConfigStore.save(document, allowGatewayAuthMutation: true)
+            } catch {
+                didThrow = true
+                #expect(error as NSError == timeout)
+            }
 
-            let data = try Data(contentsOf: configPath)
-            let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            #expect(((root?["browser"] as? [String: Any])?["enabled"] as? Bool) == false)
-            #expect((root?["meta"] as? [String: Any]) != nil)
+            #expect(didThrow)
+            let after = try String(contentsOf: configPath, encoding: .utf8)
+            #expect(after == before)
         }
     }
 
@@ -284,22 +292,18 @@ struct ConfigStoreTests {
     }
 
     private func withOverrides<T>(
+        mode: AppState.ConnectionMode,
         _ overrides: ConfigStore.Overrides,
         env: [String: String?] = [:],
         _ body: () async throws -> T) async rethrows -> T
     {
-        // Overrides and document origins share process state with other suites.
-        // Hold the same lease through async load/save and restore before releasing it.
+        // Document origins still use the process-wide connection mode and config path.
         try await TestIsolation.withIsolatedState(env: env) {
-            await ConfigStore._testSetOverrides(overrides)
-            do {
-                let result = try await body()
-                await ConfigStore._testClearOverrides()
-                return result
-            } catch {
-                await ConfigStore._testClearOverrides()
-                throw error
-            }
+            let state = AppStateStore.shared
+            let previousMode = state.connectionMode
+            state.connectionMode = mode
+            defer { state.connectionMode = previousMode }
+            return try await ConfigStore.$scopedOverrides.withValue(overrides) { try await body() }
         }
     }
 }

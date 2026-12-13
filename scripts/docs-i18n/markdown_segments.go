@@ -90,17 +90,38 @@ func visitMarkdownNodes(doc ast.Node, visit func(ast.Node)) {
 	})
 }
 
-func extractMarkdownHeadingLevels(body string) []int {
+func walkDocHeadings(body string, visit func(*ast.Heading, []byte)) {
 	source := []byte(stripDocComponentTagsForHeadingParse(body))
 	doc := goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser().Parse(text.NewReader(source))
-	levels := []int{}
 	visitMarkdownNodes(doc, func(node ast.Node) {
-		heading, ok := node.(*ast.Heading)
-		if ok {
-			levels = append(levels, heading.Level)
+		if heading, ok := node.(*ast.Heading); ok {
+			visit(heading, source)
 		}
 	})
+}
+
+func extractMarkdownHeadingLevels(body string) []int {
+	levels := []int{}
+	walkDocHeadings(body, func(heading *ast.Heading, _ []byte) {
+		levels = append(levels, heading.Level)
+	})
 	return levels
+}
+
+func sourceHeadingOutline(sourceBody, localizedBody string) []string {
+	levels := extractMarkdownHeadingLevels(localizedBody)
+	var outline []string
+	walkDocHeadings(sourceBody, func(h *ast.Heading, source []byte) {
+		if len(outline) >= len(levels) || h.Level != levels[len(outline)] {
+			levels = nil
+		}
+		label := strings.Join(strings.Fields(string(h.Lines().Value(source))), " ")
+		outline = append(outline, strings.Repeat("#", h.Level)+" "+label)
+	})
+	if len(levels) != len(outline) {
+		return nil
+	}
+	return outline
 }
 
 type markdownListShape struct {
@@ -216,30 +237,16 @@ func extractMarkdownFencedLiteralValues(body string) ([]string, []string, []stri
 	directiveTokens := []string{}
 	allSquareTokens := []string{}
 	state := markdownLiteralFenceState{}
-	lines := []string{}
-	flush := func(info string) {
-		for _, line := range lines {
-			if info != "mermaid" {
-				allSquareTokens = append(allSquareTokens, extractSquareBracketValues(line)...)
-				directiveTokens = append(directiveTokens, extractDoubleBracketValues(line)...)
-			}
-			placeholders = append(placeholders, extractAngleBracketValues(line)...)
-		}
-		lines = lines[:0]
-	}
-
 	for _, line := range strings.Split(body, "\n") {
-		previous := state
 		if !state.consumeLine(line) {
-			if previous.delimiter != "" {
-				flush(previous.info)
-			}
 			continue
 		}
-		lines = append(lines, strings.TrimSpace(stripMarkdownQuotePrefix(line, state.quoteDepth)))
-	}
-	if state.delimiter != "" {
-		flush(state.info)
+		line = strings.TrimSpace(stripMarkdownQuotePrefix(line, state.quoteDepth))
+		if state.info != "mermaid" {
+			allSquareTokens = append(allSquareTokens, extractSquareBracketValues(line)...)
+			directiveTokens = append(directiveTokens, extractDoubleBracketValues(line)...)
+		}
+		placeholders = append(placeholders, extractAngleBracketValues(line)...)
 	}
 	closingNames := map[string]struct{}{}
 	for _, token := range allSquareTokens {

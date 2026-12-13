@@ -2,31 +2,32 @@ import {
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
   type WorkerInferenceErrorReason,
   type WorkerInferenceEventFrame,
-  type WorkerInferenceStartParams,
   type WorkerInferenceTerminalFrame,
   type WorkerInferenceTerminalOutcome,
   validateWorkerInferenceTerminalFrame,
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { boundedJsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
+import type { InferenceTurnIdentity } from "./inference.types.js";
 
 type WorkerInferenceFrameContext = {
-  request: Pick<WorkerInferenceStartParams, "runEpoch" | "sessionId" | "runId" | "turnId">;
+  storeInput: InferenceTurnIdentity;
   seq: number;
 };
 
-const TERMINAL_ERROR_MESSAGES = new Map<WorkerInferenceErrorReason, string>([
-  ["model-not-approved", "Model is not approved"],
-  ["invalid-context", "Inference context is invalid"],
-  ["epoch-mismatch", "Inference ownership changed"],
-  ["session-not-attached", "Session is not attached"],
-  ["provider-error", "Provider request failed"],
-  ["cancelled", "Inference cancelled"],
-]);
+const TERMINAL_ERROR_MESSAGES: Record<WorkerInferenceErrorReason, string> = {
+  "model-not-approved": "Model is not approved",
+  "invalid-context": "Inference context is invalid",
+  "epoch-mismatch": "Inference ownership changed",
+  "session-not-attached": "Session is not attached",
+  "provider-error": "Provider request failed",
+  cancelled: "Inference cancelled",
+};
 
 export function terminalError(
   reason: WorkerInferenceErrorReason,
   outcome?: WorkerInferenceTerminalOutcome,
   errorMessage?: string,
+  retryAfterMs?: number | null,
 ): WorkerInferenceTerminalOutcome {
   const usage =
     outcome?.type === "done"
@@ -37,8 +38,9 @@ export function terminalError(
   return {
     type: "error",
     reason,
-    message: errorMessage ?? TERMINAL_ERROR_MESSAGES.get(reason) ?? "Provider request failed",
+    message: errorMessage ?? TERMINAL_ERROR_MESSAGES[reason],
     ...(usage ? { usage } : {}),
+    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
   };
 }
 
@@ -62,10 +64,10 @@ export function terminalFrame(
     type: "event",
     event: "worker.inference.terminal",
     payload: {
-      runEpoch: entry.request.runEpoch,
-      sessionId: entry.request.sessionId,
-      runId: entry.request.runId,
-      turnId: entry.request.turnId,
+      runEpoch: entry.storeInput.runEpoch,
+      sessionId: entry.storeInput.sessionId,
+      runId: entry.storeInput.runId,
+      turnId: entry.storeInput.turnId,
       seq,
       outcome,
     },

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import JSON5 from "json5";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   createSystemAgentTool,
   type SystemAgentToolOptions,
@@ -9,8 +9,15 @@ import {
   createTestRuntime,
   useConfigCliIntegrationHarness,
 } from "../cli/config-cli.integration.test-harness.js";
-import * as runtimeSchema from "../config/runtime-schema.js";
-import { executeSystemAgentOperation } from "./operations.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import { executeSystemAgentOperation, parseSystemAgentOperation } from "./operations.js";
+import {
+  createSystemAgentPluginMetadataTestSnapshot,
+  type SystemAgentPluginMetadataTestSnapshot,
+} from "./system-agent.test-helpers.js";
 
 const audit = vi.hoisted(() => vi.fn());
 vi.mock("./audit.js", () => ({ appendSystemAgentAuditEntry: audit }));
@@ -61,16 +68,16 @@ describe("setup config unset", () => {
         }
         const output = createTestRuntime();
         let active = true;
-        const readSchema = runtimeSchema.readBestEffortRuntimeConfigSchema;
-        vi.spyOn(runtimeSchema, "readBestEffortRuntimeConfigSchema").mockImplementation(
-          async () => {
-            const schema = await readSchema();
-            if (expireAuthority) {
-              active = false;
-            }
-            return schema;
-          },
-        );
+        const configCli = await import("../cli/config-cli.js");
+        const runConfigUnset = configCli.runConfigUnset;
+        vi.spyOn(configCli, "runConfigUnset").mockImplementation((params) => {
+          const result = runConfigUnset(params);
+          // Revoke after CLI preparation starts, before its persistence guard runs.
+          if (expireAuthority) {
+            active = false;
+          }
+          return result;
+        });
         const apply = () =>
           executeSystemAgentOperation(directive.operation, output.runtime, {
             approved: true,
@@ -99,6 +106,90 @@ describe("setup config unset", () => {
           expect.objectContaining({
             operation: "config.unset",
             details: { path: args.path },
+          }),
+        );
+      });
+    },
+  );
+});
+
+// End-to-end coverage for key-only env.vars paths: the parsed user command
+// reaches the host approval handoff and the real config writer, sibling
+// entries survive each approved removal, and an assignment-bearing key never
+// becomes an operation at all. Only audit storage is replaced.
+describe("setup config unset env.vars end to end", () => {
+  let metadata: SystemAgentPluginMetadataTestSnapshot;
+  beforeAll(() => {
+    const config = {};
+    setRuntimeConfigSnapshot(config, config);
+    metadata = createSystemAgentPluginMetadataTestSnapshot(config);
+  });
+  afterAll(clearRuntimeConfigSnapshot);
+
+  it.each(["EXAMPLE_NAME", "EXAMPLE_API_KEY"])(
+    "routes a parsed key-only env.vars.%s command through approval and the real writer",
+    async (key) => {
+      const raw = JSON.stringify({
+        gateway: { mode: "local" },
+        env: {
+          vars: {
+            EXAMPLE_NAME: "synthetic-one",
+            EXAMPLE_API_KEY: "synthetic-key",
+            UNRELATED_RETAINED: "keep-me",
+          },
+        },
+      });
+      await withConfigFileHarness("openclaw-unset-env-vars-", raw, async ({ configPath }) => {
+        audit.mockClear();
+
+        // Assignment-bearing keys never parse into operations (no approval, no execution).
+        expect(
+          metadata.run(() =>
+            parseSystemAgentOperation('config unset env.vars["EXAMPLE_NAME=secret"]'),
+          ),
+        ).toMatchObject({ kind: "none" });
+
+        const operation = metadata.run(() =>
+          parseSystemAgentOperation(`config unset env.vars.${key}`),
+        );
+        expect(operation).toMatchObject({ kind: "config-unset", path: `env.vars.${key}` });
+
+        const proposalRef: NonNullable<SystemAgentToolOptions["proposalRef"]> = {};
+        const directiveRef: NonNullable<SystemAgentToolOptions["directiveRef"]> = {};
+        await createSystemAgentTool({ surface: "gateway", proposalRef, directiveRef }).execute(
+          "propose",
+          { action: "config_unset", path: `env.vars.${key}`, approved: true },
+        );
+        expect(proposalRef.operation).toEqual(operation);
+        expect(directiveRef.current).toBeUndefined();
+        // No write before approval.
+        expect(fs.readFileSync(configPath, "utf8")).toBe(raw);
+        expect(audit).not.toHaveBeenCalled();
+
+        await createSystemAgentTool({
+          surface: "gateway",
+          proposalRef,
+          directiveRef,
+          approvalArmed: true,
+        }).execute("approve", { action: "config_unset", path: `env.vars.${key}`, approved: true });
+        const directive = directiveRef.current;
+        if (directive?.kind !== "approved-operation") {
+          throw new Error("Expected the approved deletion to reach the host");
+        }
+        expect(
+          await executeSystemAgentOperation(directive.operation, createTestRuntime().runtime, {
+            approved: true,
+          }),
+        ).toEqual({ applied: true });
+
+        const saved = JSON5.parse(fs.readFileSync(configPath, "utf8"));
+        expect(saved.env.vars[key]).toBeUndefined();
+        expect(saved.env.vars.UNRELATED_RETAINED).toBe("keep-me");
+        expect(saved.gateway).toEqual({ mode: "local" });
+        expect(audit).toHaveBeenCalledWith(
+          expect.objectContaining({
+            operation: "config.unset",
+            details: { path: `env.vars.${key}` },
           }),
         );
       });

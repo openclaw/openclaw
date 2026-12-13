@@ -3,9 +3,6 @@ package ai.openclaw.wear
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import android.media.AudioRecord
 import android.os.Looper
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.ViewModelStoreOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -81,7 +78,7 @@ class WearAudioFailureTest {
       client.callTalkTestMethod("pauseCaptureLocked")
       FailingRestartAudioRecord.failStart = throws
       FailingRestartAudioRecord.stayStopped = !throws
-      client.callTalkTestMethod("clearOutput", fixture.attempt, true)
+      client.callTalkTestMethod("clearOutput", fixture.attempt)
       // Check before running queued audio: a failed start must never publish capture.
       assertFalse("failed restart must not report Listening", client.isCapturing.value)
       audioScheduler.runCurrent()
@@ -158,11 +155,11 @@ class WearAudioFailureTest {
       client.setTalkTestField("scope", CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)))
       fixture.activate()
       client.disconnectLocal()
-      val replacement = fixture.attempt.copy(generation = 2L, attemptId = "replacement")
+      val replacement = fixture.attempt.copy(attemptId = "replacement")
       client.callTalkTestMethod("activate", replacement)
       FailingRestartAudioRecord.stayStopped = true
       try {
-        client.callTalkTestMethod("clearOutput", fixture.attempt, true)
+        client.callTalkTestMethod("clearOutput", fixture.attempt)
         assertFalse(client.channelFailed.value)
         assertFalse(client.isCapturing.value)
         assertEquals(0, FailingRestartAudioRecord.starts)
@@ -182,12 +179,9 @@ class WearAudioFailureTest {
   private fun withViewModel(test: TestScope.(WearViewModel, WearTalkTestFixture, TestCoroutineScheduler) -> Unit) =
     runTest {
       Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-      val owner =
-        object : ViewModelStoreOwner {
-          override val viewModelStore = ViewModelStore()
-        }
       val app = RuntimeEnvironment.getApplication() as WearApplication
-      val vm = ViewModelProvider(owner, ViewModelProvider.AndroidViewModelFactory.getInstance(app))[WearViewModel::class.java]
+      val owner = WearViewModelTestOwner(app)
+      val vm = owner.viewModel
       val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
       val fixture = WearTalkTestFixture(app, client) { id -> WearRealtimeTalkSnapshot(attemptId = id, active = true) }
       fixture.rpcReply.complete(Unit)

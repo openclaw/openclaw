@@ -4,6 +4,7 @@ type AssistantTextInput = {
   text?: string;
   delta?: string;
   itemId?: string;
+  occurrenceId?: string;
   replace?: boolean;
   replaceable?: boolean;
   managedMediaUrls?: string[];
@@ -17,11 +18,6 @@ export type AssistantTextSnapshot = {
     boundaryNewlines: number;
     separatorLength: number;
   };
-};
-
-type AssistantTextMerge = AssistantTextSnapshot & {
-  /** Present only when this merge proves an append to its input snapshot. */
-  appendedText?: string;
 };
 
 /** A text-bearing empty result clears output; a missing text payload does not. */
@@ -45,10 +41,16 @@ export function createAssistantTextStream(holdOutput: boolean) {
     get streamedText() {
       return streamed.text;
     },
-    update(data: unknown): { delta?: string; replacement?: "representable" | "unrepresentable" } {
-      const input = resolveAssistantTextInput(data);
+    update(
+      data: unknown,
+      rawDelta?: string,
+    ): { delta?: string; replacement?: "representable" | "unrepresentable" } {
+      let input = resolveAssistantTextInput(data);
       if (!input) {
         return {};
+      }
+      if (rawDelta !== undefined) {
+        input = { ...input, text: undefined, delta: rawDelta };
       }
       // Hold provisional replacements and their terminal echoes until the run result settles.
       if (input.replaceable || pending) {
@@ -98,24 +100,28 @@ export function createAssistantTextStream(holdOutput: boolean) {
 }
 
 /** Preserve snapshot presence: an absent snapshot is not an empty item. */
-export function resolveAssistantTextInput(data: unknown): AssistantTextInput | undefined {
+export function resolveAssistantTextInput(
+  data: unknown,
+  managedMediaUrls?: unknown,
+): AssistantTextInput | undefined {
   const record = asOptionalObjectRecord(data);
   if (!record || (typeof record.text !== "string" && typeof record.delta !== "string")) {
     return undefined;
   }
+  const urls = managedMediaUrls ?? record.managedMediaUrls;
   return {
     text: typeof record.text === "string" ? record.text : undefined,
     delta: typeof record.delta === "string" ? record.delta : undefined,
     itemId: typeof record.itemId === "string" && record.itemId ? record.itemId : undefined,
+    occurrenceId:
+      typeof record.occurrenceId === "string" && record.occurrenceId
+        ? record.occurrenceId
+        : undefined,
     replace: record.replace === true,
     replaceable: record.replaceable === true,
-    ...(Array.isArray(record.managedMediaUrls)
-      ? {
-          managedMediaUrls: record.managedMediaUrls.filter(
-            (url): url is string => typeof url === "string",
-          ),
-        }
-      : {}),
+    managedMediaUrls: Array.isArray(urls)
+      ? urls.filter((url): url is string => typeof url === "string")
+      : undefined,
   };
 }
 
@@ -124,15 +130,19 @@ export function mergeAssistantText(
   previous: AssistantTextSnapshot,
   input: AssistantTextInput,
   unkeyed: "live" | "append-only",
-): AssistantTextMerge {
+  itemId = input.itemId,
+): AssistantTextSnapshot & {
+  /** Present only when this merge proves an append to its input snapshot. */
+  appendedText?: string;
+} {
   let scope = previous.scope;
-  if (!input.itemId) {
+  if (!itemId) {
     scope = undefined;
-  } else if (scope?.itemId !== input.itemId) {
+  } else if (scope?.itemId !== itemId) {
     // Only provisional stream replacements discard earlier items.
     const prefix = input.replace && input.replaceable ? "" : previous.text;
     scope = {
-      itemId: input.itemId,
+      itemId,
       prefix,
       boundaryNewlines: !prefix || prefix.endsWith("\n\n") ? 0 : prefix.endsWith("\n") ? 1 : 2,
       separatorLength: 0,

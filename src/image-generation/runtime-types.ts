@@ -1,13 +1,14 @@
 import type { FallbackAttempt } from "../agents/model-fallback.types.js";
+import type { ImageGenerationRequest } from "./provider-types.js";
 import type {
   ImageGenerationIgnoredOverride,
   ImageGenerationNormalization,
-  ImageGenerationRequest,
   ImageGenerationResolution,
   ImageGenerationResult,
 } from "./types.js";
 
-export type GenerateImageParams = Omit<ImageGenerationRequest, "provider" | "model"> & {
+export type GenerateImageParams = Omit<ImageGenerationRequest, "provider" | "model" | "agent"> & {
+  agentId?: string;
   modelOverride?: string;
   /** Resolution inferred from reference images; omitted for incompatible fallback models. */
   inferredResolution?: ImageGenerationResolution;

@@ -46,14 +46,14 @@ export async function createOperatorApprovalsGatewayClient(
     token: bootstrap.auth.token,
     password: bootstrap.auth.password,
     ...(sendsApprovalRuntimeToken
-      ? { approvalRuntimeToken: getOperatorApprovalRuntimeToken() }
+      ? { approvalRuntimeToken: await getOperatorApprovalRuntimeToken() }
       : {}),
     preauthHandshakeTimeoutMs: bootstrap.preauthHandshakeTimeoutMs,
     tlsFingerprint: bootstrap.tlsFingerprint,
     clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
     clientDisplayName: params.clientDisplayName,
     mode: GATEWAY_CLIENT_MODES.BACKEND,
-    caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
+    caps: [GATEWAY_CLIENT_CAPS.APPROVALS, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
     scopes: ["operator.approvals"],
     deviceIdentity: sendsApprovalRuntimeToken ? null : undefined,
     onEvent: params.onEvent,

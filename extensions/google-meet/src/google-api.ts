@@ -4,25 +4,8 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 const REAUTH_HINT = "Re-run `openclaw googlemeet auth login` and store the refreshed oauth block.";
 const GOOGLE_API_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 
-function scopeText(scopes: readonly string[]): string {
-  return scopes.map((scope) => `\`${scope}\``).join(", ");
-}
-
 export async function readGoogleApiErrorDetail(response: Response): Promise<string> {
   return await readResponseTextLimited(response, GOOGLE_API_ERROR_BODY_LIMIT_BYTES);
-}
-
-async function googleApiError(params: {
-  response: Response;
-  prefix: string;
-  scopes?: readonly string[];
-}): Promise<Error> {
-  const detail = await readGoogleApiErrorDetail(params.response);
-  const scopeHint =
-    params.scopes && params.scopes.length > 0
-      ? ` Required OAuth scope: ${scopeText(params.scopes)}. ${REAUTH_HINT}`
-      : "";
-  return new Error(`${params.prefix} failed (${params.response.status}): ${detail}${scopeHint}`);
 }
 
 type GoogleApiQuery = Record<string, string | number | boolean | undefined>;
@@ -38,6 +21,21 @@ function appendQuery(url: string, query?: GoogleApiQuery): string {
     }
   }
   return parsed.toString();
+}
+
+export async function forEachGooglePage(
+  prefix: string,
+  fetchPage: (pageToken: string | undefined) => Promise<unknown>,
+): Promise<void> {
+  const seenPageTokens = new Set<string>();
+  let pageToken = await fetchPage(undefined);
+  while (typeof pageToken === "string" && pageToken) {
+    if (seenPageTokens.has(pageToken)) {
+      throw new Error(`${prefix} repeated nextPageToken; retry later.`);
+    }
+    seenPageTokens.add(pageToken);
+    pageToken = await fetchPage(pageToken);
+  }
 }
 
 export async function requestGoogleApi<T>(
@@ -70,7 +68,12 @@ export async function requestGoogleApi<T>(
   });
   try {
     if (!response.ok) {
-      throw await googleApiError({ response, prefix: params.prefix, scopes: params.scopes });
+      const detail = await readGoogleApiErrorDetail(response);
+      const scopeHint =
+        params.scopes && params.scopes.length > 0
+          ? ` Required OAuth scope: ${params.scopes.map((scope) => `\`${scope}\``).join(", ")}. ${REAUTH_HINT}`
+          : "";
+      throw new Error(`${params.prefix} failed (${response.status}): ${detail}${scopeHint}`);
     }
     return await read(response);
   } finally {

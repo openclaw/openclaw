@@ -1,65 +1,63 @@
-import { readConfigMachineState } from "../state/config-machine-state.js";
-import { isArtifactPreservingStateRead } from "../state/openclaw-state-db-readonly.js";
-import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
+import { readRemoteModelCatalogReceipt } from "../state/config-machine-state-row.js";
+import {
+  executeExistingOpenClawStateRead,
+  isArtifactPreservingStateRead,
+  withArtifactPreservingStateReads,
+} from "../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import type {
+  RemoteModelCatalogSnapshot,
+  RemoteModelCatalogStoreRow,
+} from "./remote-store.read.worker.js";
 
-type RemoteModelCatalogStoreRow = {
-  id: number;
-  bundle_json: string;
-  generated_at: number;
-  min_version: string | null;
-  source_url: string;
-  etag: string | null;
-  last_modified: string | null;
-  checked_at: number;
-};
-
-export type RemoteModelCatalogSnapshot = Omit<RemoteModelCatalogStoreRow, "id">;
+export type { RemoteModelCatalogSnapshot } from "./remote-store.read.worker.js";
 
 export type RemoteModelCatalogWriteResult =
   | { status: "written" }
   | { status: "retained-newer"; row: RemoteModelCatalogStoreRow };
 
-// Older clients retain their v1 slot, including when both versions refresh the same mirror.
-export const REMOTE_MODEL_CATALOG_STATE_KEY = "modelCatalog.remote.v2";
-// Upgrades read the older client's row until this client stores its own. The row parses as
-// a v1 bundle, and activation still checks its source and age. It is never written here, so
-// a downgraded client keeps its catalog.
-export const LEGACY_REMOTE_MODEL_CATALOG_STATE_KEY = "modelCatalog.remote";
-
-/** Synchronous boot snapshot capture and offline inspection only; refreshes use the worker. */
-export function readRemoteModelCatalog(
-  options: OpenClawStateDatabaseOptions = {},
-): RemoteModelCatalogStoreRow | undefined {
-  const snapshot =
-    readConfigMachineState<RemoteModelCatalogSnapshot>(REMOTE_MODEL_CATALOG_STATE_KEY, options) ??
-    readConfigMachineState<RemoteModelCatalogSnapshot>(
-      LEGACY_REMOTE_MODEL_CATALOG_STATE_KEY,
-      options,
-    );
-  return snapshot ? { id: 1, ...snapshot } : undefined;
-}
+const snapshots = new WeakMap<
+  object,
+  Map<
+    OpenClawStateWorkerContext["databaseEngineSelection"],
+    { row: RemoteModelCatalogStoreRow | undefined }
+  >
+>();
 
 /** Read through the existing shared-state owner, retaining the originally selected store. */
 export async function readRemoteModelCatalogAsync(
   context: OpenClawStateWorkerContext,
 ): Promise<RemoteModelCatalogStoreRow | undefined> {
   const artifactPreservingReadOnly = isArtifactPreservingStateRead();
-  const { runOpenClawStateWorkerOperation } =
-    await import("../state/openclaw-state-worker-store.js");
-  context.admission.assertCurrent();
-  return runOpenClawStateWorkerOperation(
-    context,
-    async (scope) => {
-      const row = await scope.execute({
-        type: "modelCatalog.remote.read",
-        input: { artifactPreservingReadOnly },
-      });
-      context.admission.assertCurrent();
-      return row;
-    },
-    { existingOnly: true },
-  );
+  const receipt =
+    !artifactPreservingReadOnly &&
+    !context.artifactPreservingReads &&
+    !context.maintenanceScope &&
+    !context.existingSchemaPath
+      ? readRemoteModelCatalogReceipt(context.admission.databasePath)
+      : undefined;
+  const cached = receipt && snapshots.get(receipt)?.get(context.databaseEngineSelection);
+  if (cached) {
+    context.admission.assertCurrent();
+    return cached.row && { ...cached.row };
+  }
+  const read = () =>
+    executeExistingOpenClawStateRead(
+      { path: context.admission.databasePath, env: context.environment },
+      { type: "modelCatalog.remote.read", input: undefined },
+      { context, current: true },
+    );
+  const result = await (context.artifactPreservingReads && !artifactPreservingReadOnly
+    ? withArtifactPreservingStateReads(read)
+    : read());
+  const row = result?.row;
+  if (receipt) {
+    // An overtaking write retires this captured receipt; the next read reloads.
+    const selected = snapshots.get(receipt) ?? new Map();
+    selected.set(context.databaseEngineSelection, { row: row && { ...row } });
+    snapshots.set(receipt, selected);
+  }
+  return row;
 }
 
 export type RemoteModelCatalogCheck = {

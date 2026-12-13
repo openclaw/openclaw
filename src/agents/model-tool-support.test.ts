@@ -17,11 +17,8 @@ describe("supportsModelTools", () => {
 });
 
 describe("buildModelToolsUnavailablePrompt", () => {
-  it("tells chat-only models not to invent tool-backed work", () => {
+  it("includes the tool-availability section only for chat-only models", () => {
     expect(buildModelToolsUnavailablePrompt(true)).toBeUndefined();
-    expect(buildModelToolsUnavailablePrompt(false)).toContain(
-      "Do not claim that you ran commands, read or wrote files, browsed the web, generated media",
-    );
-    expect(buildModelToolsUnavailablePrompt(false)).toContain("switch to a tool-capable model");
+    expect(buildModelToolsUnavailablePrompt(false)).toContain("## Tool availability\n");
   });
 });

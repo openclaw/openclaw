@@ -1,11 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveEnvelopeFormatOptions } from "../../auto-reply/envelope.js";
-import { buildInboundUserContextPrefix } from "../../auto-reply/reply/inbound-meta.js";
+import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sanitizeAssistantVisibleTextWithProfile } from "../../shared/text/assistant-visible-text.js";
-import { resolveAssistantIdentity } from "../assistant-identity.js";
+import { resolveAssistantIdentityName } from "../assistant-identity.js";
 import { projectChatDisplayMessage } from "../chat-display-projection.js";
 import {
   readSessionMessageByIdAsync,
@@ -36,13 +36,13 @@ export function buildChatSendReplyInjectionText(params: {
   body: string;
   cfg: OpenClawConfig;
   ctx: MsgContext;
-  sessionEntry?: Parameters<typeof buildInboundUserContextPrefix>[2];
+  sessionEntry?: Parameters<typeof buildInboundUserContext>[2];
 }): string {
-  const prefix = buildInboundUserContextPrefix(
+  const prefix = buildInboundUserContext(
     params.ctx,
     resolveEnvelopeFormatOptions(params.cfg),
     params.sessionEntry,
-  );
+  ).text;
   return prefix ? `${prefix}\n\n${params.body}` : params.body;
 }
 
@@ -132,7 +132,7 @@ export async function resolveChatSendReplyContext(
     fields.ReplyToBody = truncateUtf16Safe(body, REPLY_CONTEXT_BODY_MAX_CHARS);
     fields.ReplyToSender =
       displayMessage.role === "assistant"
-        ? (await resolveAssistantIdentity({ cfg: params.cfg, agentId: params.agentId })).name
+        ? (await resolveAssistantIdentityName({ cfg: params.cfg, agentId: params.agentId })).name
         : params.userSenderLabel?.trim() || "User";
     return fields;
   } catch (err) {

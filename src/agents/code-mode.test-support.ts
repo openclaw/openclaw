@@ -1,11 +1,9 @@
 import { expect, vi } from "vitest";
 import type { CodeModeConfig as CodeModeToolsConfig } from "../config/types.tools.js";
-import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { MCP_LISTED_INPUT_SCHEMA, setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { codeModeReplayIdForToolCall } from "./code-mode-bridge.js";
-import { normalizeCodeModeTimeoutResult } from "./code-mode-errors.js";
 import type { CodeModeExecutorContinuation } from "./code-mode-executor-types.js";
 import { runCodeModeExecutor } from "./code-mode-executor.js";
-import { resolveCodeModeHeadlessConfig } from "./code-mode-runtime.js";
 import type { CodeModeSkill } from "./code-mode-skills.js";
 import {
   activeRuns,
@@ -13,7 +11,8 @@ import {
   removeExpiredRuns,
   resumingRunIds,
 } from "./code-mode-state.js";
-import { createCodeModeTools } from "./code-mode.js";
+import { applyCodeModeCatalog, createCodeModeTools } from "./code-mode.js";
+import { fakeTool } from "./test-helpers/fake-tool.js";
 import {
   createToolSearchCatalogRef,
   registerHeadlessToolSearchCatalog,
@@ -29,7 +28,6 @@ export const testing = {
   resumingRunIds,
   codeModeReplayIdForToolCall,
   removeExpiredRuns,
-  normalizeCodeModeTimeoutResult,
   runCodeModeExecutor: async (...args: Parameters<typeof runCodeModeExecutor>) => {
     const result = await runCodeModeExecutor(...args);
     if (result.status === "waiting") {
@@ -37,7 +35,6 @@ export const testing = {
     }
     return result;
   },
-  resolveCodeModeHeadlessConfig,
 };
 
 export async function resetCodeModeTestState(): Promise<void> {
@@ -46,32 +43,13 @@ export async function resetCodeModeTestState(): Promise<void> {
   directContinuations.clear();
 }
 
-export function fakeTool(name: string, description: string): AnyAgentTool {
-  // Minimal tool shape keeps Code Mode catalog tests runtime-free.
-  return {
-    name,
-    label: name,
-    description,
-    parameters: {
-      type: "object",
-      properties: {
-        value: { type: "string" },
-      },
-    },
-    execute: vi.fn(async (_toolCallId, input) => jsonResult({ name, input })),
-  };
-}
-
 export function pluginTool(
   name: string,
   description: string,
   pluginId = "fake-code-mode",
 ): AnyAgentTool {
   const tool = fakeTool(name, description);
-  setPluginToolMeta(tool, {
-    pluginId,
-    optional: true,
-  });
+  setPluginToolMeta(tool, { pluginId, optional: true });
   return tool;
 }
 
@@ -80,9 +58,30 @@ export function pluginToolWithExecute(
   description: string,
   execute: AnyAgentTool["execute"],
 ): AnyAgentTool {
-  const tool = pluginTool(name, description);
-  tool.execute = vi.fn(execute) as AnyAgentTool["execute"];
-  return tool;
+  return Object.assign(pluginTool(name, description), { execute: vi.fn(execute) });
+}
+
+export function jsonTool(name: string, value: unknown, description = name): AnyAgentTool {
+  return pluginToolWithExecute(name, description, async () => jsonResult(value));
+}
+
+export function expectCompleted(result: unknown, value: unknown): void {
+  expect(result).toMatchObject({ status: "completed", value });
+}
+
+export function expectFailure(
+  result: unknown,
+  phase: string,
+  code = "internal_error",
+  fields: Record<string, unknown> = {},
+): void {
+  expect(result).toMatchObject({ status: "failed", code, failurePhase: phase, ...fields });
+}
+
+export function expectToolCalls(count: number, ...tools: AnyAgentTool[]): void {
+  for (const tool of tools) {
+    expect(tool.execute).toHaveBeenCalledTimes(count);
+  }
 }
 
 export function mcpTool(params: {
@@ -93,44 +92,51 @@ export function mcpTool(params: {
   description?: string;
   parameters?: AnyAgentTool["parameters"];
   operation?: "tool" | "resources_list" | "resources_read" | "prompts_list" | "prompts_get";
+  instructions?: string;
   execute?: AnyAgentTool["execute"];
 }): AnyAgentTool {
-  // MCP metadata drives Code Mode grouping and raw tool routing.
+  const parameters = params.parameters ?? { type: "object", properties: {} };
   const tool: AnyAgentTool = {
     name: params.name,
     label: params.toolName,
     description: params.description ?? `MCP ${params.toolName}`,
-    parameters: params.parameters ?? {
-      type: "object",
-      properties: {},
-    },
+    parameters,
     execute:
       params.execute ??
       vi.fn(async (_toolCallId, input) =>
-        jsonResult({
-          serverName: params.serverName,
-          toolName: params.toolName,
-          input,
-        }),
+        jsonResult({ serverName: params.serverName, toolName: params.toolName, input }),
       ),
   };
   setPluginToolMeta(tool, {
     pluginId: "bundle-mcp",
     optional: false,
     mcp: {
+      // Match buildBundleMcpToolsFromCatalog: carry the listed schema only when the
+      // caller supplies one. Tests that later reassign parameters are responsible for
+      // updating this symbol, just as the materializer owns it for real bundle tools.
+      [MCP_LISTED_INPUT_SCHEMA]: params.parameters,
       serverName: params.serverName,
       safeServerName: params.safeServerName ?? params.serverName,
       toolName: params.toolName,
       operation: params.operation ?? "tool",
+      ...(params.instructions ? { instructions: params.instructions } : {}),
     },
   });
   return tool;
 }
 
 export function resultDetails(result: { details?: unknown }): Record<string, unknown> {
-  expect(result.details).toBeDefined();
   expect(typeof result.details).toBe("object");
   return result.details as Record<string, unknown>;
+}
+
+export function resultText(
+  result: Pick<Awaited<ReturnType<AnyAgentTool["execute"]>>, "content">,
+): string {
+  return result.content
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("\n");
 }
 
 /** Compare public summaries to independently constructed, normalized guest data. */
@@ -138,13 +144,18 @@ export function expectOriginalCodeModeMarker(marker: unknown, original: unknown)
   expect(marker).toMatchObject({
     truncated: true,
     guidance: "Output truncated; rerun with narrower args.",
-    prefix: expect.any(String),
-    omittedBytes: expect.any(Number),
   });
-  const { prefix, omittedBytes } = marker as { prefix: string; omittedBytes: number };
+  const { prefix, omittedBytes, suffix } = marker as {
+    prefix: string;
+    omittedBytes: number;
+    suffix: string;
+  };
   const serialized = JSON.stringify(original);
   expect(serialized.startsWith(prefix), "summary must retain the original JSON prefix").toBe(true);
-  expect(omittedBytes).toBe(Buffer.byteLength(serialized) - Buffer.byteLength(prefix));
+  expect(serialized.endsWith(suffix), "summary must retain the original JSON suffix").toBe(true);
+  expect(omittedBytes).toBe(
+    Buffer.byteLength(serialized) - Buffer.byteLength(prefix) - Buffer.byteLength(suffix),
+  );
   expect(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(prefix))).toBe(prefix);
 }
 
@@ -154,14 +165,12 @@ export function expectCodeModeSharedBudget(
 ): void {
   let bytes = 0;
   for (const field of ["output", "value", "error"] as const) {
-    if (!Object.hasOwn(result, field)) {
-      continue;
+    if (Object.hasOwn(result, field)) {
+      const value = result[field];
+      if (!(field === "output" && Array.isArray(value) && value.length === 0)) {
+        bytes += Buffer.byteLength(JSON.stringify(value));
+      }
     }
-    const value = result[field];
-    if (field === "output" && Array.isArray(value) && value.length === 0) {
-      continue;
-    }
-    bytes += Buffer.byteLength(JSON.stringify(value));
   }
   expect(bytes).toBeLessThanOrEqual(maxBytes);
 }
@@ -181,12 +190,7 @@ export function createHeadlessCodeModeHarness(
   } as never;
   const catalogRef = createToolSearchCatalogRef();
   registerHeadlessToolSearchCatalog({ catalogRef, tools });
-  return {
-    config,
-    runtimeConfig: config,
-    agentId: "main",
-    catalogRef,
-  };
+  return { config, runtimeConfig: config, agentId: "main", catalogRef };
 }
 
 export function createCodeModeHarness(
@@ -195,7 +199,8 @@ export function createCodeModeHarness(
     catalogRef?: ToolSearchCatalogRef;
     codeModeSkills?: readonly CodeModeSkill[];
     codeMode?: CodeModeToolsConfig;
-    forceRestartSafeTools?: boolean;
+    abortSignal?: AbortSignal;
+    modelContextWindowTokens?: number;
   } = {},
 ) {
   const catalogRef = params.catalogRef ?? createToolSearchCatalogRef();
@@ -215,25 +220,48 @@ export function createCodeModeHarness(
     sessionKey: params.agentId ? `agent:${params.agentId}:main` : "agent:main:main",
     runId: "run-code-mode",
     catalogRef,
-    forceRestartSafeTools: params.forceRestartSafeTools,
     codeModeSkills: params.codeModeSkills,
+    ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
+    ...(params.modelContextWindowTokens === undefined
+      ? {}
+      : { modelContextWindowTokens: params.modelContextWindowTokens }),
   };
   const tools = createCodeModeTools(ctx);
   return { catalogRef, config, ctx, tools };
+}
+
+export function createCatalogCodeModeHarness(
+  targets: AnyAgentTool[] = [],
+  options?: Parameters<typeof createCodeModeHarness>[0],
+) {
+  const h = createCodeModeHarness(options);
+  applyCodeModeCatalog({ ...h.ctx, tools: [...h.tools, ...targets] });
+  return {
+    ...h,
+    ...codeModeRunner(h.tools),
+    complete: (code: string) =>
+      runUntilCompleted({ execTool: h.tools[0]!, waitTool: h.tools[1]!, code }),
+  };
+}
+
+export function codeModeRunner(tools: AnyAgentTool[]) {
+  const execute = (code: string, id = "cell", args: Record<string, unknown> = {}) =>
+    tools[0]!.execute(id, { code, ...args });
+  return {
+    execute,
+    run: async (code: string, id = "cell", args: Record<string, unknown> = {}) =>
+      resultDetails(await execute(code, id, args)),
+    resume: async (details: Record<string, unknown>, id = "resume") =>
+      resultDetails(await tools[1]!.execute(id, { runId: details.runId })),
+  };
 }
 
 export async function runUntilCompleted(params: {
   execTool: AnyAgentTool;
   waitTool: AnyAgentTool;
   code: string;
-  restartSafe?: boolean;
 }) {
-  const details = resultDetails(
-    await params.execTool.execute("code-call-1", {
-      code: params.code,
-      restartSafe: params.restartSafe,
-    }),
-  );
+  const details = await codeModeRunner([params.execTool]).run(params.code, "code-call-1");
   return await waitUntilCompleted({ details, waitTool: params.waitTool });
 }
 

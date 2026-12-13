@@ -1,4 +1,9 @@
 import type { MessageEntity } from "grammy/types";
+import {
+  createChannelCommandSource,
+  type ChannelCommandSource,
+  type CommandSourceRange,
+} from "openclaw/plugin-sdk/channel-inbound";
 
 type TelegramMarkdownBoundary = {
   open: string;
@@ -23,12 +28,12 @@ const TELEGRAM_ENTITY_MARKDOWN_PRIORITY: Partial<Record<MessageEntity["type"], n
   pre: 80,
 };
 
-const SPLITTABLE_FORMATTING_ENTITY_TYPES = new Set<MessageEntity["type"]>([
-  "bold",
-  "italic",
-  "underline",
-  "strikethrough",
-  "spoiler",
+const TELEGRAM_FORMATTING_MARKERS = new Map<MessageEntity["type"], string>([
+  ["bold", "**"],
+  ["italic", "_"],
+  ["underline", "__"],
+  ["strikethrough", "~~"],
+  ["spoiler", "||"],
 ]);
 
 function isTelegramBlockquoteEntity(entity: MessageEntity): boolean {
@@ -47,14 +52,8 @@ function hasValidTelegramEntityRange(text: string, entity: MessageEntity): boole
 
 function longestBacktickRun(text: string): number {
   let longest = 0;
-  let current = 0;
-  for (const char of text) {
-    if (char === "`") {
-      current += 1;
-      longest = Math.max(longest, current);
-    } else {
-      current = 0;
-    }
+  for (const match of text.matchAll(/`+/g)) {
+    longest = Math.max(longest, match[0].length);
   }
   return longest;
 }
@@ -70,7 +69,7 @@ function markdownPreAffixes(
   entity: Extract<MessageEntity, { type: "pre" }>,
   content: string,
 ): [string, string] {
-  const language = entity.language?.replace(/[\s`]+/g, "").trim();
+  const language = entity.language?.replace(/[\s`]+/g, "");
   const fence = "`".repeat(Math.max(3, longestBacktickRun(content) + 1));
   const opener = language ? `${fence}${language}\n` : `${fence}\n`;
   const closer = content.endsWith("\n") ? fence : `\n${fence}`;
@@ -81,20 +80,14 @@ function markdownAffixesForTelegramEntity(
   entity: MessageEntity,
   content: string,
 ): [string, string] | null {
+  const marker = TELEGRAM_FORMATTING_MARKERS.get(entity.type);
+  if (marker) {
+    return [marker, marker];
+  }
   switch (entity.type) {
     case "blockquote":
     case "expandable_blockquote":
       return ["> ", ""];
-    case "bold":
-      return ["**", "**"];
-    case "italic":
-      return ["_", "_"];
-    case "underline":
-      return ["__", "__"];
-    case "strikethrough":
-      return ["~~", "~~"];
-    case "spoiler":
-      return ["||", "||"];
     case "code":
       return markdownInlineCodeDelimiters(content);
     case "pre":
@@ -116,7 +109,7 @@ function splitTelegramFormattingAtQuoteEdges(
   entity: MessageEntity,
   quoteEdges: readonly number[],
 ): MessageEntity[] {
-  if (!SPLITTABLE_FORMATTING_ENTITY_TYPES.has(entity.type)) {
+  if (!TELEGRAM_FORMATTING_MARKERS.has(entity.type)) {
     return [entity];
   }
   const entityEnd = entity.offset + entity.length;
@@ -169,12 +162,13 @@ function resolveTelegramBlockquoteClose(text: string, start: number, end: number
   return lineBreak.repeat(Math.max(0, missingBreaks));
 }
 
-export function renderTelegramTextEntities(
+export function renderTelegramCommandSource(
   text: string,
   entities?: readonly MessageEntity[] | null,
-): string {
+  sourceRanges: readonly CommandSourceRange[] = [],
+): ChannelCommandSource {
   if (!text || !entities?.length) {
-    return text;
+    return createChannelCommandSource(text, sourceRanges);
   }
 
   const quotedLineStarts = new Set<number>();
@@ -193,7 +187,8 @@ export function renderTelegramTextEntities(
     }
   }
 
-  const sortedQuoteEdges = [...quoteEdges].toSorted((left, right) => left - right);
+  // oxlint-disable-next-line unicorn/no-array-sort -- The Set spread creates an owned array.
+  const sortedQuoteEdges = [...quoteEdges].sort((left, right) => left - right);
   const boundaries = new Map<number, TelegramMarkdownBoundary[]>();
   const escapedLinkLabelOffsets = new Set<number>();
   const addBoundary = (offset: number, boundary: TelegramMarkdownBoundary) => {
@@ -237,10 +232,17 @@ export function renderTelegramTextEntities(
     }
   });
 
-  if (boundaries.size === 0) {
-    return text;
-  }
-
+  const protectedRanges = [
+    ...sourceRanges,
+    ...entities
+      .filter(
+        (entity) =>
+          (entity.type === "text_mention" || entity.type === "mention") &&
+          hasValidTelegramEntityRange(text, entity),
+      )
+      .map((entity) => ({ start: entity.offset, end: entity.offset + entity.length })),
+  ];
+  const ranges: CommandSourceRange[] = [];
   let result = "";
   for (let offset = 0; offset <= text.length; offset += 1) {
     if (quotedLineStarts.has(offset)) {
@@ -250,20 +252,33 @@ export function renderTelegramTextEntities(
     if (boundary) {
       boundary
         .filter((entity) => entity.end === offset)
-        .toSorted((a, b) => a.length - b.length || b.priority - a.priority || b.index - a.index)
+        // oxlint-disable-next-line unicorn/no-array-sort -- filter creates an owned array.
+        .sort((a, b) => a.length - b.length || b.priority - a.priority || b.index - a.index)
         .forEach((entity) => {
           result += entity.close;
         });
       boundary
         .filter((entity) => entity.start === offset)
-        .toSorted((a, b) => b.length - a.length || a.priority - b.priority || a.index - b.index)
+        // oxlint-disable-next-line unicorn/no-array-sort -- filter creates an owned array.
+        .sort((a, b) => b.length - a.length || a.priority - b.priority || a.index - b.index)
         .forEach((entity) => {
           result += entity.open;
         });
     }
     if (offset < text.length) {
+      const start = result.length;
       result += escapedLinkLabelOffsets.has(offset) ? `\\${text[offset]}` : text[offset];
+      if (protectedRanges.some((range) => range.start <= offset && offset < range.end)) {
+        ranges.push({ start, end: result.length });
+      }
     }
   }
-  return result;
+  return createChannelCommandSource(result, ranges);
+}
+
+export function renderTelegramTextEntities(
+  text: string,
+  entities?: readonly MessageEntity[] | null,
+): string {
+  return renderTelegramCommandSource(text, entities).text;
 }

@@ -1,10 +1,16 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { SESSIONS_HISTORY_MAX_BYTES } from "../agents/tools/sessions-history-limits.js";
 import { logWarn } from "../logger.js";
 import { mergeLiteralSchemas } from "../shared/json-schema-literals.js";
 import type { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const MCP_LOOPBACK_LOG_PREFIX = "mcp-loopback";
+
+type McpToolSchemaMeta = {
+  "anthropic/maxResultSizeChars": number;
+};
 
 export type McpLoopbackTool = Awaited<
   ReturnType<typeof resolveGatewayScopedTools>
@@ -14,23 +20,11 @@ export type McpToolSchemaEntry = {
   name: string;
   description: string | undefined;
   inputSchema: Record<string, unknown>;
+  _meta?: McpToolSchemaMeta;
 };
 
-function readLoopbackToolField(tool: McpLoopbackTool, key: "name" | "description" | "parameters") {
-  try {
-    return tool[key];
-  } catch {
-    return undefined;
-  }
-}
-
 export function readMcpLoopbackToolName(tool: McpLoopbackTool): string | undefined {
-  return normalizeOptionalString(readLoopbackToolField(tool, "name"));
-}
-
-function readLoopbackToolDescription(tool: McpLoopbackTool): string | undefined {
-  const value = readLoopbackToolField(tool, "description");
-  return typeof value === "string" ? value : undefined;
+  return normalizeOptionalString(tool.name);
 }
 
 function readLoopbackToolParameters(tool: McpLoopbackTool): Record<string, unknown> | undefined {
@@ -95,7 +89,7 @@ function flattenUnionSchema(
         if (schema === false) {
           continue;
         }
-        if (areSchemaValuesEquivalent(existing, schema)) {
+        if (isDeepStrictEqual(existing, schema, { skipPrototype: true })) {
           continue;
         }
         // A prior const merge becomes an enum. Treat both as one literal family
@@ -126,57 +120,6 @@ function flattenUnionSchema(
 
 function isPropertySchema(value: unknown): value is boolean | Record<string, unknown> {
   return typeof value === "boolean" || isRecord(value);
-}
-
-function rememberSchemaPair(
-  left: object,
-  right: object,
-  seen: WeakMap<object, WeakSet<object>>,
-): boolean {
-  const existing = seen.get(left);
-  if (existing?.has(right)) {
-    return true;
-  }
-  const next = existing ?? new WeakSet<object>();
-  next.add(right);
-  if (!existing) {
-    seen.set(left, next);
-  }
-  return false;
-}
-
-function areSchemaValuesEquivalent(
-  left: unknown,
-  right: unknown,
-  seen = new WeakMap<object, WeakSet<object>>(),
-): boolean {
-  if (Object.is(left, right)) {
-    return true;
-  }
-  if (Array.isArray(left) || Array.isArray(right)) {
-    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
-      return false;
-    }
-    if (rememberSchemaPair(left, right, seen)) {
-      return true;
-    }
-    return left.every((value, index) => areSchemaValuesEquivalent(value, right[index], seen));
-  }
-  if (!isRecord(left) || !isRecord(right)) {
-    return false;
-  }
-  if (rememberSchemaPair(left, right, seen)) {
-    return true;
-  }
-  const leftKeys = Object.keys(left).toSorted();
-  const rightKeys = Object.keys(right).toSorted();
-  if (leftKeys.length !== rightKeys.length) {
-    return false;
-  }
-  return leftKeys.every(
-    (key, index) =>
-      key === rightKeys[index] && areSchemaValuesEquivalent(left[key], right[key], seen),
-  );
 }
 
 // Deduplicate by tool, field, and reason across per-session schema cache misses.
@@ -210,10 +153,16 @@ export function buildMcpToolSchema(tools: McpLoopbackTool[]): McpToolSchemaEntry
     if (!raw.properties) {
       raw.properties = {};
     }
-    return {
+    const entry: McpToolSchemaEntry = {
       name,
-      description: readLoopbackToolDescription(tool),
+      description: typeof tool.description === "string" ? tool.description : undefined,
       inputSchema: raw,
     };
+    if (name === "sessions_history") {
+      entry._meta = {
+        "anthropic/maxResultSizeChars": SESSIONS_HISTORY_MAX_BYTES,
+      };
+    }
+    return entry;
   });
 }

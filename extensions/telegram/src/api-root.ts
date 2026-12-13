@@ -24,6 +24,11 @@ export function normalizeTelegramApiRoot(apiRoot?: string): string {
   return trimmed.replace(/\/+$/u, "");
 }
 
+/** Telegram's hosted Bot API, whose getFile refuses files over 20 MB. */
+export function isTelegramCloudApiRoot(apiRoot?: string): boolean {
+  return new URL(normalizeTelegramApiRoot(apiRoot)).hostname === "api.telegram.org";
+}
+
 export function hasTelegramBotEndpointApiRoot(apiRoot: unknown): boolean {
   if (typeof apiRoot !== "string" || !apiRoot.trim()) {
     return false;
@@ -33,21 +38,15 @@ export function hasTelegramBotEndpointApiRoot(apiRoot: unknown): boolean {
   return Boolean(last && isTelegramBotEndpointSegment(last));
 }
 
-function readRequestUrl(input: unknown): string | null {
-  if (typeof input === "string") {
-    return input;
-  }
-  if (input instanceof URL) {
-    return input.toString();
-  }
-  if (input instanceof Request) {
-    return input.url;
-  }
-  return null;
-}
-
 export function extractTelegramApiMethod(input: unknown): string | null {
-  const url = readRequestUrl(input);
+  const url =
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : input instanceof Request
+          ? input.url
+          : null;
   const segments = URL.parse(url ?? "")
     ?.pathname.split("/")
     .filter(Boolean);

@@ -4,29 +4,50 @@ import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coerc
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { assertOperatorModelAllowed } from "../agents/admitted-run-context.js";
+import {
+  resolveAgentDir,
+  resolveAgentWorkspaceDir,
+  resolveSessionAgentIdsStrict,
+} from "../agents/agent-scope.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { ModelRef } from "../agents/model-ref-shared.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../agents/model-selection-config.js";
 import type { AgentWaitResult } from "../agents/run-wait.types.js";
+import { resolveSessionModelRef } from "../agents/session-model-ref.js";
+import type { NormalizedUsage } from "../agents/usage.js";
+import { normalizeThinkLevel } from "../auto-reply/thinking.js";
+import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
+import { resolveConversationAccessAllowed } from "../plugins/hook-policy-decisions.js";
 import { compileModelAllowlist, type CompiledModelAllowlist } from "../plugins/model-allowlist.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { nativeSubagentRuntime } from "../plugins/runtime/native-subagent-context.js";
+import type { LlmCompleteUsage } from "../plugins/runtime/runtime-llm.types.js";
 import { resolvePluginSubagentCompletionRequester } from "../plugins/runtime/subagent-requester-context.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import type { PluginOrigin } from "../plugins/types.js";
-import { createBackgroundWorkOwner } from "../process/background-work.js";
+import { enqueueCommandInLane } from "../process/command-queue.js";
+import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
+import { CommandLane } from "../process/lanes.js";
+import { hasOperatorBoundary } from "./operator-role-policy.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "./operator-scopes.js";
 import type { GatewayContextResolver, GatewayRequestOptions } from "./server-methods/types.js";
+import { forkPluginSession, runPluginForkedTurn } from "./server-plugin-forked-turn.js";
 import {
   dispatchGatewayMethodInProcess,
   getInProcessGatewayRequestContext,
   prepareInProcessAgentExecution,
+  withInProcessGatewayRead,
 } from "./server-plugin-in-process-dispatch.js";
 import { resolvePluginSubagentToolsAlsoAllow } from "./server-plugin-runtime-client.js";
+import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
+import { createSessionListEntryFilter } from "./session-sharing-read.js";
+import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 function normalizePluginSubagentRunRuntime(
   value: unknown,
@@ -103,7 +124,7 @@ function resolveFallbackModelOverridePolicy(params: {
   }
   if (!params.model?.trim() || (!params.provider && !params.model.includes("/"))) {
     throw new Error(
-      "fallback provider/model overrides that use an allowlist must resolve to a canonical provider/model target.",
+      "fallback provider/model overrides that use an allowlist must resolve to a full provider/model target.",
     );
   }
   return policy;
@@ -179,11 +200,14 @@ export function createGatewaySubagentRuntime(
             PLUGIN_SUBAGENT_SESSION_MESSAGES_MAX_LIMIT,
             Math.max(1, Math.floor(params.limit)),
           );
-    const payload = await dispatchGatewayMethodInProcess<{ messages?: unknown[] }>(
+    const payload = await dispatchGatewayMethodInProcess<
+      Awaited<ReturnType<PluginRuntime["subagent"]["getSessionMessages"]>>
+    >(
       "sessions.get",
       {
         key: params.sessionKey,
         ...(limit != null && { limit }),
+        ...(params.inputRunIds !== undefined && { inputRunIds: params.inputRunIds }),
       },
       {
         resolveGatewayContext,
@@ -192,10 +216,218 @@ export function createGatewaySubagentRuntime(
           : {}),
       },
     );
-    return { messages: Array.isArray(payload?.messages) ? payload.messages : [] };
+    return {
+      messages: Array.isArray(payload?.messages) ? payload.messages : [],
+      ...(payload?.inputReceipts !== undefined && { inputReceipts: payload.inputReceipts }),
+    };
+  };
+
+  /** Plugin identity, live Gateway binding and conversation access shared by both fork kinds. */
+  const bindPluginSessionFork = () => {
+    const scope = getPluginRuntimeGatewayRequestScope();
+    const pluginId = scope?.pluginId?.trim();
+    if (!pluginId) {
+      throw new Error("Plugin session fork requires a plugin identity and Gateway binding.");
+    }
+    const context = getInProcessGatewayRequestContext(resolveGatewayContext);
+    if (!context) {
+      throw new Error("Plugin session fork requires an active Gateway binding.");
+    }
+    const assertConversationAccess = (cfg: OpenClawConfig) => {
+      const loaded = getActivePluginRegistry()?.plugins.find((plugin) => plugin.id === pluginId);
+      const origin = scope?.pluginOrigin ?? loaded?.origin ?? "config";
+      if (
+        !resolveConversationAccessAllowed(
+          origin,
+          cfg.plugins?.entries?.[pluginId]?.hooks,
+          loaded?.trust?.conversationAccessAccepted,
+        )
+      ) {
+        throw new Error(
+          `Plugin session fork requires conversation access: declare contracts.conversationAccess ` +
+            `["read"] and approve the plugin's capabilities, or set ` +
+            `plugins.entries.${pluginId}.hooks.allowConversationAccess.`,
+        );
+      }
+    };
+    assertConversationAccess(context.getRuntimeConfig());
+    runtimeLifetime?.throwIfAborted();
+    return { scope, pluginId, context, assertConversationAccess };
   };
 
   const subagentRuntime: PluginRuntime["subagent"] = {
+    async forkSession(request) {
+      const params = { ...request };
+      const { scope, pluginId, context, assertConversationAccess } = bindPluginSessionFork();
+      const { sessionAgentId: agentId } = resolveSessionAgentIdsStrict({
+        sessionKey: params.sessionKey,
+        config: context.getRuntimeConfig(),
+      });
+      const execution = await prepareInProcessAgentExecution({
+        agentId,
+        pluginRuntimeOwnerId: pluginId,
+        resolveGatewayContext,
+      });
+      try {
+        const assertExecutionCurrent = () => {
+          runtimeLifetime?.throwIfAborted();
+          execution.assertCurrent();
+          assertConversationAccess(execution.context.getRuntimeConfig());
+        };
+        await execution.authorize();
+        assertExecutionCurrent();
+        return await withInProcessGatewayRead(
+          {
+            method: "sessions.get",
+            requestParams: { key: params.sessionKey },
+            scope,
+            resolveGatewayContext,
+            callerAuthorityError: "Plugin session fork caller authority expired.",
+          },
+          async (_resolved, assertReadCurrent) => {
+            const assertCurrent = () => {
+              assertExecutionCurrent();
+              assertReadCurrent();
+            };
+            assertCurrent();
+            const signal = AbortSignal.any(
+              [
+                getGatewayRestartDrainSignal(),
+                params.signal,
+                runtimeLifetime,
+                execution.signal,
+              ].filter((candidate): candidate is AbortSignal => candidate !== undefined),
+            );
+            return await enqueueCommandInLane(
+              CommandLane.Subagent,
+              async () => {
+                await execution.authorize();
+                assertCurrent();
+                signal.throwIfAborted();
+                const cfg = execution.context.getRuntimeConfig();
+                const target = await loadGatewaySessionEntryReadOnlyInWorker({
+                  cfg,
+                  key: params.sessionKey,
+                  agentId,
+                  assertActive: assertCurrent,
+                });
+                assertCurrent();
+                signal.throwIfAborted();
+                if (!target.entry?.sessionId) {
+                  throw new Error(`No active session context for "${params.sessionKey}".`);
+                }
+                const model = resolveSessionModelRef(cfg, target.entry, agentId);
+                if (!model) {
+                  throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
+                }
+                assertOperatorModelAllowed(execution.operatorAuthority, model);
+                const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 30_000);
+                const runSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+                const sessionEntry = target.entry;
+                // Lazy: a static import pulls the agent runtime into the Gateway startup chunk
+                // and the build rejects it (INEFFECTIVE_DYNAMIC_IMPORT on subagent-registry).
+                const { runBtwSideQuestion } = await import("../agents/btw.js");
+                assertCurrent();
+                signal.throwIfAborted();
+                let usage: LlmCompleteUsage | undefined;
+                const recordUsage = (value: NormalizedUsage | undefined) => {
+                  usage = value
+                    ? {
+                        inputTokens: value.input,
+                        outputTokens: value.output,
+                        cacheReadTokens: value.cacheRead,
+                        cacheWriteTokens: value.cacheWrite,
+                        totalTokens: value.total,
+                        costUsd: value.cost?.total,
+                      }
+                    : undefined;
+                };
+                const result = await execution.run(() =>
+                  runBtwSideQuestion({
+                    cfg,
+                    agentId,
+                    agentDir: resolveAgentDir(cfg, agentId),
+                    ...model,
+                    question: params.message,
+                    sessionEntry,
+                    sessionKey: target.canonicalKey,
+                    storePath: target.storePath,
+                    isNewSession: false,
+                    resolvedReasoningLevel: "off",
+                    resolvedThinkLevel: normalizeThinkLevel(sessionEntry.thinkingLevel),
+                    allowGatewaySubagentBinding: true,
+                    assertCurrent,
+                    operatorAuthority: execution.operatorAuthority,
+                    opts: { abortSignal: runSignal, timeoutOverrideMs: timeoutMs },
+                    onUsage: recordUsage,
+                    // The session's harness decides who forks: Codex runs its own tool-free
+                    // side question; the built-in runtime forks through `runSessionFork`.
+                    sessionFork: async () => {
+                      const forked = await forkPluginSession({
+                        cfg,
+                        agentId,
+                        pluginId,
+                        session: {
+                          key: target.canonicalKey,
+                          storePath: target.storePath,
+                          sessionId: sessionEntry.sessionId,
+                          entry: sessionEntry,
+                        },
+                        prompt: params.message,
+                        tools: [],
+                        operatorAuthority: execution.operatorAuthority,
+                        runId: randomUUID(),
+                        timeoutMs,
+                        abortSignal: runSignal,
+                        assertCurrent,
+                        run: (work) => work(),
+                        onSettled: (outcome, value) => {
+                          if (!outcome.ok) {
+                            throw outcome.error;
+                          }
+                          recordUsage(value);
+                          return outcome.text ?? "";
+                        },
+                      });
+                      return { text: forked.status === "settled" ? forked.value : "" };
+                    },
+                  }),
+                );
+                assertCurrent();
+                runSignal.throwIfAborted();
+                if (!result?.text) {
+                  throw new Error("Session fork produced no answer.");
+                }
+                return { text: result.text, ...(usage ? { usage } : {}) };
+              },
+              {
+                priority: "background",
+                abortSignal: signal,
+                taskIdentity: { taskKind: "plugin-session-fork" },
+              },
+            );
+          },
+        );
+      } finally {
+        execution.release();
+      }
+    },
+    runForkedTurn: (request) => {
+      const bound = bindPluginSessionFork();
+      return runPluginForkedTurn(request, {
+        ...bound,
+        authorizeModelOverride: (model, authProfileId) =>
+          assertPluginSubagentModelAllowed(
+            authorizeModelOverride(model).policy,
+            model,
+            bound.pluginId,
+            authProfileId,
+          ),
+        resolveGatewayContext,
+        runtimeLifetime,
+      });
+    },
+    native: nativeSubagentRuntime,
     async complete(request) {
       // Authorization and credential selection must use the same request across queue waits.
       const params = { ...request };
@@ -220,16 +452,15 @@ export function createGatewaySubagentRuntime(
         await execution.authorize();
         assertCurrent();
         authorizeModelOverride(params);
-        const signals = [params.signal, runtimeLifetime, execution.signal].filter(
-          (signal): signal is AbortSignal => signal !== undefined,
+        const signal = AbortSignal.any(
+          [getGatewayRestartDrainSignal(), params.signal, runtimeLifetime, execution.signal].filter(
+            (candidate): candidate is AbortSignal => candidate !== undefined,
+          ),
         );
-        // Preserve subagent authority while sharing the sessionless inference owner.
-        // Queueing must not outlive the Gateway instance that admitted the plugin.
-        return await createBackgroundWorkOwner({
-          owner: `plugin:${pluginId}`,
-          maxConcurrent: 3,
-        }).enqueue(
-          async (signal) => {
+        return await enqueueCommandInLane(
+          CommandLane.Subagent,
+          async () => {
+            signal.throwIfAborted();
             assertCurrent();
             const [
               { resolveConfiguredAgentId },
@@ -282,11 +513,11 @@ export function createGatewaySubagentRuntime(
                 ...(explicitOverride ? { fallbacksOverride: [] } : {}),
                 run: async (provider, model) => {
                   assertCurrent();
-                  signal.throwIfAborted();
                   runSignal.throwIfAborted();
                   const isSelectedPrimary =
                     provider === selection.provider && model === selection.modelId;
                   const result = await runIsolatedCompletion({
+                    purpose: "plugin-completion",
                     config: cfg,
                     agentId,
                     provider,
@@ -301,19 +532,19 @@ export function createGatewaySubagentRuntime(
                   });
                   runSignal.throwIfAborted();
                   assertCurrent();
-                  signal.throwIfAborted();
                   assertOperatorModelAllowed(execution.operatorAuthority, result);
                   return result;
                 },
               }),
             );
-            runSignal.throwIfAborted();
-            assertCurrent();
-            signal.throwIfAborted();
             const result = fallbackResult.result;
-            assertOperatorModelAllowed(execution.operatorAuthority, result);
-            finalizePluginLlmCompletion({
+            await finalizePluginLlmCompletion({
               cfg,
+              assertCurrent: () => {
+                runSignal.throwIfAborted();
+                assertCurrent();
+                assertOperatorModelAllowed(execution.operatorAuthority, result);
+              },
               hostPluginId: pluginId,
               rawUsage: result.usage,
               result: {
@@ -327,7 +558,7 @@ export function createGatewaySubagentRuntime(
             });
             return { text: result.text };
           },
-          { abortSignal: signals.length ? AbortSignal.any(signals) : undefined },
+          { priority: "background", abortSignal: signal },
         );
       } finally {
         execution.release();
@@ -383,11 +614,12 @@ export function createGatewaySubagentRuntime(
         const manifestPlugins =
           cfg.plugins?.enabled === false
             ? []
-            : metadata.resolvePluginMetadataSnapshot({
+            : await metadata.resolvePluginMetadataSnapshotAsync({
                 config: cfg,
                 env: process.env,
-                workspaceDir: agentScope.resolveAgentWorkspaceDir(cfg, agentId),
+                workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
               });
+        sessionMutationCommitGuard();
         const selection = params.provider
           ? modelRefs.normalizeAgentCommandModelRef(cfg, params.provider, model, {
               manifestPlugins,
@@ -441,27 +673,118 @@ export function createGatewaySubagentRuntime(
       const runtime = normalizePluginSubagentRunRuntime(payload?.runtime);
       return { runId, sessionKey, ...(runtime ? { runtime } : {}) };
     },
+    async getCurrentExecution(request) {
+      const params = { ...request };
+      runtimeLifetime?.throwIfAborted();
+      const scope = getPluginRuntimeGatewayRequestScope();
+      const pluginId = normalizeOptionalString(scope?.pluginId);
+      if (!pluginId) {
+        return null;
+      }
+      return await withInProcessGatewayRead(
+        {
+          method: "sessions.get",
+          requestParams: { key: params.sessionKey },
+          scope,
+          resolveGatewayContext,
+          callerAuthorityError: "Plugin execution lookup caller authority expired.",
+          onMissingSession: () => {
+            runtimeLifetime?.throwIfAborted();
+            return null;
+          },
+        },
+        async (resolved, assertReadCurrent) => {
+          const assertCurrent = () => {
+            runtimeLifetime?.throwIfAborted();
+            assertReadCurrent();
+          };
+          const { withReadySessionRows } = await import("./session-row-prepared-read.js");
+          const { requireSessionRowProjection } =
+            await import("./session-row-projection-access.js");
+          const projection = requireSessionRowProjection(resolved.context);
+          const requested = resolveRequestedSessionAgentId(
+            resolved.context.getRuntimeConfig(),
+            params.sessionKey,
+            undefined,
+            "read",
+          );
+          if (!requested.ok) {
+            throw new Error(requested.error.message);
+          }
+          const query = { key: params.sessionKey, agentId: requested.agentId };
+          const selected = await withReadySessionRows(
+            projection,
+            () => [query],
+            (read) => {
+              assertCurrent();
+              const row = read.describe(query);
+              const policyConfig = read.state.policyConfig;
+              const boundaryFilter = hasOperatorBoundary(resolved.client, policyConfig)
+                ? createSessionListEntryFilter({
+                    client: resolved.client,
+                    cfg: policyConfig,
+                    membership: row?.membership,
+                  })
+                : undefined;
+              return row && boundaryFilter?.(row.key, row.entry) !== false ? row : undefined;
+            },
+          );
+          if (
+            selected?.entry.pluginOwnerId !== pluginId ||
+            !matchesSessionGeneration({ ...params, exact: "transcript" }, selected.entry)
+          ) {
+            return null;
+          }
+          const { getLatestSubagentRunByChildSessionKey } =
+            await import("../agents/subagents/registry/subagent-registry-read.js");
+          assertCurrent();
+          const current = await getLatestSubagentRunByChildSessionKey(
+            selected.key,
+            selected.agentId,
+            params,
+          );
+          return await withReadySessionRows(
+            projection,
+            () => [query],
+            (read) => {
+              assertCurrent();
+              const row = read.describe(query, selected);
+              const policyConfig = read.state.policyConfig;
+              const boundaryFilter = hasOperatorBoundary(resolved.client, policyConfig)
+                ? createSessionListEntryFilter({
+                    client: resolved.client,
+                    cfg: policyConfig,
+                    membership: row?.membership,
+                  })
+                : undefined;
+              if (
+                row?.entry.pluginOwnerId !== pluginId ||
+                !matchesSessionGeneration({ ...params, exact: "transcript" }, row.entry) ||
+                boundaryFilter?.(row.key, row.entry) === false
+              ) {
+                return null;
+              }
+              return current ? { runId: current.runId, generation: current.generation ?? 0 } : null;
+            },
+          );
+        },
+      );
+    },
     async waitForRun(params) {
-      const payload = await dispatchGatewayMethodInProcess<
-        Omit<AgentWaitResult, "status"> & { status?: string }
-      >(
+      const payload = await dispatchGatewayMethodInProcess<AgentWaitResult>(
         "agent.wait",
         {
           runId: params.runId,
           ...(params.timeoutMs != null && { timeoutMs: params.timeoutMs }),
         },
-        { resolveGatewayContext },
+        {
+          resolveGatewayContext,
+          pluginRuntimeOwnerId: getPluginRuntimeGatewayRequestScope()?.pluginId,
+        },
       );
-      const { status: rawStatus, error, ...metadata } = payload;
-      let status = rawStatus;
-      if (status === "completed" || status === "succeeded") {
-        status = "ok";
-      } else if (status === "error" && error?.trim().toLowerCase() === "completed") {
-        status = "ok";
-      }
-      if (status !== "ok" && status !== "error" && status !== "timeout" && status !== "pending") {
-        throw new Error(`Gateway agent.wait returned unexpected status: ${rawStatus}`);
-      }
+      const { status: waitStatus, error, ...metadata } = payload;
+      const status =
+        waitStatus === "error" && error?.trim().toLowerCase() === "completed" ? "ok" : waitStatus;
       return {
         ...metadata,
         status,

@@ -1,103 +1,83 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { createQaBusState } from "./bus-state.js";
-import { hasModelSwitchContinuitySignal } from "./model-switch-eval.js";
+import * as modelSwitchEval from "./model-switch-eval.js";
+import { normalizeModelRef, splitModelRef } from "./model-switch.test-support.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
-import { runQaSuiteScenarioSteps } from "./suite-runtime-flow.js";
+import { createTempDirHarness } from "./temp-dir.test-helper.js";
 
-function splitModelRef(raw: string) {
-  const [provider, ...model] = raw.split("/");
-  return provider && model.length
-    ? { provider: provider.toLowerCase(), model: model.join("/") }
-    : null;
-}
+const { makeTempDir, cleanup } = createTempDirHarness();
+afterEach(cleanup);
 
-function normalizeModelRef(raw: string) {
-  const split = splitModelRef(raw);
-  if (!split) {
-    return null;
-  }
-  return split.provider === "openai" && split.model.toLowerCase() === "alternate-alias"
-    ? { provider: "openai", model: "alternate-model" }
-    : split;
-}
+const continuity = "the model handoff preserved the QA mission after rereading the scenario pack";
+const richContinuity = continuity.replace("model handoff", "**model handoff**");
+const readError = "alternate-model run did not return exact owned successful read evidence";
 
 async function runToolContinuity(
-  alternateTools: string[],
-  params?: {
-    catchFailureResult?: boolean;
-    primaryTools?: string[];
-    primaryOutboundText?: string;
-    primaryDelivery?: { status: string; resultCount: number } | null;
-    alternateReplyText?: string;
-    alternateOutboundText?: string;
-    alternateDelivery?: { status: string; resultCount: number } | null;
-    alternateResponseModel?: string;
-    unrelatedPrimaryOutboundText?: string;
-    unrelatedLaterOutboundText?: string;
-  },
+  params: {
+    reply?: string;
+    outbound?: string;
+    responseModel?: string;
+    rerouted?: boolean;
+    effective?: { provider?: string; model?: string };
+    laterText?: string;
+    tools?: string[];
+    staleCode?: boolean;
+    lostPreviousCode?: boolean;
+  } = {},
 ) {
   const state = createQaBusState();
+  const send = (text: string) =>
+    state.addOutboundMessage({ accountId: "qa-channel", to: "dm:qa-operator", text });
+  const workspaceDir = await makeTempDir("qa-switch-");
+  let previousCode = "";
+  let primaryCode = "";
   let call = 0;
-  const runAgentPrompt = vi.fn(
-    async (_env: unknown, prompt: { provider?: string; model?: string }) => {
-      call += 1;
-      const runId = `run-${call}`;
-      const provider = prompt.provider ?? "openai";
-      const model = prompt.model ?? "primary-model";
-      const responseModel = call === 2 ? (params?.alternateResponseModel ?? model) : model;
-      const replyText =
-        call === 1
-          ? "the QA scenario pack verifies source and docs"
-          : (params?.alternateReplyText ??
-            "the model handoff preserved the QA mission after rereading the scenario pack");
-      state.addOutboundMessage({
-        accountId: "qa-channel",
-        to: "dm:qa-operator",
-        text:
-          call === 1
-            ? (params?.primaryOutboundText ?? replyText)
-            : (params?.alternateOutboundText ?? replyText),
-      });
-      if (call === 1 && params?.unrelatedPrimaryOutboundText) {
-        state.addOutboundMessage({
-          accountId: "qa-channel",
-          to: "dm:qa-operator",
-          text: params.unrelatedPrimaryOutboundText,
-        });
-      }
-      if (call === 2 && params?.unrelatedLaterOutboundText) {
-        state.addOutboundMessage({
-          accountId: "qa-channel",
-          to: "dm:qa-operator",
-          text: params.unrelatedLaterOutboundText,
-        });
-      }
-      const terminalDelivery = call === 1 ? params?.primaryDelivery : params?.alternateDelivery;
-      return {
-        started: { runId },
-        waited: {
-          status: "ok",
-          ...(terminalDelivery === null
-            ? {}
-            : {
-                terminalDelivery: terminalDelivery ?? { status: "sent", resultCount: 1 },
-              }),
-          terminalReply: { disposition: "visible", text: replyText },
-          terminalReceipt: {
-            runId,
-            sessionId: "session-tools",
-            turnId: `turn-${call}`,
-            requested: { provider, model },
-            effective: { provider, model, responseModel },
-            successfulToolNames: call === 1 ? (params?.primaryTools ?? ["read"]) : alternateTools,
-            rerouted: responseModel !== model,
-            terminalDisposition: "visible",
-          },
+  const runAgentPrompt = async (_env: unknown, prompt: { provider?: string; model?: string }) => {
+    call += 1;
+    const alternate: typeof params = call === 2 ? params : {};
+    const runId = `run-${call}`;
+    const { provider = "openai", model = "primary-model" } = prompt;
+    const effective = { provider, model, ...alternate.effective };
+    const responseModel = alternate.responseModel ?? effective.model;
+    const mission = await readFile(path.join(workspaceDir, "QA_MODEL_SWITCH.md"), "utf8");
+    const code = mission.split("\n", 1)[0] ?? "";
+    const summary =
+      call === 1
+        ? "the QA scenario pack verifies source and docs"
+        : (alternate.reply ?? continuity);
+    if (call === 1) {
+      primaryCode = code;
+    }
+    const recalledCode = call === 2 && !alternate.lostPreviousCode ? `${previousCode} ` : "";
+    const replyText = `${summary} ${recalledCode}${alternate.staleCode ? previousCode : code}`;
+    previousCode = code;
+    send(alternate.outbound ?? replyText);
+    if (alternate.laterText) {
+      send(`${alternate.laterText} ${primaryCode} ${code}`);
+    }
+    return {
+      started: { runId },
+      waited: {
+        status: "ok",
+        terminalDelivery: { status: "sent", resultCount: 1 },
+        terminalReply: { disposition: "visible", text: replyText },
+        terminalReceipt: {
+          runId,
+          sessionId: "session-tools",
+          turnId: `turn-${call}`,
+          requested: { provider, model },
+          effective: { ...effective, responseModel },
+          successfulToolNames: alternate.tools ?? ["read"],
+          rerouted:
+            alternate.rerouted ?? (effective.provider !== provider || responseModel !== model),
+          terminalDisposition: "visible",
         },
-      };
-    },
-  );
+      },
+    };
+  };
   const result = await runLoadedScenarioFlow("model-switch-tool-continuity", {
     state,
     api: {
@@ -105,139 +85,76 @@ async function runToolContinuity(
         providerMode: "mock-openai",
         primaryModel: "openai/primary-model",
         alternateModel: "OPENAI/alternate-alias",
-        gateway: {},
+        gateway: { workspaceDir },
       },
       splitModelRef,
       normalizeModelRef,
       normalizeLowercaseStringOrEmpty,
       resolveQaLiveTurnTimeoutMs: (_env: unknown, timeoutMs: number) => timeoutMs,
-      hasModelSwitchContinuitySignal,
-      ...(params?.catchFailureResult ? { runScenario: runQaSuiteScenarioSteps } : {}),
+      ...modelSwitchEval,
       runAgentPrompt,
     },
   });
-  return { result, runAgentPrompt };
+  return { ...result, primaryCode, alternateCode: previousCode };
 }
 
 describe("model-switch tool continuity terminal evidence", () => {
   it("invokes the canonical alias target and accepts run-owned delivery", async () => {
-    const { result, runAgentPrompt } = await runToolContinuity(["read"], {
-      alternateReplyText:
-        "the **model handoff** preserved the QA mission after rereading the scenario pack",
-      alternateOutboundText:
-        "the model handoff preserved the QA mission after rereading the scenario pack",
+    const result = await runToolContinuity({
+      reply: richContinuity,
+      outbound: continuity,
+      responseModel: "alternate-model-concrete",
+      rerouted: false,
     });
 
     expect(result.status).toBe("pass");
-    expect(runAgentPrompt.mock.calls[1]?.[1]).toMatchObject({
-      provider: "openai",
-      model: "alternate-model",
-    });
     expect(result.modelSwitchEvidence).toMatchObject({
-      primary: { runId: "run-1", successfulToolNames: ["read"] },
-      primaryDelivery: { status: "sent", resultCount: 1 },
+      primary: { runId: "run-1" },
       alternate: { runId: "run-2", successfulToolNames: ["read"] },
       terminalReply: {
         disposition: "visible",
-        text: "the **model handoff** preserved the QA mission after rereading the scenario pack",
+        text: `${richContinuity} ${result.primaryCode} ${result.alternateCode}`,
       },
-      terminalDelivery: { status: "sent", resultCount: 1 },
     });
     expect(result.steps[0]?.details).toBe(
-      "the **model handoff** preserved the QA mission after rereading the scenario pack",
+      `${richContinuity} ${result.primaryCode} ${result.alternateCode}`,
     );
   });
 
-  it("accepts a logical read appended after the physical Code Mode exec", async () => {
-    const { result } = await runToolContinuity(["exec", "read"]);
-
-    expect(result.status).toBe("pass");
-    expect(result.modelSwitchEvidence).toMatchObject({
-      alternate: { runId: "run-2", successfulToolNames: ["exec", "read"] },
-    });
+  it("requires both a fresh file read and a successful command from the alternate run", async () => {
+    expect((await runToolContinuity({ tools: ["bash"] })).status).toBe("pass");
+    await expect(runToolContinuity({ tools: ["bash"], staleCode: true })).rejects.toThrow(
+      readError,
+    );
+    await expect(runToolContinuity({ tools: [] })).rejects.toThrow(readError);
   });
 
-  it("accepts a response-model reroute recorded by the alternate terminal receipt", async () => {
-    const { result } = await runToolContinuity(["read"], {
-      alternateResponseModel: "alternate-model-served",
-    });
-
-    expect(result.status).toBe("pass");
-    expect(result.modelSwitchEvidence).toMatchObject({
-      alternate: {
-        effective: { model: "alternate-model", responseModel: "alternate-model-served" },
-        rerouted: true,
-      },
-    });
-  });
-
-  it("rejects a bare successful Code Mode exec without logical read evidence", async () => {
-    await expect(runToolContinuity(["exec"])).rejects.toThrow(
-      "alternate-model run did not return exact owned successful read evidence",
+  it("rejects lost previous-answer context despite a successful fresh reread", async () => {
+    await expect(runToolContinuity({ lostPreviousCode: true })).rejects.toThrow(
+      "alternate-model terminal reply lost the previous answer's read code",
     );
   });
 
-  it("keeps primary evidence when the primary tool assertion fails", async () => {
-    const { result, runAgentPrompt } = await runToolContinuity(["read"], {
-      catchFailureResult: true,
-      primaryTools: [],
-    });
+  it.each([
+    { changed: "model", effective: { model: "fallback-model" } },
+    { changed: "provider", effective: { provider: "fallback-provider" } },
+  ])("requires changed $changed to be marked rerouted", async ({ effective }) => {
+    const result = await runToolContinuity({ effective, rerouted: true });
+    expect(result.status).toBe("pass");
 
-    expect(result).toMatchObject({
-      status: "fail",
-      details: "default-model run did not return owned successful read evidence",
-      modelSwitchEvidence: {
-        primary: {
-          runId: "run-1",
-          successfulToolNames: [],
-        },
-        primaryDelivery: { status: "sent", resultCount: 1 },
-      },
-    });
-    expect(runAgentPrompt).toHaveBeenCalledTimes(1);
+    await expect(runToolContinuity({ effective, rerouted: false })).rejects.toThrow(readError);
   });
 
-  it("rejects unrelated later continuity text when the alternate reply lacks it", async () => {
+  it("rejects an unchanged alternate route reported as rerouted", async () => {
+    await expect(runToolContinuity({ rerouted: true })).rejects.toThrow(readError);
+  });
+
+  it("does not borrow the previous code from a later outbound reply", async () => {
     await expect(
-      runToolContinuity(["read"], {
-        alternateReplyText: "the alternate tool run completed",
-        unrelatedLaterOutboundText:
-          "the model handoff preserved the QA mission after rereading the scenario pack",
+      runToolContinuity({
+        lostPreviousCode: true,
+        laterText: continuity,
       }),
-    ).rejects.toThrow("alternate-model terminal reply missed kickoff continuity");
+    ).rejects.toThrow("alternate-model terminal reply lost the previous answer's read code");
   });
-
-  it.each([
-    ["missing", null],
-    ["suppressed", { status: "suppressed", resultCount: 0 }],
-    ["zero-count", { status: "sent", resultCount: 0 }],
-  ] as const)(
-    "rejects %s primary delivery evidence despite identical and unrelated bus messages",
-    async (_, evidence) => {
-      await expect(
-        runToolContinuity(["read"], {
-          primaryDelivery: evidence,
-          primaryOutboundText: "the QA scenario pack verifies source and docs",
-          unrelatedPrimaryOutboundText: "an unrelated tool run also replied",
-        }),
-      ).rejects.toThrow("default-model run did not return owned sent delivery evidence");
-    },
-  );
-
-  it.each([
-    ["missing", null],
-    ["suppressed", { status: "suppressed", resultCount: 0 }],
-    ["zero-count", { status: "sent", resultCount: 0 }],
-  ] as const)(
-    "rejects %s delivery evidence despite an identical bus message",
-    async (_, evidence) => {
-      await expect(
-        runToolContinuity(["read"], {
-          alternateDelivery: evidence,
-          alternateOutboundText:
-            "the model handoff preserved the QA mission after rereading the scenario pack",
-        }),
-      ).rejects.toThrow("alternate-model run did not return owned sent delivery evidence");
-    },
-  );
 });

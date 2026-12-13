@@ -54,10 +54,6 @@ type PreviewCache = {
 };
 const previewsByAnswer = new WeakMap<object, PreviewCache>();
 
-function webToolName(value: unknown): WebToolName | undefined {
-  return value === "web_search" || value === "web_fetch" ? value : undefined;
-}
-
 function sourceUrl(value: unknown): URL | null {
   if (typeof value !== "string" || value.length > 2_048 || !isHttpUrl(value)) {
     return null;
@@ -72,10 +68,14 @@ function sourceKey(url: URL): string {
   return key.href;
 }
 
+function mathText(token: Token): string {
+  return token.content.replace(/\s+/gu, " ").trim();
+}
+
 function inlineText(tokens: readonly Token[]): string {
   return tokens
     .map((token) => {
-      if (token.type === "text" || token.type === "code_inline") {
+      if (token.type === "text" || token.type === "code_inline" || token.type === "math_inline") {
         return token.content;
       }
       return token.type === "softbreak" || token.type === "hardbreak" ? " " : "";
@@ -89,20 +89,27 @@ function markdownTokens(text: string): Token[] {
   return parser.parse(normalizeMarkdownLineBreaks(text), {});
 }
 
-// Remove only the boundary-owned frame, never a marker quoted inside source prose.
-// Fetch spills append a diagnostic after the closing marker; it is not page content.
+const SOURCE_FRAME =
+  /(?:^|\n)<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\r?\nSource: ([^\r\n]+)\r?\n---\r?\n([\s\S]*?)\r?\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>/u;
+
+// A framed field keeps its source check and loses only the boundary-owned frame, never a marker
+// quoted inside source prose; an unframed field is the text itself. Fetch spills append a
+// diagnostic after the closing marker; it is not page content.
 function sourceProse(value: unknown, name: WebToolName): string | undefined {
   if (typeof value !== "string" || value.length > MAX_SOURCE_FIELD_CHARS) {
     return undefined;
   }
   const source = name === "web_search" ? "Web Search" : "Web Fetch";
-  const frame =
-    /(?:^|\n)<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\r?\nSource: ([^\r\n]+)\r?\n---\r?\n([\s\S]*?)\r?\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>/u.exec(
-      value,
-    );
-  return frame?.[2] === source
-    ? truncateUtf16Safe(frame[3]?.trim() ?? "", MAX_TEXT_CHARS) || undefined
-    : undefined;
+  const frame = SOURCE_FRAME.exec(value);
+  // An opening marker without its frame is a clipped envelope, not prose.
+  const text = frame
+    ? frame[2] === source
+      ? frame[3]
+      : undefined
+    : value.includes("<<<EXTERNAL_UNTRUSTED_CONTENT")
+      ? undefined
+      : value;
+  return truncateUtf16Safe(text?.trim() ?? "", MAX_TEXT_CHARS) || undefined;
 }
 
 function sourceTitle(value: unknown, name: WebToolName): string | undefined {
@@ -111,8 +118,10 @@ function sourceTitle(value: unknown, name: WebToolName): string | undefined {
     return undefined;
   }
   const text = markdownTokens(prose)
-    .filter((token) => token.type === "inline")
-    .map((token) => inlineText(token.children ?? []))
+    .filter((token) => token.type === "inline" || token.type === "math_block")
+    .map((token) =>
+      token.type === "math_block" ? mathText(token) : inlineText(token.children ?? []),
+    )
     .join(" ")
     .trim();
   return text ? truncateUtf16Safe(text, 180) : undefined;
@@ -124,32 +133,26 @@ function sourceExcerpt(value: unknown, name: WebToolName): string | undefined {
     return undefined;
   }
   const tokens = markdownTokens(prose);
-  const paragraphs = tokens.flatMap((token, index) =>
-    token.type === "inline" &&
-    tokens[index - 1]?.type === "paragraph_open" &&
-    (name === "web_search" || tokens[index - 1]?.level === 0)
-      ? [inlineText(token.children ?? [])]
-      : [],
-  );
   // A page heading or navigation label is not a useful excerpt. Search snippets
   // may legitimately be short; page previews need a readable paragraph.
-  const text = paragraphs.find((paragraph) => paragraph.length >= (name === "web_fetch" ? 60 : 1));
-  if (!text) {
-    return undefined;
+  for (const [index, token] of tokens.entries()) {
+    // Display math is its own block; read it like a paragraph.
+    const paragraph = token.type === "inline" && tokens[index - 1]?.type === "paragraph_open";
+    const block = paragraph ? tokens[index - 1] : token;
+    if (
+      (!paragraph && token.type !== "math_block") ||
+      (name === "web_fetch" && block?.level !== 0)
+    ) {
+      continue;
+    }
+    const text = paragraph ? inlineText(token.children ?? []) : mathText(token);
+    if (text.length >= (name === "web_fetch" ? 60 : 1)) {
+      return text.length > MAX_EXCERPT_CHARS
+        ? `${truncateUtf16Safe(text, MAX_EXCERPT_CHARS - 1).trimEnd()}…`
+        : text;
+    }
   }
-  return text.length > MAX_EXCERPT_CHARS
-    ? `${truncateUtf16Safe(text, MAX_EXCERPT_CHARS - 1).trimEnd()}…`
-    : text;
-}
-
-function readPayload(card: ToolCard): Record<string, unknown> | null {
-  if (card.details !== undefined) {
-    return asNullableRecord(card.details);
-  }
-  if (!card.outputText || card.outputText.length > 100_000) {
-    return null;
-  }
-  return safeParseJsonRecord(card.outputText) ?? null;
+  return undefined;
 }
 
 function readSourceCandidates(
@@ -157,7 +160,15 @@ function readSourceCandidates(
   name: WebToolName,
   cited: ReadonlySet<string>,
 ): Array<{ candidate: SourceCandidate; keys: string[] }> {
-  const payload = readPayload(card);
+  const payload =
+    card.details !== undefined
+      ? asNullableRecord(card.details)
+      : !card.outputText || card.outputText.length > 100_000
+        ? null
+        : (safeParseJsonRecord(card.outputText) ??
+          // A result framed as a whole carries its JSON inside the frame.
+          safeParseJsonRecord(SOURCE_FRAME.exec(card.outputText)?.[3] ?? "") ??
+          null);
   const external = asNullableRecord(payload?.externalContent);
   if (
     !payload ||
@@ -176,13 +187,18 @@ function readSourceCandidates(
     if (!keys.some((key) => cited.has(key))) {
       return [];
     }
+    // A spilled result's unframed text can be only the producer's spill notice.
+    const prose = (value: unknown) =>
+      payload.spill === undefined || (typeof value === "string" && SOURCE_FRAME.test(value))
+        ? value
+        : undefined;
     return [
       {
         candidate: {
           url,
           name,
-          title: row.title,
-          excerpt: excerptField ? row[excerptField] : undefined,
+          title: prose(row.title),
+          excerpt: excerptField ? prose(row[excerptField]) : undefined,
         },
         keys,
       },
@@ -217,21 +233,6 @@ function readSourceCandidates(
     : [];
 }
 
-function renderSourcePreview(candidates: SourceCandidates): ChatSourcePreview {
-  const source = candidates.source;
-  const pageExcerpt = candidates.page && sourceExcerpt(candidates.page.excerpt, "web_fetch");
-  const excerpt =
-    pageExcerpt || (candidates.search && sourceExcerpt(candidates.search.excerpt, "web_search"));
-  return {
-    url: source.url.href,
-    title: sourceTitle(source.title, source.name) ?? source.url.hostname,
-    domain: source.url.hostname,
-    ...(excerpt
-      ? { excerpt, excerptKind: pageExcerpt ? ("page" as const) : ("search" as const) }
-      : {}),
-  };
-}
-
 /** Projects completed web results from one existing run frame; never fetches source content. */
 export function extractChatSourcePreviews(params: {
   groups: readonly MessageGroup[];
@@ -264,8 +265,7 @@ export function extractChatSourcePreviews(params: {
   if (links.length === 0) {
     return [];
   }
-  // Message/text caches treat messages as immutable. Tool cards can receive
-  // projected outcomes, so snapshot their display fields as well as identity.
+  // Message and tool-card owners publish immutable snapshots; identity is enough.
   const basePath = params.basePath ?? resolveControlUiPaths(globalThis.location.pathname)[0];
   const inputs: unknown[] = [
     params.runId,
@@ -291,26 +291,6 @@ export function extractChatSourcePreviews(params: {
         continue;
       }
       messages.push(record);
-      inputs.push(
-        record.role,
-        record.toolName,
-        record.tool_name,
-        record.content,
-        transcriptRunId(record),
-      );
-      for (const card of extractToolCardsCached(record)) {
-        inputs.push(
-          card,
-          card.callId,
-          card.runId,
-          card.name,
-          card.completed,
-          card.live,
-          card.isError,
-          card.outputText,
-          card.details,
-        );
-      }
     }
   }
   if (!inFrame) {
@@ -367,7 +347,8 @@ export function extractChatSourcePreviews(params: {
       const callName = card.callId
         ? callNames.get(buildToolStreamIdentity(params.runId, card.callId))
         : undefined;
-      const name = webToolName(callName ?? envelopeName);
+      const rawName = callName ?? envelopeName;
+      const name = rawName === "web_search" || rawName === "web_fetch" ? rawName : undefined;
       if (!name || card.name !== name || (envelopeName && envelopeName !== name)) {
         continue;
       }
@@ -414,7 +395,18 @@ export function extractChatSourcePreviews(params: {
     }
     const source = sources.get(canonicalKey);
     if (source && !previews.has(canonicalKey) && !hasDedicatedCard(canonicalKey)) {
-      previews.set(canonicalKey, renderSourcePreview(source));
+      const previewSource = source.source;
+      const pageExcerpt = source.page && sourceExcerpt(source.page.excerpt, "web_fetch");
+      const excerpt =
+        pageExcerpt || (source.search && sourceExcerpt(source.search.excerpt, "web_search"));
+      previews.set(canonicalKey, {
+        url: previewSource.url.href,
+        title: sourceTitle(previewSource.title, previewSource.name) ?? previewSource.url.hostname,
+        domain: previewSource.url.hostname,
+        ...(excerpt
+          ? { excerpt, excerptKind: pageExcerpt ? ("page" as const) : ("search" as const) }
+          : {}),
+      });
     }
     if (previews.size >= MAX_SOURCES) {
       break;

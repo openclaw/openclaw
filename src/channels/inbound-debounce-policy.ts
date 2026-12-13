@@ -1,4 +1,3 @@
-// Channel policy for delaying and merging text before agent dispatch.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isControlCommandMessage } from "../auto-reply/command-detection.js";
 import type { CommandNormalizeOptions } from "../auto-reply/commands-registry.js";
@@ -8,8 +7,8 @@ import {
   type InboundDebounceCreateParams,
 } from "../auto-reply/inbound-debounce.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { CHANNEL_LINK_CODE_MESSAGE } from "../gateway/channel-link-codes.js";
 
-/** Returns true when an inbound text event is safe to debounce before dispatch. */
 export function shouldDebounceTextInbound(params: {
   text: string | null | undefined;
   cfg: OpenClawConfig;
@@ -30,8 +29,11 @@ export function shouldDebounceTextInbound(params: {
     return false;
   }
   // Control commands must dispatch immediately so stop/abort/status requests are not delayed
-  // behind normal conversation text.
-  return !isControlCommandMessage(text, params.cfg, params.commandOptions);
+  // behind normal conversation text. A link code must stay a whole message to be recognized.
+  return (
+    !isControlCommandMessage(text, params.cfg, params.commandOptions) &&
+    !CHANNEL_LINK_CODE_MESSAGE.test(text)
+  );
 }
 
 /** Snapshot timing by default; resolveDebounceMs opts into per-entry timing. */

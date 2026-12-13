@@ -4,6 +4,7 @@ import type {
   MessagePresentation,
   ReplyPayloadDelivery,
 } from "../interactive/payload.js";
+import type { ProviderFailure } from "./provider-failure-notice.js";
 
 export type ReplyMediaAttachment = {
   type?: "image" | "audio" | "video" | "file";
@@ -30,6 +31,9 @@ export type ReplyPayloadTtsSupplement = {
 /** Channel-agnostic assistant reply payload. */
 export type ReplyPayload = {
   text?: string;
+  /** For block previews only: append this text to the current answer. Omitted means replacement.
+   * Durable sends and transcripts still consume this payload's text; finals always replace. */
+  textMode?: "delta";
   /** Visible body a channel adapter may use when native structured content requires text. */
   fallbackText?: {
     text: string;
@@ -80,6 +84,8 @@ export type ReplyPayload = {
    */
   ttsSupplement?: ReplyPayloadTtsSupplement;
   isError?: boolean;
+  /** Classified provider failure; the shared checkpoint renders it for the destination. */
+  failure?: ProviderFailure;
   /** Marks this payload as a reasoning/thinking block. Channels that do not
    *  have a dedicated reasoning lane (e.g. WhatsApp, web) should suppress it. */
   isReasoning?: boolean;

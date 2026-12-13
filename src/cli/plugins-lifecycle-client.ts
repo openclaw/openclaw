@@ -7,19 +7,18 @@ import type {
   PluginsInspectResult,
   PluginsReloadResult,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
-import { sleepWithAbort } from "../infra/backoff.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import type { PluginCapabilityConsentHandler } from "../plugins/capability-consent.js";
 import type { PluginInstallBatchReload } from "../plugins/install-runtime-batch.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { sleep } from "../utils/sleep.js";
+import { waitForPluginMutationAdmission } from "../shared/plugin-lifecycle-admission.js";
 import { registerSignalExitGate } from "./signal-exit-barrier.js";
 
-/** Capture the local client before a Claw batch takes any package or plugin lease. */
+/** Capture the local client before a Template batch takes any package or plugin lease. */
 export async function resolvePluginBatchReload(): Promise<PluginInstallBatchReload | undefined> {
   const gateway = await resolvePluginLifecycleGateway();
   return gateway
-    ? async (plugins) => {
+    ? async (plugins, options) => {
         const result = await gateway<PluginsReloadResult>("plugins.reload", {
           plugins,
         });
@@ -28,6 +27,7 @@ export async function resolvePluginBatchReload(): Promise<PluginInstallBatchRelo
             "Gateway did not confirm the plugin batch runtime generation. Inspect plugin status before retrying.",
           );
         }
+        options?.commitGuard?.();
         return {
           ...result.runtime,
           ...(result.restartRequired ? { restartRequired: true } : {}),
@@ -49,58 +49,33 @@ export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGa
   if (!owner) {
     return null;
   }
-  const { callGateway, isGatewayClientRequestError } = await import("../gateway/call.js");
+  const { callGateway } = await import("../gateway/call.js");
   const request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
-    const deadline = Date.now() + 600_000;
-    const controller =
-      method === "plugins.reload" && params.waitForDrain === true
-        ? new AbortController()
-        : undefined;
+    const waitForDrain = method === "plugins.reload" && params.waitForDrain === true;
+    const controller = new AbortController();
     const finished = createDeferredCore();
-    const releaseExitGate = controller
-      ? registerSignalExitGate(finished.promise, () => controller.abort())
-      : undefined;
+    const releaseExitGate = registerSignalExitGate(finished.promise, () => controller.abort());
     try {
-      for (;;) {
-        try {
-          controller?.signal.throwIfAborted();
-          return await callGateway<T>({
+      return await waitForPluginMutationAdmission(
+        600_000,
+        (remaining) =>
+          callGateway<T>({
             method,
             params,
             localPortOverride: owner.port,
             ignoreEnvUrlOverride: true,
             requiredMethods: [...new Set([method, "plugins.reload"])],
-            timeoutMs: controller ? null : Math.max(1, deadline - Date.now()),
-            ...(controller ? { signal: controller.signal } : {}),
+            timeoutMs: waitForDrain ? null : remaining,
+            signal: controller.signal,
             scopes: ["operator.admin"],
             clientName: GATEWAY_CLIENT_NAMES.CLI,
             mode: GATEWAY_CLIENT_MODES.CLI,
-          });
-        } catch (error) {
-          // Lifecycle admission rejects before writes so a config reload can drain
-          // the request. Honor that response outside the Gateway's admission scope.
-          if (
-            !isGatewayClientRequestError(error) ||
-            error.gatewayCode !== "UNAVAILABLE" ||
-            !error.retryable ||
-            error.retryAfterMs === undefined ||
-            error.retryAfterMs >= deadline - Date.now()
-          ) {
-            throw error;
-          }
-          if (controller) {
-            await sleepWithAbort(error.retryAfterMs, controller.signal);
-          } else {
-            await sleep(error.retryAfterMs);
-          }
-          if (Date.now() >= deadline) {
-            throw error;
-          }
-        }
-      }
+          }),
+        controller.signal,
+      );
     } finally {
       finished.resolve();
-      releaseExitGate?.();
+      releaseExitGate();
     }
   };
   return async <T>(

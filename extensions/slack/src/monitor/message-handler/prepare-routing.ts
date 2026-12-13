@@ -1,25 +1,27 @@
-import { resolveAgentRoute, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
+import { resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
+import { captureSessionEntryCurrentCheckAsync } from "openclaw/plugin-sdk/session-binding-runtime";
 import {
-  getConversationSession,
+  getConversationSessionAsync,
   resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveSlackReplyToMode } from "../../account-reply-mode.js";
 import type { ResolvedSlackAccount } from "../../accounts.js";
 import {
   normalizeSlackRouteBindingConfig,
-  resolveSlackConversationBindingRoute,
+  resolveSlackConversationBindingRouteAsync,
 } from "../../conversation-binding-route.js";
+import { draftReplySession } from "../../draft-message-boundaries.js";
 import { resolveSlackThreadContext } from "../../threading.js";
 import type { SlackMessageEvent } from "../../types.js";
 import { readSlackAssistantThreadContext } from "../assistant-thread-context.js";
 import type { SlackChannelConfigResolved } from "../channel-config.js";
 import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
-import { captureSlackSessionTargetGuard, getSlackSessionRuns } from "../session-run-targets.js";
+import { getSlackSessionRuns } from "../session-run-targets.js";
 import {
   qualifySlackConversationId,
   qualifySlackRoutePeerId,
-  resolveSlackEnterpriseMainDmSessionKey,
+  resolveSlackAgentRoute,
 } from "../workspace-routing.js";
 
 type SlackRoutingContextDeps = Pick<
@@ -27,12 +29,12 @@ type SlackRoutingContextDeps = Pick<
   "cfg" | "teamId" | "threadInheritParent" | "threadHistoryScope"
 >;
 
-type SlackRoutingContext = ReturnType<typeof resolveSlackRoutingContext>;
+type SlackRoutingContext = Awaited<ReturnType<typeof resolveSlackRoutingContext>>;
 
-export function resolveSlackRoutingContext(params: {
+export async function resolveSlackRoutingContext(params: {
   ctx: SlackRoutingContextDeps;
   account: ResolvedSlackAccount;
-  message: SlackMessageEvent;
+  message: SlackMessageEvent & { [draftReplySession]?: string };
   chatType: "direct" | "group" | "channel";
   channelConfig?: SlackChannelConfigResolved | null;
   seedTopLevelRoomThread?: boolean;
@@ -60,9 +62,6 @@ export function resolveSlackRoutingContext(params: {
   // Keep ordinary top-level room messages on the per-channel session for
   // continuity, but preserve Slack thread identity when the event already has
   // one or when an actionable app mention will seed a reply thread.
-  // This keeps a thread root and its later replies on one parent session
-  // without returning to the old "every channel message is its own thread"
-  // behavior (regression from #10686).
   const seedCandidateThreadId = threadContext.incomingThreadTs ?? threadContext.messageTs;
   const seededRoomThreadId =
     !isThreadReply &&
@@ -88,37 +87,23 @@ export function resolveSlackRoutingContext(params: {
   );
   const runtimeBindingThreadId =
     routedThreadId ?? (isDirectMessage && isThreadReply ? threadTs : undefined);
-  const bindingRoute = resolveSlackConversationBindingRoute({
+  const bindingRoute = await resolveSlackConversationBindingRouteAsync({
     cfg: ctx.cfg,
-    resolveRoute: ({ boundAgentId, bindingOwnerAvailable }) => {
-      const route = resolveAgentRoute({
+    resolveRoute: ({ boundAgentId, bindingOwnerAvailable }) =>
+      resolveSlackAgentRoute({
         cfg:
           boundAgentId || !bindingOwnerAvailable
             ? { session: ctx.cfg.session }
             : normalizeSlackRouteBindingConfig(ctx.cfg),
         defaultAgentId: boundAgentId,
-        channel: "slack",
         accountId: account.accountId,
         teamId: eventScope?.teamId || ctx.teamId || undefined,
         peer: {
           kind: chatType,
-          id: qualifySlackRoutePeerId({
-            id: chatType === "direct" ? (message.user ?? "unknown") : message.channel,
-            kind: chatType === "direct" ? "user" : "channel",
-            eventScope,
-          }),
+          id: isDirectMessage ? (message.user ?? "unknown") : message.channel,
         },
-      });
-      if (!eventScope || chatType !== "direct" || route.dmScope !== "main") {
-        return route;
-      }
-      const sessionKey = resolveSlackEnterpriseMainDmSessionKey({
-        baseSessionKey: route.sessionKey,
-        accountId: account.accountId,
         eventScope,
-      });
-      return { ...route, sessionKey, mainSessionKey: sessionKey };
-    },
+      }),
     accountId: account.accountId,
     baseConversationId,
     runtimeBindingThreadId,
@@ -129,7 +114,9 @@ export function resolveSlackRoutingContext(params: {
   const configuredBindingSessionKey = bindingRoute.configuredRoute?.boundSessionKey ?? "";
   const route = bindingRoute.route;
   const threadKeys =
-    runtimeRoute.boundSessionKey || configuredBindingSessionKey
+    runtimeRoute.boundSessionKey ||
+    configuredBindingSessionKey ||
+    message[draftReplySession] === route.sessionKey
       ? { sessionKey: route.sessionKey, parentSessionKey: undefined }
       : resolveThreadSessionKeys({
           baseSessionKey: route.sessionKey,
@@ -159,10 +146,16 @@ export async function resolveSlackSessionEventRoutingContext(
     Parameters<typeof resolveSlackRoutingContext>[0],
     "ctx" | "assistantThreadTs" | "agentViewThreadTs"
   > & { ctx: SlackMonitorContext; intent: "stop" | "title" },
-): Promise<SlackRoutingContext & { isCurrentSession: () => boolean }> {
+): Promise<
+  SlackRoutingContext & {
+    isCurrentSession: Awaited<ReturnType<typeof captureSessionEntryCurrentCheckAsync>>["isCurrent"];
+    sessionSource: Awaited<ReturnType<typeof captureSessionEntryCurrentCheckAsync>>["source"];
+    release: Awaited<ReturnType<typeof captureSessionEntryCurrentCheckAsync>>["release"];
+  }
+> {
   const { ctx, message, eventScope } = params;
   const threadTs = message.thread_ts;
-  const routing = resolveSlackRoutingContext(params);
+  const routing = await resolveSlackRoutingContext(params);
   const address = {
     agentId: routing.route.agentId,
     storePath: resolveStorePath(ctx.cfg.session?.store, { agentId: routing.route.agentId }),
@@ -178,14 +171,15 @@ export async function resolveSlackSessionEventRoutingContext(
   const threadAddress = { ...address, threadId: threadTs };
   const liveAddress = { channelId: message.channel, threadTs, eventScope };
   let allowDirectParent = false;
-  const readOwner = ():
+  const readOwner = async (): Promise<
     | {
         route: SlackRoutingContext["route"];
         source: "recorded" | "live" | "parent";
         isActive?: () => boolean;
       }
-    | undefined => {
-    const recorded = getConversationSession(threadAddress);
+    | undefined
+  > => {
+    const recorded = await getConversationSessionAsync(threadAddress);
     if (recorded) {
       return {
         route: { ...routing.route, sessionKey: recorded.sessionKey },
@@ -197,17 +191,12 @@ export async function resolveSlackSessionEventRoutingContext(
     if (live) {
       return { route: live.route, source: "live", isActive: live.isActive };
     }
-    const parent = allowDirectParent ? getConversationSession(address) : undefined;
+    const parent = allowDirectParent ? await getConversationSessionAsync(address) : undefined;
     return parent
       ? { route: { ...routing.route, sessionKey: parent.sessionKey }, source: "parent" }
       : undefined;
   };
-  let owner = readOwner();
-  if (owner?.source === "live" && params.chatType === "direct") {
-    // Keep a proven ordinary DM parent after its publisher finishes, without
-    // borrowing a parent for a managed thread that never had that live owner.
-    allowDirectParent = getConversationSession(address)?.sessionKey === owner.route.sessionKey;
-  }
+  let owner = await readOwner();
   if (!owner && params.chatType === "direct" && threadTs) {
     const assistantContext = ctx.getSlackAssistantThreadContext(
       message.channel,
@@ -226,25 +215,61 @@ export async function resolveSlackSessionEventRoutingContext(
             client: eventScope?.client ?? ctx.app.client,
             channelId: message.channel,
             threadTs,
-            userId: message.user,
           }));
     allowDirectParent = !assistantThread && !managedThread;
-    owner = readOwner();
+    owner = await readOwner();
   }
   if (!owner) {
     throw new Error("No recorded session owns this Slack conversation");
   }
   const { route } = owner;
-  const isCurrentIncarnation =
-    params.intent === "stop"
-      ? captureSlackSessionTargetGuard(ctx, route, owner.isActive)
-      : undefined;
+  const ownerAddress = {
+    ...address,
+    agentId: route.agentId,
+    storePath: resolveStorePath(ctx.cfg.session?.store, { agentId: route.agentId }),
+  };
+  const ownerThreadAddress = { ...ownerAddress, threadId: threadTs };
+  if (owner.source === "live" && params.chatType === "direct") {
+    // Keep the live publisher's proven DM parent even if new config routes elsewhere.
+    allowDirectParent =
+      (await getConversationSessionAsync(ownerAddress))?.sessionKey === route.sessionKey;
+  }
+  const readLiveOwner = () => getSlackSessionRuns(ctx, liveAddress).at(-1);
+  const current = await captureSessionEntryCurrentCheckAsync({
+    agentId: route.agentId,
+    sessionKey: route.sessionKey,
+    storePath: ownerAddress.storePath,
+    isActive: params.intent === "stop" ? owner.isActive : undefined,
+    matchGeneration: params.intent === "stop",
+    errorMessage:
+      params.intent === "title"
+        ? "Slack conversation owner changed before the title update"
+        : "The selected session changed before it could be stopped.",
+    alternatives: [
+      { conversations: [{ ...ownerThreadAddress, sessionKey: route.sessionKey }] },
+      {
+        conversations: [{ ...ownerThreadAddress, sessionKey: null }],
+        isActive: () => readLiveOwner()?.route.sessionKey === route.sessionKey,
+      },
+      ...(allowDirectParent
+        ? [
+            {
+              conversations: [
+                { ...ownerThreadAddress, sessionKey: null },
+                { ...ownerAddress, sessionKey: route.sessionKey },
+              ],
+              isActive: () => !readLiveOwner(),
+            },
+          ]
+        : []),
+    ],
+  });
   return {
     ...routing,
     route,
     sessionKey: route.sessionKey,
-    // Re-read only prepared local facts after command admission or writer waits.
-    isCurrentSession: () =>
-      readOwner()?.route.sessionKey === route.sessionKey && isCurrentIncarnation?.() !== false,
+    isCurrentSession: current.isCurrent,
+    sessionSource: current.source,
+    release: current.release,
   };
 }

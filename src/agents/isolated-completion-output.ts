@@ -4,54 +4,36 @@ import {
   buildAssistantFailoverSignal,
   classifyAssistantFailoverReason,
 } from "./embedded-agent-helpers/assistant-message-failures.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
+import { recordModelFallbackStop } from "./model-fallback-stop.js";
+import type { UsageLike } from "./usage.js";
 
-type IsolatedCompletionErrorCode =
-  | "unsupported"
-  | "runtime-unavailable"
-  | "input-rejected"
-  | "output-rejected";
-
-export class IsolatedCompletionError extends Error {
-  readonly code: IsolatedCompletionErrorCode;
-
-  constructor(code: IsolatedCompletionErrorCode, message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "IsolatedCompletionError";
-    this.code = code;
-  }
-}
-
-export function hasCliSideEffectEvidence(result: {
-  didSendViaMessagingTool?: boolean;
-  didDeliverSourceReplyViaMessageTool?: boolean;
-  messagingToolSentTexts?: unknown[];
-  messagingToolSentMediaUrls?: unknown[];
-  messagingToolSentTargets?: unknown[];
-  messagingToolSourceReplyPayloads?: unknown[];
-  acceptedSessionSpawns?: unknown[];
-  successfulCronAdds?: number;
-}): boolean {
-  return Boolean(
-    result.didSendViaMessagingTool ||
-    result.didDeliverSourceReplyViaMessageTool ||
-    result.messagingToolSentTexts?.length ||
-    result.messagingToolSentMediaUrls?.length ||
-    result.messagingToolSentTargets?.length ||
-    result.messagingToolSourceReplyPayloads?.length ||
-    result.acceptedSessionSpawns?.length ||
-    result.successfulCronAdds,
-  );
-}
+export type IsolatedCompletionResult = {
+  text: string;
+  provider: string;
+  model: string;
+  owner: { kind: "cli" | "harness"; id: string };
+  /** CLI runtimes may not report token usage; absence must not be projected as zero. */
+  usage?: UsageLike;
+  /** Terminal cumulative CLI turn usage; diagnostics prefer it over `usage`. */
+  diagnosticUsage?: UsageLike;
+};
 
 export function requireIsolatedAssistantText(assistant: AssistantMessage): string {
   if (assistant.stopReason !== "stop" && assistant.stopReason !== "length") {
-    throw new IsolatedCompletionError(
+    const error = new IsolatedCompletionError(
       "output-rejected",
-      `Isolated completion failed with stop reason ${assistant.stopReason}.`,
-      assistant.stopReason === "error" && !isTerminalAssistantError(assistant)
+      assistant.errorMessage?.trim() ||
+        `Isolated completion failed with stop reason ${assistant.stopReason}.`,
+      (assistant.stopReason === "error" && !isTerminalAssistantError(assistant)) ||
+        assistant.stopReason === "aborted"
         ? { cause: buildAssistantFailoverSignal(assistant) }
         : undefined,
     );
+    if (isTerminalAssistantError(assistant)) {
+      recordModelFallbackStop(error);
+    }
+    throw error;
   }
   const textParts: string[] = [];
   for (const block of assistant.content) {

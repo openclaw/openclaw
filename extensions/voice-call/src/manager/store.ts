@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import type {
+  PluginStateEntry,
+  PluginStateKeyedStore,
+} from "openclaw/plugin-sdk/plugin-state-runtime";
 import { getOptionalVoiceCallStateRuntime, type VoiceCallStateRuntime } from "../runtime-state.js";
 import { CallRecordSchema, TerminalStates, type CallId, type CallRecord } from "../types.js";
 import {
@@ -20,6 +23,11 @@ const CALL_RECORD_CHUNK_MAX_ENTRIES =
 const RAW_CALL_RECORD_CHUNK_BYTES = 47 * 1024;
 const CALL_RECORD_READ_BATCH_KEYS = 128;
 let callRecordEventSequence = 0;
+/**
+ * Newest ordering stamp this process has produced or read. Host clocks can step backward (seen on
+ * WSL2), so raw wall-clock stamps would let a later snapshot sort before an earlier one.
+ */
+let lastCallRecordPersistedAt = 0;
 
 type CallRecordEventMeta = {
   chunkCount: number;
@@ -33,22 +41,14 @@ type CallRecordEventChunk = {
   dataBase64: string;
 };
 
-/** Call record plus stable ordering metadata read from persistence. */
-type PersistedCallRecord = {
-  call: CallRecord;
-  persistedAt: number;
-  sequence: number;
-  orderKey: string;
-};
+type CallRecordEventRow = PluginStateEntry<CallRecordEventMeta>;
 
 type CallRecordStateStores = {
-  events: PluginStateKeyedStore<CallRecordEventMeta>;
-  chunks: PluginStateKeyedStore<CallRecordEventChunk>;
+  events: PluginStateKeyedStore<CallRecordEventMeta, 2>;
+  chunks: PluginStateKeyedStore<CallRecordEventChunk, 2>;
 };
 
-type CallRecordChunkResults = Awaited<
-  ReturnType<NonNullable<CallRecordStateStores["chunks"]["lookupMany"]>>
->;
+type CallRecordChunkResults = Awaited<ReturnType<CallRecordStateStores["chunks"]["lookupMany"]>>;
 
 function createCallRecordStateStores(
   storePath: string,
@@ -60,12 +60,12 @@ function createCallRecordStateStores(
   }
   const env = { ...process.env, OPENCLAW_STATE_DIR: storePath };
   return {
-    events: state.openKeyedStore<CallRecordEventMeta>({
+    events: state.openKeyedStoreV2<CallRecordEventMeta>({
       namespace: CALL_RECORD_EVENTS_NAMESPACE,
       maxEntries: CALL_RECORD_EVENT_META_MAX_ENTRIES,
       env,
     }),
-    chunks: state.openKeyedStore<CallRecordEventChunk>({
+    chunks: state.openKeyedStoreV2<CallRecordEventChunk>({
       namespace: CALL_RECORD_EVENT_CHUNKS_NAMESPACE,
       maxEntries: CALL_RECORD_CHUNK_MAX_ENTRIES,
       env,
@@ -90,11 +90,17 @@ function buildChunkKey(eventKey: string, index: number): string {
   return `${eventKey}:chunk:${String(index).padStart(4, "0")}`;
 }
 
-/** Allocate monotonic ordering metadata for newly persisted call records. */
+/**
+ * Allocate monotonic ordering metadata for newly persisted call records.
+ *
+ * `persistedAt` must advance on every write even when the host clock steps backward, so restore
+ * order keeps matching write order and an ended call cannot be resurrected by an older snapshot.
+ */
 function nextCallRecordOrder(): { persistedAt: number; sequence: number } {
   const sequence = callRecordEventSequence;
   callRecordEventSequence = (callRecordEventSequence + 1) % 1_000_000;
-  return { persistedAt: Date.now(), sequence };
+  lastCallRecordPersistedAt = Math.max(Date.now(), lastCallRecordPersistedAt + 1);
+  return { persistedAt: lastCallRecordPersistedAt, sequence };
 }
 
 function parseEventKeySequence(key: string): number {
@@ -103,15 +109,22 @@ function parseEventKeySequence(key: string): number {
   return sequence ? Number.parseInt(sequence, 10) : 0;
 }
 
-function countCallRecordChunks(call: CallRecord): number {
-  return Math.max(
-    1,
-    Math.ceil(Buffer.byteLength(JSON.stringify(call), "utf8") / RAW_CALL_RECORD_CHUNK_BYTES),
+function callRecordPersistedAt(row: CallRecordEventRow): number {
+  return row.value?.persistedAt ?? row.createdAt;
+}
+
+/** Eviction must drop the same prefix that history and restore replay, including legacy rows. */
+function compareCallRecordOrder(a: CallRecordEventRow, b: CallRecordEventRow): number {
+  return (
+    callRecordPersistedAt(a) - callRecordPersistedAt(b) ||
+    (a.value?.sequence ?? parseEventKeySequence(a.key)) -
+      (b.value?.sequence ?? parseEventKeySequence(b.key)) ||
+    a.key.localeCompare(b.key)
   );
 }
 
 /** Truncate oversized call records to fit the bounded plugin state chunk budget. */
-function prepareVoiceCallRecordForStorage(call: CallRecord): CallRecord {
+function prepareVoiceCallRecordForStorage(call: CallRecord): string {
   let boundedCall = call;
   if (call.processedEventIds.length > MAX_CALL_REPLAY_KEYS) {
     boundedCall = {
@@ -120,8 +133,10 @@ function prepareVoiceCallRecordForStorage(call: CallRecord): CallRecord {
     };
     trimCallReplayKeys(boundedCall.processedEventIds);
   }
-  if (countCallRecordChunks(boundedCall) <= MAX_CHUNKS_PER_CALL_RECORD_EVENT) {
-    return boundedCall;
+  const serialized = JSON.stringify(boundedCall);
+  const maxBytes = RAW_CALL_RECORD_CHUNK_BYTES * MAX_CHUNKS_PER_CALL_RECORD_EVENT;
+  if (Buffer.byteLength(serialized, "utf8") <= maxBytes) {
+    return serialized;
   }
   const transcriptEntries = boundedCall.transcript.length;
   const metadata = {
@@ -150,16 +165,17 @@ function prepareVoiceCallRecordForStorage(call: CallRecord): CallRecord {
       ...boundedCall,
       ...candidateInput,
     });
-    if (countCallRecordChunks(candidate) <= MAX_CHUNKS_PER_CALL_RECORD_EVENT) {
-      return candidate;
+    const candidateJson = JSON.stringify(candidate);
+    if (Buffer.byteLength(candidateJson, "utf8") <= maxBytes) {
+      return candidateJson;
     }
   }
-  return boundedCall;
+  return serialized;
 }
 
 /** Encode one bounded record; chunks are produced only when requested by the writer. */
 function encodeCallRecordEvent(call: CallRecord) {
-  const serialized = JSON.stringify(prepareVoiceCallRecordForStorage(call));
+  const serialized = prepareVoiceCallRecordForStorage(call);
   const buffer = Buffer.from(serialized, "utf8");
   const chunkCount = Math.max(1, Math.ceil(buffer.byteLength / RAW_CALL_RECORD_CHUNK_BYTES));
   if (chunkCount > MAX_CHUNKS_PER_CALL_RECORD_EVENT) {
@@ -179,22 +195,23 @@ function encodeCallRecordEvent(call: CallRecord) {
   };
 }
 
-async function pruneCallRecordEvents(stores: CallRecordStateStores): Promise<void> {
-  if (stores.events.count && (await stores.events.count()) <= MAX_CALL_RECORD_EVENTS) {
+async function pruneCallRecordEvents(
+  stores: CallRecordStateStores,
+  incomingEntries = 0,
+): Promise<void> {
+  const retainedLimit = Math.max(0, MAX_CALL_RECORD_EVENTS - incomingEntries);
+  if ((await stores.events.count()) <= retainedLimit) {
     return;
   }
   const rows = await stores.events.entries();
-  if (rows.length <= MAX_CALL_RECORD_EVENTS) {
+  if (rows.length <= retainedLimit) {
     return;
   }
-  const sorted = rows.toSorted((a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key));
-  for (const row of sorted.slice(0, rows.length - MAX_CALL_RECORD_EVENTS)) {
-    const meta = await stores.events.lookup(row.key);
+  const sorted = rows.toSorted(compareCallRecordOrder);
+  for (const row of sorted.slice(0, rows.length - retainedLimit)) {
     await stores.events.delete(row.key);
-    if (meta) {
-      for (let index = 0; index < meta.chunkCount; index += 1) {
-        await stores.chunks.delete(buildChunkKey(row.key, index));
-      }
+    for (let index = 0; index < row.value?.chunkCount; index += 1) {
+      await stores.chunks.delete(buildChunkKey(row.key, index));
     }
   }
 }
@@ -207,24 +224,20 @@ function isValidCallRecordChunkCount(chunkCount: number): boolean {
   );
 }
 
-async function readCallRecordEvent(
-  stores: CallRecordStateStores,
-  eventKey: string,
+function readCallRecordEvent(
   meta: CallRecordEventMeta,
-  records?: CallRecordChunkResults,
-): Promise<CallRecord | null> {
+  records: CallRecordChunkResults,
+): CallRecord | null {
   if (!isValidCallRecordChunkCount(meta.chunkCount)) {
     return null;
   }
   const chunks: Buffer[] = [];
   for (let index = 0; index < meta.chunkCount; index += 1) {
-    const result = records?.[index];
+    const result = records[index];
     if (result && !result.ok) {
       throw result.error;
     }
-    const chunk = records
-      ? result?.value
-      : await stores.chunks.lookup(buildChunkKey(eventKey, index));
+    const chunk = result?.value;
     if (!chunk || chunk.index !== index) {
       return null;
     }
@@ -240,15 +253,16 @@ async function readCallRecordEvent(
 
 /** Read all persisted call records in stable persisted order. */
 async function readCallRecordEvents(stores: CallRecordStateStores): Promise<CallRecord[]> {
+  // Keep storage error precedence while decoding chunks; replay order applies to complete records.
   const entries = (await stores.events.entries()).toSorted(
     (a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key),
   );
-  const sqliteCalls: PersistedCallRecord[] = [];
+  const sqliteCalls: { call: CallRecord; entry: CallRecordEventRow }[] = [];
   let batchEnd = 0;
   let chunkOffset = 0;
   let chunkRecords: CallRecordChunkResults | undefined;
   for (const [entryIndex, entry] of entries.entries()) {
-    if (entryIndex >= batchEnd && stores.chunks.lookupMany) {
+    if (entryIndex >= batchEnd) {
       const keys: string[] = [];
       for (let next = entryIndex; ; next++) {
         const row = entries[next];
@@ -271,35 +285,30 @@ async function readCallRecordEvents(stores: CallRecordStateStores): Promise<Call
       chunkRecords = keys.length > 0 ? await stores.chunks.lookupMany(keys) : undefined;
       chunkOffset = 0;
     }
-    // Published hosts without lookupMany keep their point-read path.
-    const records = chunkRecords?.slice(chunkOffset, chunkOffset + entry.value.chunkCount);
-    const call = await readCallRecordEvent(stores, entry.key, entry.value, records);
+    const records = chunkRecords?.slice(chunkOffset, chunkOffset + entry.value.chunkCount) ?? [];
+    const call = readCallRecordEvent(entry.value, records);
     if (chunkRecords) {
       chunkOffset += entry.value.chunkCount;
     }
     if (call) {
-      sqliteCalls.push({
-        call,
-        persistedAt: entry.value.persistedAt ?? entry.createdAt,
-        sequence: entry.value.sequence ?? parseEventKeySequence(entry.key),
-        orderKey: entry.key,
-      });
+      sqliteCalls.push({ call, entry });
     }
   }
   return sqliteCalls
-    .toSorted(
-      (a, b) =>
-        a.persistedAt - b.persistedAt ||
-        a.sequence - b.sequence ||
-        a.orderKey.localeCompare(b.orderKey),
-    )
-    .map((entry) => entry.call);
+    .toSorted((a, b) => compareCallRecordOrder(a.entry, b.entry))
+    .map(({ call, entry }) => {
+      // Seed the monotonic stamp so a clock that stepped back before this restart still cannot
+      // persist a snapshot older than the newest one already on disk.
+      lastCallRecordPersistedAt = Math.max(lastCallRecordPersistedAt, callRecordPersistedAt(entry));
+      return call;
+    });
 }
 
 export async function persistCallRecord(
   storePath: string,
   call: CallRecord,
   stateRuntime?: VoiceCallStateRuntime["state"],
+  options?: { assertCurrent?: () => void },
 ): Promise<void> {
   try {
     const stores = createCallRecordStateStores(storePath, stateRuntime);
@@ -310,22 +319,28 @@ export async function persistCallRecord(
     for (let index = 0; index < encoded.meta.chunkCount; index += 1) {
       await stores.chunks.register(buildChunkKey(eventKey, index), encoded.chunk(index));
     }
-    await stores.events.register(eventKey, { ...encoded.meta, ...order });
-    await pruneCallRecordEvents(stores);
+    if (options?.assertCurrent) {
+      // Keep guarded registration as the final await. Its caller can install the same snapshot in
+      // memory without an authority gap after durable write admission.
+      await pruneCallRecordEvents(stores, 1);
+      await stores.events.register(eventKey, { ...encoded.meta, ...order }, options);
+    } else {
+      // Existing callers publish before pruning and surface pruning failures with that snapshot
+      // still readable. Preserve that recovery contract for ordinary call-state writes.
+      await stores.events.register(eventKey, { ...encoded.meta, ...order });
+      await pruneCallRecordEvents(stores);
+    }
   } catch (err) {
     console.error("[voice-call] Failed to persist call record:", err);
     throw err;
   }
 }
 
-/** Restore nonterminal active calls and event indexes from persisted records. */
+/** Restore active calls, interrupted deliveries, and event indexes from persisted records. */
 export async function loadActiveCallsFromStore(
   storePath: string,
   stateRuntime?: VoiceCallStateRuntime["state"],
-): Promise<{
-  activeCalls: Map<CallId, CallRecord>;
-  processedEventIds: Set<string>;
-}> {
+) {
   const stores = tryCreateCallRecordStateStores(storePath, stateRuntime);
   let calls: CallRecord[] = [];
   try {
@@ -341,6 +356,7 @@ export async function loadActiveCallsFromStore(
   }
 
   const activeCalls = new Map<CallId, CallRecord>();
+  const interruptedDeliveries: CallRecord[] = [];
   const processedEventIds = new Set<string>();
 
   for (const [callId, call] of callMap) {
@@ -348,13 +364,24 @@ export async function loadActiveCallsFromStore(
     for (const eventId of call.processedEventIds) {
       rememberManagerReplayKey(processedEventIds, eventId);
     }
+    if (
+      [call.metadata?.callReport, call.metadata?.liveTranscriptDelivery].some(
+        (status) =>
+          status !== null &&
+          typeof status === "object" &&
+          "status" in status &&
+          status.status === "pending",
+      )
+    ) {
+      interruptedDeliveries.push(call);
+    }
     if (TerminalStates.has(call.state)) {
       continue;
     }
     activeCalls.set(callId, call);
   }
 
-  return { activeCalls, processedEventIds };
+  return { activeCalls, interruptedDeliveries, processedEventIds };
 }
 
 /** Resolve an internal ID or retained provider alias to its newest logical call snapshot. */

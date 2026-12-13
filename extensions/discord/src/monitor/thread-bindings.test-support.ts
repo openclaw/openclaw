@@ -12,8 +12,7 @@ type ThreadBindingsTestState = {
   persistenceAvailable: boolean;
   lastPersistedAtMs: number;
   mutationTail: Promise<void>;
-  revision: number;
-  activePersistence?: unknown;
+  ownerRuntime?: unknown;
 };
 
 const THREAD_BINDINGS_STATE_KEY = Symbol.for("openclaw.discordThreadBindingsState");
@@ -37,10 +36,9 @@ export async function resetThreadBindingsForTests() {
   state.persistByAccountId.clear();
   state.loadedBindings = false;
   delete state.loadingBindings;
+  delete state.ownerRuntime;
   state.loadedPersistentBindings = false;
   state.persistenceAvailable = true;
   state.lastPersistedAtMs = 0;
   state.mutationTail = Promise.resolve();
-  state.revision += 1;
-  delete state.activePersistence;
 }

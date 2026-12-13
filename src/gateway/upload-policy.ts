@@ -54,6 +54,7 @@ function hasInlineMessageMedia(params: Record<string, unknown>): boolean {
 /** Classify bytes accepted from clients, without confusing text edits or downloads with uploads. */
 export function isGatewayUploadRequest(method: string, params: unknown): boolean {
   switch (method) {
+    case "chat.videoUpload":
     case "terminal.upload":
     case "users.setAvatar":
     case "skills.upload.begin":
@@ -83,10 +84,6 @@ export function isGatewayUploadRequest(method: string, params: unknown): boolean
       return params.source === "upload";
     case "skills.library.save":
       return Array.isArray(params.files) && params.files.length > 0;
-    case "skills.proposals.create":
-    case "skills.proposals.update":
-    case "skills.proposals.revise":
-      return Array.isArray(params.supportFiles) && params.supportFiles.length > 0;
     case "agents.create":
     case "agents.update":
       return isInlineMedia(params.avatar);

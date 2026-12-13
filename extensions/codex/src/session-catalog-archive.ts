@@ -7,12 +7,12 @@ import {
   type CodexAppServerBindingStore,
 } from "./app-server/session-binding.js";
 import { assertCodexArchiveDescendantsUnowned } from "./app-server/thread-archive-guard.js";
-import { isAdoptionSessionKeyForThread, requireIdleThread } from "./session-catalog-adoption.js";
+import { adoptionSessionKey, requireIdleThread } from "./session-catalog-adoption.js";
 import { catalogSessionActions } from "./session-catalog-node-adoption.js";
 import { CatalogParamsError, CODEX_LOCAL_SESSION_HOST_ID } from "./session-catalog-parsing.js";
 import type { CodexSessionCatalogControl } from "./session-catalog-types.js";
 
-function assertNoPendingSupervisionBranch(params: {
+async function assertNoPendingSupervisionBranch(params: {
   agentId: string;
   bindingStore: CodexAppServerBindingStore;
   config: OpenClawConfig;
@@ -20,22 +20,24 @@ function assertNoPendingSupervisionBranch(params: {
   threadId: string;
   sourceHomeId?: string;
   allowLegacy?: boolean;
-}): void {
-  const adoptedEntries = [
+}): Promise<void> {
+  const agentIds = [
     params.agentId,
     ...listAgentIds(params.config).filter((agentId) => agentId !== params.agentId),
-  ]
-    .flatMap((agentId) =>
-      params.runtime.agent.session.listSessionEntries({ agentId, readOnly: true }),
-    )
-    .filter(
-      (candidate) =>
-        isAdoptionSessionKeyForThread(candidate.sessionKey, params.threadId, params.sourceHomeId) ||
-        (params.sourceHomeId !== undefined &&
-          params.allowLegacy === true &&
-          isAdoptionSessionKeyForThread(candidate.sessionKey, params.threadId)),
-    );
-  for (const adopted of adoptedEntries) {
+  ];
+  const rests = [adoptionSessionKey(params.threadId, params.sourceHomeId)];
+  if (params.sourceHomeId && params.allowLegacy === true) {
+    rests.push(adoptionSessionKey(params.threadId));
+  }
+  const adoptedEntries = await Promise.all(
+    agentIds.map((agentId) =>
+      params.runtime.agent.session.listSessionEntriesByKeyAsync({
+        agentId,
+        keySelection: { kind: "agent-rest", rests },
+      }),
+    ),
+  );
+  for (const adopted of adoptedEntries.flat()) {
     if (adopted.entry.initializationPending === true) {
       throw new CatalogParamsError(
         "Codex session cannot be archived while its OpenClaw branch is initializing",
@@ -45,7 +47,7 @@ function assertNoPendingSupervisionBranch(params: {
     if (!sessionId) {
       continue;
     }
-    const binding = params.bindingStore.read(
+    const binding = await params.bindingStore.readAsync(
       sessionBindingIdentity({
         sessionId,
         sessionKey: adopted.sessionKey,
@@ -81,7 +83,7 @@ export async function archiveLocalCodexSession(params: {
     () =>
       params.bindingStore.withThreadArchiveFence(() =>
         params.control.withPinnedConnection(async (control) => {
-          assertNoPendingSupervisionBranch(params);
+          await assertNoPendingSupervisionBranch(params);
           await control.requireEligibleThread(params.threadId);
           // Eligibility reads metadata before checking membership; activity can change meanwhile.
           const thread = await control.readThread(params.threadId, false);

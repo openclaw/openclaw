@@ -1,5 +1,5 @@
 import type { SystemRunExecutionContext } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
-import type { SkillBinTrustEntry, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
+import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 
 export type NodeInvokeRequestPayload = {
   id: string;
@@ -18,6 +18,7 @@ export type SystemRunParams = {
   cwd?: string | null;
   env?: Record<string, string>;
   executionContext?: SystemRunExecutionContext;
+  pty?: boolean;
   timeoutMs?: number | null;
   needsScreenRecording?: boolean | null;
   agentId?: string | null;
@@ -30,6 +31,7 @@ export type SystemRunParams = {
 };
 
 export type RunResult = {
+  pty?: true;
   exitCode?: number;
   timedOut: boolean;
   noOutputTimedOut?: boolean;
@@ -51,8 +53,4 @@ export type ExecEventPayload = {
   output?: string;
   reason?: string;
   suppressNotifyOnExit?: boolean;
-};
-
-export type SkillBinsProvider = {
-  current(): Promise<SkillBinTrustEntry[]>;
 };

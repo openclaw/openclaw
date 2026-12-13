@@ -21,6 +21,8 @@ type WorkspaceAttachmentTurn = {
   config?: OpenClawConfig;
   media?: MediaFact[];
   timeoutMs: number;
+  /** Reject an attachment that cannot be prepared instead of describing it as unavailable. */
+  requirePreparation?: boolean;
 };
 
 /** Host-owned workspace files; callers keep their existing allowlists. */
@@ -480,7 +482,6 @@ export async function prepareAgentWorkspaceAttachments(params: {
   const notes = new Set<string>();
   let noteChars = 0;
   for (const [index, media] of batches.entries()) {
-    assertCurrent();
     let note: string | undefined;
     if (access?.prepareTurnAttachments) {
       note = await access.prepareTurnAttachments(
@@ -491,12 +492,12 @@ export async function prepareAgentWorkspaceAttachments(params: {
             ? Math.max(0, Math.ceil(deadline - performance.now()))
             : params.turn.timeoutMs,
           abortSignal: signal,
+          ...(params.requirePreparation ? { requirePreparation: true } : {}),
         },
         assertCurrent,
       );
     } else if (localExecution) {
       const { prepareLocalWorkspaceAttachments } = await import("./workspace-attachments.local.js");
-      assertCurrent();
       note = await prepareLocalWorkspaceAttachments({
         media,
         execution: localExecution,
@@ -509,7 +510,7 @@ export async function prepareAgentWorkspaceAttachments(params: {
     }
     if (!note?.trim()) {
       throw new Error(
-        `Workspace attachment ${index + 1} could not be prepared; ensure every attachment is available to the registered attachment provider before retrying`,
+        `Workspace attachment ${index + 1} could not be prepared; check that every attachment is available to the registered attachment provider before retrying`,
       );
     }
     if (!notes.has(note)) {

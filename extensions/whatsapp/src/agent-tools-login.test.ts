@@ -16,6 +16,8 @@ vi.mock("../login-qr-api.js", () => ({
 
 const startWebLoginWithQrMock = vi.mocked(startWebLoginWithQr);
 const waitForWebLoginMock = vi.mocked(waitForWebLogin);
+const cyclicAction: Record<string, unknown> = {};
+cyclicAction.self = cyclicAction;
 
 function resolveRegisteredLoginTool(context: OpenClawPluginToolContext): AnyAgentTool | null {
   const registerTool = vi.fn<OpenClawPluginApi["registerTool"]>();
@@ -50,12 +52,37 @@ describe("createWhatsAppLoginTool", () => {
     vi.clearAllMocks();
   });
 
-  it.each([false, undefined])("hides the login tool when owner status is %s", (senderIsOwner) => {
-    expect(resolveRegisteredLoginTool({ senderIsOwner })).toBeNull();
-  });
+  it.each([false, undefined])(
+    "lists the same login tool when owner status is %s but refuses every action",
+    async (senderIsOwner) => {
+      const owner = createOwnerLoginTool();
+      const tool = resolveRegisteredLoginTool({ senderIsOwner });
+      if (!tool) {
+        throw new Error("expected WhatsApp login tool for non-owner sender");
+      }
+      expect(tool.name).toBe(owner.name);
+      expect(tool.description).toBe(owner.description);
+      expect(tool.parameters).toBe(owner.parameters);
+
+      for (const action of ["start", "wait"]) {
+        await expect(
+          tool.execute(`tool-call-${action}`, { action }, new AbortController().signal),
+        ).rejects.toMatchObject({
+          name: "ToolAuthorizationError",
+          status: 403,
+          message: expect.stringContaining("It needs the Gateway owner's authority"),
+        });
+      }
+      expect(startWebLoginWithQrMock).not.toHaveBeenCalled();
+      expect(waitForWebLoginMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects credential persistence after the owning tool execution closes", async () => {
     const tool = createOwnerLoginTool();
+    const next = createOwnerLoginTool();
+    expect(next.parameters).toBe(tool.parameters);
+    expect(next.execute).not.toBe(tool.execute);
     const controller = new AbortController();
     let beforeCredentialPersistence: (() => Promise<void>) | undefined;
     startWebLoginWithQrMock.mockImplementationOnce(async (options) => {
@@ -69,9 +96,9 @@ describe("createWhatsAppLoginTool", () => {
 
     await expect(
       tool.execute("tool-call-retained", { action: "start" }, controller.signal),
-    ).rejects.toThrow("WhatsApp login authority is no longer active");
+    ).rejects.toThrow("WhatsApp login was stopped. Start a new login to retry.");
     await expect(beforeCredentialPersistence?.()).rejects.toThrow(
-      "WhatsApp login authority is no longer active",
+      "WhatsApp login was stopped. Start a new login to retry.",
     );
     expect(startWebLoginWithQrMock).toHaveBeenCalledOnce();
   });
@@ -155,7 +182,11 @@ describe("createWhatsAppLoginTool", () => {
     });
   });
 
-  it("passes string timeoutMs through to start actions", async () => {
+  it.each([
+    { label: "explicit start", args: { action: "start" } },
+    { label: "omitted action", args: {} },
+    { label: "string force flag", args: { action: "start", force: "true" } },
+  ])("passes string timeoutMs through to $label", async ({ args }) => {
     startWebLoginWithQrMock.mockResolvedValueOnce({
       connected: false,
       message: "Scan this QR in WhatsApp → Linked Devices.",
@@ -166,7 +197,7 @@ describe("createWhatsAppLoginTool", () => {
     await tool.execute(
       "tool-call-start",
       {
-        action: "start",
+        ...args,
         timeoutMs: "6000",
         accountId: "account-3",
       },
@@ -179,6 +210,25 @@ describe("createWhatsAppLoginTool", () => {
       force: false,
       beforeCredentialPersistence: expect.any(Function),
     });
+  });
+
+  it.each([
+    { action: "bogus", label: "unknown string" },
+    { action: null, label: "null" },
+    { action: 42, label: "number" },
+    { action: 1n, label: "bigint" },
+    { action: cyclicAction, label: "cyclic object" },
+  ])("rejects malformed action $label before login", async ({ action }) => {
+    const tool = createOwnerLoginTool();
+    const signal = new AbortController().signal;
+
+    await expect(tool.execute("tool-call-unknown", { action }, signal)).rejects.toMatchObject({
+      name: "ToolInputError",
+      status: 400,
+      message: 'Unknown WhatsApp login action. Expected "start" or "wait".',
+    });
+    expect(startWebLoginWithQrMock).not.toHaveBeenCalled();
+    expect(waitForWebLoginMock).not.toHaveBeenCalled();
   });
 
   it("rejects fractional timeoutMs before login actions", async () => {

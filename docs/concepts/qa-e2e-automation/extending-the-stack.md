@@ -40,7 +40,7 @@ source of truth for one test run and should define:
 The reusable runtime surface that backs `flow` stays generic and
 cross-cutting. For example, YAML scenarios can combine transport-side
 helpers with browser-side helpers that drive the embedded Control UI through
-the Gateway `browser.request` seam without adding a special-case runner.
+the Gateway `browser.request` interface without adding a special-case runner.
 
 Scenario files should be grouped by product capability rather than source
 tree folder. Keep scenario IDs stable when files move; use `docsRefs` and
@@ -57,6 +57,25 @@ The baseline list should stay broad enough to cover:
 - subagent handoff
 - repo-reading and docs-reading
 - one small build task such as Lobster Invaders
+
+### Gateway update outcomes
+
+A flow that updates its Gateway gets an independent serving check before QA Lab records a pass.
+An `update.run` acknowledgement starts work; it does not prove the update activated. QA Lab follows
+that run ID, checks its launcher trial, and compares the live Gateway version and build ID with
+`package/dist/build-info.json` in the selected `OPENCLAW_CURRENT_PACKAGE_TGZ`. An already-current
+run can pass without a new trial only when the selected build is already serving. Unrelated flows
+do not poll the update service.
+For a process-isolated Gateway, QA reads the trial through the authenticated, read-only
+`qa-lab.update.trial` method. The Gateway reads its own private state; the scenario host does not
+need filesystem access, and missing or invalid evidence still fails verification.
+
+Set `scenario.execution.expectedUpdateOutcome` to `preparation` for a deliberately staged
+release or `rollback` for a deliberately rejected candidate. These require the corresponding new
+trial and must leave the previous build serving; they do not disable verification. Use
+`activation` when a flow drives an update outside
+its Gateway RPC adapter and specifically requires a fresh activation. Installed-package Docker
+scenarios verify their own serving process before teardown, not the outer QA Gateway.
 
 ### Native tool discovery proof
 
@@ -83,12 +102,64 @@ fixtures require linked `tool_search` receipts only in Codex execution cells;
 direct OpenClaw cells still prove tool calls and results. `sessions_spawn`
 remains the always-direct control and does not require discovery receipts.
 
+### Runtime efficiency benchmark
+
+The nightly core sweep runs two independent pairs over the same scenarios and
+models. Functional parity uses `qa suite --runtime-pair openclaw,codex`. This
+gives forced Codex cells direct access to all parity tools. The efficiency
+sweep uses `qa suite --token-efficiency` and selects each runtime through its
+model configuration, including ordinary Codex tool discovery. Choose primary and
+alternate models that both runtimes can execute. The live collector checks provider
+selection before starting either cell.
+
+Generate the efficiency report from the second suite summary with
+`qa parity-report --runtime-axis --token-efficiency --summary <path-to-qa-suite-summary.json>`.
+A live pair counts only when both cells pass, record configured selection, and their
+billed assistant turns came from the expected runtimes. Failed or skipped cells
+appear under **Cache Continuity Failures**; their pairs receive no efficiency grade and do not
+enter the aggregate. If either runtime records
+no usage for a required scenario, the report names the scenario and runtime under
+**Cache Continuity Failures**. The pair does not count as a saving or enter the aggregate.
+A resumed Codex turn cannot supply the missing usage for a turn that yielded.
+Mock estimates remain available offline.
+
+The live command uses the report’s `pass` verdict to reject measured zero-read
+cache loss after proven warmth in the same session, provider/model, and known
+compaction segment. A positive cache write on the miss does not hide the loss.
+Only committed transcript compaction entries or completed native compaction
+activities start a new segment. Replacing a retained provider checkpoint does
+not establish a boundary. Failed, incomplete, or unknown checkpoints cannot
+reset warmth. Missing selected transcripts, unknown model identity, unmeasured
+post-warm turns, and incoherent accounting fail the live verdict. Explicit malformed
+counters fail evidence checks before normalization; absent optional counters keep
+their existing fallbacks.
+
+A native Codex turn can bill responses from both sides of compaction in one
+assistant row. Its full bill remains, but that turn cannot establish warmth in
+the new segment. QA matches the completed activity’s native turn ID to the
+assistant’s existing mirror metadata; missing identity fails evidence checks.
+Later identified turns can establish warmth and expose a subsequent zero-read loss.
+
+Warm compaction summaries are billed auxiliary calls. Their usage remains with
+the session accounting owner, not ordinary assistant history or the conversational
+warm-cache baseline. QA does not record or reconstruct provider wire histories.
+Focused transport tests protect request prefixes, affinity, and replay behavior;
+this transcript gate does not certify those properties or detect partial cache
+loss within a billed turn.
+
+The report’s `costDiagnosticPass` retains the unchanged processed-token
+calculation and 15% cross-session cost comparison. Partial cache-read decreases,
+including intentional upstream Codex reasoning retention, do not fail the
+zero-read gate. No whole-scenario exception hides complete losses or missing
+evidence. For non-live reports, `pass` retains cost semantics. Mock cache-loss
+controls are synthetic and do not replace live proof.
+
 ## Provider mock lanes
 
 `qa suite` has two local provider mock lanes:
 
 - `mock-openai` is the scenario-aware OpenClaw mock. It remains the default
-  deterministic mock lane for repo-backed QA and parity gates.
+  fixed-response mock lane for repo-backed QA and parity gates.
 - `aimock` starts an AIMock-backed provider server for experimental
   protocol, fixture, record/replay, and chaos coverage. It is additive and
   does not replace the `mock-openai` scenario dispatcher.
@@ -110,7 +181,7 @@ provider names.
 
 ## Transport adapters
 
-`qa-lab` owns a generic transport seam for YAML QA scenarios. `qa-channel` is
+`qa-lab` owns a generic transport interface for YAML QA scenarios. `qa-channel` is
 the synthetic default. `crabline` starts separate local provider servers and
 runs OpenClaw's normal channel plugins against their provider-shaped REST and
 streaming boundaries; it does not use Crabline's fixture-level local mock
@@ -187,7 +258,7 @@ Runner plugins own the transport contract:
 The minimum adoption bar for a new channel:
 
 1. Keep `qa-lab` as the owner of the shared `qa` root.
-2. Implement the transport runner on the shared `qa-lab` host seam.
+2. Implement the transport runner on the shared `qa-lab` host interface.
 3. Keep transport-specific mechanics inside the runner plugin or channel
    harness.
 4. Mount the runner as `openclaw qa <runner>` instead of registering a
@@ -238,5 +309,5 @@ Preferred generic helpers for new scenarios:
 Compatibility aliases remain available for existing scenarios -
 `waitForQaChannelReady`, `waitForNoOutbound`, `formatConversationTranscript`,
 and `resetBus` - but new scenario authoring should use the generic names.
-Use the canonical `waitForOutboundMessage` for outbound checks instead of
+Use the shared `waitForOutboundMessage` for outbound checks instead of
 adding transport- or channel-specific outbound wait aliases.

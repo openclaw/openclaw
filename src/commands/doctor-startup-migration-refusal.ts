@@ -1,16 +1,17 @@
-// Gateway startup-migration readiness refusals shared by doctor config preflight.
+import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isTerminalSqliteIntegrityError } from "../infra/sqlite-integrity.js";
 import { OpenClawStateOwnershipError } from "../infra/sqlite-lifecycle-errors.js";
 import { isSqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
+import { withoutFileLogging } from "../logging/state.js";
 import { ExitError } from "../runtime.js";
 import { isAgentDatabaseOwnershipMismatchError } from "../state/agent-database-admission.js";
 
 /** Admission, final reads and in-process restarts share the same terminal refusal facts. */
 export function isStartupConfigRefusal(error: unknown): boolean {
-  // Only explicit maintenance or a known storage/ownership refusal can park a managed Gateway.
+  // Explicit maintenance and known config/storage/ownership refusals park a managed Gateway.
   // Unavailable reads, scratch allocation, and cleanup retain their ordinary failure.
   return (
     Boolean(findStartupMaintenanceRequiredError(error)) ||
@@ -19,6 +20,7 @@ export function isStartupConfigRefusal(error: unknown): boolean {
       (failure) =>
         failure instanceof Error &&
         (failure instanceof OpenClawStateOwnershipError ||
+          failure instanceof ConfigMutationConflictError ||
           isSqliteSchemaMismatchError(failure) ||
           isTerminalSqliteIntegrityError(failure) ||
           failure.name === "SqliteRepairableForeignKeyError"),
@@ -31,24 +33,23 @@ export function rethrowStartupConfigFailure(error: unknown): never {
   if (error instanceof ExitError || !isStartupConfigRefusal(error)) {
     throw error;
   }
-  return throwStartupMigrationRefusal(formatErrorMessage(error), error);
+  return throwStartupMigrationRefusal(
+    error instanceof ConfigMutationConflictError
+      ? `${formatErrorMessage(error)}. Retry startup so the changed config can be validated.`
+      : formatErrorMessage(error),
+    error,
+  );
 }
 
 function throwStartupMigrationRefusal(message: string, cause?: unknown): never {
   // ExitError bypasses entry.ts's generic failure formatter, so report the owned reason here.
-  console.error(message);
+  withoutFileLogging(() => console.error(message));
   throw Object.assign(new ExitError(78, message), { cause });
 }
 
 export function throwStartupMigrationGuardRejected(): never {
   throw new Error(
     "OpenClaw startup migrations were skipped because the selected config changed during startup; refusing to report the gateway ready. Retry startup so the new config can be validated.",
-  );
-}
-
-export function throwStartupMigrationIdentityChanged(reason?: string): never {
-  throwStartupMigrationRefusal(
-    `OpenClaw migration inputs changed during startup${reason ? ` (${reason})` : ""}; refusing to report the gateway ready. Restart OpenClaw so state migrations run against the final config and plugin inventory.`,
   );
 }
 

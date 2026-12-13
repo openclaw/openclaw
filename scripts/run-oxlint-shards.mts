@@ -1,5 +1,4 @@
 // Splits oxlint into resource-aware shards with heartbeat and timeout handling.
-import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs, { type Dirent } from "node:fs";
 import os from "node:os";
@@ -16,12 +15,7 @@ import {
   resolveCheckMemoryCapacityBytes,
   resolveLocalCheckEnv,
 } from "./lib/local-check-runtime.mts";
-import {
-  inspectManagedProcessGroup,
-  runManagedCommand,
-  terminateManagedChild,
-  waitForManagedProcessGroupExit,
-} from "./lib/managed-child-process.mts";
+import { runManagedCommand } from "./lib/managed-child-process.mts";
 import { readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import {
   shouldPrepareExtensionPackageBoundaryArtifacts,
@@ -35,14 +29,12 @@ const DEFAULT_CONSTRAINED_CORE_STRIPES = 5;
 const DEFAULT_SHARD_HEARTBEAT_MS = 30_000;
 const DEFAULT_SHARD_TIMEOUT_MS = 15 * 60_000;
 const DEFAULT_SHARD_KILL_GRACE_MS = 5_000;
-const POST_FORCE_KILL_WAIT_MS = 1_000;
 const DEFAULT_SPLIT_CORE_SHARD_CONCURRENCY = 4;
 const FAST_LOCAL_CHECK_MIN_CPUS = 12;
 const FAST_LOCAL_CHECK_MIN_MEMORY_BYTES = 48 * 1024 ** 3;
 const EXTENSION_TS_CONFIG = "extensions/tsconfig.json";
 const EXTENSIONS_DIR = "extensions";
 const OXLINT_SOURCE_FILE_PATTERN = /\.[cm]?[jt]sx?$/;
-const PARENT_TERMINATION_SIGNALS = ["SIGINT", "SIGTERM"] satisfies NodeJS.Signals[];
 
 type OxlintShard = { name: string; args: string[]; canonicalTargets?: readonly string[] };
 type ShardStripe = { index: number; total: number };
@@ -57,7 +49,7 @@ type DirectoryLookup = Required<DirectoryOptions>;
 type ShardOptions = DirectoryOptions & { env?: NodeJS.ProcessEnv };
 type PlatformOptions = { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform };
 type PlatformShardOptions = ShardOptions &
-  ResourceOptions & { splitCore?: boolean; splitExtensions?: boolean };
+  ResourceOptions & { splitCore?: boolean; splitExtensions?: boolean; only?: ReadonlySet<string> };
 type ResourceOptions = PlatformOptions & { hostResources?: HostResources };
 type RunnerOptions = {
   env: NodeJS.ProcessEnv;
@@ -74,12 +66,7 @@ type ShardBatchOptions = RunnerOptions & {
   entries: OxlintShard[];
   evidenceId?: string;
 };
-type ActiveShardChild = { child: ChildProcess; killGraceMs: number };
-
-const ACTIVE_SHARD_CHILDREN = new Set<ActiveShardChild>();
-let parentTerminationSignal: (typeof PARENT_TERMINATION_SIGNALS)[number] | null = null;
-let parentTerminationForceKill: ReturnType<typeof setTimeout> | null = null;
-const parentSignalHandlers = new Map<NodeJS.Signals, () => void>();
+let parentTerminationSignal: NodeJS.Signals | null = null;
 
 const CORE_SHARD = {
   name: "core",
@@ -185,6 +172,7 @@ export function createOxlintShards({
   readDir = fs.readdirSync,
   splitCore = false,
   splitExtensions = false,
+  only,
 }: PlatformShardOptions = {}) {
   const constrainedSerial =
     resolveCheckMemoryCapacityBytes(hostResources) < CI_PARALLEL_MIN_MEMORY_BYTES &&
@@ -195,32 +183,52 @@ export function createOxlintShards({
   const coreShards =
     constrainedSerial && !splitCore
       ? Array.from({ length: DEFAULT_CONSTRAINED_CORE_STRIPES }, (_, index) =>
-          selectCoreOxlintStripe(coreGroups, {
-            index: index + 1,
-            total: DEFAULT_CONSTRAINED_CORE_STRIPES,
-          }),
+          selectCoreOxlintStripe(
+            coreGroups,
+            {
+              index: index + 1,
+              total: DEFAULT_CONSTRAINED_CORE_STRIPES,
+            },
+            {
+              isolateLargeTargets:
+                env.OPENCLAW_TESTBOX_REMOTE_RUN === "1" || Boolean(env.CRABBOX_LEASE_ID),
+            },
+          ),
         ).flat()
       : coreGroups;
+  // Core-only jobs do not need inventories for the discarded shard families.
+  if (only?.size === 1 && only.has("core")) {
+    return coreShards;
+  }
   // Unsplit plugin lint can exceed small-host RAM even with a single lint thread.
   // Chunk serial runs; explicit stripes use independently bounded Programs that stay serial.
   const chunkExtensions = splitExtensions || platform === "win32" || constrainedSerial;
   // Larger serial Programs amortize type-graph startup on the measured Linux CI
   // class. Unknown/ancestor-constrained memory and explicit stripes retain eight.
   const extensionChunkSize =
-    platform === "linux" &&
-    (env.CI === "true" || env.GITHUB_ACTIONS === "true") &&
-    constrainedSerial &&
-    !splitExtensions &&
-    !env.OPENCLAW_OXLINT_SHARDS_SERIAL?.trim() &&
-    hostResources.logicalCpuCount >= 4 &&
-    (hostResources.memoryCapacityBytes ?? 0) >= LARGE_CI_EXTENSION_MIN_MEMORY_BYTES
+    !splitExtensions && isLargeExtensionCiHost({ env, platform, hostResources })
       ? LARGE_CI_EXTENSION_CHUNK_SIZE
       : DEFAULT_EXTENSION_CHUNK_SIZE;
   const extensionShards = chunkExtensions
     ? createExtensionOxlintShards({ cwd, env, platform, readDir, chunkSize: extensionChunkSize })
     : [EXTENSIONS_SHARD];
 
-  return [...coreShards, ...extensionShards, SCRIPTS_SHARD];
+  // CI retains --only=scripts even when hosted jobs own core/extension stripes.
+  // Keep test and root-script resource safety there without a second full type-aware lint pass.
+  const rootFiles = listOxlintRootEntries(".", { cwd, readDir }).rootFiles;
+  const resourceTargets = ["test", ...rootFiles];
+  const resourceSafety = {
+    name: "scripts:resource-safety",
+    args: [
+      "--config",
+      "config/oxlint/resource-safety.json",
+      "--openclaw-focused-config",
+      "--ignore-pattern=test/fixtures/oxlint-boundary-guards/**",
+      ...resourceTargets,
+    ],
+    canonicalTargets: resourceTargets,
+  };
+  return [...coreShards, ...extensionShards, SCRIPTS_SHARD, resourceSafety];
 }
 
 function createCoreOxlintShards({
@@ -375,18 +383,40 @@ export async function main(
     hostResources,
     splitCore: shardArgs.splitCore,
     splitExtensions,
+    only: shardArgs.only,
+  });
+  const shardConcurrency = resolveOxlintShardConcurrency({
+    env,
+    platform: process.platform,
+    hostResources,
+    splitCore: shardArgs.splitCore,
+    splitExtensions,
   });
   const stripedShards = selectExtensionOxlintStripe(
     selectCoreOxlintStripe(filterOxlintShards(shards, shardArgs.only), shardArgs.coreStripe, {
       isolateLargeTargets: true,
+      splitGateway:
+        process.platform === "linux" &&
+        env.GITHUB_ACTIONS === "true" &&
+        shardConcurrency === 1 &&
+        !shardArgs.files &&
+        shardArgs.oxlintArgs.length === 1 &&
+        shardArgs.oxlintArgs[0] === "--threads=1",
     }),
     shardArgs.extensionStripe,
   );
-  const selectedShards = shardArgs.extensionRoots
+  const scopedShards = shardArgs.extensionRoots
     ? createOxlintExtensionRootScope(shardArgs.extensionRoots).selectShards(stripedShards)
     : shardArgs.files
       ? createOxlintFileScope(shardArgs.files).selectShards(stripedShards)
       : stripedShards;
+  const selectedShards = shardArgs.extensionStripe
+    ? compactExtensionOxlintShards(scopedShards, {
+        env,
+        platform: process.platform,
+        hostResources,
+      })
+    : scopedShards;
 
   const needsArtifacts = shouldPrepareExtensionPackageBoundaryArtifactsForShards(
     selectedShards,
@@ -418,13 +448,6 @@ export async function main(
         return code;
       }
     }
-    const shardConcurrency = resolveOxlintShardConcurrency({
-      env,
-      platform: process.platform,
-      hostResources,
-      splitCore: shardArgs.splitCore,
-      splitExtensions,
-    });
     // stderr: stdout may carry machine-readable oxlint output for callers.
     console.error(
       `[oxlint] shard concurrency ${Math.max(1, Math.min(shardConcurrency, selectedShards.length))} ` +
@@ -612,7 +635,10 @@ export function filterOxlintShards<T extends { name: string }>(shards: T[], only
 export function selectCoreOxlintStripe(
   shards: OxlintShard[],
   stripe: ShardStripe | undefined,
-  { isolateLargeTargets = false }: { isolateLargeTargets?: boolean } = {},
+  {
+    isolateLargeTargets = false,
+    splitGateway = false,
+  }: { isolateLargeTargets?: boolean; splitGateway?: boolean } = {},
 ) {
   if (!stripe) {
     return shards;
@@ -621,10 +647,15 @@ export function selectCoreOxlintStripe(
     throw new Error("--core-stripe requires a non-empty core-only shard selection");
   }
   const targets = shards
-    .filter((_, index) => index % stripe.total === stripe.index - 1)
+    // The five-row CI plan otherwise puts both Gateway and UI on its longest row.
+    .filter((shard, index) =>
+      stripe.total === 5 && shard.name === "core:ui"
+        ? stripe.index === 4
+        : index % stripe.total === stripe.index - 1,
+    )
     .flatMap((shard) => shard.args.slice(2));
-  // Published Git updaters call full lint under a fixed command deadline. Only
-  // explicit CI stripes may add compiler startups; automatic full lint stays aggregated.
+  // Remote full gates and explicit CI stripes can run large targets separately.
+  // Published Git updaters keep full lint aggregated under their fixed command deadline.
   const isolatedTargets = isolateLargeTargets
     ? targets.filter((target) => ISOLATED_CORE_TARGETS.has(target))
     : [];
@@ -638,10 +669,23 @@ export function selectCoreOxlintStripe(
           },
         ]
       : []),
-    ...isolatedTargets.map((target) => ({
-      name: `core:stripe:${stripe.index}:${target.replaceAll("/", ":")}`,
-      args: ["--tsconfig", CORE_TS_CONFIG, target],
-    })),
+    ...isolatedTargets.flatMap((target) => {
+      const name = `core:stripe:${stripe.index}:${target.replaceAll("/", ":")}`;
+      const args = ["--tsconfig", CORE_TS_CONFIG, target];
+      if (target !== "src/gateway" || !splitGateway) {
+        return [{ name, args }];
+      }
+      // Keep native directory traversal and nested ignores in both smaller checker processes.
+      const subtrees = ["src/gateway/server-methods", "src/gateway/worker-environments"];
+      return [
+        {
+          name,
+          args: [...args, ...subtrees.map((dir) => `--ignore-pattern=${dir}/**`)],
+          canonicalTargets: [target],
+        },
+        { name: `${name}:subtrees`, args: ["--tsconfig", CORE_TS_CONFIG, ...subtrees] },
+      ];
+    }),
   ];
 }
 
@@ -660,6 +704,52 @@ export function selectExtensionOxlintStripe(
     throw new Error("--extension-stripe requires an extension-only shard selection");
   }
   return shards.filter((_, index) => index % stripe.total === stripe.index - 1);
+}
+
+function isLargeExtensionCiHost({ env, platform, hostResources }: Required<ResourceOptions>) {
+  return (
+    platform === "linux" &&
+    (env.CI === "true" || env.GITHUB_ACTIONS === "true") &&
+    !env.OPENCLAW_OXLINT_SHARDS_SERIAL?.trim() &&
+    resolveCheckMemoryCapacityBytes(hostResources) < CI_PARALLEL_MIN_MEMORY_BYTES &&
+    shouldRunOxlintShardsSerial({ env, platform, hostResources }) &&
+    hostResources.logicalCpuCount >= 4 &&
+    (hostResources.memoryCapacityBytes ?? 0) >= LARGE_CI_EXTENSION_MIN_MEMORY_BYTES
+  );
+}
+
+/** Fill the root stripe's existing eight-target Programs after canonical selection. */
+export function compactExtensionOxlintShards(
+  shards: OxlintShard[],
+  {
+    env = process.env,
+    platform = process.platform,
+    hostResources = resolveHostResources(),
+  }: ResourceOptions = {},
+) {
+  if (
+    !isLargeExtensionCiHost({ env, platform, hostResources }) ||
+    shards[0]?.name !== "extensions:root" ||
+    shards.some((shard) => !shard.name.startsWith("extensions:") || shard.canonicalTargets)
+  ) {
+    return shards;
+  }
+  const targets = shards.flatMap((shard) => shard.args.slice(2));
+  if (Math.ceil(targets.length / DEFAULT_EXTENSION_CHUNK_SIZE) >= shards.length) {
+    return shards;
+  }
+  const result: OxlintShard[] = [];
+  for (let index = 0; index < targets.length; index += DEFAULT_EXTENSION_CHUNK_SIZE) {
+    result.push({
+      name: `extensions:packed-${String(result.length + 1).padStart(2, "0")}`,
+      args: [
+        "--tsconfig",
+        EXTENSION_TS_CONFIG,
+        ...targets.slice(index, index + DEFAULT_EXTENSION_CHUNK_SIZE),
+      ],
+    });
+  }
+  return result;
 }
 
 export function shouldPrepareExtensionPackageBoundaryArtifactsForShards(
@@ -773,8 +863,8 @@ export async function runShard({
   const heartbeatMs = resolveShardHeartbeatMs(env);
   const timeoutMs = resolveShardTimeoutMs(env);
   const killGraceMs = resolveShardKillGraceMs(env);
-  // The batch owns reporting and artifacts. Raw children must propagate cleanup
-  // errors to the private artifact entry without catching or reporting them here.
+  // The batch owns reporting and artifacts; the managed runner joins nested
+  // compiler owners before releasing the shard and its artifact claim.
   const args =
     runner === path.resolve("scripts", "run-oxlint.mts")
       ? ownsArtifacts || shouldPrepareExtensionPackageBoundaryArtifactsForShards([shard], extraArgs)
@@ -787,152 +877,75 @@ export async function runShard({
             ...extraArgs,
           ]
       : [runner, ...shard.args, ...extraArgs];
-  const child = spawn(process.execPath, args, {
-    stdio: ["inherit", "pipe", "pipe"],
-    detached: process.platform !== "win32",
-    env: {
-      ...env,
-      OPENCLAW_OXLINT_SKIP_PREPARE: "1",
-    },
-  });
   const collectEvidence = env.OPENCLAW_CI_STATIC_EVIDENCE === "1";
   let output = "";
   let outputOverflow = false;
-  if (collectEvidence) {
-    // Concurrent shards must publish each native JSON report and receipt together.
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      if (!outputOverflow && output.length + chunk.length > 16 * 1024 * 1024) {
-        outputOverflow = true;
-        process.stdout.write(output);
-        output = "";
-        console.error(`[oxlint:${shard.name}] evidence output exceeded its limit`);
-      }
-      if (outputOverflow) {
-        process.stdout.write(chunk);
-      } else {
-        output += chunk;
-      }
-    });
-  } else {
-    child.stdout.pipe(process.stdout, { end: false });
-  }
-  child.stderr.pipe(process.stderr, { end: false });
-  const unregisterShardChild = registerShardChild({ child, killGraceMs });
-
-  return await new Promise<number>((resolve, reject) => {
-    let finished = false;
-    let timedOut = false;
-    let forceKill: ReturnType<typeof setTimeout> | null = null;
-    let forceKillAt: number | null = null;
-    const heartbeat =
-      heartbeatMs > 0
-        ? setInterval(() => {
-            const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
-            console.error(`[oxlint:${shard.name}] still running after ${elapsedSeconds}s`);
-          }, heartbeatMs)
-        : null;
-    heartbeat?.unref();
-    const timeout =
-      timeoutMs > 0
-        ? setTimeout(() => {
-            timedOut = true;
-            const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
-            console.error(
-              `[oxlint:${shard.name}] timed out after ${elapsedSeconds}s; terminating shard`,
-            );
-            signalChildProcess(child, "SIGTERM");
-            if (killGraceMs > 0) {
-              forceKillAt = Date.now() + killGraceMs;
-              forceKill = setTimeout(() => {
-                console.error(`[oxlint:${shard.name}] did not exit cleanly; killing shard`);
-                signalChildProcess(child, "SIGKILL");
-              }, killGraceMs);
-              forceKill.unref();
-            } else {
-              signalChildProcess(child, "SIGKILL");
+  let status = 1;
+  const heartbeat =
+    heartbeatMs > 0
+      ? setInterval(() => {
+          const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
+          console.error(`[oxlint:${shard.name}] still running after ${elapsedSeconds}s`);
+        }, heartbeatMs)
+      : undefined;
+  heartbeat?.unref();
+  try {
+    status = await runManagedCommand({
+      bin: process.execPath,
+      args,
+      stdio: ["inherit", "pipe", "pipe"],
+      env: { ...env, OPENCLAW_OXLINT_SKIP_PREPARE: "1" },
+      timeoutMs: timeoutMs > 0 ? timeoutMs : undefined,
+      timeoutKillGraceMs: killGraceMs,
+      signalKillGraceMs: killGraceMs,
+      requireProcessTreeExit: process.platform !== "win32",
+      onSignal(signal) {
+        parentTerminationSignal = signal;
+      },
+      onReady(child) {
+        if (!child.stdout || !child.stderr) {
+          throw new Error("Oxlint shard output pipes are unavailable");
+        }
+        if (collectEvidence) {
+          // Concurrent shards publish each native JSON report and receipt together.
+          child.stdout.setEncoding("utf8");
+          child.stdout.on("data", (chunk: string) => {
+            if (!outputOverflow && output.length + chunk.length > 16 * 1024 * 1024) {
+              outputOverflow = true;
+              process.stdout.write(output);
+              output = "";
+              console.error(`[oxlint:${shard.name}] evidence output exceeded its limit`);
             }
-          }, timeoutMs)
-        : null;
-    timeout?.unref();
-    const finish = (status: number, error?: Error) => {
-      if (finished) {
-        return;
-      }
-      finished = true;
-      if (heartbeat) {
-        clearInterval(heartbeat);
-      }
-      if (timeout) {
-        clearTimeout(timeout);
-      }
-      if (forceKill) {
-        clearTimeout(forceKill);
-      }
-      forceKillAt = null;
-      unregisterShardChild();
-      if (collectEvidence && output) {
-        process.stdout.write(output);
-        output = "";
-      }
-      console.error(
-        `[oxlint:${shard.name}] ${status === 0 ? "passed" : `failed (exit ${status})`}`,
-      );
-      if (error) {
-        reject(error);
-      } else {
-        resolve(status);
-      }
-    };
-    const finishAfterForcedTeardown = async (status: number) => {
-      const graceRemainingMs =
-        forceKillAt === null ? killGraceMs : Math.max(0, forceKillAt - Date.now());
-      if (graceRemainingMs > 0) {
-        await waitForChildProcessGroupExit(child, graceRemainingMs);
-      }
-      const requiresForceKill = isChildProcessGroupAlive(child);
-      if (requiresForceKill) {
-        signalChildProcess(child, "SIGKILL");
-      }
-      await waitForChildProcessGroupExit(child, POST_FORCE_KILL_WAIT_MS);
-      if (isChildProcessGroupAlive(child)) {
-        finish(
-          1,
-          Object.assign(new Error("oxlint shard process group did not exit"), {
-            code: "EPROCESSGROUP_CLEANUP_FAILED",
-            processTreeState: "live",
-          }),
-        );
-      } else {
-        finish(requiresForceKill ? status || 1 : status);
-      }
-    };
-    child.once("error", (error) => {
-      console.error(error);
-      finish(1);
+            if (outputOverflow) {
+              process.stdout.write(chunk);
+            } else {
+              output += chunk;
+            }
+          });
+        } else {
+          child.stdout.pipe(process.stdout, { end: false });
+        }
+        child.stderr.pipe(process.stderr, { end: false });
+      },
     });
-    child.once("close", (status, signal) => {
-      const exitStatus = parentTerminationSignal
-        ? getSignalExitCode(parentTerminationSignal)
-        : timedOut
-          ? 124
-          : (status ?? 1);
-      if (isChildProcessGroupAlive(child)) {
-        void finishAfterForcedTeardown(exitStatus);
-        return;
-      }
-      if (
-        !parentTerminationSignal &&
-        !timedOut &&
-        !signal &&
-        !outputOverflow &&
-        (status === 0 || status === 1)
-      ) {
-        onCompleted?.();
-      }
-      finish(exitStatus);
-    });
-  });
+    if (!parentTerminationSignal && !outputOverflow && (status === 0 || status === 1)) {
+      onCompleted?.();
+    }
+  } catch (error) {
+    if (!isNodeErrorCode(error, "ETIMEDOUT")) {
+      throw error;
+    }
+    status = parentTerminationSignal ? getSignalExitCode(parentTerminationSignal) : 124;
+    const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
+    console.error(`[oxlint:${shard.name}] timed out after ${elapsedSeconds}s`);
+  } finally {
+    clearInterval(heartbeat);
+    if (collectEvidence && output) {
+      process.stdout.write(output);
+    }
+    console.error(`[oxlint:${shard.name}] ${status === 0 ? "passed" : `failed (exit ${status})`}`);
+  }
+  return status;
 }
 
 export function resolveShardHeartbeatMs(env: NodeJS.ProcessEnv) {
@@ -997,99 +1010,8 @@ function parsePositiveEnvInt(rawValue: string, key: string) {
   return parsedValue;
 }
 
-function signalChildProcess(child: ChildProcess, signal: NodeJS.Signals) {
-  if (!child.pid) {
-    return;
-  }
-
-  const reportSignalError = (error: unknown) => {
-    if (!isNodeErrorCode(error, "ESRCH")) {
-      console.error(error);
-    }
-  };
-  terminateManagedChild(child, signal, {
-    onChildSignalError: reportSignalError,
-    onProcessGroupSignalError: reportSignalError,
-    processGroupFallback: "never",
-    useWindowsTaskkill: false,
-  });
-}
-
-function isChildProcessGroupAlive(child: ChildProcess) {
-  return inspectManagedProcessGroup(child, { errorPolicy: "alive-on-eperm" }) === "live";
-}
-
-function waitForChildProcessGroupExit(child: ChildProcess, timeoutMs: number) {
-  return waitForManagedProcessGroupExit(child, timeoutMs, { errorPolicy: "alive-on-eperm" });
-}
-
-function registerShardChild(entry: ActiveShardChild) {
-  installParentSignalForwarding();
-  ACTIVE_SHARD_CHILDREN.add(entry);
-  return () => {
-    ACTIVE_SHARD_CHILDREN.delete(entry);
-    if (ACTIVE_SHARD_CHILDREN.size === 0 && parentTerminationForceKill) {
-      clearTimeout(parentTerminationForceKill);
-      parentTerminationForceKill = null;
-    }
-    if (ACTIVE_SHARD_CHILDREN.size === 0) {
-      for (const [signal, handler] of parentSignalHandlers) {
-        process.off(signal, handler);
-      }
-      parentSignalHandlers.clear();
-      process.off("exit", onParentExit);
-    }
-  };
-}
-
-function installParentSignalForwarding() {
-  if (parentSignalHandlers.size > 0) {
-    return;
-  }
-  for (const signal of PARENT_TERMINATION_SIGNALS) {
-    const handler = () => {
-      parentTerminationSignal = signal;
-      process.exitCode = getSignalExitCode(signal);
-      signalActiveShardChildren(signal);
-      scheduleParentTerminationForceKill();
-    };
-    parentSignalHandlers.set(signal, handler);
-    process.on(signal, handler);
-  }
-  process.once("exit", onParentExit);
-}
-
-function onParentExit() {
-  signalActiveShardChildren("SIGTERM");
-}
-
 function isParentTerminationRequested() {
   return parentTerminationSignal !== null;
-}
-
-function signalActiveShardChildren(signal: NodeJS.Signals) {
-  for (const entry of ACTIVE_SHARD_CHILDREN) {
-    signalChildProcess(entry.child, signal);
-  }
-}
-
-function scheduleParentTerminationForceKill() {
-  if (parentTerminationForceKill) {
-    return;
-  }
-  const killGraceMs = Math.max(
-    0,
-    ...Array.from(ACTIVE_SHARD_CHILDREN, (entry) => entry.killGraceMs),
-  );
-  if (killGraceMs === 0) {
-    signalActiveShardChildren("SIGKILL");
-    return;
-  }
-  parentTerminationForceKill = setTimeout(() => {
-    parentTerminationForceKill = null;
-    signalActiveShardChildren("SIGKILL");
-  }, killGraceMs);
-  parentTerminationForceKill.unref();
 }
 
 function getSignalExitCode(signal: NodeJS.Signals) {

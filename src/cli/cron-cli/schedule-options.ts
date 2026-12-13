@@ -1,6 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  readNonBlankString,
+} from "@openclaw/normalization-core/string-coerce";
+import { isValidCronExpression } from "../../cron/expression.js";
 import type { CronSchedule } from "../../cron/types.js";
 import { CronCliError } from "./cron-cli-error.js";
 import {
@@ -9,7 +13,7 @@ import {
   parseCronStreamCommandArgv,
   parseCronTimezoneOption,
   parsePositiveCronDurationMs,
-} from "./shared.js";
+} from "./input-options.js";
 
 type ScheduleOptionInput = {
   at?: unknown;
@@ -56,12 +60,19 @@ export function resolveCronCreateScheduleFromArgs(
         "Choose a positional schedule or one of --at, --every, --cron, --on-exit, or --stream-command.",
       );
     }
-    normalized.every = parseEverySchedule(positionalSchedule) ?? "";
-    normalized.cronExpr = looksLikeCronExpression(positionalSchedule) ? positionalSchedule : "";
-    normalized.at = normalized.every || normalized.cronExpr ? "" : positionalSchedule;
-  }
-  if (normalized.onExitCwd && !normalized.onExitCommand) {
-    throw new CronCliError("--on-exit-cwd requires --on-exit.");
+    normalized.every = /^every\s+(.+)$/iu.exec(positionalSchedule)?.[1]?.trim() ?? "";
+    if (normalized.every) {
+      // An every-prefixed positional owns the every slot: a valid cron expression
+      // starts with a minute field, so it can never begin with "every". Filling
+      // cronExpr from the word count here used to double-fill and surface
+      // "Choose exactly one schedule" for a single positional argument.
+      normalized.cronExpr = "";
+      normalized.at = "";
+    } else {
+      const fields = positionalSchedule.split(/\s+/u).length;
+      normalized.cronExpr = fields === 5 || fields === 6 ? positionalSchedule : "";
+      normalized.at = normalized.cronExpr ? "" : positionalSchedule;
+    }
   }
   const chosen = countChosenSchedules(normalized);
   if (chosen !== 1) {
@@ -176,17 +187,22 @@ function normalizeScheduleOptions(options: ScheduleOptionInput) {
       throw new CronCliError("Schedule values must not be blank");
     }
   }
+  const onExitCommand = readNonBlankString(options.onExit) ?? "";
+  const onExitCwd = readNonBlankString(options.onExitCwd);
+  if (onExitCwd && !onExitCommand) {
+    throw new CronCliError("--on-exit-cwd requires --on-exit.");
+  }
   const staggerRaw = normalizeOptionalString(options.stagger) ?? "";
+  if (typeof options.stagger === "string" && !staggerRaw) {
+    throw new CronCliError("Invalid --stagger; use e.g. 30s, 1m, 5m");
+  }
   const useExact = Boolean(options.exact);
   if (staggerRaw && useExact) {
     throw new CronCliError("Choose either --stagger or --exact, not both");
   }
   const streamModeSupplied = options.streamMode !== undefined;
-  const suppliedStreamMode = normalizeOptionalString(options.streamMode);
-  if (streamModeSupplied && !suppliedStreamMode) {
-    throw new CronCliError("--stream-mode must be line or match");
-  }
-  const streamModeRaw = suppliedStreamMode ?? "line";
+  const streamModeRaw =
+    normalizeOptionalString(options.streamMode) ?? (streamModeSupplied ? undefined : "line");
   if (streamModeRaw !== "line" && streamModeRaw !== "match") {
     throw new CronCliError("--stream-mode must be line or match");
   }
@@ -206,10 +222,10 @@ function normalizeScheduleOptions(options: ScheduleOptionInput) {
     at: normalizeOptionalString(options.at) ?? "",
     every: normalizeOptionalString(options.every) ?? "",
     cronExpr: normalizeOptionalString(options.cron) ?? "",
-    onExitCommand: normalizeOptionalString(options.onExit) ?? "",
-    onExitCwd: normalizeOptionalString(options.onExitCwd),
+    onExitCommand,
+    onExitCwd,
     streamCommand: parseCronStreamCommandArgv(options.streamCommand),
-    streamCwd: normalizeOptionalString(options.streamCwd),
+    streamCwd: readNonBlankString(options.streamCwd),
     streamCwdSupplied: options.streamCwd !== undefined,
     streamMode,
     streamModeSupplied,
@@ -245,23 +261,10 @@ function countChosenSchedules(options: NormalizedScheduleOptions): number {
   ].filter(Boolean).length;
 }
 
-function parseEverySchedule(value: string): string | undefined {
-  const match = /^every\s+(.+)$/iu.exec(value.trim());
-  return match?.[1]?.trim() || undefined;
-}
-
-function looksLikeCronExpression(value: string): boolean {
-  const parts = value.trim().split(/\s+/u);
-  return parts.length === 5 || parts.length === 6;
-}
-
 function resolveDirectSchedule(
   options: NormalizedScheduleOptions,
   behavior: { deferStreamMetadataValidation?: boolean } = {},
 ): CronSchedule | undefined {
-  if (options.onExitCwd && !options.onExitCommand) {
-    throw new CronCliError("--on-exit-cwd requires --on-exit.");
-  }
   if (hasStreamSchedulePatch(options) && !options.streamCommand) {
     throw new CronCliError("Stream options require --stream-command.");
   }
@@ -274,22 +277,32 @@ function resolveDirectSchedule(
   if (options.at) {
     const atIso = parseAt(options.at, options.tz);
     if (!atIso) {
-      throw new CronCliError("Invalid --at. Use an ISO timestamp or a duration like 20m.");
+      throw new CronCliError(
+        "OpenClaw couldn’t use that run time. Use a date and time like 2030-01-15T09:00:00Z or a delay like 20m.",
+      );
     }
     return { kind: "at", at: atIso };
   }
   if (options.every) {
     const everyMs = parsePositiveCronDurationMs(options.every);
     if (!everyMs) {
-      throw new CronCliError("Invalid --every. Use a duration like 10m, 1h, or 1d.");
+      throw new CronCliError(
+        'OpenClaw couldn’t use that repeat interval. Use --every 10m or, when creating an automation, "every 10m".',
+      );
     }
     return { kind: "every", everyMs };
   }
   if (options.cronExpr) {
+    const tz = parseCronTimezoneOption(options.tz);
+    if (!isValidCronExpression(options.cronExpr, tz)) {
+      throw new CronCliError(
+        `OpenClaw couldn’t use the cron expression “${options.cronExpr}”. For example, "0 7 * * *" means every day at 7:00 AM. Six-field expressions put seconds first.`,
+      );
+    }
     return {
       kind: "cron",
       expr: options.cronExpr,
-      tz: parseCronTimezoneOption(options.tz),
+      tz,
       staggerMs: options.requestedStaggerMs,
     };
   }

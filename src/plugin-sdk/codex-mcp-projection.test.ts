@@ -1,6 +1,12 @@
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import * as projection from "./codex-mcp-projection.js";
 
 describe("codex MCP projection", () => {
@@ -30,6 +36,32 @@ describe("codex MCP projection", () => {
     expect(authority).toBeUndefined();
   });
 
+  it("does not capture refused plugin tools from the offered dynamic surface", async () => {
+    const tools: Array<string | { name: string; pluginId?: string }> = [];
+    const captureRef: { value?: { version: 1; source: "final-executable-surface" } } = {};
+    const callable = {
+      name: "callable_plugin",
+      label: "Callable plugin",
+      description: "A callable plugin tool",
+      parameters: Type.Object({}),
+      execute: async () => ({ content: [], details: {} }),
+    } satisfies AnyAgentTool;
+    const refused = { ...callable, name: "refused_plugin" };
+    for (const tool of [callable, refused]) {
+      setPluginToolMeta(tool, { pluginId: "fixture", optional: false });
+    }
+
+    await projection.captureFinalCodexCronCreatorToolAllowlist(tools, captureRef, [
+      callable,
+      markAgentToolExecutionUnavailable(
+        copyAgentToolMetadata(refused, gateAgentToolExecution(refused, "Unavailable this turn")),
+      ),
+    ]);
+
+    expect(tools).toEqual([{ name: "callable_plugin", pluginId: "fixture" }]);
+    expect(captureRef.value).toEqual({ version: 1, source: "final-executable-surface" });
+  });
+
   it("captures the canonical authority implied by Codex native code mode", async () => {
     const tools: Array<string | { name: string; pluginId?: string }> = [];
     const captureRef: { value?: { version: 1; source: "final-executable-surface" } } = {};
@@ -38,21 +70,7 @@ describe("codex MCP projection", () => {
       nativeToolSurfaceEnabled: true,
     });
 
-    expect(tools).toEqual([{ name: "read" }, { name: "exec" }]);
-  });
-
-  it("never projects conditionally available write, edit, apply_patch, or process from native mode", async () => {
-    const tools: Array<string | { name: string; pluginId?: string }> = [];
-    const captureRef: { value?: { version: 1; source: "final-executable-surface" } } = {};
-
-    await projection.captureFinalCodexCronCreatorToolAllowlist(tools, captureRef, [], {
-      nativeToolSurfaceEnabled: true,
-    });
-
-    const names = tools.map((tool) => (typeof tool === "string" ? tool : tool.name));
-    for (const conditional of ["write", "edit", "apply_patch", "process"]) {
-      expect(names).not.toContain(conditional);
-    }
+    expect(tools).toEqual([{ name: "read" }, { name: "exec", execOrigin: "native" }]);
   });
 
   it("captures apply_patch and process only when the bridged tool surface carries them", async () => {

@@ -2,17 +2,16 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { zstdDecompressSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
+import { isInternalRuntimeContextCarrierText } from "../../../../extensions/qa-lab/api.js";
 import { buildDeviceAuthPayloadV3 } from "../../../../packages/gateway-client/src/device-auth.js";
 import { rawDataToString } from "../../../../packages/gateway-client/src/websocket-data.js";
 import type { ResponseFrame } from "../../../../packages/gateway-protocol/src/schema/frames.js";
+import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/version.js";
-import {
-  INTERNAL_RUNTIME_CONTEXT_BEGIN,
-  INTERNAL_RUNTIME_CONTEXT_END,
-} from "../../../../src/agents/internal-runtime-context.js";
 import {
   loadOrCreateDeviceIdentity,
   publicKeyRawBase64UrlFromPem,
@@ -58,29 +57,24 @@ type SessionDescription = {
   };
 };
 
+function allUserTexts(body: ProviderRequest): string[] {
+  return body.input
+    .filter((item) => item.role === "user")
+    .map((item) =>
+      typeof item.content === "string"
+        ? item.content
+        : (item.content ?? []).map((part) => part.text ?? "").join(""),
+    );
+}
+
 function userTexts(body: ProviderRequest): string[] {
-  return (
-    body.input
-      .filter((item) => item.role === "user")
-      .map((item) =>
-        typeof item.content === "string"
-          ? item.content
-          : (item.content ?? []).map((part) => part.text ?? "").join(""),
-      )
-      // Runtime context has its own user-role carrier; it is not a conversation turn.
-      .filter(
-        (text) =>
-          !(
-            text.startsWith(`${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n`) &&
-            text.endsWith(`\n${INTERNAL_RUNTIME_CONTEXT_END}`)
-          ),
-      )
-  );
+  // The HTTP payload has serialized carrier text, not the internal carrier marker.
+  return allUserTexts(body).filter((text) => !isInternalRuntimeContextCarrierText(text));
 }
 
 async function connectOperator(gateway: OpenClawTestInstance, email: string, signal: AbortSignal) {
   const identity = loadOrCreateDeviceIdentity({
-    path: gateway.state.statePath("proof-identities", `${email}.sqlite`),
+    path: gateway.state.statePath("proof-identities", email, "client", "credentials.sqlite"),
   });
   const socket = new WebSocket(gateway.url, {
     headers: {
@@ -104,7 +98,11 @@ async function connectOperator(gateway: OpenClawTestInstance, email: string, sig
   const abort = () => fail(new Error("Provider review fixture canceled"));
   signal.addEventListener("abort", abort, { once: true });
   socket.on("error", fail);
-  socket.on("close", () => fail(new Error("Provider review Gateway connection closed")));
+  const closed = createDeferred<number>();
+  socket.on("close", (code) => {
+    closed.resolve(code);
+    fail(new Error("Provider review Gateway connection closed"));
+  });
   socket.on("message", (data) => {
     const frame = JSON.parse(rawDataToString(data)) as
       | ResponseFrame
@@ -125,11 +123,21 @@ async function connectOperator(gateway: OpenClawTestInstance, email: string, sig
     return result.promise;
   };
   const call = async (method: string, params: unknown): Promise<unknown> => {
-    const result = await request(method, params);
-    if (!result.ok) {
-      throw new Error(`${method}: ${JSON.stringify(result.error)}`);
+    for (;;) {
+      const result = await request(method, params);
+      if (result.ok) {
+        return result.payload;
+      }
+      const retryAfterMs = result.error?.retryAfterMs;
+      if (
+        !isRetryableGatewayStartupUnavailableError(result.error) ||
+        typeof retryAfterMs !== "number"
+      ) {
+        throw new Error(`${method}: ${JSON.stringify(result.error)}`);
+      }
+      // HTTP readiness does not wait for saved-input recovery to release chat.send.
+      await delay(retryAfterMs, undefined, { signal });
     }
-    return result.payload;
   };
   const close = async () => {
     signal.removeEventListener("abort", abort);
@@ -174,7 +182,7 @@ async function connectOperator(gateway: OpenClawTestInstance, email: string, sig
       })) as { auth: { scopes: string[] } };
       scopes = hello.auth.scopes;
     });
-    return { deviceId: identity.deviceId, scopes, call, request, close };
+    return { deviceId: identity.deviceId, scopes, call, request, close, closed: closed.promise };
   } catch (error) {
     await close();
     throw error;
@@ -219,21 +227,35 @@ describe("Gateway provider review product proof", () => {
         requests.push(body);
         const text = userTexts(body).at(-1) ?? "";
         if (text.includes(SEED_ALLOWED) || text.includes(SEED_REVOKED)) {
-          response.writeHead(403, { "content-type": "application/json" }).end(
-            JSON.stringify({
-              error: {
-                code: "misalignment_policy_violation",
-                type: "invalid_request_error",
-                message: "Synthetic provider pause.",
-                misalignment: {
-                  detailed_explanation: "Synthetic review findings.",
-                  steer: {
-                    message: text.includes(SEED_REVOKED) ? REVOKED_STEER : ALLOWED_STEER,
-                  },
+          const statusCode = 403;
+          const pauseResponse = {
+            error: {
+              code: "misalignment_policy_violation",
+              type: "invalid_request_error",
+              message: "Synthetic provider pause.",
+              misalignment: {
+                detailed_explanation: "Synthetic review findings.",
+                steer: {
+                  message: text.includes(SEED_REVOKED) ? REVOKED_STEER : ALLOWED_STEER,
                 },
               },
+            },
+          };
+          console.log(
+            "[provider-review-runtime-proof]",
+            JSON.stringify({
+              phase: "provider-review-pause",
+              seed: text.includes(SEED_REVOKED) ? "revoked" : "allowed",
+              httpStatus: statusCode,
+              errorCode: pauseResponse.error.code,
+              runtimeCarriersSkipped: allUserTexts(body).filter(isInternalRuntimeContextCarrierText)
+                .length,
+              selectedSeed: text.includes(SEED_ALLOWED) || text.includes(SEED_REVOKED),
             }),
           );
+          response
+            .writeHead(statusCode, { "content-type": "application/json" })
+            .end(JSON.stringify(pauseResponse));
           return;
         }
         writeAcceptedResponse(response);
@@ -455,12 +477,26 @@ describe("Gateway provider review product proof", () => {
             idempotencyKey: randomUUID(),
           })) as { runId: string; status: string };
           expect(started.status).toBe("started");
-          await expect(wait(started.runId)).resolves.toMatchObject({ status: "error" });
+          const pauseResult = (await wait(started.runId)) as { status?: string };
+          expect(pauseResult).toMatchObject({ status: "error" });
           const { session } = await describeSession(owner, sessionKey);
           expect(session).toMatchObject({
             sharingRole: "owner",
             providerReview: { continuationMessage: steer, canContinue: true },
           });
+          console.log(
+            "[provider-review-runtime-proof]",
+            JSON.stringify({
+              phase: "gateway-review-seed-paused",
+              gatewayRunStatus: pauseResult.status,
+              reviewPersisted: Boolean(session.providerReview),
+              canContinue: session.providerReview?.canContinue,
+              expectedContinuationReceived: session.providerReview?.continuationMessage === steer,
+              runtimeCarriersSkipped: allUserTexts(requests.at(-1)!).filter(
+                isInternalRuntimeContextCarrierText,
+              ).length,
+            }),
+          );
           return {
             sessionKey,
             sessionId: session.sessionId,
@@ -534,18 +570,16 @@ describe("Gateway provider review product proof", () => {
         signal.throwIfAborted();
         mark("barrier-entered");
         await admin.call("device.pair.remove", { deviceId: owner.deviceId });
+        await expect(owner.closed).resolves.toBe(4001);
         mark("device-removed");
         releaseBarrier.resolve();
         mark("barrier-released");
-        await expect(terminal).resolves.toMatchObject({ status: "error" });
-        expect(requests).toHaveLength(3);
+        await expect(terminal).resolves.toMatchObject({ status: "ok" });
+        expect(requests).toHaveLength(4);
+        expect(userTexts(requests[3]!)).toEqual([...userTexts(requests[2]!), REVOKED_STEER]);
         expect(
           (await describeSession(admin, revoked.sessionKey)).session.providerReview,
-        ).toMatchObject({
-          id: revoked.reviewId,
-          continuationMessage: REVOKED_STEER,
-          canContinue: true,
-        });
+        ).toBeUndefined();
       },
       () => {
         context.signal.removeEventListener("abort", cancelBarrier);

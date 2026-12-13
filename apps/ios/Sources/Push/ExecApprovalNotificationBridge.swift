@@ -18,12 +18,6 @@ struct ApprovalNotificationPrompt: Codable, Equatable, Hashable {
         self.kind = kind
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case approvalId
-        case gatewayDeviceId
-        case kind
-    }
-
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.approvalId = try container.decode(String.self, forKey: .approvalId)
@@ -77,13 +71,22 @@ enum ApprovalNotificationBridge {
     private static let configurations = [ApprovalNotificationBridge.exec, ApprovalNotificationBridge.plugin]
 
     static func registerCategories(center: UNUserNotificationCenter = .current()) {
+        self.registerCategories(
+            getCategories: { center.getNotificationCategories(completionHandler: $0) },
+            setCategories: { center.setNotificationCategories($0) })
+    }
+
+    static func registerCategories(
+        getCategories: (@escaping @Sendable (Set<UNNotificationCategory>) -> Void) -> Void,
+        setCategories: @escaping @Sendable (Set<UNNotificationCategory>) -> Void)
+    {
         let categories = self.configurations.map(self.category(for:))
-        center.getNotificationCategories { existingCategories in
-            var updated = existingCategories
-            for category in categories {
-                updated.update(with: category)
-            }
-            center.setNotificationCategories(updated)
+        getCategories { existingCategories in
+            let updated = existingCategories.filter { existing in
+                !categories.contains { $0.identifier == existing.identifier }
+            }.union(categories)
+            guard updated != existingCategories else { return }
+            setCategories(updated)
         }
     }
 
@@ -91,48 +94,23 @@ enum ApprovalNotificationBridge {
         actionIdentifier: String,
         userInfo: [AnyHashable: Any]) -> ApprovalNotificationPrompt?
     {
-        for configuration in self.configurations where
+        self.parsePush(userInfo: userInfo, event: \.requestedKind) { configuration in
             actionIdentifier == UNNotificationDefaultActionIdentifier ||
-            actionIdentifier == configuration.reviewActionIdentifier
-        {
-            if let prompt = self.parsePush(
-                userInfo: userInfo,
-                expectedKind: configuration.requestedKind,
-                configuration: configuration)
-            {
-                return prompt
-            }
+                actionIdentifier == configuration.reviewActionIdentifier
         }
-        return nil
     }
 
     static func parseRequestedPush(
         userInfo: [AnyHashable: Any],
         kind: ApprovalKind? = nil) -> ApprovalNotificationPrompt?
     {
-        for configuration in self.configurations where kind == nil || configuration.kind == kind {
-            if let prompt = self.parsePush(
-                userInfo: userInfo,
-                expectedKind: configuration.requestedKind,
-                configuration: configuration)
-            {
-                return prompt
-            }
+        self.parsePush(userInfo: userInfo, event: \.requestedKind) { configuration in
+            kind == nil || configuration.kind == kind
         }
-        return nil
     }
 
     static func parseResolvedPush(userInfo: [AnyHashable: Any]) -> ApprovalNotificationPrompt? {
-        for configuration in self.configurations {
-            if let prompt = self.parsePush(
-                userInfo: userInfo,
-                expectedKind: configuration.resolvedKind,
-                configuration: configuration)
-            {
-                return prompt
-            }
-        }
-        return nil
+        self.parsePush(userInfo: userInfo, event: \.resolvedKind)
     }
 
     @MainActor
@@ -200,11 +178,12 @@ enum ApprovalNotificationBridge {
 
     private static func parsePush(
         userInfo: [AnyHashable: Any],
-        expectedKind: String,
-        configuration: ApprovalNotificationConfiguration) -> ApprovalNotificationPrompt?
+        event: KeyPath<ApprovalNotificationConfiguration, String>,
+        matching: (ApprovalNotificationConfiguration) -> Bool = { _ in true }) -> ApprovalNotificationPrompt?
     {
         guard let payload = openClawPayload(userInfo: userInfo),
-              (payload["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) == expectedKind,
+              let kind = (payload["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let configuration = self.configurations.first(where: { matching($0) && $0[keyPath: event] == kind }),
               let approvalId = ExecApprovalIdentifier.exact(payload["approvalId"] as? String)
         else {
             return nil

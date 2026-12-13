@@ -1,4 +1,3 @@
-/** Shared types and dependency wiring for the ACP session manager control plane. */
 import type {
   AcpElicitationHandler,
   AcpRuntime,
@@ -18,7 +17,11 @@ import type {
 } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AcpRuntimeError } from "../runtime/errors.js";
-import { getAcpRuntimeBackend, requireAcpRuntimeBackend } from "../runtime/registry.js";
+import {
+  getAcpRuntimeBackend,
+  requireAcpRuntimeBackend,
+  resolveAcpRuntimeBackendOwner,
+} from "../runtime/registry.js";
 import type {
   AcpSessionControlBinding,
   AcpSessionControlConstraint,
@@ -32,6 +35,7 @@ import {
   upsertAcpSessionMeta,
   upsertAcpSessionMetaForControl,
 } from "../runtime/session-meta.js";
+import type { AcpTurnApprovalBinder } from "../turn-approvals.js";
 
 export type AcpSessionTarget = { agentId: string; sessionKey: string };
 
@@ -66,6 +70,8 @@ export type AcpInitializeSessionInput = {
   agent: string;
   mode: AcpRuntimeSessionMode;
   resumeSessionId?: string;
+  /** Re-read caller-owned resume authority after preparation and return its synchronous initialization guard. */
+  revalidateResume?: () => Promise<() => void>;
   runtimeOptions?: Partial<AcpSessionRuntimeOptions>;
   modelExplicit?: boolean;
   thinkingExplicit?: boolean;
@@ -89,6 +95,7 @@ export type AcpRunTurnInput = {
   requestId: string;
   signal?: AbortSignal;
   onElicitation?: AcpElicitationHandler;
+  approvals?: AcpTurnApprovalBinder;
   /** Throwable host admission fence immediately before runtime prompt submission. */
   onBeforePrompt?: () => Promise<void> | void;
   onLifecycle?: (event: AcpTurnLifecycleEvent) => Promise<void> | void;
@@ -98,6 +105,18 @@ export type AcpRunTurnInput = {
 type AcpTurnLifecycleEvent = {
   type: "prompt_submitted";
   at: number;
+};
+
+/** Input for cancelling captured ACP invocations or an idle persistent runtime. */
+export type AcpCancelSessionInput = {
+  assertActive?: () => void;
+  cfg: OpenClawConfig;
+  sessionKey: string;
+  agentId?: string;
+  reason?: string;
+  expectedRunId?: string;
+  expectedInstanceId?: string;
+  expectedOwnerKey?: string;
 };
 
 /** Input for closing, resetting, or cleaning up an ACP session. */
@@ -163,8 +182,6 @@ export type AcpStartupIdentityReconcileResult = {
 };
 
 export type ActiveTurnState = {
-  requestId: string;
-  instanceId: string;
   runtime: AcpRuntime;
   handle: AcpRuntimeHandle;
   abortController: AbortController;
@@ -191,6 +208,7 @@ export type AcpSessionManagerDeps = {
   upsertSessionMetaForControl: typeof upsertAcpSessionMetaForControl;
   getRuntimeBackend: typeof getAcpRuntimeBackend;
   requireRuntimeBackend: typeof requireAcpRuntimeBackend;
+  resolveRuntimeBackendOwner: typeof resolveAcpRuntimeBackendOwner;
 };
 
 export type WriteManagerSessionMeta = (params: {
@@ -227,8 +245,15 @@ export type EnsureManagerRuntimeHandle = (params: {
   agentId: string;
   meta: SessionAcpMeta;
   selectedBackend?: string;
+  resolveCurrentRecord?: boolean;
   isCurrentActor?: () => boolean;
-}) => Promise<{ runtime: AcpRuntime; handle: AcpRuntimeHandle; meta: SessionAcpMeta }>;
+}) => Promise<{
+  runtime: AcpRuntime;
+  handle: AcpRuntimeHandle;
+  meta: SessionAcpMeta;
+  ownerPluginId?: string;
+  agent?: string;
+}>;
 
 export type RevalidateManagerSessionControl = (
   phase?: "publication",
@@ -279,6 +304,7 @@ export const DEFAULT_DEPS: AcpSessionManagerDeps = {
   upsertSessionMetaForControl: upsertAcpSessionMetaForControl,
   getRuntimeBackend: getAcpRuntimeBackend,
   requireRuntimeBackend: requireAcpRuntimeBackend,
+  resolveRuntimeBackendOwner: resolveAcpRuntimeBackendOwner,
 };
 
 export type { AcpSessionRuntimeOptions, SessionAcpMeta, SessionEntry };

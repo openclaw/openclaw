@@ -9,7 +9,7 @@ import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { z } from "zod";
 
-type NativeOptions = { signal?: AbortSignal; env?: NodeJS.ProcessEnv };
+type NativeOptions = { signal?: AbortSignal; env?: NodeJS.ProcessEnv; timeoutMs?: number };
 const SETUP_REQUIRED = "Run Apple Foundation Models setup again to build its native helper.";
 const infoSchema = z.object({
   available: z.boolean(),
@@ -55,7 +55,11 @@ export function createAppleFmNative(pluginRoot: string) {
   async function helperPath(env?: NodeJS.ProcessEnv): Promise<string> {
     sourceDigest ??= fs
       .readFile(SOURCE)
-      .then((source) => createHash("sha256").update(source).digest("hex"));
+      .then((source) => createHash("sha256").update(source).digest("hex"))
+      .catch((error: unknown) => {
+        sourceDigest = undefined;
+        throw error;
+      });
     return path.join(
       resolveStateDir(env),
       "tools",
@@ -77,6 +81,19 @@ export function createAppleFmNative(pluginRoot: string) {
     }
   }
 
+  async function installedHelperState(command: string): Promise<"ready" | "stale" | "missing"> {
+    if (await helperExists(command)) {
+      return "ready";
+    }
+    const root = path.dirname(path.dirname(command));
+    for await (const previous of fs.glob("*-*/helper", { cwd: root })) {
+      if (await helperExists(path.join(root, previous))) {
+        return "stale";
+      }
+    }
+    return "missing";
+  }
+
   async function invoke(
     command: string,
     args: string[],
@@ -84,15 +101,22 @@ export function createAppleFmNative(pluginRoot: string) {
     options: NativeOptions,
   ): Promise<unknown> {
     options.signal?.throwIfAborted();
+    const timeoutMs = args[0] === "info" ? 15_000 : (options.timeoutMs ?? 120_000);
     const result = await runCommandBuffered([command, ...args], {
       input,
       baseEnv: nativeEnvironment(options.env),
       signal: options.signal,
-      timeoutMs: args[0] === "info" ? 15_000 : 120_000,
+      timeoutMs,
       maxOutputBytes: { stdout: 2 * 1024 * 1024, stderr: 8 * 1024 },
       killProcessTree: true,
     });
     options.signal?.throwIfAborted();
+    if (result.termination === "timeout") {
+      const seconds = timeoutMs / 1_000;
+      throw new Error(
+        `Apple Foundation Models helper timed out and stopped after ${seconds} ${seconds === 1 ? "second" : "seconds"}.`,
+      );
+    }
     if (result.code !== 0 || result.termination !== "exit") {
       throw new Error(
         `Apple Foundation Models helper failed (${result.termination}, exit ${result.code ?? "none"}). ${result.stderr.toString("utf8").trim()}`,
@@ -127,14 +151,19 @@ export function createAppleFmNative(pluginRoot: string) {
       signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
     };
     try {
-      await compileHelper(temporary, probeOptions);
+      // Discovery only runs `info`; swiftc -O made cold setup detection several times slower.
+      await compileHelper(temporary, probeOptions, "-Onone");
       return infoSchema.parse(await invoke(temporary, ["info"], "", probeOptions));
     } finally {
       await fs.rm(directory, { recursive: true, force: true });
     }
   }
 
-  async function compileHelper(temporary: string, options: NativeOptions): Promise<void> {
+  async function compileHelper(
+    temporary: string,
+    options: NativeOptions,
+    optimization: "-O" | "-Onone",
+  ): Promise<void> {
     options.signal?.throwIfAborted();
     const developerTools = await runCommandBuffered(["/usr/bin/xcode-select", "-p"], {
       input: "",
@@ -156,7 +185,7 @@ export function createAppleFmNative(pluginRoot: string) {
         "macosx",
         "swiftc",
         "-parse-as-library",
-        "-O",
+        optimization,
         "-target",
         "arm64-apple-macos27.0",
         SOURCE,
@@ -180,7 +209,7 @@ export function createAppleFmNative(pluginRoot: string) {
     }
   }
 
-  /** Only selected setup publishes the helper used by ordinary inference. */
+  /** Setup and upgrade repair publish the helper matching the bundled source and host. */
   async function prepareAppleFm(options: NativeOptions = {}): Promise<AppleFmFacts> {
     options.signal?.throwIfAborted();
     if (!supportsNativeModel()) {
@@ -194,7 +223,7 @@ export function createAppleFmNative(pluginRoot: string) {
       const directory = await fs.mkdtemp(path.join(path.dirname(command), "build-"));
       const temporary = path.join(directory, "helper");
       try {
-        await compileHelper(temporary, options);
+        await compileHelper(temporary, options, "-O");
         await fs.chmod(temporary, 0o700);
         options.signal?.throwIfAborted();
         await fs.rename(temporary, command);
@@ -205,6 +234,18 @@ export function createAppleFmNative(pluginRoot: string) {
     return infoSchema.parse(await invoke(command, ["info"], "", options));
   }
 
+  async function repairStaleHelper(
+    options: NativeOptions & { signal: AbortSignal },
+  ): Promise<void> {
+    options.signal.throwIfAborted();
+    if (
+      supportsNativeModel() &&
+      (await installedHelperState(await helperPath(options.env))) === "stale"
+    ) {
+      await prepareAppleFm(options);
+    }
+  }
+
   async function runAppleFm(request: object, options: NativeOptions = {}): Promise<AppleFmResult> {
     if (!supportsNativeModel()) {
       throw new Error(
@@ -212,13 +253,19 @@ export function createAppleFmNative(pluginRoot: string) {
       );
     }
     const command = await helperPath(options.env);
-    if (!(await helperExists(command))) {
+    const state = await installedHelperState(command);
+    if (state === "missing") {
       throw new Error(SETUP_REQUIRED);
+    }
+    if (state === "stale") {
+      throw new Error(
+        "The Apple Foundation Models helper is out of date. Retry after the Gateway rebuilds it. If repair fails, use Recheck & repair in Models.",
+      );
     }
     return resultSchema.parse(await invoke(command, ["run"], JSON.stringify(request), options));
   }
 
-  return { probe: probeAppleFm, prepare: prepareAppleFm, run: runAppleFm };
+  return { probe: probeAppleFm, prepare: prepareAppleFm, repairStaleHelper, run: runAppleFm };
 }
 
 export type AppleFmNative = ReturnType<typeof createAppleFmNative>;

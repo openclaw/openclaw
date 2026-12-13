@@ -45,7 +45,9 @@ import {
 import { isTrustedOfficialInstallRecordForCandidate } from "./missing-configured-plugin-install.records.js";
 import { shouldDeferConfiguredPluginInstallRepair } from "./update-phase.js";
 
-export type InstallCandidateRepairReason = "stale-version-bound-runtime";
+export type InstallCandidateRepairReason =
+  | "stale-version-bound-runtime"
+  | "source-checkout-replacement";
 type InstallContext = Awaited<ReturnType<typeof resolveConfiguredPluginInstallContext>>;
 
 export function resolveConfiguredPluginRepairVersions(params: {
@@ -150,6 +152,9 @@ export function resolveRecordedInstallCandidate(params: {
   }
   const recordedSource =
     record?.source === "npm" || record?.source === "clawhub" ? record.source : undefined;
+  const parseSpec = recordedSource === "npm" ? parseRegistryNpmSpec : parseClawHubPluginSpec;
+  const candidateSpec =
+    recordedSource === "npm" ? params.candidate.npmSpec : params.candidate.clawhubSpec;
   const staleRuntimeRepair = params.repairReason === "stale-version-bound-runtime";
   const declaredSource = recordedSource
     ? resolvePluginInstallSources(params.candidate, recordedSource)[0]
@@ -171,12 +176,7 @@ export function resolveRecordedInstallCandidate(params: {
           : expectedIntegrityForUpdate(record.spec, record.integrity),
         trustedSourceLinkedOfficialInstall:
           params.candidate.trustedSourceLinkedOfficialInstall &&
-          (!record.spec ||
-            (recordedSource === "npm"
-              ? parseRegistryNpmSpec(record.spec)?.name ===
-                parseRegistryNpmSpec(params.candidate.npmSpec ?? "")?.name
-              : parseClawHubPluginSpec(record.spec)?.name ===
-                parseClawHubPluginSpec(params.candidate.clawhubSpec ?? "")?.name)),
+          (!record.spec || parseSpec(record.spec)?.name === parseSpec(candidateSpec ?? "")?.name),
       }
     : params.candidate;
 }
@@ -194,6 +194,7 @@ export function resolveConfiguredPluginCandidateRepair(params: {
     | "installedPluginIdsWithStaleVersionBoundRuntimePackages"
     | "installedPluginIdsWithRepairablePackageDiagnostics"
     | "configuredPluginIdsWithStaleDescriptors"
+    | "sourceCheckoutReplacements"
   >;
 }):
   | { shouldReplaceBrokenOfficialInstall: boolean; repairReason?: InstallCandidateRepairReason }
@@ -201,6 +202,12 @@ export function resolveConfiguredPluginCandidateRepair(params: {
   const { candidate, context } = params;
   if (context.bundledPluginsById.has(candidate.pluginId)) {
     return undefined;
+  }
+  if (context.sourceCheckoutReplacements.has(candidate.pluginId)) {
+    return {
+      shouldReplaceBrokenOfficialInstall: false,
+      repairReason: "source-checkout-replacement",
+    };
   }
   const shouldReplaceBrokenOfficialInstall = context.officialReplacementPluginIds.has(
     candidate.pluginId,

@@ -1,51 +1,25 @@
-import { html } from "lit";
-import { styleMap } from "lit/directives/style-map.js";
 import { inferControlUiPublicAssetPath } from "../../../app/public-assets.ts";
 import { getMediaFileExtension } from "../../../lib/media-file-extension.ts";
 // The icon owns its CSS so composer and transcript call sites cannot render it unstyled.
 import "../../../styles/chat/attachments.css";
 
-type AttachmentFileIconFamily =
-  | "unknown"
-  | "pdf"
-  | "document"
-  | "spreadsheet"
-  | "image"
-  | "video"
-  | "audio"
-  | "archive"
-  | "text"
-  | "markdown"
-  | "code"
-  | "javascript"
-  | "json"
-  | "python"
-  | "svg"
-  | "yaml";
-
 export type AttachmentFileVisualMode = "preview-with-favicon" | "large-placeholder";
 
 type CompactFileIcon =
   | "css"
-  | "csv"
   | "docx"
-  | "gif"
   | "html"
-  | "jpg"
   | "js"
   | "json"
   | "md"
-  | "mp3"
   | "mp4"
   | "pdf"
   | "png"
   | "py"
-  | "rtf"
   | "svg"
   | "txt"
   | "wav"
   | "xlsx"
-  | "xml"
   | "yaml"
   | "zip";
 
@@ -60,7 +34,7 @@ type FileIconFamilyDefinition = {
   compactByExtension?: Readonly<Record<string, CompactFileIcon>>;
 };
 
-const FILE_ICON_FAMILIES: readonly FileIconFamilyDefinition[] = [
+const FILE_ICON_FAMILIES = [
   {
     family: "unknown",
     accent: "#929292",
@@ -86,7 +60,6 @@ const FILE_ICON_FAMILIES: readonly FileIconFamilyDefinition[] = [
       "application/vnd.oasis.opendocument.text",
     ],
     compact: "docx",
-    compactByExtension: { rtf: "rtf" },
   },
   {
     family: "spreadsheet",
@@ -99,7 +72,6 @@ const FILE_ICON_FAMILIES: readonly FileIconFamilyDefinition[] = [
       "application/vnd.oasis.opendocument.spreadsheet",
     ],
     compact: "xlsx",
-    compactByExtension: { csv: "csv" },
   },
   {
     family: "image",
@@ -107,7 +79,6 @@ const FILE_ICON_FAMILIES: readonly FileIconFamilyDefinition[] = [
     extensions: ["gif", "jpg", "jpeg", "png", "webp", "avif", "heic"],
     mimeTypes: ["image/gif", "image/jpeg", "image/png", "image/webp", "image/avif", "image/heic"],
     compact: "png",
-    compactByExtension: { gif: "gif", jpg: "jpg", jpeg: "jpg" },
   },
   {
     family: "video",
@@ -130,7 +101,6 @@ const FILE_ICON_FAMILIES: readonly FileIconFamilyDefinition[] = [
       "audio/ogg",
     ],
     compact: "wav",
-    compactByExtension: { mp3: "mp3" },
   },
   {
     family: "archive",
@@ -174,7 +144,7 @@ const FILE_ICON_FAMILIES: readonly FileIconFamilyDefinition[] = [
       "text/x-shellscript",
     ],
     compact: "html",
-    compactByExtension: { css: "css", xml: "xml" },
+    compactByExtension: { css: "css", xml: "svg" },
   },
   {
     family: "javascript",
@@ -218,27 +188,23 @@ const FILE_ICON_FAMILIES: readonly FileIconFamilyDefinition[] = [
   },
 ] as const;
 
-const UNKNOWN_FILE_ICON = FILE_ICON_FAMILIES[0]!;
+type AttachmentFileIconFamily = (typeof FILE_ICON_FAMILIES)[number]["family"];
 
-export type ResolvedAttachmentFileIcon = {
-  family: AttachmentFileIconFamily;
-  accent: string;
-  extensionLabel: string;
-  compact?: CompactFileIcon;
-};
+const UNKNOWN_FILE_ICON = FILE_ICON_FAMILIES[0];
 
-export function resolveAttachmentFileIcon(
-  filename: string,
-  mimeType?: string,
-): ResolvedAttachmentFileIcon {
+export function resolveAttachmentFileIcon(filename: string, mimeType?: string) {
   const extension = getMediaFileExtension(filename);
   const normalizedMimeType = mimeType?.split(";", 1)[0]?.trim().toLowerCase();
-  const definition =
+  const definition: FileIconFamilyDefinition =
     (extension
-      ? FILE_ICON_FAMILIES.find((candidate) => candidate.extensions.includes(extension))
+      ? FILE_ICON_FAMILIES.find((candidate: FileIconFamilyDefinition) =>
+          candidate.extensions.includes(extension),
+        )
       : undefined) ??
     (normalizedMimeType
-      ? FILE_ICON_FAMILIES.find((candidate) => candidate.mimeTypes.includes(normalizedMimeType))
+      ? FILE_ICON_FAMILIES.find((candidate: FileIconFamilyDefinition) =>
+          candidate.mimeTypes.includes(normalizedMimeType),
+        )
       : undefined) ??
     UNKNOWN_FILE_ICON;
   const compact = extension
@@ -262,13 +228,15 @@ function fileIconAssetPath(path: string): string {
   return inferControlUiPublicAssetPath(`file-icons/${path}.svg`);
 }
 
-export function renderAttachmentFileIcon(options: {
+export type AttachmentFileIconOptions = {
   filename: string;
   mimeType?: string;
   mode: AttachmentFileVisualMode;
   unavailable?: boolean;
   loading?: boolean;
-}) {
+};
+
+export function prepareAttachmentFileIcon(options: AttachmentFileIconOptions) {
   const resolved = resolveAttachmentFileIcon(options.filename, options.mimeType);
   const large = options.mode === "large-placeholder";
   const size = large ? "44px" : "20px";
@@ -280,22 +248,16 @@ export function renderAttachmentFileIcon(options: {
           ? `compact/${theme}/${resolved.compact}`
           : `compact/unknown-${theme}`,
     );
-  return html`<span
-    class="chat-attachment-file-icon ${
-      options.unavailable ? "chat-attachment-file-icon--unavailable" : ""
-    } ${options.loading ? "skeleton" : ""}"
-    data-family=${resolved.family}
-    data-mode=${options.mode}
-    aria-hidden="true"
-    style=${styleMap({
+  return {
+    family: resolved.family,
+    large,
+    style: {
       width: size,
       height: size,
       "--chat-file-icon-light": `url("${assetPath("light")}")`,
       "--chat-file-icon-dark": `url("${assetPath("dark")}")`,
       "--chat-file-icon-overlay": `url("${fileIconAssetPath(`overlays/${resolved.family}`)}")`,
       "--chat-file-icon-accent": resolved.accent,
-    })}
-  >
-    ${large ? html`<span class="chat-attachment-file-icon__overlay"></span>` : null}
-  </span>`;
+    },
+  };
 }

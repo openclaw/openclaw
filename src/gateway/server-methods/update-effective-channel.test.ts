@@ -66,7 +66,8 @@ vi.mock("../server-update-sentinel.js", async (importOriginal) => ({
   prepareLatestUpdateRestartSentinel: refreshLatestUpdateRestartSentinelMock,
 }));
 
-vi.mock("./validation.js", () => ({
+vi.mock("./validation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./validation.js")>()),
   assertValidParams: () => true,
 }));
 
@@ -99,10 +100,10 @@ beforeEach(() => {
 describe("update.status effective channel", () => {
   it("reports the lifecycle-owned channel before the startup schedule is ready", async () => {
     getUpdateEffectiveChannelMock.mockResolvedValueOnce("extended-stable");
-    const { updateHandlers } = await import("./update.js");
+    const { updateStatusHandlers } = await import("./update-status.js");
     const respond = vi.fn();
 
-    const handler = updateHandlers["update.status"];
+    const handler = updateStatusHandlers["update.status"];
     if (!handler) {
       throw new Error("update.status handler is unavailable");
     }
@@ -121,9 +122,9 @@ describe("update.status effective channel", () => {
 
   it("prefers the current config channel over the startup schedule", async () => {
     getUpdateScheduleMock.mockReturnValue({ channel: "beta", autoEnabled: true });
-    const { updateHandlers } = await import("./update.js");
+    const { updateStatusHandlers } = await import("./update-status.js");
     const respond = vi.fn();
-    const handler = updateHandlers["update.status"];
+    const handler = updateStatusHandlers["update.status"];
     if (!handler) {
       throw new Error("update.status handler is unavailable");
     }
@@ -142,8 +143,8 @@ describe("update.status effective channel", () => {
   });
 
   it("awaits the current config's checkout refresh before reporting its schedule", async () => {
-    const { updateHandlers } = await import("./update.js");
-    const handler = updateHandlers["update.status"];
+    const { updateStatusHandlers } = await import("./update-status.js");
+    const handler = updateStatusHandlers["update.status"];
     if (!handler) {
       throw new Error("update.status handler is unavailable");
     }
@@ -160,7 +161,7 @@ describe("update.status effective channel", () => {
     const schedule = { channel: "dev" as const, autoEnabled: false };
     try {
       await vi.waitFor(() => expect(refreshGatewayUpdateStatusMock).toHaveBeenCalledOnce());
-      expect(refreshGatewayUpdateStatusMock.mock.calls[0]?.[0]).toBe(config);
+      expect(refreshGatewayUpdateStatusMock.mock.calls[0]?.[0]).toBe(context.getRuntimeConfig);
       expect(getUpdateScheduleMock).not.toHaveBeenCalled();
       expect(respond).not.toHaveBeenCalled();
       getUpdateScheduleMock.mockReturnValue(schedule);
@@ -177,10 +178,10 @@ describe("update.status effective channel", () => {
   it("keeps status available when install identity initialization fails", async () => {
     getUpdateEffectiveChannelMock.mockRejectedValueOnce(new Error("probe failed"));
     const warn = vi.fn();
-    const { updateHandlers } = await import("./update.js");
+    const { updateStatusHandlers } = await import("./update-status.js");
     const respond = vi.fn();
 
-    const handler = updateHandlers["update.status"];
+    const handler = updateStatusHandlers["update.status"];
     if (!handler) {
       throw new Error("update.status handler is unavailable");
     }
@@ -188,6 +189,28 @@ describe("update.status effective channel", () => {
 
     expect(warn).toHaveBeenCalledWith("update.status install identity failed: probe failed");
     expect(respond).toHaveBeenCalledWith(true, { sentinel: null, updateAvailable: null });
+  });
+
+  it("does not report cached status as a successful explicit refresh after a fetch error", async () => {
+    refreshGatewayUpdateStatusMock.mockRejectedValueOnce(new Error("fetch timed out"));
+    const { updateStatusHandlers } = await import("./update-status.js");
+    const respond = vi.fn();
+    const handler = updateStatusHandlers["update.status"];
+    if (!handler) {
+      throw new Error("update.status handler is unavailable");
+    }
+    await handler({
+      params: { refreshCheckout: true },
+      respond,
+      context: {
+        getRuntimeConfig: () => ({ update: { channel: "dev" } }),
+        logGateway: { warn: vi.fn() },
+      },
+    } as never);
+    expect(respond).toHaveBeenCalledWith(false, undefined, {
+      code: "UNAVAILABLE",
+      message: "Could not check the latest update. Try again.",
+    });
   });
 
   it("prepares the latest update sentinel before responding", async () => {
@@ -209,10 +232,10 @@ describe("update.status effective channel", () => {
       stats: { after: { version: "2.0.0" } },
     });
     getUpdateScheduleMock.mockReturnValue({ channel: "beta", autoEnabled: true });
-    const { updateHandlers } = await import("./update.js");
+    const { updateStatusHandlers } = await import("./update-status.js");
     const respond = vi.fn();
 
-    const handler = updateHandlers["update.status"];
+    const handler = updateStatusHandlers["update.status"];
     if (!handler) {
       throw new Error("update.status handler is unavailable");
     }
@@ -239,10 +262,10 @@ describe("update.status effective channel", () => {
       stats: { reason: "restart-health-pending" },
     });
     const warn = vi.fn();
-    const { updateHandlers } = await import("./update.js");
+    const { updateStatusHandlers } = await import("./update-status.js");
     const respond = vi.fn();
 
-    const handler = updateHandlers["update.status"];
+    const handler = updateStatusHandlers["update.status"];
     if (!handler) {
       throw new Error("update.status handler is unavailable");
     }

@@ -12,7 +12,11 @@ import {
   resolveCodexAppServerSpawnEnv,
   resolveCodexAppServerSpawnInvocation,
 } from "./app-server/transport-stdio.js";
-import { resolveCodexDoctorStartOptions } from "./doctor-start-options.js";
+import { findCodexBwrapDenial } from "./bwrap-denial.js";
+import {
+  resolveCodexDoctorStartOptions,
+  type HasLocalCodexDoctorSession,
+} from "./doctor-start-options.js";
 
 export type CodexWorkspaceWriteSandboxProbe =
   | { status: "ok"; command: string }
@@ -30,9 +34,6 @@ const PROBE_ARGS = [
   "true",
 ];
 const PROBE_TIMEOUT_MS = 20_000;
-// Codex rust-v0.158.0, codex-rs/sandboxing/src/bwrap.rs:30-35 (USER_NAMESPACE_FAILURES).
-const BWRAP_DENIAL =
-  /^bwrap: (?:loopback: Failed RTM_NEW(?:ADDR|LINK)|setting up uid map: Permission denied|No permissions to create a new namespace)\b/u;
 
 function renderCommand(argv: string[]): string {
   return argv
@@ -45,6 +46,9 @@ export async function probeCodexWorkspaceWriteSandbox(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   pluginRoot: string;
+  localAgentIds?: readonly string[];
+  sessionAgentIds?: readonly string[];
+  hasLocalSession?: HasLocalCodexDoctorSession;
 }): Promise<CodexWorkspaceWriteSandboxProbe> {
   let command: string | undefined;
   try {
@@ -108,26 +112,23 @@ export async function probeCodexWorkspaceWriteSandbox(params: {
           status: "inconclusive",
           command,
           reason: result.outputLimitExceeded
-            ? "Sandbox probe output exceeded its capture limit."
+            ? "Sandbox check output exceeded its capture limit."
             : result.termination === "timeout"
-              ? `Sandbox probe timed out after ${PROBE_TIMEOUT_MS} ms.`
-              : `Sandbox probe ended with ${result.signal ?? result.termination}.`,
+              ? `Sandbox check timed out after ${PROBE_TIMEOUT_MS} ms.`
+              : `Sandbox check ended with ${result.signal ?? result.termination}.`,
         };
       }
       if (result.code === 0) {
         return { status: "ok", command };
       }
-      const denial = `${result.stdout}\n${result.stderr}`
-        .split(/\r?\n/u)
-        .map((line) => line.trim())
-        .find((line) => BWRAP_DENIAL.test(line));
+      const denial = findCodexBwrapDenial(`${result.stdout}\n${result.stderr}`);
       if (result.code !== null && denial) {
         return { status: "denied", command, denial };
       }
       return {
         status: "inconclusive",
         command,
-        reason: `Sandbox probe exited with ${result.code ?? "no exit code"} without a recognized bwrap denial.`,
+        reason: `Sandbox check exited with ${result.code ?? "no exit code"} without a recognized bwrap denial.`,
       };
     } finally {
       await fs.rm(root, { recursive: true, force: true });

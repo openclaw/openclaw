@@ -1,5 +1,14 @@
 import Foundation
 
+/// Ingress authorization belongs to the app, independently from Gateway device credentials.
+public struct GatewayExternalAuthorizationError: Error, LocalizedError, Sendable {
+    public init() {}
+
+    public var errorDescription: String? {
+        "This gateway requires browser sign-in. Open Gateway settings to continue."
+    }
+}
+
 public struct GatewayConnectionProblem: Equatable, Sendable {
     public enum PresentationText: Equatable, Sendable {
         case localized(String)
@@ -8,6 +17,9 @@ public struct GatewayConnectionProblem: Equatable, Sendable {
     }
 
     public enum Kind: String, Equatable, Sendable {
+        case externalAuthorizationRequired
+        case proxyLoginRequired
+        case proxyAccessRejected
         case gatewayAuthTokenMissing
         case gatewayAuthTokenMismatch
         case gatewayAuthTokenNotConfigured
@@ -202,19 +214,32 @@ public enum GatewayConnectionProblemMapper {
         return false
     }
 
-    public static func shouldPreserve(
-        previousProblem: GatewayConnectionProblem,
-        overDisconnectReason reason: String) -> Bool
-    {
-        let normalized = reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !normalized.isEmpty else { return false }
-        if normalized.contains("cancelled") || normalized.contains("canceled") {
-            return previousProblem.pauseReconnect || previousProblem.requestId != nil
-        }
-        return false
-    }
-
     private static func rawMap(_ error: Error) -> GatewayConnectionProblem? {
+        if error is GatewayExternalAuthorizationError {
+            return GatewayConnectionProblem(
+                kind: .externalAuthorizationRequired,
+                owner: .iphone,
+                title: "Browser sign-in required",
+                message: "Sign in to this gateway in the browser, then continue with OpenClaw pairing.",
+                actionLabel: "Sign in",
+                retryable: true,
+                pauseReconnect: true)
+        }
+        if let proxyError = error as? GatewayProxyLoginError {
+            let needsLogin = proxyError == .loginRequired || proxyError == .loginRejected ||
+                proxyError == .authorizationConflict || proxyError == .accountLocked
+            return GatewayConnectionProblem(
+                kind: proxyError
+                    .retryable ? .reachabilityFailed : (needsLogin ? .proxyLoginRequired : .proxyAccessRejected),
+                owner: proxyError.retryable ? .network : .iphone,
+                title: proxyError
+                    .retryable ? "Gateway unavailable" :
+                    (needsLogin ? "Proxy login required" : "Proxy access rejected"),
+                message: proxyError.localizedDescription,
+                actionLabel: proxyError.retryable ? "Retry" : "Edit proxy login",
+                retryable: proxyError.retryable,
+                pauseReconnect: !proxyError.retryable)
+        }
         if let authError = error as? GatewayConnectAuthError {
             return self.map(authError)
         }
@@ -302,6 +327,14 @@ public enum GatewayConnectionProblemMapper {
                 message: "The gateway rejected the stored device token for this role.",
                 actionLabel: "Repair pairing",
                 actionCommand: self.approvalCommand(requestId: authError.requestId),
+                docsURLString: "https://docs.openclaw.ai/gateway/pairing")
+        case .authDeviceTokenStale, .authDeviceTokenLegacy:
+            AuthProblemDefaults(
+                kind: .deviceTokenMismatch,
+                owner: .both,
+                title: "Pair this device again",
+                message: "Get a new setup code from the Gateway owner, then pair this device again.",
+                actionLabel: "Pair again",
                 docsURLString: "https://docs.openclaw.ai/gateway/pairing")
         case .authScopeMismatch:
             AuthProblemDefaults(

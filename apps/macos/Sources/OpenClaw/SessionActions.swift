@@ -25,15 +25,12 @@ enum SessionActions {
 
     @MainActor
     static func openSessionLogInCode(sessionId: String, storePath: String?) {
-        let candidates: [URL] = {
-            var urls: [URL] = []
-            if let storePath, !storePath.isEmpty {
-                let dir = URL(fileURLWithPath: storePath).deletingLastPathComponent()
-                urls.append(dir.appendingPathComponent("\(sessionId).jsonl"))
-            }
-            urls.append(OpenClawPaths.stateDirURL.appendingPathComponent("sessions/\(sessionId).jsonl"))
-            return urls
-        }()
+        var candidates: [URL] = []
+        if let storePath, !storePath.isEmpty {
+            let dir = URL(fileURLWithPath: storePath).deletingLastPathComponent()
+            candidates.append(dir.appendingPathComponent("\(sessionId).jsonl"))
+        }
+        candidates.append(OpenClawPaths.stateDirURL.appendingPathComponent("sessions/\(sessionId).jsonl"))
 
         let existing = candidates.first(where: { FileManager().fileExists(atPath: $0.path) })
         guard let url = existing else {
@@ -45,13 +42,14 @@ enum SessionActions {
         }
 
         guard AppActivation.shared.requestExternalNavigation() else { return }
-        let proc = Process()
-        proc.launchPath = "/usr/bin/env"
-        proc.arguments = ["code", url.path]
-        if (try? proc.run()) != nil {
+        guard let applicationURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCode")
+        else {
+            AppActivation.shared.revealFiles([url])
             return
         }
-
-        AppActivation.shared.revealFiles([url])
+        AppActivation.shared.open([url], withApplicationAt: applicationURL) { _, error in
+            guard error != nil else { return }
+            Task { @MainActor in AppActivation.shared.revealFiles([url]) }
+        }
     }
 }

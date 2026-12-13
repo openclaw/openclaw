@@ -1,3 +1,4 @@
+import type { AppliedConfigRefresh } from "./applied-refresh.ts";
 import {
   patchConfig,
   type ConfigPatchBuildResult,
@@ -12,8 +13,7 @@ import {
 export function createConfigPatchCoordinator(options: {
   state: RuntimeConfigState;
   dispatch: (task: (onSubmitted: ConfigSubmissionObserver) => Promise<boolean>) => Promise<boolean>;
-  cancelAppliedRefresh: () => void;
-  reconcileAppliedRefresh: () => void;
+  appliedRefresh: AppliedConfigRefresh;
   reconcileDraft: () => void;
   scheduleAutoSave: () => void;
 }) {
@@ -21,12 +21,15 @@ export function createConfigPatchCoordinator(options: {
   // Recovery belongs to the rejected operation, not the unchanged whole-form
   // draft. The write owner clears it when that connection or intent is retired.
   let failedPatch: (() => ConfigPatchBuildResult) | null = null;
-  const queue = (resolveOptions: () => ConfigPatchBuildResult): Promise<boolean> => {
-    options.cancelAppliedRefresh();
+  const queue = (
+    resolveOptions: () => ConfigPatchBuildResult,
+    onFailureReported?: () => void,
+  ): Promise<boolean> => {
+    options.appliedRefresh.cancel();
     return options
       .dispatch(async (onSubmitted) => {
         // A drained autosave can start its own refresh while this patch waits.
-        options.cancelAppliedRefresh();
+        options.appliedRefresh.cancel();
         const client = state.client;
         const epoch = currentConfigConnectionEpoch(state);
         try {
@@ -40,22 +43,28 @@ export function createConfigPatchCoordinator(options: {
           if (!client || !state.configSnapshot || resolved.options.canDispatch?.() === false) {
             return false;
           }
-          const patched = await patchConfig(state, resolved.options, onSubmitted);
+          const outcome = await patchConfig(state, resolved.options, onSubmitted);
+          const patched = outcome === "saved";
           if (isCurrentConfigConnection(state, client, epoch)) {
             failedPatch = patched ? null : resolveOptions;
             if (patched) {
               options.reconcileDraft();
+            } else if (outcome === "reported-failure") {
+              onFailureReported?.();
             }
           }
           return patched;
         } finally {
-          options.reconcileAppliedRefresh();
+          options.appliedRefresh.reconcile();
         }
       })
       .finally(options.scheduleAutoSave);
   };
   return {
     queue,
+    get hasRetry() {
+      return failedPatch !== null;
+    },
     retry: (save: () => Promise<boolean>) => (failedPatch ? queue(failedPatch) : save()),
     clear: () => {
       failedPatch = null;

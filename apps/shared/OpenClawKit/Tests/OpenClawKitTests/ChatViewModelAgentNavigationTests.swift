@@ -5,8 +5,25 @@ import Testing
 private actor AgentNavigationGate {
     private var continuation: CheckedContinuation<Void, Never>?
     private var released = false
+    private var arrivals = 0
+    private var arrivalWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+    func arrive() {
+        self.arrivals += 1
+        let ready = self.arrivalWaiters.filter { $0.count <= self.arrivals }
+        self.arrivalWaiters.removeAll { $0.count <= self.arrivals }
+        for waiter in ready {
+            waiter.continuation.resume()
+        }
+    }
+
+    func waitUntilStarted(count: Int = 1) async {
+        guard self.arrivals < count else { return }
+        await withCheckedContinuation { self.arrivalWaiters.append((count, $0)) }
+    }
 
     func wait() async {
+        self.arrive()
         guard !self.released else { return }
         await withCheckedContinuation { self.continuation = $0 }
     }
@@ -26,6 +43,9 @@ private actor AgentNavigationTransport: OpenClawChatTransport {
     let sendGate: AgentNavigationGate?
     let supportsAgentScopes: Bool
     let firstAbortGate: AgentNavigationGate?
+    let mutationRequestsGate = AgentNavigationGate()
+    let abortRequestsGate = AgentNavigationGate()
+    let catalogUpdatesGate = AgentNavigationGate()
     private(set) var catalogRequests = 0
     private(set) var sentKeys: [String] = []
     private(set) var createdKeys: [String] = []
@@ -77,6 +97,7 @@ private actor AgentNavigationTransport: OpenClawChatTransport {
 
     func recordAbort(_ target: OpenClawChatSessionTarget) async {
         self.abortTargets.append(target)
+        await self.abortRequestsGate.arrive()
         if self.abortTargets.count == 1 { await self.firstAbortGate?.wait() }
     }
 
@@ -89,7 +110,7 @@ private actor AgentNavigationTransport: OpenClawChatTransport {
         return nil
     }
 
-    func recordMutation(_ request: OpenClawChatGatewayRequest) -> Data {
+    func recordMutation(_ request: OpenClawChatGatewayRequest) async -> Data {
         self.mutationRequests.append(request)
         if let owner = request.params["agentId"]?.value as? String,
            let key = request.params["key"]?.value as? String,
@@ -98,6 +119,7 @@ private actor AgentNavigationTransport: OpenClawChatTransport {
         {
             self.sessionsByAgentID[owner]?[index].unread = unread
         }
+        await self.mutationRequestsGate.arrive()
         return Data("{}".utf8)
     }
 
@@ -114,6 +136,7 @@ private actor AgentNavigationTransport: OpenClawChatTransport {
         let result = self.catalogs[min(index, self.catalogs.count - 1)]
         if index == 0 { await self.catalogGate?.wait() }
         try await onUpdate(result.get())
+        await self.catalogUpdatesGate.arrive()
     }
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
@@ -280,23 +303,62 @@ struct ChatViewModelAgentNavigationTests {
         #expect(model.sessionKey == "agent:main:current")
     }
 
-    @Test func `agent management lists another owner without navigating or replacing the draft`() async throws {
-        let rows = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: Data(#"""
-        {"sessions":[{"key":"agent:research:plan","agentId":"research","sessionId":"plan"}]}
-        """#.utf8)).sessions
+    @Test(arguments: [false, true])
+    func `main and scoped management reads preserve pin order without navigating or replacing the draft`(
+        legacy: Bool) async throws
+    {
+        func roster(_ agent: String) -> [OpenClawChatSessionEntry] {
+            let alpha = OpenClawChatSessionEntry(
+                key: "alpha",
+                agentId: agent,
+                updatedAt: 10,
+                sessionId: "\(agent)-a",
+                pinned: true,
+                pinnedAt: legacy ? 9 : nil)
+            let beta = OpenClawChatSessionEntry(
+                key: "beta",
+                agentId: agent,
+                updatedAt: 20,
+                sessionId: "\(agent)-b",
+                pinned: true,
+                pinnedAt: legacy ? 5 : nil)
+            return (legacy ? [beta, alpha] : [alpha, beta]) + [
+                .init(key: "older", agentId: agent, updatedAt: 1), .init(key: "recent", agentId: agent, updatedAt: 100),
+            ]
+        }
         let transport = AgentNavigationTransport(
             catalogs: [.success(self.catalog())],
-            sessionsByAgentID: ["research": rows])
+            sessionsByAgentID: ["main": roster("main"), "research": roster("research")])
         let fixture = AgentNavigationFixture(transport: transport, sessionKey: "agent:main:current")
         defer { fixture.close() }
         let model = fixture.viewModel
+        model.enableSidebarData()
         model.input = "Keep this draft"
-        let result = await model.fetchSessionList(search: nil, archived: false, agentID: "research")
-        #expect(result.map(\.key) == ["agent:research:plan"])
-        #expect(await transport.listedAgentIDs.last == "research")
+        await model.fetchSessions(limit: 50)
+        let expected = ["alpha", "beta", "recent", "older"]
+        #expect(model.sessions.map(\.key) == expected)
+        let owner = try #require(model.sidebarData)
+        let read = owner.beginRead()
+        let result = await model.fetchSessionList(
+            search: nil, archived: false, agentID: "research", preservingPersonalPinOrder: true)
+        let scoped = owner.project(owner.receive(result, read: read))
+        #expect(scoped.map(\.key) == expected)
+        #expect(scoped.first?.sessionId == "research-a")
+        #expect(model.sessions.first?.sessionId == "main-a")
+        model.handleTransportEvent(.sessionsChanged(.init(
+            sessionKey: "beta",
+            agentId: "main",
+            phase: "start",
+            session: .init(key: "beta", agentId: "main", updatedAt: 30, sessionId: "main-b", status: "running"))))
+        #expect(model.sessions.first { $0.key == "beta" }?.status == "running")
+        #expect(model.sessions.map(\.key) == expected)
+        #expect(await transport.listedAgentIDs == ["main", "research"])
         #expect(model.sessionKey == "agent:main:current")
         #expect(model.input == "Keep this draft")
-        _ = await model.fetchSessionList(search: nil, archived: false)
+        let pickerOrder = legacy ? ["alpha", "beta"] : ["beta", "alpha"]
+        #expect(model.sessionChoices.filter(\.isPinned).map(\.key) == pickerOrder)
+        let ordinary = await model.fetchSessionList(search: nil, archived: false)
+        #expect(ordinary.filter(\.isPinned).map(\.key) == pickerOrder)
         #expect(await transport.listedAgentIDs.last == "main")
     }
 
@@ -334,7 +396,8 @@ struct ChatViewModelAgentNavigationTests {
         await vm.bootstrapTask?.value
         #expect(await transport.mutationRequests.count == 1)
         vm.setSessionUnread(key: "global", unread: true, agentID: "research")
-        try await waitUntil("Research manual unread mark accepted") { await transport.mutationRequests.count == 2 }
+        await transport.mutationRequestsGate.waitUntilStarted(count: 2)
+        #expect(await transport.mutationRequests.count == 2)
         vm.refresh()
         await vm.bootstrapTask?.value
         #expect(await transport.mutationRequests.count == 2)
@@ -386,7 +449,7 @@ struct ChatViewModelAgentNavigationTests {
 
     @Test(arguments: ["per-sender|inbox|main", "global|inbox|main"])
     func `bare global selection preserves its owner and distinct drafts after default changes`(
-        contract: String) async throws
+        contract: String) async
     {
         let transport = AgentNavigationTransport(catalogs: [.success(self.catalog(contract: contract))])
         let fixture = AgentNavigationFixture(transport: transport, routingContract: contract)
@@ -401,9 +464,9 @@ struct ChatViewModelAgentNavigationTests {
         #expect(vm.selectedAgentID == "research")
         #expect(vm.currentSessionTarget == research)
         vm.input = "Send to Research"
-        vm.send()
-        try await waitUntil("research send") { await transport.sentTargets == [research] }
-        try await waitUntil("research send settles") { await MainActor.run { !vm.isSending } }
+        await vm.send()?.value
+        #expect(await transport.sentTargets == [research])
+        #expect(!vm.isSending)
         vm.input = "research draft"
 
         vm.switchSession(to: "global", agentID: "main")
@@ -474,7 +537,7 @@ struct ChatViewModelAgentNavigationTests {
         #expect(vm.input == "Ordinary global draft")
     }
 
-    @Test func `an abort keeps its captured global owner across navigation between runs`() async throws {
+    @Test func `an abort keeps its captured global owner across navigation between runs`() async {
         let gate = AgentNavigationGate()
         let transport = AgentNavigationTransport(catalogs: [.success(self.catalog())], firstAbortGate: gate)
         let fixture = AgentNavigationFixture(transport: transport)
@@ -484,10 +547,12 @@ struct ChatViewModelAgentNavigationTests {
         await vm.bootstrapTask?.value
         vm.pendingRuns = ["run-one", "run-two"]
         vm.abort()
-        try await waitUntil("first abort begins") { await transport.abortTargets.count == 1 }
+        await gate.waitUntilStarted()
+        #expect(await transport.abortTargets.count == 1)
         vm.switchSession(to: "global", agentID: "main")
         await gate.release()
-        try await waitUntil("both requested runs aborted") { await transport.abortTargets.count == 2 }
+        await transport.abortRequestsGate.waitUntilStarted(count: 2)
+        #expect(await transport.abortTargets.count == 2)
         #expect(await transport.abortTargets.allSatisfy {
             $0 == OpenClawChatSessionTarget(sessionKey: "global", agentID: "research")
         })
@@ -504,15 +569,16 @@ struct ChatViewModelAgentNavigationTests {
         await vm.setSessionColor(key: "global", color: "blue", agentID: "research")
         try await vm.setSessionGroup(key: "global", group: "Work", agentID: "research")
         vm.deleteSession("global", agentID: "research")
-        try await waitUntil("all row mutations dispatched") { await transport.mutationRequests.count == 6 }
+        await transport.mutationRequestsGate.waitUntilStarted(count: 6)
         let requests = await transport.mutationRequests
+        #expect(requests.count == 6)
         #expect(requests.allSatisfy { $0.params["key"]?.value as? String == "global" })
         #expect(requests.allSatisfy { $0.params["agentId"]?.value as? String == "research" })
         #expect(vm.selectedAgentID == "main")
     }
 
     @Test(arguments: ["per-agent|inbox|main", "global|inbox|main"])
-    func `agent selection reopens its main and keeps sends and new chats on that agent`(contract: String) async throws {
+    func `agent selection reopens its main and keeps sends and new chats on that agent`(contract: String) async {
         let transport = AgentNavigationTransport(catalogs: [.success(self.catalog(contract: contract))])
         let fixture = AgentNavigationFixture(transport: transport, routingContract: contract)
         defer { fixture.close() }
@@ -536,9 +602,9 @@ struct ChatViewModelAgentNavigationTests {
         vm.syncActiveAgentId("replacement-default")
         #expect(vm.selectedAgentID == "research")
         vm.input = "Hello Research"
-        vm.send()
-        try await waitUntil("send reaches selected agent") { await transport.sentKeys == [selectedKey] }
-        try await waitUntil("send settles") { await MainActor.run { !vm.isSending } }
+        await vm.send()?.value
+        #expect(await transport.sentKeys == [selectedKey])
+        #expect(!vm.isSending)
 
         #expect(await vm.startNewSession())
         #expect(await transport.createdKeys.count == 1)
@@ -566,7 +632,7 @@ struct ChatViewModelAgentNavigationTests {
     }
 
     @Test(arguments: ["per-agent|inbox|main", "global|inbox|main"])
-    func `deleting a selected agent thread returns to that agents primary conversation`(contract: String) async throws {
+    func `deleting a selected agent thread returns to that agents primary conversation`(contract: String) async {
         let transport = AgentNavigationTransport(catalogs: [.success(self.catalog(contract: contract))])
         let fixture = AgentNavigationFixture(
             transport: transport,
@@ -578,9 +644,8 @@ struct ChatViewModelAgentNavigationTests {
 
         vm.deleteSession("agent:research:topic")
 
-        try await waitUntil("selected agent primary opens") {
-            await MainActor.run { vm.sessionKey == "agent:research:\(mainKey)" }
-        }
+        await waitForObservedState { vm.sessionKey == "agent:research:\(mainKey)" }
+        #expect(vm.sessionKey == "agent:research:\(mainKey)")
         #expect(vm.selectedAgentID == "research")
     }
 
@@ -592,12 +657,14 @@ struct ChatViewModelAgentNavigationTests {
         let vm = fixture.viewModel
         await vm.refreshAgents()
         vm.input = "Send once"
-        vm.send()
-        try await waitUntil("alias send starts") { await transport.sentKeys == ["main"] }
+        let send = try #require(vm.send())
+        await sendGate.waitUntilStarted()
+        #expect(await transport.sentKeys == ["main"])
         vm.switchAgent(to: "research")
         vm.syncActiveAgentId("replacement-default")
         await sendGate.release()
-        try await waitUntil("alias send settles") { await MainActor.run { !vm.isSending } }
+        await send.value
+        #expect(!vm.isSending)
         vm.switchAgent(to: "main")
         #expect(vm.input.isEmpty)
         #expect(vm.recallPreviousInput(caretOnFirstLine: true))
@@ -619,7 +686,7 @@ struct ChatViewModelAgentNavigationTests {
     }
 
     @Test(arguments: [false, true])
-    func `reconnect discards a previous route catalog response`(replacement: Bool) async throws {
+    func `reconnect discards a previous route catalog response`(replacement: Bool) async {
         let gate = AgentNavigationGate()
         let updated = OpenClawChatAgentsListResponse(defaultId: "new", agents: [.init(id: "new")])
         let transport = AgentNavigationTransport(
@@ -629,16 +696,16 @@ struct ChatViewModelAgentNavigationTests {
         defer { fixture.close() }
         let vm = fixture.viewModel
         let first = Task { await vm.refreshAgents() }
-        try await waitUntil("first catalog starts") { await transport.catalogRequests == 1 }
+        await gate.waitUntilStarted()
+        #expect(await transport.catalogRequests == 1)
         if replacement {
             vm.handleTransportEvent(.routeChanged)
         } else {
             vm.handleTransportEvent(.health(ok: false))
             vm.handleTransportEvent(.health(ok: true))
         }
-        try await waitUntil("replacement catalog arrives") {
-            await MainActor.run { vm.agentChoices.map(\.id) == ["new"] }
-        }
+        await transport.catalogUpdatesGate.waitUntilStarted()
+        #expect(vm.agentChoices.map(\.id) == ["new"])
         await gate.release()
         await first.value
         #expect(vm.agentChoices.map(\.id) == ["new"])

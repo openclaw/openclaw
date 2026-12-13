@@ -1,5 +1,7 @@
-import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import {
+  asFiniteNumber,
+  floorPositiveFiniteNumber,
+} from "@openclaw/normalization-core/number-coercion";
 import type { ThinkLevel, ThinkingCatalogEntry } from "../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
@@ -9,20 +11,12 @@ import {
   type ActiveProcessSessionReference,
 } from "../bash-process-references.js";
 import { resolveContextWindowInfo } from "../context-window-guard.js";
-import { DEFAULT_CONTEXT_TOKENS, DEFAULT_PROVIDER } from "../defaults.js";
-import { splitTrailingAuthProfile } from "../model-ref-profile.js";
-import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
-import {
-  buildModelAliasIndex,
-  inferUniqueProviderFromConfiguredModels,
-  listModelAliasCandidates,
-} from "../model-selection-shared.js";
-import { resolveSelectedOpenAIRuntimeProvider } from "../openai-routing.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
+import { readModelServingContextWindow } from "../model-serving-context.js";
 import { agentRuntimeAuthPlanMatchesTarget } from "../runtime-plan/prepare-auth.js";
 import type { AgentRuntimePlan } from "../runtime-plan/types.js";
 import { resolveCandidateThinkingLevel } from "../thinking-runtime.js";
 import type { CompactEmbeddedAgentSessionParams } from "./compact.types.js";
-import { normalizeContextTokenBudget } from "./utils.js";
 
 type NullableCompactionContextKey =
   | "sessionKey"
@@ -40,7 +34,13 @@ type NullableCompactionContextKey =
 
 type EmbeddedCompactionRuntimeContextParams = Omit<
   Partial<CompactEmbeddedAgentSessionParams>,
-  NullableCompactionContextKey | "workspaceDir" | "model"
+  | NullableCompactionContextKey
+  | "workspaceDir"
+  | "model"
+  | "senderName"
+  | "senderUsername"
+  | "senderE164"
+  | "trigger"
 > & {
   [Key in NullableCompactionContextKey]?: CompactEmbeddedAgentSessionParams[Key] | null;
 } & {
@@ -50,131 +50,48 @@ type EmbeddedCompactionRuntimeContextParams = Omit<
   activeProcessSessions?: ActiveProcessSessionReference[];
 };
 
-/** Resolve the configured compaction override against the actual model/runtime candidate. */
+/** Resolve the provider's compaction thinking default against the concrete model candidate. */
 export function resolveEmbeddedCompactionThinkingLevel(params: {
   config?: OpenClawConfig;
   provider: string;
   modelId: string;
-  inheritedLevel?: ThinkLevel;
   compactionThinkingDefault?: ProviderRuntimeModel["compactionThinkingDefault"];
   catalog?: ThinkingCatalogEntry[];
   agentId?: string;
   sessionKey?: string;
   agentRuntime?: string | null;
 }): ThinkLevel {
-  const configuredLevel = params.config?.agents?.defaults?.compaction?.thinkingLevel;
-  const requestedLevel =
-    configuredLevel === "inherit"
-      ? params.inheritedLevel
-      : (configuredLevel ?? params.compactionThinkingDefault ?? "low");
-  if (!requestedLevel) {
-    return "off";
-  }
-  // A compaction model override or fallback can change the supported level set.
-  // Revalidate the immutable request for every concrete candidate instead of
-  // carrying a level clamped for an earlier model into a later attempt.
+  // A fallback candidate can change the supported level set; revalidate per candidate.
   return (
     resolveCandidateThinkingLevel({
+      ...params,
       cfg: params.config,
-      provider: params.provider,
-      modelId: params.modelId,
-      level: requestedLevel,
-      catalog: params.catalog,
-      agentId: params.agentId,
-      sessionKey: params.sessionKey,
-      agentRuntime: params.agentRuntime,
+      level: params.compactionThinkingDefault ?? "low",
     }) ?? "off"
   );
 }
 
-/**
- * Resolve the effective compaction target from config, falling back to the
- * caller-supplied provider/model and optionally applying runtime defaults.
- */
+/** Compaction runs on the session's own provider/model, falling back to the caller's defaults. */
 export function resolveEmbeddedCompactionTarget(params: {
-  config?: OpenClawConfig;
   provider?: string | null;
   modelId?: string | null;
   authProfileId?: string | null;
   harnessRuntime?: string | null;
-  modelSelectionLocked?: boolean;
   defaultProvider?: string;
   defaultModel?: string;
-  allowPluginNormalization?: boolean;
-  manifestPlugins?: ModelManifestNormalizationContext["manifestPlugins"];
 }): {
   provider: string | undefined;
-  runtimeProvider?: string;
-  contextProvider?: string;
   nativeHarnessCompaction?: boolean;
   model: string | undefined;
   authProfileId: string | undefined;
 } {
   const provider = params.provider?.trim() || params.defaultProvider;
-  const model = params.modelId?.trim() || params.defaultModel;
-  // A locked session's creating model owns every transcript read, including
-  // summaries. Compaction-specific model overrides would cross that boundary.
-  const override = params.modelSelectionLocked
-    ? undefined
-    : params.config?.agents?.defaults?.compaction?.model?.trim();
-  const assembleTarget = (targetProvider: string | undefined, targetModel: string | undefined) => {
-    // A provider switch cannot inherit credentials selected for the session's
-    // original provider; all target paths share that boundary.
-    const authProfileId =
-      targetProvider !== provider ? undefined : (params.authProfileId ?? undefined);
-    return {
-      provider: targetProvider,
-      ...resolveCompactionTargetRuntime(targetProvider, params.harnessRuntime),
-      model: targetModel,
-      authProfileId,
-    };
+  return {
+    provider,
+    ...resolveCompactionTargetRuntime(provider, params.harnessRuntime),
+    model: params.modelId?.trim() || params.defaultModel,
+    authProfileId: params.authProfileId ?? undefined,
   };
-  if (!override) {
-    return assembleTarget(provider, model);
-  }
-  const slashIdx = override.indexOf("/");
-  if (slashIdx > 0) {
-    const overrideProvider = override.slice(0, slashIdx).trim();
-    const overrideModel = override.slice(slashIdx + 1).trim() || params.defaultModel;
-    return assembleTarget(overrideProvider, overrideModel);
-  }
-  const config = params.config ?? {};
-  const currentProvider = provider?.trim();
-  if (
-    currentProvider &&
-    hasBareConfiguredModelForProvider({
-      cfg: config,
-      provider: currentProvider,
-      model: override,
-    })
-  ) {
-    return assembleTarget(currentProvider, override);
-  }
-  const inferredLiteralProvider = inferUniqueProviderFromConfiguredModels({
-    cfg: config,
-    model: override,
-    allowManifestNormalization: false,
-  });
-  if (inferredLiteralProvider) {
-    return assembleTarget(inferredLiteralProvider, override);
-  }
-  const defaultProvider = provider || DEFAULT_PROVIDER;
-  const aliasKey = normalizeLowercaseStringOrEmpty(splitTrailingAuthProfile(override).model);
-  // Unrelated aliases must not cold-load provider runtime for a literal override.
-  const alias = listModelAliasCandidates(config).some(
-    ({ alias: candidate }) => normalizeLowercaseStringOrEmpty(candidate) === aliasKey,
-  )
-    ? buildModelAliasIndex({
-        cfg: config,
-        defaultProvider,
-        allowPluginNormalization: params.allowPluginNormalization,
-        manifestPlugins: params.manifestPlugins,
-      }).byAlias.get(aliasKey)
-    : undefined;
-  if (alias) {
-    return assembleTarget(alias.ref.provider, alias.ref.model);
-  }
-  return assembleTarget(provider, override);
 }
 
 /** Binds harness ownership without repeating model or alias selection. */
@@ -188,48 +105,8 @@ export function resolveCompactionTargetRuntime(
   const selectedHarnessRuntime = normalizeOptionalAgentRuntimeId(harnessRuntime);
   // Provider defaults choose new runs; they cannot move an existing transcript.
   const useNativeHarnessRuntime =
-    selectedHarnessRuntime !== undefined &&
-    selectedHarnessRuntime !== "openclaw" &&
-    !isDefaultAgentRuntimeId(selectedHarnessRuntime);
-  const runtimeProvider = resolveSelectedOpenAIRuntimeProvider({ provider });
-  const routedRuntimeProvider = runtimeProvider === provider ? undefined : runtimeProvider;
-  return {
-    runtimeProvider: routedRuntimeProvider,
-    contextProvider: useNativeHarnessRuntime ? routedRuntimeProvider : undefined,
-    ...(useNativeHarnessRuntime ? { nativeHarnessCompaction: true } : {}),
-  };
-}
-
-function hasBareConfiguredModelForProvider(params: {
-  cfg: OpenClawConfig;
-  provider: string;
-  model: string;
-}): boolean {
-  const providerKey = normalizeLowercaseStringOrEmpty(params.provider);
-  const modelKey = normalizeLowercaseStringOrEmpty(params.model);
-  if (!providerKey || !modelKey || params.model.includes("/")) {
-    return false;
-  }
-  for (const rawRef of Object.keys(params.cfg.agents?.defaults?.models ?? {})) {
-    const slashIdx = rawRef.indexOf("/");
-    if (slashIdx <= 0 || rawRef.endsWith("/*")) {
-      continue;
-    }
-    const rawProvider = rawRef.slice(0, slashIdx);
-    const rawModel = rawRef.slice(slashIdx + 1);
-    if (
-      normalizeLowercaseStringOrEmpty(rawProvider) === providerKey &&
-      normalizeLowercaseStringOrEmpty(rawModel) === modelKey
-    ) {
-      return true;
-    }
-  }
-  const configuredProvider = Object.entries(params.cfg.models?.providers ?? {}).find(
-    ([key]) => normalizeLowercaseStringOrEmpty(key) === providerKey,
-  )?.[1];
-  return (configuredProvider?.models ?? []).some(
-    (entry) => normalizeLowercaseStringOrEmpty(entry?.id ?? "") === modelKey,
-  );
+    selectedHarnessRuntime !== "openclaw" && !isDefaultAgentRuntimeId(selectedHarnessRuntime);
+  return useNativeHarnessRuntime ? { nativeHarnessCompaction: true } : {};
 }
 
 /** Resolves the concrete harness already bound to this exact compaction target. */
@@ -272,19 +149,22 @@ export function resolveCompactionContextTokenBudget(params: {
 }) {
   // Caller budgets stay bounded by the selected model ceiling.
   const resolvedBudget =
-    normalizeContextTokenBudget(
+    floorPositiveFiniteNumber(
       resolveContextWindowInfo({
         cfg: params.config,
         provider: params.provider,
         modelId: params.modelId,
         modelContextTokens: asFiniteNumber(params.model?.contextTokens),
+        modelServingContextWindow: params.model
+          ? readModelServingContextWindow(params.model)
+          : undefined,
         modelContextWindow: params.model?.contextWindow,
         defaultTokens: DEFAULT_CONTEXT_TOKENS,
       }).tokens,
     ) ?? DEFAULT_CONTEXT_TOKENS;
   return Math.min(
-    normalizeContextTokenBudget(params.requestedTokenBudget) ??
-      normalizeContextTokenBudget(params.fallbackTokenBudget) ??
+    floorPositiveFiniteNumber(params.requestedTokenBudget) ??
+      floorPositiveFiniteNumber(params.fallbackTokenBudget) ??
       resolvedBudget,
     resolvedBudget,
   );
@@ -292,15 +172,11 @@ export function resolveCompactionContextTokenBudget(params: {
 
 export function buildEmbeddedCompactionRuntimeContext(
   params: EmbeddedCompactionRuntimeContextParams,
+  profile: "full" | "after-turn" | "recovery" = "full",
 ) {
-  const resolved = resolveEmbeddedCompactionTarget({
-    config: params.config,
-    provider: params.provider,
-    modelId: params.modelId,
-    authProfileId: params.authProfileId,
-    harnessRuntime: params.harnessRuntime,
-    modelSelectionLocked: params.modelSelectionLocked,
-  });
+  // After-turn maintenance and overflow recovery forward narrower run context.
+  const afterTurn = profile === "after-turn";
+  const resolved = resolveEmbeddedCompactionTarget(params);
   const agentHarnessId = params.harnessRuntime?.trim() || undefined;
   const runtimeAuthPlan =
     params.runtimeAuthPlan &&
@@ -324,11 +200,11 @@ export function buildEmbeddedCompactionRuntimeContext(
     sandboxAgentId: params.sandboxAgentId,
     messageChannel: params.messageChannel ?? undefined,
     messageProvider: params.messageProvider ?? undefined,
-    clientCaps: params.clientCaps,
-    pinnedWidgetAuthoring: params.pinnedWidgetAuthoring,
-    chatType: params.chatType ?? undefined,
+    clientCaps: afterTurn ? undefined : params.clientCaps,
+    pinnedWidgetAuthoring: afterTurn ? undefined : params.pinnedWidgetAuthoring,
+    chatType: afterTurn ? undefined : (params.chatType ?? undefined),
     agentAccountId: params.agentAccountId ?? undefined,
-    conversationRoutePeerId: params.conversationRoutePeerId,
+    conversationRoutePeerId: afterTurn ? undefined : params.conversationRoutePeerId,
     currentChannelId: params.currentChannelId ?? undefined,
     currentThreadTs: params.currentThreadTs ?? undefined,
     currentMessageId: params.currentMessageId ?? undefined,
@@ -338,29 +214,28 @@ export function buildEmbeddedCompactionRuntimeContext(
     agentHarnessId,
     modelSelectionLocked: params.modelSelectionLocked,
     workspaceDir: params.workspaceDir,
-    bootstrapWorkspaceDir: params.bootstrapWorkspaceDir,
-    cwd: params.cwd ?? undefined,
-    permissionMode: params.permissionMode,
-    sessionRoot: params.sessionRoot,
-    requireWorkspaceOnly: params.requireWorkspaceOnly,
-    requireWritableSandbox: params.requireWritableSandbox,
+    bootstrapWorkspaceDir: afterTurn ? undefined : params.bootstrapWorkspaceDir,
+    cwd: profile === "recovery" ? undefined : (params.cwd ?? undefined),
+    permissionMode: afterTurn ? undefined : params.permissionMode,
+    sessionRoot: afterTurn ? undefined : params.sessionRoot,
+    requireWorkspaceOnly: afterTurn ? undefined : params.requireWorkspaceOnly,
     agentDir: params.agentDir,
     config: params.config,
-    toolOverrides: params.toolOverrides,
+    toolOverrides: afterTurn ? undefined : params.toolOverrides,
     toolsAllow: params.toolsAllow,
     skillsSnapshot: params.skillsSnapshot,
-    senderIsOwner: params.senderIsOwner,
+    senderIsOwner: profile === "full" ? params.senderIsOwner : undefined,
     senderId: params.senderId ?? undefined,
     provider: resolved.provider,
-    runtimeProvider: resolved.runtimeProvider,
     model: resolved.model,
-    modelFallbacksOverride: params.modelFallbacksOverride,
+    modelCallUrgency: params.modelCallUrgency,
+    modelFallbacksOverride: afterTurn ? undefined : params.modelFallbacksOverride,
     thinkLevel: params.thinkLevel,
     reasoningLevel: params.reasoningLevel,
-    execOverrides: params.execOverrides,
+    execOverrides: afterTurn ? undefined : params.execOverrides,
     bashElevated: params.bashElevated,
     extraSystemPrompt: params.extraSystemPrompt,
-    sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+    sourceReplyDeliveryMode: afterTurn ? undefined : params.sourceReplyDeliveryMode,
     ownerNumbers: params.ownerNumbers,
     ...(activeProcessSessions.length > 0 ? { activeProcessSessions } : {}),
   };

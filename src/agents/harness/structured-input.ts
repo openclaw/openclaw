@@ -99,7 +99,7 @@ export function compileStructuredInputForm(params: {
   const intro = readStructuredInputText(
     params.message ?? params.fallbackMessage,
     richDisplay ? STRUCTURED_INPUT_MAX_TEXT_CHARS : MAX_MESSAGE_TEXT,
-    richDisplay,
+    richDisplay ? "rich-form" : "plain-form",
   );
   if (!intro) {
     return unsupported(
@@ -107,7 +107,7 @@ export function compileStructuredInputForm(params: {
     );
   }
 
-  const metadata = new Map<string, FieldMetadata>();
+  const validatedFields: Array<[string, StructuredInputRecord, FieldMetadata]> = [];
   const otherFields = new Map<string, { fieldId: string; secret: boolean }>();
   for (const [fieldId, rawSchema] of propertyEntries) {
     if (!validFieldName(fieldId) || !isStructuredInputRecord(rawSchema)) {
@@ -117,7 +117,7 @@ export function compileStructuredInputForm(params: {
     if (typeof fieldMetadata === "string") {
       return unsupported(`${protocol} form field ${quote(fieldId)} ${fieldMetadata}`);
     }
-    metadata.set(fieldId, fieldMetadata);
+    validatedFields.push([fieldId, rawSchema, fieldMetadata]);
     if (fieldMetadata.otherAnswer) {
       const target = fieldMetadata.otherQuestionId;
       if (!target || otherFields.has(target)) {
@@ -134,13 +134,9 @@ export function compileStructuredInputForm(params: {
 
   const usedQuestionIds = new Set<string>();
   const fields: StructuredInputField[] = [];
-  for (const [fieldId, rawSchema] of propertyEntries) {
-    const fieldMetadata = metadata.get(fieldId)!;
+  for (const [fieldId, fieldSchema, fieldMetadata] of validatedFields) {
     if (fieldMetadata.otherAnswer) {
       continue;
-    }
-    if (!isStructuredInputRecord(rawSchema)) {
-      return unsupported(`${protocol} form field ${quote(fieldId)} has an invalid schema.`);
     }
     const other = otherFields.get(fieldId);
     const field = compileStructuredInputField(
@@ -151,7 +147,7 @@ export function compileStructuredInputForm(params: {
         secret: fieldMetadata.secret || other?.secret === true,
         otherFieldId: other?.fieldId,
       },
-      rawSchema,
+      fieldSchema,
       options,
     );
     if (typeof field === "string") {
@@ -162,7 +158,15 @@ export function compileStructuredInputForm(params: {
   if (fields.length === 0 && propertyEntries.length > 0) {
     return unsupported(`OpenClaw cannot show a ${protocol} form containing only synthetic fields.`);
   }
-  return { kind: "ready", plan: { kind: "form", intro, fields } };
+  return {
+    kind: "ready",
+    plan: {
+      kind: "form",
+      intro,
+      message: params.message === undefined ? undefined : intro,
+      fields,
+    },
+  };
 }
 
 /** Keeps browser navigation separate from confirmation that the external step is complete. */

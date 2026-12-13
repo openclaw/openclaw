@@ -1,3 +1,4 @@
+import { normalizeOpenRouterModelFamilyId } from "openclaw/plugin-sdk/model-ref-parse";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const OPENROUTER_MISTRAL_MODEL_PREFIXES = [
@@ -20,12 +21,13 @@ const OPENROUTER_SHORT_TO_API_MODEL_ID = new Map([
   ["deepseek-v4-pro", "deepseek/deepseek-v4-pro"],
 ]);
 
-export function normalizeOpenRouterModelFamilyId(modelId: unknown): string | undefined {
-  if (typeof modelId !== "string") {
-    return undefined;
-  }
-  const normalized = normalizeLowercaseStringOrEmpty(modelId);
-  return normalized.replace(/^openrouter\//, "").replace(/^~/, "");
+const OPENROUTER_ROUTING_SUFFIXES = new Set(["nitro", "floor", "exacto", "online"]);
+
+// Routing suffixes select endpoints per request and never have catalog rows.
+// Catalog variants such as `:free` or `:thinking` are distinct rows and stay.
+export function stripOpenRouterRoutingSuffixes(modelId: string): string {
+  const [slug, ...suffixes] = modelId.split(":");
+  return [slug, ...suffixes.filter((suffix) => !OPENROUTER_ROUTING_SUFFIXES.has(suffix))].join(":");
 }
 
 export function normalizeOpenRouterApiModelId(modelId: unknown): string | undefined {
@@ -54,7 +56,8 @@ export function isOpenRouterMistralModelId(modelId: unknown): boolean {
 }
 
 export function isOpenRouterDeepSeekV4ModelId(modelId: unknown): boolean {
-  return /^deepseek\/deepseek-v4-(?:flash|pro)(?:-\d{4,8})?(?::[^/]*)?$/.test(
+  // Point releases (v4.1, ...) share the V4 reasoning-replay contract.
+  return /^deepseek\/deepseek-v4(?:\.\d+)?-(?:flash|pro)(?:-\d{4,8})?(?::[^/]*)?$/.test(
     normalizeOpenRouterModelFamilyId(modelId) ?? "",
   );
 }

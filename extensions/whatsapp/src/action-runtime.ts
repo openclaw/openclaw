@@ -6,6 +6,7 @@ import {
   readStringParam,
 } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { asBoolean } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveAuthorizedWhatsAppOutboundTarget } from "./action-runtime-target-auth.js";
 import { resolveWhatsAppReactionLevel } from "./reaction-level.js";
 import { sendReactionWhatsApp } from "./send.js";
@@ -30,7 +31,7 @@ export async function handleWhatsAppAction(
     }
     const reactionLevelInfo = resolveWhatsAppReactionLevel({
       cfg,
-      accountId: accountId ?? undefined,
+      accountId,
     });
     if (!reactionLevelInfo.agentReactionsEnabled) {
       throw new Error(
@@ -44,8 +45,6 @@ export async function handleWhatsAppAction(
       removeErrorMessage: "Emoji is required to remove a WhatsApp reaction.",
     });
     const participant = readStringParam(params, "participant");
-    const fromMeRaw = params.fromMe;
-    const fromMe = typeof fromMeRaw === "boolean" ? fromMeRaw : undefined;
 
     // Resolve account + allowFrom via shared account logic so auth and routing stay aligned.
     const resolved = whatsAppActionRuntime.resolveAuthorizedWhatsAppOutboundTarget({
@@ -58,8 +57,8 @@ export async function handleWhatsAppAction(
     const resolvedEmoji = remove ? "" : emoji;
     await whatsAppActionRuntime.sendReactionWhatsApp(resolved.to, messageId, resolvedEmoji, {
       verbose: false,
-      fromMe,
-      participant: participant ?? undefined,
+      fromMe: asBoolean(params.fromMe),
+      participant,
       accountId: resolved.accountId,
       cfg,
     });

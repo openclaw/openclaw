@@ -1,7 +1,14 @@
 import type { Chat, Message, RichBlock, RichBlockCaption, RichText } from "grammy/types";
-import type {
-  ChannelInboundMediaInput,
-  NormalizedLocation,
+import {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  replaceChannelCommandSource,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
+  type CommandSourceRange,
+  type ChannelInboundMediaInput,
+  formatLocationText,
+  type NormalizedLocation,
 } from "openclaw/plugin-sdk/channel-inbound";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -11,13 +18,14 @@ import { renderTelegramTextEntities } from "./inbound-text-entities.js";
 
 type TelegramMediaMessage = Pick<
   Message,
-  "photo" | "video" | "video_note" | "audio" | "voice" | "document" | "sticker"
+  "photo" | "video" | "video_note" | "animation" | "audio" | "voice" | "document" | "sticker"
 >;
 
 type TelegramMediaFileRef =
   | NonNullable<Message["photo"]>[number]
   | NonNullable<Message["video"]>
   | NonNullable<Message["video_note"]>
+  | NonNullable<Message["animation"]>
   | NonNullable<Message["audio"]>
   | NonNullable<Message["voice"]>
   | NonNullable<Message["document"]>
@@ -43,23 +51,17 @@ export function resolveTelegramPrimaryMedia(
   if (!msg) {
     return undefined;
   }
-  const photo = msg.photo?.[msg.photo.length - 1];
-  if (photo) {
-    return { kind: "image", fileRef: photo };
-  }
-  const video = msg.video ?? msg.video_note;
-  if (video) {
-    return { kind: "video", fileRef: video };
-  }
-  const audio = msg.audio ?? msg.voice;
-  if (audio) {
-    return { kind: "audio", fileRef: audio };
-  }
-  if (msg.document) {
-    return { kind: "document", fileRef: msg.document };
-  }
-  if (msg.sticker) {
-    return { kind: "sticker", fileRef: msg.sticker };
+  const candidates: Array<[TelegramMediaKind, TelegramMediaFileRef | undefined]> = [
+    ["image", msg.photo?.[msg.photo.length - 1]],
+    ["video", msg.video ?? msg.video_note ?? msg.animation],
+    ["audio", msg.audio ?? msg.voice],
+    ["document", msg.document],
+    ["sticker", msg.sticker],
+  ];
+  for (const [kind, fileRef] of candidates) {
+    if (fileRef) {
+      return { kind, fileRef };
+    }
   }
   return undefined;
 }
@@ -67,23 +69,12 @@ export function resolveTelegramPrimaryMedia(
 export function buildSenderLabel(msg: Message, senderId?: number | string) {
   const name = buildSenderName(msg);
   const username = msg.from?.username ? `@${msg.from.username}` : undefined;
-  let label = name;
-  if (name && username) {
-    label = `${name} (${username})`;
-  } else if (!name && username) {
-    label = username;
-  }
+  const label = name && username ? `${name} (${username})` : name || username;
   const normalizedSenderId =
     senderId != null ? normalizeOptionalString(String(senderId)) : undefined;
   const fallbackId = normalizedSenderId ?? (msg.from?.id != null ? String(msg.from.id) : undefined);
   const idPart = fallbackId ? `id:${fallbackId}` : undefined;
-  if (label && idPart) {
-    return `${label} ${idPart}`;
-  }
-  if (label) {
-    return label;
-  }
-  return idPart ?? "id:unknown";
+  return [label, idPart].filter(Boolean).join(" ") || "id:unknown";
 }
 
 export type TelegramTextEntity = NonNullable<Message["entities"]>[number];
@@ -92,79 +83,102 @@ const TELEGRAM_RICH_MESSAGE_PLACEHOLDER = "[unsupported Telegram rich_message re
 
 type TelegramTextMessage = Pick<
   Message,
-  "text" | "caption" | "entities" | "caption_entities" | "poll"
+  "text" | "caption" | "entities" | "caption_entities" | "poll" | "contact"
 > & { rich_message?: Message.RichMessageMessage["rich_message"] };
 
-function compactRichText(value: string): string {
-  return value
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join("\n");
+function compactRichText(value: ChannelCommandSource): ChannelCommandSource {
+  const trimmedLines = replaceChannelCommandSource(value, /^[^\S\n]+|[^\S\n]+$/gm, () => "");
+  return trimChannelCommandSource(replaceChannelCommandSource(trimmedLines, /\n+/g, () => "\n"));
 }
 
-function joinRichText(parts: string[]): string {
-  return parts.map(compactRichText).filter(Boolean).join("\n");
+function joinRichText(parts: Array<ChannelCommandSource | string>): ChannelCommandSource {
+  return joinChannelCommandSources(
+    parts
+      .map((part) =>
+        compactRichText(typeof part === "string" ? createChannelCommandSource(part) : part),
+      )
+      .filter((part) => part.text),
+    "\n",
+  );
 }
 
-function renderRichInlineText(value: RichText | undefined): string {
+function renderRichInlineCommandSource(value: RichText | undefined): ChannelCommandSource {
   if (value === undefined) {
-    return "";
+    return createChannelCommandSource("");
   }
   if (typeof value === "string") {
-    return value;
+    return createChannelCommandSource(value);
   }
   if (Array.isArray(value)) {
-    return value.map(renderRichInlineText).filter(Boolean).join("");
+    return joinChannelCommandSources(value.map(renderRichInlineCommandSource));
   }
   switch (value.type) {
     case "anchor":
-      return "";
+      return createChannelCommandSource("");
     case "button":
-      return renderRichInlineText(value.button.text);
+      return renderRichInlineCommandSource(value.button.text);
+    case "text_mention": {
+      const source = renderRichInlineCommandSource(value.text);
+      return createChannelCommandSource(source.text, [{ start: 0, end: source.text.length }]);
+    }
     case "custom_emoji":
-      return value.alternative_text;
+      return createChannelCommandSource(value.alternative_text);
     case "mathematical_expression":
-      return value.expression;
+      return createChannelCommandSource(value.expression);
     default:
-      return renderRichInlineText(value.text);
+      return renderRichInlineCommandSource(value.text);
   }
 }
 
-function renderRichCaption(caption: RichBlockCaption | undefined): string {
-  return caption
-    ? joinRichText([renderRichInlineText(caption.text), renderRichInlineText(caption.credit)])
-    : "";
+function renderRichInlineText(value: RichText | undefined): string {
+  return renderRichInlineCommandSource(value).text;
 }
 
-function renderRichBlock(block: RichBlock): string {
+function renderRichCaption(caption: RichBlockCaption | undefined): ChannelCommandSource {
+  return caption
+    ? joinRichText([
+        renderRichInlineCommandSource(caption.text),
+        renderRichInlineCommandSource(caption.credit),
+      ])
+    : createChannelCommandSource("");
+}
+
+function renderRichBlock(block: RichBlock): ChannelCommandSource {
   switch (block.type) {
     case "paragraph":
     case "heading":
     case "pre":
     case "footer":
     case "thinking":
-      return renderRichInlineText(block.text);
+      return renderRichInlineCommandSource(block.text);
     case "expandable_blockquote":
     case "pullquote":
       return renderRichCaption(block);
     case "mathematical_expression":
-      return block.expression;
+      return createChannelCommandSource(block.expression);
     case "blockquote":
-      return joinRichText([renderRichInlineText(block.credit), renderRichBlocks(block.blocks)]);
+      return joinRichText([
+        renderRichInlineCommandSource(block.credit),
+        renderRichBlocks(block.blocks),
+      ]);
     case "collage":
     case "slideshow":
       return joinRichText([renderRichCaption(block.caption), renderRichBlocks(block.blocks)]);
     case "details":
-      return joinRichText([renderRichInlineText(block.summary), renderRichBlocks(block.blocks)]);
+      return joinRichText([
+        renderRichInlineCommandSource(block.summary),
+        renderRichBlocks(block.blocks),
+      ]);
     case "list":
       return joinRichText(
         block.items.map((item) => joinRichText([item.label, renderRichBlocks(item.blocks)])),
       );
     case "table":
       return joinRichText([
-        renderRichInlineText(block.caption),
-        ...block.cells.flatMap((row) => row.map((cell) => renderRichInlineText(cell.text))),
+        renderRichInlineCommandSource(block.caption),
+        ...block.cells.flatMap((row) =>
+          row.map((cell) => renderRichInlineCommandSource(cell.text)),
+        ),
       ]);
     case "animation":
     case "audio":
@@ -175,34 +189,32 @@ function renderRichBlock(block: RichBlock): string {
     case "voice_note":
       return renderRichCaption(block.caption);
     case "buttons":
-      return joinRichText(block.buttons.map((button) => renderRichInlineText(button.text)));
+      return joinRichText(
+        block.buttons.map((button) => renderRichInlineCommandSource(button.text)),
+      );
     case "anchor":
     case "divider":
-      return "";
+      return createChannelCommandSource("");
   }
   block satisfies never;
-  return "";
+  return createChannelCommandSource("");
 }
 
-function renderRichBlocks(blocks: readonly RichBlock[]): string {
+function renderRichBlocks(blocks: readonly RichBlock[]): ChannelCommandSource {
   return joinRichText(blocks.map(renderRichBlock));
+}
+
+// A quote of a rich message arrives with empty `text`; the selection is in `rich_texts`.
+export function resolveTelegramQuoteText(
+  quote: (NonNullable<Message["quote"]> & { rich_texts?: RichText[] }) | undefined,
+): string | undefined {
+  return quote?.text || quote?.rich_texts?.map(renderRichInlineText).join("\n");
 }
 
 export function resolveTelegramRichMessagePlaceholder(
   msg: TelegramTextMessage,
 ): string | undefined {
   return msg.rich_message ? TELEGRAM_RICH_MESSAGE_PLACEHOLDER : undefined;
-}
-
-export function resolveTelegramRichMessageText(msg: TelegramTextMessage): string | undefined {
-  if (!msg.rich_message) {
-    return undefined;
-  }
-  return compactRichText(renderRichBlocks(msg.rich_message.blocks)) || undefined;
-}
-
-export function resolveTelegramRichMessageBody(msg: TelegramTextMessage): string | undefined {
-  return resolveTelegramRichMessageText(msg) ?? resolveTelegramRichMessagePlaceholder(msg);
 }
 
 export function isBinaryContent(text: string): boolean {
@@ -249,18 +261,41 @@ function formatTelegramPollText(poll: NonNullable<Message["poll"]>): string {
 export function getTelegramTextParts(msg: TelegramTextMessage): {
   text: string;
   entities: TelegramTextEntity[];
+  commandSource?: ChannelCommandSource;
 } {
   const text = resolveTelegramTextContent(msg.text, msg.caption);
   if (text) {
     return { text, entities: msg.entities ?? msg.caption_entities ?? [] };
   }
-  return { text: msg.poll ? formatTelegramPollText(msg.poll) : "", entities: [] };
+  if (msg.contact) {
+    const name = [msg.contact.first_name, msg.contact.last_name]
+      .map((value) => normalizeOptionalString(value))
+      .filter(Boolean)
+      .join(" ");
+    const phone = normalizeOptionalString(msg.contact.phone_number);
+    return {
+      text: `[Shared contact] ${[name, phone].filter(Boolean).join(", ") || "no details"}`,
+      entities: [],
+    };
+  }
+  if (msg.poll) {
+    return { text: formatTelegramPollText(msg.poll), entities: [] };
+  }
+  // A rich message has no text/caption; its rendered blocks are its text for the
+  // prompt, debounce, history and reply context alike. A rich message without
+  // text blocks stays empty, and callers fall back to the rich placeholder.
+  if (!msg.rich_message) {
+    return { text: "", entities: [] };
+  }
+  const commandSource = renderRichBlocks(msg.rich_message.blocks);
+  return { text: commandSource.text, entities: [], commandSource };
 }
 
 export function joinTelegramTextParts(
   messages: readonly Message[],
   separator: string | ((previous: Message) => string),
-): { text: string; entities: TelegramTextEntity[] } {
+): { text: string; entities: TelegramTextEntity[]; commandSource?: ChannelCommandSource } {
+  const ranges: CommandSourceRange[] = [];
   const textParts: string[] = [];
   const entities: TelegramTextEntity[] = [];
   let offset = 0;
@@ -279,12 +314,20 @@ export function joinTelegramTextParts(
     entities.push(
       ...textPart.entities.map((entity) => ({ ...entity, offset: entity.offset + offset })),
     );
+    for (const range of textPart.commandSource?.ranges ?? []) {
+      ranges.push({ start: range.start + offset, end: range.end + offset });
+    }
     textParts.push(textPart.text);
     offset += textPart.text.length;
     previous = message;
   }
 
-  return { text: textParts.join(""), entities };
+  const text = textParts.join("");
+  return {
+    text,
+    entities,
+    ...(ranges.length ? { commandSource: createChannelCommandSource(text, ranges) } : {}),
+  };
 }
 
 function isTelegramMentionWordChar(char: string | undefined): boolean {
@@ -318,6 +361,9 @@ function isBotCommandAddressedToMention(command: string, mention: string): boole
 }
 
 export function hasBotMention(msg: Message, botUsername: string, botId?: number) {
+  if (msg.contact) {
+    return false;
+  }
   const { text, entities } = getTelegramTextParts(msg);
   const mention = normalizeLowercaseStringOrEmpty(`@${botUsername}`);
   if (hasStandaloneTelegramMention(normalizeLowercaseStringOrEmpty(text), mention)) {
@@ -357,13 +403,6 @@ export function hasLeadingBotCommandAddressedToOtherBot(
   const command = text.slice(0, leadingCommand.length);
   const target = command.match(/^\/[^@\s]+@([a-z0-9_]+)$/iu)?.[1];
   return Boolean(target && target.toLowerCase() !== normalizedBotUsername);
-}
-
-export function hasBotMentionInText(text: string, botUsername: string): boolean {
-  return hasStandaloneTelegramMention(
-    normalizeLowercaseStringOrEmpty(text),
-    normalizeLowercaseStringOrEmpty(`@${botUsername}`),
-  );
 }
 
 export type TelegramForwardedContext = {
@@ -431,31 +470,37 @@ export function normalizeForwardedContext(msg: Message): TelegramForwardedContex
   }
 }
 
-export function extractTelegramLocation(msg: Message): NormalizedLocation | null {
-  const { venue, location } = msg;
+/** Location counts as user text downstream and is forwarded structurally; dice is neither. */
+export type TelegramNonTextBody =
+  | { kind: "location"; text: string; location: NormalizedLocation }
+  | { kind: "dice"; text: string };
 
-  if (venue) {
-    return {
-      latitude: venue.location.latitude,
-      longitude: venue.location.longitude,
-      accuracy: venue.location.horizontal_accuracy,
-      name: venue.title,
-      address: venue.address,
-      source: "place",
-      isLive: false,
-    };
-  }
-
+/** Shared by inbound bodies, cached messages, and reply targets. */
+export function resolveTelegramNonTextBody(msg: Message): TelegramNonTextBody | undefined {
+  const location = extractTelegramLocation(msg);
   if (location) {
-    const isLive = typeof location.live_period === "number" && location.live_period > 0;
-    return {
-      latitude: location.latitude,
-      longitude: location.longitude,
-      accuracy: location.horizontal_accuracy,
-      source: isLive ? "live" : "pin",
-      isLive,
-    };
+    return { kind: "location", text: formatLocationText(location), location };
   }
+  const dice = msg.dice;
+  const emoji = normalizeOptionalString(dice?.emoji);
+  return dice && emoji && Number.isFinite(dice.value)
+    ? { kind: "dice", text: `[Dice ${emoji} = ${dice.value}]` }
+    : undefined;
+}
 
-  return null;
+export function extractTelegramLocation(msg: Message): NormalizedLocation | null {
+  const { venue } = msg;
+  const location = venue?.location ?? msg.location;
+  if (!location) {
+    return null;
+  }
+  const isLive = !venue && typeof location.live_period === "number" && location.live_period > 0;
+  return {
+    latitude: location.latitude,
+    longitude: location.longitude,
+    accuracy: location.horizontal_accuracy,
+    ...(venue ? { name: venue.title, address: venue.address } : {}),
+    source: venue ? "place" : isLive ? "live" : "pin",
+    isLive,
+  };
 }

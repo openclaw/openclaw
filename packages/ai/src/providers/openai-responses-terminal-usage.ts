@@ -12,7 +12,7 @@ import {
   asNonNegativeFiniteNumber as readReportedCount,
 } from "@openclaw/normalization-core/number-coercion";
 import type OpenAI from "openai";
-import type { AssistantMessage, StopReason, Usage } from "../types.js";
+import type { AssistantMessage, StopReason, StreamOptions, Usage } from "../types.js";
 
 /** A known output ceiling can resume sampling after admitted tools have settled. */
 export function isResponsesOutputLimitToolCallError(
@@ -40,6 +40,10 @@ export type ResponsesTerminalUsagePayload = {
   input_tokens_details?: {
     cached_tokens?: number | null;
     cache_write_tokens?: number | null;
+    cache_write_tokens_details?: {
+      ttl_30m_tokens?: number | null;
+      ttl_12h_tokens?: number | null;
+    } | null;
   } | null;
   output_tokens_details?: { reasoning_tokens?: number | null } | null;
 };
@@ -95,6 +99,34 @@ export function mapResponsesTerminalUsage(
   };
 }
 
+/** Apply lifetime pricing after base model pricing, before service-tier adjustments. */
+export function applyResponsesCacheWritePricing(
+  usage: Usage,
+  reported: ResponsesTerminalUsagePayload | undefined | null,
+  promptCacheTtl?: StreamOptions["promptCacheTtl"],
+): void {
+  if (usage.cacheWrite === 0) {
+    return;
+  }
+  const details = reported?.input_tokens_details?.cache_write_tokens_details;
+  const shortWrites = readReportedCount(details?.ttl_30m_tokens);
+  const longWrites = readReportedCount(details?.ttl_12h_tokens);
+  // Breakpoints may override the request default. Compatible endpoints without a
+  // coherent split retain the request-default estimate.
+  const extendedWrites =
+    shortWrites !== undefined &&
+    longWrites !== undefined &&
+    shortWrites + longWrites === usage.cacheWrite
+      ? longWrites
+      : promptCacheTtl === "12h"
+        ? usage.cacheWrite
+        : 0;
+  // Catalog prices cover 30m writes; each 12h write costs one additional unit.
+  const extendedCost = usage.cost.cacheWrite * (extendedWrites / usage.cacheWrite);
+  usage.cost.cacheWrite += extendedCost;
+  usage.cost.total += extendedCost;
+}
+
 /** Reasoning tokens are reported by the agent path only; the package path does not track them. */
 export function readResponsesReasoningTokens(
   usage: ResponsesTerminalUsagePayload | undefined | null,
@@ -127,11 +159,6 @@ function mapResponsesTerminalStopReason(
   }
 }
 
-/**
- * Resolve the terminal stop reason, including the two overrides every Responses path shares: a
- * content-filtered turn is a provider error rather than a truncated answer, and a turn that
- * produced tool calls reports `toolUse` instead of a plain stop.
- */
 export function resolveResponsesTerminalStopReason(params: {
   status: OpenAI.Responses.ResponseStatus | undefined;
   terminalEventType?: "response.completed" | "response.incomplete";
@@ -145,6 +172,12 @@ export function resolveResponsesTerminalStopReason(params: {
     (params.terminalEventType === "response.incomplete" ? "incomplete" : undefined);
   if (status === "incomplete" && params.incompleteReason === "content_filter") {
     return { stopReason: "error", errorMessage: "Provider incomplete_reason: content_filter" };
+  }
+  if (status === "incomplete" && params.incompleteReason === "reasoning_deadline_exceeded") {
+    return {
+      stopReason: "error",
+      errorMessage: "This turn reached its reasoning deadline. Start a new turn to continue.",
+    };
   }
   const stopReason = mapResponsesTerminalStopReason(status);
   if (stopReason === "stop" && params.hasToolCall) {

@@ -1,18 +1,22 @@
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
-import { stripEnvelope } from "./chat-sanitize.js";
-import { isSuppressedControlReplyText } from "./control-reply-text.js";
-import type { SessionPreviewItem } from "./session-utils.types.js";
+import type { SessionPreviewItem } from "../config/sessions/session-history-read.types.js";
+import { projectAssistantDisplayContent } from "../shared/assistant-display-content.js";
+import { stripEnvelope } from "../shared/chat-envelope.js";
+import {
+  extractAssistantPhaseText,
+  isSilentAssistantTranscriptMessage,
+} from "../shared/chat-message-content.js";
+import {
+  isHiddenChatMessage,
+  stripAssistantMediaDirectivesForDisplay,
+  takeAssistantManagedMediaUrlsForDisplay,
+} from "./chat-display-projection.helpers.js";
+import { prepareAssistantHistoryMessage } from "./chat-display-projection.sanitize.js";
 
 const SESSION_LAST_MESSAGE_PREVIEW_DEFAULT_CHARS = 240;
 const SESSION_DISPLAY_PROJECTION_MAX_CHARS = 800;
-
-type SessionDisplayProjection = {
-  role: "user" | "assistant";
-  text: string;
-};
 
 type SessionDisplayProjectionOptions = {
   flattenMarkdown?: boolean;
@@ -46,19 +50,34 @@ function extractUserText(message: Record<string, unknown>): string | undefined {
 export function projectSessionDisplayMessage(
   message: unknown,
   options: SessionDisplayProjectionOptions = {},
-): SessionDisplayProjection | null {
-  const entry = readRecord(message);
-  if (!entry || (options.view !== "model-context" && entry.display === false)) {
+): {
+  role: "user" | "assistant";
+  text: string;
+} | null {
+  const entry = readRecord(prepareAssistantHistoryMessage(message));
+  const role = typeof entry?.role === "string" ? entry.role.toLowerCase() : "";
+  if (!entry || (role !== "user" && role !== "assistant")) {
     return null;
   }
-  const role = typeof entry.role === "string" ? entry.role.toLowerCase() : "";
-  if (role !== "user" && role !== "assistant") {
+  const display = options.view !== "model-context";
+  const projectedEntry =
+    role === "assistant" && display ? projectAssistantDisplayContent({ ...entry, role }) : entry;
+  if (
+    isSilentAssistantTranscriptMessage(entry) ||
+    (display && isHiddenChatMessage({ ...projectedEntry, role }))
+  ) {
     return null;
   }
-  const extracted =
-    role === "assistant" ? extractAssistantPhaseText(entry) : extractUserText(entry);
-  let text = extracted?.trim();
-  if (!text || (role === "assistant" && isSuppressedControlReplyText(text))) {
+  let text =
+    role === "assistant" ? extractAssistantPhaseText(projectedEntry) : extractUserText(entry);
+  if (text && role === "assistant" && display) {
+    text = stripAssistantMediaDirectivesForDisplay(
+      text,
+      takeAssistantManagedMediaUrlsForDisplay(projectedEntry, role).urls,
+    );
+  }
+  text = text?.trim();
+  if (!text) {
     return null;
   }
   if (role === "user") {

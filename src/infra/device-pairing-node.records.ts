@@ -91,7 +91,8 @@ export function toPublicPendingRequest(
     nodeId: device.deviceId,
     clientId: pending.clientId ?? device.clientId,
     clientMode: pending.clientMode ?? device.clientMode,
-    displayName: pending.displayName ?? device.displayName,
+    // Reapproval uses the approved name, including any operator rename.
+    displayName: device.nodeSurface?.displayName ?? pending.displayName ?? device.displayName,
     platform: pending.platform ?? device.platform,
     version: pending.version,
     coreVersion: pending.coreVersion,
@@ -216,15 +217,12 @@ export function samePendingApprovalSurface(
   existing: PairedDevicePendingNodeSurface,
   incoming: NodePairingRequestInput,
 ): boolean {
-  const incomingCaps = normalizeArrayBackedTrimmedStringList(incoming.caps) ?? existing.caps;
-  const incomingCommands =
-    normalizeArrayBackedTrimmedStringList(incoming.commands) ?? existing.commands;
-  const incomingPermissions = incoming.permissions ?? existing.permissions;
   return (
     // Metadata-only reconnects may refresh one pending request; approval-surface changes supersede.
-    sameNodeApprovalSurfaceSet(existing.caps, incomingCaps) &&
-    sameNodeApprovalSurfaceSet(existing.commands, incomingCommands) &&
-    sameNodePermissionSurface(existing.permissions, incomingPermissions)
+    (!Array.isArray(incoming.caps) || sameNodeApprovalSurfaceSet(existing.caps, incoming.caps)) &&
+    (!Array.isArray(incoming.commands) ||
+      sameNodeApprovalSurfaceSet(existing.commands, incoming.commands)) &&
+    sameNodePermissionSurface(existing.permissions, incoming.permissions ?? existing.permissions)
   );
 }
 

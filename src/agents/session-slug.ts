@@ -1,5 +1,4 @@
 /**
- * Human-readable session slug generator.
  * Produces short adjective/noun IDs with numbered and random fallbacks when
  * collisions are reported by the session store.
  */
@@ -182,4 +181,14 @@ export function createSessionSlug(isTaken?: (id: string) => boolean): string {
 /** Creates a human-readable crustacean-themed slug for unnamed worktrees. */
 export function createCrustaceanSlug(isTaken?: (id: string) => boolean): string {
   return createUniqueSlug(CRUSTACEAN_NOUNS, isTaken);
+}
+
+const CRUSTACEAN_SLUG = new RegExp(
+  `^(?:${SLUG_ADJECTIVES.join("|")})-(?:${CRUSTACEAN_NOUNS.join("|")})(?:-(?:${CRUSTACEAN_NOUNS.join("|")}))?(?:-\\d{1,2}|-[a-z0-9]{3}(?:-[a-z0-9]+)?)?$`,
+  "u",
+);
+
+/** Whether `name` has the shape createCrustaceanSlug produces, so no caller stores that fact. */
+export function isCrustaceanSlug(name: string): boolean {
+  return CRUSTACEAN_SLUG.test(name);
 }

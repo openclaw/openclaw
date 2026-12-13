@@ -7,6 +7,8 @@ description: "Author or review AgentSkills: create, repair, validate, or restruc
 
 ## Workflow
 
+For review or validation only, inspect the existing contract and resources, run the applicable checks in step 5, and report findings without creating a proposal or editing files.
+
 1. Establish the contract.
    - Read the existing skill and its resources, or collect concrete requests for a new skill.
    - Separate actual workflow branches from synonyms for the same branch.
@@ -21,7 +23,7 @@ description: "Author or review AgentSkills: create, repair, validate, or restruc
 3. Structure the skill.
    - Map shared ordered procedure to `SKILL.md`; end every step with a checkable completion criterion and finish with verification.
    - Keep routing conditions in `description`; start the body with execution.
-   - Map branch-only detail to `references/`, deterministic helpers to `scripts/`, output resources to `assets/`, and optional UI metadata to `agents/`.
+   - Map branch-only detail to `references/`, repeatable helpers to `scripts/`, output resources to `assets/`, and optional UI metadata to `agents/`.
    - **Done when:** every planned resource has one purpose and a direct pointer from `SKILL.md`.
 
 4. Draft and persist.

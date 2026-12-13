@@ -2,26 +2,34 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   type MockOpenAiCodeModeExecSurface,
+  type FindMockToolPlan,
   type ResponsesInputItem,
   type StreamEvent,
+  QA_MISSING_READ_PATH,
   parseJsonObjectBody,
 } from "./mock-openai-contracts.js";
 import {
+  extractExactMarkerDirective,
+  extractExactReplyDirective,
   findNamedToolDefinition,
   hasToolErrorOutput,
   hasDeclaredTool,
   hasToolDefinition,
 } from "./mock-openai-directives.js";
-import { extractPlannedToolArgs, extractPlannedToolName } from "./mock-openai-events.js";
+import { buildAssistantEvents, extractPlannedTool } from "./mock-openai-events.js";
 import {
   extractAllRequestTexts,
+  hasToolOutput,
   extractToolOutput,
   extractToolOutputValue,
   extractLatestToolOutput,
   extractToolOutputCallId,
   extractToolOutputStructuredError,
+  isResponsesToolCallOutput,
+  parseCodeModeOutput,
   parseToolOutputJson,
 } from "./mock-openai-input.js";
+import { missingReadError } from "./mock-openai-scenario-task.js";
 import {
   buildCustomToolCallEventsWithInput,
   buildToolCallEventsWithArgs as buildRawToolCallEventsWithArgs,
@@ -192,10 +200,7 @@ function findGeneratedCodeModeWaitTarget(
     return undefined;
   }
   for (const item of input) {
-    if (
-      (item.type !== "function_call_output" && item.type !== "custom_tool_call_output") ||
-      typeof item.call_id !== "string"
-    ) {
+    if (!isResponsesToolCallOutput(item) || typeof item.call_id !== "string") {
       continue;
     }
     const native = parseNativeCodeModeOutput(item.output);
@@ -235,21 +240,6 @@ export function readRestartCheckpointProgress(input: ResponsesInputItem[]) {
   };
 }
 
-function isCodeModeControlToolOutput(body: Record<string, unknown>, input: ResponsesInputItem[]) {
-  if (!hasCodeModeExecSurface(body)) {
-    return false;
-  }
-  const toolOutputCallId = extractToolOutputCallId(input);
-  if (!toolOutputCallId) {
-    return false;
-  }
-  const toolCall = findToolCallByCallId(input, toolOutputCallId);
-  return (
-    isGeneratedCodeModeExecCall(toolCall) ||
-    Boolean(toolCall && findGeneratedCodeModeWaitTarget(input, toolCall))
-  );
-}
-
 export function canCallScenarioTool(
   body: Record<string, unknown>,
   name: string,
@@ -261,26 +251,31 @@ export function canCallScenarioTool(
     (!requireDeclaredTool || hasDeclaredTool(body, name)) &&
     (hasToolDefinition(body, name) ||
       hasCodeModeExecSurface(body) ||
-      hasToolDefinition(body, "tool_call"))
+      hasToolDefinition(body, "dispatch_action"))
   );
 }
 
-function readScenarioCompletedToolName(
+function readScenarioCompletedTool(
   toolCall: ResponsesInputItem | undefined,
-  input: ResponsesInputItem[] = [],
+  input: ResponsesInputItem[],
 ) {
   const call =
     toolCall?.name === "wait"
       ? (findGeneratedCodeModeWaitTarget(input, toolCall) ?? toolCall)
       : toolCall;
-  if (call?.name === "tool_call") {
-    const id = parseToolCallArguments(call)?.id;
-    return typeof id === "string" ? id : undefined;
+  if (!call) {
+    return undefined;
   }
-  if (call?.name === "exec") {
-    return decodeCodeModeTarget(readGeneratedCodeModeExecSource(call))?.name;
+  if (call.name === "exec") {
+    return decodeCodeModeTarget(readGeneratedCodeModeExecSource(call));
   }
-  return call?.name;
+  const args = parseToolCallArguments(call);
+  if (call.name === "dispatch_action") {
+    return typeof args?.id === "string"
+      ? { name: args.id, args: isRecord(args.args) ? args.args : undefined }
+      : undefined;
+  }
+  return { name: call.name, args };
 }
 
 export function unwrapScenarioCatalogOutput(
@@ -288,53 +283,100 @@ export function unwrapScenarioCatalogOutput(
   output = extractToolOutput(input),
   projection: "details" | "content" = "details",
 ) {
+  // dispatch_action returns the target's own output; only a target failure gets the status a
+  // direct call's details would carry.
   const call = findToolCallByCallId(input, extractToolOutputCallId(input));
-  if (call?.name !== "tool_call") {
-    return output;
-  }
-  const envelope = parseToolOutputJson(output);
-  const id = parseToolCallArguments(call)?.id;
-  if (
-    !isRecord(envelope?.tool) ||
-    (envelope.tool.name !== id && envelope.tool.id !== id) ||
-    !isRecord(envelope.result)
-  ) {
-    return output;
-  }
-  // Keep target failures and receipt fields at the same level as direct calls.
-  // Do not unwrap unrelated JSON stdout or an unmatched catalog result.
-  const result = envelope.result;
-  if (projection === "details") {
-    if (extractToolOutputStructuredError(input) === true) {
-      return stringifyScenarioToolOutput({
-        ...(isRecord(result.details) ? result.details : {}),
-        status: "error",
-      });
-    }
-    if (Object.hasOwn(result, "details")) {
-      return stringifyScenarioToolOutput(result.details);
-    }
-  }
-  return Array.isArray(result.content)
-    ? result.content
-        .filter((part) => isRecord(part) && part.type === "text" && typeof part.text === "string")
-        .map((part) => part.text)
-        .join("\n")
+  return call?.name === "dispatch_action" &&
+    projection === "details" &&
+    extractToolOutputStructuredError(input) === true
+    ? stringifyScenarioToolOutput({ status: "error" })
     : output;
+}
+
+export function buildFailedReadScenarioEvents(
+  input: ResponsesInputItem[],
+  task: string,
+  tools: Record<string, unknown>,
+  projectedReadError: string | null | undefined,
+  findPlan: FindMockToolPlan,
+) {
+  if (!/failed tool terminal recovery qa check/i.test(task)) {
+    return undefined;
+  }
+  let error = projectedReadError;
+  if (hasToolOutput(input)) {
+    const completion = readScenarioToolCompletion(tools, input, task, findPlan);
+    if (
+      completion.completedToolName === "read" &&
+      completion.completedToolArgs?.path === QA_MISSING_READ_PATH
+    ) {
+      const wait = buildPendingCodeModeWait(tools, completion.codeModeControlJson);
+      if (wait) {
+        return wait;
+      }
+      error = missingReadError(
+        completion.wireToolName,
+        completion.codeModeControlJson?.status === "completed"
+          ? JSON.stringify(completion.codeModeControlJson)
+          : completion.rawToolOutput,
+        true,
+        extractToolOutputStructuredError(input),
+      );
+    }
+  }
+  if (error === undefined) {
+    return buildScenarioToolCallEvents(tools, "read", { path: QA_MISSING_READ_PATH });
+  }
+  if (error === null) {
+    return buildAssistantEvents("BUG-TOOL-DID-NOT-FAIL");
+  }
+  const marker =
+    extractExactMarkerDirective(task) ??
+    extractExactReplyDirective(task) ??
+    "QA-FAILED-TOOL-FINALIZED-OK";
+  return buildAssistantEvents(`The requested file could not be read: ${error}. ${marker}`);
+}
+
+export function buildPendingCodeModeWait(
+  toolDeclarationBody: Record<string, unknown>,
+  codeModeControlJson: ReturnType<typeof readScenarioToolCompletion>["codeModeControlJson"],
+) {
+  if (codeModeControlJson?.status === "waiting" && hasToolDefinition(toolDeclarationBody, "wait")) {
+    if ("cellId" in codeModeControlJson && typeof codeModeControlJson.cellId === "string") {
+      return buildRawToolCallEventsWithArgs("wait", { cell_id: codeModeControlJson.cellId });
+    }
+    if ("runId" in codeModeControlJson && typeof codeModeControlJson.runId === "string") {
+      return buildRawToolCallEventsWithArgs("wait", { runId: codeModeControlJson.runId });
+    }
+  }
+  return undefined;
 }
 
 export function readScenarioToolCompletion(
   toolDeclarationBody: Record<string, unknown>,
   input: ResponsesInputItem[],
   allInputText: string,
+  findPlan?: FindMockToolPlan,
 ) {
   const rawToolOutput = extractToolOutput(input);
   const codeModeSurface = resolveCodeModeExecSurface(toolDeclarationBody);
-  const hasCodeModeControlOutput = isCodeModeControlToolOutput(toolDeclarationBody, input);
+  const toolOutputCallId = extractToolOutputCallId(input);
+  const completedToolCall = findToolCallByCallId(input, toolOutputCallId);
+  const completedTool = readScenarioCompletedTool(completedToolCall, input);
+  const recordedPlan =
+    toolOutputCallId && (!completedToolCall || completedTool?.name === "wait")
+      ? findPlan?.(toolOutputCallId)
+      : undefined;
+  const hasCodeModeControlOutput =
+    codeModeSurface !== null &&
+    Boolean(toolOutputCallId) &&
+    (recordedPlan?.plannedWireToolName === "exec" ||
+      isGeneratedCodeModeExecCall(completedToolCall) ||
+      Boolean(completedToolCall && findGeneratedCodeModeWaitTarget(input, completedToolCall)));
   const codeModeControlJson = hasCodeModeControlOutput
     ? codeModeSurface === "native"
       ? parseNativeCodeModeOutput(extractToolOutputValue(input))
-      : parseToolOutputJson(rawToolOutput)
+      : parseCodeModeOutput(rawToolOutput)
     : null;
   const toolOutput =
     codeModeControlJson?.status === "completed" && Object.hasOwn(codeModeControlJson, "value")
@@ -342,8 +384,10 @@ export function readScenarioToolCompletion(
       : codeModeSurface === "native" && hasCodeModeControlOutput
         ? ""
         : unwrapScenarioCatalogOutput(input, rawToolOutput);
-  const completedToolCall = findToolCallByCallId(input, extractToolOutputCallId(input));
-  const completedToolName = readScenarioCompletedToolName(completedToolCall, input);
+  const linkedTarget = recordedPlan
+    ? { name: recordedPlan.plannedToolName, args: recordedPlan.plannedToolArgs }
+    : completedTool;
+  const completedToolName = linkedTarget?.name;
   const scenarioToolOutput =
     toolOutput ||
     (/thread memory check|session memory ranking check|memory tools check|repo contract followthrough check/i.test(
@@ -365,13 +409,15 @@ export function readScenarioToolCompletion(
     codeModeControlJson,
     toolOutput,
     completedToolName,
+    wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
+    completedToolArgs: linkedTarget?.args,
     scenarioToolOutput,
     toolJson,
     hasCompletedStructuredWrite,
   };
 }
 
-function readProgressCommandOutput(input: ResponsesInputItem[], command: string, isPoll = false) {
+function readProgressCommandOutput(input: ResponsesInputItem[], command: string, isPoll: boolean) {
   const text = unwrapScenarioCatalogOutput(input, extractToolOutput(input), "content");
   // Provider wires carry content, not process details; JSON stdout remains data.
   const sessionId = !isPoll
@@ -438,7 +484,7 @@ function readProgressCommandOutput(input: ResponsesInputItem[], command: string,
   return { state, sessionId };
 }
 
-export function readProgressCommand(input: ResponsesInputItem[], command: string) {
+function readProgressCommand(input: ResponsesInputItem[], command: string) {
   let current: ReturnType<typeof readProgressCommandOutput> | undefined;
   let sessionId: string | undefined;
   let pendingCall: ResponsesInputItem | undefined;
@@ -446,8 +492,10 @@ export function readProgressCommand(input: ResponsesInputItem[], command: string
   for (const item of input) {
     if (item.type === "function_call" || item.type === "custom_tool_call") {
       const wireArgs = parseToolCallArguments(item);
-      const name = item.name === "tool_call" ? readScenarioCompletedToolName(item) : item.name;
-      const args = item.name === "tool_call" && isRecord(wireArgs?.args) ? wireArgs.args : wireArgs;
+      const name =
+        item.name === "dispatch_action" ? readScenarioCompletedTool(item, input)?.name : item.name;
+      const args =
+        item.name === "dispatch_action" && isRecord(wireArgs?.args) ? wireArgs.args : wireArgs;
       if (
         pendingCall ||
         typeof item.call_id !== "string" ||
@@ -463,7 +511,7 @@ export function readProgressCommand(input: ResponsesInputItem[], command: string
         return { error: "BUG-TOOL-PROGRESS-CALL-MISMATCH" };
       }
       pendingCall = item;
-    } else if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
+    } else if (isResponsesToolCallOutput(item)) {
       if (!pendingCall || item.call_id !== pendingCall.call_id) {
         return { error: "BUG-TOOL-PROGRESS-CALL-MISMATCH" };
       }
@@ -476,9 +524,7 @@ export function readProgressCommand(input: ResponsesInputItem[], command: string
     }
   }
   if (!current) {
-    return {
-      error: pendingCall ? "BUG-TOOL-PROGRESS-RESULT-MISSING" : "BUG-TOOL-PROGRESS-CALL-MISMATCH",
-    };
+    return pendingCall ? { error: "BUG-TOOL-PROGRESS-RESULT-MISSING" } : { initial: true };
   }
   if (pendingCall || current.state === "unconfirmed") {
     return { error: "BUG-TOOL-DID-NOT-COMPLETE" };
@@ -487,6 +533,34 @@ export function readProgressCommand(input: ResponsesInputItem[], command: string
     return sessionId ? { sessionId } : { error: "BUG-TOOL-PROGRESS-SESSION-MISSING" };
   }
   return { failed: current.state === "failed" };
+}
+
+export function buildCommandProgressEvents(
+  body: Record<string, unknown>,
+  input: ResponsesInputItem[],
+  command: string,
+  expectedOutcome: "success" | "failure" | "either" = "success",
+) {
+  const progress = readProgressCommand(input, command);
+  if (progress.initial) {
+    return buildScenarioToolCallEvents(body, "exec", { command });
+  }
+  if (progress.error) {
+    return buildAssistantEvents(progress.error);
+  }
+  if (progress.sessionId) {
+    return buildScenarioToolCallEvents(body, "process", {
+      action: "poll",
+      sessionId: progress.sessionId,
+      timeout: 30_000,
+    });
+  }
+  if (expectedOutcome === "failure" && !progress.failed) {
+    return buildAssistantEvents("BUG-TOOL-DID-NOT-FAIL");
+  }
+  return progress.failed && expectedOutcome === "success"
+    ? buildAssistantEvents("BUG-TOOL-FAILED")
+    : null;
 }
 
 export function buildScenarioToolCallEvents(
@@ -499,9 +573,9 @@ export function buildScenarioToolCallEvents(
   if (
     !hasToolDefinition(body, name) &&
     !hasCodeModeExecSurface(body) &&
-    hasToolDefinition(body, "tool_call")
+    hasToolDefinition(body, "dispatch_action")
   ) {
-    return buildScenarioToolCallEvents(body, "tool_call", { id: name, args });
+    return buildScenarioToolCallEvents(body, "dispatch_action", { id: name, args });
   }
   if (
     name === "exec" ||
@@ -533,57 +607,50 @@ export function buildScenarioToolCallEvents(
     return buildRawToolCallEventsWithArgs(name, callArgs, namespace);
   }
   const encodedTarget = encodeCodeModeTarget(name, args);
-  if (resolveCodeModeExecSurface(body) === "native") {
-    return buildCustomToolCallEventsWithInput(
-      "exec",
-      [
-        `// ${QA_CODE_MODE_TARGET_MARKER}${encodedTarget}`,
-        `const targetName = ${JSON.stringify(name)};`,
-        `const targetArgs = ${JSON.stringify(args)};`,
-        "const target = ALL_TOOLS.find((entry) => entry.name === targetName);",
-        "if (!target) throw new Error(`QA mock target tool unavailable: ${targetName}`);",
-        "let value = await tools[target.name](targetArgs);",
-        'if (targetName === "read" && value?.kind === "text" && typeof value.content === "string") {',
-        "  value = { ...value, content: value.content.slice(0, 2048) };",
-        "}",
-        "text(JSON.stringify(value));",
-      ].join("\n"),
-    );
-  }
-  return buildRawToolCallEventsWithArgs("exec", {
-    title: "Run the QA fixture step",
-    code: [
-      `// ${QA_CODE_MODE_TARGET_MARKER}${encodedTarget}`,
-      `const targetName = ${JSON.stringify(name)};`,
-      `const targetArgs = ${JSON.stringify(args)};`,
-      "const target = (await catalog.search(targetName)).find((entry) => entry.toolName === targetName);",
-      "if (!target) throw new Error(`QA mock target tool unavailable: ${targetName}`);",
-      "const value = await target(targetArgs);",
-      'if (targetName === "read" && value?.kind === "text" && typeof value.content === "string") {',
-      "  return { ...value, content: value.content.slice(0, 2048) };",
-      "}",
-      "return value;",
-    ].join("\n"),
-  });
+  const native = resolveCodeModeExecSurface(body) === "native";
+  const code = [
+    `// ${QA_CODE_MODE_TARGET_MARKER}${encodedTarget}`,
+    `const targetName = ${JSON.stringify(name)};`,
+    `const targetArgs = ${JSON.stringify(args)};`,
+    native
+      ? "const target = ALL_TOOLS.find((entry) => entry.name === targetName);"
+      : "const target = (await catalog.search(targetName)).find((entry) => entry.toolName === targetName);",
+    "if (!target) throw new Error(`QA mock target tool unavailable: ${targetName}`);",
+    native
+      ? "let value = await tools[target.name](targetArgs);"
+      : "const value = await target(targetArgs);",
+    'if (targetName === "read" && value?.kind === "text" && typeof value.content === "string") {',
+    native
+      ? "  value = { ...value, content: value.content.slice(0, 2048) };"
+      : "  return { ...value, content: value.content.slice(0, 2048) };",
+    "}",
+    native ? "text(JSON.stringify(value));" : "return value;",
+  ].join("\n");
+  return native
+    ? buildCustomToolCallEventsWithInput("exec", code)
+    : buildRawToolCallEventsWithArgs("exec", { title: "Run the QA fixture step", code });
 }
 
 export function extractScenarioPlannedTool(events: StreamEvent[]) {
-  const wireName = extractPlannedToolName(events);
-  const wireArgs = extractPlannedToolArgs(events);
+  const { name: wireName, args: wireArgs, ...identity } = extractPlannedTool(events);
   const source =
     typeof wireArgs?.input === "string"
       ? wireArgs.input
       : typeof wireArgs?.code === "string"
         ? wireArgs.code
         : undefined;
-  if (wireName === "tool_call" && typeof wireArgs?.id === "string" && isRecord(wireArgs.args)) {
-    return { name: wireArgs.id, args: wireArgs.args, wireName };
+  if (
+    wireName === "dispatch_action" &&
+    typeof wireArgs?.id === "string" &&
+    isRecord(wireArgs.args)
+  ) {
+    return { name: wireArgs.id, args: wireArgs.args, wireName, ...identity };
   }
   if (wireName !== "exec" || !source) {
-    return { name: wireName, args: wireArgs, wireName };
+    return { name: wireName, args: wireArgs, wireName, ...identity };
   }
   const target = decodeCodeModeTarget(source);
   return target
-    ? { name: target.name, args: target.args, wireName }
-    : { name: wireName, args: wireArgs, wireName };
+    ? { name: target.name, args: target.args, wireName, ...identity }
+    : { name: wireName, args: wireArgs, wireName, ...identity };
 }

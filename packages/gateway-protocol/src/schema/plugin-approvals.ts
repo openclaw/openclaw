@@ -1,5 +1,4 @@
 import type { Static, TSchema } from "typebox";
-// Gateway Protocol schema module defines protocol validation shapes.
 import { Type } from "typebox";
 import { ApprovalChannelReviewerSchema, ApprovalScopeSchema } from "./approvals.js";
 import { closedObject } from "./closed-object.js";
@@ -33,6 +32,12 @@ export const PluginApprovalRequestParamsSchema = closedObject({
   pluginId: Type.Optional(nullableMetadata(NonEmptyString)),
   title: Type.String({ minLength: 1, maxLength: PLUGIN_APPROVAL_TITLE_MAX_LENGTH }),
   description: Type.String({ minLength: 1, maxLength: PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH }),
+  reviewEvidence: Type.Optional(
+    Type.String({
+      description:
+        "Complete live-request evidence, available only through authenticated exact-ID review. Not included in approval events, lists, history, channels, or push notifications.",
+    }),
+  ),
   detail: Type.Optional(
     nullableMetadata(
       Type.String({
@@ -79,7 +84,7 @@ export const PluginApprovalRequestParamsSchema = closedObject({
     nullableMetadata(
       Type.Array(NonEmptyString, {
         description:
-          "Trusted approval-runtime metadata naming operator devices that may review this approval; ordinary Gateway clients may send the field, but the Gateway only binds it for internal approval-runtime requests.",
+          "Trusted runtime metadata naming operator devices that may review this approval; ordinary Gateway clients may send the field, but the Gateway only binds it for host-authorized requests.",
       }),
     ),
   ),

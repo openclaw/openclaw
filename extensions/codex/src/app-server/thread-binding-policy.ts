@@ -1,5 +1,12 @@
+import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerConnectionClass } from "./config-contracts.js";
 import { normalizeCodexDynamicToolName } from "./dynamic-tool-profile.js";
+import {
+  DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
+  listAllCodexAppServerModels,
+  type CodexAppServerModel,
+} from "./models.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import type {
   CodexPluginThreadConfigProvider,
@@ -11,24 +18,64 @@ export function shouldRotateCodexAppServerBindingForRuntime(params: {
   current?: string;
   binding?: string;
 }): boolean {
-  if (!params.current) {
-    return false;
-  }
-  if (params.binding === params.current) {
+  if (!params.current || params.binding === params.current) {
     return false;
   }
   return params.connectionClass === "remote" || Boolean(params.binding);
 }
 
-type CodexGpt56MultiAgentVersion = "v1" | "v2";
+type CodexMultiAgentVersions = ReadonlyMap<
+  string,
+  NonNullable<CodexAppServerModel["multiAgentVersion"]>
+>;
 
-export function resolveCodexGpt56MultiAgentVersion(
-  modelRef: string | undefined,
-): CodexGpt56MultiAgentVersion | undefined {
-  let modelId = modelRef?.trim().toLowerCase();
-  if (!modelId) {
-    return undefined;
+const multiAgentVersionSnapshots = new WeakMap<
+  CodexAppServerClient,
+  Promise<CodexMultiAgentVersions>
+>();
+
+async function readCodexMultiAgentVersions(
+  client: CodexAppServerClient,
+  signal: AbortSignal | undefined,
+): Promise<CodexMultiAgentVersions> {
+  const cached = multiAgentVersionSnapshots.get(client);
+  if (cached) {
+    return await cached.catch(() => new Map());
   }
+  const versions = listAllCodexAppServerModels({
+    includeHidden: true,
+    request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
+      client.request<T>(method, requestParams, {
+        signal,
+        timeoutMs: DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
+      }),
+  }).then(
+    ({ models }) =>
+      new Map(
+        models.flatMap((model) =>
+          model.multiAgentVersion
+            ? [
+                [model.id.toLowerCase(), model.multiAgentVersion] as const,
+                [model.model.toLowerCase(), model.multiAgentVersion] as const,
+              ]
+            : [],
+        ),
+      ),
+  );
+  multiAgentVersionSnapshots.set(client, versions);
+  try {
+    return await versions;
+  } catch {
+    if (multiAgentVersionSnapshots.get(client) === versions) {
+      multiAgentVersionSnapshots.delete(client);
+    }
+    signal?.throwIfAborted();
+    return new Map();
+  }
+}
+
+function resolveCodexMultiAgentVersion(versions: CodexMultiAgentVersions, modelRef: string) {
+  let modelId = modelRef.trim().toLowerCase();
   const slashIndex = modelId.indexOf("/");
   if (slashIndex > 0) {
     const provider = modelId.slice(0, slashIndex);
@@ -37,29 +84,33 @@ export function resolveCodexGpt56MultiAgentVersion(
     }
     modelId = modelId.slice(slashIndex + 1);
   }
-  if (modelId === "gpt-5.6-sol" || modelId === "gpt-5.6-terra") {
-    return "v2";
-  }
-  return modelId === "gpt-5.6-luna" ? "v1" : undefined;
+  return versions.get(modelId);
 }
 
-export function shouldRotateCodexGpt56MultiAgentBinding(params: {
-  bindingModel?: string;
+export async function shouldRotateCodexMultiAgentBinding(params: {
+  client: CodexAppServerClient;
+  signal: AbortSignal | undefined;
+  binding: CodexAppServerThreadBinding;
   requestedModel: string;
-}): boolean {
-  const bindingVersion = resolveCodexGpt56MultiAgentVersion(params.bindingModel);
-  const requestedVersion = resolveCodexGpt56MultiAgentVersion(params.requestedModel);
+}): Promise<boolean> {
+  const bindingModel = params.binding.model;
+  if (
+    !bindingModel ||
+    bindingModel === params.requestedModel ||
+    params.binding.connectionScope === "supervision"
+  ) {
+    return false;
+  }
+  const versions = await readCodexMultiAgentVersions(params.client, params.signal);
+  const bindingVersion = resolveCodexMultiAgentVersion(versions, bindingModel);
+  const requestedVersion = resolveCodexMultiAgentVersion(versions, params.requestedModel);
   return Boolean(bindingVersion && requestedVersion && bindingVersion !== requestedVersion);
 }
 
 export function isTransientWebSearchRestriction(
   params: Pick<
     CodexStartOrResumeThreadParams,
-    | "params"
-    | "nativeCodeModeEnabled"
-    | "nativeProviderWebSearchSupport"
-    | "persistentWebSearchAllowed"
-    | "webSearchAllowed"
+    "params" | "nativeProviderWebSearchSupport" | "persistentWebSearchAllowed" | "webSearchAllowed"
   >,
 ): boolean {
   if (params.nativeProviderWebSearchSupport === "unknown") {
@@ -69,11 +120,6 @@ export function isTransientWebSearchRestriction(
     return false;
   }
   if (params.params.disableTools === true) {
-    return true;
-  }
-  const persistentWebSearchRestriction =
-    params.webSearchAllowed === false && params.persistentWebSearchAllowed === false;
-  if (params.nativeCodeModeEnabled === false && !persistentWebSearchRestriction) {
     return true;
   }
   if (params.webSearchAllowed !== false) {
@@ -112,15 +158,13 @@ export function shouldRecheckRecoverablePluginBinding(params: {
   const recoverablePluginConfigKeys =
     params.pluginThreadConfig.recoverablePluginConfigKeys ?? enabledPluginConfigKeys;
   const recoverablePluginConfigKeySet = new Set(recoverablePluginConfigKeys);
-  const settledPluginConfigKeys = enabledPluginConfigKeys.filter(
-    (configKey) => !recoverablePluginConfigKeySet.has(configKey),
-  );
-  const bindingContainsSettledPlugin = settledPluginConfigKeys.some(
+  const bindingContainsSettledPlugin = enabledPluginConfigKeys.some(
     (configKey) =>
-      (policyContext.pluginAppIds[configKey]?.length ?? 0) > 0 ||
-      Object.values(policyContext.apps).some(
-        (app) => app.source !== "account" && app.configKey === configKey,
-      ),
+      !recoverablePluginConfigKeySet.has(configKey) &&
+      ((policyContext.pluginAppIds[configKey]?.length ?? 0) > 0 ||
+        Object.values(policyContext.apps).some(
+          (app) => app.source !== "account" && app.configKey === configKey,
+        )),
   );
   const accountAppRecoveryEnabled =
     params.pluginThreadConfig.accountAppRecoveryEnabled ?? enabledPluginConfigKeys.length === 0;

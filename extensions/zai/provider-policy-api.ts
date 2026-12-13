@@ -4,7 +4,6 @@ import type {
   ProviderThinkingProfile,
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type ZaiReasoningEffort = "low" | "high" | "max";
 type ZaiThinkingLevel = NonNullable<ProviderWrapStreamFnContext["thinkingLevel"]>;
@@ -26,8 +25,8 @@ const ZAI_REASONING_EFFORT_MAPS: Record<
   },
 };
 
-function resolveGlmReasoningEffortVersion(modelId?: string | null): "5.2" | "5.3" | undefined {
-  const normalized = normalizeLowercaseStringOrEmpty(modelId);
+function resolveGlmReasoningEffortVersion(modelId: string): "5.2" | "5.3" | undefined {
+  const normalized = modelId.trim().toLowerCase();
   if (normalized.startsWith("glm-5.3")) {
     return "5.3";
   }
@@ -44,9 +43,15 @@ export function resolveZaiReasoningEffort(
 
 export function resolveThinkingProfile(
   ctx: ProviderDefaultThinkingPolicyContext,
-): ProviderThinkingProfile {
+): ProviderThinkingProfile & { defaultLevel: ZaiThinkingLevel } {
   const version = resolveGlmReasoningEffortVersion(ctx.modelId);
   if (version === "5.3") {
+    // Pass requested intent to the host; it owns catalog refusal and level clamping.
+    // Other GLM 5.3 variants and direct callers retain the provider's default.
+    const requestedDefaultLevel =
+      ctx.modelId.trim().toLowerCase() === "glm-5.3"
+        ? ctx.modelProfileDefaultThinkingLevel
+        : undefined;
     return {
       levels: [
         { id: "low", label: "low" },
@@ -54,9 +59,14 @@ export function resolveThinkingProfile(
         { id: "max", label: "max" },
       ],
       defaultLevel: "max",
+      ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     };
   }
   if (version === "5.2") {
+    const requestedDefaultLevel =
+      ctx.modelId.trim().toLowerCase() === "glm-5.2"
+        ? ctx.modelProfileDefaultThinkingLevel
+        : undefined;
     return {
       levels: [
         { id: "off", label: "off" },
@@ -65,6 +75,7 @@ export function resolveThinkingProfile(
         { id: "max", label: "max" },
       ],
       defaultLevel: "off",
+      ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     };
   }
   return {

@@ -4,17 +4,8 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawPluginCommandDefinition } from "./types.js";
 
-type PluginCommandNativeMetadata = Readonly<{
-  name: string;
-  description: string;
-  descriptionLocalizations?: Readonly<Record<string, string>>;
-  acceptsArgs: boolean;
-  requireAuth: boolean;
-  progressMessage?: string;
-}>;
-
 export function pluginCommandSupportsChannel(
-  command: OpenClawPluginCommandDefinition,
+  command: Pick<OpenClawPluginCommandDefinition, "channels">,
   channel?: string,
 ): boolean {
   if (!command.channels || command.channels.length === 0 || !channel) {
@@ -30,7 +21,7 @@ export function pluginCommandSupportsChannel(
 export function projectPluginCommandNativeMetadata(
   command: OpenClawPluginCommandDefinition,
   provider?: string,
-): PluginCommandNativeMetadata {
+) {
   const normalizedProvider = normalizeOptionalLowercaseString(provider);
   const providerName = normalizedProvider ? command.nativeNames?.[normalizedProvider] : undefined;
   const defaultName = command.nativeNames?.default;
@@ -47,12 +38,12 @@ export function projectPluginCommandNativeMetadata(
   const descriptionLocalizations = command.descriptionLocalizations
     ? Object.freeze({ ...command.descriptionLocalizations })
     : undefined;
-  return Object.freeze({
+  return {
     name,
     description: command.description.trim(),
     ...(descriptionLocalizations ? { descriptionLocalizations } : {}),
     acceptsArgs: command.acceptsArgs ?? false,
     requireAuth: command.requireAuth !== false,
     ...(progressMessage ? { progressMessage } : {}),
-  });
+  } as const;
 }

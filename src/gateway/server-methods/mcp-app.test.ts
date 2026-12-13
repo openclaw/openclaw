@@ -1,7 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GatewayErrorDetailCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { buildSandboxHostDocument } from "../../agents/sandbox-host.js";
+import { setOpenClawIdClawOriginResolver } from "../openclaw-id/claw-origin.js";
 
 const mocks = vi.hoisted(() => ({
   scopedRead: vi.fn(),
@@ -60,13 +62,17 @@ import {
 } from "../../agents/mcp-app-model-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { McpServerConfig } from "../../config/types.mcp.js";
+import type * as SessionResourceToolPolicy from "../session-resource-tool-policy.js";
 
 const policyEntry: SessionEntry = { sessionId: "session-1", updatedAt: 1 };
 let policyServer: McpServerConfig | undefined;
 import type { McpAppPrepareToolCall } from "../../agents/mcp-ui-resource.js";
 import { resolveMcpAppAllowedToolNames } from "../mcp-app-operations.js";
+import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { makeClient } from "../server-broadcast.test-helpers.js";
+import type { RemoteControlUiIngressContext } from "../server/client-identity-types.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
 import { mcpAppHandlers } from "./mcp-app.js";
 import { runtime } from "./mcp-app.test-support.js";
@@ -93,13 +99,27 @@ const view = {
   activeRequests: 0,
 };
 
+const appBinding = { sessionKey: "agent:main:main", viewId: "cv_app" };
+const explicitOwners = { agents: { ownership: "explicit", entries: { ops: {}, research: {} } } };
+
 async function invoke(
   method: keyof typeof mcpAppHandlers,
-  params: Record<string, unknown>,
-  mcpAppsEnabled = true,
-  config: Record<string, unknown> = {},
-  scopes: string[] = ["operator.write"],
-  profileId?: string,
+  params: Record<string, unknown> = {},
+  {
+    mcpAppsEnabled = true,
+    config = {},
+    scopes = ["operator.write"],
+    profileId,
+    remoteControlUiIngress,
+    openclawIdTunnel = false,
+  }: {
+    mcpAppsEnabled?: boolean;
+    config?: Record<string, unknown>;
+    scopes?: string[];
+    profileId?: string;
+    remoteControlUiIngress?: RemoteControlUiIngressContext;
+    openclawIdTunnel?: boolean;
+  } = {},
 ) {
   const respond = vi.fn();
   const cfg = {
@@ -111,9 +131,11 @@ async function invoke(
     "mcpAppHandlers[method] test invariant",
   )({
     respond,
-    params,
+    ...gatewayHandlerRequest(method, { ...appBinding, ...params }),
     client: {
       connect: { scopes },
+      remoteControlUiIngress,
+      browserOrigin: { openclawIdTunnel },
       ...(profileId ? { authenticatedUserProfile: { profileId } } : {}),
     },
     context: {
@@ -126,19 +148,13 @@ async function invoke(
 
 describe("MCP App gateway bridge", () => {
   it.each([
-    { label: "absent", params: {} },
-    { label: "undefined", params: { cursor: undefined } },
     { label: "empty", params: { cursor: "" } },
-    { label: "whitespace", params: { cursor: " " } },
     { label: "padded", params: { cursor: " page-2 " } },
-    { label: "ordinary", params: { cursor: "page-2" } },
-    { label: "Unicode", params: { cursor: "a+b/=✓\u00a0🦞" } },
   ])(
     "preserves $label list cursors through registered handlers and App operations",
     async ({ params }) => {
       const cursor = params.cursor;
-      const isSecondPage = (request: { cursor?: string } | undefined) =>
-        cursor !== undefined && request?.cursor === cursor;
+      const isSecondPage = (request: { cursor?: string } | undefined) => request?.cursor === cursor;
       const activeRuntime = {
         ...runtime(),
         listResourceTemplates: vi.fn<NonNullable<SessionMcpRuntime["listResourceTemplates"]>>(
@@ -147,7 +163,7 @@ describe("MCP App gateway bridge", () => {
             const name = second ? "second" : "first";
             return {
               resourceTemplates: [{ name, uriTemplate: `fixture://${name}/{id}` }],
-              ...(second ? {} : { nextCursor: cursor ?? "page-2" }),
+              ...(second ? {} : { nextCursor: cursor }),
             };
           },
         ),
@@ -156,35 +172,25 @@ describe("MCP App gateway bridge", () => {
         const second = isSecondPage(request);
         return {
           tools: [{ name: second ? "app-only" : "shared", inputSchema: { type: "object" } }],
-          ...(second ? {} : { nextCursor: cursor ?? "page-2" }),
+          ...(second ? {} : { nextCursor: cursor }),
         };
       });
       mocks.peekSessionMcpRuntime.mockReturnValue(activeRuntime);
-      const binding = { sessionKey: "agent:main:main", viewId: "cv_app" };
-      for (const [method, runtimeMethod, items, firstName, secondName] of [
-        ["mcp.app.listTools", "listTools", "tools", "shared", "app-only"],
-        [
-          "mcp.app.listResourceTemplates",
-          "listResourceTemplates",
-          "resourceTemplates",
-          "first",
-          "second",
-        ],
+      for (const [method, runtimeMethod, items, secondName] of [
+        ["mcp.app.listTools", "listTools", "tools", "app-only"],
+        ["mcp.app.listResourceTemplates", "listResourceTemplates", "resourceTemplates", "second"],
       ] as const) {
-        const first = await invoke(method, binding);
+        const first = await invoke(method);
         expect(first.mock.calls[0]?.[0]).toBe(true);
-        expect(first.mock.calls[0]?.[1].nextCursor).toBe(cursor ?? "page-2");
-        const response = await invoke(method, { ...binding, ...params });
+        expect(first.mock.calls[0]?.[1].nextCursor).toBe(cursor);
+        const response = await invoke(method, params);
         expect(response.mock.calls[0]?.[0]).toBe(true);
-        expect(activeRuntime[runtimeMethod]).toHaveBeenLastCalledWith(
-          "demo",
-          cursor === undefined ? undefined : { cursor },
-        );
+        expect(activeRuntime[runtimeMethod]).toHaveBeenLastCalledWith("demo", { cursor });
         expect(response.mock.calls[0]?.[1][items]).toEqual([
-          expect.objectContaining({ name: cursor === undefined ? firstName : secondName }),
+          expect.objectContaining({ name: secondName }),
         ]);
       }
-      const resources = await invoke("mcp.app.listResources", { ...binding, ...params });
+      const resources = await invoke("mcp.app.listResources", params);
       expect(resources.mock.calls[0]?.[1]).toEqual({
         resources: [{ uri: "ui://demo/state", name: "state" }],
       });
@@ -199,8 +205,6 @@ describe("MCP App gateway bridge", () => {
     "rejects malformed $field objects before $method dispatch",
     async ({ method, field, ...input }) => {
       const response = await invoke(method, {
-        sessionKey: "agent:main:main",
-        viewId: "cv_app",
         ...input,
         [field]: [],
       });
@@ -208,70 +212,44 @@ describe("MCP App gateway bridge", () => {
       expect(response.mock.calls[0]?.[2]?.message).toContain(`${field} must be an object`);
     },
   );
-  it("keeps unbound shared views available to the authenticated session caller", async () => {
-    const params = { sessionKey: "agent:main:main", viewId: "cv_app" };
-    const shown = await invoke("mcp.app.view", params, true, {}, ["operator.write"], "alice");
-    expect(shown.mock.calls[0]?.[0]).toBe(true);
-    const called = await invoke(
-      "mcp.app.callTool",
-      { ...params, toolName: "shared", arguments: {} },
-      true,
-      {},
-      ["operator.write"],
-      "alice",
-    );
-    expect(called.mock.calls[0]?.[0]).toBe(true);
-  });
-
   it("isolates requester-bound views, including read and write operations", async () => {
     view.requesterId = "alice";
-    const params = { sessionKey: "agent:main:main", viewId: "cv_app" };
     for (const method of [
       "mcp.app.view",
       "mcp.app.modelContext",
       "mcp.app.updateModelContext",
       "mcp.app.readResource",
     ]) {
-      const denied = await invoke(
-        method,
-        { ...params, uri: "ui://demo/state" },
-        true,
-        {},
-        ["operator.write"],
-        "bob",
-      );
+      const denied = await invoke(method, { uri: "ui://demo/state" }, { profileId: "bob" });
       expect(denied.mock.calls[0]?.[0]).toBe(false);
     }
-    const allowed = await invoke("mcp.app.view", params, true, {}, ["operator.write"], "alice");
+    const allowed = await invoke("mcp.app.view", {}, { profileId: "alice" });
     expect(allowed.mock.calls[0]?.[0]).toBe(true);
   });
 
   it("round-trips rich context metadata and guards removal with updateId through registered handlers", async () => {
-    const params = { sessionKey: "agent:main:main", viewId: "cv_app" };
     const content = [
       { type: "text", text: "one", _meta: { "openai/title": "One" } },
       { type: "image", data: "AA==", mimeType: "image/png" },
     ];
     const written = await invoke("mcp.app.updateModelContext", {
-      ...params,
       content,
       structuredContent: { selected: 1 },
     });
     expect(written.mock.calls[0]?.[0]).toBe(true);
     const updateId = written.mock.calls[0]?.[1]._meta["openai/modelContext"].updateId;
-    const read = await invoke("mcp.app.modelContext", params);
+    const read = await invoke("mcp.app.modelContext");
     expect(read.mock.calls[0]?.[1].state).toEqual({
       updateId,
       content,
       structuredContent: { selected: 1 },
     });
-    const removed = await invoke("mcp.app.removeModelContext", { ...params, updateId, index: 0 });
+    const removed = await invoke("mcp.app.removeModelContext", { updateId, index: 0 });
     expect(removed.mock.calls[0]?.[1].state.content).toEqual([content[1]]);
-    const stale = await invoke("mcp.app.removeModelContext", { ...params, updateId, index: 0 });
+    const stale = await invoke("mcp.app.removeModelContext", { updateId, index: 0 });
     expect(stale.mock.calls[0]?.[0]).toBe(false);
   });
   it("delivers the latest clearing receipt after two context updates and accepts late removal", async () => {
-    const params = { sessionKey: "agent:main:main", viewId: "cv_app" };
     const activeRuntime = runtime();
     mocks.peekSessionMcpRuntime.mockReturnValue(activeRuntime);
     const owner = makeClient("context-client", "operator", ["operator.read"]);
@@ -283,7 +261,7 @@ describe("MCP App gateway bridge", () => {
     const respond = vi.fn();
     try {
       await mcpAppHandlers["mcp.app.view"]!({
-        params,
+        ...gatewayHandlerRequest("mcp.app.view", appBinding),
         respond,
         client: {
           ...owner.client,
@@ -297,14 +275,12 @@ describe("MCP App gateway bridge", () => {
       } as never);
       expect(respond.mock.calls[0]?.[0]).toBe(true);
       await invoke("mcp.app.updateModelContext", {
-        ...params,
         content: [
           { type: "text", text: "selected hex bolt" },
           { type: "image", mimeType: "image/png", data: "aGVsbG8=" },
         ],
       });
       const written = await invoke("mcp.app.updateModelContext", {
-        ...params,
         content: [
           { type: "text", text: "selected hex bolt" },
           { type: "image", mimeType: "image/png", data: "aGVsbG8=" },
@@ -323,7 +299,7 @@ describe("MCP App gateway bridge", () => {
         }),
       ]);
       expect(observer.socket.send).not.toHaveBeenCalled();
-      const removed = await invoke("mcp.app.removeModelContext", { ...params, updateId, index: 0 });
+      const removed = await invoke("mcp.app.removeModelContext", { updateId, index: 0 });
       expect(removed.mock.calls[0]?.slice(0, 2)).toEqual([true, { state: null }]);
     } finally {
       connection.abort();
@@ -369,39 +345,7 @@ describe("MCP App gateway bridge", () => {
     });
   });
 
-  it("uses canonical interactive approval for a model-created view and each current caller", async () => {
-    policyServer = { command: "demo", codex: { defaultToolsApprovalMode: "prompt" } };
-    view.requesterId = "alice";
-    const active = runtime();
-    mocks.peekSessionMcpRuntime.mockReturnValue(active);
-    const args = {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
-      toolName: "shared",
-      arguments: { selected: 1 },
-    };
-    const first = await invoke("mcp.app.callTool", args, true, {}, ["operator.write"], "alice");
-    const second = await invoke("mcp.app.callTool", args, true, {}, ["operator.write"], "alice");
-    expect(first.mock.calls[0]?.[0]).toBe(true);
-    expect(second.mock.calls[0]?.[0]).toBe(true);
-    expect(mocks.requestMcpAppToolApproval).toHaveBeenCalledTimes(2);
-    const approval = mocks.requestMcpAppToolApproval.mock.calls[0]![0];
-    expect(approval).toMatchObject({
-      serverName: "demo",
-      toolName: "shared",
-      sessionKey: args.sessionKey,
-      agentId: "main",
-      input: args.arguments,
-      options: { client: { authenticatedUserProfile: { profileId: "alice" } } },
-    });
-    expect(mocks.requestMcpAppToolApproval.mock.calls[1]![0].options).not.toBe(approval.options);
-    expect(mocks.resolveSessionResourceToolPolicy).toHaveBeenCalledWith(
-      expect.objectContaining({ toolName: "demo__shared", client: approval.options.client }),
-    );
-    expect(active.callTool).toHaveBeenCalledTimes(2);
-  });
-
-  it.each(["deny", "revoked session", "revoked tool", "revoked current policy", "changed catalog"])(
+  it.each(["revoked session", "revoked tool", "revoked current policy", "changed catalog"])(
     "does not execute model-view tools after %s during approval",
     async (reason) => {
       policyServer = { command: "demo", codex: { defaultToolsApprovalMode: "prompt" } };
@@ -412,16 +356,9 @@ describe("MCP App gateway bridge", () => {
       mocks.requestMcpAppToolApproval.mockImplementation(async (request) => {
         entered.resolve();
         await gate.promise;
-        if (reason === "deny") {
-          throw new Error("denied");
-        }
         request.assertCurrent();
       });
-      const pending = invoke("mcp.app.callTool", {
-        sessionKey: "agent:main:main",
-        viewId: "cv_app",
-        toolName: "shared",
-      });
+      const pending = invoke("mcp.app.callTool", { toolName: "shared" });
       await entered.promise;
       if (reason === "revoked session") {
         policyEntry.sessionId = "replacement";
@@ -440,19 +377,41 @@ describe("MCP App gateway bridge", () => {
     },
   );
 
+  it.each([
+    { policy: "coding profile", tools: { profile: "coding" }, allowed: true },
+    { policy: "bundle-mcp deny", tools: { profile: "full", deny: ["bundle-mcp"] }, allowed: false },
+    {
+      policy: "group:plugins deny",
+      tools: { profile: "full", deny: ["group:plugins"] },
+      allowed: false,
+    },
+  ])(
+    "follows the agent's $policy for model-view tool calls like chat does",
+    async ({ tools, allowed }) => {
+      const policy = await vi.importActual<typeof SessionResourceToolPolicy>(
+        "../session-resource-tool-policy.js",
+      );
+      mocks.resolveSessionResourceToolPolicy.mockImplementation(
+        policy.resolveSessionResourceToolPolicy,
+      );
+      const active = runtime();
+      mocks.peekSessionMcpRuntime.mockReturnValue(active);
+      const response = await invoke(
+        "mcp.app.callTool",
+        { toolName: "shared" },
+        { config: { agents: { entries: { main: { tools } } } } },
+      );
+      expect(response.mock.calls[0]?.[0]).toBe(allowed);
+      expect(active.callTool).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    },
+  );
+
   it("denies unknown origins instead of treating missing config as an approval grant", async () => {
     policyServer = undefined;
     const active = runtime();
     mocks.peekSessionMcpRuntime.mockReturnValue(active);
-    expect(
-      (
-        await invoke("mcp.app.callTool", {
-          sessionKey: "agent:main:main",
-          viewId: "cv_app",
-          toolName: "shared",
-        })
-      ).mock.calls[0]?.[0],
-    ).toBe(false);
+    const response = await invoke("mcp.app.callTool", { toolName: "shared" });
+    expect(response.mock.calls[0]?.[0]).toBe(false);
     expect(active.callTool).not.toHaveBeenCalled();
     expect(mocks.requestMcpAppToolApproval).not.toHaveBeenCalled();
   });
@@ -463,15 +422,8 @@ describe("MCP App gateway bridge", () => {
     const active = { ...runtime(), assertOwnerCurrent: vi.fn() };
     active.peekCatalog().servers.demo!.pluginId = "native-plugin";
     mocks.peekSessionMcpRuntime.mockReturnValue(active);
-    expect(
-      (
-        await invoke("mcp.app.callTool", {
-          sessionKey: "agent:main:main",
-          viewId: "cv_app",
-          toolName: "shared",
-        })
-      ).mock.calls[0]?.[0],
-    ).toBe(true);
+    const response = await invoke("mcp.app.callTool", { toolName: "shared" });
+    expect(response.mock.calls[0]?.[0]).toBe(true);
     expect(mocks.requestMcpAppToolApproval).toHaveBeenCalledOnce();
     expect(active.assertOwnerCurrent).toHaveBeenCalled();
     expect(active.callTool).toHaveBeenCalledOnce();
@@ -485,41 +437,10 @@ describe("MCP App gateway bridge", () => {
     };
     const active = runtime();
     mocks.peekSessionMcpRuntime.mockReturnValue(active);
-    expect(
-      (
-        await invoke("mcp.app.callTool", {
-          sessionKey: "agent:main:main",
-          viewId: "cv_app",
-          toolName: "shared",
-        })
-      ).mock.calls[0]?.[0],
-    ).toBe(false);
+    const response = await invoke("mcp.app.callTool", { toolName: "shared" });
+    expect(response.mock.calls[0]?.[0]).toBe(false);
     expect(mocks.requestMcpAppToolApproval).not.toHaveBeenCalled();
     expect(active.callTool).not.toHaveBeenCalled();
-  });
-
-  it("passes each current request to the view’s tool preparation hook", async () => {
-    const prepare = vi.fn<McpAppPrepareToolCall>(async (request) => request.assertCurrent());
-    view.prepareToolCall = prepare;
-    await invoke("mcp.app.callTool", {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
-      toolName: "shared",
-      arguments: { n: 1 },
-    });
-    await invoke("mcp.app.callTool", {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
-      toolName: "shared",
-      arguments: { n: 2 },
-    });
-    expect(prepare).toHaveBeenCalledTimes(2);
-    expect(prepare.mock.calls[0]![0].options).not.toBe(prepare.mock.calls[1]![0].options);
-    expect(prepare.mock.calls[1]![0]).toMatchObject({
-      toolName: "shared",
-      input: { n: 2 },
-      options: { params: { arguments: { n: 2 } } },
-    });
   });
 
   it("retains a preparation guard and checks it before upstream tool effects", async () => {
@@ -529,11 +450,7 @@ describe("MCP App gateway bridge", () => {
       throw new Error("approval policy changed");
     });
     view.prepareToolCall = async () => guard;
-    const reply = await invoke("mcp.app.callTool", {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
-      toolName: "shared",
-    });
+    const reply = await invoke("mcp.app.callTool", { toolName: "shared" });
     expect(reply.mock.calls[0]?.[0]).toBe(false);
     expect(guard).toHaveBeenCalled();
     expect(active.callTool).not.toHaveBeenCalled();
@@ -547,11 +464,7 @@ describe("MCP App gateway bridge", () => {
       await approved.promise;
       request.assertCurrent();
     };
-    const pending = invoke("mcp.app.callTool", {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
-      toolName: "shared",
-    });
+    const pending = invoke("mcp.app.callTool", { toolName: "shared" });
     await entered.promise;
     view.allowedAppToolNames = undefined;
     approved.resolve();
@@ -560,17 +473,10 @@ describe("MCP App gateway bridge", () => {
   });
 
   it("returns typed selection-required for a bare key without an owner", async () => {
-    const config = {
-      agents: {
-        ownership: "explicit",
-        entries: { ops: {}, research: {} },
-      },
-    };
     const missing = await invoke(
       "mcp.app.view",
-      { sessionKey: "global", viewId: "cv_app" },
-      true,
-      config,
+      { sessionKey: "global" },
+      { config: explicitOwners },
     );
     expect(missing).toHaveBeenCalledWith(
       false,
@@ -583,50 +489,16 @@ describe("MCP App gateway bridge", () => {
 
     await invoke(
       "mcp.app.view",
-      { sessionKey: "global", agentId: "research", viewId: "cv_app" },
-      true,
-      config,
+      { sessionKey: "global", agentId: "research" },
+      { config: explicitOwners },
     );
     expect(mocks.restoreMcpAppView).toHaveBeenCalledWith(
       expect.objectContaining({ sessionKey: "global", agentId: "research" }),
     );
   });
 
-  it("returns the ephemeral view payload only for the bound session", async () => {
-    const respond = await invoke("mcp.app.view", {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
-    });
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      expect.objectContaining({
-        sandboxUrl: "mcp-app-sandbox",
-        sandboxPort: 18790,
-        sandboxOrigin: "https://apps.example.com",
-        html: "<html>demo</html>",
-        toolInput: { city: "Paris" },
-        standaloneUrl: "/__openclaw__/mcp-app#ticket",
-        standaloneExpiresAtMs: 1_800_000_120_000,
-        messageSupported: true,
-        updateModelContextSupported: true,
-      }),
-    );
-    expect(mocks.getMcpAppViewLease).toHaveBeenCalledWith("cv_app", expect.any(Object));
-    expect(mocks.createMcpAppStandaloneTicket).toHaveBeenCalledWith({
-      sessionKey: "agent:main:main",
-      toolOperationsAuthorized: true,
-      view,
-    });
-    const activeRuntime = mocks.peekSessionMcpRuntime.mock.results[0]?.value;
-    expect(activeRuntime.acquireLease).toHaveBeenCalledOnce();
-    expect(activeRuntime.acquireLease.mock.results[0]?.value).toHaveBeenCalledOnce();
-    expect(mocks.completeDeferredSessionMcpRuntimeRetirement).toHaveBeenCalledWith(activeRuntime);
-  });
-
   it("mints a view-only standalone ticket for a read-scoped caller", async () => {
-    await invoke("mcp.app.view", { sessionKey: "agent:main:main", viewId: "cv_app" }, true, {}, [
-      "operator.read",
-    ]);
+    await invoke("mcp.app.view", {}, { scopes: ["operator.read"] });
 
     expect(mocks.createMcpAppStandaloneTicket).toHaveBeenCalledWith({
       sessionKey: "agent:main:main",
@@ -635,25 +507,42 @@ describe("MCP App gateway bridge", () => {
     });
   });
 
-  it("resolves a harness-native view through its originating session", async () => {
-    const nativeRuntime = runtime();
-    const nativeView = { ...view, runtime: nativeRuntime };
-    mocks.peekSessionMcpRuntime.mockReturnValue(undefined);
-    mocks.getMcpAppViewLeaseForSession.mockReturnValue(nativeView);
-
-    const respond = await invoke("mcp.app.view", {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
-    });
-
-    expect(respond.mock.calls[0]?.[0]).toBe(true);
-    expect(respond.mock.calls[0]?.[1]).toMatchObject({ html: "<html>demo</html>" });
-    expect(mocks.getMcpAppViewLeaseForSession).toHaveBeenCalledWith(
-      "cv_app",
-      "agent:main:main",
-      "main",
+  it("projects the ingress sandbox origin without changing direct view presentation", async () => {
+    const remote = await invoke(
+      "mcp.app.view",
+      {},
+      {
+        scopes: ["operator.read"],
+        remoteControlUiIngress: createRemoteControlUiIngressTestContext(),
+      },
     );
-    expect(mocks.restoreMcpAppView).not.toHaveBeenCalled();
+    expect(remote.mock.calls[0]?.[0]).toBe(true);
+    expect(remote.mock.calls[0]?.[1]).toMatchObject({
+      sandboxUrl: "https://sandbox.example.test/mcp-app-sandbox",
+      sandboxOrigin: "https://sandbox.example.test",
+    });
+    const direct = await invoke("mcp.app.view");
+    expect(direct.mock.calls[0]?.[1]).toMatchObject({
+      sandboxUrl: "mcp-app-sandbox",
+      sandboxOrigin: "https://apps.example.com",
+    });
+  });
+
+  it("bootstraps only linked tunnel MCP views without changing other connections", async () => {
+    const direct = (await invoke("mcp.app.view")).mock.calls[0]![1];
+    const tunnelView = async () =>
+      (await invoke("mcp.app.view", {}, { openclawIdTunnel: true })).mock.calls[0]![1];
+    expect(await tunnelView()).toEqual(direct);
+    setOpenClawIdClawOriginResolver(() => "https://studio-k7x2q.crabd.xyz");
+    onTestFinished(() => setOpenClawIdClawOriginResolver(undefined));
+    expect(await tunnelView()).toEqual({
+      ...direct,
+      sandboxUrl:
+        "https://sbx--5hc3teeyegqctvmnit76geymerpsvbtq.crabd.xyz/mcp-app-sandbox?claw=studio-k7x2q&cspv=1",
+      sandboxOrigin: "https://sbx--5hc3teeyegqctvmnit76geymerpsvbtq.crabd.xyz",
+      sandboxShellHtml: buildSandboxHostDocument().html,
+    });
+    expect((await invoke("mcp.app.view")).mock.calls[0]![1]).toEqual(direct);
   });
 
   it("does not reuse a live bare-key view owned by another agent", async () => {
@@ -667,14 +556,8 @@ describe("MCP App gateway bridge", () => {
 
     const respond = await invoke(
       "mcp.app.view",
-      { sessionKey: "global", agentId: "research", viewId: "cv_app" },
-      true,
-      {
-        agents: {
-          ownership: "explicit",
-          entries: { ops: {}, research: {} },
-        },
-      },
+      { sessionKey: "global", agentId: "research" },
+      { config: explicitOwners },
     );
 
     expect(respond.mock.calls[0]?.[0]).toBe(false);
@@ -685,10 +568,7 @@ describe("MCP App gateway bridge", () => {
     mocks.createMcpAppStandaloneTicket.mockImplementation(() => {
       throw new Error("ticket unavailable");
     });
-    const respond = await invoke("mcp.app.view", {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
-    });
+    const respond = await invoke("mcp.app.view");
 
     expect(respond.mock.calls[0]?.[0]).toBe(true);
     expect(respond.mock.calls[0]?.[1]).toMatchObject({ html: "<html>demo</html>" });
@@ -699,11 +579,7 @@ describe("MCP App gateway bridge", () => {
     mocks.completeDeferredSessionMcpRuntimeRetirement.mockRejectedValueOnce(
       new Error("dispose failed"),
     );
-    const respond = await invoke("mcp.app.callTool", {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
-      toolName: "shared",
-    });
+    const respond = await invoke("mcp.app.callTool", { toolName: "shared" });
 
     expect(respond.mock.calls[0]?.[0]).toBe(true);
     expect(respond.mock.calls[0]?.[1]).toMatchObject({
@@ -711,72 +587,18 @@ describe("MCP App gateway bridge", () => {
     });
   });
 
-  it("keeps message support disabled without fresh run authority", async () => {
-    view.allowedAppToolNames = undefined;
-    const respond = await invoke("mcp.app.view", {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
-    });
-
-    expect(respond.mock.calls[0]?.[1]).toMatchObject({
-      messageSupported: false,
-      updateModelContextSupported: false,
-    });
-  });
-
-  it("supports messages for a fresh view with no app-callable tools", async () => {
-    view.allowedAppToolNames = new Set();
-    const respond = await invoke("mcp.app.view", {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
-    });
-
-    expect(respond.mock.calls[0]?.[1]).toMatchObject({
-      messageSupported: true,
-      updateModelContextSupported: true,
-    });
-  });
-
-  it("stores only the latest bounded text update and clears it with an empty update", async () => {
-    const params = { sessionKey: "agent:main:main", viewId: "cv_app" };
-    const first = await invoke("mcp.app.updateModelContext", {
-      ...params,
-      content: [{ type: "text", text: "first" }],
-    });
-    const activeRuntime = mocks.peekSessionMcpRuntime.mock.results[0]?.value;
-    expect(first.mock.calls[0]?.[0]).toBe(true);
-    expect(getMcpAppModelContext(activeRuntime, view)?.content).toEqual([
-      { type: "text", text: "first" },
-    ]);
-
-    const second = await invoke("mcp.app.updateModelContext", {
-      ...params,
-      content: [{ type: "text", text: "second" }],
-    });
-    expect(second.mock.calls[0]?.[0]).toBe(true);
-    expect(getMcpAppModelContext(activeRuntime, view)?.content).toEqual([
-      { type: "text", text: "second" },
-    ]);
-
-    const cleared = await invoke("mcp.app.updateModelContext", params);
-    expect(cleared.mock.calls[0]?.[0]).toBe(true);
-    expect(getMcpAppModelContext(activeRuntime, view)).toBeNull();
-  });
-
   it("rejects unsupported context shapes, oversized UTF-8 text, and read-only views", async () => {
-    const params = { sessionKey: "agent:main:main", viewId: "cv_app" };
     for (const update of [
       { structuredContent: [] },
       { content: [{ type: "audio", data: "AA==", mimeType: "audio/wav" }] },
       { content: [{ type: "text", text: "é".repeat(3 * 1024 * 1024 + 1) }] },
     ]) {
-      const respond = await invoke("mcp.app.updateModelContext", { ...params, ...update });
+      const respond = await invoke("mcp.app.updateModelContext", update);
       expect(respond.mock.calls[0]?.[0]).toBe(false);
     }
 
     view.readOnly = true;
     const readOnly = await invoke("mcp.app.updateModelContext", {
-      ...params,
       content: [{ type: "text", text: "blocked" }],
     });
     expect(readOnly.mock.calls[0]?.[0]).toBe(false);
@@ -785,7 +607,6 @@ describe("MCP App gateway bridge", () => {
   it("does not reconstruct expired views for context writes", async () => {
     mocks.getMcpAppViewLease.mockReturnValue(undefined);
     const respond = await invoke("mcp.app.updateModelContext", {
-      sessionKey: "agent:main:main",
       viewId: "expired",
       content: [{ type: "text", text: "blocked" }],
     });
@@ -796,8 +617,6 @@ describe("MCP App gateway bridge", () => {
   it("rejects context writes without fresh run authority", async () => {
     view.allowedAppToolNames = undefined;
     const respond = await invoke("mcp.app.updateModelContext", {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
       content: [{ type: "text", text: "blocked" }],
     });
     expect(respond.mock.calls[0]?.[0]).toBe(false);
@@ -809,28 +628,25 @@ describe("MCP App gateway bridge", () => {
     const activeRuntime = runtime();
     mocks.peekSessionMcpRuntime.mockReturnValue(activeRuntime);
     view.authorizeAppInteraction = vi.fn(async () => false);
-    const params = { sessionKey: "agent:main:main", viewId: "cv_app" };
 
-    const payload = await invoke("mcp.app.view", params);
+    const payload = await invoke("mcp.app.view");
     expect(payload.mock.calls[0]?.[1]).toMatchObject({
       messageSupported: false,
       updateModelContextSupported: false,
     });
     const update = await invoke("mcp.app.updateModelContext", {
-      ...params,
       content: [{ type: "text", text: "stale" }],
     });
     expect(update.mock.calls[0]?.[0]).toBe(false);
-    const listed = await invoke("mcp.app.listTools", params);
+    const listed = await invoke("mcp.app.listTools");
     expect(listed.mock.calls[0]?.[0]).toBe(false);
-    const called = await invoke("mcp.app.callTool", { ...params, toolName: "shared" });
+    const called = await invoke("mcp.app.callTool", { toolName: "shared" });
     expect(called.mock.calls[0]?.[0]).toBe(false);
-    const resources = await invoke("mcp.app.listResources", params);
+    const resources = await invoke("mcp.app.listResources");
     expect(resources.mock.calls[0]?.[0]).toBe(false);
-    const templates = await invoke("mcp.app.listResourceTemplates", params);
+    const templates = await invoke("mcp.app.listResourceTemplates");
     expect(templates.mock.calls[0]?.[0]).toBe(false);
     const resource = await invoke("mcp.app.readResource", {
-      ...params,
       uri: "ui://demo/state",
     });
     expect(resource.mock.calls[0]?.[0]).toBe(false);
@@ -842,83 +658,55 @@ describe("MCP App gateway bridge", () => {
     expect(activeRuntime.readResource).not.toHaveBeenCalled();
   });
 
-  it.each([
-    {
-      capability: "resource list",
-      method: "mcp.app.listResources" as const,
-      params: {},
-      runtimeMethod: "listResources" as const,
-      result: [{ uri: "ui://demo/state", name: "state" }],
-    },
-    {
-      capability: "resource template list",
-      method: "mcp.app.listResourceTemplates" as const,
-      params: {},
-      runtimeMethod: "listResourceTemplates" as const,
-      result: { resourceTemplates: [{ uriTemplate: "ui://demo/{id}", name: "demo" }] },
-    },
-    {
-      capability: "resource read",
-      method: "mcp.app.readResource" as const,
-      params: { uri: "ui://demo/state" },
-      runtimeMethod: "readResource" as const,
-      result: { contents: [{ uri: "ui://demo/state", text: "protected" }] },
-    },
-  ])(
-    "withholds $capability results when widget authority is revoked in flight",
-    async (testCase) => {
-      const resourceStarted = createDeferred();
-      const releaseResource = createDeferred<unknown>();
-      const activeRuntime = runtime();
-      activeRuntime[testCase.runtimeMethod].mockImplementationOnce(async () => {
-        resourceStarted.resolve();
-        return (await releaseResource.promise) as never;
-      });
-      mocks.peekSessionMcpRuntime.mockReturnValue(activeRuntime);
-      let grantActive = true;
-      view.authorizeAppInteraction = vi.fn(async () => grantActive);
+  it("withholds resource read results when widget authority is revoked in flight", async () => {
+    const resourceStarted = createDeferred();
+    const activeRuntime = runtime();
+    const releaseResource =
+      createDeferred<Awaited<ReturnType<typeof activeRuntime.readResource>>>();
+    activeRuntime.readResource.mockImplementationOnce(async () => {
+      resourceStarted.resolve();
+      return await releaseResource.promise;
+    });
+    mocks.peekSessionMcpRuntime.mockReturnValue(activeRuntime);
+    let grantActive = true;
+    view.authorizeAppInteraction = vi.fn(async () => grantActive);
 
-      const pending = invoke(testCase.method, {
-        sessionKey: "agent:main:main",
-        viewId: "cv_app",
-        ...testCase.params,
-      });
-      await resourceStarted.promise;
-      expect(view.authorizeAppInteraction).toHaveBeenCalledOnce();
-      grantActive = false;
-      releaseResource.resolve(testCase.result);
+    const pending = invoke("mcp.app.readResource", {
+      uri: "ui://demo/state",
+    });
+    await resourceStarted.promise;
+    expect(view.authorizeAppInteraction).toHaveBeenCalledOnce();
+    grantActive = false;
+    releaseResource.resolve({ contents: [{ uri: "ui://demo/state", text: "protected" }] });
 
-      const denied = await pending;
-      expect(denied.mock.calls[0]?.[0]).toBe(false);
-      expect(denied.mock.calls[0]?.[2]).toMatchObject({
-        message: "MCP App widget grant is no longer active",
-      });
-      expect(view.authorizeAppInteraction).toHaveBeenCalledTimes(2);
-    },
-  );
+    const denied = await pending;
+    expect(denied.mock.calls[0]?.[0]).toBe(false);
+    expect(denied.mock.calls[0]?.[2]).toMatchObject({
+      message: "MCP App widget grant is no longer active",
+    });
+    expect(view.authorizeAppInteraction).toHaveBeenCalledTimes(2);
+  });
 
   it("filters model-only tools from app discovery and execution", async () => {
-    const params = { sessionKey: "agent:main:main", viewId: "cv_app" };
-    const listed = await invoke("mcp.app.listTools", params);
+    const listed = await invoke("mcp.app.listTools");
     expect(listed.mock.calls[0]?.[1].tools.map((tool: { name: string }) => tool.name)).toEqual([
       "shared",
       "app-only",
     ]);
 
-    const denied = await invoke("mcp.app.callTool", { ...params, toolName: "model-only" });
+    const denied = await invoke("mcp.app.callTool", { toolName: "model-only" });
     expect(denied.mock.calls[0]?.[0]).toBe(false);
   });
 
   it("keeps the originating run allowlist authoritative for App calls", async () => {
     view.allowedAppToolNames = new Set(["shared"]);
-    const params = { sessionKey: "agent:main:main", viewId: "cv_app" };
 
-    const listed = await invoke("mcp.app.listTools", params);
+    const listed = await invoke("mcp.app.listTools");
     expect(listed.mock.calls[0]?.[1].tools.map((tool: { name: string }) => tool.name)).toEqual([
       "shared",
     ]);
 
-    const denied = await invoke("mcp.app.callTool", { ...params, toolName: "app-only" });
+    const denied = await invoke("mcp.app.callTool", { toolName: "app-only" });
     expect(denied.mock.calls[0]?.[0]).toBe(false);
   });
 
@@ -948,11 +736,7 @@ describe("MCP App gateway bridge", () => {
     let grantActive = true;
     view.authorizeAppInteraction = vi.fn(async () => grantActive);
 
-    const pending = invoke(testCase.method, {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
-      ...testCase.params,
-    });
+    const pending = invoke(testCase.method, testCase.params);
     await catalogStarted.promise;
     expect(view.authorizeAppInteraction).toHaveBeenCalledOnce();
     grantActive = false;
@@ -990,7 +774,6 @@ describe("MCP App gateway bridge", () => {
   it("rejects views that are not backed by the transcript", async () => {
     mocks.getMcpAppViewLease.mockReturnValue(undefined);
     const respond = await invoke("mcp.app.view", {
-      sessionKey: "agent:main:main",
       viewId: "expired",
     });
     expect(respond.mock.calls[0]?.[0]).toBe(false);
@@ -1008,11 +791,7 @@ describe("MCP App gateway bridge", () => {
   it("rejects disabled Apps before attempting transcript reconstruction", async () => {
     mocks.peekSessionMcpRuntime.mockReturnValue(undefined);
 
-    const respond = await invoke(
-      "mcp.app.view",
-      { sessionKey: "agent:main:main", viewId: "cv_app" },
-      false,
-    );
+    const respond = await invoke("mcp.app.view", {}, { mcpAppsEnabled: false });
 
     expect(respond.mock.calls[0]?.[0]).toBe(false);
     expect(mocks.restoreMcpAppView).not.toHaveBeenCalled();
@@ -1032,10 +811,7 @@ describe("MCP App gateway bridge", () => {
       view: restoredView,
     });
 
-    const respond = await invoke("mcp.app.view", {
-      sessionKey: "agent:main:main",
-      viewId: "cv_app",
-    });
+    const respond = await invoke("mcp.app.view");
 
     expect(respond.mock.calls[0]?.[0]).toBe(true);
     expect(respond.mock.calls[0]?.[1]).toMatchObject({

@@ -3,6 +3,22 @@
  */
 import { escapeRegExp } from "../shared/regexp.js";
 
+export const MEMORY_IMPORT_PATH_PATTERN =
+  "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)*\\.md)$";
+const memoryImportPath = new RegExp(MEMORY_IMPORT_PATH_PATTERN, "u");
+
+export function memoryImportSourceForPath(
+  path: string,
+): "memory-md" | "daily-notes" | "dreams" | undefined {
+  if (!memoryImportPath.test(path)) {
+    return undefined;
+  }
+  if (path === "MEMORY.md") {
+    return "memory-md";
+  }
+  return path === "DREAMS.md" ? "dreams" : "daily-notes";
+}
+
 export type ManagedMarkdownBlockParams = {
   original: string;
   body: string;
@@ -37,7 +53,7 @@ export function replaceManagedMarkdownBlock(params: ManagedMarkdownBlockParams):
     let updated = "";
     let lastEnd = 0;
     matches.forEach((match, index) => {
-      const matchStart = match.index ?? 0;
+      const matchStart = match.index;
       const matchEnd = matchStart + match[0].length;
       const betweenMatches = params.original.slice(lastEnd, matchStart);
       if (index === 0) {

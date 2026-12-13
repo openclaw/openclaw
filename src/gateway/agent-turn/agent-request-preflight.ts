@@ -2,24 +2,28 @@ import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { GATEWAY_CLIENT_MODES } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import { readAcpSessionMetaForEntry } from "../../acp/runtime/session-meta-readonly.js";
+import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../../agents/agent-scope.js";
 import { parseExecApprovalFollowupApprovalId } from "../../agents/bash-tools.exec-approval-followup-state.js";
+import type { BootstrapContextRunKind } from "../../agents/bootstrap-mode.js";
 import { normalizeSpawnedRunMetadata } from "../../agents/spawned-context.js";
+import { COLLECTOR_CONTINUATION_REFUSAL } from "../../agents/subagents/collector-input-contract.js";
 import {
   findAuthorizedSwarmCollectorRequest,
   findSwarmCollectorSession,
 } from "../../agents/subagents/registry/subagent-registry-memory.js";
+import { visibleParentInputProvenance } from "../../agents/subagents/spawn/subagent-capabilities.js";
 import { isSubagentSessionFromEntry } from "../../agents/subagents/spawn/subagent-depth-policy.js";
 import { resolveSwarmConfig } from "../../agents/subagents/swarm/swarm-config.js";
 import { validateStructuredOutputSchema } from "../../agents/subagents/swarm/swarm-output-schema.js";
 import { getSwarmRunExecutionLane } from "../../agents/subagents/swarm/swarm-scheduler.js";
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
-import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { CommandLaneConfiguration } from "../../process/lanes.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
-  isMainSessionRestartRecoveryInputProvenance,
+  isExecCompletionInputProvenance,
+  isHostGeneratedInputProvenance,
   isProgressCardRefreshInputProvenance,
   normalizeInputProvenance,
   shouldPreserveUserFacingSessionStateForInputProvenance,
@@ -29,17 +33,24 @@ import {
   createAgentDatabaseAdmissionErrorShape,
   readAgentDatabaseAdmissionRefusal,
 } from "../../state/agent-database-admission.js";
+import { waitForAgentDatabaseWriteAdmission } from "../../state/agent-database-preparation-context.js";
+import { gatewayInputOriginScopeError } from "../operator-refusal.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { resolveExpectedExistingSessionConstraint } from "../server-methods/agent-expected-session.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
-import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
-import { resolveGatewaySessionStoreTargetWithStore } from "../session-utils-store-lookup.js";
+import {
+  resolveRequestedSessionAgentId,
+  tryResolveSessionCompatibilityOwnerAgentId,
+} from "../session-request-agent.js";
+import { withGatewaySessionStoreTarget } from "../session-utils-store-lookup.js";
 import { readGatewayDedupeEntry, resolveAgentDedupeKeys } from "./agent-dedupe.js";
 import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.js";
 
-export type AgentRequestPreflight = NonNullable<ReturnType<typeof prepareAgentRequestPreflight>>;
+export type AgentRequestPreflight = NonNullable<
+  Awaited<ReturnType<typeof prepareAgentRequestPreflight>>
+>;
 
-export function prepareAgentRequestPreflight(params: {
+export async function prepareAgentRequestPreflight(params: {
   request: AgentRunRequest;
   context: AgentTurnContext;
   client: AgentTurnPrincipal | null;
@@ -51,12 +62,24 @@ export function prepareAgentRequestPreflight(params: {
     return undefined;
   };
   const cfg = params.context.getRuntimeConfig();
+  // The declared mode is caller-chosen; only in-process or handshake-attested local backends qualify.
   const canUseInternalRuntimeHandoff =
-    params.client?.connect?.client?.mode === GATEWAY_CLIENT_MODES.BACKEND;
+    params.client?.connect?.client?.mode === GATEWAY_CLIENT_MODES.BACKEND &&
+    (params.client.internal?.syntheticClient === true ||
+      params.client.internal?.localBackendClient === true);
   const requestSessionKey = request.sessionKey?.trim();
   const parsedRequestSessionKey = requestSessionKey
     ? parseAgentSessionKey(requestSessionKey)
     : undefined;
+  const preparingAgentId =
+    parsedRequestSessionKey?.agentId ??
+    normalizeOptionalString(request.agentId) ??
+    tryResolveSessionCompatibilityOwnerAgentId(cfg, requestSessionKey);
+  if (preparingAgentId) {
+    await waitForAgentDatabaseWriteAdmission(preparingAgentId, {
+      owner: params.context.resolveGatewayContext?.()?.agentDatabaseStartup,
+    });
+  }
   const bareSessionAgent =
     requestSessionKey && !parsedRequestSessionKey
       ? resolveRequestedSessionAgentId(cfg, requestSessionKey, request.agentId)
@@ -82,13 +105,15 @@ export function prepareAgentRequestPreflight(params: {
   // freshly restarted gateway whose in-memory registry has not reloaded yet.
   const persistedCollectorSession =
     !collectorSession && requestSessionKey && isSubagentSessionKey(requestSessionKey)
-      ? loadSessionEntry({
-          ...(selectedAgentId ? { agentId: selectedAgentId } : {}),
-          storePath: resolveSessionStorePathCore(cfg.session?.store, {
-            agentId: selectedAgentId,
-          }),
-          sessionKey: requestSessionKey,
-        })?.swarmCollector === true
+      ? (
+          await readSessionEntryReadOnlyInWorker({
+            ...(selectedAgentId ? { agentId: selectedAgentId } : {}),
+            storePath: resolveSessionStorePathCore(cfg.session?.store, {
+              agentId: selectedAgentId,
+            }),
+            sessionKey: requestSessionKey,
+          })
+        )?.swarmCollector === true
       : false;
   if (
     collectorSession ||
@@ -101,7 +126,10 @@ export function prepareAgentRequestPreflight(params: {
       : undefined;
     if (request.swarmCollector !== true || schemaError) {
       return rejectInvalidRequest(
-        schemaError ?? "active swarm collector sessions require swarmCollector=true",
+        schemaError ??
+          (collectorSession || persistedCollectorSession
+            ? COLLECTOR_CONTINUATION_REFUSAL
+            : "swarm collector output schemas require swarmCollector=true"),
       );
     }
     const registeredCollector = findAuthorizedSwarmCollectorRequest({
@@ -150,7 +178,6 @@ export function prepareAgentRequestPreflight(params: {
   }
   const allowModelOverride =
     hasGatewayAdminScope(params.client) || params.client?.internal?.allowModelOverride === true;
-  const canUseCronRunContinuation = params.client?.internal?.cronRunContinuation === true;
   const expectedSessionResult = resolveExpectedExistingSessionConstraint({
     canUseInternalRuntimeHandoff,
     expectedExistingSessionId: request.expectedExistingSessionId,
@@ -192,63 +219,99 @@ export function prepareAgentRequestPreflight(params: {
   if (isProgressCardRefreshInputProvenance(inputProvenance) && !canUseInternalRuntimeHandoff) {
     return rejectInvalidRequest("Progress refresh input is reserved for progressCard.refresh.");
   }
-  if (inputProvenance?.kind === "inter_session" && inputProvenance.sourceTool === "sessions_send") {
+  // Plugin tools read the starting run named on exec completion wakes; only the host stamps it.
+  if (isExecCompletionInputProvenance(inputProvenance) && !canUseInternalRuntimeHandoff) {
+    return rejectInvalidRequest("Exec completion input is reserved for background exec owners.");
+  }
+  // Restart input may wait for a surviving turn or a reconnecting node; only recovery stamps it.
+  if (
+    inputProvenance?.kind === "internal_system" &&
+    inputProvenance.sourceTool === "restart" &&
+    !canUseInternalRuntimeHandoff
+  ) {
+    return rejectInvalidRequest("Restart input is reserved for restart recovery.");
+  }
+  if (request.inputProvenance !== undefined) {
+    // Loopback backend callers relay system and inter-session work. Locality alone does not
+    // attest direct human input; only an in-process producer or admin can stamp that origin.
+    const trustedSystemInput =
+      canUseInternalRuntimeHandoff &&
+      (params.client?.internal?.syntheticClient === true ||
+        isHostGeneratedInputProvenance(inputProvenance));
+    const error = gatewayInputOriginScopeError(
+      params.client,
+      trustedSystemInput,
+      "system provenance",
+    );
+    if (error) {
+      return rejectInvalidRequest(error);
+    }
+  }
+  if (
+    inputProvenance?.kind === "inter_session" &&
+    (inputProvenance.sourceTool === "sessions_send" || inputProvenance.sourceRelation === "parent")
+  ) {
     const sourceSessionKey = inputProvenance.sourceSessionKey;
     const sourceAgentId = parseAgentSessionKey(sourceSessionKey)?.agentId;
     const sourceTarget =
       sourceSessionKey && sourceAgentId
-        ? resolveGatewaySessionStoreTargetWithStore({
-            cfg,
-            key: sourceSessionKey,
-            agentId: sourceAgentId,
-            readOnly: true,
-            exactRead: true,
-            clone: false,
-            projection: "full",
-          })
+        ? await withGatewaySessionStoreTarget(
+            { cfg, key: sourceSessionKey, agentId: sourceAgentId, projection: "full" },
+            (target) => target,
+          )
         : undefined;
     const sourceEntry = sourceTarget ? sourceTarget.store[sourceTarget.canonicalKey] : undefined;
-    let sourceIsSubagent = Boolean(
-      sourceTarget && isSubagentSessionFromEntry(sourceTarget.canonicalKey, sourceEntry),
-    );
-    if (
-      !sourceIsSubagent &&
-      sourceTarget &&
-      sourceEntry &&
-      (sourceEntry.parentSessionKey || sourceEntry.spawnedBy)
-    ) {
-      sourceIsSubagent = isSubagentSessionFromEntry(
-        sourceTarget.canonicalKey,
-        sourceEntry,
-        readAcpSessionMetaForEntry({
-          sessionKey: sourceTarget.canonicalKey,
-          agentId: sourceTarget.agentId,
-          cfg,
-          entry: sourceEntry,
-        }),
+    if (inputProvenance.sourceRelation === "parent") {
+      const target =
+        canUseInternalRuntimeHandoff && requestSessionKey && selectedAgentId
+          ? await withGatewaySessionStoreTarget(
+              { cfg, key: requestSessionKey, agentId: selectedAgentId, projection: "full" },
+              (value) => value,
+            )
+          : undefined;
+      if (
+        !target ||
+        !visibleParentInputProvenance(
+          sourceTarget?.canonicalKey,
+          target.canonicalKey,
+          target.store[target.canonicalKey],
+        ).sourceRelation
+      ) {
+        delete inputProvenance.sourceRelation;
+      }
+    }
+    if (inputProvenance.sourceTool === "sessions_send") {
+      let sourceIsSubagent = Boolean(
+        sourceTarget && isSubagentSessionFromEntry(sourceTarget.canonicalKey, sourceEntry),
       );
+      if (
+        !sourceIsSubagent &&
+        sourceTarget &&
+        sourceEntry &&
+        (sourceEntry.parentSessionKey || sourceEntry.spawnedBy)
+      ) {
+        const [sourceAcp] = await readAcpSessionMetaForEntries({
+          entries: [
+            {
+              sessionKey: sourceTarget.canonicalKey,
+              agentId: sourceTarget.agentId,
+              entry: sourceEntry,
+            },
+          ],
+          cfg,
+        });
+        sourceIsSubagent = isSubagentSessionFromEntry(
+          sourceTarget.canonicalKey,
+          sourceEntry,
+          sourceAcp,
+        );
+      }
+      if (sourceIsSubagent) {
+        inputProvenance.sourceRole = "subagent";
+      } else {
+        delete inputProvenance.sourceRole;
+      }
     }
-    if (sourceIsSubagent) {
-      inputProvenance.sourceRole = "subagent";
-    } else {
-      delete inputProvenance.sourceRole;
-    }
-  }
-  const isRestartRecoveryResumeRun =
-    canUseInternalRuntimeHandoff && isMainSessionRestartRecoveryInputProvenance(inputProvenance);
-  if (
-    (request.internalExecutionIdentityRetry !== undefined ||
-      request.internalExecutionIdentityRecoveryAttempt !== undefined) &&
-    !isRestartRecoveryResumeRun
-  ) {
-    return rejectInvalidRequest(
-      "internal execution identity recovery fields are reserved for main-session restart recovery.",
-    );
-  }
-  if (request.forceCodeModeTools === true && !isRestartRecoveryResumeRun) {
-    return rejectInvalidRequest(
-      "forceCodeModeTools is reserved for main-session restart recovery.",
-    );
   }
   const sessionEffects =
     isOneShotModelRun || requestedInternalSessionEffects ? "internal" : request.sessionEffects;
@@ -256,13 +319,16 @@ export function prepareAgentRequestPreflight(params: {
     idempotencyKey: runId,
     execApprovalFollowupApprovalId,
   });
+  // The public legacy wire tag retains noninteractive bootstrap behavior.
+  const bootstrapContextRunKind: BootstrapContextRunKind | undefined =
+    request.bootstrapContextRunKind === "heartbeat" ? "cron" : request.bootstrapContextRunKind;
   return {
     request,
+    bootstrapContextRunKind,
     cfg,
     runId,
     allowModelOverride,
     canUseInternalRuntimeHandoff,
-    canUseCronRunContinuation,
     expectedSession: expectedSessionResult.constraint,
     expectedExistingSessionId: expectedSessionResult.constraint?.sessionId,
     providerOverride: allowModelOverride ? request.provider : undefined,
@@ -274,7 +340,6 @@ export function prepareAgentRequestPreflight(params: {
       groupSpace: request.groupSpace,
     }),
     inputProvenance,
-    isRestartRecoveryResumeRun,
     preserveUserFacingSessionModelState:
       canUseInternalRuntimeHandoff &&
       shouldPreserveUserFacingSessionStateForInputProvenance(inputProvenance),

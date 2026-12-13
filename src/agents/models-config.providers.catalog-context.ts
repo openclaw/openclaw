@@ -5,10 +5,16 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
 import type {
   ProviderCatalogOutcome,
   ProviderCatalogResult,
 } from "../plugins/provider-catalog.types.js";
+import {
+  isProviderCatalogSourceAllowed,
+  resolveConfiguredProviderCatalogBaseUrl,
+} from "../plugins/provider-config-owner.js";
 import {
   normalizePluginDiscoveryResult,
   type runProviderCatalog,
@@ -16,10 +22,18 @@ import {
 import { matchesProviderPluginRef } from "../plugins/provider-registry-shared.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import { isTrustedSecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
+import {
+  withCurrentReadAuthority,
+  type CurrentReadAuthority,
+} from "../shared/current-read-authority.js";
 import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { buildOAuthRefreshFailureLoginCommand } from "./auth-profiles/oauth-refresh-failure.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import type { ProviderConfig } from "./models-config.providers.secret-helpers.js";
+import type { ProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
+import type {
+  ProviderAuthResolver,
+  ProviderConfig,
+} from "./models-config.providers.secret-helpers.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
 
@@ -59,12 +73,55 @@ export function buildPluginCatalogConfig(
   };
 }
 
+function catalogPreparesOAuth(provider: ProviderPlugin, providerIds?: readonly string[]) {
+  return (
+    provider.auth.some((method) => method.kind === "oauth" || method.kind === "device_code") &&
+    (providerIds === undefined || providerIds.some((id) => matchesProviderPluginRef(provider, id)))
+  );
+}
+
+export async function listCatalogOAuthRuntimeOwners(params: {
+  providers: readonly ProviderPlugin[];
+  providerIds: readonly string[];
+  discoveryScope: ProviderDiscoveryScope;
+  registered: ReadonlySet<string>;
+  config: OpenClawConfig;
+  manifests: PluginMetadataSnapshot["byPluginId"];
+  authStore: AuthProfileStore;
+  resolveProviderAuth: ProviderAuthResolver;
+}) {
+  const { selectExpiringCatalogOAuthProfile } =
+    await import("./models-config.providers.discovery-auth.runtime.js");
+  return params.providers.flatMap((provider) => {
+    if (!provider.pluginId || params.registered.has(provider.pluginId) || !provider.catalog) {
+      return [];
+    }
+    const plugin = params.manifests.get(provider.pluginId);
+    const ownerRefs = params.discoveryScope.get(provider.pluginId);
+    const eligibleRefs = params.providerIds.filter(
+      (ref) =>
+        ownerRefs?.includes(normalizeProviderId(ref)) &&
+        isProviderCatalogSourceAllowed({
+          provider: ref,
+          config: params.config,
+          plugin,
+          sourceBaseUrl: resolveConfiguredProviderCatalogBaseUrl(params.config, ref),
+        }),
+    );
+    return catalogPreparesOAuth(provider, eligibleRefs) &&
+      selectExpiringCatalogOAuthProfile(params.authStore, params.resolveProviderAuth, provider.id)
+      ? [provider.pluginId]
+      : [];
+  });
+}
+
 export async function prepareProviderCatalogRun(
   params: Parameters<typeof runProviderCatalog>[0] & {
     agentDir: string;
     authStore: AuthProfileStore;
     isActive: () => boolean;
     timeoutMs?: number | null;
+    preparationAuthority?: CurrentReadAuthority;
   },
 ): Promise<
   Parameters<typeof runProviderCatalog>[0] & {
@@ -72,16 +129,8 @@ export async function prepareProviderCatalogRun(
     finalizeCatalogResult?: (result: ProviderCatalogResult) => ProviderCatalogResult;
   }
 > {
-  const { authStore, isActive, ...catalogParams } = params;
-  if (
-    !params.provider.auth.some(
-      (method) => method.kind === "oauth" || method.kind === "device_code",
-    ) ||
-    (params.providerIds !== undefined &&
-      !params.providerIds.some((providerId) =>
-        matchesProviderPluginRef(params.provider, providerId),
-      ))
-  ) {
+  const { authStore, isActive, preparationAuthority, ...catalogParams } = params;
+  if (!catalogPreparesOAuth(params.provider, params.providerIds)) {
     return catalogParams;
   }
   const agentId = resolveRegisteredAgentIdForDir(params.agentDir, params.env);
@@ -91,22 +140,27 @@ export async function prepareProviderCatalogRun(
     await import("./models-config.providers.discovery-auth.runtime.js");
   const failedProfileIds = new Set<string>();
   const reportedOutcomes: ProviderCatalogOutcome[] = [];
-  const { resolveProviderAuth, failures } = await prepareProviderCatalogOAuthAuth(
-    {
-      agentDir: params.agentDir,
-      authStore,
-      env: params.env,
-      provider: params.provider.id,
-      resolveProviderAuth: params.resolveProviderAuth,
-      isActive,
-      onPreparationFailure: (profileIds) => {
-        for (const profileId of profileIds) {
-          failedProfileIds.add(profileId);
-        }
-      },
-    },
-    params.config,
+  const { resolveProviderAuth, failures } = await withCurrentReadAuthority(
+    preparationAuthority,
+    () =>
+      prepareProviderCatalogOAuthAuth(
+        {
+          agentDir: params.agentDir,
+          authStore,
+          env: params.env,
+          provider: params.provider.id,
+          resolveProviderAuth: params.resolveProviderAuth,
+          isActive,
+          onPreparationFailure: (profileIds) => {
+            for (const profileId of profileIds) {
+              failedProfileIds.add(profileId);
+            }
+          },
+        },
+        params.config,
+      ),
   );
+  await withCurrentReadAuthority(preparationAuthority, () => {});
   return {
     ...catalogParams,
     reportCatalogOutcome: (outcome) => {
@@ -202,8 +256,11 @@ export async function loadSelectedProviderAccountCatalog(params: {
   config: OpenClawConfig;
   agentDir: string;
   workspaceDir: string;
+  refresh?: boolean;
   isCurrent: () => boolean;
   assertCurrent: () => void;
+  withCurrent?: CurrentReadAuthority["withCurrent"];
+  beforeRequest?: () => void;
 }): Promise<readonly ProviderCatalogOutcome[]> {
   const { providerId, profileId, authStore } = params;
   const assertCurrent = () => {
@@ -212,6 +269,7 @@ export async function loadSelectedProviderAccountCatalog(params: {
       throw new PreparedModelRuntimePublicationSupersededError("Selected account catalog changed");
     }
   };
+  const authority = { assertCurrent, withCurrent: params.withCurrent };
   const credential = authStore.profiles[profileId];
   if (!credential) {
     return [];
@@ -220,56 +278,105 @@ export async function loadSelectedProviderAccountCatalog(params: {
     import("./models-config.providers.implicit.js"),
     import("./models-config.providers.secrets.js"),
   ]);
-  assertCurrent();
+  await withCurrentReadAuthority(authority, () => {});
   const selectedStore = { ...authStore, profiles: { [profileId]: credential } };
+  const authProvider = resolveProviderIdForAuth(providerId, { config: params.config });
+  // This local view selects the authorized profile, not the provider default.
+  // The catalog hook still receives the unchanged request/endpoint configuration below.
+  const selectedProviders = Object.fromEntries(
+    Object.entries(params.config.models?.providers ?? {}).map(([id, provider]) => {
+      if (resolveProviderIdForAuth(id, { config: params.config }) !== authProvider) {
+        return [id, provider];
+      }
+      const { apiKey: _apiKey, auth: _auth, ...route } = provider;
+      return [id, route];
+    }),
+  );
   const selectedConfig = {
     ...params.config,
+    models: { ...params.config.models, providers: selectedProviders },
     auth: {
       ...params.config.auth,
       order: { ...params.config.auth?.order, [providerId]: [profileId] },
     },
   };
-  const resolveAuth = createProviderAuthResolver(process.env, selectedStore, selectedConfig);
-  const lockedAuth: typeof resolveAuth = (requested, options) => {
+  const preparedAuth = await withCurrentReadAuthority(authority, () =>
+    createProviderAuthResolver(process.env, selectedStore, selectedConfig)(providerId),
+  );
+  // Provider callbacks stay synchronous and consume only the already-authorized auth facts.
+  const lockedAuth: ReturnType<typeof createProviderAuthResolver> = (requested, options) => {
     assertCurrent();
-    const auth = resolveAuth(requested, options);
-    return auth.profileId === profileId
-      ? auth
-      : { apiKey: undefined, mode: "none", source: "none", preparationFailed: true };
+    if (
+      preparedAuth.profileId !== profileId ||
+      options?.excludeProfileIds?.includes(profileId) ||
+      resolveProviderIdForAuth(requested, { config: selectedConfig }) !== authProvider
+    ) {
+      return { apiKey: undefined, mode: "none", source: "none", preparationFailed: true };
+    }
+    return {
+      ...preparedAuth,
+      ...(preparedAuth.mode === "oauth" ? { apiKey: options?.oauthMarker } : {}),
+    };
   };
   const acquired: ProviderCatalogOutcome[] = [];
   // Reuse the HTTP owner's closure-bound fence: auth refresh, lazy imports,
   // DNS/proxy preparation, and every redirect retain this exact selected scope.
   // Closing the bounded run also denies late/detached guarded requests.
-  await withGuardedFetchRequestAuthority(assertCurrent, async () =>
-    runProviderCatalogWithTimeout({
-      provider: params.provider,
-      providerIds: [providerId],
-      config: params.config,
-      agentDir: params.agentDir,
-      workspaceDir: params.workspaceDir,
-      env: process.env,
-      authStore: selectedStore,
-      timeoutMs: 5_000,
-      resolveProviderAuth: (requested, options) => lockedAuth(requested ?? providerId, options),
-      resolveProviderApiKey: (requested) => {
-        const { mode, ...auth } = lockedAuth(requested ?? providerId);
-        return {
-          ...auth,
-          ...(mode === "api_key" || mode === "oauth" || mode === "token" ? { mode } : {}),
-        };
-      },
-      isActive: params.isCurrent,
-      reportCatalogOutcome: (outcome) => {
-        if (
-          normalizeProviderId(outcome.provider) === providerId &&
-          outcome.profileId === profileId
-        ) {
-          acquired.push(outcome);
-        }
-      },
-    }),
+  const hook = params.provider.catalog;
+  const catalogRequest = {
+    provider: {
+      ...params.provider,
+      ...(hook
+        ? {
+            catalog: {
+              ...hook,
+              run: async (context: Parameters<typeof hook.run>[0]) => {
+                const result = await withCurrentReadAuthority(authority, () => hook.run(context));
+                return withCurrentReadAuthority(authority, () => result);
+              },
+            },
+          }
+        : {}),
+    },
+    preparationAuthority: authority,
+    providerIds: [providerId],
+    config: params.config,
+    agentDir: params.agentDir,
+    workspaceDir: params.workspaceDir,
+    env: process.env,
+    authStore: selectedStore,
+    timeoutMs: 5_000,
+    resolveProviderAuth: (
+      requested: string | undefined,
+      options: Parameters<typeof lockedAuth>[1],
+    ) => lockedAuth(requested ?? providerId, options),
+    resolveProviderApiKey: (requested?: string) => {
+      const { mode, ...auth } = lockedAuth(requested ?? providerId);
+      return {
+        ...auth,
+        ...(mode === "api_key" || mode === "oauth" || mode === "token" ? { mode } : {}),
+      };
+    },
+    isActive: params.isCurrent,
+    reportCatalogOutcome: (outcome: ProviderCatalogOutcome) => {
+      assertCurrent();
+      if (normalizeProviderId(outcome.provider) === providerId && outcome.profileId === profileId) {
+        acquired.push(outcome);
+      }
+    },
+  } satisfies Parameters<typeof runProviderCatalogWithTimeout>[0] & {
+    preparationAuthority: CurrentReadAuthority;
+  };
+  await withCurrentReadAuthority(authority, () =>
+    withGuardedFetchRequestAuthority(
+      assertCurrent,
+      // Selected-account refresh must reach HTTP caches, not just re-run the hook.
+      async () =>
+        captureProviderCatalogExpiries(() => runProviderCatalogWithTimeout(catalogRequest), {
+          refresh: params.refresh,
+        }),
+      params.beforeRequest,
+    ),
   );
-  assertCurrent();
-  return acquired;
+  return withCurrentReadAuthority(authority, () => acquired);
 }

@@ -1,4 +1,3 @@
-// Storage-neutral session maintenance operations for the file-backed session store.
 import path from "node:path";
 import { enforceSessionDiskBudget } from "./disk-budget.js";
 import { planSessionEntryMaintenance } from "./store-maintenance-plan.js";
@@ -12,11 +11,6 @@ import {
 } from "./store-maintenance.js";
 import type { SessionEntry } from "./types.js";
 
-type SessionMaintenanceLogger = {
-  warn: (message: string, context?: Record<string, unknown>) => void;
-  info: (message: string, context?: Record<string, unknown>) => void;
-};
-
 type RemovedSessionFiles = Map<string, string | undefined>;
 
 type RemovedSessionArtifactCleanup = {
@@ -24,8 +18,6 @@ type RemovedSessionArtifactCleanup = {
     removedSessionFiles: Iterable<[string, string | undefined]>;
     referencedSessionIds: ReadonlySet<string>;
     storePath: string;
-    reason: "deleted";
-    restrictToStoreDir: true;
   }) => Promise<Set<string>>;
   cleanupArchivedSessionTranscripts: (params: {
     directories: string[];
@@ -37,7 +29,7 @@ type FileBackedSessionStoreMaintenanceParams = {
   storePath: string;
   store: Record<string, SessionEntry>;
   maintenanceConfig?: ResolvedSessionMaintenanceConfigInput;
-  log: SessionMaintenanceLogger;
+  log: NonNullable<Parameters<typeof enforceSessionDiskBudget>[0]["log"]>;
   artifacts: RemovedSessionArtifactCleanup;
   commitReducedStore?: () => Promise<void>;
 };
@@ -63,8 +55,6 @@ async function cleanupRemovedSessionArtifacts(params: {
     removedSessionFiles: params.removedSessionFiles,
     referencedSessionIds: params.referencedSessionIds,
     storePath: params.operation.storePath,
-    reason: "deleted",
-    restrictToStoreDir: true,
   });
   // null retention keeps archived transcripts: they are conversation history,
   // and the disk budget (not a wall-clock timer) is the only eviction path.
@@ -104,7 +94,7 @@ export async function applyFileBackedSessionStoreMaintenance(
   const maintenance = params.maintenanceConfig
     ? normalizeResolvedMaintenanceConfigInput(params.maintenanceConfig)
     : resolveMaintenanceConfig();
-  const preserveSessionKeys = collectSessionMaintenancePreserveKeysForStore({
+  const protection = await collectSessionMaintenancePreserveKeysForStore({
     storePath: params.storePath,
     store: params.store,
   });
@@ -115,7 +105,8 @@ export async function applyFileBackedSessionStoreMaintenance(
     planSessionEntryMaintenance({
       maintenance,
       initialUnarchivedCount: countUnarchivedSessionEntries(params.store),
-      readPreserveKeys: () => preserveSessionKeys,
+      readPreserveKeys: () => protection.keys,
+      deferArchiving: protection.deferArchiving,
       readAgeCandidates: () => params.store,
       readCapCandidates: () => ({ store: params.store, maxEntries: maintenance.maxEntries }),
       onRemoved: ({ entry }) => {
@@ -138,7 +129,7 @@ export async function applyFileBackedSessionStoreMaintenance(
     warnOnly,
     log: params.log,
     ...(!warnOnly
-      ? { preserveKeys: preserveSessionKeys, commitEvictedIndex: params.commitReducedStore }
+      ? { preserveKeys: protection.keys, commitEvictedIndex: params.commitReducedStore }
       : {}),
   });
 }

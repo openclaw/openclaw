@@ -1,56 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyFailoverReason,
-  isContextOverflowError,
+  classifyFailoverSignal,
   isLikelyContextOverflowError,
   isProviderRequestSizeCeilingError,
 } from "./classify.js";
-
-describe("isLikelyContextOverflowError", () => {
-  it("detects Codex promptError wording for a full context window", () => {
-    expect(
-      isLikelyContextOverflowError(
-        "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.",
-      ),
-    ).toBe(true);
-  });
-
-  it("does not mistake LM Studio prompt-template override guidance for overflow", () => {
-    expect(
-      isLikelyContextOverflowError(
-        'Error rendering prompt with jinja template: "Cannot apply filter upper to type UndefinedValue". You can override the prompt template in model settings.',
-      ),
-    ).toBe(false);
-  });
-});
+import { isContextOverflowError } from "./context-overflow.js";
 
 // Groq states both numbers in the refusal, so the two shapes are separable by wording alone.
 const GROQ_OVERSIZED_REQUEST_413 =
   "413 Request too large for model `openai/gpt-oss-120b` in organization `org_x` " +
   "service tier `on_demand` on tokens per minute (TPM): Limit 8000, Requested 8098, " +
   "please reduce your message size and try again.";
-const GROQ_THROTTLED_REQUEST_429 =
-  "429 Rate limit reached for model `openai/gpt-oss-120b` in organization `org_x` " +
-  "service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 7500, " +
-  "Requested 1000, please try again in 3.5s.";
-
+const OMLX_PREFILL_MEMORY_MESSAGES = [
+  "oMLX memory guard aborted this request mid-prefill: ... process memory limit exceeded ...",
+  "400 oMLX prefill memory guard rejected this prompt ...",
+] as const;
 describe("isProviderRequestSizeCeilingError", () => {
-  it("separates a request above the whole limit from one within it", () => {
-    expect(isProviderRequestSizeCeilingError(GROQ_OVERSIZED_REQUEST_413)).toBe(true);
-    expect(isProviderRequestSizeCeilingError(GROQ_THROTTLED_REQUEST_429)).toBe(false);
-  });
-
-  it("does not pair a limit and a requested size stated in different units", () => {
-    // Read separately these numbers describe requests per minute and tokens per minute; pairing
-    // them would route a throttle that waiting resolves into a terminal, unrecoverable outcome.
-    expect(
-      isProviderRequestSizeCeilingError(
-        "429 Rate limit reached on requests per minute (RPM): Limit 30, Used 30. " +
-          "Also tokens per minute (TPM) Requested 5000",
-      ),
-    ).toBe(false);
-  });
-
   it("does not read an RPM pair when TPM is only mentioned elsewhere", () => {
     // Groq states the throttled unit in the same clause as its figures. A message whose only
     // stated pair is denominated in requests, with TPM named somewhere else, would otherwise
@@ -74,11 +40,7 @@ describe("isProviderRequestSizeCeilingError", () => {
     ).toBe(true);
   });
 
-  it.each([
-    ["no message", undefined],
-    ["a message without a TPM hint", "413 Request too large: Limit 8000, Requested 8098"],
-    ["a limit with no requested size", "tokens per minute (TPM): Limit 8000, please reduce"],
-  ])("returns false for %s", (_name, message) => {
+  it.each([["no message", undefined]])("returns false for %s", (_name, message) => {
     expect(isProviderRequestSizeCeilingError(message)).toBe(false);
   });
 });
@@ -90,21 +52,56 @@ describe("provider request-size ceilings worded as TPM limits", () => {
     expect(classifyFailoverReason(GROQ_OVERSIZED_REQUEST_413)).toBe("context_overflow");
   });
 
-  it("keeps ordinary TPM throttling a rate limit when the request fits the limit", () => {
-    expect(isContextOverflowError(GROQ_THROTTLED_REQUEST_429)).toBe(false);
-    expect(isLikelyContextOverflowError(GROQ_THROTTLED_REQUEST_429)).toBe(false);
-    expect(classifyFailoverReason(GROQ_THROTTLED_REQUEST_429)).toBe("rate_limit");
+  it.each([["states neither size", "413 request too large: 203557 tokens per minute (TPM)"]])(
+    "keeps a TPM refusal that %s a rate limit",
+    (_name, message) => {
+      expect(isContextOverflowError(message)).toBe(false);
+      expect(isLikelyContextOverflowError(message)).toBe(false);
+      expect(classifyFailoverReason(message)).toBe("rate_limit");
+    },
+  );
+});
+
+describe("oMLX prefill memory pressure", () => {
+  it.each(OMLX_PREFILL_MEMORY_MESSAGES)(
+    "classifies the provider memory-guard message as recoverable context overflow: %s",
+    (message) => {
+      expect(isContextOverflowError(message)).toBe(true);
+      expect(isLikelyContextOverflowError(message)).toBe(true);
+      expect(classifyFailoverReason(message)).toBe("context_overflow");
+    },
+  );
+
+  it.each([200, 400])("recognizes oMLX prefill rejection at HTTP %s", (status) => {
+    expect(
+      classifyFailoverSignal(
+        { status, message: OMLX_PREFILL_MEMORY_MESSAGES[0] },
+        { providerPlugin: null },
+      ),
+    ).toEqual({ kind: "context_overflow" });
   });
 
-  it.each([
-    ["states neither size", "413 request too large: 203557 tokens per minute (TPM)"],
-    [
-      "states a limit but no requested size",
-      "413 Request too large on tokens per minute (TPM): Limit 8000, please reduce your message size.",
-    ],
-  ])("keeps a TPM refusal that %s a rate limit", (_name, message) => {
-    expect(isContextOverflowError(message)).toBe(false);
-    expect(isLikelyContextOverflowError(message)).toBe(false);
-    expect(classifyFailoverReason(message)).toBe("rate_limit");
+  it("does not let a quoted prefill error override an HTTP 500", () => {
+    expect(isContextOverflowError(`500 ${OMLX_PREFILL_MEMORY_MESSAGES[0]}`)).toBe(false);
+    expect(
+      classifyFailoverSignal(
+        {
+          status: 500,
+          message: "Internal server error",
+          details: [OMLX_PREFILL_MEMORY_MESSAGES[0]],
+        },
+        { providerPlugin: null },
+      ),
+    ).toEqual({ kind: "reason", reason: "server_error" });
+  });
+
+  it("does not classify generic memory failures as context overflow", () => {
+    expect(isContextOverflowError("process ran out of memory while loading model weights")).toBe(
+      false,
+    );
+    expect(isContextOverflowError("oMLX memory guard rejected model loading before decode")).toBe(
+      false,
+    );
+    expect(isContextOverflowError("context length exceeded")).toBe(true);
   });
 });

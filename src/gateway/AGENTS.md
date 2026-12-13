@@ -1,93 +1,75 @@
 # Gateway Runtime And Delivery
 
-Gateway server tests and startup paths should not materialize bundled plugin
-runtime when they only need plugin-owned static descriptors.
-
 ## Guardrails
 
-- For plugin-owned Gateway behavior such as auth-bypass paths, prefer a
-  lightweight public artifact resolver before falling back to the full channel
-  plugin.
-- Keep the full plugin contract and the lightweight artifact backed by the same
-  plugin-owned helper so behavior does not diverge.
-- Do not load broad bundled channel registries from Gateway HTTP/server code
-  just to answer static questions.
-- If adding a new plugin-owned Gateway descriptor, add the core resolver,
-  plugin artifact, and mirrored full-plugin export in the same change.
-- In Gateway server tests, reuse suite-level servers, authenticated contexts,
-  and clients when the behavior under test does not require a fresh
-  connect/auth handshake. Reset runtime state explicitly instead of restarting
-  the whole server per case.
-- Keep schedulers, pollers, and background loops disabled in manual-RPC tests
-  unless the test is specifically proving automatic scheduling or lifecycle
-  behavior.
+- Discover plugin behavior from lightweight artifacts first ([channels](../channels/AGENTS.md), [extensions](../../extensions/AGENTS.md)).
+- Reset and reuse suite servers, authenticated contexts and clients unless testing fresh connections or auth. Disable background loops in manual RPC tests unless testing lifecycle.
+
+## Process-Owned Files
+
+- Load auth profiles, agent/workspace and database identities and config once. Write through owner memory. Never read, stat or resolve file paths per request. Inventory external writers first. Use one watcher per owner or config reload.
+- Check the in-memory revision for authority. Detect foreign or swapped databases before the next privileged write.
+- Read live databases through their owner. Reserve `withArtifactPreservingStateReads({ agentDatabases: true })` for offline Doctor copies.
 
 ## Best-Effort Callbacks And Telemetry
 
-- When adding or changing best-effort telemetry and callbacks, keep network
-  delivery off turn execution and token delivery paths. Queue outbound work
-  through its lifecycle owner; keep the queue bounded and define visible
-  overflow/coalescing behavior. An inline callback that can wait on a remote
-  endpoint defeats that boundary.
-- Authorization, approval, required persistence, and user-requested delivery are
-  not best-effort telemetry. Classify hooks by their caller contract, not a void
-  return type; preserve required ordering and failure behavior. Callback failure
-  must neither grant permission nor silently discard required work.
+Queue network telemetry and optional callbacks outside turn/token paths. Lifecycle owners bound queues and expose overflow or coalescing. Even void callbacks must preserve ordering and failures for authorization, approval, required persistence and requested delivery. Failure never grants access or drops required work.
+
+## Usage And Cost
+
+- Distinguish measured zero, missing prices ("Unpriced"), partial totals (`≥`) and partial ratios (`—`). Unknown means possible billing without usage data.
+- Name the serving provider per row. Price by billing provider catalog. Only manifest `modelPricing.providers.<id>.priceAs` permits borrowing. Label subscription estimates at API rates, not spend.
+- Include every in-range row or mark `partial` with a reason, including budgets.
 
 ## Write Target And Outcome
 
-- Bind a mutation to its intended logical target before its first side effect.
-  A failure must not silently redirect the write to another account, profile,
-  Gateway, or session. Report the failure or reconcile the original target.
-- A timeout can follow an accepted write. Use the existing owner's idempotency
-  and outcome-reconciliation contract before retrying; an error alone does not
-  prove non-execution. Transport retry or explicit failover may follow an existing
-  contract, including model-call auth-profile failover. That is not permission
-  to redirect an unrelated user-bound write to report success.
+Bind account, profile, Gateway and session before effects. Report and reconcile failures there. Transport or model auth failover never redirects unrelated bound writes. After a timeout, use owner idempotency or reconcile acceptance before retrying.
+
+## Operator Admission
+
+- `decideOperatorAdmission` takes prepared facts and committed config. Add new permission facts here. Only `decideTurnGrant` constructs `TurnGrant`. Apply reloads and role edits at next admission. Exclude provenance and turn kind.
+- Admit queued, replayed and recovered turns at start under the original authenticated source. Require the recorded durable policy grant if present. Supported legacy output without requester custody uses [display-only recovery](../../docs/concepts/multi-user.md#restarted-command-output-without-requester-custody).
+- Distinct operations use their own admission, approval or mutation owner. `captureGatewayOperatorContinuation` may narrow scopes under current policy without changing parent admission. Command permission writes bind physical store, session ID and lifecycle revision, including `null`.
+- Resolve command owners from verified sender, channel and account at ingress or admission. `resolveTurnToolSurface` gates owner-only execution. Tools read `grant.owner`.
+- Use `operatorRefusalText` or `OperatorRefusalError` with one next step per cause. Test equivalent source/target requests across entry points in `operator-admission.table.test.ts` and recovered exec in `owed-exec-requester.test.ts`.
+- For request mutation checks call only `readGatewayRequestMutationAuthority(request).assertCurrent()` immediately before each visible effect, never after. Don't read `hasCurrentClientAuthority` or `sessionMutationCommitGuard` directly.
+- In `scripts/lib/` only shrink `no-operator-permission-read` and `no-turn-authority-derivation` lists. Use the admitted grant or new operation's owner.
+
+## Stop on access loss
+
+- After session access loss, role reduction or profile retirement commits, the writer requests `stopWorkStartedBy`. Stop matches recorded requesters against the writer's decision. Session Stop binds exact agent, physical store and incarnation.
+- On definitive durable plugin grant revocation or expiry, request Stop for that grant via [access-policy lifetime](../../docs/plugins/sdk-overview/infrastructure.md#gateway-access-policy-lifetime).
+- Report `stopped` or `unconfirmed` separately when the API exposes Stop. Neither reverses access loss.
 
 ## Run Authority And Worker Upgrades
 
-- `src/infra/agent-run-registry.ts` owns run liveness. `src/gateway/worker-environments/placement-turn-claims.ts` owns worker-turn liveness. Validate both at use time; HMAC verification, TTL, and matching identifiers do not establish live authority.
-- For durable effects after awaited work, compose every applicable live-authority assertion into the owning synchronous pre-commit guard; rechecking only after the mutation returns is too late.
-- Sessionless runs retain prepared admission authority without inventing session projection. Canonical idempotency reservation owns deduplication; a source-specific RPC wait becomes terminal only after that source's replay payload publishes. Lifecycle completion or another source cannot close that barrier; abort-map binding occurs only for registered projected runs.
-- Worker launch, recovery, reclaim, and RPC use require an exact live placement, environment, owner epoch, placement generation, and turn claim.
-- The current worker execution-context dialect is an upgrade boundary. Reject incompatible workers and reprovision them; do not emit legacy payloads, locally downgrade execution, or revive pre-restart claims.
-
-## Approval Identity Persistence
-
-- The approval store may lazily create its additive execution-identity companion table only when writing a valid bound identity.
-- Identity rows record provenance only. Authorization and decision consumption must use the parent approval and current live authority, never the companion row.
-- Preserve schema version and older-reader tolerance. Changes to this surface require enabled, disabled, integrity, downgrade, and candidate-reopen proof.
+- Combine run (`src/infra/agent-run-registry.ts`) and turn (`worker-environments/placement-turn-claims.ts`) liveness in one synchronous pre-commit guard. Don't reread authority.
+- Sessionless runs keep prepared admission without projection. Canonical reservations deduplicate. RPC waits end only on that source's replay publication. Cancel by captured controller source.
+- Launch, recovery, reclaim and RPC require exact live placement, environment, owner epoch, generation and turn claim. Reject or reprovision incompatible contexts. Never downgrade locally or revive pre-restart claims.
+- Negotiate requester process Stop with both node supervisor and installed bundle. Legacy assignments omit only requester facts. Preserve permission, approval, containment, sandbox and placement limits. Old nodes retain foreground Stop. Background Stop after access loss may remain unconfirmed until update and reconnect.
 
 ## Session Row Projection
 
-- `session-row-projection-access.ts` binds request contexts to their runtime owner; context copies retain that binding, and the runtime owns projection disposal. Keep the generic request context independent of projection implementation types.
-- `session-row-projection.ts` owns resident materialized session rows. Owner publications through `sessionChanges` invalidate exact session identities; SQLite publications run after commit, and reads retain fresh sharing identity after yields.
-- Writers that create or rename keys publish the destination keys, including Doctor repairs. A broad store invalidation refreshes existing identities; it does not discover new keys by scanning.
-- Startup is per physical store: first admission, replacement, or reappearance after a hot `session.store` change hydrates that store once through the existing loader. Remove rows when their store leaves the topology. Incognito stores stay excluded across database generations.
-- Projection work retains its creation owner's async context, never a publisher's temporary startup-admission borrow. Successful deferred database preparation publishes topology after ending that borrow.
-- Legacy ACP-key, embedded ACP metadata, and missing-title repairs belong only to Doctor. Admission refuses each store's unmigrated ACP state with offline repair guidance before handing that store to runtime. Reads consume canonical metadata and never normalize or persist legacy shapes.
-- Archived rows retain list metadata, indexes, and board membership. Exact reads and selected list pages materialize them through a bounded cache sized for the requested page. Broad catalog/config/topology invalidations evict archived materializations; publications maintain cold parent/identity indexes and promote unarchived entries. Sharing filters consume metadata even when a row is cold, and backfill requires a current materialized row.
-- Runtime config publication classifies projection-neutral and identity-display-only commits. Advance the projection's config while retaining unchanged session facts; refresh agent identity display through the profile presentation owner. Topology-only admissions reconcile physical generations without invalidating unchanged stores. Keep permission revocation and catalog publications independent; changed resolution provenance and forced invalidation retain broad refresh behavior. Scope classification compares the live previous object with the previous publication's record in both its value fingerprint and its serialized resolution facts, so an in-place edit of either selects the broad `config` scope. Object identity cannot make the equivalence check, so a same-object publication retains broad refresh unless its publisher validates it against that same record, as the source-only republish in `setRuntimeConfigSourceSnapshotIfCurrent` does; a publication proven equivalent by it sends no session change.
-- Retain completed catalog facts while the model owner's replacement promise is pending; an absent owner during renewal is not a replacement catalog. Resume on that exact promise's settlement, including failure, without inferring completion from unpaired scoped auth events.
-- After hydration, clean materialized list/describe/event snapshots execute no SQLite statements. Dirty rows acquire stored metadata through exact-key readers. Resident materialization never reads transcript payloads; optional previews and fallback-model facts use bounded read-only background enrichment, and usage comes from its persistence owner. Background transcript work yields to foreground request lifetimes and rechecks that priority before publishing its result. Never scan an already resident store to serve a request.
-- The profile owner retains durable display facts, roles, and merge aliases while a projection is active. Its committed writes update exact catalog keys before publishing through `sessionChanges`; physical shared-store admission hydrates the catalog once. Person-reference selection reads that catalog, including profiles without sessions. Synthetic plugin readers and selected-profile bindings acquire current exact identity facts from the same catalog after readiness; display prefix matching never grants authority.
-- Prepare federation scopes on topology publication. Resolve sentinel precedence before viewer/activity filtering; model inheritance and child links use the same physical parent. A list awaits projection readiness; keyed describe/resolve/history reads prepare only their requested row, independently of bulk refresh. Requests select, authorize, present, and reply synchronously with the current viewer and clock; do not insert a result-promise await before the RPC response.
-- Recheck `needsMaterialization` in the consuming frame after readiness awaits: a commit can arrive as a promise settles. Successful drains join subsequent dirty work; failed refreshes keep their keys dirty for the next signal or read.
-- Queued events capture the projection generation before awaited work and reject a replaced identity before publishing. Keyed mutations use the shared per-connection snapshot presenter; broad invalidations remain keyless. Authorized incognito describe, history, resolve, and event reads share transient exact-key preparation outside the resident roster; generation checks bind both the process-local database and session lifecycle.
-- Incognito reads reuse shared authorization and the existing exact read-only lookup. They may read ephemeral SQLite, requested transcript fields, and bounded child metadata, never admit a store or retain rows; incognito rows remain excluded from discovery and resident memory.
-- Cancellation receipts prepare rows inside the existing kill hold, revalidate the run and captured session generation, then publish synchronously before releasing ownership. Ordinary events retain coalesced publication.
-- Agent event ingestion never waits for row enrichment: tool/progress consumers must capture reply content before completion. Optional tool-row metadata can be absent while rows are dirty; full lifecycle row publications await readiness.
-- Carry physical store ownership into transcript/title/usage readers independently of the logical agent used for model and visibility policy. Reuse the prepared fallback model instead of reading it twice.
-- Event authorization consumes committed sharing metadata and the membership snapshot independently of full-row materialization. `sessions.changed` and `session.message` producers still await display-row readiness. Synchronous board/progress/suggestion events must neither query SQLite nor lose authorized delivery while display rows are dirty; member revocations publish before those events.
+- `session-row-projection-access.ts` binds contexts and copies to runtime disposal. Keep generic contexts projection-free. `session-row-projection.ts` owns resident rows. Publish exact `sessionChanges` after SQLite commit, including destination keys on create/rename and Doctor writes. Keep sharing identity fresh across yields. Broad refresh covers known identities without discovery.
+- Hydrate each physical store once through the loader on admission, replacement or return after `session.store` changes. Drop departed rows. Keep creation context, not publisher startup admission. End that borrow before topology publication.
+- Only offline Doctor repairs legacy ACP keys, embedded metadata and missing titles. Reject unmigrated ACP stores before handoff with repair guidance. Read canonical facts only.
+- Keep archive metadata, indexes and board membership. Index cold parents and identities, filter sharing from metadata and promote unarchived rows. Bound exact/page caches to page size. Evict on broad catalog, config or topology changes.
+- Neutral/display commits advance config without losing facts. Profiles refresh display. Topology-only admission reconciles generations and preserves unchanged stores. Publish revocation and catalog changes independently. Refresh broadly on provenance changes or forced invalidation.
+- Compare live previous config against both published fingerprint and serialized resolution facts. In-place changes and unverified same-object publication require broad `config`. Proven equivalence suppresses `setRuntimeConfigSourceSnapshotIfCurrent` events.
+- Keep completed catalogs during owner absence or replacement. Resume on that promise's settlement, even failure, not unrelated auth events. Never block reads. Retired policy refusals show uncached base thinking levels. Successor publication refreshes all rows.
+- Clean hydrated lists, descriptions and events need no SQL. Read dirty keys exactly. Never scan resident stores per request or read transcripts during resident materialization. Cache previews and fallback models/titles durably by window. On misses prepare exact page facts from bounded tails and publish with rows. Reuse prepared models. Read usage from persistence.
+- Carry physical ownership through transcript, title and usage reads independently of model and visibility. Consume worker-admitted facts or memory actors. Missing durable facts return to `SessionRowFactsPending`. Validate SQLite only at database admission.
+- Share cold search/materialization decisions only within a selection or synchronous refresh slice by agent, model/route and runtime controls. Honor ACP and placement. Never cache live harness decisions across requests.
+- Profile owner hydrates once per physical shared-store admission. Keep display facts, roles and merge aliases through projection life. Update exact catalog keys before `sessionChanges`. Include sessionless people. Synthetic plugin readers and selected bindings acquire exact current identities after readiness. Prefixes never authorize.
+- Prepare federation at topology publication. Resolve sentinels before viewer/activity filters. Use one physical parent for inherited models and child links. Lists await readiness. Describe, resolve and history prepare requested keys independently of bulk refresh.
+- After waits, recheck `needsMaterialization` in the consumer. Successful drains join later work. Keep failed keys dirty until signal/read. Select, authorize, present and reply synchronously with current viewer and clock.
+- Capture event generations before awaits. Reject replaced identities before publishing. Use one snapshot presenter per connection for keyed mutations. Broad events stay keyless.
+- Incognito stays outside discovery, roster and SQLite workers/databases. Only explicit creation creates memory actors. Use shared authorization and actor operations for committed describe/history/resolve/events, requested transcript fields and bounded child metadata. Retain the actor and check live disclosure at publication without database generations or currency probes. Close plus transport teardown ends authority. Handed-off work may finish during close.
+- Coalesce ordinary events. Prepare cancellation receipts under kill hold, revalidate run/session generation and publish synchronously before release.
+- Never block ingestion on enrichment. Capture tool/progress replies before completion. Dirty rows may omit optional tool metadata. Full lifecycle publications await readiness.
+- Authorize from committed sharing and membership independently of full rows. `sessions.changed` and `session.message` await display. Publish member revocations first. Synchronous board, progress and suggestion events must reach authorized viewers without SQLite even while dirty.
 
 ## Verification
 
-- A change to session-creation publication ownership or restart-delivery custody
-  must prove the public `sessions.create` path in an isolated Gateway with an
-  explicit non-main session, followed by a post-publication read or turn.
-  Direct creation-helper tests alone do not establish this composition.
-- Benchmark the affected Gateway test file before/after with
-  `pnpm test <file>`.
-- Run `pnpm build` when changing Gateway lazy-loading or bundled plugin
-  artifacts.
+- Creation publication or restart-delivery custody: call public `sessions.create` for an explicit non-main session on an isolated Gateway, then read or run a turn after publication.
+- Time tests only for cost changes. Lazy loading or bundled plugin artifacts: `pnpm build`.

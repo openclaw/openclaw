@@ -13,10 +13,14 @@ export type GitWorktreeOperations = {
       requiredPaths: readonly string[];
       records: Array<Pick<ManagedWorktreeRecord, "id" | "path" | "repoRoot">>;
     };
-    output: { worktreeIds: string[]; complete: boolean };
+    output: {
+      worktreeIds: string[];
+      ownedPaths: Array<{ id: string; path: string }>;
+      complete: boolean;
+    };
   };
   "worktree.eviction-repositories": {
-    input: { repoRoots: string[] };
+    input: { repoRoots: string[]; includeHeads?: boolean };
     output: Array<{
       repoRoot: string;
       commonDir?: string;
@@ -67,20 +71,16 @@ export type GitWorktreeOperations = {
     output: boolean;
   };
   "worktree.provisioning-inspection": {
-    input: { sourceRoot: string };
+    input: { sourceRoot: string; estimateBytes?: boolean };
     output: { paths: string[]; estimatedBytes: number };
   };
   "worktree.git-size": {
-    input: { repoRoot: string; ref: string; replacementRefBase?: string };
+    input: { repoRoot: string; ref: string; replacementRefBase?: string; preparationKey?: string };
     output: number;
   };
   "worktree.checkout-transition-size": {
     input: { repoRoot: string; baseRef: string; targetRef: string; replacementRefBase?: string };
     output: { targetBytes: number; changedBytes: number; requiresFullCheckout: boolean };
-  };
-  "worktree.directory-size": {
-    input: { root: string; excludeGit?: boolean };
-    output: number;
   };
   "worktree.cleanup-inspection": {
     input:
@@ -104,6 +104,7 @@ export type GitWorktreeOperationResult =
   GitWorktreeOperations[keyof GitWorktreeOperations]["output"];
 
 export type GitWorktreeEffects = {
+  "worktree.snapshot-inventory": { input: { tracked: number; untracked: number }; output: void };
   "worktree.assert-current": { input: Record<string, never>; output: void };
   "worktree.eviction-fence": { input: { worktreeIds: string[] }; output: void };
   "worktree.eviction-admit": { input: Record<string, never>; output: void };

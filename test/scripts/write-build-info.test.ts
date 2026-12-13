@@ -1,172 +1,110 @@
-// Build info tests cover canonical package provenance generation.
+import { execFileSync as runCommand } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
-  normalizeBuildCommit,
   normalizeBuildTimestamp,
   resolveBuildInfo,
   writeBuildInfo,
 } from "../../scripts/write-build-info.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-describe("write-build-info", () => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const sha = "a".repeat(40);
+const timestamp = "2026-07-10T12:34:56.000Z";
+function createPackage() {
+  const rootDir = tempDirs.make("openclaw-build-info-");
+  fs.writeFileSync(path.join(rootDir, "package.json"), '{"version":"2026.7.10"}\n');
+  return rootDir;
+}
+const unavailableGit = () => {
+  throw new Error("git unavailable");
+};
+const resolve = (
+  env: NodeJS.ProcessEnv,
+  execFileSync: (command: string, args: string[]) => string = unavailableGit,
+) =>
+  resolveBuildInfo({ rootDir: createPackage(), env, execFileSync, now: () => new Date(timestamp) });
 
-  function createPackage(version = "2026.7.10"): string {
-    const rootDir = tempDirs.make("openclaw-build-info-");
-    fs.writeFileSync(path.join(rootDir, "package.json"), `${JSON.stringify({ version })}\n`);
-    return rootDir;
-  }
-
-  it("normalizes explicit release provenance and writes the shared manifest", () => {
-    const rootDir = createPackage();
-    const execFileSync = vi.fn(() => {
-      throw new Error("Git fallback should not run");
-    });
-
-    const outputPath = writeBuildInfo({
-      rootDir,
-      env: {
-        GIT_COMMIT: "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
-        OPENCLAW_BUILD_TIMESTAMP: "2026-07-10T12:34:56Z",
-      },
-      execFileSync,
-    });
-
-    expect(execFileSync).not.toHaveBeenCalled();
-    expect(path.relative(rootDir, outputPath)).toBe("dist/build-info.json");
-    expect(JSON.parse(fs.readFileSync(outputPath, "utf8"))).toEqual({
-      version: "2026.7.10",
-      commit: "abcdef0123456789abcdef0123456789abcdef01",
-      builtAt: "2026-07-10T12:34:56.000Z",
-      buildId: "2026.7.10-abcdef012345-2026-07-10T12-34-56.000Z",
-    });
+it.each([false, true])("writes normalized provenance (release=%s)", (release) => {
+  const rootDir = createPackage();
+  const execFileSync = vi.fn((_command: string, _args: string[]): string => unavailableGit());
+  const output = writeBuildInfo({
+    rootDir,
+    execFileSync,
+    env: {
+      GIT_COMMIT: sha.toUpperCase(),
+      OPENCLAW_BUILD_TIMESTAMP: "2026-07-10T12:34:56Z",
+      ...(release ? { OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1" } : {}),
+    },
   });
+  // An explicit commit skips `git rev-parse`; without Git the catalog stamp is the build time.
+  expect(execFileSync.mock.calls.map((call) => call[1][0])).not.toContain("rev-parse");
+  expect(path.relative(rootDir, output)).toBe("dist/build-info.json");
+  expect(JSON.parse(fs.readFileSync(output, "utf8"))).toEqual({
+    version: "2026.7.10",
+    commit: sha,
+    builtAt: timestamp,
+    modelCatalogUpdatedAt: timestamp,
+    buildId: `2026.7.10-${release ? "release-" : ""}aaaaaaaaaaaa-2026-07-10T12-34-56.000Z`,
+  });
+});
 
-  it("falls back to build-time Git and one current UTC timestamp for local builds", () => {
-    const rootDir = createPackage("2026.7.10-beta.1");
-    const execFileSync = vi.fn(() => "1234567890ABCDEF1234567890ABCDEF12345678\n");
+it.each([
+  [{}, null],
+  [{ GIT_SHA: sha }, sha],
+  [{ GITHUB_SHA: sha }, sha],
+])("resolves provenance without Git: %j", (env, expected) => {
+  expect(resolve(env).commit).toBe(expected);
+});
 
-    expect(
-      resolveBuildInfo({
-        rootDir,
-        env: {},
-        execFileSync,
-        now: () => new Date("2026-07-10T01:02:03.456Z"),
-      }),
-    ).toEqual({
-      version: "2026.7.10-beta.1",
-      commit: "1234567890abcdef1234567890abcdef12345678",
-      builtAt: "2026-07-10T01:02:03.456Z",
-      buildId: "2026.7.10-beta.1-1234567890ab-2026-07-10T01-02-03.456Z",
-    });
-    expect(execFileSync).toHaveBeenCalledWith("git", ["rev-parse", "HEAD"], {
+it("prefers the checked-out commit to workflow context", () => {
+  const execFileSync = vi.fn((_command: string, _args: string[]) => "b".repeat(40));
+  expect(resolve({ GITHUB_SHA: sha }, execFileSync).commit).toBe("b".repeat(40));
+  expect(execFileSync.mock.calls.filter((call) => call[1][0] === "rev-parse")).toHaveLength(1);
+});
+
+it.each([
+  [{ GIT_COMMIT: "bad", GIT_SHA: sha }, "GIT_COMMIT"],
+  [{ GITHUB_SHA: "bad" }, "GITHUB_SHA"],
+])("rejects malformed %j rather than falling back", (env, source) => {
+  expect(() => resolve(env)).toThrow(`${source} must be a full 40-character Git commit SHA.`);
+});
+
+it.each([
+  ["2026-07-10T12:34:56+00:00", "an ISO-8601 UTC timestamp ending in Z"],
+  ["2026-02-30T12:34:56Z", "a valid ISO-8601 UTC timestamp"],
+])("rejects invalid timestamp %s", (value, reason) => {
+  expect(() => normalizeBuildTimestamp(value)).toThrow(
+    `OPENCLAW_BUILD_TIMESTAMP must be ${reason}.`,
+  );
+});
+it("normalizes fractional UTC timestamps", () => {
+  expect(normalizeBuildTimestamp("2026-07-10T12:34:56.7Z")).toBe("2026-07-10T12:34:56.700Z");
+});
+
+function commitAt(rootDir: string, file: string, date: string) {
+  fs.mkdirSync(path.dirname(path.join(rootDir, file)), { recursive: true });
+  fs.writeFileSync(path.join(rootDir, file), `${date}\n`);
+  const git = (...args: string[]) =>
+    runCommand("git", ["-c", "commit.gpgsign=false", ...args], {
       cwd: rootDir,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+      stdio: "ignore",
     });
-  });
+  git("add", file);
+  git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", file);
+}
 
-  it("uses null when Git metadata is unavailable", () => {
-    const rootDir = createPackage();
+it("stamps the model catalog with its last manifest change, not the build time", () => {
+  const rootDir = createPackage();
+  runCommand("git", ["init", "-q"], { cwd: rootDir });
+  commitAt(rootDir, "extensions/anthropic/openclaw.plugin.json", "2026-07-08T00:00:00Z");
+  commitAt(rootDir, "src/index.ts", "2026-07-09T00:00:00Z");
+  const build = () => resolveBuildInfo({ rootDir, env: {}, now: () => new Date(timestamp) });
+  expect(build().modelCatalogUpdatedAt).toBe("2026-07-08T00:00:00.000Z");
 
-    expect(
-      resolveBuildInfo({
-        rootDir,
-        env: {},
-        execFileSync: () => {
-          throw new Error("git unavailable");
-        },
-        now: () => new Date("2026-07-10T01:02:03.000Z"),
-      }).commit,
-    ).toBeNull();
-  });
-
-  it("shares explicit release artifact identity with the Control UI", () => {
-    const rootDir = createPackage();
-    expect(
-      resolveBuildInfo({
-        rootDir,
-        env: {
-          GIT_COMMIT: "a".repeat(40),
-          OPENCLAW_BUILD_TIMESTAMP: "2026-07-10T01:02:03.000Z",
-          OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1",
-        },
-      }).buildId,
-    ).toBe("2026.7.10-release-aaaaaaaaaaaa-2026-07-10T01-02-03.000Z");
-  });
-
-  it("preserves GIT_COMMIT then GIT_SHA explicit input precedence", () => {
-    const rootDir = createPackage();
-    const fallbackSha = "1234567890abcdef1234567890abcdef12345678";
-
-    expect(
-      resolveBuildInfo({
-        rootDir,
-        env: { GIT_SHA: fallbackSha },
-        now: () => new Date("2026-07-10T01:02:03.000Z"),
-      }).commit,
-    ).toBe(fallbackSha);
-    expect(() =>
-      resolveBuildInfo({
-        rootDir,
-        env: { GIT_COMMIT: "bad", GIT_SHA: fallbackSha },
-      }),
-    ).toThrow("GIT_COMMIT must be a full 40-character Git commit SHA.");
-  });
-
-  it("uses checked-out Git instead of unverified GitHub workflow context", () => {
-    const rootDir = createPackage();
-    const checkedOutCommit = "b".repeat(40);
-    const execFileSync = vi.fn(() => checkedOutCommit);
-
-    expect(
-      resolveBuildInfo({
-        rootDir,
-        env: { GITHUB_SHA: "a".repeat(40) },
-        execFileSync,
-        now: () => new Date("2026-07-10T01:02:03.000Z"),
-      }).commit,
-    ).toBe(checkedOutCommit);
-    expect(execFileSync).toHaveBeenCalledOnce();
-    expect(
-      resolveBuildInfo({
-        rootDir,
-        env: { GITHUB_SHA: "a".repeat(40) },
-        execFileSync: () => {
-          throw new Error("git unavailable");
-        },
-        now: () => new Date("2026-07-10T01:02:03.000Z"),
-      }).commit,
-    ).toBe("a".repeat(40));
-    expect(() =>
-      resolveBuildInfo({
-        rootDir,
-        env: { GITHUB_SHA: "bad" },
-        execFileSync: () => {
-          throw new Error("git unavailable");
-        },
-      }),
-    ).toThrow("GITHUB_SHA must be a full 40-character Git commit SHA.");
-  });
-
-  it("rejects abbreviated or malformed explicit commits", () => {
-    expect(() => normalizeBuildCommit("abc1234")).toThrow(
-      "GIT_COMMIT must be a full 40-character Git commit SHA.",
-    );
-    expect(() => normalizeBuildCommit("g".repeat(40))).toThrow(
-      "GIT_COMMIT must be a full 40-character Git commit SHA.",
-    );
-  });
-
-  it("normalizes valid UTC timestamps and rejects offsets or impossible dates", () => {
-    expect(normalizeBuildTimestamp("2026-07-10T12:34:56.7Z")).toBe("2026-07-10T12:34:56.700Z");
-    expect(() => normalizeBuildTimestamp("2026-07-10T12:34:56+00:00")).toThrow(
-      "OPENCLAW_BUILD_TIMESTAMP must be an ISO-8601 UTC timestamp ending in Z.",
-    );
-    expect(() => normalizeBuildTimestamp("2026-02-30T12:34:56Z")).toThrow(
-      "OPENCLAW_BUILD_TIMESTAMP must be a valid ISO-8601 UTC timestamp.",
-    );
-  });
+  // Uncommitted manifest edits are as new as the build.
+  fs.writeFileSync(path.join(rootDir, "extensions/anthropic/openclaw.plugin.json"), "{}\n");
+  expect(build().modelCatalogUpdatedAt).toBe(timestamp);
 });

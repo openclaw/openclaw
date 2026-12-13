@@ -4,6 +4,7 @@ import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   markReplyPayloadForSourceSuppressionDelivery,
+  setReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
 import { hasReplyPayloadContent } from "../../../interactive/payload.js";
 import { splitMediaFromOutput } from "../../../media/parse.js";
@@ -18,6 +19,7 @@ type EmbeddedRunPayload = NonNullable<EmbeddedAgentRunResult["payloads"]>[number
 
 type ToolMediaBatch = {
   toolMediaUrls?: readonly string[];
+  inspectedImageUrls?: readonly string[];
   hostOwnedToolMediaUrls?: readonly string[];
   toolAutoDeliveryMediaUrls?: readonly string[];
   toolAudioAsVoice?: boolean;
@@ -112,26 +114,18 @@ function mergeSelectedToolMedia(
         )
       : mediaUrls;
   const appendOwnedMedia = (nextPayloads: EmbeddedRunPayload[]): EmbeddedRunPayload[] => {
-    const withHostOwnedMedia = !shouldSplitHostOwnedMedia
-      ? nextPayloads
-      : [
-          ...nextPayloads,
-          markReplyPayloadForSourceSuppressionDelivery(
-            buildMediaPayload(hostOwnedMediaUrls, false),
-          ),
-        ];
-    if (!shouldSplitAutoDeliveryMedia) {
-      return withHostOwnedMedia;
-    }
-    // Contract-owned media remains separate from private assistant text and
-    // generic tool media so only its explicit provenance bypasses suppression.
-    return [
-      ...withHostOwnedMedia,
-      markReplyPayloadForSourceSuppressionDelivery({
-        ...buildMediaPayload(autoDeliveryOnlyMediaUrls, true),
-        trustedLocalMedia: true,
-      }),
-    ];
+    const owned = [
+      shouldSplitHostOwnedMedia &&
+        markReplyPayloadForSourceSuppressionDelivery(buildMediaPayload(hostOwnedMediaUrls, false)),
+      // Contract-owned media remains separate from private assistant text and
+      // generic tool media so only its explicit provenance bypasses suppression.
+      shouldSplitAutoDeliveryMedia &&
+        markReplyPayloadForSourceSuppressionDelivery({
+          ...buildMediaPayload(autoDeliveryOnlyMediaUrls, true),
+          trustedLocalMedia: true,
+        }),
+    ].filter((payload) => payload !== false);
+    return owned.length ? [...nextPayloads, ...owned] : nextPayloads;
   };
 
   // A transcript mirror is already delivered; every batch observes the same
@@ -141,7 +135,7 @@ function mergeSelectedToolMedia(
   }
 
   const payload = payloads[payloadIndex];
-  if (payload) {
+  if (payload && !payload.isCommentary) {
     if (
       mergeableMediaUrls.length === 0 &&
       (shouldSplitHostOwnedMedia || shouldSplitAutoDeliveryMedia)
@@ -158,10 +152,24 @@ function mergeSelectedToolMedia(
       audioAsVoice: payload.audioAsVoice || params.toolAudioAsVoice || undefined,
       trustedLocalMedia: payload.trustedLocalMedia || params.toolTrustedLocalMedia || undefined,
     });
+    if (params.inspectedImageUrls?.length) {
+      const explicit = new Set([
+        ...(payload.mediaUrls ?? []),
+        ...(payload.mediaUrl ? [payload.mediaUrl] : []),
+      ]);
+      const inspected = mergeableMediaUrls.filter(
+        (url) => params.inspectedImageUrls?.includes(url) && !explicit.has(url),
+      );
+      if (explicit.size && inspected.length) {
+        setReplyPayloadMetadata(payloads[payloadIndex], {
+          imageComparison: { explicit, inspected: new Set(inspected) },
+        });
+      }
+    }
     return appendOwnedMedia(payloads);
   }
 
-  // Reasoning-only turns still need a concrete media payload so channel delivery sees the attachment.
+  // Media must reach the channel even when it doesn't deliver the accompanying commentary.
   const needsMediaPayload =
     mergeableMediaUrls.length > 0 || (!shouldSplitHostOwnedMedia && !shouldSplitAutoDeliveryMedia);
   return appendOwnedMedia(
@@ -179,12 +187,9 @@ export function createPendingToolMediaCarry() {
       }
       batches.push(
         copyCoreTtsAttemptResultProvenance(attempt, {
-          toolMediaUrls: attempt.toolMediaUrls
-            ? Object.freeze([...attempt.toolMediaUrls])
-            : undefined,
-          hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls
-            ? Object.freeze([...attempt.hostOwnedToolMediaUrls])
-            : undefined,
+          toolMediaUrls: attempt.toolMediaUrls,
+          hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
+          inspectedImageUrls: attempt.inspectedImageUrls,
           toolAudioAsVoice: attempt.toolAudioAsVoice,
           toolTrustedLocalMedia: attempt.toolTrustedLocalMedia,
         }),

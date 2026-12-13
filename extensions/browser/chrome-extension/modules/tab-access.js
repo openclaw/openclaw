@@ -1,11 +1,23 @@
 import { ACCESS_MODE_ALL, ACCESS_MODE_SELECTED } from "./relay-core.js";
-import { addTabToOpenClawGroup } from "./relay-tab-groups.js";
+import { addTabToOpenClawGroup, isTabSelected } from "./relay-tab-groups.js";
+import { createSerialQueue } from "./serial-queue.js";
 import { TAB_SCOPED_COMMANDS } from "./tab-access-command-scope.js";
 import { createTabDocumentProvenance } from "./tab-document-provenance.js";
 import { effectiveTabUrl, isValidTabId, tabEligibility } from "./tab-eligibility.js";
 import { createTabGroupRevocations } from "./tab-group-revocations.js";
 
+// Pauses live in chrome.storage.local beside the pairing they restrict. Chrome
+// clears chrome.storage.session on extension reload, update, and re-enable, while
+// the pairing and the paused tabs (same ids) remain. initialize() prunes ids of
+// closed tabs; Chromium gives restored tabs fresh IDs after browser restart.
 const DENIED_TAB_IDS_KEY = "deniedTabIdsV1";
+const TAB_ACCESS_DENIAL_MESSAGES = {
+  revoked: "access was revoked",
+  paused: "is paused for OpenClaw",
+  "not-selected": "is not in the OpenClaw tab group",
+  incognito: "is incognito and unavailable to OpenClaw",
+  discarded: "is discarded by Chrome; open it to reload before using it",
+};
 
 function initialBlankDocument(tab) {
   return tab.url === "about:blank" || (!tab.url && tab.pendingUrl === "about:blank");
@@ -15,7 +27,8 @@ function initialBlankDocument(tab) {
  * Owns access mode, durable browser-session pauses, and revocation epochs.
  * Every authority-bearing caller captures an epoch and checks through here.
  */
-export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGroupColor }) {
+export function createTabAccessPolicy({ getGroupColor }) {
+  const chrome = globalThis.chrome;
   const deniedTabIds = new Set();
   // Only createTab below mints these records. Group membership and Tab snapshots
   // cannot recreate initial-document ownership after navigation or worker restart.
@@ -32,9 +45,9 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
   let revision = 0;
   let discoveryRevision = 0;
   let initialized = null;
-  let storageChain = Promise.resolve();
+  const mutateStorage = createSerialQueue();
   const addTabToGroup = (tabId, created) =>
-    addTabToOpenClawGroup(tabId, { chromeApi, getGroupColor, created });
+    addTabToOpenClawGroup(tabId, { chromeApi: chrome, getGroupColor, created });
 
   const documents = createTabDocumentProvenance({
     access: {
@@ -76,22 +89,16 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
     let tab;
     do {
       root = documents.rootRevision(tabId);
-      tab = await chromeApi.tabs.get(tabId);
+      tab = await chrome.tabs.get(tabId);
     } while (root !== documents.rootRevision(tabId));
     return documents.resolveTabSnapshot(tabId, tab);
   }
-
-  const mutateStorage = (task) => {
-    const pending = storageChain.then(task, task);
-    storageChain = pending.catch(() => undefined);
-    return pending;
-  };
 
   const persistedIds = () => [...deniedTabIds].toSorted((left, right) => left - right);
 
   async function fileAccessAllowed() {
     try {
-      return (await chromeApi.extension?.isAllowedFileSchemeAccess?.()) === true;
+      return (await chrome.extension?.isAllowedFileSchemeAccess?.()) === true;
     } catch {
       return false;
     }
@@ -135,10 +142,10 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
   async function persistDeniedIds() {
     const ids = persistedIds();
     if (ids.length === 0) {
-      await chromeApi.storage.session.remove([DENIED_TAB_IDS_KEY]);
+      await chrome.storage.local.remove([DENIED_TAB_IDS_KEY]);
       return;
     }
-    await chromeApi.storage.session.set({ [DENIED_TAB_IDS_KEY]: ids });
+    await chrome.storage.local.set({ [DENIED_TAB_IDS_KEY]: ids });
   }
 
   function invalidateTab(tabId) {
@@ -259,7 +266,7 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
     pendingCreations.add(pending);
     let tab;
     try {
-      tab = await chromeApi.tabs.create({ url: message.url, active: message.background !== true });
+      tab = await chrome.tabs.create({ url: message.url, active: message.background !== true });
     } finally {
       pendingCreations.delete(pending);
     }
@@ -306,7 +313,7 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
       assertAttachment = attached.assertCurrent;
       created.assertCurrent();
       if (message.focus === true && typeof tab.windowId === "number") {
-        await chromeApi.windows.update(tab.windowId, { focused: true });
+        await chrome.windows.update(tab.windowId, { focused: true });
         created.assertCurrent();
       }
       await requireTab(tab.id, created.epoch);
@@ -328,7 +335,7 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
         epochMatches(tab.id, created.epoch);
       try {
         if (ownsRollback()) {
-          const current = await chromeApi.tabs.get(tab.id);
+          const current = await chrome.tabs.get(tab.id);
           if (
             ownsRollback() &&
             current.id === tab.id &&
@@ -341,7 +348,7 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
             current.groupId === created.groupId &&
             current.incognito === tab.incognito
           ) {
-            await chromeApi.tabs.remove(tab.id);
+            await chrome.tabs.remove(tab.id);
           }
         }
       } catch {
@@ -372,19 +379,14 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
     enabled = initialEnabled;
     initialized = (async () => {
       const [stored, tabs, allowFiles] = await Promise.all([
-        chromeApi.storage.session.get([DENIED_TAB_IDS_KEY]),
-        chromeApi.tabs.query({}),
+        chrome.storage.local.get([DENIED_TAB_IDS_KEY]),
+        chrome.tabs.query({}),
         fileAccessAllowed(),
       ]);
       // Chrome reloads the extension and closes its debugger sessions when this
       // permission changes (Chromium extension_util.cc: SetAllowFileAccess).
       fileAccessGranted = allowFiles;
-      const existingIds = new Set();
-      for (const tab of tabs) {
-        if (isValidTabId(tab.id)) {
-          existingIds.add(tab.id);
-        }
-      }
+      const existingIds = new Set(tabs.map((tab) => tab.id).filter(isValidTabId));
       const raw = stored[DENIED_TAB_IDS_KEY];
       if (Array.isArray(raw)) {
         for (const tabId of raw) {
@@ -528,7 +530,7 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
       return { accessible: false, eligible: false, denied: false, reason: eligibility.reason, tab };
     }
     const denied = mode === ACCESS_MODE_ALL && deniedTabIds.has(tabId);
-    const selected = mode === ACCESS_MODE_SELECTED ? await isSelectedTab(tab) : true;
+    const selected = mode === ACCESS_MODE_SELECTED ? await isTabSelected(tab) : true;
     // A lookup can observe removal before its event. Retire the same private
     // authority now, including the creator's right to roll back this tab.
     if (!selected && (document || createdTabs.get(tabId)?.epoch === epoch)) {
@@ -548,7 +550,7 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
         return { accessible: false, eligible: false, denied, reason: "revoked", tab: current };
       }
       const currentEligible = eligibilityForTab(current).eligible;
-      const currentSelected = await isSelectedTab(current);
+      const currentSelected = await isTabSelected(current);
       if (!currentSelected && (document || createdTabs.get(tabId)?.epoch === epoch)) {
         invalidateTab(tabId);
       }
@@ -600,19 +602,16 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
       }
       return state.tab;
     }
-    if (state.reason === "revoked") {
-      throw new Error(`tab ${tabId} access was revoked`);
-    }
-    if (state.reason === "paused") {
-      throw new Error(`tab ${tabId} is paused for OpenClaw`);
-    }
-    if (state.reason === "not-selected") {
-      throw new Error(`tab ${tabId} is not in the OpenClaw tab group`);
-    }
-    if (state.reason === "incognito") {
-      throw new Error(`tab ${tabId} is incognito and unavailable to OpenClaw`);
-    }
-    throw new Error(`tab ${tabId} is restricted or unavailable to OpenClaw`);
+    // Diagnose only after rejection; the original document epoch stays invalid.
+    const message =
+      state.reason === "revoked" &&
+      epoch.documentRevision !== undefined &&
+      epoch.documentRevision !== (tabRevisions.get(tabId)?.document ?? 0) &&
+      groupRevocations.isCurrentInMode(mode, epoch, state.tab) &&
+      groupRevocations.isProvenCurrent(tabId, epoch, epochIsCurrent)
+        ? "document changed while the command was in flight; inspect the current page before retrying"
+        : (TAB_ACCESS_DENIAL_MESSAGES[state.reason] ?? "is restricted or unavailable to OpenClaw");
+    throw new Error(`tab ${tabId} ${message}`);
   }
 
   async function listAccessibleTabs({ allowDuringTransition = false } = {}) {
@@ -622,7 +621,7 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
       if (!enabled || (transitioning && !allowDuringTransition)) {
         return [];
       }
-      const tabs = await chromeApi.tabs.query({});
+      const tabs = await chrome.tabs.query({});
       if (listRevision !== discoveryRevision) {
         continue;
       }
@@ -639,7 +638,7 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
           if (!deniedTabIds.has(tab.id)) {
             accessible.push(tab);
           }
-        } else if (await isSelectedTab(tab)) {
+        } else if (await isTabSelected(tab)) {
           accessible.push(tab);
         }
       }
@@ -655,13 +654,13 @@ export function createTabAccessPolicy({ chromeApi = chrome, isSelectedTab, getGr
       [...revocationBarriers.values()].some(
         (barrier) => barrier.tabId === tabId && barrier.controlledBlank,
       );
-    // Revoke synchronously: Chrome lookup and session persistence may yield,
+    // Revoke synchronously: Chrome lookup and pause persistence may yield,
     // but newly arriving authority must already fail closed.
     invalidateTab(tabId);
     deniedTabIds.add(tabId);
     let tab;
     try {
-      tab = await chromeApi.tabs.get(tabId);
+      tab = await chrome.tabs.get(tabId);
     } catch (error) {
       deniedTabIds.delete(tabId);
       invalidateTab(tabId);

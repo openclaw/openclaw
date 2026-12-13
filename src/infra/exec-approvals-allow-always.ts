@@ -5,7 +5,7 @@ import {
 } from "./exec-approval-policy-snapshot.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
-import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
+import { LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR } from "./exec-approvals-config.js";
 import type {
   AllowAlwaysPersistenceDecision,
   AllowAlwaysPersistenceReason,
@@ -168,21 +168,17 @@ export function isExecApprovalPolicySnapshotCurrent(
   );
 }
 
-export function resolveAllowAlwaysPatternCoverage(params: {
-  segments: ExecCommandSegment[];
-  cwd?: string;
-  env?: NodeJS.ProcessEnv;
-  platform?: string | null;
-  strictInlineEval?: boolean;
-}): {
-  complete: boolean;
-  patterns: ReturnType<typeof resolveAllowAlwaysPatternEntries>;
-} {
-  const byKey = new Map<string, ReturnType<typeof resolveAllowAlwaysPatternEntries>[number]>();
+export async function resolveAllowAlwaysPatternCoverage(
+  params: Parameters<typeof resolveAllowAlwaysPatternEntries>[0],
+) {
+  const byKey = new Map<
+    string,
+    Awaited<ReturnType<typeof resolveAllowAlwaysPatternEntries>>[number]
+  >();
   let representedSegmentCount = 0;
   for (const segment of params.segments) {
     const shellWrapper = isShellWrapperInvocation(segment.argv);
-    const segmentPatterns = resolveAllowAlwaysPatternEntries({
+    const segmentPatterns = await resolveAllowAlwaysPatternEntries({
       segments: [segment],
       cwd: params.cwd,
       env: params.env,
@@ -257,17 +253,18 @@ function resolvePlanPersistenceState(plan: ExecAuthorizationPlan | undefined): {
   };
 }
 
-export function resolveAllowAlwaysPersistenceDecision(params: {
-  segments: ExecCommandSegment[];
-  commandText?: string | null;
-  cwd?: string;
-  env?: NodeJS.ProcessEnv;
-  platform?: string | null;
-  strictInlineEval?: boolean;
-  authorizationPlan?: ExecAuthorizationPlan;
-  runtimePayload?: boolean;
-  preparedCoverage?: ReturnType<typeof resolveAllowAlwaysPatternCoverage> | null;
-}): AllowAlwaysPersistenceDecision {
+export async function resolveAllowAlwaysPersistenceDecision(
+  params: Parameters<typeof resolveAllowAlwaysPatternCoverage>[0] & {
+    agentId?: string | null;
+    commandText?: string | null;
+    authorizationPlan?: ExecAuthorizationPlan;
+    runtimePayload?: boolean;
+    preparedCoverage?: Awaited<ReturnType<typeof resolveAllowAlwaysPatternCoverage>> | null;
+  },
+): Promise<AllowAlwaysPersistenceDecision> {
+  if (params.agentId === "default") {
+    return { kind: "one-shot", reasons: ["prompt-only"] };
+  }
   const planPersistence = resolvePlanPersistenceState(params.authorizationPlan);
   const reasons = new Set<AllowAlwaysPersistenceReason>(planPersistence.reasons);
   if (params.runtimePayload === true) {
@@ -288,7 +285,7 @@ export function resolveAllowAlwaysPersistenceDecision(params: {
   }
 
   if (planPersistence.reusablePatternsAllowed) {
-    const coverage = resolveAllowAlwaysPatternCoverage({
+    const coverage = await resolveAllowAlwaysPatternCoverage({
       segments: params.segments,
       cwd: params.cwd,
       env: params.env,
@@ -326,6 +323,9 @@ export function applyAllowAlwaysDecision(params: {
   }
   if (!params.agentId) {
     throw new Error("Exec allowlist update requires an explicit agent id.");
+  }
+  if (params.agentId === "default") {
+    throw new Error(LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR);
   }
   const generatedPatterns = new Set(
     entries

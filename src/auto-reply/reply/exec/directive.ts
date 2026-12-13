@@ -1,4 +1,3 @@
-// Parses execution directives for approval, sandbox, and target settings.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   type ExecAsk,
@@ -12,6 +11,7 @@ import {
   removeDirectiveSpan,
   skipDirectiveArgPrefix,
   takeDirectiveToken,
+  type DirectiveRemoval,
 } from "../directive-parsing.js";
 
 /** Parsed `/exec` directive state used to override execution policy for one turn. */
@@ -34,52 +34,37 @@ type ExecDirectiveParse = {
 };
 
 /** Extracts and removes `/exec` options from message text. */
-export function extractExecDirective(rawBody?: string): ExecDirectiveParse {
+export function extractExecDirective(
+  rawBody?: string,
+  options?: { onRemove?: DirectiveRemoval },
+): ExecDirectiveParse {
   const body = rawBody ?? "";
   const re = /(?<!\S)\/exec(?=$|\s|:)/i;
   const match = re.exec(body);
-  if (!match) {
-    return {
-      cleaned: body,
-      hasDirective: false,
-      hasExecOptions: false,
-      invalidHost: false,
-      invalidSecurity: false,
-      invalidAsk: false,
-      invalidNode: false,
-    };
-  }
-  const start = match.index;
-  const argsStart = start + "/exec".length;
-  const raw = body.slice(argsStart);
-  let i = skipDirectiveArgPrefix(raw);
-  let consumed = i;
   const parsed: ExecDirectiveParse = {
     cleaned: body,
-    hasDirective: true,
-    execHost: undefined,
-    execSecurity: undefined,
-    execAsk: undefined,
-    execNode: undefined,
-    rawExecHost: undefined,
-    rawExecSecurity: undefined,
-    rawExecAsk: undefined,
-    rawExecNode: undefined,
+    hasDirective: match !== null,
     hasExecOptions: false,
     invalidHost: false,
     invalidSecurity: false,
     invalidAsk: false,
     invalidNode: false,
   };
+  if (!match) {
+    return parsed;
+  }
+  const start = match.index;
+  const argsStart = start + "/exec".length;
+  const raw = body.slice(argsStart);
+  let i = skipDirectiveArgPrefix(raw);
+  let consumed = i;
   while (i < raw.length) {
     const { token, nextIndex } = takeDirectiveToken(raw, i);
     i = nextIndex;
     if (!token) {
       break;
     }
-    const eq = token.indexOf("=");
-    const colon = token.indexOf(":");
-    const separator = eq === -1 ? colon : colon === -1 ? eq : Math.min(eq, colon);
+    const separator = token.search(/[=:]/);
     if (separator === -1) {
       break;
     }
@@ -112,6 +97,6 @@ export function extractExecDirective(rawBody?: string): ExecDirectiveParse {
   }
 
   // Remove only consumed key/value options so remaining text still reaches the agent.
-  parsed.cleaned = removeDirectiveSpan(body, start, argsStart + consumed);
+  parsed.cleaned = removeDirectiveSpan(body, start, argsStart + consumed, options?.onRemove);
   return parsed;
 }

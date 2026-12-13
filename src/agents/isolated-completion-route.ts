@@ -8,12 +8,16 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from "./agent-scope.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
-import { resolveEmbeddedCliBackendDispatchEligibility } from "./embedded-agent-runner/cli-backend-dispatch-eligibility.js";
+import { resolveEmbeddedCliBackendDispatchEligibilityAsync } from "./embedded-agent-runner/cli-backend-dispatch-eligibility.js";
 import {
   resolveAgentHarnessSelectionDecision,
   type AgentHarnessSelectionDecision,
 } from "./harness/selection-decision.js";
 import type { ModelCatalogDecisionParams } from "./model-catalog-decisions.js";
+import {
+  createModelCatalogSnapshotView,
+  listModelCatalogObservedRoutes,
+} from "./model-catalog-view.js";
 import {
   isCliRuntimeAliasForProvider,
   resolveCliRuntimeExecutionProvider,
@@ -22,24 +26,11 @@ import {
   canRunPreparedAgentRuntimeAuthAttempt,
   prepareAgentRuntimeAuth,
   preparedAgentRuntimeProfileAttemptHasCandidate,
-  type PreparedAgentRuntimeAuthAttempt,
 } from "./runtime-plan/prepare-auth.js";
-import type { AgentRuntimeAuthPlan } from "./runtime-plan/types.js";
-
-export type IsolatedCompletionRouteParams = {
-  config?: OpenClawConfig;
-  provider: string;
-  model: string;
-  authProfileId?: string;
-  agentId?: string;
-  agentDir?: string;
-  workspaceDir?: string;
-  agentHarnessRuntimeOverride?: string;
-  preparedAuth?: Pick<
-    ModelCatalogDecisionParams,
-    "preparedAuthStore" | "metadataSnapshot" | "snapshot"
-  >;
-};
+import type {
+  PreparedAgentRuntimeAuthAttempt,
+  AgentRuntimeAuthPlan,
+} from "./runtime-plan/types.js";
 
 /** A CLI runtime ref canonicalizes to its model provider but keeps the CLI as its explicit owner. */
 export function resolveIsolatedCompletionProvider(params: {
@@ -61,7 +52,7 @@ export function resolveIsolatedCompletionProvider(params: {
 }
 
 /** Harness selection plus the CLI backend, when one owns this completion instead of a harness. */
-export function resolveIsolatedCompletionRoute(params: {
+export async function resolveIsolatedCompletionRoute(params: {
   config: OpenClawConfig;
   /** Canonical model provider from resolveIsolatedCompletionProvider. */
   provider: string;
@@ -74,7 +65,7 @@ export function resolveIsolatedCompletionRoute(params: {
   /** Only a caller-supplied owner suppresses automatic CLI discovery. */
   explicitRuntimeOverride?: string;
   preparedAuthStore?: AuthProfileStore;
-}): { selection: AgentHarnessSelectionDecision; cliOwner?: string } {
+}): Promise<{ selection: AgentHarnessSelectionDecision; cliOwner?: string }> {
   const selection = resolveAgentHarnessSelectionDecision({
     provider: params.provider,
     modelId: params.model,
@@ -100,17 +91,62 @@ export function resolveIsolatedCompletionRoute(params: {
       authProfileId: params.authProfileId,
       preparedAuthStore: params.preparedAuthStore,
     }) ??
-    resolveEmbeddedCliBackendDispatchEligibility({
+    (
+      await resolveEmbeddedCliBackendDispatchEligibilityAsync({
+        provider: params.provider,
+        model: params.model,
+        agentId: params.agentId,
+        authProfileId: params.authProfileId,
+        config: params.config,
+        agentDir: params.agentDir,
+        workspaceDir: params.workspaceDir,
+        preparedAuthStore: params.preparedAuthStore,
+      })
+    )?.provider;
+  if (cliOwner) {
+    return { selection, cliOwner };
+  }
+  if (
+    selection.builtIn ||
+    selection.selectedReason !== "forced_plugin" ||
+    selection.policy.runtimeSource !== "implicit" ||
+    !selection.harness.loadModelCatalog
+  ) {
+    return { selection };
+  }
+  // Bounded harness turns accept only models the harness lists natively. Unknown
+  // inventory keeps the harness, whose own error then names the cause.
+  const harnessId = selection.harness.id;
+  // Lazy: status readers of this module must not load catalog machinery.
+  const { getPublishedPreparedModelCatalogOwnerSnapshot } =
+    await import("./prepared-model-catalog.js");
+  const catalog = await getPublishedPreparedModelCatalogOwnerSnapshot({
+    config: params.config,
+    agentId: params.agentId,
+    agentDir: params.agentDir,
+    workspaceDir: params.workspaceDir,
+  })
+    ?.loadNativeModelCatalog?.({
       provider: params.provider,
-      model: params.model,
-      agentId: params.agentId,
-      authProfileId: params.authProfileId,
+      modelId: params.model,
+      runtime: harnessId,
+    })
+    .catch(() => undefined);
+  const listed = [...(catalog?.entries ?? []), ...(catalog?.routeVariants ?? [])].filter(
+    (entry) => entry.nativeRuntime === harnessId && entry.provider === params.provider,
+  );
+  if (listed.length === 0 || listed.some((entry) => entry.id === params.model)) {
+    return { selection };
+  }
+  return {
+    selection: resolveAgentHarnessSelectionDecision({
+      provider: params.provider,
+      modelId: params.model,
       config: params.config,
-      agentDir: params.agentDir,
-      workspaceDir: params.workspaceDir,
-      preparedAuthStore: params.preparedAuthStore,
-    })?.provider;
-  return cliOwner ? { selection, cliOwner } : { selection };
+      agentId: params.agentId,
+      agentHarnessRuntimeOverride: "openclaw",
+    }),
+  };
 }
 
 /** How an isolated completion reaches its model, for provider-neutral route labels. */
@@ -144,7 +180,8 @@ export function selectIsolatedHarnessAuthAttempt(
 export function resolveIsolatedCompletionAuthorizationOwner(
   plan: AgentRuntimeAuthPlan | undefined,
 ) {
-  return plan?.harnessAuthProvider && plan.modelRoute?.authRequirement !== "api-key"
+  return plan?.harnessAuthProvider &&
+    (plan.modelRoute?.authRequirement !== "api-key" || plan.selectedAuthMode === "oauth")
     ? ("harness" as const)
     : ("host" as const);
 }
@@ -153,9 +190,20 @@ export function resolveIsolatedCompletionAuthorizationOwner(
  * Planned runtime for an isolated completion in the supplied prepared generation.
  * Undefined when no owner or runnable auth attempt can serve the request.
  */
-export function resolveIsolatedCompletionRuntime(
-  params: IsolatedCompletionRouteParams,
-): IsolatedCompletionRuntime | undefined {
+export async function resolveIsolatedCompletionRuntime(params: {
+  config?: OpenClawConfig;
+  provider: string;
+  model: string;
+  authProfileId?: string;
+  agentId?: string;
+  agentDir?: string;
+  workspaceDir?: string;
+  agentHarnessRuntimeOverride?: string;
+  preparedAuth?: Pick<
+    ModelCatalogDecisionParams,
+    "preparedAuthStore" | "metadataSnapshot" | "snapshot"
+  >;
+}): Promise<IsolatedCompletionRuntime | undefined> {
   const config = params.config ?? {};
   try {
     const agentId = params.agentId ?? resolveDefaultAgentId(config);
@@ -164,7 +212,7 @@ export function resolveIsolatedCompletionRuntime(
       config,
       agentHarnessRuntimeOverride: params.agentHarnessRuntimeOverride,
     });
-    const route = resolveIsolatedCompletionRoute({
+    const route = await resolveIsolatedCompletionRoute({
       config,
       provider,
       model: params.model,
@@ -193,14 +241,14 @@ export function resolveIsolatedCompletionRuntime(
         if (!prepared) {
           return undefined;
         }
-        const entry = prepared.snapshot.entries.find(
-          (candidate) => candidate.provider === provider && candidate.id === params.model,
-        );
+        const variants = createModelCatalogSnapshotView(config, prepared.snapshot).variantsOf({
+          provider,
+          id: params.model,
+        });
         const { attempts } = prepareAgentRuntimeAuth({
           provider,
           modelId: params.model,
-          modelApi: entry?.api,
-          modelBaseUrl: entry?.baseUrl,
+          observedRoutes: variants ? listModelCatalogObservedRoutes(variants) : undefined,
           config,
           agentId,
           agentDir: params.agentDir,
