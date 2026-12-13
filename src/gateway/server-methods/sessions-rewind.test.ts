@@ -151,7 +151,11 @@ async function appendEditorMessage(
   mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
   const media = await Promise.all(
     files.map(async ({ name, bytes }) => {
-      const contentType = name.endsWith(".png") ? "image/png" : "application/pdf";
+      const contentType = name.endsWith(".png")
+        ? "image/png"
+        : name.endsWith(".mp4")
+          ? "video/mp4"
+          : "application/pdf";
       const saved = await saveMediaBuffer(bytes, contentType, "inbound", bytes.length, name);
       return { url: `media://inbound/${saved.id}`, contentType, fileName: name };
     }),
@@ -590,6 +594,44 @@ describe("session message-cut methods", () => {
       expectReplyFields(respond, { ...editorReply, editorAttachmentsIncomplete: true });
     },
   );
+
+  it.each([true, false])(
+    "keeps the PDF when the mixed send exceeds the frame budget (video first: %s)",
+    async (videoFirst) => {
+      const video = { name: "clip.mp4", bytes: Buffer.alloc(16 * 1024 * 1024) };
+      video.bytes.write("ftypisom", 4);
+      const pdf = { name: "brief.pdf", bytes: Buffer.alloc(2688 * 1024, 65) };
+      await appendEditorMessage(videoFirst ? [video, pdf] : [pdf, video]);
+      const client = editorWarningClient();
+      client.connect.caps = [
+        GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS,
+        GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO,
+      ];
+      const response = await invoke("sessions.fork", "editor-entry", { client });
+      expectReplyFields(response, { editorAttachmentsIncomplete: true });
+      const attachments = (response.mock.calls[0]![1] as SessionsForkResult).editorAttachments;
+      expect(attachments?.map((a) => a.fileName)).toEqual([pdf.name]);
+      const file = attachments?.[0];
+      expect(file && "data" in file && Buffer.from(file.data, "base64").equals(pdf.bytes)).toBe(
+        true,
+      );
+    },
+  );
+
+  it("restores a browser video within the configured inline limit", async () => {
+    const bytes = Buffer.alloc(6 * 1024 * 1024);
+    bytes.write("ftypisom", 4);
+    await appendEditorMessage([{ name: "clip.mp4", bytes }]);
+    const client = editorWarningClient();
+    client.connect.caps = [
+      GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS,
+      GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO,
+    ];
+    const reply = await invoke("sessions.rewind", "editor-entry", { client });
+    const payload = reply.mock.calls[0]?.[1] as SessionsForkResult;
+    const clip = payload.editorAttachments?.[0];
+    expect(clip && "data" in clip && Buffer.from(clip.data, "base64").equals(bytes)).toBe(true);
+  });
 
   it.each([
     ["sessions.fork", editorWarningClient()],

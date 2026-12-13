@@ -17,6 +17,10 @@ The session control RPC family: session listing and filtering, message send and 
 `agents.defaults.timeoutSeconds`; keep a client's acknowledgment or reply wait
 budget separate. Ending a client-side wait does not abort accepted work.
 
+The browser advertises `session-editor-inline-video` for ordinary sessions. Fork and
+Rewind can return video data within the editor reply and send limits. Check
+`editorAttachmentsIncomplete` before sending a draft with missing files.
+
 Command replies can include requester-private display text. On the original
 requesting connection, `chat` events carry the display in the message's ordinary
 `content` and `text` fields and its canonical redacted form in

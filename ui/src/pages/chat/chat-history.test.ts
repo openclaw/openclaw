@@ -7,7 +7,11 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsRewindResult } from "../../api/types.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
-import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
+import {
+  restoreChatEditorDraft,
+  rewindChatHistory,
+  switchChatHistoryBranch,
+} from "./chat-history-actions.ts";
 import { loadOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
@@ -207,6 +211,12 @@ it("requests the configured default agent for the global workspace alias", async
     expect.objectContaining({ sessionKey: "workspace", agentId: "main" }),
     expect.anything(),
   );
+});
+
+it("restores an inline video above the image ceiling", () => {
+  const data = "AAAA".repeat(2 * 1024 * 1024);
+  const result = restoreChatEditorDraft({ editorAttachments: [{ mimeType: "video/mp4", data }] });
+  expect(result.attachments[0]?.dataUrl).toBe("data:video/mp4;base64," + data);
 });
 
 it("rewinds cached history and restores only valid composer attachments", async () => {

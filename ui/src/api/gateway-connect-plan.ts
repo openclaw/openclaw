@@ -287,6 +287,7 @@ export async function buildBrowserGatewayConnectPlan({
           "secret-store-owner",
           "session-scoped-events",
           "session-editor-attachment-warnings",
+          "session-editor-inline-video",
           "personal-session-pins",
           "presence-deltas",
           "session-search-match-lines",
