@@ -89,7 +89,10 @@ export type AuthProfileCooldownClassification = "wham_token_expired" | "wham_acc
 export type AuthProfileBlockedReason = "subscription_limit";
 export type AuthProfileBlockedSource = "codex_rate_limits" | "wham";
 
-export type ModelRateLimit = { model: string; at: number; shared?: true };
+export type ModelCooldown = { model: string; at: number } & (
+  | { reason: "rate_limit"; shared?: true }
+  | { reason: "timeout" | "model_not_found" }
+);
 
 export type ProfileUsageStats = {
   lastUsed?: number;
@@ -103,7 +106,7 @@ export type ProfileUsageStats = {
   cooldownClassification?: AuthProfileCooldownClassification;
   cooldownModel?: string;
   rateLimitReset?: { at: number; model?: string };
-  otherRateLimits?: ModelRateLimit[];
+  otherModelCooldowns?: ModelCooldown[];
   disabledUntil?: number;
   disabledReason?: AuthProfileFailureReason;
   errorCount?: number;

@@ -40,7 +40,7 @@ export function resolveAuthStoreReadOnlyValidUntil(store: AuthProfileStore, now:
     consider(stats.blockedUntil);
     consider(stats.cooldownUntil);
     consider(stats.disabledUntil);
-    for (const limit of stats.otherRateLimits ?? []) {
+    for (const limit of stats.otherModelCooldowns ?? []) {
       consider(limit.at);
     }
   }

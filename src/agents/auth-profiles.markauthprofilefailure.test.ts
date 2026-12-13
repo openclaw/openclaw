@@ -229,6 +229,65 @@ describe("provider-driven rate-limit cooldowns", () => {
     expect(isProfileInCooldown(reload(auth.agentDir), profileId, Date.now(), "healthy")).toBe(true);
   });
 
+  it("keeps a saved provider deadline through a sibling 429 and a transport timeout", async () => {
+    const { agentDir } = fixture();
+    const at = Date.now() + 2 * hour;
+    writePersistedAuthProfileStateRaw(
+      {
+        version: 1,
+        usageStats: {
+          [profileId]: {
+            cooldownReason: "rate_limit",
+            cooldownModel: model,
+            cooldownUntil: at,
+            rateLimitReset: { at, model },
+            lastRateLimitAt: at - 2 * hour,
+          },
+        },
+      },
+      agentDir,
+    );
+    const reset = (modelId: string) =>
+      getStoredRateLimitReset(reload(agentDir), [profileId], modelId).rateLimitResetAt;
+    const limited = (modelId: string, now = Date.now()) =>
+      isProfileInCooldown(reload(agentDir), profileId, now, modelId);
+    expect(reset(model)).toBe(at);
+    expect(limited("healthy")).toBe(false);
+    await markFailure({
+      store: reload(agentDir),
+      agentDir,
+      profileId,
+      reason: "rate_limit",
+      modelId: "second",
+      retryAfterMs: 60_000,
+    });
+    const second = reset("second");
+    assert(second !== undefined);
+    await markFailure({
+      store: reload(agentDir),
+      agentDir,
+      profileId,
+      reason: "timeout",
+      modelId: "slow",
+    });
+    expect(limited("healthy")).toBe(false);
+    expect(limited("slow")).toBe(true);
+    expect(limited("slow", Date.now() + 30_000)).toBe(false);
+    expect(reset("slow")).toBeUndefined();
+    expect(reset(model)).toBe(at);
+    expect(reset("second")).toBe(second);
+    await markAuthProfileSuccess({
+      store: reload(agentDir),
+      agentDir,
+      provider: "anthropic",
+      profileId,
+      modelId: "slow",
+    });
+    expect(limited("slow")).toBe(false);
+    expect(reset(model)).toBe(at);
+    expect(reset("second")).toBe(second);
+  });
+
   it("releases a profile locked by the retired local rate-limit backoff on upgrade", async () => {
     const auth = fixture();
     const now = Date.now();

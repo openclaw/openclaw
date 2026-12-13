@@ -8,7 +8,7 @@ import type {
   AuthProfileCooldownClassification,
   ProfileUsageStats,
 } from "./types.js";
-import { AUTH_PROFILE_FAILURE_REASONS } from "./usage-state.js";
+import { AUTH_PROFILE_FAILURE_REASONS, readModelCooldowns } from "./usage-state.js";
 
 const AUTH_COOLDOWN_CLASSIFICATIONS = new Set<AuthProfileCooldownClassification>([
   "wham_token_expired",
@@ -81,32 +81,35 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
     }
   }
   if (
-    stats.cooldownReason === "rate_limit" &&
-    stats.cooldownModel &&
+    Array.isArray(raw.otherModelCooldowns) &&
     stats.cooldownUntil &&
-    stats.rateLimitReset?.at === stats.cooldownUntil &&
-    (!stats.rateLimitReset.model || stats.rateLimitReset.model === stats.cooldownModel) &&
-    Array.isArray(raw.otherRateLimits)
+    readModelCooldowns(stats).length
   ) {
     const seen = new Set([stats.cooldownModel]);
-    for (const item of raw.otherRateLimits) {
+    for (const item of raw.otherModelCooldowns) {
       if (!isRecord(item)) {
         continue;
       }
       const model = normalizeOptionalString(item.model);
       const at = asDateTimestampMs(item.at);
-      if (model && at && at > 0 && at <= stats.cooldownUntil && !seen.has(model)) {
+      const reason = item.reason;
+      if (!model || !at || at < 0 || at > stats.cooldownUntil || seen.has(model)) {
+        continue;
+      }
+      if (reason === "rate_limit" || reason === "timeout" || reason === "model_not_found") {
         seen.add(model);
-        (stats.otherRateLimits ??= []).push({
-          model,
-          at,
-          ...(item.shared === true ? { shared: true } : {}),
-        });
+        (stats.otherModelCooldowns ??= []).push(
+          reason === "rate_limit"
+            ? { model, at, reason, ...(item.shared === true ? { shared: true } : {}) }
+            : { model, at, reason },
+        );
       }
     }
-  }
-  if (stats.otherRateLimits) {
-    stats.otherRateLimits = stats.otherRateLimits.toSorted((left, right) => right.at - left.at);
+    if (stats.otherModelCooldowns) {
+      stats.otherModelCooldowns = stats.otherModelCooldowns.toSorted(
+        (left, right) => right.at - left.at,
+      );
+    }
   }
   setStat("disabledUntil", asFiniteNumber(raw.disabledUntil));
   setStat("disabledReason", normalizeEnumValue(raw.disabledReason, AUTH_PROFILE_FAILURE_REASONS));
@@ -131,7 +134,7 @@ function releaseRetiredRateLimitBackoff(stats: ProfileUsageStats, rawCounts: unk
     delete stats.cooldownClassification;
     delete stats.cooldownModel;
     delete stats.rateLimitReset;
-    delete stats.otherRateLimits;
+    delete stats.otherModelCooldowns;
     delete stats.errorCount;
   }
 }
