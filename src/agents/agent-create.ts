@@ -54,7 +54,7 @@ import {
 import { assertCurrentAgentDeletionRecoveryHolds } from "./workspace-file-mutation-guard.js";
 import {
   DEFAULT_IDENTITY_FILENAME,
-  ensureAgentWorkspaceWithCreationState,
+  ensureAgentWorkspace,
   isWorkspaceBootstrapPending,
 } from "./workspace.js";
 
@@ -571,8 +571,12 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             throw new UnfinishedRoleBootstrapError();
           }
           beforePersistentApply();
-          const ensured = await ensureAgentWorkspaceWithCreationState({
+          let workspaceCreated = false;
+          const workspace = await ensureAgentWorkspace({
             dir: workspaceDir,
+            onCreated: () => {
+              workspaceCreated = true;
+            },
             guard: { assertHost, recoveryHoldPredicate: recoveryHoldPredicate() },
             ensureBootstrapFiles: !skipBootstrap && !params.deferInitialization,
             purpose: params.purpose,
@@ -594,7 +598,6 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
               : (params.skipOptionalBootstrapFiles ??
                 nextConfig.agents?.defaults?.skipOptionalBootstrapFiles),
           });
-          const { workspace, created: workspaceCreated } = ensured;
           if (workspace.dir !== workspaceDir) {
             const entries = listAgentEntries(nextConfig);
             const entryIndex = findAgentEntryIndex(entries, agentId);

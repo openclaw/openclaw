@@ -438,6 +438,7 @@ type EnsureAgentWorkspaceParams = {
    * bootstrap files, workspace setup state, and `git init` are skipped.
    */
   provisioning?: "standard" | "runtime-managed-implicit";
+  onCreated?: () => void;
 };
 
 type EnsuredAgentWorkspace = {
@@ -454,12 +455,6 @@ type EnsuredAgentWorkspace = {
 export async function ensureAgentWorkspace(
   params?: EnsureAgentWorkspaceParams,
 ): Promise<EnsuredAgentWorkspace> {
-  return (await ensureAgentWorkspaceWithCreationState(params)).workspace;
-}
-
-export async function ensureAgentWorkspaceWithCreationState(
-  params?: EnsureAgentWorkspaceParams,
-): Promise<{ workspace: EnsuredAgentWorkspace; created: boolean }> {
   const rawDir = params?.dir?.trim() ? params.dir.trim() : DEFAULT_AGENT_WORKSPACE_DIR;
   const dir = resolveUserPath(rawDir);
   const captured = {
@@ -471,25 +466,19 @@ export async function ensureAgentWorkspaceWithCreationState(
     ],
     guard: captureWorkspacePreparationGuard(params?.guard),
   } satisfies EnsureAgentWorkspaceParams;
-  let created = false;
-  const onCreated = () => {
-    created = true;
-  };
   if (getAgentWorkspaceAccess(dir)) {
-    return { workspace: await ensureAgentWorkspaceOwned({ ...captured, onCreated }), created };
+    return ensureAgentWorkspaceOwned(captured);
   }
-  const workspace = await runWorkspacePreparation(dir, (filesystem) => {
+  return runWorkspacePreparation(dir, (filesystem) => {
     captured.guard?.assertHost?.();
     return ensureAgentWorkspaceOwned({
       ...captured,
-      onCreated,
       guard: {
         ...captured.guard,
         filesystem: [...(captured.guard?.filesystem ?? []), filesystem],
       },
     });
   });
-  return { workspace, created };
 }
 
 export async function ensureSandboxWorkspace(
@@ -529,7 +518,7 @@ export async function ensureSandboxWorkspace(
 }
 
 async function ensureAgentWorkspaceOwned(
-  params: EnsureAgentWorkspaceParams & { dir: string; onCreated?: () => void },
+  params: EnsureAgentWorkspaceParams & { dir: string },
 ): Promise<EnsuredAgentWorkspace> {
   const dir = params.dir;
   const guard = params?.guard;
