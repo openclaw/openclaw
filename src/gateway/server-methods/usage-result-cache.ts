@@ -42,6 +42,7 @@ export type SessionsUsageSnapshot = Pick<
   summed?: UsageOverviewSqlSummary;
   accessRevision: number;
   sessionRevision: number;
+  visibilityRevision?: object;
 };
 const sessionsUsageCache = new Map<string, UsageCacheEntry<SessionsUsageSnapshot>>();
 
@@ -98,6 +99,8 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
 
 export async function loadSessionsUsageSnapshotCached(
   params: SessionsUsageCacheKeyParams & {
+    visibilityRevision?: object;
+    membershipScoped: boolean;
     load: () => Promise<SessionsUsageSnapshot>;
   },
 ): Promise<SessionsUsageSnapshot> {
@@ -110,6 +113,9 @@ export async function loadSessionsUsageSnapshotCached(
     revision: `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionRowChangeRevision()}:${readSessionTranscriptUpdateVersion()}:${readGatewayAccessRevision()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}`,
     revisionOnly: true,
     load: params.load,
+    canReuse: (result) =>
+      (!result.summed && !params.membershipScoped) ||
+      result.visibilityRevision === params.visibilityRevision,
     // Incomplete snapshots must be retried even when no revision changes.
     isComplete: (result) => !result.cacheStatus || result.cacheStatus.status === "fresh",
   });

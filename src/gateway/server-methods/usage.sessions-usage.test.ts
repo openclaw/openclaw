@@ -166,6 +166,26 @@ it.each(["sharing", "configuration"])(
   },
 );
 
+it("recomputes usage when its session store changes during the read", async () => {
+  await withOpenClawTestState({ label: "usage-store-reload" }, async (state) => {
+    const initialConfig = TEST_RUNTIME_CONFIG;
+    summaryLoader.mockImplementationOnce(async () => {
+      TEST_RUNTIME_CONFIG = {
+        ...initialConfig,
+        session: { ...initialConfig.session, store: state.path("replacement", "sessions.json") },
+      };
+      return tokenBatch(1, 123);
+    });
+    try {
+      const result = await readSessionsUsage({});
+      expect(summaryLoader).toHaveBeenCalledTimes(2);
+      expect(result.totals.totalTokens).toBe(0);
+    } finally {
+      TEST_RUNTIME_CONFIG = initialConfig;
+    }
+  });
+});
+
 it.each(["client cancellation", "time budget"] as const)(
   "cancels data work after %s while preserving the caller lifetime",
   async (cause) => {
