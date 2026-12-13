@@ -90,6 +90,7 @@ export function normalizeCodexMcpServerConfig(
   name: string,
   server: BundleMcpServerConfig,
   grants: readonly McpToolGrant[] = [],
+  options?: { includeStartupReadiness?: boolean },
 ): Record<string, unknown> {
   const next = normalizeBundleMcpServerConfig(server);
   const connectionTimeoutMs = clampPositiveTimerTimeoutMs(server.connectionTimeoutMs);
@@ -105,7 +106,10 @@ export function normalizeCodexMcpServerConfig(
   }
   applyCodexToolFilter(next, name, server);
   const readiness = isRecord(server.codex) ? server.codex.startupReadiness : undefined;
-  if (readiness === "connection" || readiness === "catalog") {
+  if (
+    options?.includeStartupReadiness !== false &&
+    (readiness === "connection" || readiness === "catalog")
+  ) {
     next.startup_readiness = readiness;
   }
   const defaultToolsApprovalMode = resolveProjectedMcpCodexToolApprovalMode(name, server);
@@ -155,12 +159,15 @@ export function normalizeCodexMcpServerConfig(
  * Requester-scoped servers are excluded: harness-native MCP clients are
  * session-shared and must never dial placeholder or requester-bound URLs.
  */
-export function buildCodexMcpServersConfig(config: BundleMcpConfig): CodexMcpServersConfig {
+export function buildCodexMcpServersConfig(
+  config: BundleMcpConfig,
+  options?: { includeStartupReadiness?: boolean },
+): CodexMcpServersConfig {
   const { staticServers } = partitionMcpServersByConnectionScope(config.mcpServers);
   return Object.fromEntries(
     Object.entries(staticServers).map(([name, server]) => [
       name,
-      normalizeCodexMcpServerConfig(name, server),
+      normalizeCodexMcpServerConfig(name, server, [], options),
     ]),
   );
 }

@@ -138,7 +138,9 @@ export function injectCodexMcpConfigArgs(
   args: string[] | undefined,
   config: BundleMcpConfig,
 ): string[] {
-  const overrides = serializeTomlInlineValue(buildCodexMcpServersConfig(config));
+  const overrides = serializeTomlInlineValue(
+    buildCodexMcpServersConfig(config, { includeStartupReadiness: false }),
+  );
   return [...(args ?? []), "-c", `mcp_servers=${overrides}`];
 }
 
