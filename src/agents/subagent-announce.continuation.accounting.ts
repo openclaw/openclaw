@@ -11,10 +11,10 @@ import {
   continuationFoldReceiptId,
   continuationFoldRequesterCohortId,
   payContinuationFoldCohorts,
+  UNNAMED_ROOT_REQUESTER_CHAIN_ID,
 } from "../auto-reply/continuation/delegate-fold-payment.js";
 import { annotateQueuedDelegatesChainTokensFold } from "../auto-reply/continuation/delegate-store.js";
 import { resolveAgentIdFromSessionKey, resolveSessionStorePathCore } from "../config/sessions.js";
-import { updateSessionEntry } from "../config/sessions/session-accessor.js";
 import { generateChainId } from "../infra/secure-random.js";
 import { defaultRuntime } from "../runtime.js";
 
@@ -80,6 +80,12 @@ export async function prepareSubagentContinuationAccounting(params: {
   enabled: boolean;
   childSessionKey: string;
   childRunId: string;
+  /** Durable original child identity from the run's own completion record; never derived from the current occupant. */
+  childSessionIdentity?: {
+    sessionId?: string;
+    lifecycleRevision?: string;
+    continuationChainId?: string;
+  };
   requesterSessionKey: string;
   task: string;
   queueCutoff: QueuedDelegateCutoff;
@@ -144,13 +150,14 @@ export async function prepareSubagentContinuationAccounting(params: {
         params.childSessionKey,
         params.childRunId,
       );
-      const requesterTarget =
-        requesterEntry?.sessionId && requesterEntry.continuationChainId
-          ? {
-              sessionId: requesterEntry.sessionId,
-              chainId: requesterEntry.continuationChainId,
-            }
-          : undefined;
+      // Both named requesters AND unnamed root requesters (sessionId present, no continuationChainId)
+      // get a durable paired requester settlement record committed atomically with the child cohort.
+      const requesterTarget = requesterEntry?.sessionId
+        ? {
+            sessionId: requesterEntry.sessionId,
+            chainId: requesterEntry.continuationChainId || UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+          }
+        : undefined;
       const requesterCohort = requesterTarget
         ? {
             cohortId: reqCohortId,
@@ -195,47 +202,23 @@ export async function prepareSubagentContinuationAccounting(params: {
         cohortId: continuationFoldEventCohortId(params.childSessionKey, params.childRunId),
         amount: accumulatedChildTokens,
       };
-      const expectedTarget = childEntry?.sessionId
-        ? {
-            sessionId: childEntry.sessionId,
-            chainId: childEntry.continuationChainId,
-          }
-        : undefined;
-      let childPaidFreshAmount = 0;
+      // Original child/chain identity MUST come from the run's own durable completion record,
+      // never re-derived from the current occupant of `childSessionKey`.
+      const expectedTarget =
+        params.childSessionIdentity?.sessionId && params.childSessionIdentity.continuationChainId
+          ? {
+              sessionId: params.childSessionIdentity.sessionId,
+              chainId: params.childSessionIdentity.continuationChainId,
+            }
+          : undefined;
       let lookupFailed = false;
       let existingCohort:
         | Awaited<ReturnType<typeof listContinuationFoldCohorts>>[number]
         | undefined;
-      try {
-        // 1. ONE atomic lookup + paired (child, requester) intent decision in a single SQLite
-        //    transaction: there is ZERO kill window between an empty lookup and annotation.
-        const decision = await annotateContinuationFoldCohort({
-          ownerSessionKey: params.childSessionKey,
-          cohortId: cohort.cohortId,
-          amount: accumulatedChildTokens,
-          records: [],
-          ...(expectedTarget?.sessionId ? { targetSessionId: expectedTarget.sessionId } : {}),
-          ...(expectedTarget?.chainId ? { targetChainId: expectedTarget.chainId } : {}),
-          ...(requesterCohort ? { requesterCohort } : {}),
-          now: Date.now(),
-        });
-        if (decision.outcome === "exists") {
-          existingCohort = decision.existingCohort;
-        }
-      } catch (lookupError) {
+      if (!expectedTarget) {
+        // Missing durable original binding: HOLD atomically, never derive from current occupant.
         lookupFailed = true;
-        // Commit a crash-durable `held` obligation in ONE atomic SQLite transaction (works for
-        // both new AND existing `unpaid` rows + paired requester with zero `unpaid` window).
-        let alreadyPaid =
-          Boolean(expectedTarget?.sessionId && expectedTarget.chainId) &&
-          (childEntry?.continuationChainFoldReceipts ?? []).includes(
-            continuationFoldReceiptId({
-              cohortId: cohort.cohortId,
-              sessionId: expectedTarget!.sessionId,
-              chainId: expectedTarget!.chainId,
-              amount: accumulatedChildTokens,
-            }),
-          );
+        let alreadyPaid = false;
         try {
           const holdResult = await annotateContinuationFoldCohort({
             ownerSessionKey: params.childSessionKey,
@@ -243,9 +226,7 @@ export async function prepareSubagentContinuationAccounting(params: {
             amount: accumulatedChildTokens,
             records: [],
             initialState: "held",
-            initialPayer: "witness-lookup-failed",
-            ...(expectedTarget?.sessionId ? { targetSessionId: expectedTarget.sessionId } : {}),
-            ...(expectedTarget?.chainId ? { targetChainId: expectedTarget.chainId } : {}),
+            initialPayer: "missing-child-identity",
             now: Date.now(),
           });
           if (holdResult.outcome === "exists" && holdResult.existingState === "paid") {
@@ -253,7 +234,7 @@ export async function prepareSubagentContinuationAccounting(params: {
           }
         } catch (holdError) {
           defaultRuntime.log(
-            `[subagent-chain-hop] Failed to persist durable hold for ${cohort.cohortId}: ${String(holdError)}`,
+            `[subagent-chain-hop] Failed to persist missing-identity hold for ${cohort.cohortId}: ${String(holdError)}`,
           );
         }
         if (!alreadyPaid) {
@@ -265,8 +246,69 @@ export async function prepareSubagentContinuationAccounting(params: {
           };
         }
         defaultRuntime.log(
-          `[subagent-chain-hop] Held child chain cost ${cohort.cohortId} for ${params.childSessionKey}: witness lookup/annotate failed (${String(lookupError)})`,
+          `[subagent-chain-hop] Held child chain cost ${cohort.cohortId} for ${params.childSessionKey}: missing durable original child session/chain identity`,
         );
+      } else {
+        try {
+          // 1. ONE atomic lookup + paired (child, requester) intent decision in a single SQLite
+          //    transaction: there is ZERO crash window between an empty lookup and annotation.
+          const decision = await annotateContinuationFoldCohort({
+            ownerSessionKey: params.childSessionKey,
+            cohortId: cohort.cohortId,
+            amount: accumulatedChildTokens,
+            records: [],
+            targetSessionId: expectedTarget.sessionId,
+            targetChainId: expectedTarget.chainId,
+            ...(requesterCohort ? { requesterCohort } : {}),
+            now: Date.now(),
+          });
+          if (decision.outcome === "exists") {
+            existingCohort = decision.existingCohort;
+          }
+        } catch (lookupError) {
+          lookupFailed = true;
+          // Commit a crash-durable `held` obligation in ONE atomic SQLite transaction (works for
+          // both new AND existing `unpaid` rows + paired requester with zero `unpaid` window).
+          let alreadyPaid = (childEntry?.continuationChainFoldReceipts ?? []).includes(
+            continuationFoldReceiptId({
+              cohortId: cohort.cohortId,
+              sessionId: expectedTarget.sessionId,
+              chainId: expectedTarget.chainId,
+              amount: accumulatedChildTokens,
+            }),
+          );
+          try {
+            const holdResult = await annotateContinuationFoldCohort({
+              ownerSessionKey: params.childSessionKey,
+              cohortId: cohort.cohortId,
+              amount: accumulatedChildTokens,
+              records: [],
+              initialState: "held",
+              initialPayer: "witness-lookup-failed",
+              targetSessionId: expectedTarget.sessionId,
+              targetChainId: expectedTarget.chainId,
+              now: Date.now(),
+            });
+            if (holdResult.outcome === "exists" && holdResult.existingState === "paid") {
+              alreadyPaid = true;
+            }
+          } catch (holdError) {
+            defaultRuntime.log(
+              `[subagent-chain-hop] Failed to persist durable hold for ${cohort.cohortId}: ${String(holdError)}`,
+            );
+          }
+          if (!alreadyPaid) {
+            childChainTokensToFold = accumulatedChildTokens;
+            childChainFold = {
+              cohortId: cohort.cohortId,
+              owed: () => accumulatedChildTokens,
+              charge: async () => {},
+            };
+          }
+          defaultRuntime.log(
+            `[subagent-chain-hop] Held child chain cost ${cohort.cohortId} for ${params.childSessionKey}: witness lookup/annotate failed (${String(lookupError)})`,
+          );
+        }
       }
 
       if (!lookupFailed) {
@@ -342,8 +384,6 @@ export async function prepareSubagentContinuationAccounting(params: {
               ...(expectedTarget ? { expectedTarget } : {}),
             });
             if (payment.charged.some((charged) => charged.cohortId === cohort.cohortId)) {
-              // Use the exact amount settled for the child, never a recomputed interleaved amount.
-              childPaidFreshAmount = payment.addedTokens;
               params.invalidateSessionEntry(params.childSessionKey);
               if (requesterCohort) {
                 await payRequesterCohort();
@@ -436,36 +476,6 @@ export async function prepareSubagentContinuationAccounting(params: {
           }
           defaultRuntime.log(
             `[subagent-chain-hop] Failed to persist child chain cost for ${params.childSessionKey}; folding ${accumulatedChildTokens} into the live drain cost basis and annotating ${annotated.length} queued delegate(s) for restart recovery: ${String(error)}`,
-          );
-        }
-      }
-
-      // 3. Fallback for unnamed root requesters (without continuationChainId): increment ONLY
-      //    after the child's applied receipt is durable, using the exact `childPaidFreshAmount`.
-      if (!requesterCohort && childPaidFreshAmount > 0) {
-        try {
-          const parentEntry = await updateSessionEntry(
-            {
-              agentId: parentAgentId,
-              sessionKey: params.requesterSessionKey,
-              storePath: parentStorePath,
-            },
-            (entry) => ({
-              continuationChainTokens:
-                (typeof entry.continuationChainTokens === "number"
-                  ? entry.continuationChainTokens
-                  : 0) + childPaidFreshAmount,
-            }),
-            { requireWriteSuccess: true },
-          );
-          if (!parentEntry) {
-            throw new Error(`requester entry not found: ${params.requesterSessionKey}`);
-          }
-          params.invalidateSessionEntry(params.requesterSessionKey);
-        } catch (error) {
-          parentChainTokensToFold = childPaidFreshAmount;
-          defaultRuntime.log(
-            `[subagent-chain-hop] Failed to persist token accumulation for ${params.requesterSessionKey}: ${String(error)}`,
           );
         }
       }

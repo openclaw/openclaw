@@ -229,6 +229,11 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
   childSessionKey: string;
   childAgentId?: string;
   childRunId: string;
+  childSessionIdentity?: {
+    sessionId?: string;
+    lifecycleRevision?: string;
+    continuationChainId?: string;
+  };
   childRunEndedAt?: number;
   followUpActive?: boolean;
   targetRequesterSessionKey: string;
@@ -273,6 +278,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     enabled: continuationEnabled,
     childSessionKey: params.childSessionKey,
     childRunId: params.childRunId,
+    ...(params.childSessionIdentity ? { childSessionIdentity: params.childSessionIdentity } : {}),
     requesterSessionKey: params.targetRequesterSessionKey,
     task: params.task,
     queueCutoff: ownQueue,

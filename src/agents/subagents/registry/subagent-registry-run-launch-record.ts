@@ -118,6 +118,9 @@ export function createSubagentRegistrationRecord(
       ? {
           sessionId: registerParams.sessionEntry.sessionId,
           lifecycleRevision: registerParams.sessionEntry.lifecycleRevision,
+          ...(registerParams.sessionEntry.continuationChainId
+            ? { continuationChainId: registerParams.sessionEntry.continuationChainId }
+            : {}),
         }
       : undefined,
     controllerSessionKey,

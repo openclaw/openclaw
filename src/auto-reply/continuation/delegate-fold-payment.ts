@@ -118,15 +118,61 @@ function readEntry(scope: ContinuationChainChargeScope): SessionEntry | undefine
   });
 }
 
+/**
+ * Explicit chain-identity sentinel for an unnamed root requester session (a root session
+ * with a non-empty `sessionId` and no `continuationChainId`). Only valid for paired
+ * requester cohorts (`continuation-fold-req-*`); never weakens `absent != absent` on
+ * child cohorts or named chains.
+ */
+export const UNNAMED_ROOT_REQUESTER_CHAIN_ID = "__unnamed_root_requester__";
+
+const REQUESTER_COHORT_PREFIX = "continuation-fold-req-";
+
+function isUnnamedRootRequesterTarget(
+  chainId: string | undefined,
+  cohortIds?: readonly string[],
+): boolean {
+  if (chainId !== UNNAMED_ROOT_REQUESTER_CHAIN_ID) {
+    return false;
+  }
+  if (!cohortIds) {
+    return true;
+  }
+  return cohortIds.length > 0 && cohortIds.every((id) => id.startsWith(REQUESTER_COHORT_PREFIX));
+}
+
+function effectiveReceiptChainId(
+  entry: Pick<SessionEntry, "continuationChainId">,
+  cohortId: string,
+  targetChainId?: string,
+): string | undefined {
+  if (
+    targetChainId === UNNAMED_ROOT_REQUESTER_CHAIN_ID &&
+    cohortId.startsWith(REQUESTER_COHORT_PREFIX) &&
+    !entry.continuationChainId
+  ) {
+    return UNNAMED_ROOT_REQUESTER_CHAIN_ID;
+  }
+  return entry.continuationChainId;
+}
+
 function targetMatchesEntry(
   entry: Pick<SessionEntry, "sessionId" | "continuationChainId">,
   expectedTarget: ContinuationFoldChargeTarget,
+  cohortIds?: readonly string[],
 ): boolean {
+  if (
+    !entry.sessionId ||
+    !expectedTarget.sessionId ||
+    entry.sessionId !== expectedTarget.sessionId
+  ) {
+    return false;
+  }
+  if (isUnnamedRootRequesterTarget(expectedTarget.chainId, cohortIds)) {
+    return !entry.continuationChainId;
+  }
   // Fail closed when either sessionId or chainId is unnamed/missing on either side.
   return (
-    Boolean(entry.sessionId) &&
-    Boolean(expectedTarget.sessionId) &&
-    entry.sessionId === expectedTarget.sessionId &&
     typeof expectedTarget.chainId === "string" &&
     expectedTarget.chainId.length > 0 &&
     entry.continuationChainId === expectedTarget.chainId
@@ -139,11 +185,12 @@ function classifyReceipt(
   receipts: readonly string[],
   entry: Pick<SessionEntry, "sessionId" | "continuationChainId">,
   cohort: Pick<ContinuationFoldCohort, "cohortId" | "amount">,
+  targetChainId?: string,
 ): ReceiptMatch {
   const exact = continuationFoldReceiptId({
     cohortId: cohort.cohortId,
     sessionId: entry.sessionId,
-    chainId: entry.continuationChainId,
+    chainId: effectiveReceiptChainId(entry, cohort.cohortId, targetChainId),
     amount: cohort.amount,
   });
   if (receipts.includes(exact)) {
@@ -188,13 +235,20 @@ export async function chargeContinuationChainFold(
       freshCohortIds = [];
       refusedCohortIds = [];
       refusalReason = undefined;
+      const batchCohortIds = cohorts.map((cohort) => cohort.cohortId);
+      const unnamedRootRequester = isUnnamedRootRequesterTarget(
+        options?.expectedTarget?.chainId,
+        batchCohortIds,
+      );
       if (
         !current.sessionId ||
-        typeof current.continuationChainId !== "string" ||
-        current.continuationChainId.length === 0 ||
-        (options?.expectedTarget && !targetMatchesEntry(current, options.expectedTarget))
+        (!unnamedRootRequester &&
+          (typeof current.continuationChainId !== "string" ||
+            current.continuationChainId.length === 0)) ||
+        (options?.expectedTarget &&
+          !targetMatchesEntry(current, options.expectedTarget, batchCohortIds))
       ) {
-        refusedCohortIds = cohorts.map((cohort) => cohort.cohortId);
+        refusedCohortIds = batchCohortIds;
         refusalReason = "target-mismatch";
         return null;
       }
@@ -203,13 +257,17 @@ export async function chargeContinuationChainFold(
         continuationFoldReceiptId({
           cohortId: cohort.cohortId,
           sessionId: current.sessionId,
-          chainId: current.continuationChainId,
+          chainId: effectiveReceiptChainId(
+            current,
+            cohort.cohortId,
+            options?.expectedTarget?.chainId,
+          ),
           amount: cohort.amount,
         });
       const conflicting: Pick<ContinuationFoldCohort, "cohortId" | "amount">[] = [];
       const absent: Pick<ContinuationFoldCohort, "cohortId" | "amount">[] = [];
       for (const cohort of cohorts) {
-        const match = classifyReceipt(receipts, current, cohort);
+        const match = classifyReceipt(receipts, current, cohort, options?.expectedTarget?.chainId);
         if (match === "conflicting") {
           conflicting.push(cohort);
         } else if (match === "absent") {
@@ -269,15 +327,19 @@ function receiptVerdict(
   }
   // Validate exact session AND chain identity BEFORE accepting any receipt.
   if (
-    !targetMatchesEntry(entry, {
-      sessionId: cohort.targetSessionId,
-      chainId: cohort.targetChainId,
-    })
+    !targetMatchesEntry(
+      entry,
+      {
+        sessionId: cohort.targetSessionId,
+        chainId: cohort.targetChainId,
+      },
+      [cohort.cohortId],
+    )
   ) {
     return "ambiguous";
   }
   const receipts = entry.continuationChainFoldReceipts ?? [];
-  const match = classifyReceipt(receipts, entry, cohort);
+  const match = classifyReceipt(receipts, entry, cohort, cohort.targetChainId);
   if (match === "exact") {
     return "applied";
   }
@@ -441,12 +503,20 @@ async function payClaimedCohorts(params: {
         sampledEntry?.sessionId &&
         cohort.targetSessionId &&
         cohort.targetChainId &&
-        targetMatchesEntry(sampledEntry, {
-          sessionId: cohort.targetSessionId,
-          chainId: cohort.targetChainId,
-        }) &&
-        classifyReceipt(sampledEntry.continuationChainFoldReceipts ?? [], sampledEntry, cohort) ===
-          "exact"
+        targetMatchesEntry(
+          sampledEntry,
+          {
+            sessionId: cohort.targetSessionId,
+            chainId: cohort.targetChainId,
+          },
+          [cohort.cohortId],
+        ) &&
+        classifyReceipt(
+          sampledEntry.continuationChainFoldReceipts ?? [],
+          sampledEntry,
+          cohort,
+          cohort.targetChainId,
+        ) === "exact"
       ),
   );
   if (settledAfterRead.length > 0) {
@@ -470,11 +540,20 @@ async function payClaimedCohorts(params: {
       entry?.sessionId &&
       cohort.targetSessionId &&
       cohort.targetChainId &&
-      targetMatchesEntry(entry, {
-        sessionId: cohort.targetSessionId,
-        chainId: cohort.targetChainId,
-      }) &&
-      classifyReceipt(entry.continuationChainFoldReceipts ?? [], entry, cohort) === "exact",
+      targetMatchesEntry(
+        entry,
+        {
+          sessionId: cohort.targetSessionId,
+          chainId: cohort.targetChainId,
+        },
+        [cohort.cohortId],
+      ) &&
+      classifyReceipt(
+        entry.continuationChainFoldReceipts ?? [],
+        entry,
+        cohort,
+        cohort.targetChainId,
+      ) === "exact",
     );
   // Compute `skippedOwed` from the same entry snapshot used for `committedEntryTokens` so a
   // concurrent payment that landed before our commit is never counted both in committed tokens

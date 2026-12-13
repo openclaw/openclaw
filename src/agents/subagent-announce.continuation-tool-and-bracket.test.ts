@@ -259,13 +259,17 @@ function endRun(params: {
 
 /** Run A's election again, as an announce retry or a restarted Gateway's recovery does. */
 async function replayElection(run: Awaited<ReturnType<typeof spawnRunA>>, findings: string) {
-  const endedAt = getSubagentRunByRunId(run.runA)?.execution.endedAt;
+  const runRecord = getSubagentRunByRunId(run.runA);
+  const endedAt = runRecord?.execution.endedAt;
   expect(endedAt).toBeTypeOf("number");
   return await coordinateSubagentContinuation({
     cfg: makeConfig(),
     childSessionKey: run.childSessionKey,
     childAgentId: "main",
     childRunId: run.runA,
+    ...(runRecord?.childSessionIdentity
+      ? { childSessionIdentity: runRecord.childSessionIdentity }
+      : {}),
     childRunEndedAt: endedAt,
     targetRequesterSessionKey: rootSessionKey,
     targetRequesterOrigin: { channel: "discord", to: "chan-root" },

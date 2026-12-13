@@ -200,7 +200,10 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
     instructionsSha256: string;
   };
   /** Child identity stays fixed when a live turn redirects transcript writes. */
-  childSessionIdentity?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
+  childSessionIdentity?: Pick<
+    SessionEntry,
+    "sessionId" | "lifecycleRevision" | "continuationChainId"
+  >;
   taskCreatedAt?: number;
   /** Exact requester attempt for cancellation, independent of completion messaging. */
   requesterTurnRunId?: string;

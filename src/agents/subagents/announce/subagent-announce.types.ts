@@ -11,7 +11,11 @@ export type SubagentAnnounceFlowParams = Omit<
   "requesterDisplayKey"
 > & {
   childAgentId?: string;
-  childSessionIdentity?: { sessionId: string; lifecycleRevision?: string };
+  childSessionIdentity?: {
+    sessionId: string;
+    lifecycleRevision?: string;
+    continuationChainId?: string;
+  };
   runTimeoutSeconds?: number;
   requesterAgentId?: string;
   timeoutMs: number;

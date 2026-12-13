@@ -717,6 +717,10 @@ describe("subagent-announce continuation drain (F7)", () => {
     await runSubagentAnnounceFlow({
       childSessionKey: "agent:main:subagent:cost",
       childRunId: "run-cost",
+      childSessionIdentity: {
+        sessionId: childEntry.sessionId,
+        continuationChainId: childEntry.continuationChainId,
+      },
       requesterSessionKey: "agent:main:main",
       task: "[continuation:chain-hop:1] Delegated from sub-agent: keep working",
       timeoutMs: 100,
@@ -775,6 +779,10 @@ describe("subagent-announce continuation drain (F7)", () => {
     await runSubagentAnnounceFlow({
       childSessionKey: "agent:main:subagent:cost-fail",
       childRunId: "run-cost-fail",
+      childSessionIdentity: {
+        sessionId: childEntry.sessionId,
+        continuationChainId: childEntry.continuationChainId,
+      },
       requesterSessionKey: "agent:main:main",
       task: "[continuation:chain-hop:1] Delegated from sub-agent: keep working",
       timeoutMs: 100,
@@ -830,6 +838,10 @@ describe("subagent-announce continuation drain (F7)", () => {
     await runSubagentAnnounceFlow({
       childSessionKey: "agent:main:subagent:cost-child-noop",
       childRunId: "run-cost-child-noop",
+      childSessionIdentity: {
+        sessionId: childEntry.sessionId,
+        continuationChainId: childEntry.continuationChainId,
+      },
       requesterSessionKey: "agent:main:main",
       task: "[continuation:chain-hop:1] Delegated from sub-agent: keep working",
       timeoutMs: 100,
