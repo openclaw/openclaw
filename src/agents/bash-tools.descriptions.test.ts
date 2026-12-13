@@ -1,4 +1,3 @@
-/** Model-facing description contracts at the public Bash/process tool factory boundary. */
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as execApprovals from "../infra/exec-approvals.js";
