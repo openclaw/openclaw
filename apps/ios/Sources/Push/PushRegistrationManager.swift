@@ -5,6 +5,13 @@ import OpenClawProtocol
 struct PushRegistrationReceipt {
     let agentFinished: Bool?
 
+    static let revokeOnlyPayload = #"{"revokeOnly":true,"agentFinished":false}"#
+
+    static func revocation(_ result: NodeEventResult?) -> Self? {
+        guard result?.reason == "revoked" else { return nil }
+        return Self(result: result, supportsPreference: true, agentFinished: false)
+    }
+
     func covers(agentFinished: Bool) -> Bool {
         self.agentFinished == nil || self.agentFinished == agentFinished
     }

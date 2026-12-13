@@ -5,6 +5,7 @@ import {
   ApnsRegistrationPairingChangedError,
   registerApnsRegistration,
 } from "../infra/push-apns.js";
+import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import type { NodeEventContext } from "./server-node-events-types.js";
 import { formatForLog } from "./ws-log.js";
 
@@ -13,12 +14,23 @@ export type NodeApnsRegistrationAuthority = {
   assertApnsRegistrationCurrent?: () => void;
 };
 
-export async function registerNodeApnsEvent(
+const registrationQueue = new KeyedAsyncQueue();
+
+export function registerNodeApnsEvent(
   ctx: Pick<NodeEventContext, "logGateway" | "agentFinishedPushVersions">,
   nodeId: string,
   obj: Record<string, unknown>,
   authority: NodeApnsRegistrationAuthority | undefined,
-): Promise<"pairing-changed" | "registration_failed" | "registered"> {
+) {
+  return registrationQueue.enqueue(nodeId, () => applyNodeApnsEvent(ctx, nodeId, obj, authority));
+}
+
+async function applyNodeApnsEvent(
+  ctx: Pick<NodeEventContext, "logGateway" | "agentFinishedPushVersions">,
+  nodeId: string,
+  obj: Record<string, unknown>,
+  authority: NodeApnsRegistrationAuthority | undefined,
+): Promise<"pairing-changed" | "registration_failed" | "registered" | "revoked"> {
   const transport = normalizeLowercaseStringOrEmpty(obj.transport) || "direct";
   const topic = typeof obj.topic === "string" ? obj.topic : "";
   const environment = obj.environment;
@@ -29,6 +41,14 @@ export async function registerNodeApnsEvent(
         `push apns register rejected node=${nodeId}: stale or invalidated pairing session`,
       );
       return "pairing-changed";
+    }
+    if (obj.revokeOnly === true) {
+      if (obj.agentFinished !== false || !ctx.agentFinishedPushVersions) {
+        return "registration_failed";
+      }
+      authority?.assertApnsRegistrationCurrent?.();
+      ctx.agentFinishedPushVersions.delete(nodeId);
+      return "revoked";
     }
     if (transport === "relay") {
       const gatewayDeviceId = normalizeOptionalString(obj.gatewayDeviceId) ?? "";

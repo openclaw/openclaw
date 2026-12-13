@@ -597,7 +597,12 @@ async function handlePreparedNodeEvent(
       const result = await registerNodeApnsEvent(ctx, nodeId, obj, opts);
       return result === "pairing-changed"
         ? pairingChangedResult(evt.event)
-        : { ok: true, event: evt.event, handled: result === "registered", reason: result };
+        : {
+            ok: true,
+            event: evt.event,
+            handled: result === "registered" || result === "revoked",
+            reason: result,
+          };
     }
     case NODE_HOST_STATS_EVENT: {
       const obj = parseNodeEventPayload(evt.payloadJSON);

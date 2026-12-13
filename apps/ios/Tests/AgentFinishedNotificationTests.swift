@@ -42,6 +42,47 @@ struct AgentFinishedNotificationTests {
         #expect(legacy.agentFinished == nil)
     }
 
+    @Test func `revocation carries no registration and requires a matching confirmation`() throws {
+        let payload = Data(PushRegistrationReceipt.revokeOnlyPayload.utf8)
+        let fields = try JSONDecoder().decode([String: Bool].self, from: payload)
+        #expect(fields == ["revokeOnly": true, "agentFinished": false])
+        #expect(PushRegistrationReceipt.revocation(nil) == nil)
+        for reason in ["registration_failed", "registered", "revoked"] {
+            let json = #"{"ok":true,"event":"push.apns.register","handled":true,"reason":"\#(reason)"}"#
+            let result = try JSONDecoder().decode(NodeEventResult.self, from: Data(json.utf8))
+            #expect((PushRegistrationReceipt.revocation(result)?.agentFinished == false) == (reason == "revoked"))
+        }
+    }
+
+    @Test @MainActor func `offline notification shutdown preserves the choice and queues revocation`() async throws {
+        let defaults = UserDefaults.standard
+        let keys = [NotificationServingPreference.storageKey, AgentFinishedNotification.storageKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, saved) {
+                defaults.set(value, forKey: key)
+            }
+        }
+        for key in keys {
+            defaults.set(true, forKey: key)
+        }
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        _ = try await IOSDeviceSettingsActions.set(
+            .notificationsEnabled,
+            value: .boolean(false),
+            appModel: model,
+            appearanceModel: AppAppearanceModel(),
+            confirm: { _ in true },
+            isCurrent: { true })
+        #expect(!NotificationServingPreference.isEnabled())
+        #expect(!AgentFinishedNotification.enabled)
+        #expect(defaults.bool(forKey: AgentFinishedNotification.storageKey))
+        #expect(model.completionConfirmationPending)
+        await model.retryNotificationRegistration(shouldContinue: { true })
+        #expect(model.completionConfirmationPending)
+        #expect(!model.hasSubmittedNotificationRegistration)
+    }
+
     @Test func `registration carries explicit preference`() async throws {
         let manager = PushRegistrationManager(buildConfig: PushBuildConfig(infoDictionary: [:]))
         for enabled in [false, true] {

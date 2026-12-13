@@ -50,6 +50,9 @@ enum IOSDeviceSettingsActions {
         case let (.notificationsEnabled, .boolean(enabled)):
             let status = await self.setNotificationsEnabled(
                 enabled, confirmDisclosure: { await confirm(.notificationEnrollment) }, isCurrent: isCurrent)
+            if !enabled, !NotificationServingPreference.isEnabled() {
+                await appModel.retryNotificationRegistration(shouldContinue: { true })
+            }
             return Result(notificationStatus: status)
         case let (.cameraEnabled, .boolean(enabled)):
             UserDefaults.standard.set(enabled, forKey: "camera.enabled")

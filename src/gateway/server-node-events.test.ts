@@ -276,6 +276,54 @@ describe("node exec events", () => {
     },
   );
 
+  it("revokes APNs completion consent on reconnect without enrolling a disabled phone", async () => {
+    const versions = new Map([
+      ["phone", 7],
+      ["other", 3],
+    ]);
+    const { emit } = nodeFixture("phone", { agentFinishedPushVersions: versions });
+    const disable = (connected: boolean) =>
+      emit(
+        "push.apns.register",
+        { revokeOnly: true, agentFinished: false },
+        {
+          resolveApnsRegistrationGeneration: () => (connected ? "generation-phone" : null),
+        },
+      );
+    await expect(disable(false)).resolves.toEqual(
+      eventResult("push.apns.register", "pairing_changed"),
+    );
+    expect(versions.get("phone")).toBe(7);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(disable(true)).resolves.toEqual(
+        eventResult("push.apns.register", "revoked", true),
+      );
+      expect(versions.has("phone")).toBe(false);
+      expect(versions.get("other")).toBe(3);
+      expect(registerApns).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not allow an outstanding APNs opt-in to overtake revocation", async () => {
+    const versions = new Map<string, number>();
+    const { emit } = nodeFixture("phone", { agentFinishedPushVersions: versions });
+    const options = { resolveApnsRegistrationGeneration: () => "generation-phone" };
+    const write = createDeferred<{ updatedAtMs: number }>();
+    registerApns.mockReturnValueOnce(write.promise);
+    const enable = emit(
+      "push.apns.register",
+      { ...directRegistration, agentFinished: true },
+      options,
+    );
+    await waitForFast(() => expect(registerApns).toHaveBeenCalledOnce());
+    const revoke = emit("push.apns.register", { revokeOnly: true, agentFinished: false }, options);
+    write.resolve({ updatedAtMs: 12 });
+    await expect(enable).resolves.toEqual(eventResult("push.apns.register", "registered", true));
+    await expect(revoke).resolves.toEqual(eventResult("push.apns.register", "revoked", true));
+    expect(versions.has("phone")).toBe(false);
+    expect(registerApns).toHaveBeenCalledOnce();
+  });
+
   it("acknowledges APNs opt-out only after the write succeeds on retry", async () => {
     const versions = new Map([["phone", 7]]);
     const { emit } = nodeFixture("phone", { agentFinishedPushVersions: versions });

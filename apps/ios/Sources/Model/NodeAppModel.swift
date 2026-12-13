@@ -815,6 +815,7 @@ final class NodeAppModel {
     private var apnsDeviceTokenHex: String?
     private var apnsLastRegisteredTokenHex: String?
     private var apnsRegistrationReceipt: PushRegistrationReceipt?
+    private(set) var completionConfirmationPending = false
     private var pendingCompletion: AgentFinishedNotification?
     private var apnsLastRegisteredGatewayStableID: String?
     @ObservationIgnored private let pushRegistrationManager = PushRegistrationManager()
@@ -4175,6 +4176,7 @@ extension NodeAppModel {
         self.apnsLastRegisteredTokenHex = nil
         self.apnsLastRegisteredGatewayStableID = nil
         self.apnsRegistrationReceipt = nil
+        self.completionConfirmationPending = AgentFinishedNotification.enabled
         self.chatSessionRoutingRestoreTask = Task { [weak self] in
             guard !Task.isCancelled,
                   GatewayStableIdentifier.matches(self?.connectedGatewayID, stableID)
@@ -8346,10 +8348,47 @@ extension NodeAppModel {
         }
     }
 
+    private func revokeCompletionAlerts(shouldContinue: @MainActor @Sendable () -> Bool) async {
+        self.apnsRegistrationReceipt = nil
+        self.apnsLastRegisteredTokenHex = nil
+        self.apnsLastRegisteredGatewayStableID = nil
+        self.completionConfirmationPending = true
+        guard self.gatewayConnected, let route = await self.nodeGateway.currentRoute(),
+              await self.nodeGateway.supportsServerCapability(.iosAgentFinished, ifCurrentRoute: route) == true,
+              shouldContinue(), !NotificationServingPreference.isEnabled()
+        else { return }
+        let result = try? await self.nodeGateway.requestEventResult(
+            event: "push.apns.register",
+            payloadJSON: PushRegistrationReceipt.revokeOnlyPayload,
+            ifCurrentRoute: route)
+        guard await self.nodeGateway.currentRoute() == route,
+              shouldContinue(), !NotificationServingPreference.isEnabled(),
+              let receipt = PushRegistrationReceipt.revocation(result)
+        else { return }
+        self.apnsRegistrationReceipt = receipt
+        self.completionConfirmationPending = false
+    }
+
     private func registerAPNsTokenIfNeeded(
         shouldContinue: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard shouldContinue() else { return }
+        guard NotificationServingPreference.isEnabled() else {
+            await self.revokeCompletionAlerts(shouldContinue: shouldContinue)
+            return
+        }
+        let agentFinished = AgentFinishedNotification.enabled
+        if agentFinished || self.apnsRegistrationReceipt?.agentFinished == true {
+            self.completionConfirmationPending = self.apnsRegistrationReceipt?.agentFinished != agentFinished ||
+                !self.hasSubmittedNotificationRegistration
+        }
+        await self.publishNotificationRegistration(agentFinished: agentFinished, shouldContinue: shouldContinue)
+    }
+
+    private func publishNotificationRegistration(
+        agentFinished: Bool,
+        shouldContinue: @MainActor @Sendable () -> Bool) async
+    {
         let usesRelayTransport = await pushRegistrationManager.usesRelayTransport
         guard shouldContinue() else { return }
         guard self.gatewayConnected else {
@@ -8369,7 +8408,6 @@ extension NodeAppModel {
         let gatewayStableID = self.activeGatewayConnectConfig?.effectiveStableID
             ?? self.connectedGatewayID
             ?? ""
-        let agentFinished = AgentFinishedNotification.enabled
         func needsSubmission() -> Bool {
             usesRelayTransport || self.apnsRegistrationReceipt?.covers(agentFinished: agentFinished) != true || Self
                 .shouldPublishDirectAPNsRegistration(
@@ -8426,7 +8464,7 @@ extension NodeAppModel {
             guard let supportsPreference = await self.nodeGateway.supportsServerCapability(
                 .iosAgentFinished, ifCurrentRoute: nodeRoute),
                 shouldContinue(), self.gatewayRouteGeneration == generation,
-                AgentFinishedNotification.enabled == agentFinished
+                NotificationServingPreference.isEnabled(), AgentFinishedNotification.enabled == agentFinished
             else { return }
             self.apnsRegistrationReceipt = nil
             let result = try await self.nodeGateway.requestEventResult(
@@ -8435,11 +8473,13 @@ extension NodeAppModel {
                 ifCurrentRoute: nodeRoute)
             guard await self.nodeGateway.currentRoute() == nodeRoute,
                   shouldContinue(), self.gatewayRouteGeneration == generation,
+                  NotificationServingPreference.isEnabled(),
                   self.apnsDeviceTokenHex == token, AgentFinishedNotification.enabled == agentFinished,
                   let receipt = PushRegistrationReceipt(
                       result: result, supportsPreference: supportsPreference, agentFinished: agentFinished)
             else { return }
             self.apnsRegistrationReceipt = receipt
+            self.completionConfirmationPending = false
             self.apnsLastRegisteredTokenHex = token
             self.apnsLastRegisteredGatewayStableID = gatewayStableID
             if usesRelayTransport {
