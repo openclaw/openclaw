@@ -14,7 +14,10 @@ import { resolveAuthRateLimitPolicy } from "../gateway/auth-rate-limit.js";
 import { resolveGatewayAuthForConfig } from "../gateway/auth-resolve.js";
 import { resolveGatewayAuthTokenSourceConflict } from "../gateway/auth-token-source-conflict.js";
 import { createGatewayCredentialPlan } from "../gateway/credential-planner.js";
-import { isInvalidGatewaySecret } from "../gateway/known-weak-gateway-secrets.js";
+import {
+  isInvalidGatewaySecret,
+  isPublishedGatewaySecretPlaceholder,
+} from "../gateway/known-weak-gateway-secrets.js";
 import { resolveDefaultGatewayHttpDeny } from "../gateway/tool-resolution-authority.js";
 import { isAuditGatewayBindLoopback, isAuditGatewayRemotelyExposed } from "./audit-gateway-bind.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
@@ -308,14 +311,21 @@ export function collectGatewayConfigFindings(
       input = pendingRef ? undefined : configValue;
     }
     const value = typeof input === "string" ? input.trim() : null;
-    if (isInvalidGatewaySecret(input)) {
+    const isPublishedExample = isPublishedGatewaySecretPlaceholder(input);
+    if (isPublishedExample || isInvalidGatewaySecret(input)) {
+      const credentialEnvVar =
+        credential === "token" ? "OPENCLAW_GATEWAY_TOKEN" : "OPENCLAW_GATEWAY_PASSWORD";
       findings.push({
         checkId: `gateway.${credential}_placeholder_value`,
         severity: "critical",
-        title: `Gateway ${credential} is a blank or undefined/null placeholder`,
+        title: isPublishedExample
+          ? `Gateway ${credential} is a published example placeholder`
+          : `Gateway ${credential} is a blank or undefined/null placeholder`,
         detail: `The selected Gateway ${credential} is a known non-secret value. Gateway startup rejects it.`,
-        remediation:
-          credential === "token"
+        remediation: isPublishedExample
+          ? "Generate a real secret (for example, `openssl rand -hex 32`) and update " +
+            `gateway.auth.${credential}, ${credentialEnvVar}, or the external secret source. Restart the Gateway afterward.`
+          : credential === "token"
             ? "Run `openclaw doctor --fix --generate-gateway-token` for an inline token; otherwise rotate its external secret source. Restart the Gateway afterward."
             : "Generate a real secret (for example, `openssl rand -hex 32`) and update OPENCLAW_GATEWAY_PASSWORD or gateway.auth.password (or its external source). Restart the Gateway afterward.",
       });

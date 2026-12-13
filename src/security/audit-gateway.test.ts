@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -87,6 +88,34 @@ describe("security audit gateway config findings", () => {
     expect(findings).toContainEqual(finding(`gateway.${credential}_placeholder_value`, "critical"));
     // The placeholder finding replaces the misleading length-only warning.
     expect(findings).not.toContainEqual(finding(`gateway.${credential}_too_short`));
+  });
+
+  it.each([
+    ["token", "gateway-token"],
+    ["token", "replace-me"],
+    ["token", "your-token"],
+    ["token", "replace-with-long-random-token"],
+    ["token", "your-long-random-token"],
+    ["token", "replace-with-a-long-random-token"],
+    ["token", "change-me-to-a-long-random-token"],
+    ["token", "change-me-now"],
+    ["password", "replace-me"],
+    ["password", "your-password"],
+    ["password", "change-me-to-a-strong-password"],
+  ] as const)("flags the published %s example %s as critical", (mode, value) => {
+    const findings = collect({ gateway: { auth: { mode, [mode]: value } } });
+    expect(findings).toContainEqual(finding(`gateway.${mode}_placeholder_value`, "critical"));
+    expect(findings).not.toContainEqual(finding(`gateway.${mode}_too_short`));
+  });
+
+  it.each([
+    [8, true],
+    [16, false],
+  ] as const)("preserves the length warning for a generated %i-byte token", (bytes, warn) => {
+    const token = randomBytes(bytes).toString("hex");
+    const findings = collect({ gateway: { auth: { mode: "token", token } } });
+    expect(findings).not.toContainEqual(finding("gateway.token_placeholder_value"));
+    expect(findings.some(({ checkId }) => checkId === "gateway.token_too_short")).toBe(warn);
   });
 
   it("evaluates gateway auth presence", () => {

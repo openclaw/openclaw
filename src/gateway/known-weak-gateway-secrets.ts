@@ -1,15 +1,22 @@
 import { isRedactedSecretValue } from "../config/redact-sentinel.js";
 import type { ResolvedGatewayAuth } from "./auth-resolve.js";
 
-// Published onboarding examples must never become active Gateway credentials.
-const KNOWN_WEAK_GATEWAY_TOKENS: ReadonlySet<string> = new Set([
+const GATEWAY_SECRET_PLACEHOLDERS: ReadonlySet<string> = new Set([
   "change-me-to-a-long-random-token",
   "change-me-now",
+  "change-me-to-a-strong-password",
+  "gateway-token",
+  "replace-me",
+  "replace-with-a-long-random-token",
+  "replace-with-long-random-token",
+  "your-long-random-token",
+  "your-password",
+  "your-token",
 ]);
 
-const KNOWN_WEAK_GATEWAY_PASSWORDS: ReadonlySet<string> = new Set([
-  "change-me-to-a-strong-password",
-]);
+export function isPublishedGatewaySecretPlaceholder(value: unknown): boolean {
+  return typeof value === "string" && GATEWAY_SECRET_PLACEHOLDERS.has(value.trim());
+}
 
 /** Known non-secret values left by blank input or JavaScript string coercion. */
 export function isInvalidGatewaySecret(value: unknown): boolean {
@@ -44,12 +51,7 @@ export function assertGatewayAuthNotKnownWeak(
           : "Run `openclaw doctor --fix` to repair the Gateway token or replace the external secret, then restart and re-pair devices."),
     );
   }
-  const placeholders =
-    credentialKind === "token" ? KNOWN_WEAK_GATEWAY_TOKENS : KNOWN_WEAK_GATEWAY_PASSWORDS;
-  if (
-    isInvalidGatewaySecret(credential) ||
-    (typeof credential === "string" && placeholders.has(credential.trim()))
-  ) {
+  if (isInvalidGatewaySecret(credential) || isPublishedGatewaySecretPlaceholder(credential)) {
     throw new Error(
       `Invalid config: gateway auth ${credentialKind} is blank, a published example placeholder, or the literal string undefined/null. ` +
         "Generate a real secret (for example, `openssl rand -hex 32`) and " +

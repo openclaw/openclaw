@@ -3,10 +3,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import JSON5 from "json5";
+import { isPublishedGatewaySecretPlaceholder } from "../gateway/known-weak-gateway-secrets.js";
 import {
   loadPluginMetadataSnapshot,
   type PluginMetadataSnapshot,
 } from "../plugins/plugin-metadata-snapshot.js";
+import { containsEnvVarReference } from "./env-substitution.js";
 import { resolveRepoBundledPluginEnv } from "./repo-bundled-plugin-env.js";
 import { validateConfigObjectRaw, validateConfigObjectRawWithPlugins } from "./validation.js";
 import { OpenClawSchemaShape } from "./zod-schema.root-shape.js";
@@ -169,6 +171,25 @@ function auditConfigMarkdown(
       stats.skippedNonObject += 1;
       continue;
     }
+    const gatewayAuth = isRecord(parsed.gateway) ? parsed.gateway.auth : undefined;
+    if (isRecord(gatewayAuth)) {
+      for (const credential of ["token", "password"] as const) {
+        const value = gatewayAuth[credential];
+        if (
+          typeof value === "string" &&
+          !containsEnvVarReference(value) &&
+          !isPublishedGatewaySecretPlaceholder(value)
+        ) {
+          findings.push({
+            filePath: params.filePath,
+            fenceStartLine: fence.startLine,
+            issuePath: `gateway.auth.${credential}`,
+            message:
+              "Use a published Gateway auth placeholder rejected at startup, or a secret reference.",
+          });
+        }
+      }
+    }
     if (!isWholeConfig(parsed)) {
       stats.skippedFragment += 1;
       continue;
@@ -182,8 +203,6 @@ function auditConfigMarkdown(
       validateConfigObjectRawWithPlugins(validationInput, validationContext),
     ];
     stats.candidatesValidated += 1;
-    // This gate catches retired keys only. Placeholder type errors and incomplete
-    // illustrative values remain outside its contract.
     const seenIssues = new Set<string>();
     for (const result of results) {
       if (result.ok) {
@@ -244,7 +263,6 @@ function listDocsFiles(docsRoot: string): string[] {
   return files.toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Audits English docs config examples against the current strict schema. */
 export function auditDocsConfigExamples(params: { repoRoot: string }): DocsConfigAudit {
   const docsRoot = path.join(params.repoRoot, "docs");
   const findings: DocsConfigFinding[] = [];

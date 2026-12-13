@@ -57,6 +57,22 @@ describe("docs config examples", () => {
     }
   });
 
+  it("requires startup-rejected placeholders for literal Gateway auth examples", () => {
+    const audit = auditMarkdown(
+      [
+        fence('{ gateway: { auth: { token: "new-example-token" } } }'),
+        fence('{ gateway: { auth: { password: "replace-me" } } }'),
+        fence('{ gateway: { auth: { token: "${OPENCLAW_GATEWAY_TOKEN}" } } }'),
+        fence(
+          '{ gateway: { auth: { token: { source: "env", provider: "default", id: "OPENCLAW_GATEWAY_TOKEN" } } } }',
+        ),
+      ].join("\n"),
+    );
+    expect(audit.findings).toEqual([
+      expect.objectContaining({ fenceStartLine: 1, issuePath: "gateway.auth.token" }),
+    ]);
+  });
+
   it("uses source plugin schemas without reading operator state or the cwd plugin tree", () => {
     const poisonedRoot = tempDirs.make("openclaw-docs-config-poison-");
     const databasePath = resolveOpenClawStateSqlitePath({
