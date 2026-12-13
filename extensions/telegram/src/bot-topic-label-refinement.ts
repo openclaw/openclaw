@@ -17,9 +17,10 @@ import type {
 } from "./bot-message-dispatch.types.js";
 import {
   canGenerateTelegramTopicLabel,
+  hasSafeTelegramTopicDisplayName,
   isCurrentTelegramTopicLabelSession,
 } from "./bot-topic-label-policy.js";
-import { getTopicLabelMetadata, updateTopicName } from "./topic-name-cache.js";
+import { getTopicLabelMetadata, updateTopicNameIfRevision } from "./topic-name-cache.js";
 
 const topicLabelQueue = new KeyedAsyncQueue();
 
@@ -80,8 +81,7 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
           (params.initialSessionId &&
             (params.initialSessionId !== before.entry.sessionId ||
               params.initialLifecycleRevision !== before.entry.lifecycleRevision)) ||
-          before.entry.label?.trim() ||
-          before.entry.displayName?.trim()
+          before.entry.label?.trim()
         ) {
           logVerbose("auto-topic-label: session changed or has a manual name, skipping");
           return;
@@ -101,6 +101,10 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
           return;
         }
         const metadata = await getTopicLabelMetadata(dispatchContext.chatId, threadId, scope);
+        if (!hasSafeTelegramTopicDisplayName(before.entry, metadata)) {
+          logVerbose("auto-topic-label: session changed or has a manual name, skipping");
+          return;
+        }
         const state = metadata?.refinement;
         if (
           (before.entry.topicName?.trim() && before.entry.topicName !== metadata?.name) ||
@@ -130,7 +134,17 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
           if (!nextState) {
             return;
           }
-          await updateTopicName(dispatchContext.chatId, threadId, { refinement: nextState }, scope);
+          if (
+            !(await updateTopicNameIfRevision(
+              dispatchContext.chatId,
+              threadId,
+              { refinement: nextState },
+              currentRevision,
+              scope,
+            ))
+          ) {
+            return;
+          }
           if (nextState.remainingMessages > 0) {
             return;
           }
@@ -184,27 +198,64 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
           await bot.api.editForumTopic(dispatchContext.chatId, threadId, { name: label });
         }
         const afterEdit = await getTopicLabelMetadata(dispatchContext.chatId, threadId, scope);
-        if (afterEdit?.nameRevision !== currentRevision) {
+        loadFreshSessionEntry.clear();
+        const afterSession = await loadFreshSessionEntry(
+          dispatchContext.route.agentId,
+          input.sessionKey,
+        );
+        if (
+          params.isDispatchSuperseded() ||
+          afterEdit?.nameRevision !== currentRevision ||
+          (afterEdit && afterEdit.name !== currentName) ||
+          !isCurrentTelegramTopicLabelSession(before.entry, afterSession.entry)
+        ) {
           return;
         }
-        await updateTopicName(
-          dispatchContext.chatId,
-          threadId,
-          {
-            name: label,
-            refinement: {
-              sessionId: before.entry.sessionId,
-              ...(before.entry.lifecycleRevision
-                ? { lifecycleRevision: before.entry.lifecycleRevision }
-                : {}),
-              generatedName: label,
-              generatedNameRevision: (currentRevision ?? 0) + 1,
-              remainingMessages: state ? 0 : 6,
-              seenMessageIds: state ? nextState?.seenMessageIds : [sourceMessageId],
+        if (
+          currentRevision === undefined ||
+          !(await updateTopicNameIfRevision(
+            dispatchContext.chatId,
+            threadId,
+            {
+              name: label,
+              refinement: {
+                sessionId: before.entry.sessionId,
+                ...(before.entry.lifecycleRevision
+                  ? { lifecycleRevision: before.entry.lifecycleRevision }
+                  : {}),
+                generatedName: label,
+                generatedNameRevision: (currentRevision ?? 0) + 1,
+                ...(state?.implicitDisplayName
+                  ? { implicitDisplayName: state.implicitDisplayName }
+                  : metadata?.isNameImplicit && before.entry.displayName === metadata.name
+                    ? { implicitDisplayName: metadata.name }
+                    : {}),
+                remainingMessages: state ? 0 : 6,
+                seenMessageIds: state ? nextState?.seenMessageIds : [sourceMessageId],
+              },
             },
+            currentRevision,
+            scope,
+          ))
+        ) {
+          return;
+        }
+        // Telegram may not echo the successful edit; record its thread label only
+        // while the same session generation and title fields still own the write.
+        await context.turn.recordInboundSession({
+          storePath: context.turn.storePath,
+          sessionKey: input.sessionKey,
+          ctx: { ...dispatchContext.ctxPayload, ThreadLabel: label },
+          createIfMissing: false,
+          onRecordError: context.turn.record.onRecordError,
+          expectedTitle: {
+            sessionId: before.entry.sessionId,
+            lifecycleRevision: before.entry.lifecycleRevision ?? null,
+            label: before.entry.label ?? null,
+            displayName: before.entry.displayName ?? null,
+            topicName: before.entry.topicName ?? null,
           },
-          scope,
-        );
+        });
       }),
     ).catch((error: unknown) => logVerbose(`auto-topic-label: failed: ${String(error)}`));
   };

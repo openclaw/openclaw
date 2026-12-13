@@ -12,6 +12,7 @@ import {
   getTopicName,
   resolveTelegramDirectTopicNameCacheScope,
   updateTopicName,
+  updateTopicNameIfRevision,
 } from "./topic-name-cache.js";
 
 describe("topic-name-cache", () => {
@@ -51,6 +52,17 @@ describe("topic-name-cache", () => {
       name: "New Chat",
       nameRevision: 2,
       isNameImplicit: undefined,
+    });
+  });
+
+  it("refuses automatic cache updates after an identical manual title edit", async () => {
+    await updateTopicName(123, 42, { name: "New Thread", isNameImplicit: true });
+    const revision = (await getTopicLabelMetadata(123, 42))!.nameRevision;
+    await updateTopicName(123, 42, { name: "New Thread" });
+    expect(await updateTopicNameIfRevision(123, 42, { name: "Generated" }, revision)).toBe(false);
+    expect(await getTopicLabelMetadata(123, 42)).toMatchObject({
+      name: "New Thread",
+      nameRevision: revision + 1,
     });
   });
 

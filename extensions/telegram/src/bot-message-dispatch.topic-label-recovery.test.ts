@@ -14,6 +14,7 @@ import {
 } from "./bot-message-dispatch.test-harness.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import {
+  getTopicLabelMetadata,
   getTopicName,
   resolveTelegramDirectTopicNameCacheScope,
   updateTopicName,
@@ -173,6 +174,172 @@ describeTelegramDispatch("DM topic label recovery", () => {
       streamMode: "off",
     });
     await vi.waitFor(() => expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" }));
+  });
+
+  it("names an implicit display mirror and refines it after six approved tasks", async () => {
+    const scope = resolveTelegramDirectTopicNameCacheScope(
+      createContext().turn.storePath,
+      "default",
+    );
+    await updateTopicName(123, 777, { name: "New Thread", isNameImplicit: true }, scope);
+    const waitForJob = captureTopicLabelJobs(scope);
+    const identity = { sessionId: "s1", lifecycleRevision: "r1", displayName: "New Thread" };
+    mockDefaultSessionEntry({ ...identity, topicName: "New Thread" });
+    replyWith("Done");
+    generateTopicLabel
+      .mockResolvedValueOnce("Invoice review")
+      .mockResolvedValueOnce("Invoice details");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    let lastContext: ReturnType<typeof topicContext> | undefined;
+    for (let i = 0; i <= 6; i++) {
+      const name = i === 0 ? "New Thread" : "Invoice review";
+      const context = topicContext(`Task ${i}`, name, "default", { MessageSid: String(i + 1) });
+      const record = vi.mocked(context.turn.recordInboundSession);
+      record.mockImplementation(async (params) => {
+        if (params.expectedTitle) {
+          mockDefaultSessionEntry({ ...identity, topicName: params.ctx.ThreadLabel });
+        }
+      });
+      lastContext = context;
+      await dispatchWithContext({ context, bot, streamMode: "off" });
+      await waitForJob(i);
+      const metadata = await getTopicLabelMetadata(123, 777, scope);
+      expect(metadata?.refinement?.remainingMessages).toBe(i === 0 ? 6 : 6 - i);
+      expect(metadata?.refinement?.implicitDisplayName).toBe("New Thread");
+      expect(generateTopicLabel).toHaveBeenCalledTimes(i < 6 ? 1 : 2);
+    }
+    expect(edit).toHaveBeenNthCalledWith(1, 123, 777, { name: "Invoice review" });
+    expect(edit).toHaveBeenNthCalledWith(2, 123, 777, { name: "Invoice details" });
+    expect(vi.mocked(lastContext!.turn.recordInboundSession)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        createIfMissing: false,
+        ctx: expect.objectContaining({ ThreadLabel: "Invoice details" }),
+        expectedTitle: {
+          sessionId: "s1",
+          lifecycleRevision: "r1",
+          label: null,
+          displayName: "New Thread",
+          topicName: "Invoice review",
+        },
+      }),
+    );
+    const later = topicContext("Later task", "Invoice details", "default", { MessageSid: "8" });
+    await dispatchWithContext({ context: later, bot, streamMode: "off" });
+    await waitForJob(7);
+    expect(generateTopicLabel).toHaveBeenCalledTimes(2);
+    expect(edit).toHaveBeenCalledTimes(2);
+  });
+
+  it("honors a manual session label installed by a hook before input approval", async () => {
+    const scope = resolveTelegramDirectTopicNameCacheScope(
+      createContext().turn.storePath,
+      "default",
+    );
+    await updateTopicName(123, 777, { name: "New Thread", isNameImplicit: true }, scope);
+    const waitForJob = captureTopicLabelJobs(scope);
+    mockDefaultSessionEntry({
+      sessionId: "s1",
+      displayName: "New Thread",
+      topicName: "New Thread",
+    });
+    dispatchReplyWithBufferedBlockDispatcher.mockImplementation(
+      async ({ ctx, dispatcherOptions, replyOptions }) => {
+        mockDefaultSessionEntry({
+          sessionId: "s1",
+          label: "New Thread",
+          displayName: "New Thread",
+          topicName: "New Thread",
+        });
+        replyOptions?.onApprovedChannelInput?.({
+          sessionKey: ctx.SessionKey!,
+          sessionId: "s1",
+          text: ctx.RawBody ?? "",
+        });
+        await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
+        return { queuedFinal: true };
+      },
+    );
+    const context = topicContext("Review invoice", "New Thread");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    await dispatchWithContext({ context, bot, streamMode: "off" });
+    await waitForJob(0);
+    expect(generateTopicLabel).not.toHaveBeenCalled();
+    expect(edit).not.toHaveBeenCalled();
+    expect(
+      vi
+        .mocked(context.turn.recordInboundSession)
+        .mock.calls.some(([call]) => Boolean(call.expectedTitle)),
+    ).toBe(false);
+  });
+
+  it("discards a title when a manual label arrives during inference from an implicit mirror", async () => {
+    const scope = resolveTelegramDirectTopicNameCacheScope(
+      createContext().turn.storePath,
+      "default",
+    );
+    await updateTopicName(123, 777, { name: "New Thread", isNameImplicit: true }, scope);
+    const waitForJob = captureTopicLabelJobs(scope);
+    const entry = {
+      sessionId: "s1",
+      lifecycleRevision: "r1",
+      displayName: "New Thread",
+      topicName: "New Thread",
+    };
+    mockDefaultSessionEntry(entry);
+    replyWith("Done");
+    generateTopicLabel.mockImplementation(async () => {
+      mockDefaultSessionEntry({ ...entry, label: "New Thread" });
+      return "Generated title";
+    });
+    const context = topicContext("Review invoice", "New Thread");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    await dispatchWithContext({ context, bot, streamMode: "off" });
+    await waitForJob(0);
+    expect(generateTopicLabel).toHaveBeenCalledOnce();
+    expect(edit).not.toHaveBeenCalled();
+    expect(await getTopicName(123, 777, scope)).toBe("New Thread");
+    expect(
+      vi
+        .mocked(context.turn.recordInboundSession)
+        .mock.calls.some(([call]) => Boolean(call.expectedTitle)),
+    ).toBe(false);
+  });
+
+  it("does not record a generated title after a manual session edit during the Telegram request", async () => {
+    const scope = resolveTelegramDirectTopicNameCacheScope(
+      createContext().turn.storePath,
+      "default",
+    );
+    await updateTopicName(123, 777, { name: "New Thread", isNameImplicit: true }, scope);
+    const waitForJob = captureTopicLabelJobs(scope);
+    const entry = {
+      sessionId: "s1",
+      lifecycleRevision: "r1",
+      displayName: "New Thread",
+      topicName: "New Thread",
+    };
+    mockDefaultSessionEntry(entry);
+    replyWith("Done");
+    generateTopicLabel.mockResolvedValue("Generated title");
+    const context = topicContext("Review invoice", "New Thread");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    edit.mockImplementationOnce(async () => {
+      mockDefaultSessionEntry({ ...entry, label: "Manual" });
+      return true;
+    });
+    await dispatchWithContext({ context, bot, streamMode: "off" });
+    await waitForJob(0);
+    expect(edit).toHaveBeenCalledOnce();
+    expect(await getTopicName(123, 777, scope)).toBe("New Thread");
+    expect(
+      vi
+        .mocked(context.turn.recordInboundSession)
+        .mock.calls.some(([call]) => Boolean(call.expectedTitle)),
+    ).toBe(false);
   });
 
   it("does not treat an observed manual New Thread name as an implicit placeholder", async () => {

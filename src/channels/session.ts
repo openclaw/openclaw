@@ -37,6 +37,7 @@ export async function recordInboundSession(
     ctx,
     groupResolution,
     createIfMissing,
+    ...(params.expectedTitle ? { expectedTitle: params.expectedTitle } : {}),
     assertCommitAllowed: params.assertAuthority,
   });
   const metaTask = write.catch(async (err: unknown) => {

@@ -105,7 +105,8 @@ suite.define(() => {
       )
       .toContainEqual({ ...allAgentsQuery, ifRowsRevision: "" });
     await gateway.deferNext("sessions.list", { ...allAgentsQuery, ifRowsRevision: "" });
-    const requestsBeforeEvent = await gateway.getRequests("sessions.list");
+    const pageQuery = { source: "sessions-page" };
+    const requestsBeforeEvent = await gateway.getRequests("sessions.list", pageQuery);
 
     await page.clock.install();
     await pauseVirtualClock(page);
@@ -121,8 +122,11 @@ suite.define(() => {
 
     // Cross the full event window while keeping the response explicitly deferred.
     await page.clock.runFor(5_000);
-    await waitForList(gateway, requestsBeforeEvent.length);
-    expect((await gateway.getRequests("sessions.list")).at(-1)?.params).toEqual({
+    const refresh = await gateway.waitForRequest("sessions.list", {
+      after: requestsBeforeEvent.length,
+      match: pageQuery,
+    });
+    expect(refresh.params).toEqual({
       ...allAgentsQuery,
       ifRowsRevision: "",
     });

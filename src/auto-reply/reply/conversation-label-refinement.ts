@@ -10,6 +10,8 @@ export type ConversationLabelRefinementState = {
   lifecycleRevision?: string;
   generatedName: string;
   generatedNameRevision: number;
+  /** Original Telegram-implicit title mirrored into displayName at initial naming. */
+  implicitDisplayName?: string;
   remainingMessages: number;
   seenMessageIds?: string[];
   /** Bounded, approved task excerpts retained only until the refinement attempt. */
