@@ -633,6 +633,13 @@ describe("runMessageAction core send routing", () => {
       params: { messageId: "$elsewhere", emoji: "ok" },
       denied: true,
     },
+    // Matrix votes on `pollId` ahead of `messageId`.
+    {
+      name: "a vote on a poll in another thread beside the turn's own event",
+      action: "poll-vote",
+      params: { pollId: "$elsewhere", messageId: "$current", pollOptionId: "a1" },
+      denied: true,
+    },
   ])(
     "judges a confined Matrix thread turn's request for $name",
     async ({ action, params, denied }) => {
@@ -729,6 +736,39 @@ describe("runMessageAction core send routing", () => {
       await expect(send).resolves.toMatchObject({ kind: "send", channel: "msteams" });
     },
   );
+
+  // Discord sends a sticker to its target channel and ignores a thread id.
+  it.each([
+    { name: "its own channel with an unused thread id", target: "channel:111", denied: false },
+    { name: "another channel", target: "channel:999", denied: true },
+  ])("judges a restricted Discord channel turn's sticker to $name", async ({ target, denied }) => {
+    const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
+      pluginId: "discord",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "discord", plugin: discordPlugin, source: "test" }]),
+    );
+    const sticker = runMessageAction({
+      cfg: {
+        channels: { discord: { token: "test" } },
+        tools: { message: { crossContext: { allowWithinProvider: false } } },
+      },
+      action: "sticker",
+      params: { channel: "discord", target, stickerId: ["123"], threadId: "222" },
+      toolContext: {
+        currentChannelProvider: "discord",
+        currentChannelId: "channel:111",
+        currentChatType: "channel",
+      },
+      dryRun: true,
+    });
+    if (denied) {
+      await expect(sticker).rejects.toMatchObject({ reasonCode: "message_cross_context_denied" });
+      return;
+    }
+    await expect(sticker).resolves.toMatchObject({ channel: "discord" });
+  });
 
   // Telegram edits and deletes by chat and message id, whatever topic holds the message. A binding
   // can name its topic with a separate thread id or only in its target.

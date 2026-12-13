@@ -242,12 +242,21 @@ describe("outbound policy helpers", () => {
       messageId: "1700000000.000300",
       expected: /message="1700000000.000300"/,
     },
-  ])("judges a thread turn's $action of message $messageId", ({ action, messageId, expected }) => {
+    // A vote acts on `pollId` ahead of `messageId`, so naming the turn's own message beside a
+    // poll outside the thread does not pass.
+    {
+      action: "poll-vote" as const,
+      messageId: "1700000000.000200",
+      pollId: "1700000000.000300",
+      expected: /message="1700000000.000300"/,
+    },
+  ])("judges a thread turn's $action of message $messageId", (row) => {
+    const { action, messageId, expected } = row;
     expectCrossContextPolicyResult(expected, {
       cfg: { tools: { message: { crossContext: { allowWithinProvider: false } } } },
       channel: "workspace",
       action,
-      args: { to: "C1", messageId },
+      args: { to: "C1", messageId, ...("pollId" in row ? { pollId: row.pollId } : {}) },
       toolContext: {
         currentChannelId: "C1",
         currentChannelProvider: "workspace",

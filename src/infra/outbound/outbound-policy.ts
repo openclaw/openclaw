@@ -18,6 +18,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
+import { stripTargetProviderPrefix } from "./channel-target-prefix.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
@@ -190,14 +191,16 @@ function resolveDeniedThreadPlacement(
   if (MESSAGE_WRITE_ACTIONS.has(params.action)) {
     // Core cannot tell which thread holds a message without asking the provider, so a thread turn
     // may only change the messages it knows are in its thread: the thread root and its own.
-    const raw =
-      params.args.messageId ??
-      params.args.message_id ??
-      (params.action === "poll-vote" ? (params.args.pollId ?? params.args.poll_id) : undefined);
-    const messageId = typeof raw === "number" ? String(raw) : normalizeOptionalString(raw);
-    return messageId && messageId !== sourceThread && messageId !== sourceMessage
-      ? `message="${messageId}"`
-      : undefined;
+    // Every reference a handler may act on must be known: Matrix and iMessage vote on `pollId`
+    // ahead of `messageId`, so a vote naming both cannot pass on one and act on the other.
+    const references = [
+      params.action === "poll-vote" ? (params.args.pollId ?? params.args.poll_id) : undefined,
+      params.args.messageId ?? params.args.message_id,
+    ].map((raw) => (typeof raw === "number" ? String(raw) : normalizeOptionalString(raw)));
+    const outside = references.find(
+      (reference) => reference && reference !== sourceThread && reference !== sourceMessage,
+    );
+    return outside ? `message="${outside}"` : undefined;
   }
   const threading = getChannelPlugin(params.channel)?.threading;
   if (!SEPARATE_THREAD_DELIVERY_ACTIONS.has(params.action) || threading?.resolveCurrentChannelId) {
@@ -232,6 +235,11 @@ function resolveDeniedThreadPlacement(
     : undefined;
 }
 
+function resolveBaseConversation(channel: ChannelId, target: string): string {
+  const rawId = stripTargetProviderPrefix(target, channel);
+  return resolveSessionConversation({ channel, kind: "group", rawId })?.baseConversationId ?? rawId;
+}
+
 /** Lists the conversations an action's effect can reach; each must be the current one. */
 function resolveJudgedTargets(
   params: Parameters<typeof enforceCrossContextPolicy>[0],
@@ -260,8 +268,18 @@ function resolveJudgedTargets(
     ? (resolveCurrentChannelId?.({ to, threadId }) ?? requestedTarget)
     : requestedTarget;
   // A thread is not authority for an effect outside it: other actions must also request the
-  // current conversation, and a thread they carry can only narrow that.
-  const judged = delivers ? [threadedTarget] : [requestedTarget, threadedTarget];
+  // current conversation, and a thread they carry can only narrow that. A thread the channel
+  // resolves to another conversation replaces the target, which only a delivery follows: Discord
+  // sends a sticker to its target whatever thread it names.
+  const narrowsTarget =
+    delivers ||
+    !requestedTarget ||
+    !threadedTarget ||
+    resolveBaseConversation(params.channel, threadedTarget) ===
+      resolveBaseConversation(params.channel, requestedTarget);
+  const judged = delivers
+    ? [threadedTarget]
+    : [requestedTarget, narrowsTarget ? threadedTarget : undefined];
   return judged.filter((target): target is string => target !== undefined);
 }
 
