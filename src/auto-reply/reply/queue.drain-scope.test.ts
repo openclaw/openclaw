@@ -34,6 +34,7 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
   const owner = Symbol("test-group-history");
   const changes = new Map<string, string>();
   let captured: GroupHistorySnapshot | undefined;
+  let notifyEdit: (() => void) | undefined;
   const makeRequest = (
     senderId: string,
     bodies: string[],
@@ -62,7 +63,12 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
           captured = history;
         },
         ...((senderId === "Alice" || editable) && {
-          retainQueuedRows: () => (entry: { body: string }) => entry.body,
+          retainQueuedRows: (_pending, _until, onEdit?: () => void) => {
+            if (senderId === "Bob") {
+              notifyEdit = onEdit;
+            }
+            return (entry) => entry.body;
+          },
         }),
       },
     );
@@ -119,6 +125,7 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
     handoffCompletedSourceReply(operation, survivor);
     changes.set("quiet", "changed A");
     changes.set("newest", "changed B");
+    notifyEdit?.();
     const calls: FollowupRun[] = [];
     scheduleFollowupDrain(key, async (run) => {
       consumePendingGroupHistory(run);
@@ -134,7 +141,7 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
         : /messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/,
     );
     expect(captured?.entries.map(({ line }) => line).join("\n")).toMatch(
-      /Room: quiet[\s\S]*Room: newest/,
+      editable ? /Room: changed A[\s\S]*Room: changed B/ : /Room: quiet[\s\S]*Room: newest/,
     );
     expect(JSON.stringify(captured)).not.toMatch(/too-old|hidden|quote-|ask-|preceding turn/);
     expect(captured?.entries).toHaveLength(2);
