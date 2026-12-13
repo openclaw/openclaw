@@ -553,3 +553,50 @@ it("leaves a pending My GitHub receipt to the Gateway after the last pane closes
   expect(returned.view()?.result).toBeNull();
   expect(calls("status")).toHaveLength(0);
 });
+
+it("replaces a kept My GitHub outcome with a lost shared publish's keyed receipt", async () => {
+  const failedPersonal = { ...failed, publisher: { source: "personal" as const, ...account } };
+  let attempt = 0;
+  const { binding, settled } = setup({
+    "sessions.github.options": (params) =>
+      (params as { idempotencyKey?: string }).idempotencyKey
+        ? { ...options, latestShared: { result: published, confirmation: null } }
+        : options,
+    "sessions.github.publish": () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return failedPersonal;
+      }
+      throw new Error("connection lost");
+    },
+  });
+  (await settled()).select("personal");
+  binding.view()!.publish();
+  expect((await settled()).result).toEqual(failedPersonal);
+  binding.view()!.select("shared");
+  binding.view()!.publish();
+  await vi.waitFor(async () => expect((await settled()).error).toContain("connection lost"));
+  binding.view()!.refresh();
+  const recovered = await settled();
+  expect(recovered.result).toEqual(published);
+  expect(recovered.unconfirmed).toBe(false);
+});
+
+it("keeps a hidden shared failure hidden after the last pane closes", async () => {
+  const { binding, sessions, settled, calls } = setup({
+    "sessions.github.options": () => ({
+      ...options,
+      latestShared: { result: failed, confirmation: null },
+    }),
+  });
+  expect((await settled()).result).toEqual(failed);
+  binding.view()!.dismiss();
+  binding.detach();
+
+  const returned = sessions.githubPublication.attach(row, createGitHubPublicationOwner)!;
+  onTestFinished(() => returned.detach());
+  returned.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(2));
+  await vi.waitFor(() => expect(returned.view()?.busy).toBeNull());
+  expect(returned.view()?.result).toBeNull();
+});

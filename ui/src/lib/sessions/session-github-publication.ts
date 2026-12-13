@@ -47,7 +47,8 @@ export function createSessionGitHubPublication(host: Host) {
   };
   const entries = new Map<string, Entry>();
   // What outlives a session's panes for the same viewer and row: an unacknowledged publish, so
-  // returning resends the same key, and the latest My GitHub outcome, which no read returns.
+  // returning resends the same key, the latest My GitHub outcome, which no read returns, and the
+  // receipt the viewer hid.
   // The publish is released by its acknowledgement, its found receipt or a rejected first send;
   // the outcome by dismissal. Another viewer or a changed branch or workspace inherits neither.
   type Retained = {
@@ -55,6 +56,7 @@ export function createSessionGitHubPublication(host: Host) {
     rowAuthority: string;
     invocation: GitHubPublicationInvocation | null;
     personal: SessionGitHubPublicationResult | null;
+    dismissed: string | null;
   };
   const records = new Map<string, Retained>();
   const keyFor = (sessionKey: string, agentId?: string | null) => {
@@ -96,10 +98,16 @@ export function createSessionGitHubPublication(host: Host) {
         };
         const write = (next: Partial<Retained>) => {
           const record = {
-            ...(own() ?? { viewer, rowAuthority, invocation: null, personal: null }),
+            ...(own() ?? {
+              viewer,
+              rowAuthority,
+              invocation: null,
+              personal: null,
+              dismissed: null,
+            }),
             ...next,
           };
-          if (record.invocation || record.personal) {
+          if (record.invocation || record.personal || record.dismissed) {
             records.set(key, record);
           } else {
             records.delete(key);
@@ -128,6 +136,8 @@ export function createSessionGitHubPublication(host: Host) {
               }
             },
             kept: () => own()?.personal ?? null,
+            dismissed: () => own()?.dismissed ?? null,
+            dismiss: (requestId) => write({ dismissed: requestId }),
             keep: (personal) => {
               if (own() || !records.has(key)) {
                 write({ personal });

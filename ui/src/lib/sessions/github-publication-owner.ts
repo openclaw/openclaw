@@ -109,15 +109,16 @@ export type GitHubPublicationContext = {
   /** The latest My GitHub outcome, which only this browser saw; kept past the last pane. */
   kept: () => SessionGitHubPublicationResult | null;
   keep: (result: SessionGitHubPublicationResult | null) => void;
+  /** The receipt the viewer hid; it stays hidden when the Gateway reports it again. */
+  dismissed: () => string | null;
+  dismiss: (requestId: string) => void;
 };
 
 /** Chat-only operation state for one session; the registry keeps it out of the shared boot chunk. */
 export function createGitHubPublicationOwner(context: GitHubPublicationContext) {
-  const { connection, target, current, held, hold, release, kept, keep } = context;
+  const { connection, target, current, held, hold, release, kept, keep, dismissed } = context;
   const listeners = new Set<() => void>();
   const scopes = new Map<object, GitHubPublicationScope | null>();
-  // A hidden receipt stays hidden when the Gateway reports it again.
-  let dismissed: string | null = null;
   // A receipt change seen during another operation; read once when it settles.
   let stale = false;
   let state: State = {
@@ -190,19 +191,21 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
         pending ? { ...target, idempotencyKey: pending.key } : target,
       );
       const latest =
-        options.latestShared?.result.requestId === dismissed ? null : options.latestShared;
+        options.latestShared?.result.requestId === dismissed() ? null : options.latestShared;
       // The pending My GitHub receipt is not keyed, so it may be another request; a held My GitHub
       // publish settles only by resending its own key.
       const pendingPersonal =
         pending?.selection.source === "personal" ? null : options.pendingPersonal;
+      // The keyed shared read returns only the lost invocation's receipt; finding it settles
+      // custody and, like its direct response, replaces an earlier My GitHub outcome.
+      if (pending?.selection.source === "shared" && options.latestShared) {
+        release(pending.key);
+        keep(null);
+      }
       // Only this browser saw a finished My GitHub publication, possibly from a pane that has
       // since closed. It outranks the session's older shared receipt until it is hidden or a
       // shared publish from here replaces it.
       const personal = kept();
-      // The keyed shared read returns only the lost invocation's receipt; finding it settles custody.
-      if (pending?.selection.source === "shared" && options.latestShared) {
-        release(pending.key);
-      }
       return {
         options,
         result: pendingPersonal?.result ?? personal ?? latest?.result ?? null,
@@ -316,7 +319,7 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       dismiss: () => {
         const { result } = state;
         if (!state.busy && (result?.status === "published" || result?.status === "failed")) {
-          dismissed = result.requestId;
+          context.dismiss(result.requestId);
           if (result.publisher?.source === "personal") {
             keep(null);
           }
