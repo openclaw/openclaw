@@ -12,7 +12,6 @@ export default definePluginEntry({
       label: "Liquid AI",
       docsPath: "/providers/liquid-ai",
       envVars: ["LIQUIDAI_API_KEY"],
-      // Decision-only credentials must never select or replace a chat model.
       auth: [
         createProviderApiKeyAuthMethod({
           providerId: "liquid-ai",

@@ -11,7 +11,6 @@ export function recordSummary({
   redirected: _redirected,
   ...base
 }: LoadedRecord) {
-  // Record inspection and verification also preserve unparsed legacy domain strings.
   const field = metadata.fields?.occurred_at;
   const occurredAt = recordOccurrence(metadata) ?? (typeof field === "string" ? field : undefined);
   return {

@@ -3453,6 +3453,9 @@ NATIVE
   else if (action === "config") console.log(home + "/.openclaw/openclaw.json");
   else if (action === "--version") console.log("OpenClaw 2026.12.8");
   else if (action === "update" && option === "--sha" && process.argv.includes("--no-restart")) {
+    if (process.env.EXPECT_PROFILE && (process.env.OPENCLAW_PROFILE !== "repair" || process.cwd() !== home + "/settings")) {
+      throw Error("Updater lost the saved profile or working directory");
+    }
     const expectedConfig = process.env.QUEUED_SHA ? undefined :
       process.env.EXPECT_PROFILE ? home + "/service state/openclaw.json" : home + "/settings/gateway.json";
     if (process.env.OPENCLAW_STATE_DIR !== home + "/service state" || process.env.OPENCLAW_CONFIG_PATH !== expectedConfig || process.env.OPENCLAW_INCLUDE_ROOTS !== home + "/allow-includes" || process.env.TMPDIR !== home + "/operator-tmp") {
@@ -3569,6 +3572,14 @@ CLI
       test ! -e wrong-state
       rm "$release/src/update/git-reinstall.ts"
       mkdir -p "$release/dist"
+      cp linked/dist/entry.js "$release/dist/entry.js"
+      printf '{"commit":"%s"}' "$(git -C "$release" rev-parse HEAD)" > "$release/dist/build-info.json"
+      rm prepared "$prefix/releases/.trial"
+      ln -sfn "$PWD/linked" "$GIT_DIR"
+      EXPECT_PROFILE=1 OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)" main > fallback.log || { cat fallback.log; exit 1; }
+      grep -Fxq "$release/dist/entry.js update" runtime-calls
+      test "$(cat prepared)" = "$(git -C linked rev-parse HEAD)"
+      grep -Fq "Skipping gateway health check" fallback.log
       printf '{"commit":"%s"}' "$(git -C linked rev-parse HEAD)" > "$release/dist/build-info.json"
       cat > "$release/dist/entry.js" <<'CLI'
 import fs from "node:fs";

@@ -420,8 +420,6 @@ suite.define(() => {
           },
         ],
       };
-      // An inconclusive coverage observation must not permanently suppress another
-      // automatic check of this same PR head after GitHub becomes readable again.
       const beforeInconclusive = (await gateway.getRequests(githubOptions)).length;
       await emitPrs(gateway, key, published);
       await gateway.waitForRequest(githubOptions, { after: beforeInconclusive });

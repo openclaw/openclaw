@@ -29,10 +29,6 @@ import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.j
 import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
 import type { CronStoredJob } from "./types.js";
 
-// A job's recorded account governs only its own provider. Configured fallbacks on
-// other providers select credentials live, like an interactive run, so cross-provider failover
-// works again. Only provider HTTP is faked, on loopback.
-
 type Fixture = {
   state: OpenClawTestState;
   cfg: OpenClawConfig;
@@ -145,7 +141,6 @@ function withFallbackFixture(run: (fixture: Fixture) => Promise<void>) {
   );
 }
 
-/** A persisted legacy explicit pin applies only on its provider. */
 function legacyPinnedJob(
   id: string,
   payload: Partial<CronStoredJob["payload"]> = { model: "openai/gpt-4.1@openai:primary" },
@@ -182,7 +177,6 @@ it("fails over to another provider's live account when the primary is out of quo
     const first = await run(job);
     expect(first.status, first.error).toBe("ok");
     expect(first.summary).toContain("served by backup provider");
-    // The fallback follows that provider's live account order, like an interactive run.
     await setAuthProfileOrder({
       agentDir: state.agentDir(),
       provider: "backup",
@@ -190,11 +184,8 @@ it("fails over to another provider's live account when the primary is out of quo
     });
     const second = await run(job);
     expect(second.status, second.error).toBe("ok");
-    // The quota failure puts the primary account in cooldown, so the second run may skip it;
-    // it never sends another account's credential to the primary provider.
     expect(hits.primary.every((auth) => auth === "Bearer key-primary")).toBe(true);
     expect(hits.backup).toEqual(["Bearer key-backup", "Bearer key-backup-other"]);
-    // Nothing new is recorded; the binding is exactly what the job stored.
     expect((await reload(job)).inferenceBinding).toEqual(job.inferenceBinding);
   });
 });
@@ -216,13 +207,11 @@ it.each(["removed", "signed out"] as const)(
   "ignores an older recorded account that was %s and selects like a chat turn",
   async (change) => {
     await withFallbackFixture(async ({ cfg, hits, reload, run, setPrimary }) => {
-      // Only the recorded binding names the account; the job has no `model@profile` of its own.
       const job = await reload(legacyPinnedJob(`primary-${change}`, {}));
       expect(await removeAuthProfilesAcrossOwnerStores({ profileIds: ["openai:primary"] })).toBe(
         true,
       );
       if (change === "signed out") {
-        // Logout also drops the profile from config.
         delete cfg.auth!.profiles!["openai:primary"];
       }
       await persistAuthProfileBatch({

@@ -34,13 +34,6 @@ export function isOrdinaryFinalText(
   );
 }
 
-/**
- * The one rule for unconfirmed sends no adapter can reconcile: an ordinary agent final text is
- * resent once, accepting a rare duplicate over a lost reply. A crash mid-send leaves
- * `send_attempt_started`; a live ambiguous transport failure is typed. Other post-send evidence
- * (accepted chunks, untyped failures) never qualifies, and an adapter's `not_sent` verdict keeps
- * its own replay rule.
- */
 export function canReplayAmbiguousFinalText(
   entry: QueuedDelivery,
   reconciliation?: { status: string } | null,
@@ -54,7 +47,6 @@ export function canReplayAmbiguousFinalText(
   );
 }
 
-/** "proven": the adapter proved a started send never left; "blind": the final-text rule above. */
 export type UnknownSendReplay = "blind" | "proven";
 
 export function resolveUnknownSendReplay(
@@ -68,12 +60,9 @@ export function resolveUnknownSendReplay(
 }
 
 export function shouldInspectQueuedDelivery(entry: QueuedDelivery, now: number): boolean {
-  // The live producer may still be awaiting its committed enqueue reply. Taking
-  // an inspection claim would preempt it before we reload and skip its lease.
   return Boolean(entry.settlement) || !hasActiveDeliveryOwner(entry, now);
 }
 
-/** Resolves the platform attempt identity a recovered delivery must reconcile against. */
 export function recoveryPlatformAttemptId(entry: QueuedDelivery, claimedAttemptId?: string) {
   return claimedAttemptId !== undefined
     ? claimedAttemptId

@@ -52,12 +52,10 @@ export type MuseHarnessOptions = {
   logger?: Pick<PluginLogger, "warn">;
 };
 
-/** Configuration Muse cannot honor; the message is safe and actionable for the chat user. */
 function museRefusal(message: string): AgentHarnessPreflightError {
   return new AgentHarnessPreflightError(message, { scope: "harness", userMessage: message });
 }
 
-// Matches the Codex harness: a pending native approval should not hold a turn for hours.
 const APPROVAL_TIMEOUT_MS = 120_000;
 
 function selectApprovalChoice(
@@ -99,9 +97,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
       }
       params.hostCapabilities.assertActive();
       params.abortSignal?.throwIfAborted();
-      // Core admits a restricted tool policy only after native-runtime consent
-      // (assertPluginHarnessConversationToolPolicySupport). Muse exposes no
-      // OpenClaw tools, so a consented restriction has nothing left to filter.
       if (params.sandbox || params.requireWorkspaceOnly) {
         throw museRefusal(
           "Muse cannot enforce this OpenClaw sandbox or workspace-only policy. Select the openclaw runtime for this session.",
@@ -165,7 +160,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           ask: layer?.ask ?? policy.ask,
         });
       }
-      // Only explicit full-session elevation bypasses the host approval floors.
       if (!fullSession || policy.security !== "full") {
         const approvals = await loadExecApprovalsReadOnlyAsync();
         params.hostCapabilities.assertActive();
@@ -248,8 +242,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           return;
         }
         if (!abortPromise) {
-          // An interrupt ack is not settlement. Retire an unresponsive host so
-          // cancellation cannot leave a turn waiting indefinitely.
           forceCloseTimer = setTimeout(() => {
             void runtime.close();
           }, 5000);
@@ -278,7 +270,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         kind: "embedded" as const,
         runId: params.runId,
         startedAtMs: params.startedAtMs,
-        // Core matches this against the attempt before granting tool authority.
         toolAuthorityFingerprint: params.toolAuthorityFingerprint,
         queueMessage: async () => {
           throw new Error("Muse live steering is not supported; wait for the active turn.");
@@ -291,8 +282,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         abort,
       };
       signal?.addEventListener("abort", onAbort, { once: true });
-      // Gateway turns pass an unlimited budget as a value at or above the
-      // largest Node timer; setTimeout would overflow it into an immediate fire.
       const timer =
         params.timeoutMs < MAX_TIMER_TIMEOUT_MS
           ? setTimeout(() => {
@@ -326,7 +315,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         let sessionContext = "";
         if (freshSession) {
           try {
-            // MSP has no history import or system field; transfer the retained branch once as context.
             const contextAgentId = target.agentId ?? sessionAgentId;
             const limits = resolveAgentHarnessHistoryLimits();
             const retained = await SessionManager.openModelContextAsync(
@@ -334,7 +322,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
               {
                 admission: params.userTurnTranscriptRecorder?.getAdmissionReceipt(),
                 signal: params.abortSignal,
-                // Do not silently omit tool results when replacing a native session.
                 limits: { maxBytes: limits.maxBytes, maxEvents: limits.maxEvents },
               },
             );
@@ -381,8 +368,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         session.onApproval(async (request) => {
           params.hostCapabilities.assertActive();
           const timeoutMs = Math.min(APPROVAL_TIMEOUT_MS, params.timeoutMs);
-          // The Gateway approval schema bounds title (80), description (512), and
-          // detail (1..16384) characters; Muse commands and arguments can exceed them.
           const answer = await params.hostCapabilities.requestApproval({
             title: `Muse: ${request.toolName}`.slice(0, 80),
             description: (
@@ -428,7 +413,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         assertDispatchActive();
         await params.userTurnTranscriptRecorder?.persistApproved();
         assertDispatchActive();
-        // MSP has no system/developer instruction field; preserve host context in user input.
         const input: MuseInputPart[] = [
           {
             type: "text",
@@ -451,8 +435,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         });
         lifecycle.emitLifecycleStart({ provider: "meta", model: params.modelId });
         lifecycle.emitExecutionPhaseOnce("accepted", { phase: "turn_accepted" });
-        // Publish the binding only once Muse accepted the turn carrying any fresh-session
-        // context; an earlier failure must leave the next attempt to seed a new session.
         await options.sessionStore.register(params.sessionId, {
           sessionId: session.sessionId,
           compatibility,
@@ -460,7 +442,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         if (signal?.aborted) {
           onAbort();
         } else if (failure) {
-          // An approval can fail before sendUserTurn resolves; interrupt now that the turn exists.
           void stop().catch(() => runtime.close());
         }
         activeAttachment = setActiveEmbeddedRun(
@@ -521,7 +502,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           const turnError = result.outcome.params.error;
           const quota = turnError?.quota;
           const authRequired = turnError?.kind === "authRequired";
-          // MSP types these classes; the status lets the host classify them without parsing text.
           throw Object.assign(
             new Error(
               quota
@@ -535,15 +515,12 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
             quota ? { status: 429 } : authRequired ? { status: 401 } : {},
           );
         }
-        // A cancellation the harness started for a failure (such as an approval
-        // error) reports that failure, not an external abort.
         if (result.outcome.params.terminal === "cancelled" && !failure) {
           aborted = true;
         }
         lifecycle.emitLifecycleTerminal({ phase: "end" });
       } catch (error) {
         if (signal?.aborted && !failure) {
-          // The caller's abort, not a Muse failure, ended this attempt.
           aborted = true;
         } else {
           failure ??= error;
@@ -582,12 +559,9 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           ? { kind: "aborted" as const, source: "external" as const }
           : { kind: "ok" as const };
       const failureMessage = failure
-        ? // Muse reports credential rejection (for example an invalid
-          // META_API_KEY) only on stderr; the turn itself says "not logged in".
-          `Muse Code: ${formatErrorMessage(failure)}${runtime.host.child.stderrTail.length ? `\nRecent Muse stderr:\n${runtime.host.child.stderrTail.slice(-5).join("\n")}` : ""}`
+        ? `Muse Code: ${formatErrorMessage(failure)}${runtime.host.child.stderrTail.length ? `\nRecent Muse stderr:\n${runtime.host.child.stderrTail.slice(-5).join("\n")}` : ""}`
         : undefined;
       if (failureMessage) {
-        // Chat surfaces show a generic failure; the Gateway log keeps the actionable cause.
         options.logger?.warn(failureMessage);
       }
       const terminal = failureMessage
@@ -682,9 +656,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
       ctx.requestedRuntime === "muse" &&
       ctx.provider === "meta" &&
       ctx.modelProvider?.requestTransportOverrides !== "present" &&
-      // Muse always calls Meta itself, so only an endpoint other than Meta's
-      // official one is a route Muse cannot reproduce. Setup probes report the
-      // catalog default as an authored endpoint.
       (ctx.modelProvider?.endpointOverrides !== "present" ||
         ctx.modelProvider.baseUrl?.replace(/\/+$/u, "") === "https://api.meta.ai/v1")
         ? { supported: true, priority: 100 }

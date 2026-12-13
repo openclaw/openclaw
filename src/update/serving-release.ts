@@ -48,7 +48,6 @@ async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undef
   );
 }
 
-/** An updater can run from another worktree of the installation it prepares. */
 export async function captureServingRelease(params: {
   runningRoot: string;
   runningVersion: string;
@@ -74,7 +73,6 @@ export async function captureServingRelease(params: {
   const rollbackRoot = selectsPrevious ? trialRoot : undefined;
   const slot = path.join(params.prefix, "openclaw");
   const selected = readPackageReleaseSlotSync(slot);
-  // A first-conversion rollback can select its original source outside releases/.
   if (!selected && !rollbackRoot) {
     if (trial !== null) {
       throw new Error(
@@ -121,7 +119,6 @@ export async function captureServingRelease(params: {
   };
 }
 
-/** Preserve the captured rollback target if another actor replaces the selected release. */
 export async function verifyServingRelease(release: ServingRelease): Promise<void> {
   if (!release.selection) {
     return;

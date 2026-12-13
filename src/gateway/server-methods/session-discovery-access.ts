@@ -12,7 +12,6 @@ import { isSameSessionSharingTarget } from "../session-sharing-target-read.js";
 import { prepareSessionSharingAccess } from "./sessions-sharing-authority.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Keep discovery bound to current sharing facts while consuming selected display metadata. */
 export async function withSessionDiscoveryAccess(
   params: Pick<GatewayRequestHandlerOptions, "client" | "context" | "respond" | "signal"> & {
     sessionKey?: string;

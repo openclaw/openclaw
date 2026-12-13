@@ -226,7 +226,6 @@ function failRouteSetup(error: Error) {
   vi.spyOn(f.page.context(), "newCDPSession").mockRejectedValueOnce(error);
 }
 async function expectClaimReleased() {
-  // Interception stays with the tab; a released invocation no longer decides its documents.
   const route = await dispatch({ url: privateUrl });
   expect(route.fallback).toHaveBeenCalledOnce();
   expect(f.sessionDetach).not.toHaveBeenCalled();

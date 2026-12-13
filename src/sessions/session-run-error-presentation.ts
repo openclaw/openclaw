@@ -33,7 +33,6 @@ export function renderManagedWorktreeFailureCopy(diagnostic: string): string | u
   return undefined;
 }
 
-/** Presentation is not replay authority. Only the direct typed failure is classified. */
 export function resolveStateContentionPresentation(error: unknown) {
   return isSqliteLockError(error)
     ? {

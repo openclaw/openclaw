@@ -1,7 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { preserveLlamaCppEmbeddingModel } from "./src/embedding-config.js";
 
-/** Doctor pins the index's model. Managed setup verifies a replacement server before selecting it. */
 export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): {
   config: OpenClawConfig;
   changes: string[];

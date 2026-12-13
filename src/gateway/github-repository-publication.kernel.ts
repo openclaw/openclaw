@@ -56,7 +56,6 @@ export function checkRepositoryGitHubPublication(
   return row;
 }
 
-/** Managed history identifies the accepted input; live requester authority still gates every retry. */
 export function matchesRepositoryGitHubPublicationInput(
   row: RepositoryGitHubPublicationRow,
   published: RepositoryGitHubPublicationRow,

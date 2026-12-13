@@ -56,7 +56,6 @@ for (let index = 0; index < listeners; index++) {
     index === 0 ? markTrustedOtelDiagnosticListener(listener) : listener,
   );
 }
-// Prometheus explicitly declines private content; skill tracking only accepts skill.used.
 onTrustedInternalDiagnosticEvent(
   (_event, _metadata, data) => {
     assert.equal(data.modelContent, undefined);

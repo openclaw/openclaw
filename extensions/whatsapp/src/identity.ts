@@ -63,11 +63,18 @@ export function resolveComparableIdentity(
       ? normalizeE164(identity.e164)
       : ((jid ? jidToE164(jid, authDir ? { authDir } : undefined) : null) ??
         (lid && lookupLid ? jidToE164(lid, authDir ? { authDir } : undefined) : null));
+  const rawLabel = identity && "label" in identity ? identity.label : undefined;
+  const normalizedLabel = normalizeDeviceScopedJid(rawLabel);
+  const isRawIdentifier =
+    normalizedLabel != null &&
+    (normalizedLabel === lid || normalizedLabel === jid || isLidJid(normalizedLabel));
+  const label = isRawIdentifier && e164 ? e164 : rawLabel;
   return {
     ...identity,
     jid,
     lid,
     e164,
+    ...(label !== undefined ? { label } : {}),
   };
 }
 

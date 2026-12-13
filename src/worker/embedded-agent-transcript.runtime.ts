@@ -139,7 +139,6 @@ export function createWorkerTranscriptRuntime(
   const flushTranscript = async (onSubmitted?: () => void) => {
     while (pendingTranscriptMessages.length > 0) {
       if (signal?.aborted) {
-        // Unsubmitted output can stop; a submitted commit still needs a known outcome.
         if (failedCommit) {
           throw failedCommit.error;
         }
@@ -177,8 +176,6 @@ export function createWorkerTranscriptRuntime(
     );
     return result;
   };
-  // Only the initial input may overlap its ACK with inference. Later writes
-  // retain settlement before tools, continuations, and terminal publication.
   const withPipelinedInput = async (operation: () => Promise<void>) => {
     pipeliningInput = true;
     try {
@@ -203,13 +200,10 @@ export function createWorkerTranscriptRuntime(
     const submit = () => {
       if (!stream) {
         stream = Promise.resolve().then(() => start(combinedSignal));
-        // Observe preparation failure while the submitted commit is settling.
         void stream.catch(() => {});
       }
     };
     try {
-      // The socket FIFO settles the submitted commit before dispatching inference.
-      // Hold model events locally until the commit ACK confirms success.
       await flushTranscript(submit);
       submit();
       return await stream!;

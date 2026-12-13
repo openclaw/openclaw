@@ -1,6 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/diagnostic-memory-and-drain-measure.ts [counts]
-// Compare five fresh-process runs per revision, interleaved, plus base/base controls.
-// Require unchanged delivery/counter values and lower allocation and CPU with no wall p95 regression.
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
@@ -26,14 +23,10 @@ const memoryUsage = {
 };
 const ports: MessageChannel[] = [];
 setLoggerOverride({ level: "silent", consoleLevel: "silent" });
-// Hold native sampling cost constant. The sampler still gets fresh rows just as it
-// does from V8, and runs the real publication and dispatcher paths.
 const heapSpaces = v8.getHeapSpaceStatistics();
 v8.getHeapSpaceStatistics = () => heapSpaces.map((space) => ({ ...space }));
 syncBuiltinESMExports();
 
-// Populate the real metrics owners with synthetic direct-isolate telemetry and
-// session counters. Neither measured path reads the session DB or workspace.
 for (let threadId = 1; threadId <= 8; threadId++) {
   const worker = Object.assign(new EventEmitter(), {
     threadId,

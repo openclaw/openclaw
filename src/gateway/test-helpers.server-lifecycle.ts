@@ -11,8 +11,6 @@ export async function resetGatewayLifecycleTestState(
   phase: "prepare" | "cleanup" | "runtime",
 ): Promise<void> {
   await drainOpenClawAgentWriteQueuesForTest();
-  // Resume held scheduling and cancel pending restart work before clearing
-  // admission. Live suite servers keep their policy and active-work binding.
   resetGatewaySuspendCoordinatorForLifecycleRestart();
   resetGatewayRestartStateForInProcessRestart();
   if (phase !== "runtime") {

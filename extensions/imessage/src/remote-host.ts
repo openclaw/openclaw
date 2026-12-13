@@ -2,8 +2,6 @@ import fs from "node:fs/promises";
 import { normalizeScpRemoteHost } from "openclaw/plugin-sdk/host-runtime";
 import { expandIMessageUserPath } from "./cli-path.js";
 
-// CLI installation and wrapper contents are process-stable channel metadata.
-// Cache negative results too so every runtime surface makes one locality decision.
 const ambiguousSshWrapper = Symbol("ambiguous-ssh-wrapper");
 const detectedRemoteHosts = new Map<string, string | null | typeof ambiguousSshWrapper>();
 const remoteHostLookups = new Map<string, Promise<string | undefined>>();
@@ -31,15 +29,11 @@ function isExecutable(token: string, name: "ssh" | "imsg"): boolean {
 }
 
 function looksLikeSshWrapper(content: string): boolean {
-  // This is intentionally a conservative token scan, not a shell parser. Any
-  // SSH executable outside the exact one-line grammar requires explicit config.
   const tokens = content.match(/"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'`;&|()<>\\]+/g) ?? [];
   return tokens.some((token) => isExecutable(token, "ssh"));
 }
 
 function parseRemoteHost(content: string): string | null | undefined {
-  // Wrapper discovery recognizes only the documented transparent shape. Treat
-  // every option-rich shell command as ambiguous so staging never targets a proxy.
   if (/\\\r?\n/.test(content)) {
     return looksLikeSshWrapper(content) ? null : undefined;
   }
@@ -98,7 +92,6 @@ export async function resolveIMessageRemoteHost(params: {
   if (configured) {
     return configured;
   }
-  // Synchronous discovery reads only the cache; logging belongs to async host resolution.
   const { logVerbose } = await import("openclaw/plugin-sdk/runtime-env");
   if (params.remoteHost?.trim()) {
     logVerbose("imessage: ignoring unsafe configured remoteHost value");

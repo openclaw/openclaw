@@ -30,8 +30,6 @@ it("keeps creator construction outside the roster and dormant chat review entrie
         name: "creator-boot-boundary",
         enforce: "pre",
         resolveId(source, importer) {
-          // Preserve both real ingress edges and their creator/catalog owners.
-          // Unrelated shell, rendering, and Gateway dependencies are not this boundary.
           if (importer && !owners.has(path.resolve(path.dirname(importer), source))) {
             return { id: source, external: true };
           }

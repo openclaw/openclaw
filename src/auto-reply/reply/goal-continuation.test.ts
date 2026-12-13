@@ -334,7 +334,6 @@ describe("Goal queue custody", () => {
       const lookup = { token, agentId: "main", runId, sessionKey: "agent:main:goal" };
       Object.assign(lookup, { sessionId: identity.sessionId });
       if (event) {
-        // The event's captured route never becomes current-conversation authority.
         expect(token).toBeUndefined();
         expect(queued.run.internalEventExecution).toBeUndefined();
         expect(queued.run.sessionEventOrigin).toEqual(event);
@@ -419,8 +418,6 @@ describe("Goal queue custody", () => {
       goalId: "created-by-this-turn",
     });
   });
-  // Post-turn session maintenance waits in the mailbox as a native task. It never evaluates
-  // the Goal, so deferring to it would stall the Goal until the next message.
   it("continues past queued post-turn upkeep but defers to a queued reply turn", async () => {
     const f = fixture();
     const upkeep = submitSessionControllerTask(f.params.queueKey, {

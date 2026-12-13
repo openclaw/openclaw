@@ -1,4 +1,3 @@
-// Synthetic warm-reload panel metrics; never records widget or message contents.
 (() => {
   if (window !== window.top) {
     return;

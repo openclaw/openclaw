@@ -1,11 +1,3 @@
-// Agent execution borrowing with real worker commands and synthetic session rows.
-// --phase cold --capture sync|async measures capture and two assertions without a native handle.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-execution-borrow-measure.mjs
-//   --root <new-synthetic-directory> --source <saved-execution-owner.ts> --mode count|timing|allocation
-// Count separately; timing/allocation use original filesystem builtins. Run A1/B/A2 five times.
-// Verify one fewer main-thread stat per canonical borrow and unchanged worker results;
-// report CPU/allocation costs alongside the retained A/A controls. This is owner proof,
-// not a whole-Gateway throughput measurement; filesystem size does not affect warm capture.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

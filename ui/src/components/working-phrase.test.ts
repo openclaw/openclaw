@@ -2,8 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./working-phrase-solid.tsx";
 
-// Mirrors WORKING_PHRASE_SHOW_AFTER_MS / WORKING_PHRASE_ROTATE_EVERY_MS in
-// working-phrase-solid.tsx (knip forbids test-only exports).
 const WORKING_PHRASE_SHOW_AFTER_MS = 30_000;
 const WORKING_PHRASE_ROTATE_EVERY_MS = 45_000;
 

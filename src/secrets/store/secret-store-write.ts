@@ -1,5 +1,3 @@
-// Team secret store write transactions: batch upserts, kind inheritance,
-// CAS repair writes, and owner-checked rollback.
 import { expressionBuilder } from "kysely";
 import {
   executeSqliteQuerySync,
@@ -20,6 +18,7 @@ import {
   assertSecretStoreEnvName,
   assertSecretStoreWriteShape,
   normalizeSecretAllowedHosts,
+  parseSecretAllowedHosts,
   type SecretStoreKind,
   type SecretStoreScope,
 } from "./secret-store-validation.js";
@@ -40,9 +39,7 @@ export type SecretStoreWriteEntry = {
   name: string;
   value: string;
   kind: SecretStoreKind;
-  /** Literal command-line values may only be committed as env entries. */
   valueSource?: "argv";
-  /** Replace only the matching value during repair, preserving the current kind and host policy. */
   expectedValue?: string;
   allowedHosts?: readonly string[];
 };
@@ -98,9 +95,6 @@ export function writeSecretStoreEntriesInDatabase(
             `Secret store entry "${entry.name}" changed before repair; its current value was preserved. Run openclaw doctor again.`,
           );
         }
-        // A repair preserves the authoritative row's kind and host policy; a kind-inheriting
-        // write resolves the kind from that row before validating the value's shape. A stored
-        // value outside the schema domain falls back to the requested kind rather than trusting it.
         const storedKind =
           previous?.kind === "secret" || previous?.kind === "env" ? previous.kind : undefined;
         const kind = repair || inheritExistingKind ? (storedKind ?? entry.kind) : entry.kind;
@@ -261,11 +255,18 @@ export function deleteSecretStoreEntryInDatabase(
   }, undefined);
 }
 
+export type SecretStoreAllowedHostsExpectation = {
+  createdAtMs: number;
+  updatedAtMs: number;
+  allowedHosts: readonly string[];
+};
+
 export function updateSecretStoreAllowedHostsInDatabase(
   params: {
     scope: SecretStoreScope;
     name: string;
     allowedHosts: readonly string[];
+    expectedEntry?: SecretStoreAllowedHostsExpectation;
     updatedBy: string | null;
     database?: OpenClawStateDatabaseOptions;
     now: number;
@@ -279,6 +280,36 @@ export function updateSecretStoreAllowedHostsInDatabase(
     ({ db: sqlite }) => {
       admit("transaction");
       const db = getNodeSqliteKysely<SecretStoreDatabase>(sqlite);
+      const entry = expressionBuilder<SecretStoreDatabase, "secret_store_entries">().and({
+        scope_kind: "team",
+        scope_id: "",
+        name: params.name,
+        kind: "secret",
+        deleted_at_ms: null,
+      });
+      const expected = params.expectedEntry;
+      if (expected) {
+        const current = executeSqliteQueryTakeFirstSync(
+          sqlite,
+          db
+            .selectFrom("secret_store_entries")
+            .select("allowed_hosts")
+            .where(entry)
+            .where("created_at_ms", "=", expected.createdAtMs)
+            .where("updated_at_ms", "=", expected.updatedAtMs),
+        );
+        const currentHosts = parseSecretAllowedHosts(current?.allowed_hosts);
+        if (
+          !current ||
+          currentHosts.length !== expected.allowedHosts.length ||
+          !currentHosts.every((host, index) => host === expected.allowedHosts[index])
+        ) {
+          throw new SecretStoreValidationError(
+            "SECRET_STORE_ENTRY_CHANGED",
+            "The protected secret changed.",
+          );
+        }
+      }
       const updated = executeSqliteQuerySync(
         sqlite,
         db
@@ -288,11 +319,7 @@ export function updateSecretStoreAllowedHostsInDatabase(
             updated_at_ms: now,
             updated_by: params.updatedBy,
           })
-          .where("scope_kind", "=", "team")
-          .where("scope_id", "=", "")
-          .where("name", "=", params.name)
-          .where("kind", "=", "secret")
-          .where("deleted_at_ms", "is", null),
+          .where(entry),
       );
       if (Number(updated.numAffectedRows ?? 0n) !== 1) {
         throw new SecretStoreValidationError(

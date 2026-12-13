@@ -189,7 +189,6 @@ module.exports.hasState = () => fs.existsSync(${JSON.stringify(database)});`,
   );
 
   it("reports a missing built package-state artifact as not found, not a boundary escape", () => {
-    // The catalog can retain a built root while a rebuild has temporarily removed its artifacts.
     const builtRoot = path.join(root, "dist", "extensions", "matrix");
     fs.mkdirSync(builtRoot, { recursive: true });
 

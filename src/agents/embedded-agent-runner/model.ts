@@ -31,6 +31,7 @@ import {
   resolveExplicitModelWithRegistry,
   resolveModelWithPreparedRegistry,
   resolveRuntimePreferredSuppressedModel,
+  isCatalogDerivedRuntimeRow,
   shouldCompareProviderRuntimeResolvedModel,
 } from "./model.registry-resolution.js";
 import {
@@ -50,30 +51,16 @@ type AsyncModelResolutionOptions = {
   authProfileMode?: AuthProfileCredential["type"] | "aws-sdk";
   preferredProfile?: string;
   abortSignal?: AbortSignal;
-  /** Selected executable IDs must not pass through input aliases again. */
   modelIdSource?: "input" | "selected";
   allowBundledStaticCatalogFallback?: boolean;
-  /** Only harness-owned execution may replace configured transport with catalog defaults. */
   preferBundledStaticCatalogTransport?: boolean;
   agentRuntimeId?: string;
   skipAgentDiscovery?: boolean;
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
-  /** Core simple completions need one row; SDK resolvers and agent sessions need full stores. */
   selectedModelStores?: boolean;
-  /** Resolve local provider facts without starting asynchronous catalog discovery. */
   deferProviderDynamicModelPreparation?: boolean;
 };
 
-/**
- * The transport bills each call from `model.cost`, so it carries the pricing owner's answer:
- * authored prices, then the hosted catalog over the bundled row it supersedes. The runtime row's
- * own cost is a bundled snapshot or a discovery zero placeholder (a newly released Claude model,
- * for example) and stays only when the owner has no price, as for private endpoints.
- * Configured overrides already priced the rows of a provider whose models.json or source config
- * authors model costs, with their own alias, tier and inherited-field rules; those rows keep their
- * price. Accepted edge: one authored row keeps that provider's other priced rows on their bundled
- * snapshot, as before.
- */
 async function withResolvedPricing(
   model: Model,
   cfg: OpenClawConfig | undefined,
@@ -86,11 +73,9 @@ async function withResolvedPricing(
     agentDir,
     runtimeCost: model.cost,
   });
-  // The owner answers all-zero only for authored or publisher-validated free pricing.
   return cost && cost !== model.cost ? { ...model, cost } : model;
 }
 
-/** Creates isolated model/auth stores for harnesses that own model discovery themselves. */
 export function createEmptyAgentDiscoveryStores(): {
   authStorage: AuthStorage;
   modelRegistry: ModelRegistry;
@@ -107,7 +92,6 @@ type ModelResolution = {
   | {
       model?: undefined;
       error: string;
-      /** Local preparation exhausted its facts without invoking the provider's async model owner. */
       deferred?: "provider-dynamic-model";
     }
 );
@@ -143,8 +127,6 @@ export async function resolveModelAsync(
       ...(options?.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
     });
     if (!preparedModelRuntime && !options?.workspaceDir && derivedWorkspaceDir) {
-      // Standalone runs publish an exact workspace owner. Gateway owners may instead carry an
-      // authoritative launch workspace, which the workspace-free lookup above resolves by agent.
       preparedModelRuntime = getPreparedModelRuntimeSnapshot({
         ...snapshotParams,
         workspaceDir: derivedWorkspaceDir,
@@ -155,7 +137,6 @@ export async function resolveModelAsync(
       ...(derivedWorkspaceDir ? { workspaceDir: derivedWorkspaceDir } : {}),
     });
   }
-  // Route-projected cfg owns transport/auth; the snapshot contributes generation facts only.
   const resolve = async () => {
     options?.assertCurrent?.();
     const workspaceDir =
@@ -185,15 +166,11 @@ export async function resolveModelAsync(
     const matchesSelectedModel = (entry: { provider: string; id: string }) =>
       entry.provider === normalizedRef.provider && entry.id === normalizedRef.model;
     const declared = preparedModelRuntime?.modelCatalog.entries.find(matchesSelectedModel);
-    // An admitted grant replaces static support only for its own physical route.
     const captured =
       preparedModelRuntime &&
       readCapturedPreparedModelRuntimeCatalog(preparedModelRuntime)?.entries.find(
         (entry) => matchesSelectedModel(entry) && modelTransportRoutesMatch(entry, declared ?? {}),
       );
-    // Only inference.chat === false vetoes chat. Accepted upgrade edge: a main/nightly catalog
-    // that stored a stale false for a listed model can refuse it until the first restart after
-    // upgrading. No stable release wrote that stale value.
     assertModelSupportsChat(captured?.inference?.chat ?? declared?.inference?.chat, normalizedRef);
     const runtimeHooks = resolveRuntimeHooks(options);
     let staticCatalogResolved = false;
@@ -238,7 +215,6 @@ export async function resolveModelAsync(
     };
     const explicitModel = resolveExplicitModelWithRegistry({
       ...registryParams,
-      // Inline rows carry configured transport and headers; only their captured config can reuse them.
       preparedInlineProviderModels:
         cfg === preparedModelRuntime?.config
           ? preparedModelRuntime?.inlineProviderModels
@@ -334,7 +310,9 @@ export async function resolveModelAsync(
       });
     };
     const providerRuntimeMetadataShouldWin =
-      shouldCompareProviderRuntimeResolvedModel(registryParams);
+      shouldCompareProviderRuntimeResolvedModel(registryParams) ||
+      // Catalog-derived rows refresh through the provider resolver (#160758).
+      (explicitModel?.kind === "resolved" && isCatalogDerivedRuntimeRow(explicitModel.model));
     let model =
       explicitModel?.kind === "resolved" && !providerRuntimeMetadataShouldWin
         ? explicitModel.model
@@ -387,7 +365,6 @@ export async function resolveModelAsync(
     : await resolve();
 }
 
-// Providers registered by setup/auth can explain an otherwise opaque model miss.
 function buildUnknownModelError(params: {
   provider: string;
   modelId: string;
@@ -406,7 +383,6 @@ function buildUnknownModelError(params: {
     return suppressed;
   }
   const base = `Unknown model: ${params.provider}/${params.modelId}`;
-  // The provider knows why its own model is missing; registration advice is the generic fallback.
   const runtimeHooks = params.runtimeHooks ?? resolveRuntimeHooks();
   const hint =
     runtimeHooks.buildProviderUnknownModelHintWithPlugin({
@@ -433,9 +409,6 @@ function buildMissingProviderModelRegistrationHint(params: {
   modelId: string;
   cfg?: OpenClawConfig;
 }): string | undefined {
-  // Legacy openai-codex refs can come from model selections, provider config,
-  // or persisted routes. All of them should be repaired by doctor rather than
-  // turned into a new models.providers[] registration.
   if (normalizeProviderId(params.provider) === "openai-codex") {
     return `"openai-codex" is a legacy provider ID. Run \`openclaw doctor --fix\` to migrate legacy model and provider config to the current OpenAI format. If the provider has no authenticated profile, run \`openclaw models status\` to check provider auth and re-authenticate if needed. See https://docs.openclaw.ai/concepts/model-providers.`;
   }
@@ -449,8 +422,6 @@ function buildMissingProviderModelRegistrationHint(params: {
   if (!configuredEntry) {
     return undefined;
   }
-  // Runtime-bound models use the harness/account catalog; registering a retired
-  // model in models.providers would hide the miss until the provider rejects it.
   const agentRuntimeId = configuredEntry.agentRuntime?.id;
   if (agentRuntimeId) {
     return `Found agents.defaults.models["${agentModelKey}"] bound to the "${agentRuntimeId}" agent runtime. Models served by an agent runtime come from that runtime and its linked account, not from models.providers["${params.provider}"].models[] — registering it there will not make it usable. Confirm "${params.modelId}" is still offered by the "${agentRuntimeId}" runtime and switch agents.defaults.model.primary to a currently available model (run \`openclaw models list --refresh --provider ${params.provider}\` to list them). See https://docs.openclaw.ai/concepts/model-providers.`;
