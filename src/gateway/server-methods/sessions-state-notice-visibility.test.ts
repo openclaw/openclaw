@@ -127,7 +127,6 @@ it("shows an active session_state notice turn as running in sessions.describe an
           }),
         ]);
 
-        // Foreign Gateway control: another Gateway instance must not project this turn as active.
         const foreignDescribed = await readForeign();
         expect(foreignDescribed).toMatchObject({
           session: {
@@ -147,7 +146,6 @@ it("shows an active session_state notice turn as running in sessions.describe an
         await drainGlobalSingletonLifecycleState("restart");
       }
 
-      // After settlement, the owning Gateway returns to idle.
       const settledDescribed = await readOwn();
       expect(settledDescribed).toMatchObject({
         session: {

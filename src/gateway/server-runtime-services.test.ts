@@ -120,25 +120,28 @@ describe("server-runtime-services", () => {
     expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
 
-  it.each(["session recovery", "session retry"] as const)(
-    "gives scheduled produced %s its owning Gateway context and broker",
+  it.each(["session recovery", "session retry", "upstream monitor"] as const)(
+    "gives scheduled %s its owning Gateway context and broker",
     async (kind) => {
       const broker = await createBroker();
       const clock = createGatewaySchedulerClock();
       const scheduler = createTestGatewayScheduler(clock.clock);
+      let available = true;
       const gatewayContext = {
         terminalSessions: {},
-        resolveGatewayContext: () => gatewayContext,
+        resolveGatewayContext: () => (available ? gatewayContext : undefined),
       } as never;
       const resolveGatewayContext = () => gatewayContext;
       const admittedOwner = {};
       let observed: unknown = "never-ran";
+      let observedResolver: (() => unknown) | undefined;
       let observedClient: unknown = "never-ran";
       let observedBroker: unknown = "never-ran";
       const observe = () => {
         const scope = getPluginRuntimeGatewayRequestScope();
         bindGatewayContextResolver(admittedOwner, scope?.resolveGatewayContext);
-        observed = scope?.resolveGatewayContext?.();
+        observedResolver = scope?.resolveGatewayContext;
+        observed = observedResolver?.();
         observedClient = scope?.client;
         observedBroker = getSpawnBroker();
         return undefined;
@@ -147,8 +150,14 @@ describe("server-runtime-services", () => {
         hoisted.recoverPendingProducedSessionDeliveries.mockImplementationOnce(async () =>
           observe(),
         );
-      } else {
+      } else if (kind === "session retry") {
         hoisted.deliverQueuedSessionDelivery.mockImplementationOnce(async () => observe());
+      } else {
+        hoisted.startSessionUpstreamMonitor.mockImplementationOnce(() => {
+          const scope = scheduler.scope();
+          scope.schedule({ id: "sessions:upstream-monitor", delayMs: 1_250, run: observe });
+          return { stop: vi.fn(() => scope.stop()) };
+        });
       }
       const { services } = runWithSpawnBroker(broker, () =>
         withPluginRuntimeGatewayRequestScope({ client: { id: "retired-request" } } as never, () =>
@@ -174,6 +183,8 @@ describe("server-runtime-services", () => {
           );
         }
         expect(observed).toBe(gatewayContext);
+        available = false;
+        expect(observedResolver?.()).toBeUndefined();
         expect(observedClient).toBeUndefined();
         expect(observedBroker).toBe(broker);
         expect(hasGatewayContextOwner(admittedOwner, resolveGatewayContext)).toBe(true);

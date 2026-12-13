@@ -15,6 +15,10 @@ import {
   schedulePendingSessionDeliveries,
   startSessionDeliveryRuntime,
 } from "../infra/session-delivery-queue-runtime.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { getQueueSize } from "../process/command-queue.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -517,7 +521,16 @@ export function activateGatewayScheduledServices(params: {
     };
   }
   const { scheduler } = params;
-  const sessionUpstreamMonitor = startSessionUpstreamMonitor({ scheduler });
+  const scheduledGatewayContextResolver = fenceScheduledGatewayContextResolver(
+    params.resolveGatewayContext,
+  );
+  const startMonitor = () => startSessionUpstreamMonitor({ scheduler });
+  const sessionUpstreamMonitor =
+    scheduledGatewayContextResolver || getPluginRuntimeGatewayRequestScope()
+      ? withPluginRuntimeGatewayContextResolver(scheduledGatewayContextResolver, startMonitor, {
+          inheritRequestScope: false,
+        })
+      : startMonitor();
   const stopSessionDeliveryRuntime = startPendingSessionDeliveryRuntime({
     scheduler,
     deps: params.deps,

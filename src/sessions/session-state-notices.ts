@@ -30,8 +30,6 @@ import { sessionStateNoticeText } from "./session-state-notice-text.js";
 
 const SESSION_STATE_CONTEXT_PREFIX = "session-state:";
 const log = createSubsystemLogger("sessions/state-notices");
-const gatewayOwnerIds = new WeakMap<GatewayContextResolver, number>();
-let nextGatewayOwnerId = 1;
 
 type PendingNotice = {
   sessionKey: string;
@@ -42,20 +40,11 @@ type PendingNotice = {
   resolveGatewayContext?: GatewayContextResolver;
 };
 
-function gatewayOwnerKey(resolver: GatewayContextResolver | undefined): number {
-  const canonical = resolver
-    ? (getCanonicalGatewayContextResolver(resolver) ?? resolver)
-    : undefined;
-  if (!canonical) {
-    return 0;
-  }
-  let id = gatewayOwnerIds.get(canonical);
-  if (id === undefined) {
-    id = nextGatewayOwnerId++;
-    gatewayOwnerIds.set(canonical, id);
-  }
-  return id;
-}
+type PendingNoticeBatch = {
+  items: PendingNotice[];
+  canonicalOwner?: GatewayContextResolver;
+  resolveGatewayContext?: GatewayContextResolver;
+};
 
 function noticeKey(notice: PendingNotice): string {
   return JSON.stringify([
@@ -66,8 +55,53 @@ function noticeKey(notice: PendingNotice): string {
     notice.target.generation,
     notice.target.chatType,
     channelRouteDedupeKey(notice.target.deliveryContext),
-    gatewayOwnerKey(notice.resolveGatewayContext),
   ]);
+}
+
+function partitionNoticeBatchesByGatewayOwner(
+  items: readonly PendingNotice[],
+): PendingNoticeBatch[] {
+  const batches: PendingNoticeBatch[] = [];
+  for (const item of items) {
+    const resolver = item.resolveGatewayContext;
+    const canonical = resolver
+      ? (getCanonicalGatewayContextResolver(resolver) ?? resolver)
+      : undefined;
+    const current = batches.at(-1);
+    if (!current) {
+      batches.push({
+        items: [item],
+        canonicalOwner: canonical,
+        resolveGatewayContext: resolver,
+      });
+      continue;
+    }
+    if (!current.canonicalOwner || !canonical || current.canonicalOwner === canonical) {
+      current.items.push(item);
+      if (canonical && resolver) {
+        current.canonicalOwner = canonical;
+        current.resolveGatewayContext = resolver;
+      }
+      continue;
+    }
+    batches.push({
+      items: [item],
+      canonicalOwner: canonical,
+      resolveGatewayContext: resolver,
+    });
+  }
+  return batches;
+}
+
+function runWithOptionalGatewayResolver<T>(
+  resolveGatewayContext: GatewayContextResolver | undefined,
+  run: () => T,
+): T {
+  return resolveGatewayContext
+    ? withPluginRuntimeGatewayContextResolver(resolveGatewayContext, run, {
+        inheritRequestScope: false,
+      })
+    : run();
 }
 
 const notices = resolveGlobalSingleton(
@@ -93,57 +127,72 @@ const notices = resolveGlobalSingleton(
             if (!latest) {
               return;
             }
-            const resolveGatewayContext = latest.resolveGatewayContext;
-            await withPluginRuntimeGatewayContextResolver(
-              resolveGatewayContext,
-              async () => {
-                const pending = peekSystemEventEntries(latest.sessionKey);
-                const selected = items.filter((item) =>
-                  pending.some((event) => event.id === item.occurrence.id),
-                );
-                if (selected.length > 0) {
-                  const target = combineSessionEventTargetsForHost(
-                    selected.map((item) => item.target),
-                  );
-                  const occurrences = selected.map((item) => item.occurrence);
-                  const receipt = enqueueSessionEventForHost(
-                    occurrences.map((event) => event.text).join("\n"),
-                    {
-                      agentId: latest.agentId,
-                      sessionKey: latest.sessionKey,
-                      source: "session_state",
-                      replyExpectation: "optional",
-                      expectedTarget: target,
-                      occurrences,
-                      preserveOccurrenceOnRejection: true,
-                      onAdopted: async () => {
-                        await withPluginRuntimeGatewayContextResolver(
-                          resolveGatewayContext,
-                          async () => {
-                            await lifecycle.onAdopted();
-                            await acknowledgeSessionStateNoticesInWorker(
-                              latest.sessionKey,
-                              selected.map((item) => ({
-                                targetSessionKey: item.changedSessionKey,
-                                watcherStorePath: item.occurrence.sessionStorePath ?? null,
-                              })),
-                              enqueueSessionStateNotice,
-                              { assertCurrent: () => assertSessionEventTargetCurrent(target) },
-                            );
-                          },
-                          { inheritRequestScope: false },
-                        );
-                      },
-                    },
-                  );
-                  const outcome = await receipt.settled;
-                  if (outcome.status === "failed") {
-                    throw new Error(outcome.error ?? "Session state notice failed");
-                  }
-                }
-              },
-              { inheritRequestScope: false },
+            const pending = peekSystemEventEntries(latest.sessionKey);
+            const selected = items.filter((item) =>
+              pending.some((event) => event.id === item.occurrence.id),
             );
+            if (selected.length === 0) {
+              return;
+            }
+            const batches = partitionNoticeBatchesByGatewayOwner(selected);
+            for (const [index, batch] of batches.entries()) {
+              const isLastBatch = index === batches.length - 1;
+              await runWithOptionalGatewayResolver(batch.resolveGatewayContext, async () => {
+                const currentPending =
+                  index === 0 ? pending : peekSystemEventEntries(latest.sessionKey);
+                const batchSelected =
+                  index === 0
+                    ? batch.items
+                    : batch.items.filter((item) =>
+                        currentPending.some((event) => event.id === item.occurrence.id),
+                      );
+                if (batchSelected.length === 0) {
+                  if (isLastBatch) {
+                    await lifecycle.onAdopted();
+                  }
+                  return;
+                }
+                const target = combineSessionEventTargetsForHost(
+                  batchSelected.map((item) => item.target),
+                );
+                const occurrences = batchSelected.map((item) => item.occurrence);
+                const receipt = enqueueSessionEventForHost(
+                  occurrences.map((event) => event.text).join("\n"),
+                  {
+                    agentId: latest.agentId,
+                    sessionKey: latest.sessionKey,
+                    source: "session_state",
+                    replyExpectation: "optional",
+                    expectedTarget: target,
+                    occurrences,
+                    preserveOccurrenceOnRejection: true,
+                    onAdopted: async () => {
+                      await runWithOptionalGatewayResolver(
+                        batch.resolveGatewayContext,
+                        async () => {
+                          if (isLastBatch) {
+                            await lifecycle.onAdopted();
+                          }
+                          await acknowledgeSessionStateNoticesInWorker(
+                            latest.sessionKey,
+                            batchSelected.map((item) => ({
+                              targetSessionKey: item.changedSessionKey,
+                              watcherStorePath: item.occurrence.sessionStorePath ?? null,
+                            })),
+                            enqueueSessionStateNotice,
+                            { assertCurrent: () => assertSessionEventTargetCurrent(target) },
+                          );
+                        },
+                      );
+                    },
+                  },
+                );
+                const outcome = await receipt.settled;
+                if (outcome.status === "failed") {
+                  throw new Error(outcome.error ?? "Session state notice failed");
+                }
+              });
+            }
           },
         });
       },
