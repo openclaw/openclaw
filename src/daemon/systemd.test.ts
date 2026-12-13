@@ -2272,6 +2272,7 @@ describe("uninstallLegacySystemdUnits", () => {
     "ExecStart=/opt/chat-bridge/bin/bridge gateway --config /home/test/.clawdbot/bridge.json",
     "ExecStart=/usr/bin/clawdbot gateway\nExecStart=\nExecStart=/usr/bin/sleep infinity",
     "ExecStart=/bin/sh -c 'openclaw gateway run & exec /usr/local/bin/bridge'",
+    "ExecStart=/bin/sh -c 'exec /usr/bin/openclaw gateway run'",
     "ExecStart=/usr/bin/clawdbot gateway status",
     "ExecStart=/bin/bash -lc 'exec /usr/bin/openclaw gateway run'",
   ])("preserves an unowned definition and orphan backup: %s", async (command) => {

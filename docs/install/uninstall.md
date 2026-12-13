@@ -123,7 +123,7 @@ If you used a profile, replace the label and plist name with `ai.openclaw.<profi
 
 ### Linux (systemd user unit)
 
-Default unit name is `openclaw-gateway.service` (or `openclaw-gateway-<profile>.service`). A pre-rename `clawdbot-gateway.service` unit may still exist on machines upgraded from very old installs. When uninstalling the default Gateway, `openclaw uninstall` / `openclaw gateway uninstall` also removes it from the usual systemd user configuration directory if its definition and effective command identify the default Gateway. An unrelated or unreadable same-name service and any unverified backup are left untouched. If a same-name service cannot be safely ruled out as a running Gateway, uninstall reports the service to inspect and blocks state and workspace deletion. Named profiles, explicit service selections, and node services do not run this additional cleanup.
+Default unit name is `openclaw-gateway.service` (or `openclaw-gateway-<profile>.service`). A pre-rename `clawdbot-gateway.service` unit may still exist on machines upgraded from very old installs. When uninstalling the default Gateway, `openclaw uninstall` / `openclaw gateway uninstall` also removes it from the usual systemd user configuration directory if its definition and effective command identify the default Gateway. An unrelated or unreadable same-name service, a custom shell launcher, and any unverified backup are left untouched. If a same-name service cannot be safely ruled out as a running Gateway, uninstall reports the service to inspect and blocks state and workspace deletion. Named profiles, explicit service selections, and node services do not run this additional cleanup.
 
 ```bash
 systemctl --user disable --now openclaw-gateway.service

@@ -19,10 +19,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
-import {
-  hasPosixShellStartupBeforeInlineCommand,
-  POSIX_SHELL_WRAPPERS,
-} from "../infra/shell-wrapper-resolution.js";
+import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { parseCmdSetAssignment } from "./cmd-set.js";
@@ -75,39 +72,31 @@ function unwrapGatewayCommandCarriers(args: string[], strict: boolean): string[]
   return command;
 }
 
-function resolveGatewayCommandArgv(
-  programArguments: string[],
-  rejectShellSyntax = false,
-): string[] | null {
-  let args = unwrapGatewayCommandCarriers(programArguments, rejectShellSyntax);
+function resolveGatewayCommandArgv(programArguments: string[], strict = false): string[] | null {
+  let args = unwrapGatewayCommandCarriers(programArguments, strict);
   if (!args) {
     return null;
   }
   if (POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
-    if (rejectShellSyntax && hasPosixShellStartupBeforeInlineCommand(args)) {
+    if (strict) {
       return null;
     }
     const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
       allowCombinedC: true,
     });
-    const inner = command ? splitShellArgs(command, { rejectShellSyntax }) : null;
-    if (!inner || (rejectShellSyntax && hasUnresolvedProfileCarrier(inner))) {
+    const inner = command ? splitShellArgs(command) : null;
+    if (!inner) {
       return null;
     }
     while (inner.length > 0 && isEnvAssignmentToken(inner[0]!)) {
       inner.shift();
     }
-    args = unwrapGatewayCommandCarriers(inner, rejectShellSyntax);
+    args = unwrapGatewayCommandCarriers(inner, strict);
     if (!args) {
       return null;
     }
   }
-  const command = unwrapGatewayCommandCarriers(args, rejectShellSyntax);
-  return rejectShellSyntax &&
-    command &&
-    POSIX_SHELL_WRAPPERS.has(path.posix.basename(command[0] ?? "").toLowerCase())
-    ? null
-    : command;
+  return unwrapGatewayCommandCarriers(args, strict);
 }
 
 function classifyGatewayCommand(programArguments: string[]): "run" | "maintenance" | "unknown" {
