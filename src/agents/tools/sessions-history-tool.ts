@@ -27,6 +27,7 @@ import { boundedJsonUtf8Bytes, jsonUtf8Bytes } from "../../infra/json-utf8-bytes
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isAssistantTextContentBlockType } from "../../shared/chat-message-content.js";
 import { truncateUtf16Safe } from "../../utils.js";
+import { truncateUtf8Prefix } from "../../utils/utf8-truncate.js";
 import { resolveSessionAgentId, resolveSessionAgentIds } from "../agent-scope.js";
 import { optionalStringEnum, requesterProfileSchema } from "../schema/typebox.js";
 import { isThinkingLikeBlock } from "../thinking-block.js";
@@ -182,6 +183,7 @@ const SessionsHistoryOutputSchema = Type.Union([
 
 const SESSIONS_HISTORY_TEXT_MAX_CHARS = 4000;
 const SESSIONS_HISTORY_PENDING_MAX_BYTES = 4096;
+const MAX_PENDING_INPUT_ID_BYTES = 64;
 type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "activity"> &
   Pick<
     ChatHistoryResponsePage,
@@ -284,22 +286,51 @@ function sanitizeHistoryMessage(
   return { message: entry, truncated };
 }
 
+function boundPendingInputId(
+  id: string,
+  index: number,
+  usedIds: Set<string>,
+): { id: string; truncated: boolean } {
+  // Pending IDs are opaque Gateway metadata; bound them before the shared page
+  // budget so malformed metadata cannot crowd every input message out.
+  if (Buffer.byteLength(id, "utf8") <= MAX_PENDING_INPUT_ID_BYTES && !usedIds.has(id)) {
+    usedIds.add(id);
+    return { id, truncated: false };
+  }
+  for (let attempt = 0; ; attempt += 1) {
+    const suffix = `-${index + 1}${attempt ? `-${attempt}` : ""}`;
+    const bounded = `${truncateUtf8Prefix(
+      id,
+      MAX_PENDING_INPUT_ID_BYTES - Buffer.byteLength(suffix, "utf8"),
+    )}${suffix}`;
+    if (!usedIds.has(bounded)) {
+      usedIds.add(bounded);
+      return { id: bounded, truncated: true };
+    }
+  }
+}
+
 function boundPendingInputs(page: ChatPendingInputsPage) {
   // Pending input is context for an intentional next action, never executable
   // history. Keep the whole page addressable while sharing one hard byte cap.
-  const metadata = page.items.map(({ id, state, acceptedAt, endCause }) => ({
-    id,
-    state,
-    acceptedAt,
-    ...(state === "cancelled" && endCause ? { endCause } : {}),
-  }));
+  const usedIds = new Set<string>();
+  let truncated = false;
+  const metadata = page.items.map(({ id, state, acceptedAt, endCause }, index) => {
+    const bounded = boundPendingInputId(id, index, usedIds);
+    truncated ||= bounded.truncated;
+    return {
+      id: bounded.id,
+      state,
+      acceptedAt,
+      ...(state === "cancelled" && endCause ? { endCause } : {}),
+    };
+  });
   const messageBudget = Math.floor(
     (SESSIONS_HISTORY_PENDING_MAX_BYTES -
       jsonUtf8Bytes({ ...page, items: metadata }) -
       page.items.length * 12) /
       Math.max(page.items.length, 1),
   );
-  let truncated = false;
   const items = page.items.map((item, index) => {
     if (item.state === "cancelled") {
       return { ...metadata[index], message: null };
