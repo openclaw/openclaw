@@ -263,7 +263,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
           return first;
         }
         if (!current() || document.hidden) {
-          return;
+          return undefined;
         }
         firstHalf = first;
         return send({ ...small, cursor: first.nextCursor });
