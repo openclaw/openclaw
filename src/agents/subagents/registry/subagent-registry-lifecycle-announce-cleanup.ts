@@ -598,6 +598,20 @@ export const startSubagentAnnounceCleanupFlow = (
             ...(hasUnresolvedContinuationElection(entry)
               ? { hasPendingContinuationElection: true }
               : {}),
+            onContinuationElectionUnresolved: async () => {
+              announceOutcome = "election_unresolved";
+              try {
+                await commit((draft) => {
+                  if (draft.continuationElectionPending === true) {
+                    return false;
+                  }
+                  draft.continuationElectionPending = true;
+                });
+              } catch {
+                // Keep announceOutcome = "election_unresolved" so finalizeAnnounceCleanup
+                // still schedules retry_election even if this early commit failed.
+              }
+            },
             onContinuationElectionResolved: () => {
               continuationElectionResolved = true;
             },

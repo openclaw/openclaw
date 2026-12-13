@@ -418,8 +418,9 @@ async function runSubagentAnnounceFlowBound(
         loadFallback: readSessionEntryByKey,
       }),
       invalidateSessionEntry,
-      onBracketElectionUnresolved: () => {
+      onBracketElectionUnresolved: async () => {
         bracketElectionUnresolved = true;
+        await params.onContinuationElectionUnresolved?.();
       },
     });
     findings = continuation.findings;
