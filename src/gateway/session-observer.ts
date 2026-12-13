@@ -349,6 +349,18 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       }
       return lifecycle.acceptPublication(state, session);
     };
+    const pauseForRuntimeReplacement = (error: unknown): boolean => {
+      if (!isLlmRuntimeLifecycleFailure(error)) {
+        return false;
+      }
+      // Runtime replacement is not a provider failure; the next digest needs fresh admission.
+      observerLog.debug(`session observer paused: ${error.name}`, { runId: state.runId });
+      state.preparedPromise = undefined;
+      if (final || state.finalPending || state.terminalHealth) {
+        retireTerminalState(state);
+      }
+      return true;
+    };
     state.digestCount += 1;
     work.background(async () => {
       try {
@@ -406,16 +418,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         }
       } catch (error) {
         await work.withCurrent(state.reader, state.sessionKey, state.agentId, (session) => {
-          if (!acceptDigestPublication(session)) {
-            return;
-          }
-          if (isLlmRuntimeLifecycleFailure(error)) {
-            // Runtime replacement is not a provider failure; the next digest needs fresh admission.
-            observerLog.debug(`session observer paused: ${error.name}`, { runId: state.runId });
-            state.preparedPromise = undefined;
-            if (final || state.finalPending || state.terminalHealth) {
-              retireTerminalState(state);
-            }
+          if (!acceptDigestPublication(session) || pauseForRuntimeReplacement(error)) {
             return;
           }
           state.consecutiveFailures += 1;
