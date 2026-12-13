@@ -525,8 +525,10 @@ export async function loadScribes(
             if (!isRecord(message) || message.role !== "user") {
               return false;
             }
-            const meta = isRecord(message.__openclaw) ? message.__openclaw : undefined;
-            const id = meta?.idempotencyKey ?? message.idempotencyKey ?? meta?.runId;
+            const meta = message["__openclaw"];
+            const id = isRecord(meta)
+              ? (meta.idempotencyKey ?? meta.runId)
+              : message.idempotencyKey;
             return typeof id === "string" && id.startsWith(key);
           });
           if (attempt >= 0 && resultIndex > attempt) {

@@ -982,13 +982,13 @@ it("reports an interrupted Stop once on the replacement view without sending it 
 it("keeps the latest import result through later questions until another import starts", async () => {
   const label = "Scribe · Learn from Memory";
   const session = { key: "memory", displayName: label, status: "done", lastRunId: "question" };
-  const start = {
+  const start = (attempt: string) => ({
     ...userText("Read these files"),
-    __openclaw: { idempotencyKey: "knowledge:scribe:memory:memory:first:user" },
-  };
+    __openclaw: { idempotencyKey: `knowledge:scribe:memory:memory:${attempt}:user` },
+  });
   const question = userText("What did you find?");
   const messages = [
-    start,
+    start("first"),
     statusLine("done", "One file read."),
     question,
     { role: "assistant", content: "A greenhouse." },
@@ -996,10 +996,7 @@ it("keeps the latest import result through later questions until another import 
   const { render, ui } = fixture({ sessions: { [label]: session }, history: { memory: messages } });
   ui.s.scribe = "memory";
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
-  messages.push(
-    { ...start, __openclaw: { idempotencyKey: "knowledge:scribe:memory:memory:retry:user" } },
-    question,
-  );
+  messages.push(start("retry"), question);
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Available");
 });
 
