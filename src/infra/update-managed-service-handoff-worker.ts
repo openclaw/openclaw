@@ -22,7 +22,7 @@ type ParentStoreOptions = Omit<ManagedHandoffLeaseStoreOptions, "databasePath"> 
 export type HandoffWorkerCommand =
   | { kind: "prepare"; options: Omit<ParentStoreOptions, "onProcessIdentityWarning"> }
   | { kind: "assertCurrent" }
-  | { kind: "stageRuntime"; directory: string }
+  | { kind: "stageRuntime"; directory: string; windowsBreakaway?: boolean }
   | { [K in Method]: { kind: K; args: Parameters<Store[K]> } }[Method];
 export type HandoffWorkerResult =
   | { kind: "prepare"; value: ManagedUpdateLeaseDatabaseIdentity }
@@ -72,8 +72,8 @@ export async function prepareManagedHandoffParentStore(options: ParentStoreOptio
     return {
       databaseIdentity: prepared.value,
       close,
-      async stageRuntime(directory: string) {
-        const reply = await run({ kind: "stageRuntime", directory });
+      async stageRuntime(directory: string, options?: { windowsBreakaway?: boolean }) {
+        const reply = await run({ kind: "stageRuntime", directory, windowsBreakaway: options?.windowsBreakaway });
         if (reply.kind !== "stageRuntime") {
           throw new Error("Invalid handoff runtime staging reply");
         }

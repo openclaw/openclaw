@@ -539,6 +539,12 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
               ...processCapture.ownedPids,
             ]),
           );
+          const preparedEscape = await fetch(`http://127.0.0.1:${gatewayPort}/prepare-update-escape`, {
+            method: "POST",
+            signal: AbortSignal.timeout(WAIT_TIMEOUT_MS),
+          });
+          expect(preparedEscape.status).toBe(200);
+          expect(await preparedEscape.json()).toEqual({ ready: true });
           externalStop = {
             method,
             gatewayPid: externalRun.pid,
@@ -569,6 +575,15 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
             };
             throw error;
           }
+          const escapePath = path.join(rootDir, `update-escape-${externalRun.pid}.json`);
+          const escapeDeadline = Date.now() + WAIT_TIMEOUT_MS;
+          while (!(await fs.stat(escapePath).catch(() => undefined))) {
+            if (Date.now() >= escapeDeadline) throw new Error("Managed update died with its Scheduled Task");
+            await sleep();
+          }
+          const escaped = JSON.parse(await fs.readFile(escapePath, "utf8")) as { pid: number; parentPid: number; survived: boolean };
+          expect(escaped).toMatchObject({ parentPid: externalRun.pid, survived: true });
+          await waitForProcessExit(escaped.pid);
           await waitForLoopbackPortRelease(gatewayPort);
           await waitForRuntimeStatus(readRuntime, "stopped");
           const stoppedTask = readTaskPrincipal(taskName);
@@ -579,6 +594,7 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
             method,
             gatewayPid: externalRun.pid,
             ...externalProcesses,
+            escapedUpdate: escaped,
             pids: ownedPids,
             taskState: stoppedTask.taskState,
             lastTaskResult: stoppedTask.lastTaskResult,

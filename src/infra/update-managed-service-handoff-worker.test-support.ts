@@ -23,10 +23,10 @@ export const prepareManagedHandoffParentStoreForTest: typeof prepareManagedHando
     return {
       databaseIdentity,
       close: async () => {},
-      stageRuntime: async (directory) => {
+      stageRuntime: async (directory, options) => {
         const { stageManagedHandoffRuntime } =
           await import("./update-managed-service-handoff-runtime.js");
-        return stageManagedHandoffRuntime(directory);
+        return stageManagedHandoffRuntime(directory, options);
       },
       assertCurrent: async () => {
         await assertLegacyGatewayCustodySettled(

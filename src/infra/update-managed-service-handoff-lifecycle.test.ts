@@ -38,6 +38,7 @@ const MOCK_INSTALL_ROOT = path.join(os.tmpdir(), `openclaw-handoff-lifecycle-${p
 const {
   forceKillChildProcessTreeMock,
   spawnMock,
+  spawnWindowsProcessMock,
   tempDirs,
   runManagedServiceManagerBoundary: runBoundary,
 } = useManagedServiceHandoffLifecycleFixture();
@@ -778,20 +779,6 @@ describe("managed service update handoff", () => {
     }
   });
 
-  it("refuses a Windows Scheduled Task handoff before spawning the updater", async () => {
-    await expect(
-      startHandoff({
-        supervisor: "schtasks",
-        env: { OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Test Gateway" },
-        meta: { sessionKey },
-      }),
-    ).rejects.toMatchObject({
-      reason: "managed-service-handoff-failed",
-      message: expect.stringContaining("Nothing was changed"),
-    });
-    expect(spawnMock).not.toHaveBeenCalled();
-  });
-
   itUnix("refuses missing Node before parking the Gateway", async () => {
     const originalExecPath = process.execPath;
     const runtimePaths = await import("../daemon/runtime-paths.js");
@@ -816,6 +803,7 @@ describe("managed service update handoff", () => {
     { supervisors: ["systemd"], timeoutMs: undefined },
     { supervisors: ["systemd"], timeoutMs: 1_800_000 },
     { supervisors: ["launchd"], timeoutMs: 1_800_000 },
+    { supervisors: ["schtasks"], timeoutMs: 1_800_000 },
   ] as const)(
     "preserves launch metadata for $supervisors (timeout=$timeoutMs)",
     async ({ supervisors, timeoutMs }) => {
@@ -874,6 +862,18 @@ describe("managed service update handoff", () => {
 
         expect(result.status).toBe("started");
         const { command, args, options, paramsPath } = handoffArtifacts(-1, result.logPath);
+        expect(spawnWindowsProcessMock).toHaveBeenCalledTimes(supervisor === "schtasks" ? 1 : 0);
+        if (supervisor === "schtasks") {
+          expect(spawnWindowsProcessMock).toHaveBeenCalledWith(
+            nodeExec,
+            args,
+            expect.objectContaining({
+              detached: true,
+              breakawayFromJob: true,
+              stdio: ["pipe", "pipe", expect.anything()],
+            }),
+          );
+        }
         const helperParams = JSON.parse(await fs.readFile(paramsPath, "utf-8")) as {
           metaPath: string;
           serviceRecovery?: unknown;

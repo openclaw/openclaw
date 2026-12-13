@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
-import { formatCliCommand } from "../cli/command-format.js";
 import { formatInstallationTargetCommand } from "../cli/installation-target-format.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { UpdatePreMutationError } from "../cli/update-cli/shared.js";
@@ -59,12 +58,6 @@ export async function admitManagedHandoffSupervisor(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | undefined> {
-  if (supervisor === "schtasks") {
-    throw new UpdatePreMutationError(
-      "managed-service-handoff-failed",
-      `This Gateway runs as a Windows Scheduled Task, and updates started from the Gateway (Control UI, chat, or automatic updates) cannot finish there yet: stopping the task also ends the updater, which would leave the task disabled and the Gateway stopped. Nothing was changed. Update from a PowerShell or Command Prompt window that you opened yourself, not one started by the Gateway: ${formatCliCommand("openclaw update", env)}`,
-    );
-  }
   return supervisor === "systemd" ? admitSystemdUpdate(root, env) : undefined;
 }
 

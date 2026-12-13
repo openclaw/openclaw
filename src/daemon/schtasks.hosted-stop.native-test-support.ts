@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
 import { runGatewayLoop } from "../cli/gateway-cli/run-loop.js";
 import { runSystemAgentGatewayTask } from "../gateway/server-methods/system-agent-execution.js";
 import { createGatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
 import { setPreRestartDeferralCheck } from "../infra/restart.js";
+import { loadWindowsManagedHandoffSpawner, stageManagedHandoffNativeRuntime } from "../infra/update-managed-service-handoff-native.js";
 import { createSqliteAuditRecordStore } from "../infra/sqlite-audit-record-store.js";
 import { getCommandLaneSnapshot, getTotalQueueSize } from "../process/command-queue.js";
 import {
@@ -52,6 +55,13 @@ export async function runHostedStopNativeProbe(params: {
       const childExit = once(child, "exit");
       fs.writeFileSync(params.childPidPath, String(child.pid));
       const server = createServer((request, response) => {
+        if (request.method === "POST" && request.url === "/prepare-update-escape") {
+          void prepareUpdateEscape(path.dirname(params.activePidPath)).then(
+            () => response.end(JSON.stringify({ ready: true })),
+            () => response.writeHead(500).end(),
+          );
+          return;
+        }
         const action =
           request.url === "/approved-stop"
             ? "stop"
@@ -153,4 +163,41 @@ export async function runHostedStopNativeProbe(params: {
   });
   appendEvent("gateway-exit", { code });
   process.exitCode = code;
+}
+
+// Exercise the retained public spawner inside the real task's outer and inner Jobs.
+async function prepareUpdateEscape(root: string): Promise<void> {
+  const directory = path.join(root, `update-escape-${process.pid}`);
+  const ready = `${directory}.ready`;
+  const result = `${directory}.json`;
+  fs.mkdirSync(path.join(directory, "runtime"), { recursive: true });
+  stageManagedHandoffNativeRuntime(directory, { windowsBreakaway: true });
+  const spawnRetained = loadWindowsManagedHandoffSpawner(directory);
+  const child = spawnRetained(process.execPath, ["-e", `
+    const fs = require("node:fs");
+    const parentPid = ${process.pid};
+    const result = ${JSON.stringify(result)};
+    const ready = ${JSON.stringify(ready)};
+    fs.writeFileSync(ready, JSON.stringify({ pid: process.pid, parentPid }));
+    const deadline = Date.now() + 30000;
+    const timer = setInterval(() => {
+      try { process.kill(parentPid, 0); }
+      catch (error) {
+        if (error.code !== "ESRCH") throw error;
+        fs.writeFileSync(result, JSON.stringify({ pid: process.pid, parentPid, survived: true }));
+        clearInterval(timer);
+        return;
+      }
+      if (Date.now() >= deadline) process.exit(2);
+    }, 25);
+  `], { detached: true, stdio: "ignore", breakawayFromJob: true });
+  const failed = new Promise<never>((_, reject) => child.once("error", reject));
+  await Promise.race([failed, (async () => {
+    const deadline = Date.now() + 30000;
+    while (!fs.existsSync(ready)) {
+      if (Date.now() >= deadline) throw new Error("Native update escape did not become ready");
+      await delay(25);
+    }
+  })()]);
+  child.unref();
 }

@@ -48,7 +48,7 @@ async function run(command: HandoffWorkerCommand): Promise<HandoffWorkerResult> 
   }
   switch (command.kind) {
     case "stageRuntime":
-      return { kind: command.kind, value: stageManagedHandoffRuntime(command.directory) };
+      return { kind: command.kind, value: stageManagedHandoffRuntime(command.directory, { windowsBreakaway: command.windowsBreakaway }) };
     case "assertCurrent":
       await assertLegacyGatewayCustodySettled(
         installRoot,
