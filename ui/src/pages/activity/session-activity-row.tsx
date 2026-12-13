@@ -272,7 +272,7 @@ export function SessionLinkView(props: {
           </span>
         </span>
         <span class="session-row__end activity-feed__session-end">
-          <SessionStateSlot row={props.row} unread={unread()} idle={relativeTime()} />
+          <SessionStateSlot row={props.row} unread={unread()} idle={relativeTime()} showQueued />
         </span>
       </div>
       <div

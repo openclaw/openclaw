@@ -118,13 +118,18 @@ export function isViewerUnread(row: GatewaySessionRow, viewerProfileId: string |
   );
 }
 
-export function SessionStateSlot(props: { row: GatewaySessionRow; unread: boolean; idle: string }) {
+export function SessionStateSlot(props: {
+  row: GatewaySessionRow;
+  unread: boolean;
+  idle: string;
+  showQueued?: boolean;
+}) {
   const state = createMemo(() => {
     const row = props.row;
-    if (row.status === "queued") {
+    if (row.status === "queued" && props.showQueued) {
       return "queued" as const;
     }
-    if (isSessionRunStateActive(row)) {
+    if (row.status === "queued" || isSessionRunStateActive(row)) {
       return "running" as const;
     }
     if (row.status === "failed" || row.status === "timeout") {
