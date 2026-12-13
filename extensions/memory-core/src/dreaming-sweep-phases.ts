@@ -37,7 +37,11 @@ import {
   rehydratePromotionCandidate,
 } from "./short-term-promotion-rehydrate.js";
 import type { PromotionCandidate, ShortTermRecallEntry } from "./short-term-promotion-types.js";
-import { isContaminatedDreamingSnippet } from "./short-term-promotion-utils.js";
+import {
+  isContaminatedDreamingSnippet,
+  normalizeSnippet,
+  truncateShortTermSnippet,
+} from "./short-term-promotion-utils.js";
 import {
   recordDreamingPhaseSignals,
   recordRemConsideredPhaseSignals,
@@ -114,17 +118,32 @@ export function createDreamingSourceFiles({
       if (selected.length >= limit) {
         break;
       }
-      for (const file of resolveShortTermSourcePathCandidates(workspaceDir, entry.path)) {
+      for (const [index, file] of resolveShortTermSourcePathCandidates(
+        workspaceDir,
+        entry.path,
+      ).entries()) {
         const text = await readCached(file);
         if (text === undefined) {
           continue;
         }
-        if (!lineRangeOverlapsDreamingFence(text.split(/\r?\n/), entry.startLine, entry.endLine)) {
-          selected.push({
-            ...entry,
-            path: path.relative(workspaceDir, file).replaceAll(path.sep, "/"),
-          });
+        const lines = text.split(/\r?\n/);
+        if (lineRangeOverlapsDreamingFence(lines, entry.startLine, entry.endLine)) {
+          break;
         }
+        if (index > 0) {
+          const range = lines.slice(entry.startLine - 1, entry.endLine).join(" ");
+          if (
+            entry.endLine > lines.length ||
+            truncateShortTermSnippet(normalizeSnippet(range)) !== normalizeSnippet(entry.snippet)
+          ) {
+            continue;
+          }
+        }
+        selected.push(
+          index === 0
+            ? entry
+            : { ...entry, path: path.relative(workspaceDir, file).replaceAll(path.sep, "/") },
+        );
         break;
       }
     }
