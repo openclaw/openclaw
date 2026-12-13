@@ -50,10 +50,7 @@ export function resolveOpenAiCompatibleAgentError(
   if (isClientToolNameConflictError(error)) {
     return {
       status: 400,
-      error: {
-        message: `${error.message} Rename or omit the conflicting client function.`,
-        type: "invalid_request_error",
-      },
+      error: { message: "invalid tool configuration", type: "invalid_request_error" },
     };
   }
   if (isGatewayRunCancellation(error)) {
