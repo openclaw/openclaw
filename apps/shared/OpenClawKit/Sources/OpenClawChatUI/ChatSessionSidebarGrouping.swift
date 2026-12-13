@@ -177,7 +177,7 @@ extension ChatSessionSidebarModel {
     }
 
     /// Canonical grouping key, ordered by its displayed name and then its full identity.
-    public struct ProjectIdentity: Hashable, Comparable {
+    public struct ProjectIdentity: Hashable, Comparable, Sendable {
         public let path: String
 
         public var name: String {

@@ -22,7 +22,7 @@ enum SessionListGroup: String, CaseIterable, Hashable {
 }
 
 struct SessionListSection: Identifiable, Equatable {
-    enum ID: Hashable {
+    enum ID: Hashable, Sendable {
         case group(SessionListGroup)
         /// A user-made session group; its header keeps the existing rename and delete menu.
         case category(String)
