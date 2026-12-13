@@ -271,6 +271,9 @@ export function createChatSendWorkAdmission(params: {
   releaseCallerAuthority?: () => void;
   releaseGatewayRootContinuation?: () => void;
   logGateway: Pick<GatewayRequestContext["logGateway"], "warn">;
+  readCurrentSessionEntry?: () => Promise<
+    Pick<SessionEntry, "sessionId" | "lifecycleRevision" | "archivedAt"> | undefined
+  >;
   terminal?: {
     target: QualifiedSessionEntryAccessTarget;
     storePath: string;
@@ -425,6 +428,26 @@ export function createChatSendWorkAdmission(params: {
         throw new Error("Committed chat input session changed");
       }
     },
+    async resolveDeferredCommandInputSessionId(this: void): Promise<string | undefined> {
+      if (!terminal || !params.readCurrentSessionEntry) {
+        return undefined;
+      }
+      const admittedRevision = lifecycleRevision;
+      const expectedSessionId = getRpcSourceIdentity(terminal.sourceRef).sessionId?.trim();
+      if (!admittedRevision || !expectedSessionId) {
+        return undefined;
+      }
+      const current = await params.readCurrentSessionEntry();
+      if (
+        !current ||
+        current.archivedAt !== undefined ||
+        current.lifecycleRevision !== admittedRevision
+      ) {
+        return undefined;
+      }
+      const sessionId = current.sessionId?.trim();
+      return sessionId && sessionId !== expectedSessionId ? sessionId : undefined;
+    },
     recordFailureNotice(
       this: void,
       failure: Pick<
@@ -482,6 +505,7 @@ export function createChatSendWorkAdmission(params: {
       this: void,
       run: () => Promise<T>,
       onCommitted?: Parameters<typeof withSessionTranscriptSourcePublication>[1],
+      destinationSessionId?: string,
     ): Promise<T> {
       if (!terminal) {
         throw new Error("Chat input publication requires its original admission target");
@@ -490,7 +514,7 @@ export function createChatSendWorkAdmission(params: {
         withSessionTranscriptSourcePublication(
           {
             agentId: terminal.target.agentId,
-            sessionId: getRpcSourceIdentity(terminal.sourceRef).sessionId,
+            sessionId: destinationSessionId ?? getRpcSourceIdentity(terminal.sourceRef).sessionId,
             sessionKey: terminal.target.storeKey,
             storePath: terminal.target.storePath,
           },

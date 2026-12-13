@@ -116,7 +116,6 @@ function resolveTranscriptMirrorOwner(
   };
 }
 
-/** The committed input receipt owns the destination an admitted compaction may rotate. */
 function readDeferredCommandDestination(receipt: unknown):
   | {
       sessionId: string;
@@ -139,6 +138,16 @@ function readDeferredCommandDestination(receipt: unknown):
     ...(agentId ? { agentId } : {}),
     ...(sessionKey ? { sessionKey } : {}),
   };
+}
+
+async function persistDeferredCommandInput(
+  params: {
+    resolveDeferredCommandInputSessionId?: () => Promise<string | undefined>;
+  },
+  persist: GatewayChatUserTurnPersist,
+) {
+  const expectedSessionId = await params.resolveDeferredCommandInputSessionId?.();
+  return persist(expectedSessionId ? { expectedSessionId } : undefined);
 }
 
 function buildChatSendBtwSideResult(deliveredReplies: readonly DeliveredChatSendReply[]) {
@@ -170,6 +179,7 @@ export async function finalizeChatSendDispatchedReplies(
     requesterConnId?: string;
     retainDeferredCommandPersistence?: () => () => void;
     assertDeferredCommandDestination?: () => void;
+    resolveDeferredCommandInputSessionId?: () => Promise<string | undefined>;
   },
 ): Promise<ReplyPayload | undefined> {
   const {
@@ -380,15 +390,14 @@ export async function finalizeChatSendDispatchedReplies(
               agentId: transcriptAgentId,
               storePath: latestStorePath,
               config: cfg,
-              persistDeferredInput: () => persistUserTurnTranscript(),
+              persistDeferredInput: () =>
+                persistDeferredCommandInput(params, persistUserTurnTranscript),
               onDeferredSettled: releaseDeferredPersistence,
             },
             async (receipt) => {
               if (!shouldAppendAssistantTranscript) {
                 return;
               }
-              // An admitted compaction can commit the input to a successor transcript ID;
-              // the acknowledgement follows the committed destination, not the pre-wait one.
               const committed = readDeferredCommandDestination(receipt);
               const appended = await appendInjectedAssistantMessageToTranscript({
                 sessionKey: committed?.sessionKey ?? transcriptSessionKey,

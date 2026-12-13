@@ -10,6 +10,7 @@ import {
 import { getMediaDir } from "../../media/store.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import * as managedImageAttachments from "../managed-image-attachments.js";
@@ -82,6 +83,7 @@ async function finalizeCommand(
   overrides: {
     retainDeferredCommandPersistence?: () => () => void;
     assertDeferredCommandDestination?: () => void;
+    resolveDeferredCommandInputSessionId?: () => Promise<string | undefined>;
     clientRunId?: string;
   } = {},
 ) {
@@ -544,39 +546,27 @@ it("keeps the deferred acknowledgement across an admitted compaction successor",
   await withActiveFixture(async (fixture, activeRun) => {
     const before = await readMessages(fixture);
     const successorSessionId = "compacted-successor-session";
-    const persistUserTurnTranscript = vi.fn(async () => {
-      await appendTranscriptMessage(
-        {
-          agentId: fixture.scope.agentId,
-          sessionKey: fixture.scope.sessionKey,
-          sessionId: successorSessionId,
-          storePath: fixture.scope.storePath,
-        },
-        { message: { role: "user", content: "/think ultra", timestamp: Date.now() } },
-      );
-      const receipt = await persistedCommandInput(fixture, "/think ultra");
-      return {
-        ...receipt,
-        admission: { ...receipt.admission, sessionId: successorSessionId },
-      };
-    });
-    // The real admission follows the admitted compaction; only an unrelated reset refuses.
-    const assertDeferredCommandDestination = vi.fn(() => {
-      const current = loadSessionEntryReadOnly({
+    const recorder = createUserTurnTranscriptRecorder({
+      input: {
+        text: "/think ultra",
+        timestamp: Date.now(),
+        idempotencyKey: "compaction-successor-command-input",
+      },
+      target: {
         agentId: fixture.scope.agentId,
-        storePath: fixture.scope.storePath,
+        sessionId: fixture.scope.sessionId,
         sessionKey: fixture.scope.sessionKey,
-      });
-      if (current?.sessionId !== successorSessionId) {
-        throw new Error("Committed chat input session changed");
-      }
+        storePath: fixture.scope.storePath,
+        config: fixture.context.getRuntimeConfig(),
+      },
     });
+    const resolveDeferredCommandInputSessionId = vi.fn(async () => successorSessionId);
     await finalizeCommand(
       fixture,
       setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
       "/think ultra",
-      persistUserTurnTranscript,
-      { assertDeferredCommandDestination },
+      (options) => recorder.persistFallback(options),
+      { resolveDeferredCommandInputSessionId },
     );
     await expectTranscriptUntouchedWhileActive(fixture, before);
     await upsertSessionEntry({
@@ -600,7 +590,7 @@ it("keeps the deferred acknowledgement across an admitted compaction successor",
       { timeout: 20_000 },
     );
     expect(await readMessages(fixture)).toEqual(before);
-    expect(assertDeferredCommandDestination).toHaveBeenCalled();
+    expect(resolveDeferredCommandInputSessionId).toHaveBeenCalled();
   });
 });
 
