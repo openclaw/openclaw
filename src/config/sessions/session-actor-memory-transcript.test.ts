@@ -537,8 +537,45 @@ describe("memory actor transcript", () => {
     });
   });
 
-  it("keeps a duplicate ACP repost out of incognito unread activity", async () => {
-    const { write } = await fixture();
+  it.each([
+    {
+      label: "keeps a duplicate ACP repost out of incognito unread activity",
+      boundary: "none",
+      duplicate: true,
+      advances: false,
+    },
+    {
+      label: "counts a distinct ACP repost as incognito unread activity",
+      boundary: "none",
+      duplicate: false,
+      advances: true,
+    },
+    {
+      label: "keeps a duplicate out of activity after a non-display transcript event",
+      boundary: "bookkeeping",
+      duplicate: true,
+      advances: false,
+    },
+    {
+      label: "counts a distinct repost after a non-display transcript event as activity",
+      boundary: "bookkeeping",
+      duplicate: false,
+      advances: true,
+    },
+    {
+      label: "counts a duplicate ACP repost after a displayed compaction as activity",
+      boundary: "compaction",
+      duplicate: true,
+      advances: true,
+    },
+    {
+      label: "counts a distinct ACP repost after a displayed compaction as activity",
+      boundary: "compaction",
+      duplicate: false,
+      advances: true,
+    },
+  ] as const)("$label", async ({ boundary, duplicate, advances }) => {
+    const { metadata, write } = await fixture();
     const reply = "Report received";
     const post = async (text: string, eventId: string, now: number) => {
       const accepted = await write(
@@ -568,9 +605,40 @@ describe("memory actor transcript", () => {
       eventId: "acp-reply",
       now: 2,
     });
-    expect((await post(reply, "acp-duplicate", 3)).lastActivityAt).toBeUndefined();
-    expect((await post("Report received again", "acp-distinct", 4)).lastActivityAt).toBeGreaterThan(
-      0,
-    );
+    if (boundary === "bookkeeping") {
+      committed(
+        await metadata("bookkeeping", {
+          event: JSON.stringify({
+            type: "model_change",
+            id: "acp-bookkeeping",
+            parentId: "acp-reply",
+            timestamp: new Date(3).toISOString(),
+            provider: "synthetic",
+            modelId: "synthetic-model",
+          }),
+        }),
+      );
+    }
+    if (boundary === "compaction") {
+      committed(
+        await metadata("compaction", {
+          event: JSON.stringify({
+            type: "compaction",
+            id: "acp-compaction",
+            parentId: "acp-reply",
+            timestamp: new Date(3).toISOString(),
+            summary: "Compacted earlier turns.",
+            firstKeptEntryId: "acp-reply",
+            tokensBefore: 1200,
+          }),
+        }),
+      );
+    }
+    const entry = await post(duplicate ? reply : "Report received again", "acp-repost", 4);
+    if (advances) {
+      expect(entry.lastActivityAt).toBeGreaterThan(0);
+    } else {
+      expect(entry.lastActivityAt).toBeUndefined();
+    }
   });
 });

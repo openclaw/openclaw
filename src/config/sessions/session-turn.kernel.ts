@@ -18,7 +18,7 @@ import {
 } from "./session-accessor.sqlite-entry-store.js";
 import {
   findAssistantTranscriptEventInDatabase,
-  findLatestTranscriptMessageEventInDatabase,
+  findLatestTranscriptHistoryEventInDatabase,
   readTranscriptEventMessage,
 } from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
@@ -132,7 +132,7 @@ export function createSessionTranscriptTurnKernel(
           options.touchSessionEntry === true &&
           messages.some((append) => asOptionalRecord(append.message)?.role === "assistant")
             ? readTranscriptEventMessage(
-                findLatestTranscriptMessageEventInDatabase(transactionDb, resolved.sessionId)
+                findLatestTranscriptHistoryEventInDatabase(transactionDb, resolved.sessionId)
                   ?.event,
               )
             : undefined;

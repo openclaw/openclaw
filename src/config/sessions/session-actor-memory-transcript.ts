@@ -22,6 +22,7 @@ import { createSessionActorMemoryPending } from "./session-actor-memory-pending.
 import type { SessionActorMemoryState } from "./session-actor-memory-state.js";
 import type { SessionActorPhaseBackend } from "./session-actor-phase.js";
 import { isReadableSessionMessage } from "./session-entry-codec.js";
+import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js";
 import type {
   InitialSessionEntryCommit,
   SessionMetadataOperations,
@@ -320,7 +321,9 @@ export function createSessionActorMemoryTranscript(options: {
         tree().leafId,
       ).findLast(
         ({ entry: event }) =>
-          isRecord(event) && event.type === "message" && isRecord(event.message),
+          isRecord(event) &&
+          ((event.type === "message" && isRecord(event.message)) ||
+            isVisibleHistoryNonMessageEvent(event)),
       )?.entry;
       const previousTranscriptMessage =
         isRecord(previousTranscriptMessageEvent) && isRecord(previousTranscriptMessageEvent.message)

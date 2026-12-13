@@ -219,28 +219,44 @@ it.each([
 it.each([
   {
     label: "keeps an ACP delivery duplicate out of unread activity",
+    boundary: "none",
     duplicate: true,
-    bookkeeping: false,
+    advances: false,
   },
   {
     label: "counts a distinct post after an ACP delivery as unread activity",
+    boundary: "none",
     duplicate: false,
-    bookkeeping: false,
+    advances: true,
   },
   {
     label: "keeps a duplicate out of unread activity after an ACP bookkeeping entry",
+    boundary: "bookkeeping",
     duplicate: true,
-    bookkeeping: true,
+    advances: false,
   },
   {
     label: "counts a distinct post after an ACP bookkeeping entry as unread activity",
+    boundary: "bookkeeping",
     duplicate: false,
-    bookkeeping: true,
+    advances: true,
   },
-])("$label", ({ duplicate, bookkeeping }, test) =>
+  {
+    label: "counts a duplicate ACP post after a displayed compaction as unread activity",
+    boundary: "compaction",
+    duplicate: true,
+    advances: true,
+  },
+  {
+    label: "counts a distinct ACP post after a displayed compaction as unread activity",
+    boundary: "compaction",
+    duplicate: false,
+    advances: true,
+  },
+])("$label", ({ boundary, duplicate, advances }, test) =>
   withOpenClawTestState(
     {
-      label: `chat-inject-acp-${duplicate ? "duplicate" : "distinct"}${bookkeeping ? "-bookkeeping" : ""}`,
+      label: `chat-inject-acp-${duplicate ? "duplicate" : "distinct"}-${boundary}`,
       scenario: "minimal",
     },
     async (state) => {
@@ -259,6 +275,7 @@ it.each([
       });
       const reply = "Report received";
       await appendTranscriptMessage(fixture, {
+        eventId: "acp-reply",
         message: {
           role: "assistant",
           provider: "openclaw",
@@ -267,13 +284,26 @@ it.each([
           timestamp: settled,
         },
       });
-      if (bookkeeping) {
+      if (boundary === "bookkeeping") {
         expect(
           await appendTranscriptEvent(fixture, {
             type: "future-metadata",
             id: "acp-bookkeeping",
             parentId: null,
             future: "bookkeeping",
+          }),
+        ).toBe(true);
+      }
+      if (boundary === "compaction") {
+        expect(
+          await appendTranscriptEvent(fixture, {
+            type: "compaction",
+            id: "acp-compaction",
+            parentId: "acp-reply",
+            timestamp: new Date(settled + 1).toISOString(),
+            summary: "Compacted earlier turns.",
+            firstKeptEntryId: "acp-reply",
+            tokensBefore: 1200,
           }),
         ).toBe(true);
       }
@@ -294,10 +324,10 @@ it.each([
         readConsistency: "latest",
       });
       expect(entry?.updatedAt).toBeGreaterThan(settled);
-      if (duplicate) {
-        expect(entry?.lastActivityAt).toBe(settled);
-      } else {
+      if (advances) {
         expect(entry?.lastActivityAt).toBeGreaterThan(settled);
+      } else {
+        expect(entry?.lastActivityAt).toBe(settled);
       }
     },
   ),

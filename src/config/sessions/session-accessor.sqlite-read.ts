@@ -57,6 +57,7 @@ import type {
   SessionTranscriptMatchDiagnostics,
   SessionTranscriptReadSnapshot,
 } from "./session-history-read.types.js";
+import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { SessionTranscriptStorageUnavailableError } from "./session-transcript-projection-error.js";
@@ -590,15 +591,17 @@ export function findAssistantTranscriptEventInDatabase(
   return findTranscriptEventInDatabase(database, sessionId, matches, matches, { afterSeq });
 }
 
-export function findLatestTranscriptMessageEventInDatabase(
+export function findLatestTranscriptHistoryEventInDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
 ): { event: TranscriptEvent } | undefined {
-  return findTranscriptEventInDatabase(
-    database,
-    sessionId,
-    (event) => readTranscriptEventMessage(event) !== undefined,
-  );
+  return findTranscriptEventInDatabase(database, sessionId, (event) => {
+    const record = asOptionalRecord(event);
+    return (
+      readTranscriptEventMessage(event) !== undefined ||
+      (record !== undefined && isVisibleHistoryNonMessageEvent(record))
+    );
+  });
 }
 
 export function readTranscriptEventMessage(
