@@ -512,14 +512,18 @@ it("never updates an automation changed to another payload kind", async () => {
   ).toBe(false);
 });
 
-it("tries a failed update once per automation revision", async () => {
+function earlierAutomation() {
   const earlier = {
     ...reviewJob,
     sessionKey: "s-review",
     sessionTarget: "session:s-review",
     payload: { kind: "agentTurn", message: earlierReview() },
   };
-  const { render, calls, request, ui } = fixture({ sessions: reviewSession, jobs: [earlier] });
+  return fixture({ sessions: reviewSession, jobs: [earlier] });
+}
+
+it("tries a failed update once per automation revision", async () => {
+  const { render, calls, request, ui } = earlierAutomation();
   const answer = request.getMockImplementation()!;
   request.mockImplementation(async (method, params) => {
     if (method === "cron.update") {
@@ -537,13 +541,7 @@ it("tries a failed update once per automation revision", async () => {
 });
 
 it("updates an administrator's earlier automation in place", async () => {
-  const earlier = {
-    ...reviewJob,
-    sessionKey: "s-review",
-    sessionTarget: "session:s-review",
-    payload: { kind: "agentTurn", message: earlierReview() },
-  };
-  const { render, calls } = fixture({ sessions: reviewSession, jobs: [earlier] });
+  const { render, calls } = earlierAutomation();
   await render();
   expect(calls.filter(([method]) => method === "cron.update")).toEqual([
     [
@@ -1185,73 +1183,124 @@ it("changes a scribe's schedule on its automation", async () => {
   expect(ui.announce).toHaveBeenCalledWith("Knowledge Consolidation: schedule changed.");
 });
 
-const conversationsSession = {
-  "Scribe · Learn from conversations": {
-    key: "s-conversations",
-    displayName: "Scribe · Learn from conversations",
-  },
-};
 const conversationsRun = (scope: "active" | "all") =>
   runPrompt(
     scribeSetup("conversations", "ongoing", { ...defaultOptions("conversations"), scope }, "UTC"),
   );
-const conversationsJob = (message: string) => ({
-  ...reviewJob,
-  id: "job-conversations",
-  declarationKey: "knowledge:scribe:conversations",
-  sessionTarget: "current",
-  sessionKey: "s-conversations",
+const conversations = {
+  id: "conversations",
+  label: "conversations",
   schedule: { kind: "cron", expr: "0 4 * * *", tz: "America/Los_Angeles" },
-  payload: { kind: "agentTurn", message },
-});
-const settingsUpdate = (message: string) => [
-  "cron.update",
-  {
-    id: "job-conversations",
-    patch: {
-      name: "Knowledge scribe · Learn from conversations",
-      sessionKey: "s-conversations",
-      sessionTarget: "current",
-      enabled: true,
-      schedule: { kind: "cron", expr: "0 4 * * *", tz: "America/Los_Angeles" },
-      payload: { kind: "agentTurn", message },
-    },
-    expectedConfigRevision: "rev-7",
-  },
-];
+} as const;
 
-it("changes a scribe's settings on its automation, read from its run message", async () => {
-  const { render, ui, calls, page } = fixture({
-    sessions: conversationsSession,
-    jobs: [conversationsJob(conversationsRun("active"))],
+function settingsFixture(
+  {
+    id,
+    label,
+    schedule,
+  }: { id: string; label: string; schedule: { kind: string; expr: string; tz: string } },
+  message: string,
+  extra = {},
+) {
+  const displayName = `Scribe · Learn from ${label}`;
+  const sessionKey = `s-${id}`;
+  const job = {
+    ...reviewJob,
+    id: `job-${id}`,
+    declarationKey: `knowledge:scribe:${id}`,
+    sessionTarget: "current",
+    sessionKey,
+    schedule: { ...schedule },
+    payload: { kind: "agentTurn", message },
+    ...extra,
+  };
+  const host = fixture({
+    sessions: { [displayName]: { key: sessionKey, displayName } },
+    jobs: [job],
   });
-  ui.s.scribe = "conversations";
+  host.ui.s.scribe = id;
+  const update = (next: string) => [
+    "cron.update",
+    {
+      id: `job-${id}`,
+      patch: {
+        name: `Knowledge scribe · Learn from ${label}`,
+        sessionKey,
+        sessionTarget: "current",
+        enabled: true,
+        schedule: { ...schedule },
+        payload: { kind: "agentTurn", message: next },
+      },
+      expectedConfigRevision: "rev-7",
+    },
+  ];
+  return { ...host, update };
+}
+
+const mailRun = (sent: boolean) =>
+  runPrompt(scribeSetup("mail", "ongoing", { ...defaultOptions("mail"), sent }, "UTC"));
+const notionRun = (coverage: "edited" | "created") =>
+  runPrompt(scribeSetup("notion", "ongoing", { ...defaultOptions("notion"), coverage }, "UTC"));
+
+it.each([
+  {
+    ...conversations,
+    before: conversationsRun("active"),
+    after: conversationsRun("all"),
+    summary: "Active conversations",
+    checked: "scribe-which-active",
+    change: "scribe-which-all",
+  },
+  {
+    id: "mail",
+    label: "Mail",
+    schedule: { kind: "cron", expr: "0 8,12,16 * * 1-5", tz: "UTC" },
+    before: mailRun(true),
+    after: mailRun(false),
+    summary: "Mail you received and sent",
+    checked: "scribe-mail-sent",
+    change: "scribe-mail-sent",
+  },
+  {
+    id: "notion",
+    label: "Notion",
+    schedule: { kind: "cron", expr: "0 6 * * *", tz: "UTC" },
+    before: notionRun("edited"),
+    after: notionRun("created"),
+    summary: "Pages you edited (Business or Enterprise plan)",
+    checked: "scribe-notion-edited",
+    change: "scribe-notion-created",
+  },
+] as const)("changes $id settings on the existing automation", async (scenario) => {
+  const { id, before, after, summary, checked, change } = scenario;
+  const { render, ui, calls, page, update } = settingsFixture(scenario, before);
   const view = await render();
-  expect(view.textContent).toContain("SettingsActive conversationsChange…");
+  expect(view.textContent).toContain(`Settings${summary}Change…`);
   view.querySelector<HTMLButtonElement>('button[aria-label="Change settings"]')!.click();
   const dialog = page.querySelector("dialog")!;
   const save = buttonNamed(dialog, "Save settings");
-  expect(dialog.querySelector<HTMLInputElement>("input:checked")?.id).toBe("scribe-which-active");
+  expect(dialog.querySelector<HTMLInputElement>("input:checked")?.id).toBe(checked);
+  const choice = dialog.querySelector<HTMLInputElement>(`#${change}`)!;
+  if (id === "notion") {
+    expect(choice.checked).toBe(false);
+  }
   expect(save.disabled).toBe(true);
-  dialog.querySelector<HTMLInputElement>("#scribe-which-all")!.click();
+  choice.click();
   expect(save.disabled).toBe(false);
   save.click();
   await vi.waitFor(() => expect(dialog.open).toBe(false));
-  expect(
-    calls.filter(
-      ([method]) => method.startsWith("cron.") && method !== "cron.list" && method !== "cron.runs",
-    ),
-  ).toEqual([settingsUpdate(conversationsRun("all"))]);
-  expect(ui.announce).toHaveBeenCalledWith("Learn from conversations: settings changed.");
+  const writes = calls.filter(
+    ([method]) => method.startsWith("cron.") && method !== "cron.list" && method !== "cron.runs",
+  );
+  expect(writes).toEqual([update(after)]);
+  if (id === "conversations") {
+    expect(ui.announce).toHaveBeenCalledWith("Learn from conversations: settings changed.");
+  }
 });
 
 it("offers a reset instead of settings for a run message edited by hand", async () => {
   const edited = `${conversationsRun("all")}\nSkip work chats.`;
-  const { render, ui, calls, page } = fixture({
-    sessions: conversationsSession,
-    jobs: [conversationsJob(edited)],
-  });
-  ui.s.scribe = "conversations";
+  const { render, calls, page, update } = settingsFixture(conversations, edited);
   const view = await render();
   expect(view.textContent).toContain("Run message edited by hand, so its settings can't be read");
   expect(view.querySelector('button[aria-label="Change settings"]')).toBeNull();
@@ -1261,18 +1310,14 @@ it("offers a reset instead of settings for a run message edited by hand", async 
   buttonNamed(dialog, "Reset").click();
   await vi.waitFor(() => expect(dialog.open).toBe(false));
   expect(calls.filter(([method]) => method === "cron.update")).toEqual([
-    settingsUpdate(conversationsRun("active")),
+    update(conversationsRun("active")),
   ]);
 });
 
 it("asks for the upgrade before changing a turn-created scribe's settings", async () => {
-  const { render, ui, calls } = fixture({
-    sessions: conversationsSession,
-    jobs: [
-      { ...conversationsJob(conversationsRun("active")), scheduledToolPolicy: { mode: "account" } },
-    ],
+  const { render, calls } = settingsFixture(conversations, conversationsRun("active"), {
+    scheduledToolPolicy: { mode: "account" },
   });
-  ui.s.scribe = "conversations";
   const view = await render();
   expect(view.textContent).toContain("SettingsUpgrade the automation to change its settings here");
   expect(view.querySelector('button[aria-label="Change settings"]')).toBeNull();
