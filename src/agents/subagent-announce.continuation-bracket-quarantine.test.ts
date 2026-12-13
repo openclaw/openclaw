@@ -2438,6 +2438,92 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       expect(blockedOutcome).toBe("election_unresolved");
       expect(blockedUnresolved).toBe(1);
       expect(coordinatorTracker.callsByRunId.get(blockedRun.runId) ?? 0).toBe(0);
+
+      // (d) a THROWN transcript read on an unmarked run must set authoritativeSourceUnavailable
+      //     and return "election_unresolved" (never "undelivered" so suppressed cleanup cannot pick not_required).
+      const throwRun = await spawnRun();
+      const throwEndedAt = await markRunEnd();
+      const throwEntry = getSubagentRunByRunId(throwRun.runId)!;
+      subagentRuns.set(throwRun.runId, {
+        ...throwEntry,
+        execution: {
+          ...throwEntry.execution,
+          status: "terminal",
+          endedAt: throwEndedAt,
+          outcome: { status: "ok" },
+        },
+        completion: {
+          required: true,
+          resultText: preview4096,
+          terminalReply: { disposition: "visible", text: preview4096 },
+        },
+      });
+      multipartTranscript.byRunId.set(throwRun.runId, {
+        text: preview4096,
+        throwOnce: true,
+      });
+      let throwUnresolved = 0;
+      const throwOutcome = await runSubagentAnnounceFlow({
+        childSessionKey: throwRun.childSessionKey,
+        childAgentId: throwRun.childAgentId,
+        childRunId: throwRun.runId,
+        requesterSessionKey: rootRequester.sessionKey,
+        requesterAgentId: rootRequester.agentId,
+        requesterDisplayKey: "root",
+        task: throwRun.task,
+        timeoutMs: 30_000,
+        cleanup: "keep",
+        endedAt: throwEndedAt,
+        outcome: { status: "ok" },
+        suppressRequesterPost: true,
+        terminalReply: { disposition: "visible", text: preview4096 },
+        onContinuationElectionUnresolved: () => {
+          throwUnresolved += 1;
+        },
+      });
+      expect(throwOutcome).toBe("election_unresolved");
+      expect(throwUnresolved).toBe(1);
+      expect(coordinatorTracker.callsByRunId.get(throwRun.runId) ?? 0).toBe(0);
+
+      // (e) an "ok" legacy row with resultText but NO terminalReply must read the raw record or
+      //     treat as unavailable — never forward its preview to the coordinator.
+      const legacyNoTerminalRun = await spawnRun();
+      const legacyNoTerminalEndedAt = await markRunEnd();
+      const legacyNoTerminalEntry = getSubagentRunByRunId(legacyNoTerminalRun.runId)!;
+      subagentRuns.set(legacyNoTerminalRun.runId, {
+        ...legacyNoTerminalEntry,
+        execution: {
+          ...legacyNoTerminalEntry.execution,
+          status: "terminal",
+          endedAt: legacyNoTerminalEndedAt,
+          outcome: { status: "ok" },
+        },
+        completion: {
+          required: true,
+          resultText: "Legacy preview [[CONTINUE_DELEGATE: QR-LEGACY-NO-TERMINAL]]",
+        },
+      });
+      let legacyNoTerminalUnresolved = 0;
+      const legacyNoTerminalOutcome = await runSubagentAnnounceFlow({
+        childSessionKey: legacyNoTerminalRun.childSessionKey,
+        childAgentId: legacyNoTerminalRun.childAgentId,
+        childRunId: legacyNoTerminalRun.runId,
+        requesterSessionKey: rootRequester.sessionKey,
+        requesterAgentId: rootRequester.agentId,
+        requesterDisplayKey: "root",
+        task: legacyNoTerminalRun.task,
+        timeoutMs: 30_000,
+        cleanup: "keep",
+        endedAt: legacyNoTerminalEndedAt,
+        outcome: { status: "ok" },
+        roundOneReply: "Legacy preview [[CONTINUE_DELEGATE: QR-LEGACY-NO-TERMINAL]]",
+        onContinuationElectionUnresolved: () => {
+          legacyNoTerminalUnresolved += 1;
+        },
+      });
+      expect(legacyNoTerminalOutcome).toBe("election_unresolved");
+      expect(legacyNoTerminalUnresolved).toBe(1);
+      expect(coordinatorTracker.callsByRunId.get(legacyNoTerminalRun.runId) ?? 0).toBe(0);
     },
   );
 
@@ -2608,7 +2694,8 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       expect(getSubagentRunByRunId(parentRun.runId)).toBeDefined();
       expect(getSubagentRunByRunId(parentRun.runId)?.continuationElectionPending).toBe(true);
 
-      // Case B: recorded "present" run when continuation is disabled between attempts must NOT wake/retire.
+      // Case B: UNMARKED, UNKNOWN run (no stored "present", no pending marker) when continuation is
+      // disabled AFTER completion and BEFORE resume must still read raw parts and NOT wake/retire.
       const disabledParent = await spawnRun();
       const disabledChild = await spawnRun({
         requester: {
@@ -2625,13 +2712,13 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       );
       await settle(200);
       await writeRealRunTranscript(disabledParent, disabledEndedAt, [
-        "Done. [[CONTINUE_DELEGATE: QR-WAKE-DISABLED]]",
+        "Done. [[CONTINUE_DELEGATE: QR-WAKE-DISABLED-UNKNOWN]]",
       ]);
       const disabledEntry = getSubagentRunByRunId(disabledParent.runId)!;
       subagentRuns.set(disabledParent.runId, {
         ...disabledEntry,
         wakeOnDescendantSettle: true,
-        continuationBracketPresence: "present",
+        continuationBracketPresence: undefined,
         continuationElectionPending: undefined,
         execution: {
           ...disabledEntry.execution,
