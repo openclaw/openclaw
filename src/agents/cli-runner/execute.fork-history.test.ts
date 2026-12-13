@@ -176,7 +176,7 @@ it.for([1, 2])(
       };
       return SessionManager.appendMessageToTranscriptAsync(parent, message);
     };
-    const opener = await append("Original screenshots", images.slice(0, split));
+    const opener = await append(openingRequest, images.slice(0, split));
     const maxHistoryChars = 64_000;
     await append(
       "Use these instead".padEnd(maxHistoryChars, "x") + "Final correction",
@@ -222,9 +222,10 @@ it.for([1, 2])(
       assert(quoted);
       const captions: { content: string }[] = JSON.parse(quoted);
       const correction = retry ? "Final correction" : "Use these instead";
-      expect(captions[0]?.content, "original caption after screenshot grouping").toBe(
-        "Original screenshots",
+      expect(captions[0]?.content, "opening screenshot description").toEqual(
+        retry ? expect.stringContaining("Inspect the table.") : openingRequest,
       );
+      expect(captions[0]?.content).toContain(directive);
       expect(captions).toMatchObject([
         { images: split === 2 ? [1, 2] : [1] },
         { content: expect.stringContaining(correction), images: split === 2 ? [3] : [2, 3] },
@@ -237,7 +238,8 @@ it.for([1, 2])(
         request.promptContext?.prependContext,
         request.promptContext?.appendContext,
       ].join("\n");
-      expect(input.split("Original screenshots")).toHaveLength(2);
+      expect(input.split("Inspect the table.")).toHaveLength(2);
+      expect(input.split(directive)).toHaveLength(2);
       expect(input.split(correction)).toHaveLength(2);
       expect(request.promptContext?.appendContext).toContain(
         `Attached screenshots in order: ${order}. Other numbered screenshots are unavailable.`,

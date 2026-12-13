@@ -552,13 +552,23 @@ function renderFreshForkImages(
   maxChars = MAX_CLI_SESSION_RESEED_HISTORY_CHARS,
   keepTail = false,
 ) {
+  const marker = "…[truncated]";
+  const fitCaption = (text: string, limit: number) => {
+    if (text.length <= limit) {
+      return text;
+    }
+    if (!keepTail) {
+      return truncateWithMarker(text, limit, { marker, reserve: 14, trimEnd: true });
+    }
+    const available = limit - marker.length;
+    const tail = Math.floor(available / 2);
+    return truncateUtf16Safe(text, available - tail) + marker + sliceUtf16Safe(text, -tail);
+  };
   const captions = messages.map(({ role, content, reference, images }) => ({
     role,
     reference,
     images,
-    content: neutralizeMarkdownFences(
-      keepTail ? sliceUtf16Safe(content, -maxChars - 1) : content.slice(0, maxChars + 1),
-    ),
+    content: neutralizeMarkdownFences(fitCaption(content, maxChars)),
   }));
   const perCaption = Math.min(
     MAX_CONTEXT_JSON_STRING_CHARS,
@@ -569,14 +579,8 @@ function renderFreshForkImages(
     0,
   );
   let extra = maxChars - reserved;
-  const marker = "…[truncated]";
   for (const caption of keepTail ? captions.toReversed() : captions) {
-    const limit = perCaption + extra;
-    if (caption.content.length > limit) {
-      caption.content = keepTail
-        ? marker + sliceUtf16Safe(caption.content, -(limit - marker.length))
-        : truncateWithMarker(caption.content, limit, { marker, reserve: 14, trimEnd: true });
-    }
+    caption.content = fitCaption(caption.content, perCaption + extra);
     extra -= Math.max(0, caption.content.length - perCaption);
   }
   return [label, "```json", JSON.stringify(captions), "```"].join("\n");
