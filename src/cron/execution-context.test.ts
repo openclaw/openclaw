@@ -158,6 +158,11 @@ describe("buildScheduledExecutionContext principals", () => {
     expect(context.authority.basis).toBe("operator-source");
   });
 
+  it("keeps the restored requester scope when the automation has no parent", () => {
+    const context = ready(job(), facts({ restoredOperatorOwner: false }));
+    expect(context.authority).toMatchObject({ owner: false, basis: "operator-source" });
+  });
+
   it("fails an occurrence whose stored operator source does not decode", () => {
     const stored = parentLinked({
       operatorSource: { executionRevision: "x", source: { version: 2 } } as never,
@@ -168,7 +173,7 @@ describe("buildScheduledExecutionContext principals", () => {
     });
   });
 
-  it("keeps account-mode jobs without an incarnation on their legacy decisions", () => {
+  it("keeps a recorded requester without an incarnation on requester-scoped decisions", () => {
     const stored = job({
       owner: { agentId: "main", sessionKey: PARENT_KEY, accountId: "default" },
       scheduledToolPolicy: ACCOUNT_POLICY,
@@ -181,8 +186,8 @@ describe("buildScheduledExecutionContext principals", () => {
     });
     expect(context.placement).toBe("detached");
     expect(context.authority).toEqual({
-      owner: true,
-      basis: "legacy",
+      owner: false,
+      basis: "none",
       admissionSource: "requester-schedule",
     });
     expect(context.toolPolicy.automations).toEqual({ scope: "self", jobId: "job-1" });
@@ -231,12 +236,12 @@ describe("buildScheduledExecutionContext principals", () => {
       workspace: { source: "run-session" },
       sandbox: { required: false, basis: [] },
     });
-    // A recorded requester's check for this occurrence decides the memory owner bit only.
+    // A recorded requester's check for this occurrence decides both execution and memory owner bits.
     const checked = ready(
       job({ owner: KEY_OWNER, createdActor: PROFILE_ACTOR }),
       facts({ parentRow: LIVE_ROW, requesterCheck: { owner: false } }),
     );
-    expect(checked.authority).toMatchObject({ owner: true, basis: "legacy" });
+    expect(checked.authority).toMatchObject({ owner: false, basis: "none" });
     expect(checked.resources.memory).toMatchObject({ source: "parent", owner: false });
   });
 

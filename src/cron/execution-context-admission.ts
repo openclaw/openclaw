@@ -323,7 +323,6 @@ export async function admitScheduledOccurrence(
   let permissionCeiling: ScheduledOccurrence["permissionCeiling"];
   let parentRow: ScheduledAdmissionFacts["parentRow"];
   let requesterOwner: RequesterOwnerCheck | undefined;
-  let keyOnlyMemoryOwner: boolean | undefined;
   let generation: TranscriptLease | undefined;
   let pause: CronParentUnavailable | undefined;
   let childParent: ScheduledOccurrence["childParent"];
@@ -339,9 +338,9 @@ export async function admitScheduledOccurrence(
           readCronOperatorSnapshot(job)?.openclawIdPrincipal,
         )) ?? "none";
     }
-    if (params.trigger === "cron" && hasTransferredCronOwner(job) && !job.operatorSource) {
+    if (params.trigger === "cron" && !job.operatorSource) {
       const requester = resolveScheduledRequester(job);
-      if (requester.kind !== "operator-source") {
+      if (requester.kind === "channel" || requester.kind === "profile") {
         requesterOwner = await checkRequesterOwner(params.cfg, requester);
       }
     }
@@ -366,24 +365,11 @@ export async function admitScheduledOccurrence(
           }
         },
       );
-      if (parentRow && typeof classifyScheduledParent(parentRow) !== "string") {
-        const requester = resolveScheduledRequester(job);
-        if (requester.kind !== "operator-source" && requester.kind !== "unknown") {
-          // Consume only the initial decision, not the live checks used by other paths.
-          keyOnlyMemoryOwner = await checkRequesterOwner(params.cfg, requester).then(
-            (check) => check.owner,
-            () => false,
-          );
-        }
-      }
     }
     if (!("error" in principal) && principal.kind === "parent") {
       const parent = await readParent(params.cfg, principal.parent);
       parentEntry = parent.entry;
       parentRow = parent.row;
-      if (!requesterOwner && principal.requester.kind !== "operator-source") {
-        requesterOwner = await checkRequesterOwner(params.cfg, principal.requester);
-      }
       const live = classifyScheduledParent(parentRow);
       const parentSessionKey = principal.parent.sessionKey;
       // A failed read never pauses.
@@ -443,14 +429,13 @@ export async function admitScheduledOccurrence(
     generation?.release();
     return unadmittedScheduledOccurrence(error instanceof Error ? error.message : String(error));
   }
-  const operatorSourceRequester =
-    params.trigger === "cron" && !("error" in principal) && job.operatorSource !== undefined;
   return {
     ...(pause ? { pause } : {}),
     ...(permissionCeiling ? { permissionCeiling } : {}),
     ...(childParent ? { childParent } : {}),
     mint(run) {
       let result: ScheduledExecutionContextResult;
+      const operatorAuthority = params.trigger === "cron" ? run.operatorAuthority : undefined;
       try {
         const facts = assembleScheduledAdmissionFacts(
           {
@@ -465,16 +450,18 @@ export async function admitScheduledOccurrence(
             creatorRoleSandbox: channelCreatorSandbox,
           },
           parentRow,
-          operatorSourceRequester
-            ? run.operatorAuthority !== undefined &&
-                operatorScopeSatisfied("operator.admin", run.operatorAuthority.scopes)
-            : // A fired condition can wait long for a run slot after admission, so the
-              // requester's owner bit is read again for each run, not reused.
+          operatorAuthority
+            ? operatorScopeSatisfied("operator.admin", operatorAuthority.scopes)
+            : // A fired condition can wait long for a run slot after admission.
               (requesterOwner?.isOwner?.(selectLiveRuntimeConfig(run.cfg)) ??
-                requesterOwner?.owner ??
-                keyOnlyMemoryOwner),
+                requesterOwner?.owner),
         );
-        result = buildScheduledExecutionContext(job, facts);
+        result = buildScheduledExecutionContext(
+          job,
+          operatorAuthority
+            ? { ...facts, restoredOperatorOwner: facts.requesterCheck?.owner }
+            : facts,
+        );
       } catch (error) {
         return failedScheduledExecution(error instanceof Error ? error.message : String(error));
       }
@@ -482,15 +469,14 @@ export async function admitScheduledOccurrence(
       // A requester-held owner bit is rechecked before owner-only effects. Legacy and
       // trusted-policy owners have no requester to recheck; non-owners have no
       // owner-only tools to guard.
-      const operatorAuthority = run.operatorAuthority;
       const ownerRecheck =
         result.status !== "ready" ||
         !result.facts.authority.owner ||
         result.facts.authority.basis === "legacy" ||
         result.facts.authority.basis === "trusted-policy"
           ? undefined
-          : operatorSourceRequester
-            ? operatorAuthority && (() => operatorAuthority.assertCurrent())
+          : operatorAuthority
+            ? () => operatorAuthority.assertCurrent()
             : requesterOwner?.assertCurrent;
       const assertParentCurrent =
         result.status === "ready" && result.facts.principal.kind === "parent" && lease
