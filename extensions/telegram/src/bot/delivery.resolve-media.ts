@@ -305,6 +305,7 @@ export async function resolveMedia(params: {
     }
     const apiBase = resolveTelegramApiBase(downloadOptions.apiRoot);
     const url = `${apiBase}/file/bot${downloadOptions.token}/${filePath}`;
+    let resetOnly = true;
     return await saveRemoteMedia({
       url,
       fetchImpl,
@@ -313,11 +314,15 @@ export async function resolveMedia(params: {
         transport?.dispatcherAttempts?.some(
           (attempt) => attempt.dispatcherPolicy?.mode === "explicit-proxy",
         ) ?? false,
-      shouldRetryFetchError: shouldRetryTelegramTransportFallback,
+      shouldRetryFetchError: (err) => {
+        resetOnly &&= isTelegramDownloadConnectionReset(err);
+        return shouldRetryTelegramTransportFallback(err);
+      },
       retry: {
         ...TELEGRAM_DOWNLOAD_RESET_RETRY,
         label: "telegram:media-download",
-        shouldRetry: (err) => !signal.aborted && isTelegramDownloadConnectionReset(err),
+        shouldRetry: (err) =>
+          resetOnly && !signal.aborted && isTelegramDownloadConnectionReset(err),
       },
       requestInit: { signal },
       filePathHint: filePath,

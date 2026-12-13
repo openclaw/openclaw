@@ -139,29 +139,38 @@ describe("Telegram media acquisition through grammY and the media store", () => 
     }
   });
 
-  it("does not restart a timed-out download when the fallback socket resets", async () => {
-    const failures = ["ETIMEDOUT", "ECONNRESET"];
-    const sourceFetch = vi.fn(async () => {
-      const code = failures.shift();
-      throw new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
-    });
-    await expect(
-      resolveMedia({
-        budget: new AbortController().signal,
-        ctx: context(),
-        token: "fixture",
-        apiRoot: fixture.cfg.channels.telegram.apiRoot,
-        maxBytes: 1024,
-        transport: {
-          fetch: sourceFetch,
-          sourceFetch,
-          dispatcherAttempts: [{}, {}],
-          close: async () => {},
-        },
-      }),
-    ).rejects.toMatchObject({ code: "fetch_failed" });
-    expect(sourceFetch).toHaveBeenCalledTimes(2);
-  });
+  it.each(["headers", "body"])(
+    "does not restart a timed-out download when the fallback resets during %s",
+    async (phase) => {
+      let downloads = 0;
+      const sourceFetch = async () => {
+        const code = ++downloads === 1 ? "ETIMEDOUT" : "ECONNRESET";
+        const error = Object.assign(new Error(code), { code });
+        if (downloads > 1 && phase === "body") {
+          return new Response(
+            new ReadableStream({ start: (controller) => controller.error(error) }),
+          );
+        }
+        throw new TypeError("fetch failed", { cause: error });
+      };
+      await expect(
+        resolveMedia({
+          budget: new AbortController().signal,
+          ctx: context(),
+          token: "fixture",
+          apiRoot: fixture.cfg.channels.telegram.apiRoot,
+          maxBytes: 1024,
+          transport: {
+            fetch: sourceFetch,
+            sourceFetch,
+            dispatcherAttempts: [{}, {}],
+            close: async () => {},
+          },
+        }),
+      ).rejects.toMatchObject({ code: "fetch_failed" });
+      expect(downloads).toBe(2);
+    },
+  );
 
   it("does not retry a getFile size rejection", async () => {
     fixture.rejections.push({ error_code: 400, description: "Bad Request: file is too big" });
