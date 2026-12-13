@@ -45,8 +45,6 @@ export type TelegramProbeOptions = {
 
 const probeTransportCache = new Map<string, TelegramTransport>();
 const MAX_PROBE_TRANSPORT_CACHE_SIZE = 64;
-// Generous cap: Telegram Bot API responses for getMe/getWebhookInfo are always < 1 KiB.
-// 4 MiB guards against a misbehaving or hostile API endpoint streaming an oversized payload.
 const TELEGRAM_BOT_API_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 function resolveProbeTransport(token: string, options?: TelegramProbeOptions): TelegramTransport {
@@ -133,7 +131,6 @@ export async function probeTelegram(
       let meRes: Response | null = null;
       let fetchError: unknown = null;
 
-      // Retry loop for initial connection (handles network/DNS startup races)
       for (let i = 0; i < 3; i++) {
         const remainingBudgetMs = resolveRemainingBudgetMs();
         if (remainingBudgetMs <= 0 || abortSignal?.aborted) {
@@ -147,10 +144,6 @@ export async function probeTelegram(
           if (abortSignal?.aborted) {
             throw err;
           }
-          // On timeout or network error, promote the transport to its IPv4
-          // fallback dispatcher so the next retry (and all future probes
-          // sharing this cached transport) skip the stalled IPv6 path.
-          // Keep the original socket code in transport fallback diagnostics.
           transport.forceFallback?.("check timeout/network error", err);
           if (i < 2) {
             const remainingAfterAttemptMs = resolveRemainingBudgetMs();
@@ -208,7 +201,6 @@ export async function probeTelegram(
       };
 
       if (includeWebhookInfo) {
-        // Try to fetch webhook info, but don't fail health if it errors.
         try {
           const webhookRemainingBudgetMs = resolveRemainingBudgetMs();
           if (webhookRemainingBudgetMs > 0) {
@@ -231,7 +223,6 @@ export async function probeTelegram(
           if (abortSignal?.aborted) {
             throw err;
           }
-          // ignore webhook errors for probe
         }
       }
 

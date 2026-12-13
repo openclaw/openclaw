@@ -18,7 +18,6 @@ export type ProviderNoticeOptions = NonNullable<
   cfg?: OpenClawConfig;
 };
 
-/** Replace diagnostics once, retaining the destination's presentation through delivery and mirroring. */
 export function prepareProviderFailurePayload(
   payload: ReplyPayload,
   options?: ProviderNoticeOptions,

@@ -21,7 +21,6 @@ import { loadFullTextForCappedMessages } from "./tui-history-full-text.js";
 
 const FULL_MESSAGE_MAX_CHARS = Math.min(MAX_PAYLOAD_BYTES, 1_000_000);
 
-/** Local twin of `chat.message.get`: one stored transcript entry, without the history cap. */
 async function readEmbeddedFullMessage(params: ChatHistoryPageParams, messageId: string) {
   const { sessionId } = params;
   if (!sessionId) {
@@ -50,13 +49,6 @@ async function readEmbeddedFullMessage(params: ChatHistoryPageParams, messageId:
     : ({ ok: false, unavailableReason: "not_visible" } as const);
 }
 
-/**
- * Local TUI history under the Gateway's history budgets. Display-capped replies get their
- * stored text after the budgets pick the rows, so loading full text never evicts an older
- * row or swaps a readable preview for an omission placeholder. Loaded text follows the
- * `chat.message.get` limits, so a page can end up over its byte budget, as it can for
- * Gateway clients.
- */
 export async function readEmbeddedHistoryMessages(params: ChatHistoryPageParams) {
   const { entry, maxHistoryBytes } = params;
   const historyPage = await readChatHistoryPage(params);

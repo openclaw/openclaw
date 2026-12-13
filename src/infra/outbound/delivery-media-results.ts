@@ -1,5 +1,11 @@
-import type { OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
-import type { DeliveryPlacementEvidence } from "./delivery-placement-evidence.types.js";
+import type { MessageReceipt, MessageReceiptSourceResult } from "../../channels/message/types.js";
+import type { ChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
+import type { OutboundDeliveryResult, OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
+import {
+  createDeliveryPlacementEvidenceRecorder,
+  isConcreteDeliveryMessageId,
+  type DeliveryPlacementEvidence,
+} from "./delivery-placement-evidence.js";
 
 export type MediaSendResult = DeliveryPlacementEvidence | "rejected" | undefined;
 
@@ -9,9 +15,101 @@ export type RoutedDeliveryEvidence = {
   files?: readonly string[];
   textOnly?: boolean;
   caption?: "missing" | "rejected";
+  captionPages?: readonly (DeliveryPlacementEvidence | "unknown")[];
+  captionRemainder?: string;
 };
 
 export const mediaResultsByOutcome = new WeakMap<
   OutboundPayloadDeliveryOutcome,
   RoutedDeliveryEvidence
 >();
+
+export function resolveMediaReceipt(params: {
+  channel: OutboundDeliveryResult["channel"];
+  receipt: MessageReceipt;
+  progress: readonly OutboundDeliveryResult[];
+  placement: DeliveryPlacementEvidence;
+  threadId?: string | number | null;
+  mediaProgress: NonNullable<ChannelPartialDeliveryError["deliveryResult"]["mediaProgress"]>;
+  fileCount: number;
+  priorMedia?: readonly MediaSendResult[];
+}):
+  | { media: MediaSendResult[]; captionPages?: RoutedDeliveryEvidence["captionPages"] }
+  | undefined {
+  const { channel, receipt, progress, placement, threadId, priorMedia } = params;
+  const { accepted, attempted, replaced = 0 } = params.mediaProgress;
+  const pages = receipt.parts.filter((part) => part.kind === "text");
+  if (
+    (priorMedia && (priorMedia.length !== 1 || attempted !== 1 || !pages.length)) ||
+    !Number.isSafeInteger(accepted) ||
+    !Number.isSafeInteger(attempted) ||
+    accepted < 0 ||
+    (accepted === 0 &&
+      (attempted === 0 || !pages.length || pages.length !== receipt.parts.length)) ||
+    !Number.isSafeInteger(replaced) ||
+    replaced < 0 ||
+    (replaced > 0 && !pages.length) ||
+    accepted + replaced > attempted ||
+    attempted > params.fileCount ||
+    !receipt.parts.every((part) => isConcreteDeliveryMessageId(part.platformMessageId))
+  ) {
+    return undefined;
+  }
+  const mixedTargets = placement.targets.length > 1;
+  const mixedThreads = placement.threads.length > 1;
+  const reports = new Map<string, MessageReceiptSourceResult[]>();
+  for (const result of [...progress, ...(receipt.raw ?? []), ...(receipt.sourceResults ?? [])]) {
+    const id = result.messageId;
+    if (id) {
+      const entries = reports.get(id) ?? [];
+      entries.push(result);
+      reports.set(id, entries);
+    }
+  }
+  const ids = new Map<string, number>();
+  for (const { platformMessageId: id } of receipt.parts) {
+    ids.set(id, (ids.get(id) ?? 0) + 1);
+  }
+  const sharedThread = receipt.parts.some((part) => part.threadId !== undefined)
+    ? undefined
+    : receipt.threadId;
+  const observe = (
+    part: MessageReceipt["parts"][number],
+  ): DeliveryPlacementEvidence | "unknown" => {
+    const messageId = part.platformMessageId;
+    if (placement.invalid || ids.get(messageId) !== 1 || receipt.parts[part.index] !== part) {
+      return "unknown";
+    }
+    const recorder = createDeliveryPlacementEvidenceRecorder(channel);
+    recorder.observe({
+      channel,
+      messageId,
+      receipt: {
+        parts: [part],
+        platformMessageIds: [messageId],
+        sentAt: receipt.sentAt,
+        threadId: sharedThread,
+        raw: reports.get(messageId),
+      },
+    });
+    const local = recorder.snapshot(threadId);
+    return local.invalid ||
+      local.targets.length > 1 ||
+      local.threads.length > 1 ||
+      (placement.targets.length > 0 && !local.targets.length) ||
+      (placement.threads.length > 0 && !local.threads.length)
+      ? "unknown"
+      : local;
+  };
+  const captionPages = pages.length ? pages.map(observe) : undefined;
+  if ((!mixedTargets && !mixedThreads) || (accepted === 1 && !pages.length)) {
+    return { media: Array.from({ length: accepted }, () => placement), captionPages };
+  }
+  const files = receipt.parts.filter((part) => part.kind === "media");
+  const media = Array.from({ length: accepted }, (_, index): MediaSendResult => {
+    const part = files[index];
+    const local = files.length === accepted && part ? observe(part) : "unknown";
+    return local === "unknown" ? "rejected" : local;
+  });
+  return { media, captionPages };
+}

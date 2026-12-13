@@ -1,4 +1,3 @@
-// Routes the first-class /dashboard command through the canonical Control UI skill.
 import {
   expandExplicitSkillReferences,
   skillCommandsToExplicitSelections,
@@ -12,7 +11,6 @@ const DASHBOARD_COMMAND = "/dashboard";
 const CONTROL_UI_SKILL = "control-ui";
 const DEFAULT_DASHBOARD_REQUEST = "Create a dashboard for this session.";
 
-/** Built-in command handler that guarantees the dashboard operating skill is selected. */
 export const handleDashboardCommand: CommandHandler = defineAuthorizedTextCommand(
   {
     label: DASHBOARD_COMMAND,

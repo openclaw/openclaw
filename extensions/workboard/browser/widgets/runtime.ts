@@ -73,8 +73,6 @@ export function acquireWidgetRuntime(host: ControlUiHost, listener: () => void) 
       } finally {
         if (load === run) {
           load = null;
-          // A write can settle after the loop defers but before this promise detaches.
-          // Its notification still saw the old load; resume the retained request here too.
           if (pending) {
             void runPendingRefresh();
           }
@@ -138,8 +136,6 @@ export function acquireWidgetRuntime(host: ControlUiHost, listener: () => void) 
           void current.refresh();
         }
       }
-      // Roster readiness or a new default changes card labels without reloading cards.
-      // Other host updates do not change Workboard data; locale has its own binding.
       if (connectedChanged || writeChanged || agentDefaultChanged) {
         current.notify();
       }

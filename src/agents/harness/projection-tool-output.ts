@@ -40,9 +40,6 @@ export class NativeToolOutputAccumulator {
     const normalizedLength = updateToolOutputTrimState(state, delta);
     const tail = state.liveTail + delta;
     state.liveTail = sliceUtf16Safe(tail, Math.max(0, tail.length - TOOL_LIVE_OUTPUT_MAX_CHARS));
-    // Lengths keep growing after truncation for echo matching + the notice total;
-    // the stored raw prefix freezes so later deltas cannot fill UTF-16 capacity
-    // recovered by backing up over a split surrogate pair.
     const next = appendBoundedToolTranscriptText(
       state.rawPrefix,
       truncated ? "" : delta,
@@ -57,8 +54,6 @@ export class NativeToolOutputAccumulator {
       originalLength,
       normalizedLength,
       rawPrefix: next.rawPrefix,
-      // The transcript keeps its prefix. Only saturated live previews need a
-      // separate rolling window; final receipts never consume this tail.
       ...(originalLength > TOOL_TRANSCRIPT_OUTPUT_MAX_CHARS
         ? {
             liveOutput: {

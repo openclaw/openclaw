@@ -1016,13 +1016,6 @@ the caller omits its progress callback. Wait for an initiated batch to settle
 before reporting its outcome. Apply provider-specific failure normalization only
 after entering the SDK or transport call.
 
-For grouped attachments sent in order, a partial-delivery error can include
-`mediaProgress`. Set `accepted` to the number of files in the accepted prefix
-and `attempted` to the number through the failed request. A separate caption
-adds no files. Count files, even when several share a single message ID.
-Omit this field if either boundary is unknown. Without it, a delayed sender
-cannot select individual files for replay.
-
 The initiation boundary is the call into the provider SDK, CLI runner, or native
 transport. OpenClaw finishes its asynchronous preparation before that call and
 does not hold the interval while awaiting a provider response. Provider libraries
@@ -1075,6 +1068,52 @@ host completion. The existing media artifact is kept only when the read succeeds
 If completion is rejected, cleanup removes only files created by that operation;
 preexisting files, replacements, and shared files are preserved. The source abort
 signal also reaches the binary transfer where the caller supplies one.
+
+## Report partial attachment delivery
+
+When an adapter sends files in order, include `mediaProgress` in the partial-delivery
+error if you know both counts. Set `accepted` to the number of consecutive files
+the provider accepted from the start. If the provider refused leading files
+and acknowledged replacement text instead, set `replaced` to that file count.
+Count `accepted` from the first file after those replacements. Never count a
+replacement as an accepted file. Set `attempted` to the number of files
+through the failed request. Count each file even when several share one message
+ID. Include replaced files in `attempted`. Separate caption pages don't
+increase any file count. If only text arrived, report zero accepted files.
+The acknowledged text can settle without blocking a retry of unsent files.
+
+Omit `mediaProgress` if either count is unknown. OpenClaw then makes one retry
+decision for the whole grouped reply. For a retryable failure with recorded
+progress, a matching destination can suppress the entire retry. Conflicting
+destinations can leave the entire reply eligible, including files that arrived.
+A permanent refusal can block retry of the whole group.
+
+Record each accepted message in `receipt.parts`.
+
+- Use `kind: "media"` for each file and `kind: "text"` for each separate caption
+  page. Keep the provider's order. Set `index` to the zero-based position among
+  **all** parts. A photo, a caption page, and a second photo have indexes 0, 1,
+  and 2.
+- Give each part its actual `platformMessageId`. Use the same ID as `messageId`
+  in progress records. OpenClaw needs a distinct ID for each accepted file to
+  distinguish files across destinations. Never invent an ID for a shared post.
+- Record the actual conversation and, when applicable, `threadId` for each part.
+  Leave unknown fields unset. A missing destination doesn't establish where a
+  part arrived.
+
+When a group spans rooms or threads, OpenClaw excludes an accepted file
+from selective retry if it can't identify the file or establish its destination.
+For example, if the receipt places the file here and its separate caption
+elsewhere, only the caption needs a retry. This also applies to a single
+`sendMedia` request that returns a compound receipt before a later file fails,
+or one that throws a partial-delivery error with valid `mediaProgress`.
+
+OpenClaw checks each caption page separately. If the receipt reports rooms or
+threads, a page missing that information has unknown placement. A different
+page can't establish where it arrived. Unless every accepted page matches the
+intended destination, the full caption stays eligible for retry. This can
+repeat a page that arrived. If the provider permanently refused the caption
+itself, OpenClaw doesn't retry it.
 
 ## Scheduled channel administration
 

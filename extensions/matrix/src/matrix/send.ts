@@ -1,5 +1,9 @@
 import { parseBuffer, TrackType, type IFileInfo, type IFormat } from "music-metadata";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
@@ -108,14 +112,11 @@ function resolveAifcIma4DurationSeconds(buffer: Buffer, sampleRate?: number): nu
   if (packetCount !== declaredFrameCount) {
     return undefined;
   }
-  // Apple AIFC stores IMA4 packet count in COMM; each packet decodes to 64
-  // sample frames. Other encoders can store decoded frames, so verify SSND first.
   return (packetCount * AIFC_IMA4_FRAMES_PER_PACKET) / sampleRate;
 }
 
 function resolveMediaPresentationDuration(format: IFormat): number | undefined {
   const [track] = format.trackInfo;
-  // A lone MP4 AAC track owns the movie timeline, which includes presentation edits.
   if (
     format.trackInfo.length === 1 &&
     track?.type === TrackType.audio &&
@@ -245,6 +246,11 @@ export async function sendMessageMatrix(
             mediaAccess: opts.mediaAccess,
             mediaLocalRoots: opts.mediaLocalRoots,
             mediaReadFile: opts.mediaReadFile,
+          }).catch((cause: unknown) => {
+            if (cause instanceof PlatformMessageNotDispatchedError) {
+              throw cause;
+            }
+            throw new PlatformMessageNotDispatchedError(formatErrorMessage(cause), { cause });
           });
           const uploaded = await uploadMediaWithEncryption(client, roomId, media.buffer, {
             contentType: media.contentType,
@@ -271,9 +277,7 @@ export async function sendMessageMatrix(
               if (typeof durationSeconds === "number" && Number.isFinite(durationSeconds)) {
                 durationMs = Math.max(0, Math.round(durationSeconds * 1000));
               }
-            } catch {
-              // Duration is optional; ignore parse failures.
-            }
+            } catch {}
           }
           const baseMsgType = resolveMatrixMsgType(media.contentType);
           const useVoice = opts.audioAsVoice === true && isVoiceMessageCompatibleAudio(media);
@@ -300,7 +304,6 @@ export async function sendMessageMatrix(
               ...(typeof durationMs === "number" ? { duration: durationMs } : {}),
             },
           };
-          // Encrypted media should only include the "file" payload, not top-level "url".
           if (!uploaded.file && uploaded.url) {
             content.url = uploaded.url;
           }
@@ -367,7 +370,6 @@ export async function sendMessageMatrix(
         if (!eventId) {
           continue;
         }
-        // Media captions and text follow-ups can intentionally have different reply relations.
         const eventReplyToId = resolveMatrixReplyToEventId(planned.content);
         const acceptedEvent: MatrixReceiptEvent = {
           messageId: eventId,
@@ -485,7 +487,6 @@ export async function sendSingleTextMessageMatrix(
     msgtype?: MatrixTextMsgType;
     includeMentions?: boolean;
     extraContent?: MatrixExtraContentFields;
-    /** When true, marks the message as a live/streaming update (MSC4357). */
     live?: boolean;
   },
 ): Promise<MatrixSendResult> {
@@ -533,8 +534,6 @@ export async function sendSingleTextMessageMatrix(
         includeMentions: opts.includeMentions,
         tableMode,
       });
-      // MSC4357: mark the initial message as live so supporting clients start
-      // rendering a streaming animation immediately.
       if (opts.live) {
         (content as Record<string, unknown>)[MSC4357_LIVE_KEY] = {};
       }
@@ -570,7 +569,6 @@ export async function editMessageMatrix(
     msgtype?: MatrixTextMsgType;
     includeMentions?: boolean;
     extraContent?: MatrixExtraContentFields;
-    /** When true, marks the edit as a live/streaming update (MSC4357). */
     live?: boolean;
   },
 ): Promise<string> {
@@ -624,15 +622,11 @@ export async function editMessageMatrix(
         event_id: originalEventId,
       };
       if (threadId) {
-        // Matrix applies m.new_content while preserving the original relation.
-        // Edits can update threaded events, but cannot add or move thread membership.
         if (resolvePreviousThreadId(previousEvent) !== threadId) {
           throw new Error("Matrix edit cannot add or change the original event thread relation.");
         }
       }
 
-      // Spread newContent into the outer event so clients that don't support
-      // m.new_content still see properly formatted text (with HTML).
       const content: Record<string, unknown> = {
         ...newContent,
         body: `* ${newContent.body}`,
@@ -646,10 +640,6 @@ export async function editMessageMatrix(
         content["m.mentions"] = replaceMentions;
       }
 
-      // MSC4357: mark in-progress edits so supporting clients can render a
-      // streaming animation. The marker is placed in both the outer content
-      // (for unencrypted rooms / server-side aggregation) and inside
-      // m.new_content (for E2EE rooms where only decrypted content is read).
       if (opts.live) {
         content[MSC4357_LIVE_KEY] = {};
         (content["m.new_content"] as Record<string, unknown>)[MSC4357_LIVE_KEY] = {};

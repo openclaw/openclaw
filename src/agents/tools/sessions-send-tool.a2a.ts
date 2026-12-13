@@ -148,10 +148,6 @@ function resolveSelfReplyParts(
   return outstanding;
 }
 
-/**
- * Observe one accepted send's reply. A self-send posts it to its own chat; a child's
- * result goes to its requester's completion owner. Peer replies are never copied back.
- */
 export async function runSessionsSendA2AFlow(params: {
   callGateway?: AgentToolGatewayRequestCaller;
   targetSessionKey: string;
@@ -216,8 +212,6 @@ export async function runSessionsSendA2AFlow(params: {
       }
     }
 
-    // Self-sends deliver the original output, or its failure notice, under the captured
-    // session generation.
     const requesterAgentId =
       params.requesterAgentId ?? parseAgentSessionKey(params.requesterSessionKey)?.agentId;
     const sameSessionSourceReply = Boolean(
@@ -249,8 +243,6 @@ export async function runSessionsSendA2AFlow(params: {
             callGateway: gatewayCall,
             agentId: params.targetAgentId,
           });
-      // Captured routes survive metadata changes; the delivery owner checks the
-      // original session generation immediately before dispatch.
       const deliveryTarget = sourceTarget ?? resolvedTarget;
       const canDeliverSourceReply =
         deliveryTarget &&

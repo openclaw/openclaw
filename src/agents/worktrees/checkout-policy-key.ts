@@ -116,8 +116,6 @@ export async function resolveWorktreeCheckoutKey(
   ) {
     return reject("repository-attributes");
   }
-  // Join both probes before returning or throwing, including cancellation, so
-  // checkout cleanup cannot race an admitted Git process.
   const attributePaths = await Promise.allSettled(
     ["GIT_ATTR_GLOBAL", "GIT_ATTR_SYSTEM"].map((variable) =>
       git.run(options.destination, ["var", variable], options.gitOptions).then((result) => ({
@@ -131,8 +129,6 @@ export async function resolveWorktreeCheckoutKey(
       throw probe.reason;
     }
     const { variable, result } = probe.value;
-    // git var exits 1 without output for a known but disabled path (for example
-    // GIT_ATTR_NOSYSTEM=1). Unknown variables on older Git still report an error.
     if (
       result.termination === "exit" &&
       result.code === 1 &&

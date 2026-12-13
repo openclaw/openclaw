@@ -88,7 +88,15 @@ export async function sendMessageTelegram(
     });
     const deliveryResults: TelegramSendResult[] = [];
     let finalMediaBatch = true;
-    let mediaProgress: { accepted: number; attempted: number } | undefined;
+    let captionPending = false;
+    let acceptedFiles = 0;
+    let replaced = 0;
+    let mediaProgress: Parameters<typeof createChannelPartialDeliveryError>[1]["mediaProgress"];
+    const progress = (attempted: number) => ({
+      accepted: acceptedFiles,
+      attempted,
+      ...(replaced ? { replaced } : {}),
+    });
     const reportDelivery: TelegramDeliveryReporter = (params) =>
       reportTelegramProviderDelivery({
         ...params,
@@ -128,8 +136,6 @@ export async function sendMessageTelegram(
         promptContextProjection: projection,
       });
       if (projection && !recorded) {
-        // A delivered-but-uncached part must prevent later parts from claiming
-        // complete transcript coverage.
         plan?.cursor.invalidate();
       }
     };
@@ -156,8 +162,6 @@ export async function sendMessageTelegram(
       return threadParamsWithoutReply;
     };
     const textMode = opts.textMode ?? "markdown";
-    // Caller-authored HTML keeps legacy parse_mode HTML semantics (literal
-    // newlines, 4096 chunking) even on rich accounts; blocks are markdown-only.
     const richMessagesParams = {
       cfg,
       accountId: account.accountId,
@@ -181,8 +185,6 @@ export async function sendMessageTelegram(
       },
     });
     const messageEffectParams = resolveTelegramMessageEffectParams(chatId, opts.messageEffectId);
-    // One effect per delivery: keep it on every attempt, including fallbacks,
-    // until Telegram accepts the first message.
     const pendingMessageEffectParams = () =>
       sender.parts.length === 0 ? messageEffectParams : undefined;
     const buildMediaReceipt = () => {
@@ -315,13 +317,10 @@ export async function sendMessageTelegram(
       const { media, mediaPlan, mediaSender, documentSender } = first;
       const batchReplyMarkup = first.index === 0 ? replyMarkup : undefined;
       const attempted = first.index + batch.length;
-      mediaProgress = { accepted: first.index, attempted };
+      mediaProgress = progress(attempted);
       finalMediaBatch = attempted === mediaUrls.length;
       const { htmlCaption, plainCaption, followUpText } = mediaPlan;
-      // If text exceeds Telegram's caption limit, send media without caption
-      // then send text as a separate follow-up message.
-      // When splitting, put reply_markup only on the follow-up text (the "main" content),
-      // not on the media message.
+      captionPending ||= Boolean(followUpText);
       const mediaThreadParams = buildThreadParams(!singleUseReplyTo || sender.parts.length === 0);
       const baseMediaParams = {
         ...mediaThreadParams,
@@ -354,9 +353,6 @@ export async function sendMessageTelegram(
             if (!isTelegramPhotoLimitError(error)) {
               throw error;
             }
-            // A definite photo-limit rejection accepts no album. Reuse singleton
-            // delivery so Telegram can identify which photo requires a document.
-            // The album's long caption follows every fallback attachment.
             first.mediaPlan.followUpText = undefined;
             batch.reduce((_previous, item) => item).mediaPlan.followUpText = followUpText;
             let result = await sendMediaBatch([first]);
@@ -384,16 +380,20 @@ export async function sendMessageTelegram(
           logVerbose(
             "telegram sendVoice forbidden by recipient privacy settings; falling back to text",
           );
+          mediaProgress = undefined;
           const textResult = await sendChunkedText(text, "voice fallback text send", {
             replyToAlreadyUsed: singleUseReplyTo && sender.parts.length > 0,
           });
+          replaced = batch.length;
+          captionPending = false;
           recordActivity();
           return textResult;
         }
         opts.promptContextProjectionPlan?.cursor.invalidate();
         throw error;
       }
-      mediaProgress = { accepted: attempted, attempted };
+      acceptedFiles += mediaParts.length;
+      mediaProgress = progress(attempted);
       const lastMedia = mediaParts.reduce((_previous, part) => part);
       let mediaDeliveryResult: TelegramSendResult | undefined;
       const recordedMedia = new Set<Message>();
@@ -460,8 +460,9 @@ export async function sendMessageTelegram(
       const acceptedMediaParams = toAcceptedThreadScopedParams(lastMedia.acceptedParams);
       recordActivity();
 
-      // Use HTML conversion so markdown renders like captions.
       if (followUpText) {
+        captionPending = false;
+        const captionStart = sender.parts.length;
         let textResult: TelegramSendResult;
         try {
           textResult = await sendChunkedText(followUpText, "text follow-up send", {
@@ -502,10 +503,14 @@ export async function sendMessageTelegram(
             return { ...finalMediaResult, meta };
           }
           await recordMediaPromptContext(false);
+          const accepted = sender.parts
+            .slice(captionStart)
+            .map((part) => part.plainText)
+            .join("");
           return sender.fail(
             error,
             0,
-            isChannelPartialDeliveryError(error) ? undefined : { content: "" },
+            accepted || !isChannelPartialDeliveryError(error) ? { content: accepted } : undefined,
           );
         }
         const mediaReplyToId = resolveAcceptedReplyToMessageId(acceptedMediaParams)?.toString();
@@ -519,7 +524,6 @@ export async function sendMessageTelegram(
         if (mediaReplyToId) {
           receipt.replyToId = mediaReplyToId;
         }
-        // Text receipts restart indices; a single follow-up has no nested reply metadata.
         receipt.parts = receipt.parts.map((part, index) => ({
           ...part,
           index,
@@ -552,8 +556,6 @@ export async function sendMessageTelegram(
         for await (const batch of planTelegramMediaBatches({
           mediaUrls,
           prepare: prepareMedia,
-          // Telegram albums cannot carry inline controls. Preserve the first
-          // attachment's keyboard through the existing singleton path.
           canGroup: (item) => !replyMarkup && item.mediaSender.label === "photo",
         })) {
           const result = await sendMediaBatch(batch);
@@ -574,6 +576,7 @@ export async function sendMessageTelegram(
         return sender.fail(error, 0, {
           receipt: buildMediaReceipt(),
           mediaProgress,
+          ...(captionPending ? { content: "" } : {}),
         });
       }
     }

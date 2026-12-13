@@ -93,7 +93,6 @@ it("finishes both sends when a role-wide writer loses a redundant membership", a
           );
         const ownerEvents = await terminals("sender");
         const writerEvents = await terminals("invited");
-        // Count before sending the successor, which carries the first prompt in its history.
         const calls = providerRequests.filter(
           (body) =>
             !body.includes("Generate a concise session title") &&
@@ -332,7 +331,6 @@ it("readmits pending native child and scheduled work under current invitation bo
         owner: { sessionKey: expect.stringContaining(":subagent:") },
         operatorSource: { source: { snapshot: { participationCeiling: { profileId: carol.id } } } },
       });
-      // Another participant at the same agent, session and account cannot pause Carol’s job.
       await sender.request(
         "session.members.add",
         { ...target, identityId: fixture.dave.id, access: "send" },
@@ -429,7 +427,6 @@ it("readmits pending native child and scheduled work under current invitation bo
           { signal },
         );
         releaseChild.resolve();
-        // Removal stops the parent run Carol started, so the held child launch ends with it.
         const childReceipt = await withinTest(childFinished.promise, signal);
         expect(childReceipt).toHaveProperty("error");
         expect(
@@ -474,7 +471,6 @@ it("readmits pending native child and scheduled work under current invitation bo
           status: "error",
           error: expect.stringContaining("authority"),
         });
-        // The rejected repair turn is refused before the invitation returns to the provider.
         let repairOutcome: SessionEventOutcome | undefined;
         void repair.promise.then((outcome) => {
           repairOutcome = outcome;
@@ -488,7 +484,6 @@ it("readmits pending native child and scheduled work under current invitation bo
             }),
           { timeout: 10_000 },
         );
-        // The failure alert is committed once to the conversation that owns the automation.
         await vi.waitFor(
           async () => {
             const { messages } = await sender.request<{ messages: unknown[] }>(
@@ -589,7 +584,6 @@ it("readmits pending native child and scheduled work under current invitation bo
         expect(outputs.join("\n")).not.toContain("UNAUTHORIZED_EXEC");
         const retainedJob = (await loadCronJobsStore()).jobs.find((item) => item.id === job.id)!;
         expect(retainedJob.operatorSource?.source).toEqual(job.operatorSource?.source);
-        // The owner changed the schedule, so its definition seal changes, not its creator source.
         expect(retainedJob.operatorSource?.executionRevision).toBe(
           resolveCronOperatorExecutionRevision(retainedJob),
         );
@@ -597,7 +591,6 @@ it("readmits pending native child and scheduled work under current invitation bo
           job.operatorSource?.executionRevision,
         );
         expect(toolCalls).toBe(10);
-        // No membership is ever created on this independent owner-only session.
         const owner = await sender.request<{ key: string }>(
           "sessions.create",
           { agentId: "main", label: "Owner only", permissionMode: "full" },

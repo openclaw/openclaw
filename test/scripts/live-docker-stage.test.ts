@@ -736,7 +736,7 @@ it("keeps host-only generated registry state out of the container copy", () => {
     `db.prepare("DELETE FROM config_machine_state WHERE state_key = ?").run("plugins.installedIndex");`,
     "PRAGMA secure_delete = ON",
     "VACUUM",
-    "host-absolute paths",
+    'openclaw_live_scrub_staged_plugin_index "$dest_dir"',
   ]) {
     expect(script).toContain(fragment);
   }

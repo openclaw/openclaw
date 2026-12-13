@@ -808,7 +808,6 @@ it.each([
     });
     socket.bufferedAmount = 41;
     socket.terminate.mockImplementation(() => {
-      // Destroy can settle a pending write before close; retain the decision snapshot.
       callbacks.at(-1)?.(new Error("private teardown error"));
       socket.bufferedAmount = 0;
       socket.emit("close", 1006, Buffer.alloc(0));
@@ -825,7 +824,7 @@ it.each([
       vi.advanceTimersByTime(25_000);
       socket.emit("pong");
       vi.advanceTimersByTime(25_000);
-      callbacks[0]?.(); // An old completion must not mark the new attempt completed.
+      callbacks[0]?.();
       vi.advanceTimersByTime(25_000);
     } else {
       vi.advanceTimersByTime(durationMs);

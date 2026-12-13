@@ -1,4 +1,3 @@
-// Documents nested-agent command lane resolution and session scoping.
 import { describe, expect, it } from "vitest";
 import {
   isNestedAgentLane,

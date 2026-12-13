@@ -63,7 +63,6 @@ it("refreshes cached facts once per published revision and matches fresh readers
     publish(writer, model, hash);
     check({ ...expected, hasIndexedChunks: true });
   }
-  // The first invalidated hash and first semantic model short-circuit their respective scans.
   expect(visits).toEqual({ model: 17, hash: 9 });
 });
 

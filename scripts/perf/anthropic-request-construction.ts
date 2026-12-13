@@ -1,36 +1,3 @@
-/**
- * Anthropic request construction with frozen history, a changing tail, tools and hooks.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/anthropic-request-construction.ts
- *   --messages 40 --iterations 2000 [--allocation] [--baseline-dir /absolute/source-overlay]
- * Repeat with --messages 150. --mode build omits serialization; --mode serialize
- * reuses one prepared body. Full mode changes the mutable tail and max_tokens each call.
- * --retained measures real projection/fragment ownership and release (use --expose-gc).
- * --images uses 48 messages with 12 frozen 64 KiB inline images (user + tool results),
- * the real host image normalizer and existing serialization on both revisions.
- * --large-images uses 20 frozen 1–5 MiB images (60 MiB decoded); use --mode build.
- * --mode system isolates system normalization; use --prepared-system and --iterations 20000.
- * --prepared-system carries a session-owned 64 KiB prompt revision through request construction.
- * All non-build modes consume contiguous bytes, flattening older Blob bodies like guarded fetch.
- * scenarioHashes must match across revisions: tool turns, moved cache boundaries, hook edits.
- * Run five alternating base/candidate arms per workload and instrumentation mode.
- * --restored replays 199 restored messages with 40 KiB tool results through attempt
- * preparation and the real transport, appending a tool turn per iteration (use 20).
- * In restored mode --baseline-dir overlays the owner, including the real serializer.
- * Acceptance: identical wireSha256 and lower warm CPU/allocation. For restored mode,
- * the one-time preparation + first-request CPU increase must be less than one warm
- * request CPU saving (or within control noise). Report GC/tails separately; p95Ms
- * is the floor(n * .95) order statistic, hence the maximum with 20 iterations.
- * Other modes retain their no-material-GC-regression rule. Measure allocation separately.
- * Restored mode includes transport/SSE replay; other modes measure preparation only.
- * No mode measures live provider calls or whole-Gateway latency.
- * --turns 100|500 uses three messages/turn and ~40 KiB tool results; --hook
- * none|observer|service-tier selects no hook, an observer, or the bundled tier wrapper.
- * --diagnostics reports cold/warm/appended encode work separately from timing passes.
- * --interval-ms 200 paces each request to compare memory at five requests/second.
- * --cpu-profile attributes sampled CPU separately from timing/allocation runs.
- * ownerSites attributes copy, comparison, inspection and encoding work; multiply
- * bytes/request by the workload's requests/minute for a normalized allocation rate.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session, type HeapProfiler, type Profiler } from "node:inspector/promises";
@@ -179,7 +146,6 @@ for (let index = 0; index < messageCount; index++) {
   }
 }
 if (values.images) {
-  // Synthetic PNG headers exercise MIME sniffing without invoking a native image codec.
   let imageIndex = 0;
   for (let index = 0; index < (values["large-images"] ? 60 : 36); index += 6) {
     for (const offset of [0, 2]) {
@@ -269,7 +235,6 @@ const encoder = new TextEncoder();
 async function encode(prepared: Prepared): Promise<Uint8Array<ArrayBuffer>> {
   const body = { ...prepared.params, stream: true as const };
   const encoded = serialize ? serialize(body, prepared.messageSources) : JSON.stringify(body);
-  // Guarded fetch flattens older Blob bodies; owned encoded bytes pass through.
   return consumeBody(encoded);
 }
 async function consumeBody(
@@ -413,7 +378,6 @@ if (values.retained) {
     prepared: await build(),
   };
   assert(held.prepared);
-  // Conversion owners are already warm: the next delta is fragment retention.
   await collect();
   const beforeFragments = process.memoryUsage();
   held.bytes = await encode(held.prepared);

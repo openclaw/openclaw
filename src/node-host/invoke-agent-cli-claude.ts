@@ -1,4 +1,3 @@
-/** Validates and streams one approval-gated Claude CLI turn on a headless node. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -29,7 +28,6 @@ function isClaudeResultLine(line: string): boolean {
   return safeParseJsonRecord(line)?.type === "result";
 }
 
-/** Spawn the node-resolved Claude binary and stream bounded UTF-8 stdout. */
 export async function runClaudeCliNodeCommand(params: {
   client: NodeHostClient;
   frame: NodeInvokeRequestPayload;
@@ -127,8 +125,6 @@ export async function runClaudeCliNodeCommand(params: {
       signal: params.signal,
       onError: () => supervisor.cancel(runId),
     });
-    // The runtime owns one progress sequence for duplex invocations. Do not
-    // interleave a second raw stdout sequence with its framed messages.
     let stdoutQueue = Promise.resolve();
     const writeProgress = (text: string) => {
       if (!skillSession) {
@@ -177,7 +173,6 @@ export async function runClaudeCliNodeCommand(params: {
         beforeSpawn: params.assertCurrent,
         argv,
         cwd: params.cwd,
-        // Apply the cache-stable Git policy locally without extending the node wire contract.
         env,
         exactEnv: true,
         input:
@@ -217,7 +212,6 @@ export async function runClaudeCliNodeCommand(params: {
         const ownedSkillCleanup = cleanupSkillArtifacts;
         promptDir = undefined;
         cleanupSkillArtifacts = undefined;
-        // Descendants may still own this file after their root result is already visible.
         artifactCleanup = run
           .waitForExtinction()
           .then(async (outcome) => {
@@ -295,7 +289,6 @@ export async function runClaudeCliNodeCommand(params: {
         if (promptDir) {
           await fs.rm(promptDir, { recursive: true, force: true });
         }
-        // Join admitted removal without waiting for descendants that are still running.
         if (artifactCleanupStarted) {
           await artifactCleanup;
         }

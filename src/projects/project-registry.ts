@@ -83,7 +83,6 @@ export async function listProjectRegistry(
   return [...workspaces, ...(stored?.projects ?? [])].toSorted(compareProjects);
 }
 
-/** Registered projects whose origin is this canonical GitHub clone URL, in list order. */
 export async function findProjectsByCanonicalGitUrl(
   cfg: OpenClawConfig,
   canonicalUrl: string,
@@ -142,7 +141,6 @@ type ProjectRegistrySelection = {
   withRollback: <T>(run: (assertCurrent: () => void) => Promise<T>) => Promise<T>;
 };
 
-/** Retain the original database and reacquire the selected checkout for each finite operation. */
 export async function selectStoredProjectRegistry(
   id: string,
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & { signal?: AbortSignal } = {},
@@ -187,7 +185,6 @@ export async function selectStoredProjectRegistry(
             waitMs: acquisitionOptions?.waitMs,
           },
           async (lease) => {
-            // Cancellation stops new effects; checkout custody also owns their rollback.
             signal?.removeEventListener("abort", abortAcquisition);
             const operationSignal = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
             try {
@@ -227,8 +224,6 @@ export async function selectStoredProjectRegistry(
                 },
               );
             } finally {
-              // Resume cancellation while the native owner drains retained settlement and
-              // selects unknown/lost/abort errors after this callback's cleanup has settled.
               signal?.addEventListener("abort", abortAcquisition, { once: true });
               if (signal?.aborted) {
                 abortAcquisition();
@@ -261,7 +256,6 @@ export async function resolveRecordedProjectByRoot(
   });
 }
 
-/** Renames the resolved registry project; a concurrently replaced or removed project is unchanged. */
 export async function renameProjectRegistry(
   project: ProjectRegistryRecord,
   displayName: string,

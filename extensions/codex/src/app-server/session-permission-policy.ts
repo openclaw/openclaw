@@ -149,7 +149,6 @@ function clampSessionPermissionTuple(params: {
   };
 }
 
-/** Applies one complete session-mode tuple without mixing requirements-clamped fields. */
 export function applyCodexSessionPermissionPolicy(params: {
   appServer: CodexAppServerRuntimeOptions;
   permissionMode?: SessionPermissionMode;
@@ -231,7 +230,6 @@ export function resolveCodexEffectiveSessionPermissionPolicy(params: {
   return { mode, root, execMode: CODEX_SESSION_PERMISSION_EXEC_MODES[mode] };
 }
 
-/** Keeps relative execution inside the prepared root without filesystem rediscovery. */
 export function resolveCodexSessionPermissionCwd(params: {
   permissionMode?: SessionPermissionMode;
   sessionRoot?: string;

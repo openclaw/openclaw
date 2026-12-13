@@ -75,7 +75,6 @@ it.each([
 ])("auto resolves memory=%i CPUs=%i to %s", (memory, cpus, profile, reason) => {
   files.set("/sys/fs/cgroup/service/memory.max", String(memory));
   files.set("/sys/fs/cgroup/service/gateway/memory.max", "max");
-  // memory.high is a reclaim trigger, not the hard profile limit.
   files.set("/sys/fs/cgroup/service/memory.high", "1");
   vi.mocked(os.availableParallelism).mockReturnValue(cpus);
   expect(initializeGatewayResourceProfile(undefined)).toEqual({

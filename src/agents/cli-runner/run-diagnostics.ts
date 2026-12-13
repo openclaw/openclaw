@@ -1,6 +1,5 @@
 import { getRuntimeConfigSnapshot } from "../../config/config.js";
 import { truncateDiagnosticContent } from "../../infra/diagnostic-content.js";
-/** Trusted run hierarchy for Claude Code CLI-backed agent turns. */
 import {
   diagnosticErrorCategory,
   diagnosticErrorFailureKind,
@@ -29,20 +28,7 @@ type ClaudeCliRunPhase = DiagnosticHarnessRunErrorEvent["phase"];
 
 export type ClaudeCliRunDiagnosticLifecycle = {
   setPhase: (phase: ClaudeCliRunPhase) => void;
-  /**
-   * Publishes the execution owner and effective config resolved by preparation.
-   * Run/harness events emitted after this call attribute to that owner so the
-   * spans agree with model-call spans built from the prepared params; events
-   * emitted before it carry the caller's requester identity, and an absent
-   * owner keeps that admission-time identity. Commentary capture uses this
-   * prepared config rather than a potentially absent admission-time config.
-   */
   setExecutionContext: (context: Pick<RunCliAgentParams, "agentId" | "config">) => void;
-  /**
-   * Publishes the prepared turn prompt and final response text for
-   * captureContent-gated span attributes. Called after preparation resolves
-   * the exact prompt and after the run produces its visible reply payloads.
-   */
   publishCapturedContent: (content: { userPrompt?: string; finalResponse?: string }) => void;
   publishResultContent: (result: EmbeddedAgentRunResult) => void;
 };
@@ -78,10 +64,6 @@ function diagnosticBase(params: ClaudeCliRunDiagnosticParams, trace: DiagnosticT
   };
 }
 
-/**
- * Wraps one OpenClaw Claude CLI turn in synthetic harness/run boundaries.
- * The child run scope makes every real Claude CLI model call nest beneath it.
- */
 export async function runClaudeCliAgentTurnWithDiagnostics(
   params: ClaudeCliRunDiagnosticParams,
   run: (lifecycle: ClaudeCliRunDiagnosticLifecycle) => Promise<EmbeddedAgentRunResult>,
@@ -118,10 +100,6 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
       phase = nextPhase;
     },
     setExecutionContext: ({ agentId, config }) => {
-      // The caller's agentId can name a distinct runtime-policy requester;
-      // preparation is the authoritative producer of the execution-owner fact,
-      // so once it publishes the resolved owner every later run/harness event
-      // must report it instead of the admission-time requester.
       if (agentId) {
         harnessBase.agentId = agentId;
         runBase.agentId = agentId;
@@ -138,11 +116,6 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
       });
     },
     publishCapturedContent: (content) => {
-      // Content is stored, gated, and bounded once at publication; completed
-      // events attach it as private data and the exporter re-checks the policy
-      // before placing anything on a span. Publications merge rather than
-      // replace: the prompt arrives after preparation and the response after
-      // settlement, so both must survive to the completion events.
       capturedContent = {
         ...capturedContent,
         ...(content.userPrompt !== undefined && contentCapturePolicy.inputMessages
@@ -221,9 +194,6 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
           : isTimeoutError(error)
             ? "timed_out"
             : "error";
-    // Failed, timed-out, and aborted turns keep their already-captured prompt:
-    // it is precisely what operators need for diagnosis, and startup events
-    // cannot carry it because CLI prompt publication happens after preparation.
     emitTrustedDiagnosticEventWithPrivateData(
       {
         type: "run.completed",

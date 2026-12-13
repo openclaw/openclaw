@@ -193,6 +193,7 @@ describe("prepared reply routing", () => {
     "text-progress",
     "fallback",
     "permanent-group",
+    "deferred-caption",
     "opaque-group",
     "unknown-scope",
     "refused-album",
@@ -202,19 +203,24 @@ describe("prepared reply routing", () => {
     "single-other-room",
     "accepted-caption",
     "album-caption",
+    "partial-caption",
+    "mixed-group",
+    "interleaved-caption",
     "no-id-other",
     "no-id-matching",
   ] as const)("retains physical evidence after %s", async (mode) => {
     const files = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
     const permanent =
       mode === "permanent-group" ||
+      mode === "deferred-caption" ||
       mode === "opaque-group" ||
       mode === "unknown-scope" ||
       mode === "refused-album" ||
       mode === "refused-caption";
     const album = mode === "album-caption";
+    const mixed = mode === "mixed-group" || mode === "interleaved-caption";
     const noId = mode === "no-id-other" || mode === "no-id-matching";
-    if (permanent || mode === "accepted-caption") {
+    if (permanent || mode === "accepted-caption" || mixed) {
       files.push("https://example.invalid/three.png");
     }
     const caption = album ? "x".repeat(1200) : "Results";
@@ -230,7 +236,15 @@ describe("prepared reply routing", () => {
         NonNullable<ChannelOutboundAdapter["sendMedia"]>
       >[0]["onDeliveryResult"],
     ) => {
-      const results = album ? [accepted, { ...accepted, messageId: "second" }] : [accepted];
+      const second = { ...accepted, messageId: "second" };
+      const results = mixed
+        ? [
+            { ...accepted, roomId: destination.to },
+            { ...second, roomId: "!other:example.invalid" },
+          ]
+        : album
+          ? [accepted, second]
+          : [accepted];
       for (const result of results) {
         await onDeliveryResult?.(result);
       }
@@ -241,23 +255,43 @@ describe("prepared reply routing", () => {
             : results,
         kind: "media",
       });
-      if (mode === "accepted-caption" || mode === "refused-album" || mode === "refused-caption") {
+      if (
+        mode === "accepted-caption" ||
+        mode === "partial-caption" ||
+        mode === "refused-album" ||
+        mode === "refused-caption"
+      ) {
         receipt.parts.push({ kind: "text", platformMessageId: "caption", index: 1 });
         receipt.platformMessageIds.push("caption");
+      }
+      if (mode === "interleaved-caption") {
+        receipt.parts[1]!.index = 2;
+        receipt.parts.splice(1, 0, {
+          kind: "text",
+          platformMessageId: "caption",
+          index: 1,
+          raw: { messageId: "caption", roomId: destination.to },
+        });
+        receipt.platformMessageIds.splice(1, 0, "caption");
       }
       throw createChannelPartialDeliveryError(refused(), {
         messageIds: receipt.platformMessageIds,
         visibleReplySent: true,
-        content: mode === "split-caption" || album ? "" : caption,
+        content:
+          mode === "split-caption" || mode === "deferred-caption" || album
+            ? ""
+            : mode === "partial-caption"
+              ? "Res"
+              : caption,
         mediaProgress:
           mode === "unknown-scope" || mode === "gallery"
             ? undefined
             : {
-                accepted: album ? 2 : 1,
+                accepted: results.length,
                 attempted:
-                  mode === "refused-caption"
+                  mode === "refused-caption" || mode === "partial-caption"
                     ? 1
-                    : mode === "refused-album" || mode === "accepted-caption"
+                    : mode === "refused-album" || mode === "accepted-caption" || mixed
                       ? 3
                       : 2,
               },
@@ -290,6 +324,8 @@ describe("prepared reply routing", () => {
       },
       sendPayload:
         mode === "group" ||
+        mixed ||
+        mode === "partial-caption" ||
         mode === "gallery" ||
         mode === "accepted-caption" ||
         mode === "receipt-other-room" ||
@@ -360,7 +396,17 @@ describe("prepared reply routing", () => {
         expect(evidence).toEqual({ status: "rejected" });
         return;
       }
+      if (mode === "partial-caption") {
+        expect(evidence).toMatchObject({
+          route: undefined,
+          captionRemainder: "ults",
+          mediaRoutes: [room, undefined],
+        });
+        return;
+      }
       const expected = {
+        "mixed-group": [room, undefined, undefined],
+        "interleaved-caption": [room, undefined, undefined],
         "split-caption": [room],
         "album-caption": [room, room],
         "receipt-other-room": [undefined, undefined],
@@ -369,6 +415,7 @@ describe("prepared reply routing", () => {
         fallback: [],
         reorder: [undefined, room],
         "permanent-group": [room, "rejected", undefined],
+        "deferred-caption": [room, "rejected", undefined],
         "refused-album": [room, "rejected", "rejected"],
         "refused-caption": [room, undefined, undefined],
         group: [room, undefined],
@@ -378,6 +425,7 @@ describe("prepared reply routing", () => {
           mode === "refused-caption"
             ? "rejected"
             : mode === "split-caption" ||
+                mode === "deferred-caption" ||
                 mode === "receipt-other-room" ||
                 mode === "single-other-room" ||
                 album
@@ -391,6 +439,86 @@ describe("prepared reply routing", () => {
       }
     }
   });
+  it.each([
+    "receipt only",
+    "caption elsewhere",
+    "prefix elsewhere",
+    "photo elsewhere",
+    "returned receipt",
+    "text only",
+  ])("credits the recipient of each accepted part with %s", async (mode) => {
+    const other = "!other:example.invalid";
+    const photo = {
+      channel: "matrix",
+      messageId: "photo",
+      roomId: mode === "photo elsewhere" ? other : room.to,
+    };
+    const caption = {
+      channel: "matrix",
+      messageId: "caption",
+      roomId: mode === "photo elsewhere" ? room.to : other,
+    };
+    const textOnly = mode === "text only";
+    const results = textOnly
+      ? [{ ...caption, roomId: room.to }]
+      : mode === "receipt only"
+        ? [photo]
+        : [photo, caption];
+    const receipt = createMessageReceiptFromOutboundResults({ results, kind: "media" });
+    if (textOnly) {
+      receipt.parts[0]!.kind = "text";
+    } else if (receipt.parts[1]) {
+      receipt.parts[1].kind = "text";
+    }
+    const partial = mode === "prefix elsewhere";
+    const refused = () =>
+      new PlatformMessageNotDispatchedError("not dispatched", {
+        cause: undefined,
+        retryable: true,
+      });
+    fixtures.register({
+      deliveryMode: "direct",
+      sendPayloadGroupsMedia: mode !== "returned receipt",
+      deliveryCapabilities: { durableFinal: { payload: true } },
+      sendText: async () => caption,
+      sendMedia: async ({ mediaUrl }) => {
+        if (mediaUrl?.endsWith("/b.png")) {
+          throw refused();
+        }
+        return { ...photo, receipt };
+      },
+      sendPayload: async ({ onDeliveryResult }) => {
+        if (mode !== "receipt only") {
+          for (const result of results) {
+            await onDeliveryResult?.(result);
+          }
+        }
+        throw createChannelPartialDeliveryError(refused(), {
+          visibleReplySent: true,
+          receipt,
+          content: partial ? "First " : "First page",
+          mediaProgress: { accepted: textOnly ? 0 : 1, attempted: partial ? 1 : 2 },
+        });
+      },
+    });
+    const delivered = vi.fn();
+    const result = await routePreparedReply({
+      ...destination,
+      assertCurrent: () => undefined,
+      plan: prepare({
+        text: "First page",
+        mediaUrls: ["https://example.invalid/a.png", "https://example.invalid/b.png"],
+      }),
+      onFinalDelivery: delivered,
+    });
+    expect(result.ok).toBe(false);
+    expect(delivered).toHaveBeenCalledExactlyOnceWith({
+      status: "pending",
+      route: textOnly || mode === "receipt only" || mode === "photo elsewhere" ? room : undefined,
+      mediaRoutes: [textOnly || mode === "photo elsewhere" ? undefined : room, undefined],
+    });
+  });
+
   it("delivers admitted final reasoning through the prepared transport", async () => {
     const result = await routePreparedReply({
       ...destination,

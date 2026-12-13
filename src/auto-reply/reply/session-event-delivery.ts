@@ -113,8 +113,6 @@ async function prepareSessionEventDelivery(
         onFinalDelivery: retained?.record(payload, params.replyKind),
       });
     }
-    // Dispatch already applied final lane policy and normalized this payload.
-    // Preserve admitted reasoning without enabling raw tool or block reasoning.
     const { createStructuredOutboundPayloadPlan, resolveOutboundPayloadMirrorText } =
       await import("../../infra/outbound/payloads.js");
     const [plan] = createStructuredOutboundPayloadPlan([payload]);
@@ -134,7 +132,6 @@ async function prepareSessionEventDelivery(
   };
 }
 
-/** One delivery projection survives every callback of an admitted event attempt. */
 export function createSessionEventReplyDelivery(params: {
   options: SessionEventOptions;
   agentId: string;
@@ -212,7 +209,6 @@ export function createSessionEventReplyDelivery(params: {
       };
       const replyToId =
         params.options.source === "restart" ? params.options.restartReplyToId : undefined;
-      // This anchor belongs to the original request, not the synthetic event or a model directive.
       const deliveryPayload = replyToId
         ? setReplyPayloadMetadata(
             copyReplyPayloadMetadata(payload, { ...payload, replyToId, replyToCurrent: undefined }),

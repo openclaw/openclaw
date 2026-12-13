@@ -64,13 +64,10 @@ async function runGroqSetup(selectModel: false | undefined, drift: boolean) {
     },
     async (state) => {
       const pluginDir = state.statePath("extensions", "groq");
-      // This fixture owns its SDK peer; checkout dependency directories may be borrowed links.
       await fs.cp(path.join(process.cwd(), "extensions", "groq"), pluginDir, {
         recursive: true,
         filter: (source) => path.basename(source) !== "node_modules",
       });
-      // Sparse CI may omit the runtime entry; retain the real manifest/discovery
-      // and supply only the package and text-provider entry this flow needs.
       for (const [file, content] of Object.entries({
         "package.json": JSON.stringify({
           name: "@openclaw/groq-provider",

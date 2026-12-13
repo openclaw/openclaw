@@ -1,4 +1,3 @@
-// Gateway RPC helpers for node CLI commands, including lazy runtime loading and option parsing.
 import { randomUUID } from "node:crypto";
 import {
   parseStrictFiniteNumber,
@@ -49,7 +48,6 @@ function resolveNodesTransportTimeoutMs(
     },
   );
   if (invokeTimeoutMs === 0) {
-    // Zero disables the node deadline; null keeps Gateway startup bounded but the request unbounded.
     return null;
   }
   if (
@@ -59,7 +57,6 @@ function resolveNodesTransportTimeoutMs(
   ) {
     return transportTimeoutMs;
   }
-  // Gateway transport starts before the node timer; retain one normal RPC timeout for forwarding.
   return Math.max(transportTimeoutMs, invokeTimeoutMs + DEFAULT_NODES_RPC_TIMEOUT_MS);
 }
 
@@ -97,7 +94,6 @@ function isUnknownGatewayMethodError(
   );
 }
 
-/** Attach shared Gateway connection/json options to a node command. */
 export const nodesCallOpts = (cmd: Command, defaults?: { timeoutMs?: number }) =>
   cmd
     .option("--url <url>", "Gateway WebSocket URL (defaults to gateway.remote.url when configured)")
@@ -105,7 +101,6 @@ export const nodesCallOpts = (cmd: Command, defaults?: { timeoutMs?: number }) =
     .option("--timeout <ms>", "Timeout in ms", String(defaults?.timeoutMs ?? 10_000))
     .option("--json", "Output JSON", false);
 
-/** Call a Gateway method through the lazily loaded node CLI RPC runtime. */
 export const callNodesGatewayCli = async (
   method: string,
   opts: NodesRpcOpts,
@@ -135,12 +130,10 @@ export const callNodesGatewayCli = async (
     sharedStateMode: "read-only",
     signal: callOpts?.signal,
   });
-  // A reply can settle while the interrupted client closes; Ctrl+C still owns the output.
   callOpts?.signal?.throwIfAborted();
   return result;
 };
 
-/** Read node diagnostics with pairing details when authorized; Ctrl+C stops the read. */
 export const callNodeDiagnosticsGatewayCli = async (
   method: "node.list" | "node.describe",
   opts: NodesRpcOpts,
@@ -165,7 +158,6 @@ export const callNodeDiagnosticsGatewayCli = async (
   return await callNodesGatewayCli(method, opts, params, { signal });
 };
 
-/** Call pairing approval methods with explicit operator scopes. */
 export const callNodePairApprovalGatewayCli = async (
   method: "node.pair.list" | "node.pair.approve",
   opts: NodesRpcOpts,
@@ -185,7 +177,6 @@ export const callNodePairApprovalGatewayCli = async (
   });
 };
 
-/** Build a node.invoke payload with an idempotency key and optional timeout. */
 export function buildNodeInvokeParams(params: {
   nodeId: string;
   command: string;
@@ -259,12 +250,10 @@ export function parseOptionalNodeFiniteNumber(
   return parsed;
 }
 
-/** Resolve a node query to a node id via live node list or paired-node fallback. */
 export async function resolveCliNodeId(opts: NodesRpcOpts, query: string) {
   return (await resolveCliNode(opts, query)).nodeId;
 }
 
-/** Resolve a node through the pairing-aware diagnostics view when available. */
 export async function resolveNodeDiagnosticsId(opts: NodesRpcOpts, query: string) {
   try {
     const res = await callNodeDiagnosticsGatewayCli("node.list", opts, {});

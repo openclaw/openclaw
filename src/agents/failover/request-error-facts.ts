@@ -21,11 +21,6 @@ export function resolveReplyFailoverFacts(
   message: string,
   config?: OpenClawConfig,
 ) {
-  // A fallback summary carries the last leg's facts. The card describes the route the person
-  // asked for, wherever rate-limit or auth ordering placed it: its latest attempt is its outcome.
-  // A skip record keeps its reason but its host-authored text is not provider text. A requested
-  // route filtered out before any attempt (operator model policy, failed TLS provider) keeps
-  // the summary's own facts.
   const failover = isFailoverError(error) ? error : undefined;
   const requested = failover?.requested;
   const route = requested

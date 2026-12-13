@@ -77,7 +77,6 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
   });
 }
 
-/** Legacy dispatcher-owned `message_sending` stage retained for low-level SDK compatibility. */
 export function buildLegacyInboundMessageSendingBeforeDeliver(
   ctx: MsgContext | FinalizedMsgContext,
 ): ReplyDispatchBeforeDeliver | undefined {
@@ -111,7 +110,6 @@ export function buildLegacyInboundMessageSendingBeforeDeliver(
   );
 }
 
-/** Run media-aware message policy before a core owner can capture projected output. */
 export function buildProjectedInboundMessageSendingBeforeDeliver(
   ctx: MsgContext | FinalizedMsgContext,
 ): ReplyDispatchBeforeDeliver {
@@ -209,7 +207,6 @@ export async function applyMessageSendingHook(params: {
       payload,
     };
   } catch {
-    // Don't block delivery on hook failure.
     return unchanged();
   }
 }

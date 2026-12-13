@@ -1,4 +1,3 @@
-// Passers and bottles have seeded clocks independent of the resident's visits.
 import { expectDefined } from "@openclaw/normalization-core";
 import {
   LOBSTER_BOTTLE_FORTUNES,
@@ -24,14 +23,10 @@ export class LobsterLedgeTraffic {
 
   constructor(
     private readonly notify: () => void,
-    // Facing, reactions, and the act loop stay owned by the pet element; the
-    // controller only reports crossing milestones.
     private readonly hooks: {
       visitsEnabled: () => boolean;
       passerOptions: () => LobsterPasserOptions;
       onPasserStart: (plan: LobsterPasserPlan) => void;
-      // Fired at crossing start (toward the entry side) and mid-cross (travel
-      // direction) so the resident can watch the traffic go by.
       onPasserFacing: (facing: 1 | -1) => void;
       onPasserMidCross: () => void;
       onPasserDone: () => void;
@@ -53,13 +48,11 @@ export class LobsterLedgeTraffic {
   dispose() {
     this.connected = false;
     this.clearTimers();
-    // Clear visible guests so a reconnect cannot show a stopped passer or bottle.
     this.passer = null;
     this.bottle = null;
     this.notify();
   }
 
-  // Only a new seed restores a crossing already consumed by this load.
   reset(seed: number) {
     if (seed !== this.seed) {
       this.seed = seed;
@@ -148,7 +141,6 @@ export class LobsterLedgeTraffic {
       return;
     }
     this.timers.schedule("passerTimer", plan.atMs, () => {
-      // A crossing gets one chance per load, even after theme or preference refreshes.
       this.passerConsumed = true;
       if (
         !this.connected ||

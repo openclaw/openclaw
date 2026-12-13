@@ -17,7 +17,6 @@ const mode = process.env.OPENCLAW_CACHE_FIXTURE_MODE;
 const home = process.env.HOME;
 assert.ok(home);
 if (mode === "foreign") {
-  // Node returns ALREADY_ENABLED for another owner; that leaf is not our base.
   enableOpenClawCompileCache({ directory: path.join(home, "other-owner") });
 }
 const before = { ...process.env };
@@ -53,8 +52,6 @@ async function run(
 }
 
 try {
-  // The retained transport's SHARE_ENV carrier cannot inherit the launcher's
-  // isolate-private cache owner. Both task transports need the owned base.
   const defaults = [];
   for (const retained of [false, true]) {
     defaults.push(await run(retained));
@@ -82,7 +79,6 @@ try {
     for (const retained of [false, true]) {
       const explicit = { ...process.env, OPENCLAW_CACHE_FIXTURE_EXPLICIT: "caller" };
       const original = { ...explicit };
-      // Prepared options override pool defaults before host cache selection.
       const result = await run(
         retained,
         { env: { ...process.env, NODE_COMPILE_CACHE: path.join(home, "unused") } },

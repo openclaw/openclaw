@@ -34,7 +34,6 @@ it("materializes additive runtime tools while preserving normal deny policy", as
       "workboard_heartbeat",
     ),
   ).toBe(true);
-  // The grant stays encoded in the allowlist; tool construction learns only its owner.
   expect(options).not.toHaveProperty("runtimePluginToolGrant");
   expect(options).toHaveProperty("runtimePluginToolOwnerId", "workboard");
   expect(options.pluginToolDenylist).toContain("workboard_block");

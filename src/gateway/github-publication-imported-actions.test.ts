@@ -1,4 +1,3 @@
-// Exercise registered actions through session/requester owners; only GitHub I/O is synthetic.
 // oxfmt-ignore
 import { createPublicationActionFixture, createPublicationActionInvoker, publicationCheckpoint as checkpoint } from "./github-publication-actions.test-support.js";
 import { randomUUID } from "node:crypto";
@@ -680,7 +679,6 @@ describe("actions on the imported original PR", () => {
       const f = await fixture();
       let reads = 0;
       f.onRead(async (endpoint) => {
-        // Eligibility rereads the PR after inspection and the action's first metadata read.
         if (endpoint.endsWith("/pulls/7") && ++reads === 3) {
           f.state[field] = "New human edit";
         }

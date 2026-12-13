@@ -15,7 +15,6 @@ import { captureSessionEntryNativeMutationWitness } from "./session-entry-read-o
 import type { PreparedSessionEntryWorkerRead } from "./session-entry-read-runtime.types.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 
-/** Read without reserving the writer; accept only an unchanged snapshot under FIFO custody. */
 export async function readSessionTranscriptCohort<T, R>(
   database: PreparedSessionEntryWorkerRead["database"] & {
     expectedIdentity?: DatabaseFileIdentity;
@@ -75,8 +74,6 @@ export async function readSessionTranscriptCohort<T, R>(
       assertNative();
     };
   };
-  // Keep ordinary reads outside FIFO custody. Repeated contention gets one
-  // serialized read so concurrent session starts cannot exhaust the retry.
   for (let attempt = 0; ; attempt++) {
     const assertUnchanged = await admitted((identity) => {
       assertCurrent();

@@ -57,7 +57,6 @@ export interface TelegramHandlerAuthorization {
     threadSpec: TelegramThreadSpec;
     msg?: Message;
   }) => Promise<TelegramEventAuthorizationContext>;
-  /** The admitted sender bound to the turn the event starts; undefined when refused. */
   authorizeTelegramEventSender: (params: {
     chatId: number;
     chatTitle?: string;
@@ -120,8 +119,6 @@ export function createTelegramHandlerAuthorization({
     },
     "callback-allowlist": {
       enforceDirectAuthorization: true,
-      // Group auth is already enforced by shouldSkipGroupMessage (group policy + allowlist).
-      // An extra allowlist gate here would block users whose original command was authorized.
       enforceGroupAllowlistAuthorization: false,
       deniedDmReason: "callback unauthorized by inlineButtonsScope allowlist",
       deniedGroupReason: "callback unauthorized by inlineButtonsScope allowlist",
@@ -134,8 +131,6 @@ export function createTelegramHandlerAuthorization({
     },
   };
 
-  // Authorization owns one ingress snapshot. The agent turn intentionally
-  // captures again after batching so reloads during debounce apply to execution.
   const resolveTelegramEventAuthorizationContext = async (
     params: Parameters<TelegramHandlerAuthorization["resolveTelegramEventAuthorizationContext"]>[0],
   ): Promise<TelegramEventAuthorizationContext> => {
@@ -225,7 +220,6 @@ export function createTelegramHandlerAuthorization({
     }
 
     if (isGroup ? enforceGroupAllowlistAuthorization : enforceDirectAuthorization) {
-      // For DMs, prefer per-DM/topic allowFrom (groupAllowOverride) over account-level allowFrom.
       const effectiveDmAllow = isGroup
         ? normalizeDmAllowFromWithStore({ allowFrom: [], dmPolicy })
         : await resolveEventDmAllow(context, senderId);
@@ -289,11 +283,6 @@ export function createTelegramHandlerAuthorization({
       })
     ).authorized;
   };
-  // Single authorization gate for every message-like update that can reach the
-  // reply-chain cache or dispatch: fresh messages, edits, channel posts. Must run
-  // before any cache/dedupe side effect so blocked content is never recorded.
-  // dmAccess "challenge" may send a pairing reply; "silent" only decides (edits
-  // must never reply).
   const authorizeInboundMessage = async (
     params: Parameters<TelegramHandlerAuthorization["authorizeInboundMessage"]>[0],
   ): Promise<TelegramInboundGate> => {
@@ -370,8 +359,6 @@ export function createTelegramHandlerAuthorization({
       }
     }
 
-    // The canonical context builder owns final routing after any buffering.
-    // Memoize its first exact result so retries cannot mint replacement authority.
     const ingressResolver = createTelegramIngressResolver({
       accountId,
       cfg: authorizationCfg,
@@ -402,8 +389,6 @@ export function createTelegramHandlerAuthorization({
         },
         contextBinding,
         dmPolicy,
-        // The group gate above admits every member of a listed group without a sender list;
-        // the bound resolution must admit the same sender so its linked role applies.
         groupPolicy:
           groupPolicy === "allowlist" && !effectiveGroupAllow.hasEntries ? "open" : groupPolicy,
         allowFrom: telegramAllowEntries(effectiveDmAllow),

@@ -120,7 +120,6 @@ it("refreshes oMLX serving and completion budgets without replacing authored cei
           expect(policy.contextTokenBudget, `run context ${id}`).toBe(context);
           expect(policy.effectiveModel.maxTokens, `run output ${id}`).toBe(output);
           if (served === 16_384 && (id === "legacy" || id === "manual")) {
-            // A request can reject the configured window after this worker's catalog read.
             recordLiveServingContextLimit(
               {
                 id,

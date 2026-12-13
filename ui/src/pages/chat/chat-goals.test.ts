@@ -84,7 +84,6 @@ describe("Goal control requests", () => {
       goal: SessionGoal;
     }>();
     const host = goalHost({ "sessions.goal.update": () => pending.promise });
-    // Input custody alone is not proof that the Goal is executing.
     host.chatRunId = "accepted-input";
     host.chatSending = true;
     expect(chatGoalPresentation(host, activeGoal)).toMatchObject({
@@ -260,7 +259,6 @@ describe("Goal control requests", () => {
         goal: { ...goal, objective, updatedAt: 3 },
       },
     });
-    // A stale rendered action must not admit a new operation from cached identity alone.
     setChatHistoryLoad(host, {
       phase: "pending-connection",
       sessionKey: host.sessionKey,
