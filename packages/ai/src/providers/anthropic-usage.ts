@@ -160,10 +160,20 @@ export function readLastAnthropicIterationUsage(
 
 const reportedCacheUsage = new WeakMap<Usage, { read: boolean; iterations: boolean }>();
 
-function settleAnthropicCacheTelemetry(target: Usage, usage: AnthropicUsagePayload): void {
+function settleAnthropicIterationUsage(target: Usage, usage: AnthropicUsagePayload): boolean {
   const reported = reportedCacheUsage.get(target) ?? { read: false, iterations: false };
   reported.read ||= readAnthropicUsageTokenCount(usage.cache_read_input_tokens) !== undefined;
-  reported.iterations ||= usage.iterations != null;
+  const iterationUsage = readLastAnthropicIterationUsage(usage);
+  if (iterationUsage.state === "valid") {
+    target.contextUsage = {
+      state: "available",
+      promptTokens: iterationUsage.usage.contextPromptTokens,
+      totalTokens: iterationUsage.usage.totalTokens,
+    };
+  } else if (iterationUsage.state === "invalid") {
+    target.contextUsage = { state: "unavailable" };
+  }
+  reported.iterations ||= iterationUsage.state !== "absent";
   reportedCacheUsage.set(target, reported);
   if (!reported.read) {
     target.cacheTelemetry = { state: "unavailable" };
@@ -172,6 +182,7 @@ function settleAnthropicCacheTelemetry(target: Usage, usage: AnthropicUsagePaylo
   } else {
     delete target.cacheTelemetry;
   }
+  return reported.iterations;
 }
 
 function excludeCacheReadFromInput(
@@ -200,8 +211,8 @@ export function applyAnthropicMessageStartUsage(
     : 0;
   const resolved = readAnthropicBilledUsage(payload, 0);
   applyAnthropicBilledUsage(target, resolved);
-  settleAnthropicCacheTelemetry(target, reportedPayload);
-  if (promptTokens > 0 && resolved.output !== undefined) {
+  const hasIterations = settleAnthropicIterationUsage(target, reportedPayload);
+  if (!hasIterations && promptTokens > 0 && resolved.output !== undefined) {
     target.contextUsage = {
       state: "available",
       promptTokens,
@@ -225,17 +236,10 @@ export function applyAnthropicMessageDeltaUsage(
     : reportedUsage;
   const reported = readAnthropicBilledUsage(usage);
   applyAnthropicBilledUsage(target, reported);
-  settleAnthropicCacheTelemetry(target, reportedUsage);
-  const iterationUsage = readLastAnthropicIterationUsage(usage);
-  if (iterationUsage.state === "valid") {
-    target.contextUsage = {
-      state: "available",
-      promptTokens: iterationUsage.usage.contextPromptTokens,
-      totalTokens: iterationUsage.usage.totalTokens,
-    };
-  } else if (iterationUsage.state === "invalid") {
-    target.contextUsage = { state: "unavailable" };
-  } else if (
+  if (settleAnthropicIterationUsage(target, reportedUsage)) {
+    return;
+  }
+  if (
     reported.output !== undefined &&
     (messageStartPromptUsage !== undefined ||
       ((reported.cacheRead !== undefined || reported.cacheWrite !== undefined) &&

@@ -216,7 +216,12 @@ describe("Anthropic usage", () => {
       expect(usage.cacheRead).toBe(6000);
     });
 
-    const iteration = { input_tokens: 50, output_tokens: 8, cache_read_input_tokens: 6000 };
+    const iteration = {
+      input_tokens: 50,
+      output_tokens: 8,
+      cache_read_input_tokens: 6000,
+      cache_creation_input_tokens: 0,
+    };
     it.each<[string, unknown]>([
       ["valid", [iteration]],
       ["non-array", { iteration }],
@@ -242,18 +247,23 @@ describe("Anthropic usage", () => {
       },
     );
 
-    it("keeps iterations seen at start when a later delta omits them", () => {
+    it("keeps the latest explicit iteration result across output-only deltas", () => {
       const usage = zeroUsage();
       const prompt = applyAnthropicMessageStartUsage(usage, {
         ...start(6000),
         iterations: [iteration],
       });
-      applyAnthropicMessageDeltaUsage(
-        usage,
-        { output_tokens: 8, cache_read_input_tokens: 6000 },
-        prompt,
-      );
-      expect(usage).not.toHaveProperty("cacheTelemetry");
+      const available = { state: "available", promptTokens: 6050, totalTokens: 6058 };
+      expect(usage.contextUsage).toEqual(available);
+      for (const iterations of [[], [iteration]]) {
+        applyAnthropicMessageDeltaUsage(usage, { iterations }, prompt);
+        applyAnthropicMessageDeltaUsage(usage, { output_tokens: 20 }, prompt);
+        expect(usage.contextUsage).toEqual(
+          iterations.length ? available : { state: "unavailable" },
+        );
+        expect(usage).not.toHaveProperty("cacheTelemetry");
+        expect(usage).toMatchObject({ cacheRead: 6000, output: 20 });
+      }
     });
 
     it("leaves a stream with iterations but no read unmeasured", () => {

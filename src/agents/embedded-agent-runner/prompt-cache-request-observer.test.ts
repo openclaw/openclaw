@@ -1,9 +1,14 @@
 import { hash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import {
+  applyAnthropicMessageDeltaUsage,
+  applyAnthropicMessageStartUsage,
+} from "@openclaw/ai/internal/anthropic";
 import { mapResponsesTerminalUsage } from "@openclaw/ai/internal/openai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
+import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
 import {
   createPromptCacheRequestObserver,
@@ -274,6 +279,45 @@ describe("prompt cache request observer", () => {
     await requestContext(observer);
     observer.onModelUsage(usage(9_150, 0, 0, 9_150));
     expect(observer.getObservation()).toMatchObject({ broke: true, previousReusable: 6_000 });
+  });
+
+  it.each<[string, unknown]>([
+    ["invalid", []],
+    [
+      "smaller",
+      [
+        {
+          input_tokens: 50,
+          output_tokens: 8,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+        },
+      ],
+    ],
+  ])("ignores cumulative writes after a %s Anthropic iteration at start", async (_, iterations) => {
+    const observer = createObserver(scopedKey("anthropic-iterations"));
+    const observe = async (read: number, write: number, startIterations?: unknown) => {
+      await observer.onModelRequest(
+        { provider: "anthropic", id: "test-model", api: "anthropic-messages" },
+        { systemPrompt: "original system", messages: [] },
+      );
+      const usage = createZeroUsageFixture();
+      const prompt = applyAnthropicMessageStartUsage(usage, {
+        input_tokens: 50,
+        cache_read_input_tokens: read,
+        cache_creation_input_tokens: write,
+        iterations: startIterations,
+      });
+      applyAnthropicMessageDeltaUsage(usage, { output_tokens: 8 }, prompt);
+      expect(usage).toMatchObject({ input: 50, output: 8, cacheRead: read, cacheWrite: write });
+      observer.onModelUsage(usage);
+      const observation = observer.getObservation()!;
+      return { ...observation, warn: observation.broke && shouldWarnPromptCacheDrop(observation) };
+    };
+    await observe(0, 6_000, iterations);
+    expect(await observe(0, 6_200)).toMatchObject({ broke: false });
+    expect(await observe(0, 6_300)).toMatchObject({ warn: true, previousReusable: 6_200 });
+    expect(await observe(6_300, 0)).toMatchObject({ broke: false });
   });
 
   it("keeps cold-write loss visible but unattributed when no final wire prefix was compared", async () => {
