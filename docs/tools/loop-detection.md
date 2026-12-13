@@ -38,8 +38,14 @@ Some tools poll or wait, so identical calls are expected. These tools declare
 
 - `wait` (Code Mode)
 - `process` with `poll`, `log` or `list`
-- `agents_wait`, `sessions_yield`, and `subagents` with `list`
+- `agents_wait` and `subagents` with `list`
 - `computer` with `screenshot` or `wait`
+
+`sessions_yield` is **not** exempt. Its calls count by name and arguments,
+regardless of the result. Repeated calls returning `nothing_pending` or
+`already_pending` therefore reach the same limit. A normal child-completion
+yield ends the current attempt; the resumed attempt starts with a fresh guard.
+Within one attempt, different calls reset the streak as described above.
 
 A plugin tool can declare `repeatable: true`, or `repeatable: { actions: [...] }`
 to skip only calls whose `action` argument is listed.
