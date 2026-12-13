@@ -250,7 +250,7 @@ function scanEntryForOwner(params: {
           : undefined;
 
   if (directOverrideIsOwned && !directOverrideIsConfigured) {
-    if (directOverrideSource === "auto") {
+    if (directOverrideSource === "auto" && params.entry.modelSelectionLocked !== true) {
       const activeFallback = hasSessionActiveAutoModelFallback({
         providerOverride: normalizeString(params.entry.providerOverride),
         modelOverride: normalizeString(params.entry.modelOverride),
@@ -346,15 +346,13 @@ function resolveSessionPrimaryForDoctor(params: {
       directUserIds: [origin?.nativeDirectUserId, origin?.from, origin?.to],
     });
     if (channelOverride) {
-      return (
-        resolveModelRefWithConfiguredAliases({
-          cfg: params.cfg,
-          agentId: params.agentId,
-          raw: channelOverride.model,
-          defaultProvider: params.route.defaultProvider,
-          allowPluginNormalization: false,
-        })?.ref ?? params.route.primary
-      );
+      return resolveModelRefWithConfiguredAliases({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        raw: channelOverride.model,
+        defaultProvider: params.route.defaultProvider,
+        allowPluginNormalization: false,
+      })?.ref;
     }
   }
   return params.route.primary;
@@ -373,11 +371,13 @@ function hasStaleAutoFallbackPin(
     return false;
   }
   const source = entry.modelOverrideSource;
+  if (source !== undefined && source !== "auto") {
+    return false;
+  }
   const activeFallback = hasSessionActiveAutoModelFallback({
     providerOverride: normalizeString(entry.providerOverride),
     modelOverride: normalizeString(entry.modelOverride),
-    modelOverrideSource:
-      source === "user" || source === "auto" || source === "default" ? source : undefined,
+    modelOverrideSource: source,
     modelOverrideFallbackOriginProvider: originProvider,
     modelOverrideFallbackOriginModel: originModel,
   });
@@ -652,6 +652,7 @@ function applySessionRouteStateRepair(params: {
     clear("modelOverrideFallbackOriginModel");
     clear("modelOverrideRouteResolution");
     clear("liveModelSwitchPending");
+    clear("fallbackNotice");
   }
   if (params.repair.reasons.includes("runtime model state")) {
     clear("model");

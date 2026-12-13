@@ -474,7 +474,14 @@ it.each(["user", "configured"] as const)("preserves %s owner model choices", asy
 });
 
 it("clears stale populated-origin automatic fallback pins in sqlite while preserving auth and intentional pins", async () => {
-  ownerState.owners = [];
+  ownerState.owners = [
+    {
+      id: "openai",
+      label: "OpenAI",
+      providerIds: ["openai"],
+      authProfilePrefixes: ["openai:"],
+    },
+  ];
   const cfg: OpenClawConfig = {
     ...modelConfig("openai/gpt-primary", ["openai/gpt-fallback"]),
     channels: {
@@ -491,6 +498,11 @@ it("clears stale populated-origin automatic fallback pins in sqlite while preser
     modelOverrideSource: "auto",
     modelOverrideFallbackOriginProvider: "ollama",
     modelOverrideFallbackOriginModel: "gemma4:26b",
+    fallbackNotice: {
+      kind: "active",
+      selectedModel: "ollama/gemma4:26b",
+      activeModel: "openai/gpt-fallback",
+    },
     authProfileOverride: "openai:auto-profile",
     authProfileOverrideSource: "auto",
   });
@@ -506,8 +518,9 @@ it("clears stale populated-origin automatic fallback pins in sqlite while preser
     sessionId: "session-channel",
     delivery: {
       kind: "external",
-      context: { channel: "discord" },
-      origin: { provider: "discord" },
+      route: { channel: "discord", target: { to: "channel:chan-ollama" } },
+      context: { channel: "discord", to: "channel:chan-ollama" },
+      origin: { provider: "discord", to: "channel:chan-ollama" },
     },
     groupId: "chan-ollama",
     providerOverride: "openai",
@@ -519,7 +532,7 @@ it("clears stale populated-origin automatic fallback pins in sqlite while preser
   const locked = entry({
     sessionId: "session-locked",
     providerOverride: "openai",
-    modelOverride: "gpt-fallback",
+    modelOverride: "gpt-locked",
     modelOverrideSource: "auto",
     modelOverrideFallbackOriginProvider: "ollama",
     modelOverrideFallbackOriginModel: "gemma4:26b",
@@ -569,6 +582,7 @@ it("clears stale populated-origin automatic fallback pins in sqlite while preser
     "modelOverrideSource",
     "modelOverrideFallbackOriginProvider",
     "modelOverrideFallbackOriginModel",
+    "fallbackNotice",
   ]) {
     expect(repaired).not.toHaveProperty(field);
   }
@@ -582,4 +596,24 @@ it("clears stale populated-origin automatic fallback pins in sqlite while preser
   expect(result.store["agent:main:locked"]).toMatchObject(withoutUpdatedAt(locked));
   expect(result.store["agent:main:self"]).toMatchObject(withoutUpdatedAt(selfOrigin));
   expect(result.store["agent:main:user"]).toMatchObject(withoutUpdatedAt(userPinned));
+});
+
+it("clears stale populated-origin automatic fallback pins even without plugin owners", async () => {
+  ownerState.owners = [];
+  const result = await runEntry(
+    entry({
+      providerOverride: "ollama",
+      modelOverride: "qwen3:8b",
+      modelOverrideSource: "auto",
+      modelOverrideFallbackOriginProvider: "ollama",
+      modelOverrideFallbackOriginModel: "gemma4:26b",
+    }),
+    modelConfig("openai/gpt-primary"),
+  );
+
+  expect(result.changes).toContain(
+    "- Cleared stale automatic fallback session routing state for 1 session.",
+  );
+  expect(result.row?.modelOverride).toBeUndefined();
+  expect(result.row?.modelOverrideFallbackOriginProvider).toBeUndefined();
 });
