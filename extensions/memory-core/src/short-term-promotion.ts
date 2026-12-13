@@ -3,10 +3,7 @@ import {
   asPositiveFiniteNumber,
   resolveNonNegativeIntegerOption,
 } from "openclaw/plugin-sdk/number-runtime";
-import {
-  isConsolidationCandidateEligible,
-  isPromotionOriginBlocked,
-} from "./dreaming-consolidation-candidates.js";
+import { isPromotionOriginBlocked } from "./dreaming-consolidation-candidates.js";
 import { readPhaseSignalStore, readStore } from "./short-term-promotion-store.js";
 import type {
   PromotionCandidate,
@@ -196,23 +193,7 @@ export async function rankShortTermPromotionCandidates(
   );
 
   const limit = resolveNonNegativeIntegerOption(options.limit, sorted.length);
-  if (!options.isSourceExcluded) {
-    return sorted.slice(0, limit);
-  }
-  const selected: PromotionCandidate[] = [];
-  for (const candidate of sorted) {
-    if (selected.length >= limit) {
-      break;
-    }
-    if (
-      !isConsolidationCandidateEligible(candidate) ||
-      isContaminatedDreamingSnippet(candidate.snippet) ||
-      !(await options.isSourceExcluded(candidate))
-    ) {
-      selected.push(candidate);
-    }
-  }
-  return selected;
+  return sorted.slice(0, limit);
 }
 
 export {

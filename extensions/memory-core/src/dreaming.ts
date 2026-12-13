@@ -173,10 +173,8 @@ async function runShortTermDreamingPromotion(params: {
           );
           reportLines.push(`- Repaired recall artifacts: ${formatRepairSummary(repair)}.`);
         }
-        const candidates = await rankShortTermPromotionCandidates({
+        const ranked = await rankShortTermPromotionCandidates({
           workspaceDir,
-          limit: params.config.limit,
-          isSourceExcluded: (candidate) => sourceFiles.isSourceExcluded(candidate, "deep"),
           minScore: params.config.minScore,
           minRecallCount: params.config.minRecallCount,
           minUniqueQueries: params.config.minUniqueQueries,
@@ -184,6 +182,7 @@ async function runShortTermDreamingPromotion(params: {
           maxAgeDays: params.config.maxAgeDays,
           nowMs: sweepNowMs,
         });
+        const candidates = await sourceFiles.select(ranked, params.config.limit);
         totalCandidates += candidates.length;
         reportLines.push(`- Ranked ${candidates.length} candidate(s) for durable promotion.`);
         if (params.config.verboseLogging) {
@@ -206,9 +205,8 @@ async function runShortTermDreamingPromotion(params: {
           workspaceDir,
           workspaceFileMode,
           candidates,
-          rehydratedCandidates: sourceFiles.preparedCandidates,
+          readSource: sourceFiles.readCached,
           limit: params.config.limit,
-          onUnreadableSource: sourceFiles.recordSkippedSource,
           minScore: params.config.minScore,
           minRecallCount: params.config.minRecallCount,
           minUniqueQueries: params.config.minUniqueQueries,
@@ -309,7 +307,11 @@ async function runShortTermDreamingPromotion(params: {
         await appendFailedDreamingEvent({
           workspaceDir,
           phase: "deep",
-          error: [error, ...workspaceErrors.values()].join("\n"),
+          error: await sourceFiles.reportFailure("deep", error, {
+            workspaceFileMode,
+            nowMs: sweepNowMs,
+            timezone: params.config.timezone,
+          }),
           storageMode: params.config.storage?.mode ?? "separate",
           nowMs: sweepNowMs,
           logger: params.logger,
@@ -381,7 +383,7 @@ async function runShortTermDreamingPromotion(params: {
       ? {
           reply: {
             isError: true,
-            text: "Dreaming skipped unreadable memory files. See each affected workspace's DREAMS.md or memory/dreaming/ reports for details and repair guidance.",
+            text: "Dreaming skipped unreadable memory files. Check the workspace reports or warnings. Preserve the original and convert a copy of malformed notes to UTF-8 before retrying.",
           },
         }
       : {}),

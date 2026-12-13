@@ -10,7 +10,6 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { captureMemoryReadSource } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import { readAgentMemoryFile } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { expect, it, vi } from "vitest";
-import { createDreamingSourceFiles } from "../dreaming-sweep-phases.js";
 import { MemoryFileWatcher } from "../memory/file-watcher.js";
 import { MemoryWatchPolicy } from "../memory/watch-policy.js";
 import {
@@ -31,20 +30,18 @@ vi.mock("openclaw/plugin-sdk/file-access-runtime", async (original) => ({
   watch: observer.watch,
 }));
 const fixture = memoryWatchFixture(() => observer.reset(), "memory-files-watch");
-
-function connectMemoryWorker(remote: string, gateway: string, readOnly = false) {
+it("binds a remote recall excerpt to the opened file but the Gateway workspace's provenance", async () => {
+  const remote = fixture.state.workspaceDir;
+  const gateway = path.join(remote, "gateway");
+  await fs.mkdir(path.join(remote, "memory"), { recursive: true });
+  const bytes = Buffer.from("first\nsecond\n");
+  await fs.writeFile(path.join(remote, "memory/note.md"), bytes);
   const files = createWorkspaceMemoryFileClient({
     workspaceDir: gateway,
     remoteWorkspaceDir: remote,
     signal: new AbortController().signal,
     subscribe: async () => {},
     request: async (line) => {
-      if (readOnly) {
-        expect(JSON.parse(line)).toMatchObject({
-          operation: "maintenance",
-          method: expect.stringMatching(/^(stat|readFile)$/),
-        });
-      }
       const output = new PassThrough();
       await serveMemoryFiles({ workspace: remote, input: Readable.from([line]), output });
       return String(output.read());
@@ -57,30 +54,6 @@ function connectMemoryWorker(remote: string, gateway: string, readOnly = false) 
       bridge: { readFile: unavailable, writeFile: unavailable, stat: unavailable },
     }),
   );
-  return unavailable;
-}
-
-it("reads remote dreaming notes without a write grant", async () => {
-  const remote = fixture.state.workspaceDir;
-  const gateway = path.join(remote, "gateway");
-  connectMemoryWorker(remote, gateway, true);
-  const note = "memory/2026-04-02.md";
-  await fs.mkdir(path.join(remote, "memory"), { recursive: true });
-  await fs.writeFile(path.join(remote, note), "Remote daily note");
-  const sources = createDreamingSourceFiles({
-    workspaceDir: gateway,
-    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  });
-  expect(await sources.readText(path.join(gateway, note))).toBe("Remote daily note");
-});
-
-it("binds a remote recall excerpt to the opened file but the Gateway workspace's provenance", async () => {
-  const remote = fixture.state.workspaceDir;
-  const gateway = path.join(remote, "gateway");
-  await fs.mkdir(path.join(remote, "memory"), { recursive: true });
-  const bytes = Buffer.from("first\nsecond\n");
-  await fs.writeFile(path.join(remote, "memory/note.md"), bytes);
-  connectMemoryWorker(remote, gateway);
   const { result, source } = await captureMemoryReadSource(() =>
     readAgentMemoryFile({
       cfg: { agents: { entries: { main: { workspace: gateway } } } },
@@ -115,7 +88,24 @@ it.runIf(process.platform !== "win32")(
     const content = `${original}- promoted note\n`;
     await fs.writeFile(target, original);
     await fs.symlink(target, memoryPath);
-    const unavailable = connectMemoryWorker(remote, gateway);
+    const files = createWorkspaceMemoryFileClient({
+      workspaceDir: gateway,
+      remoteWorkspaceDir: remote,
+      signal: new AbortController().signal,
+      subscribe: async () => {},
+      request: async (line) => {
+        const output = new PassThrough();
+        await serveMemoryFiles({ workspace: remote, input: Readable.from([line]), output });
+        return String(output.read());
+      },
+    });
+    const unavailable = vi.fn().mockRejectedValue(new Error("Unexpected Gateway read"));
+    fixture.cleanup(
+      registerAgentWorkspaceAccess(gateway, {
+        memoryFiles: files,
+        bridge: { readFile: unavailable, writeFile: unavailable, stat: unavailable },
+      }),
+    );
 
     const resolved = await resolveMemoryWritePath(path.join(gateway, "MEMORY.md"), gateway);
     expect(await readMemoryContent(resolved, gateway)).toBe(original);

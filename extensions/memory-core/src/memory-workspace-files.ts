@@ -8,7 +8,6 @@ import {
   listMemoryFiles,
   type MemoryWorkspaceFiles,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 
 type MemoryWorkspaceMaintenance = NonNullable<MemoryWorkspaceFiles["maintenance"]>;
@@ -27,34 +26,14 @@ export function getMemoryWorkspaceMaintenance(
   return files;
 }
 
-export async function readDailyFileProvenance(workspaceDir: string) {
-  return new Map(
-    (await listMemoryArtifactProvenance({ workspaceDir })).map((entry) => [
-      entry.relativePath.replaceAll("\\", "/"),
-      entry.provenance,
-    ]),
-  );
-}
-
 export async function readWorkspaceFile(workspaceDir: string, filePath: string): Promise<Buffer> {
   const files = getMemoryWorkspaceMaintenance(workspaceDir);
   return files ? await files.readFile(filePath) : await fs.readFile(filePath);
 }
 
-export async function resolveWorkspaceReadPath(
-  workspaceDir: string,
-  filePath: string,
-): Promise<string> {
-  return getMemoryWorkspaceMaintenance(workspaceDir) ? filePath : await fs.realpath(filePath);
-}
-
 export async function readWorkspaceText(workspaceDir: string, filePath: string): Promise<string> {
-  return decodeWorkspaceText(await readWorkspaceFile(workspaceDir, filePath), filePath);
-}
-
-export function decodeWorkspaceText(content: Buffer, filePath: string): string {
   return decodeUtf8Input(
-    content,
+    await readWorkspaceFile(workspaceDir, filePath),
     `Memory file ${filePath} (preserve the original and convert a copy to UTF-8 before retrying)`,
   );
 }

@@ -40,31 +40,16 @@ Dreaming preserves existing workspace directory permissions without attempting
 to change their modes. Missing output directories are created with mode `0700`;
 existing output files retain their permissions.
 
-Malformed UTF-8 daily notes are skipped without changing their bytes. Healthy
-notes still reach the remaining phases and durable promotion. Cached recalls from
-malformed sources are not deleted, even outside the daily-ingestion window. Each
-phase looks for the recalled text outside managed dreaming blocks. For legacy
-paths, a healthy match in either location can be used, and durable promotion
-cites the matched file and lines. Light checks recalls as needed to fill its
-staging limit. REM checks the staged recalls first and checks other eligible
-recalls only if none of the staged recalls can be used. When a malformed source
-has no healthy match, Light and REM skip the recall. Deep skips it before
-counting its nightly promotion limit unless another source could not be checked
-because of a filesystem error.
-Other selection rejections keep the original rank window and all-or-nothing
-memory budget. If a cached recall passes the file check but cannot be read,
-Dreaming reports the file and continues with healthy recalls in that window.
-Independent filesystem errors while ingesting fresh daily notes still fail the phase.
+Dreaming skips daily notes with invalid UTF-8 without rewriting them. Healthy
+notes still reach the reports and long-term memory. Check the affected workspace’s
+`DREAMS.md` or `memory/dreaming/` reports for the file name. Preserve the original,
+convert a copy to UTF-8 and put the corrected note in its place. Dreaming retries
+it on the next sweep.
 
-Only the managed, isolated Dreaming job receives an error summary for skipped
-notes. Heartbeats and conversation-bound automations stay silent. Check the
-affected workspace's `DREAMS.md`, phase reports, or failed events for the file path
-and repair steps. If a skipped
-note's report cannot be written to today's note or the diary because that file
-also has invalid UTF-8, Dreaming saves the report under
-`memory/dreaming/` instead of overwriting the file. Preserve the original and
-convert a copy to UTF-8. Dreaming retries the corrected note on the next sweep.
-It never rewrites malformed `MEMORY.md` or `DREAMS.md`.
+A malformed inline destination or a later ingestion failure sends repair guidance
+to a separate phase report. If that write fails, check the workspace warnings.
+Only the managed Dreaming job receives an error summary. Heartbeats and
+conversation-bound automations stay silent.
 
 The built-in SQLite store reads only the selected workspace's state for lookups
 and cleanup. Corrupt JSON in another workspace does not block these operations;

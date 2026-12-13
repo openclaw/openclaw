@@ -1,9 +1,5 @@
 import path from "node:path";
-import {
-  extractErrorCode,
-  formatErrorMessage,
-  toErrorObject,
-} from "openclaw/plugin-sdk/error-runtime";
+import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   formatMemoryDreamingDay,
   type MemoryDreamingPhaseName,
@@ -85,6 +81,28 @@ type DreamingReportParams = {
   skippedSourceError?: string;
 };
 
+export async function writeSeparateDreamingReport(
+  params: Pick<DreamingReportParams, "workspaceDir" | "workspaceFileMode" | "timezone"> & {
+    phase: MemoryDreamingPhaseName;
+    nowMs: number;
+  },
+  body: string,
+) {
+  const file = resolveSeparateReportPath(
+    params.workspaceDir,
+    params.phase,
+    params.nowMs,
+    params.timezone,
+  );
+  await replaceDreamingMarkdownFile(
+    file,
+    `# ${PHASE_TITLES[params.phase]}\n\n${body}\n`,
+    params.workspaceDir,
+    params.workspaceFileMode,
+  );
+  return file;
+}
+
 async function writeDreamingReport(
   params: DreamingReportParams & { phase: MemoryDreamingPhaseName },
 ): Promise<{ inlinePath?: string; reportPath?: string }> {
@@ -97,18 +115,11 @@ async function writeDreamingReport(
         : "- No notable updates.";
   let inlinePath: string | undefined;
   let reportPath: string | undefined;
-  let inlineError: unknown;
+  let inlineError: string | undefined;
 
   if (params.phase === "deep") {
     if (params.hasContent) {
-      try {
-        inlinePath = await updateDeepDreamsFile(params);
-      } catch (error) {
-        if (extractErrorCode(error) !== "ERR_INVALID_UTF8") {
-          throw error;
-        }
-        inlineError = error;
-      }
+      inlinePath = await updateDeepDreamsFile(params);
     }
   } else if (shouldWriteInline(params.storage)) {
     const candidatePath = resolveDailyMemoryPath(params.workspaceDir, nowMs, params.timezone);
@@ -118,8 +129,8 @@ async function writeDreamingReport(
           return undefined;
         }
         if (extractErrorCode(err) === "ERR_INVALID_UTF8" && params.onInvalidUtf8) {
-          inlineError = err;
-          params.onInvalidUtf8(candidatePath, formatErrorMessage(err));
+          inlineError = formatErrorMessage(err);
+          params.onInvalidUtf8(candidatePath, inlineError);
           return undefined;
         }
         throw err;
@@ -142,34 +153,13 @@ async function writeDreamingReport(
     }
   }
 
-  if (inlineError) {
-    const detail = `- ${formatErrorMessage(inlineError)}`;
-    if (!params.bodyLines.includes(detail)) {
-      if (!params.bodyLines.includes("### Skipped memory files")) {
-        body += "\n\n### Skipped memory files";
-      }
-      body += `\n${detail}`;
-    }
+  if (inlineError && !body.includes(inlineError)) {
+    body += `\n\n- ${inlineError}`;
   }
   if (inlineError || (params.hasContent && shouldWriteSeparate(params.storage))) {
-    reportPath = resolveSeparateReportPath(
-      params.workspaceDir,
-      params.phase,
-      nowMs,
-      params.timezone,
-    );
-    const report = `# ${PHASE_TITLES[params.phase]}\n\n${body}\n`;
-    await replaceDreamingMarkdownFile(
-      reportPath,
-      report,
-      params.workspaceDir,
-      params.workspaceFileMode,
-    );
+    reportPath = await writeSeparateDreamingReport({ ...params, nowMs }, body);
   }
 
-  if (params.phase === "deep" && inlineError) {
-    throw toErrorObject(inlineError, "Could not update the dream diary");
-  }
   await appendMemoryHostEvent(params.workspaceDir, {
     type: "memory.dream.completed",
     timestamp: resolveMemoryCoreTimestamp(nowMs),

@@ -1,15 +1,19 @@
+import fs from "node:fs/promises";
+import { constants } from "node:os";
 import path from "node:path";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
+  type MemoryDreamingPhaseName,
   resolveMemoryLightDreamingConfig,
   resolveMemoryRemDreamingConfig,
 } from "openclaw/plugin-sdk/memory-core-host-status";
+import { isConsolidationCandidateEligible } from "./dreaming-consolidation-candidates.js";
 import { appendFailedDreamingEvent } from "./dreaming-events.js";
-import { writeDailyDreamingPhaseBlock } from "./dreaming-markdown.js";
+import { writeDailyDreamingPhaseBlock, writeSeparateDreamingReport } from "./dreaming-markdown.js";
 import type {
   DreamingPhasePreparation,
   DreamingPhaseRunParams,
-  DreamingSourceFiles,
   DreamingSweepParams,
   LightDreamingConfig,
   PreparedDreamNarrative,
@@ -21,87 +25,146 @@ import {
   prepareRemDreaming,
 } from "./dreaming-phases.js";
 import { formatErrorMessage } from "./dreaming-shared.js";
+import { getMemoryWorkspaceMaintenance, readWorkspaceText } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { resolveAdmissionPolicy } from "./session-ingestion.js";
-import {
-  createPromotionSourceReader,
-  promotionSourceCandidateMatches,
-  rehydratePromotionCandidate,
-  type PreparedPromotionCandidate,
-} from "./short-term-promotion-rehydrate.js";
+import { shortTermRecallSourceIsFile } from "./short-term-promotion-record.js";
+import { rehydratePromotionCandidate } from "./short-term-promotion-rehydrate.js";
+import type { PromotionCandidate, ShortTermRecallEntry } from "./short-term-promotion-types.js";
+import { isContaminatedDreamingSnippet } from "./short-term-promotion-utils.js";
 import {
   recordDreamingPhaseSignals,
   recordRemConsideredPhaseSignals,
 } from "./short-term-promotion.js";
 
-export function createDreamingSourceFiles(
-  params: Pick<DreamingSweepParams, "workspaceDir" | "logger">,
-): DreamingSourceFiles {
+export function createDreamingSourceFiles({
+  workspaceDir,
+  logger,
+}: Pick<DreamingSweepParams, "workspaceDir" | "logger">) {
   const errors = new Map<string, string>();
-  const sourceReader = createPromotionSourceReader(params.workspaceDir);
-  const preparedCandidates = new Map<string, PreparedPromotionCandidate>();
-  const relative = (sourcePath: string) =>
-    path.relative(params.workspaceDir, sourcePath).replaceAll("\\", "/");
-  const recordSkippedSource = (sourcePath: string, error: string) => {
-    const key = relative(sourcePath);
-    if (!errors.has(key)) {
-      errors.set(key, error);
-      params.logger.warn(`memory-core: dreaming skipped a memory file: ${error}`);
+  const files = new Map<string, string | undefined>();
+  const malformed = new Set<string>();
+  let quarantine: Set<string> | undefined;
+  function skip(file: string, message: string) {
+    if (!errors.has(file)) {
+      errors.set(file, message);
+      logger.warn(`memory-core: dreaming skipped a memory file: ${message}`);
     }
-  };
-  const readText = async (sourcePath: string): Promise<string | undefined> => {
-    const key = relative(sourcePath);
-    if (errors.has(key)) {
-      return undefined;
+    files.set(file, undefined);
+  }
+  async function readText(file: string, cached = false): Promise<string | undefined> {
+    if (files.has(file)) {
+      return files.get(file);
     }
     try {
-      const file = await sourceReader.resolve(sourcePath);
-      return (await file?.read())?.text;
-    } catch (error) {
-      if (extractErrorCode(error) === "ENOENT") {
+      if (cached && !(await shortTermRecallSourceIsFile(workspaceDir, file))) {
         return undefined;
       }
-      if (extractErrorCode(error) !== "ERR_INVALID_UTF8") {
-        throw error;
+      const text = await readWorkspaceText(workspaceDir, file);
+      files.set(file, text);
+      return text;
+    } catch (err) {
+      const code = extractErrorCode(err);
+      if (code === "ERR_INVALID_UTF8") {
+        malformed.add(file);
+        skip(file, formatErrorMessage(err));
+      } else if (cached && code && code !== "ENOENT" && Object.hasOwn(constants.errno, code)) {
+        skip(
+          file,
+          `Cannot read cached note ${file} (${code}). Check file access and retry Dreaming.`,
+        );
+      } else if (code !== "ENOENT") {
+        throw err;
       }
-      recordSkippedSource(sourcePath, formatErrorMessage(error));
       return undefined;
     }
-  };
+  }
+  async function readCached(file: string) {
+    if (!quarantine) {
+      const records = await listMemoryArtifactProvenance({ workspaceDir });
+      quarantine = new Set(
+        records
+          .filter((r) => r.provenance.originClass === "untrusted")
+          .map((r) => path.resolve(workspaceDir, r.relativePath)),
+      );
+    }
+    if (quarantine.has(file)) {
+      return undefined;
+    }
+    if (quarantine.size && !getMemoryWorkspaceMaintenance(workspaceDir)) {
+      const target = await fs.realpath(file).catch(() => file);
+      if (quarantine.has(target)) {
+        return undefined;
+      }
+    }
+    return readText(file, true);
+  }
+  async function select<T extends ShortTermRecallEntry | PromotionCandidate>(
+    entries: T[],
+    limit = entries.length,
+  ) {
+    const selected: T[] = [];
+    let slots = 0;
+    for (const entry of entries) {
+      if (slots >= limit) {
+        break;
+      }
+      const deep = "components" in entry;
+      if (
+        deep &&
+        (!isConsolidationCandidateEligible(entry) || isContaminatedDreamingSnippet(entry.snippet))
+      ) {
+        slots++;
+        continue;
+      }
+      let invalid = false;
+      let unavailable = false;
+      const matched = await rehydratePromotionCandidate(workspaceDir, entry, async (file) => {
+        const text = await readCached(file);
+        invalid ||= malformed.has(file);
+        unavailable ||= errors.has(file) && !malformed.has(file);
+        return text;
+      });
+      if (matched) {
+        selected.push(deep ? entry : matched);
+        slots++;
+      } else if (deep && (!invalid || unavailable)) {
+        slots++;
+      }
+    }
+    return selected;
+  }
   return {
     errors,
     readText,
-    recordSkippedSource,
-    preparedCandidates,
-    clearPreparedSources() {
-      sourceReader.clear();
-      preparedCandidates.clear();
+    readCached,
+    select,
+    skipInvalid(file: string, message: string) {
+      malformed.add(file);
+      skip(file, message);
     },
-    async isSourceExcluded(candidate, phase) {
-      if (await sourceReader.isQuarantined(candidate.path)) {
-        return phase !== "deep";
-      }
-      let prepared = preparedCandidates.get(candidate.key);
-      if (!prepared || !promotionSourceCandidateMatches(prepared.candidate, candidate)) {
-        const source = await rehydratePromotionCandidate(
-          params.workspaceDir,
-          candidate,
-          recordSkippedSource,
-          sourceReader,
+    invalidate: (file: string) => files.delete(file),
+    async reportFailure(
+      phase: MemoryDreamingPhaseName,
+      error: string,
+      options: Pick<DreamingSweepParams, "workspaceFileMode"> & {
+        nowMs: number;
+        timezone?: string;
+      },
+    ) {
+      const detail = [error, ...errors.values()].join("\n");
+      if (errors.size) {
+        await writeSeparateDreamingReport({ workspaceDir, phase, ...options }, detail).catch(
+          (failure: unknown) => logger.warn(formatErrorMessage(failure)),
         );
-        prepared = { candidate, source };
-        preparedCandidates.set(candidate.key, prepared);
       }
-      return (
-        prepared.source === "invalid-utf8" ||
-        (phase !== "deep" && typeof prepared.source === "string")
-      );
+      return detail;
     },
   };
 }
 
 export async function runDreamingSweepPhases(
-  params: DreamingSweepParams,
+  params: DreamingSweepParams & { sourceFiles?: ReturnType<typeof createDreamingSourceFiles> },
 ): Promise<{ narratives: PreparedDreamNarrative[]; failed: boolean }> {
   const sweepNowMs =
     typeof params.nowMs === "number" && Number.isFinite(params.nowMs) ? params.nowMs : Date.now();
@@ -146,10 +209,10 @@ export async function runDreamingSweepPhases(
           hasContent: prepared.data !== undefined || errors.size > 0,
           timezone: config.timezone,
           storage: config.storage,
-          onInvalidUtf8: sourceFiles.recordSkippedSource,
+          onInvalidUtf8: sourceFiles.skipInvalid,
         });
         if (report.inlinePath) {
-          sourceFiles.clearPreparedSources();
+          sourceFiles.invalidate(report.inlinePath);
         }
         operation = "recording phase signals";
         if (prepared.consideredKeys?.length) {
@@ -171,7 +234,11 @@ export async function runDreamingSweepPhases(
       failures.push({
         workspaceDir: params.workspaceDir,
         phase,
-        error: [error, ...errors.values()].join("\n"),
+        error: await sourceFiles.reportFailure(phase, error, {
+          workspaceFileMode: params.workspaceFileMode,
+          nowMs: sweepNowMs,
+          timezone: config.timezone,
+        }),
         storageMode: config.storage.mode,
         nowMs: sweepNowMs,
         logger: params.logger,

@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { listSessionTranscriptCorpusEntriesForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
+import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import { normalizeStringEntries, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -26,16 +27,14 @@ import {
 import type {
   DreamingPhasePreparation,
   DreamingPhaseRunParams,
-  DreamingSourceFiles,
   LightDreamingConfig,
   RemDreamingConfig,
 } from "./dreaming-phase-types.js";
-import { dedupeEntries, selectLightEntries } from "./dreaming-snippet-dedupe.js";
+import { dedupeEntries, prioritizeLightEntriesByDiaryCoverage } from "./dreaming-snippet-dedupe.js";
 import { findForgottenMemorySessionIds } from "./memory-entry-origins.js";
 import {
   inspectWorkspaceFile,
   listWorkspaceDirectory,
-  readDailyFileProvenance,
   readWorkspaceText,
 } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
@@ -302,6 +301,15 @@ function resolveDailyFileProvenance(params: {
     return { originClass: params.recorded.originClass, observedAt: params.recorded.observedAt };
   }
   return { originClass: "agent", observedAt: params.defaultObservedAt };
+}
+
+async function readDailyFileProvenance(workspaceDir: string) {
+  return new Map(
+    (await listMemoryArtifactProvenance({ workspaceDir })).map((entry) => [
+      entry.relativePath,
+      entry.provenance,
+    ]),
+  );
 }
 
 function findManagedDailyDreamingHeadingIndex(
@@ -602,7 +610,7 @@ async function collectDailyIngestionBatches(params: {
   nowMs: number;
   ingestionDreamingDay: string;
   state: DailyIngestionState;
-  sourceFiles?: DreamingSourceFiles;
+  sourceFiles: DreamingPhaseRunParams<LightDreamingConfig>["sourceFiles"];
 }): Promise<DailyIngestionCollectionResult> {
   const provenanceByPath = await readDailyFileProvenance(params.workspaceDir);
   const memoryDir = path.join(params.workspaceDir, "memory");
@@ -661,14 +669,7 @@ async function collectDailyIngestionBatches(params: {
     }
     changed = true;
 
-    const raw = params.sourceFiles
-      ? await params.sourceFiles.readText(filePath)
-      : await readWorkspaceText(params.workspaceDir, filePath).catch((err: unknown) => {
-          if (extractErrorCode(err) === "ENOENT") {
-            return "";
-          }
-          throw err;
-        });
+    const raw = await params.sourceFiles.readText(filePath);
     if (!raw) {
       continue;
     }
@@ -978,8 +979,8 @@ export async function ingestDreamingPhaseSignals(
       lookbackDays: dailyIngestionLookbackDays(params.config.lookbackDays),
       limit: params.config.limit,
       ingestionDreamingDay,
-      state,
       sourceFiles: params.sourceFiles,
+      state,
     });
     await recordBatches(collected.batches, "daily");
     if (collected.changed) {
@@ -1016,31 +1017,35 @@ async function readDreamingPhaseEntries(
   if (phase === "light") {
     entries = await filterFreshLightDreamingEntries({ workspaceDir, nowMs, entries });
   }
-  return (await filterLiveShortTermRecallEntries({ workspaceDir, entries })).filter(
-    (entry) => !isPromotionOriginBlocked(entry),
-  );
+  return (
+    await filterLiveShortTermRecallEntries({
+      workspaceDir,
+      entries,
+    })
+  ).filter((entry) => !isPromotionOriginBlocked(entry));
 }
 
 export async function prepareLightDreaming(
   params: DreamingPhaseRunParams<LightDreamingConfig>,
 ): Promise<DreamingPhasePreparation> {
-  const { nowMs, sourceFiles } = params;
+  const { nowMs } = params;
   const recentEntries = await readDreamingPhaseEntries(params, "light");
-  const ranked = recentEntries.toSorted((a, b) => {
-    const byTime = compareStoreTimestampDesc(a.lastRecalledAt, b.lastRecalledAt);
-    return byTime || b.recallCount - a.recallCount;
-  });
+  const rankedEntries = dedupeEntries(
+    recentEntries.toSorted((a, b) => {
+      const byTime = compareStoreTimestampDesc(a.lastRecalledAt, b.lastRecalledAt);
+      if (byTime !== 0) {
+        return byTime;
+      }
+      return b.recallCount - a.recallCount;
+    }),
+    params.config.dedupeSimilarity,
+  );
   const recentDiaryEntries = await readRecentDreamDiaryEntries({
     workspaceDir: params.workspaceDir,
     limit: LIGHT_DIARY_HISTORY_LIMIT,
   });
-  const capped = await selectLightEntries({
-    ranked,
-    diary: recentDiaryEntries,
-    limit: params.config.limit,
-    threshold: params.config.dedupeSimilarity,
-    isExcluded: sourceFiles && ((entry) => sourceFiles.isSourceExcluded(entry, "light")),
-  });
+  const entries = prioritizeLightEntriesByDiaryCoverage(rankedEntries, recentDiaryEntries);
+  const capped = await params.sourceFiles.select(entries, params.config.limit);
   let data: DreamingPhasePreparation["data"];
   if (capped.length > 0) {
     const themes = uniqueStrings(capped.flatMap((e) => e.conceptTags).filter(Boolean));
@@ -1070,20 +1075,12 @@ export async function prepareRemDreaming(
     workspaceDir: params.workspaceDir,
     nowMs,
   });
-  const filterUsable = async (entries: ShortTermRecallEntry[]) => {
-    const usable: ShortTermRecallEntry[] = [];
-    for (const entry of entries) {
-      if (!(await params.sourceFiles?.isSourceExcluded(entry, "rem"))) {
-        usable.push(entry);
-      }
-    }
-    return usable;
-  };
-  const stagedEntries = await filterUsable(allEntries.filter((entry) => lightKeys.has(entry.key)));
+  const { select } = params.sourceFiles;
+  const stagedEntries = await select(allEntries.filter((entry) => lightKeys.has(entry.key)));
   const entries =
     stagedEntries.length > 0
       ? stagedEntries
-      : await filterUsable(allEntries.filter((entry) => !lightKeys.has(entry.key)));
+      : await select(allEntries.filter((entry) => !lightKeys.has(entry.key)));
   const preview = previewRemDreaming({
     entries,
     limit: params.config.limit,
