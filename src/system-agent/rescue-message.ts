@@ -25,11 +25,6 @@ import {
 } from "./operations.js";
 import { classifySystemAgentApprovalText } from "./operator-approval.js";
 
-/**
- * Rescue mode accepts `/openclaw` commands from approved message contexts,
- * stores pending persistent operations for explicit confirmation, and captures
- * command output without exposing local TUI or plugin-install flows remotely.
- */
 type RescuePendingOperation = {
   version: 1;
   operation: SystemAgentOperation;
@@ -86,7 +81,6 @@ function createCaptureRuntime(): { runtime: RuntimeEnv; read: () => string } {
   };
 }
 
-/** Run one operation and reply with its output; a non-zero exit is part of that reply. */
 async function runCapturedOperation(
   operation: SystemAgentOperation,
   options: Parameters<typeof executeSystemAgentOperation>[2],
@@ -99,8 +93,6 @@ async function runCapturedOperation(
     if (!(error instanceof SystemAgentOperationExitError)) {
       throw error;
     }
-    // The command completed and already wrote its findings; failing the message would
-    // make channel ingress retry a finished command (for example doctor with warnings).
     return [capture.read(), `OpenClaw operation exited with code ${error.code ?? 1}.`]
       .filter(Boolean)
       .join("\n\n");
@@ -108,7 +100,6 @@ async function runCapturedOperation(
   return capture.read() || emptyReply;
 }
 
-/** Extract the command body after `/openclaw`, or null when the message is not for rescue. */
 export function extractSystemAgentRescueMessage(commandBody: string): string | null {
   const normalized = commandBody.trim();
   const lower = normalized.toLowerCase();
@@ -119,8 +110,6 @@ export function extractSystemAgentRescueMessage(commandBody: string): string | n
 }
 
 function resolvePendingKey(input: SystemAgentRescueMessageInput): string {
-  // Pending approval is scoped by account, channel, and sender identity so one
-  // owner route cannot approve a capability proposed through another route.
   const key = JSON.stringify({
     accountId: resolveAccountDiscriminator(input.command),
     channel: input.command.channelId ?? input.command.channel,
@@ -231,7 +220,6 @@ function formatUnsupportedRemoteOperation(operation: SystemAgentOperation): stri
   return null;
 }
 
-/** Process one rescue message and return a reply, or null when not a rescue command. */
 export async function runSystemAgentRescueMessage(
   input: SystemAgentRescueMessageInput,
 ): Promise<string | null> {
@@ -243,8 +231,6 @@ export async function runSystemAgentRescueMessage(
   const agentId = input.agentId;
   const senderIsOwner = input.command.senderIsOwner;
   const isDirectMessage = !input.isGroup;
-  // Rescue intentionally opens only for owner-controlled, non-sandboxed YOLO host
-  // posture because remote commands can write local state.
   const agent = agentId ? resolveAgentEntry(cfg, agentId) : undefined;
   const sandboxMode = agent?.sandbox?.mode ?? cfg.agents?.defaults?.sandbox?.mode ?? "off";
   if (sandboxMode !== "off") {
@@ -288,11 +274,7 @@ export async function runSystemAgentRescueMessage(
   });
   const pendingKey = resolvePendingKey(input);
   const approvalIntent = classifySystemAgentApprovalText(rescueMessage);
-  // Remote rescue never consults a model (a broken/compromised agent path must
-  // not become a config editor); approval stays on the closed deterministic list.
   if (approvalIntent === "approve") {
-    // The worker consumes before execution. Concurrent approvals get at most one
-    // capability, and a failed execution cannot leave a replayable write.
     const operation = parsePendingOperation(await pendingStore.consume(pendingKey));
     assertCurrent();
     if (!operation) {
@@ -322,10 +304,6 @@ export async function runSystemAgentRescueMessage(
       : "No pending OpenClaw rescue change is waiting for approval.";
   }
 
-  // Any fresh command revokes the previous capability for this exact route.
-  // Persistent commands below replace it with their newly rendered plan.
-  // Prepare before yielding; replacement owns revocation and registration in one
-  // worker request so a later approval cannot overtake publication.
   const operation = parseSystemAgentOperation(rescueMessage);
   const unsupported = formatUnsupportedRemoteOperation(operation);
   if (unsupported) {
@@ -334,7 +312,6 @@ export async function runSystemAgentRescueMessage(
     return unsupported;
   }
   if (isPersistentSystemAgentOperation(operation)) {
-    // Persistent remote operations are two-step: store the parsed operation, then require approval.
     const now = new Date();
     const nowMs = asDateTimestampMs(now.getTime());
     const expiresAtMs =

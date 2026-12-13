@@ -53,7 +53,6 @@ export function createTerminalSessionPicker(deps: {
         if (isCurrent() && result !== null) {
           acceptedSessions = result;
           if (initialShell && open() === "initial") {
-            // Only the first list for the attached chat shell can skip the picker.
             const [only] = result;
             setOpen(
               result.length === 1 &&
@@ -68,7 +67,6 @@ export function createTerminalSessionPicker(deps: {
         }
       } catch (error) {
         if (isCurrent()) {
-          // Background discovery must leave focus in the terminal or composer.
           if (open()) {
             dismiss(false);
             restoreFocus = true;
@@ -76,10 +74,8 @@ export function createTerminalSessionPicker(deps: {
           deps.showError(error);
         }
       }
-      // The panel owner routes failures; null and retired reads preserve the accepted list.
       return acceptedSessions;
     })();
-    // Only a read without rows to show should suspend the picker.
     if (acceptedSessions.length === 0) {
       setRequest({ key, value });
     }
@@ -89,7 +85,6 @@ export function createTerminalSessionPicker(deps: {
       setRequest({ key, value: acceptedSessions });
     }
     if (restoreFocus && isCurrent()) {
-      // Focus-triggered discovery must see the completed read, not its pending frame.
       onSettled(() => trigger()?.focus());
     }
   }
@@ -114,7 +109,6 @@ export function createTerminalSessionPicker(deps: {
 
   function reconcileVisibility(current = acceptedSessions) {
     if (hiddenFor(current)) {
-      // The trigger is being removed; focus must remain in the terminal.
       dismiss(false);
     }
   }
@@ -124,7 +118,6 @@ export function createTerminalSessionPicker(deps: {
   }
 
   onSettled(() => {
-    // Lazy bridge inputs bind after the component body has created this picker.
     setOpen(deps.initialOpen() ? "initial" : false);
     const stop = listen(
       document,
@@ -160,7 +153,6 @@ export function createTerminalSessionPicker(deps: {
     sessions,
     requestKey: () => request().key,
     hidden: () => {
-      // Track read settlement without holding the surrounding chrome on its async value.
       loading();
       return hiddenFor(acceptedSessions);
     },
@@ -218,8 +210,6 @@ export function createTerminalSessionPicker(deps: {
       void load();
     },
     onDiscover() {
-      // Activation can arrive through both pointer and focus. An open menu
-      // already exposes Refresh; background discovery must not interrupt it.
       if (!reading && !open()) {
         void load({ preserveError: true });
       }

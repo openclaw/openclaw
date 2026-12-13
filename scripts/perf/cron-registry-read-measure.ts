@@ -1,18 +1,3 @@
-/**
- * Cron registry inventory through the real owner, with 40 synthetic plugin command
- * schedules and a retained session. A mix cycle includes 134 started-scheduler
- * list reads, 4 mocked-agent job runs (real durable receipts), 40 unchanged command
- * declarations, 60 passive reads, and 60 registry sweeps: one modeled hour. Counts describe this declared mix,
- * not attribution of production's aggregated cron request label.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-registry-read-measure.ts \
- *   --mode timing --iterations 5 --output .local/cron-registry/base.json
- * For a declared high-churn hour use --turns 120 --declaration-passes 60 (2 turns/min,
- * 40 identical declarations/min). These are stress assumptions, not measured Team rates.
- * Repeat --mode allocation independently; --workload registry isolates one sweep
- * per iteration. --owner-dir supplies a sparse repo-relative source overlay. --worker-root
- * uses already-built cron reader artifacts, avoiding source-loader cost. All state is synthetic.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -89,8 +74,6 @@ const workerThreads = createRequire(import.meta.url)(
 ) as typeof import("node:worker_threads");
 const NativeWorker = workerThreads.Worker;
 await import("./worker-retained-heap-preload.ts");
-// Only host owners differ; compiled workers are shared by both arms. Keep the
-// overlay preload out of nested runtime children that deliberately filter env.
 workerThreads.Worker = NativeWorker;
 syncBuiltinESMExports();
 if (values["worker-root"]) {

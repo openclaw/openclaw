@@ -108,7 +108,6 @@ export type ConfigSnapshot = {
   config?: Record<string, unknown> | null;
   issues?: { path: string; message: string }[] | null;
   warnings?: { path: string; message: string }[] | null;
-  /** Files reached through $include, when the config uses any. */
   includedPaths?: string[] | null;
 };
 
@@ -117,7 +116,6 @@ export type { GatewayWireSessionsDefaults as GatewaySessionsDefaults };
 export type { GatewayAgentRow } from "../../../src/shared/session-types.js";
 export type { GatewayContextWindowOption };
 
-// The workspace view joins file results with separately fetched artifacts.
 export type SessionWorkspaceListResult = ProtocolSessionsFilesListResult & {
   artifacts?: ProtocolArtifactSummary[];
 };
@@ -130,7 +128,6 @@ export type GatewaySessionRow = Omit<GatewayWireSessionRow, "archivedBy" | "upda
     channelAvatarUrl?: string;
     surface?: string;
     room?: string;
-    /** UI-local timestamp for the runtimeMs sample; absent on raw Gateway rows. */
     runtimeSampledAt?: number;
   };
 
@@ -163,7 +160,6 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   archivedAt?: number;
   archivedBy?: GatewaySessionRow["archivedBy"];
   archiveReason?: SessionEntryArchiveReason;
-  /** Present only while an explicit mark-unread marker owns the row. */
   markedUnreadAt?: number;
   contextWindow?: string;
   thinkingLevel?: string;

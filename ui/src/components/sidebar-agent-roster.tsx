@@ -92,7 +92,6 @@ export function SidebarAgentRoster(props: {
   const createAgentLinkRef = (card: () => { id: string }) => {
     let link: HTMLAnchorElement | undefined;
     onSettled(() => {
-      // The keyed row keeps this identity until its branch is removed.
       const id = card().id;
       if (link) {
         agentLinks.set(id, link);
@@ -146,7 +145,6 @@ export function SidebarAgentRoster(props: {
           ),
       )?.id,
   );
-  // Pinned tiles and roster rows share one action list; only the opening affordance differs.
   const agentMenuItems = (card: AgentMenuCard): MenuEntry[] => {
     const pinned = pinnedIds().has(card.id);
     const deleting = isDeleting(card.id);
@@ -193,7 +191,6 @@ export function SidebarAgentRoster(props: {
   const selectAgentMenuItem = (itemId: string, card: AgentMenuCard) => {
     switch (itemId) {
       case "pin":
-        // The destination row registers after the pinned/unpinned branch changes.
         focusAfterPin = card.id;
         rosterWindow.focus(card.id);
         togglePinnedAgent(context.navigation, card.id);
@@ -224,7 +221,6 @@ export function SidebarAgentRoster(props: {
   const agentMenu = (card: () => AgentMenuCard, point?: AgentContextMenu) => {
     const items = createMemo(() => agentMenuItems(card()));
     const contextId = point && `sidebar-agent-roster-context-${createUniqueId()}`;
-    // Context menus open at the pointer or shortcut target; roster rows also keep a kebab.
     const opening = point
       ? { open: true, triggerAttributes: pointMenuTriggerAttributes(point) }
       : {

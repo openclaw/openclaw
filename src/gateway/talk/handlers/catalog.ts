@@ -303,6 +303,7 @@ async function buildTalkCatalog(
             label: provider.label,
             configured,
             modes: ["stt-tts"],
+            transports: ["managed-room"],
             brains: ["agent-consult"],
           };
           if (provider.models) {
@@ -478,6 +479,9 @@ async function buildTalkCatalog(
     transports: ["webrtc", "provider-websocket", "gateway-relay", "managed-room"],
     brains: ["agent-consult", "direct-tools", "none"],
     speech: {
+      ready:
+        speechProviders.find((provider) => provider.id === activeSpeechProvider)?.configured ===
+        true,
       ...(activeSpeechProvider ? { activeProvider: activeSpeechProvider } : {}),
       providers: markApiKeyRequired(speechProviders),
     },

@@ -94,7 +94,6 @@ function entryOutput(config, name, source, format, packageType) {
       format: format === "esm" ? "es" : format,
       pkgType: packageType,
     });
-    // tsdown's node defaults use fixed extensions; nodeBuildConfig explicitly opts out.
     const fixedExtension = config.fixedExtension ?? (config.platform ?? "node") === "node";
     const extension =
       extensionOptions?.js ??
@@ -162,7 +161,6 @@ export function createStandaloneSourceEntries({
     }
     return packages.get(directory);
   };
-  // tsdown externalizes runtime dependency names from the nearest package to the build cwd.
   const dependenciesByConfig = new WeakMap();
   const getPackageDependencies = (config) => {
     if (!dependenciesByConfig.has(config)) {
@@ -282,7 +280,6 @@ export function createStandaloneSourceEntries({
         output: entry.output,
         source: entry.relativeSource,
       }));
-      // The isolated-plugin build moves its complete backend output into root dist.
       const outputRoot = records[0]?.moduleUrlOutputRoot
         ? path.resolve(sourceRoot, records[0].moduleUrlOutputRoot)
         : path.resolve(sourceRoot, config.cwd ?? ".", config.outDir ?? "dist");
@@ -365,7 +362,6 @@ export function createStandaloneSourceEntries({
   };
 }
 
-/** Load the repository's build owners without running their build hooks or changing cwd. */
 export async function loadStandaloneSourceEntries(options) {
   const sourceRoot = path.resolve(options.sourceRoot);
   if (path.resolve(process.cwd()) !== sourceRoot) {
@@ -402,8 +398,6 @@ export async function loadStandaloneSourceEntries(options) {
         runtimeBuildConfigs: runtimePlans.createPluginNpmRuntimeBuildOptions(runtimeBuildPlan),
       });
     });
-  // These programs are already original JavaScript. Their existing manifest and
-  // static-asset owners identify them; no emitted-source scanning is needed.
   const originalJavaScriptEntries = [
     ...Object.values(processManifest.createStandaloneRuntimeProcessEntrypoints(import.meta.url, []))
       .map((entry) => entry.distWorkerPath)

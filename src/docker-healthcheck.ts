@@ -5,18 +5,12 @@ import { isMainModule } from "./infra/is-main.js";
 
 async function readLiveOrEnvPort(): Promise<number | null> {
   try {
-    // The live lock records CLI --port and is authoritative. Config/env only cover startup
-    // before the Gateway has acquired its lock or platforms where the owner cannot be verified.
     const activePort = await readActiveGatewayLockPort({ env: process.env });
     if (activePort !== undefined) {
       return activePort;
     }
-  } catch {
-    // A best-effort lock read must not hide a healthy Gateway on the configured port.
-  }
+  } catch {}
 
-  // The env override must survive a config that fails to load; resolving it only after
-  // loading config would let a corrupt/unreadable config defeat the fallback entirely.
   return parseGatewayPortEnvValue(process.env.OPENCLAW_GATEWAY_PORT);
 }
 
@@ -31,9 +25,7 @@ export async function probeDockerGatewayHealth(): Promise<boolean> {
     if (knownPort !== null) {
       try {
         return await probeHttp(knownPort);
-      } catch {
-        // A TLS listener closes the plaintext connection. Only then pay for config on this path.
-      }
+      } catch {}
     }
 
     const { createConfigIO } = await import("./config/config.js");
