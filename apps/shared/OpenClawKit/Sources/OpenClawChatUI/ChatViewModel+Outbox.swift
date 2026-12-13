@@ -294,6 +294,17 @@ extension OpenClawChatViewModel {
                     }
                 }
             }
+            if !self.reconciledOutboxBranchScopes.isSuperset(of: grouped.keys) {
+                let statuses = await outbox.loadCommandStatusesIfAvailable()
+                guard self.healthOK, self.hasCurrentSessionMetadata, !self.isTransportDetached else { return }
+                let unresolvedIDs = Set(grouped.filter { !self.reconciledOutboxBranchScopes.contains($0.key) }
+                    .values.joined().map(\.id))
+                guard let statuses, !statuses.contains(where: { $0.status != .failed && unresolvedIDs.contains($0.id) })
+                else {
+                    self.scheduleOutboxRetry(afterAttempts: 1)
+                    return
+                }
+            }
             self.flushOutboxIfNeeded()
         }
     }
