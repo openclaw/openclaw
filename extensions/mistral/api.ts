@@ -29,7 +29,10 @@ export function resolveMistralCompatPatch(model: { id?: string }) {
 
 export function applyMistralModelCompat<T extends { compat?: unknown; id?: string }>(model: T): T {
   const compat = asOptionalObjectRecord(model.compat);
-  const patch = resolveMistralCompatPatch(model);
+  const patch =
+    compat?.supportsReasoningEffort === false
+      ? { ...MISTRAL_MODEL_TRANSPORT_PATCH, supportsReasoningEffort: false }
+      : resolveMistralCompatPatch(model);
   if (Object.entries(patch).every(([key, value]) => compat?.[key] === value)) {
     return model;
   }
