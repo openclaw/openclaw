@@ -21,6 +21,7 @@ export type ToolSurface = {
   historyId: string | null;
   toolPolicy: string;
   tools?: ToolDefinition[];
+  unresolvedToolNames?: string[];
   publicationListing?: PublicationListing;
   requesterMcpListingKey?: string;
 };
@@ -41,6 +42,9 @@ export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
           typeof data.requesterMcpListingKey === "string" ? data.requesterMcpListingKey : undefined,
         // SAFETY: the session prompt owner alone writes the tool definitions and publication listing checkpoint.
         tools: data.tools as ToolDefinition[],
+        unresolvedToolNames: Array.isArray(data.unresolvedToolNames)
+          ? data.unresolvedToolNames.filter((name): name is string => typeof name === "string")
+          : undefined,
         // SAFETY: the session prompt owner alone checkpoints PublicationListing values; older pins omit the field.
         publicationListing: data.publicationListing as PublicationListing | undefined,
       }

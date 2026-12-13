@@ -239,6 +239,7 @@ const mcpPinModes = [
   "legacy",
   "legacy-direct",
   "legacy-direct-offline",
+  "legacy-direct-offline-policy",
   "legacy-direct-policy",
   "legacy-route",
   "legacy-direct-route",
@@ -248,8 +249,12 @@ const mcpPinModes = [
 it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const manager = SessionManager.inMemory();
   const legacy = mode.startsWith("legacy");
+  const offlineRebuild = mode === "legacy-direct-offline-policy";
   const rebuilt =
-    mode.endsWith("-route") || mode === "legacy-policy" || mode === "legacy-requester";
+    offlineRebuild ||
+    mode.endsWith("-route") ||
+    mode === "legacy-policy" ||
+    mode === "legacy-requester";
   const direct = mode.startsWith("legacy-direct");
   const calls: string[] = [];
   const buildMcp = (...rawNames: string[]) =>
@@ -378,11 +383,11 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
     },
   });
   routeKey = mode.endsWith("-route") ? "changed-route" : routeKey;
-  toolPolicy = mode === "legacy-policy" ? "changed-policy" : toolPolicy;
+  toolPolicy = offlineRebuild || mode === "legacy-policy" ? "changed-policy" : toolPolicy;
   requesterMcpListingKey = mode === "legacy-requester" ? "another-requester" : undefined;
   for (const [tools, originalAvailable] of [
-    ...(mode === "legacy-direct-offline" ? [[[], false] as const] : []),
-    ...(direct && !rebuilt ? [[initial, true] as const] : []),
+    ...(mode.startsWith("legacy-direct-offline") ? [[[], false] as const] : []),
+    ...(direct && (!rebuilt || offlineRebuild) ? [[initial, true] as const] : []),
     [both, true],
     [buildMcp("weather-probe"), false],
   ] as const) {
@@ -410,26 +415,34 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
           tools: catalog.effectiveTools,
           legacyRefusalAliases: catalog.readLegacyRefusalAliases(),
         });
-        if (rebuilt) {
+        const offline = offlineRebuild && tools.length === 0;
+        if (offline) {
+          expect(listed).toEqual([]);
+        } else if (rebuilt) {
           expect(listed.map((definition) => definition.name)).not.toContain("old_scope_only");
           expect(listed.find((definition) => definition.name === alias)?.description).toContain(
             "saved tool name is no longer available",
           );
         }
-        if (tools.length === 0) {
+        if (!offline && tools.length === 0) {
           expect(listed.map((item) => item.name)).toEqual([alias]);
         }
-        await assertCalls(
-          listed,
-          catalog.toolSearchRunPlan.liveAllowedToolNames,
-          originalAvailable,
-        );
+        if (!offline) {
+          await assertCalls(
+            listed,
+            catalog.toolSearchRunPlan.liveAllowedToolNames,
+            originalAvailable,
+          );
+        }
         if (legacy) {
           prepareSessionSystemPrompt({ ...pin, systemPrompt: "Synthetic tool pin" }).commit();
           await persistSessionSystemPrompt(pin.state, async (type, data) => {
             await manager.appendCustomEntryAsync(type, data);
           });
           entries = manager.getBranch();
+          if (offline) {
+            return;
+          }
           expect(
             readSessionPinnedTools(pinInput())?.find((definition) => definition.name === alias),
           ).toMatchObject({ mcpIdentity: "legacy:unavailable" });
