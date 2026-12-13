@@ -180,6 +180,12 @@
   color: var(--muted);
 }
 
+.meetings-empty {
+  display: grid;
+  place-items: center;
+  min-height: min(60vh, 520px);
+}
+
 .meetings-live {
   display: inline-flex;
   align-items: center;
