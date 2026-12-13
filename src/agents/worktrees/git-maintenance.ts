@@ -522,7 +522,7 @@ async function consolidatePacks(
   };
 }
 
-export const SANDBOX_WRITABLE_SOURCE_DEFERRAL =
+const SANDBOX_WRITABLE_SOURCE_DEFERRAL =
   "Automatic Git maintenance skipped: a sandbox can write this repository; run openclaw worktrees gc to maintain it on request";
 
 export function createWorktreeGitMaintenance(

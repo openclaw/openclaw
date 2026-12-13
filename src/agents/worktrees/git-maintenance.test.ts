@@ -15,10 +15,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../sandbox/shared.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
-import {
-  createWorktreeGitMaintenance,
-  SANDBOX_WRITABLE_SOURCE_DEFERRAL,
-} from "./git-maintenance.js";
+import { createWorktreeGitMaintenance } from "./git-maintenance.js";
 import { runBoundedPackGit } from "./git-pack-consolidation.js";
 import { requireGit, requireGitBuffer } from "./git.js";
 import { insertRegistryWorktree, updateRegistryWorktree } from "./registry.js";
@@ -363,7 +360,8 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
       id,
       stage: "git-maintenance",
       outcome: "deferred",
-      reason: SANDBOX_WRITABLE_SOURCE_DEFERRAL,
+      reason:
+        "Automatic Git maintenance skipped: a sandbox can write this repository; run openclaw worktrees gc to maintain it on request",
     })),
   );
   expect(await packs(writable)).toBe(before.writable);
