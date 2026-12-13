@@ -610,6 +610,13 @@ export async function uninstallSystemdService({
   stdout,
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
+  if (
+    !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
+    !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE) &&
+    !isNodeSystemdEnvironment(env)
+  ) {
+    await uninstallLegacySystemdUnits({ env, stdout });
+  }
   const installed = await findSystemdGatewayScope(env, "user");
   const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
   const fragment = await execSystemctlUser(
@@ -650,12 +657,5 @@ export async function uninstallSystemdService({
     await reloadSystemdUserManager(env);
   } else {
     stdout.write(`Systemd service not found at ${unitPath}\n`);
-  }
-  if (
-    !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
-    !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE) &&
-    !isNodeSystemdEnvironment(env)
-  ) {
-    await uninstallLegacySystemdUnits({ env, stdout });
   }
 }

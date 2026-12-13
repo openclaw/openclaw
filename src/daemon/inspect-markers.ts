@@ -36,7 +36,7 @@ export type Marker = (typeof EXTRA_MARKERS)[number];
 
 type SystemdExecution = { path: string; programArguments: readonly string[] };
 
-function classifyGatewayCommand(programArguments: string[]): "run" | "maintenance" | "unknown" {
+function resolveGatewayCommandArgv(programArguments: string[]): string[] | null {
   let args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
   if (POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
     const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
@@ -44,14 +44,21 @@ function classifyGatewayCommand(programArguments: string[]): "run" | "maintenanc
     });
     const inner = command ? splitShellArgs(command) : null;
     if (!inner) {
-      return "unknown";
+      return null;
     }
     while (inner.length > 0 && isEnvAssignmentToken(inner[0]!)) {
       inner.shift();
     }
     args = resolveCarrierCommandArgv(inner) ?? inner;
   }
-  args = resolveCarrierCommandArgv(args) ?? args;
+  return resolveCarrierCommandArgv(args) ?? args;
+}
+
+function classifyGatewayCommand(programArguments: string[]): "run" | "maintenance" | "unknown" {
+  const args = resolveGatewayCommandArgv(programArguments);
+  if (!args) {
+    return "unknown";
+  }
   const { position } = resolveRuntimeScriptPosition(args);
   if (typeof position !== "number" && position.kind !== "not-runtime") {
     return "unknown";
@@ -78,32 +85,34 @@ export function hasGatewaySubcommandArg(programArguments: string[]): boolean {
 }
 
 function detectMarkerLineWithGateway(contents: string): Marker | null {
+  const commands: string[][] = [];
+  let section = "";
   for (const line of splitSystemdLogicalLines(contents)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) {
       continue;
     }
-    const assignment = trimmed.indexOf("=");
-    if (assignment > 0) {
-      const key = normalizeLowercaseStringOrEmpty(trimmed.slice(0, assignment));
-      if (
-        key !== "execstart" ||
-        !hasGatewaySubcommandArg(parseSystemdExecStart(trimmed.slice(assignment + 1).trim()))
-      ) {
-        continue;
-      }
-    }
-    const normalized = normalizeLowercaseStringOrEmpty(trimmed);
-    if (!normalized.includes("gateway")) {
+    if (trimmed.startsWith("[")) {
+      section = trimmed;
       continue;
     }
-    for (const marker of EXTRA_MARKERS) {
-      if (normalized.includes(marker)) {
-        return marker;
-      }
+    const assignment = trimmed.indexOf("=");
+    if (
+      section !== "[Service]" ||
+      assignment <= 0 ||
+      trimmed.slice(0, assignment).trim() !== "ExecStart"
+    ) {
+      continue;
+    }
+    const value = trimmed.slice(assignment + 1).trim();
+    if (!value) {
+      commands.length = 0;
+    } else {
+      commands.push(parseSystemdExecStart(value));
     }
   }
-  return null;
+  const markers = commands.map(detectGatewayCommandMarker);
+  return markers.length > 0 && markers.every((marker) => marker !== null) ? markers[0]! : null;
 }
 
 export function hasGatewayServiceMarker(value: unknown): boolean {
@@ -152,15 +161,33 @@ export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknow
     typeof plist.Program === "string" ? [plist.Program, ...args.slice(1)] : args;
   const layout = resolveGeneratedEnvWrapperLayout(programArguments);
   const command = layout ? programArguments.slice(layout.commandStartIndex) : programArguments;
-  return detectGatewayCommandMarker(command);
+  if (!hasGatewaySubcommandArg(command)) {
+    return null;
+  }
+  const launchCommand = normalizeLowercaseStringOrEmpty(command.join("\n"));
+  return EXTRA_MARKERS.find((marker) => launchCommand.includes(marker)) ?? null;
 }
 
 export function detectGatewayCommandMarker(programArguments: string[]): Marker | null {
-  if (!hasGatewaySubcommandArg(programArguments)) {
+  const args = resolveGatewayCommandArgv(programArguments);
+  if (!args || !hasGatewaySubcommandArg(args)) {
     return null;
   }
-  const command = normalizeLowercaseStringOrEmpty(programArguments.join("\n"));
-  return EXTRA_MARKERS.find((marker) => command.includes(marker)) ?? null;
+  if (classifyOpenClawArgv(args, { command: "gateway" }).kind === "openclaw") {
+    return "openclaw";
+  }
+  const { position } = resolveRuntimeScriptPosition(args);
+  if (typeof position !== "number" && position.kind !== "not-runtime") {
+    return null;
+  }
+  const entry = normalizeLowercaseStringOrEmpty(args[typeof position === "number" ? position : 0]);
+  const direct = /(?:^|\/)(openclaw|clawdbot)(?:\.mjs)?$/.exec(entry);
+  const packaged =
+    /(?:^|\/)(openclaw|clawdbot)\/(?:dist\/(?:entry|index)\.m?js|src\/(?:entry|index)\.ts|scripts\/run-node\.mjs)$/.exec(
+      entry,
+    );
+  const marker = direct?.[1] ?? packaged?.[1];
+  return marker === "openclaw" || marker === "clawdbot" ? marker : null;
 }
 
 export function isOpenClawGatewayTaskName(name: string): boolean {

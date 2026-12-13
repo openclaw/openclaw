@@ -1673,6 +1673,41 @@ describe("systemd service install and uninstall", () => {
     ]);
   });
 
+  it("preserves a pending legacy launcher change before current-unit reload", async () => {
+    const { env, unitPath } = await fixture("user");
+    const legacy = path.join(path.dirname(unitPath), "clawdbot-gateway.service");
+    const definition = legacyGatewayUnit("2026.6.35");
+    await writeUnit(unitPath, "[Service]\n");
+    await writeUnit(legacy, definition);
+    let reloadPending = true;
+    const originalReadCommand = systemdServiceFiles.readSystemdServiceExecStart;
+    vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockImplementation(
+      async (readEnv, options) =>
+        readEnv.OPENCLAW_SYSTEMD_UNIT === "clawdbot-gateway.service"
+          ? {
+              programArguments: ["/usr/bin/clawdbot", "gateway"],
+              sourcePath: legacy,
+              ...(reloadPending ? { reloadPending: true as const } : {}),
+            }
+          : originalReadCommand(readEnv, options),
+    );
+    execFileMock.mockImplementation(async (_command, args) => {
+      if (args.includes("disable") && args.includes(GATEWAY_SERVICE)) {
+        reloadPending = false;
+      }
+      return nativeExit();
+    });
+
+    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+
+    await expectFiles({ [unitPath]: null, [legacy]: definition });
+    expect(execFileMock).not.toHaveBeenCalledWith(
+      "systemctl",
+      ["--user", "disable", "--now", "clawdbot-gateway.service"],
+      expect.anything(),
+    );
+  });
+
   it.each([true, false])(
     "removes clawdbot-gateway with current unit present: %s",
     async (current) => {
@@ -1935,6 +1970,28 @@ describe("isSystemUnitActiveAndEnabled", () => {
 });
 
 describe("uninstallLegacySystemdUnits", () => {
+  it.each([
+    "ExecStart=/opt/chat-bridge/bin/bridge gateway --config /home/test/.clawdbot/bridge.json",
+    "ExecStart=/usr/bin/clawdbot gateway\nExecStart=\nExecStart=/usr/bin/sleep infinity",
+  ])("preserves an unowned definition and orphan backup: %s", async (command) => {
+    const env = { HOME: tempDirs.make("openclaw-unowned-command-") };
+    const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+    const definition = `[Service]\n${command}\n`;
+    await writeUnit(unitPath, definition);
+    await writeUnit(`${unitPath}.bak`, definition);
+
+    await expect(
+      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+    ).resolves.toEqual([]);
+    await fs.unlink(unitPath);
+    await expect(
+      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+    ).resolves.toEqual([]);
+
+    await expectFiles({ [`${unitPath}.bak`]: definition });
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
   it.each(["fragment", "launcher", "reload", "foreign", "owned"])(
     "preserves unowned effective state or backup: %s",
     async (kind) => {
