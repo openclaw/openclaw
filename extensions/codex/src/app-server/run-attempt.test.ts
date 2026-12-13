@@ -2319,7 +2319,7 @@ describe("runCodexAppServerAttempt", () => {
 
   registerCodexMemoryInstructionTests();
 
-  it.each(["start", "resume", "changed"])(
+  it.each(["start", "resume", "changed", "blank prefix"])(
     "checks the mounted workspace override on %s",
     async (scenario) => {
       const { workspaceDir, params, sessionFile } = createRunFixture();
@@ -2328,7 +2328,8 @@ describe("runCodexAppServerAttempt", () => {
       setAgentWorkspaceForTest(params, workspaceDir);
       enableRuntimeTools(params);
       setCodexTestToolFactory(params, () => []);
-      const sandbox = createSandboxContext({ readFile: async () => Buffer.from("Use spaces.") });
+      const content = scenario === "blank prefix" ? "\u2003Use spaces." : "Use spaces.";
+      const sandbox = createSandboxContext({ readFile: async () => Buffer.from(content) });
       params.sandbox = { ...sandbox, workspaceDir, agentWorkspaceDir: workspaceDir };
       const threadId = "thread-1";
       const response = {
@@ -2374,7 +2375,7 @@ describe("runCodexAppServerAttempt", () => {
         (f) => f.name === "AGENTS.md",
       );
       expect(file?.injectionStatus).toBe(
-        scenario === "changed" ? "native_unverified" : "overridden",
+        scenario === "start" || scenario === "resume" ? "overridden" : "native_unverified",
       );
     },
   );

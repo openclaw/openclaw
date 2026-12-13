@@ -31,7 +31,7 @@ export function createCodexAttemptNotificationController(
   const { context, turnState } = prompt;
   const { attemptTools, runtime } = context;
   const { appServer, runAbortController, sandbox } = runtime.connection;
-  let instructionReads: Set<string> | undefined;
+  let instructionReads: Set<string | null> | undefined;
   const { allocateCodexToolOutcomeOrdinal } = attemptTools;
   const {
     state,
@@ -268,9 +268,9 @@ export function createCodexAttemptNotificationController(
           if (pending.get(sandbox) === instructionReads) {
             pending.delete(sandbox);
             const [read] = instructionReads;
-            if (nativeItem?.type === "userMessage" && read) {
+            if (nativeItem?.type === "userMessage" && read !== undefined) {
               resourceState.thread.preparedInstructionSources =
-                instructionReads.size === 1 && resumeSources.includes(read) ? [read] : [];
+                read && instructionReads.size === 1 && resumeSources.includes(read) ? [read] : [];
               prompt.adoptThreadBaseInstructions(resourceState.thread);
             }
           }

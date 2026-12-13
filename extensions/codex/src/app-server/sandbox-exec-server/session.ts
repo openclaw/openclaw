@@ -453,11 +453,11 @@ export class CodexSandboxExecSession {
     const reads = sandboxExecServerRegistry.instructionReads.get(sandbox);
     if (
       reads &&
-      data.length &&
       (filePath === pathPosix.join(sandbox.containerWorkdir, "AGENTS.md") ||
         filePath === pathPosix.join(sandbox.containerWorkdir, "AGENTS.override.md"))
     ) {
-      reads.add(filePath);
+      const startsWithContent = /^\P{White_Space}/u.test(data.toString("utf8", 0, 4));
+      reads.add(startsWithContent ? filePath : null);
     }
     return { dataBase64: data.toString("base64") };
   }

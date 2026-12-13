@@ -3,7 +3,7 @@ import type { OpenClawLeasedExecServer } from "./sandbox-exec-server/types.js";
 
 export const sandboxExecServerRegistry = {
   servers: new Map<string | SandboxContext, Promise<OpenClawLeasedExecServer>>(),
-  instructionReads: new WeakMap<SandboxContext, Set<string>>(),
+  instructionReads: new WeakMap<SandboxContext, Set<string | null>>(),
   async close(server: OpenClawLeasedExecServer): Promise<void> {
     if (server.closed) {
       return;
