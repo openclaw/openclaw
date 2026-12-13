@@ -826,31 +826,43 @@ suite.define(() => {
       },
     ));
 
-  it("recovers a timed-out report instead of showing zero for an active creator", () =>
-    suite.withPage(
-      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
-      async ({ page }) => {
-        const gateway = await openProfile(page, null, "light");
-        await gateway.deferNext("sessions.usage");
-        await page.locator(".activity-feed__people-trigger").click();
-        await page.locator(`[data-activity-person="${priya.id}"]`).click();
-        await gateway.waitForRequest("sessions.usage");
-        const { usage } = fixture(Date.now());
-        await gateway.resolveDeferred("sessions.usage", {
-          ...usage,
-          partial: { reason: "time-budget", message: "Incomplete usage" },
-          aggregates: { ...usage.aggregates, byCreator: [] },
-        });
-        const summary = page.locator(".activity-profile__usage-summary");
-        await expect.poll(() => summary.textContent()).toMatch(/[1-9][\d.,]*[KMB]? tokens/i);
-        const reads = await gateway.getRequests("sessions.usage");
-        expect(reads.at(-1)?.params).toMatchObject({
-          projection: "overview",
-          creatorKey: JSON.stringify(["profile", priya.id]),
-        });
-        await page.locator(".activity-profile__curve-line").waitFor();
-      },
-    ));
+  it.each(["partial report", "unsupported projection"])(
+    "recovers from a %s with one creator-filtered overview",
+    (reason) =>
+      suite.withPage(
+        { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+        async ({ page }) => {
+          const gateway = await openProfile(page, null, "light");
+          await gateway.deferNext("sessions.usage");
+          await page.locator(".activity-feed__people-trigger").click();
+          await page.locator(`[data-activity-person="${priya.id}"]`).click();
+          await gateway.waitForRequest("sessions.usage");
+          if (reason === "unsupported projection") {
+            await gateway.rejectDeferred("sessions.usage", {
+              code: "INVALID_REQUEST",
+              message: 'invalid sessions.usage params: at /projection: must be one of: "overview"',
+            });
+          } else {
+            const { usage } = fixture(Date.now());
+            await gateway.resolveDeferred("sessions.usage", {
+              ...usage,
+              partial: { reason: "time-budget", message: "Incomplete usage" },
+              aggregates: { ...usage.aggregates, byCreator: [] },
+            });
+          }
+          const summary = page.locator(".activity-profile__usage-summary");
+          await expect.poll(() => summary.textContent()).toMatch(/[1-9][\d.,]*[KMB]? tokens/i);
+          const reads = await gateway.getRequests("sessions.usage");
+          expect(reads).toHaveLength(2);
+          expect(reads[0]?.params).toMatchObject({ projection: "activity" });
+          expect(reads.at(-1)?.params).toMatchObject({
+            projection: "overview",
+            creatorKey: JSON.stringify(["profile", priya.id]),
+          });
+          await page.locator(".activity-profile__curve-line").waitFor();
+        },
+      ),
+  );
 
   it("keeps a person's search in place and shows sessions before usage arrives", () =>
     suite.withPage(
@@ -885,7 +897,14 @@ suite.define(() => {
       },
     ));
 
-  it("retries a failed usage read without leaving the profile", () =>
+  it.each([
+    { code: "UNAVAILABLE", message: "busy" },
+    { code: "FORBIDDEN", message: "not permitted" },
+    {
+      code: "INVALID_REQUEST",
+      message: "invalid sessions.usage params: at /startDate: invalid date",
+    },
+  ])("requires a manual retry after $code without leaving the profile", (error) =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
@@ -894,17 +913,19 @@ suite.define(() => {
         await page.locator(".activity-feed__people-trigger").click();
         await page.locator(`[data-activity-person="${priya.id}"]`).click();
         await gateway.waitForRequest("sessions.usage");
-        await gateway.rejectDeferred("sessions.usage", { code: "UNAVAILABLE", message: "busy" });
+        await gateway.rejectDeferred("sessions.usage", error);
         const failed = page.locator(".activity-profile__usage-failed");
         await failed.waitFor();
         expect(await failed.textContent()).toContain("Usage unavailable");
         const reads = (await gateway.getRequests("sessions.usage")).length;
+        expect(reads).toBe(1);
         await failed.getByRole("button", { name: "Retry" }).click();
         await gateway.waitForRequest("sessions.usage", { after: reads });
         await page.locator(".activity-profile__curve-line").waitFor();
         expect(await page.locator("[data-activity-session]").count()).toBeGreaterThan(0);
       },
-    ));
+    ),
+  );
 
   async function resetWithPendingThumbnails(
     page: Page,

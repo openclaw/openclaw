@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, createUniqueId, For, Loading, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Loading, onCleanup, Show } from "solid-js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { IpLocation } from "../../components/ip-location.tsx";
@@ -518,9 +518,16 @@ export function PersonUsageBlock(props: {
     if (!initialClient || !id) {
       return undefined;
     }
+    let active = true;
+    onCleanup(() => {
+      active = false;
+    });
     try {
       const result = await requestActivityUsage(initialClient, id, reportDates);
-      const usage = findPersonUsage(result, id, reportDates);
+      if (!active) {
+        return undefined;
+      }
+      const usage = result && findPersonUsage(result, id, reportDates);
       if (usage) {
         return usage;
       }

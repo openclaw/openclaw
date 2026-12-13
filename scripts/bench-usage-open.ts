@@ -745,48 +745,55 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
           const sessions = new Set(bills.map((bill) => bill.key)).size;
           assert(tokens > 0 && sessions > 1, "Use --sessions 3360 or larger");
           const line = usageCurve(daily, 40).line;
-          const summary = `${formatCompactTokenCount(tokens)} tokens and ${sessions} sessions in the last ${days} days`;
+          const summary = `${formatCompactTokenCount(tokens)} tokens and ${sessions.toLocaleString("en-US")} sessions in the last ${days} days`;
           const start: number = wire.responses.length;
           const cpu = await readGatewayCpuUsage(child);
-          const clock = await button.evaluateHandle((element) => {
-            const mark = { click: 0 };
-            element.addEventListener(
-              "click",
-              () => {
-                mark.click = performance.now();
-              },
-              { capture: true, once: true },
-            );
-            return mark;
-          });
-          await button.click();
-          const firstTrustedMs = await page.evaluate(
-            async (expected) => {
-              let stable = 0;
-              let first = 0;
-              while (performance.now() - expected.clock.click < expected.timeout) {
-                await new Promise(requestAnimationFrame);
-                if (
-                  document.querySelector(".activity-profile__curve-line")?.getAttribute("d") ===
-                    expected.line &&
-                  document.querySelector(".activity-profile__usage-summary")?.textContent ===
-                    expected.summary
-                ) {
-                  if (stable++ === 0) {
-                    first = performance.now() - expected.clock.click;
-                  }
-                  if (stable === 3) {
-                    return first;
-                  }
-                } else {
-                  stable = 0;
-                }
-              }
-              throw new Error(`Chart did not settle: ${expected.summary}`);
-            },
-            { clock, line, summary, timeout },
+          const observer = await button.evaluateHandle(
+            (element, expected) => ({
+              result: new Promise<number | null>((resolve) => {
+                element.addEventListener(
+                  "click",
+                  () => {
+                    const begin = performance.now();
+                    let stable = 0;
+                    let first = 0;
+                    function frame() {
+                      const elapsed = performance.now() - begin;
+                      if (elapsed >= expected.timeout) {
+                        resolve(null);
+                        return;
+                      }
+                      if (
+                        document
+                          .querySelector(".activity-profile__curve-line")
+                          ?.getAttribute("d") === expected.line &&
+                        document.querySelector(".activity-profile__usage-summary")?.textContent ===
+                          expected.summary
+                      ) {
+                        if (stable++ === 0) {
+                          first = elapsed;
+                        }
+                        if (stable === 3) {
+                          resolve(first);
+                          return;
+                        }
+                      } else {
+                        stable = 0;
+                      }
+                      requestAnimationFrame(frame);
+                    }
+                    requestAnimationFrame(frame);
+                  },
+                  { capture: true, once: true },
+                );
+              }),
+            }),
+            { line, summary, timeout },
           );
-          await clock.dispose();
+          await button.click();
+          const firstTrustedMs = await observer.evaluate((watch) => watch.result);
+          await observer.dispose();
+          assert(firstTrustedMs !== null, `Chart did not settle: ${summary}`);
           const gatewayCpu = measureGatewayCpuUsage(cpu, await readGatewayCpuUsage(child));
           const reports: WireResponse[] = wire.responses
             .slice(start)
