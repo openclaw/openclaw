@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { markdownFileLinkDestination } from "./file-link-destination.js";
 
 type PositionedMarkdownNode = {
   type: string;
@@ -36,15 +37,6 @@ export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, nu
   return spans.toSorted((left, right) => left[0] - right[0]);
 }
 
-const SANDBOX_PATH_LINK = /^sandbox:\/(?!\/)/i;
-
-function attachmentDestination(url: string): string | undefined {
-  if (/^file:/i.test(url)) {
-    return url;
-  }
-  return SANDBOX_PATH_LINK.test(url) ? `file://${url.slice(8)}` : undefined;
-}
-
 /** Explicit file links are attachment requests; references and images retain their own contracts. */
 export function findMarkdownFileLinkSpans(markdown: string): Array<{
   start: number;
@@ -68,7 +60,7 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
       node = expectDefined(node.children[0], "Sole emphasis child");
     }
     const destination =
-      node.type === "link" && node.url ? attachmentDestination(node.url) : undefined;
+      node.type === "link" && node.url ? markdownFileLinkDestination(node.url) : undefined;
     if (destination) {
       const start = span.position?.start?.offset;
       const end = span.position?.end?.offset;

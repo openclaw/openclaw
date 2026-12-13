@@ -54,14 +54,18 @@ it.each([
   ["[Summary](file:///ws/report.html#summary)", "/ws/report.html", "Summary"],
   ["[Open](file:/ws/report.html)", "/ws/report.html", "Open"],
   ["[Notes](file:///ws/a%23b.html)", "/ws/a#b.html", "Notes"],
+  ["[Open](sandbox:/ws/hello.html)", "/ws/hello.html", "Open"],
 ])("opens the local file named by a file URL: %s", (source, path, label) => {
   const link = workspaceLink(render(source), path);
   expect(link?.textContent).toBe(label);
 });
 
-it("does not open a file URL on another host", () => {
-  expect(fileLinks(render("[Open](file://server/share/hello.html)"))).toHaveLength(0);
-});
+it.each(["[Open](file://server/share/hello.html)", "[Open](sandbox://server/hello.html)"])(
+  "does not open a file on another host: %s",
+  (source) => {
+    expect(fileLinks(render(source))).toHaveLength(0);
+  },
+);
 
 it.each<[string, string[], string[]?]>([
   [
