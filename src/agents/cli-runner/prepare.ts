@@ -627,11 +627,12 @@ async function prepareCliRunContextWithinReadFence(
       cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
     }
     if (
+      params.beforePrompt &&
       openClawHistoryMessages &&
-      (promptBuildHookRunner?.hasHooks("before_prompt_build") ||
-        promptBuildHookRunner?.hasHooks("agent_turn_prepare"))
+      (promptBuildHookRunner?.hasBeforePromptBuildHooks(promptBuildHookContext) ||
+        promptBuildHookRunner?.hasHooks("agent_turn_prepare", promptBuildHookContext))
     ) {
-      await params.beforePrompt?.();
+      await params.beforePrompt();
     }
     try {
       promptBuildHookResult = openClawHistoryMessages

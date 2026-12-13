@@ -104,8 +104,8 @@ export async function runCliAuthorizedPromptBuild(params: {
   if (!messages) {
     return undefined;
   }
-  if (hookRunner.hasHooks("before_prompt_build")) {
-    await admitted.beforePrompt?.();
+  if (admitted.beforePrompt && hookRunner.hasAuthorizedPromptBuildHooks(params.hookCtx)) {
+    await admitted.beforePrompt();
   }
   try {
     return await hookRunner.runAuthorizedPromptBuild(

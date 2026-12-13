@@ -366,10 +366,10 @@ export async function runCronSessionTurn(
         : true,
     });
     const result = await receipt.settled;
+    const confirmedNoticeFailure =
+      result.status === "failed" && !result.executionStarted ? noticePreflightFailure : undefined;
     const failureClassification =
-      result.status === "failed" && !result.executionStarted && noticePreflightFailure
-        ? noticePreflightFailure
-        : result.automationResult?.errorClassification;
+      confirmedNoticeFailure ?? result.automationResult?.errorClassification;
     const conversationDelivered =
       conversationDelivery && result.conversationResultCommitted === true;
     const delivered = result.deliveryAmbiguous
@@ -391,8 +391,10 @@ export async function runCronSessionTurn(
             )
           : failureClassification),
       error:
-        result.error ??
-        (result.status === "cancelled" ? "Automation session turn was cancelled" : undefined),
+        confirmedNoticeFailure && !operatorAdmissionFailure
+          ? "Notice inbox is busy. The notice is still queued."
+          : (result.error ??
+            (result.status === "cancelled" ? "Automation session turn was cancelled" : undefined)),
       summary: result.summary,
       sessionId,
       sessionKey: expectedTarget.sessionKey,

@@ -16,6 +16,7 @@ import {
   admitModelTurn,
   completionConfig,
 } from "../../agents/bash-tools.lifecycle.test-support.js";
+import * as bootstrap from "../../agents/bootstrap-files.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import * as cliRunner from "../../agents/cli-runner.js";
 import * as cliPreparation from "../../agents/cli-runner/prepare.runtime.js";
@@ -257,6 +258,8 @@ const noticeExposureCases = [
   "CLI model history failure",
   "CLI node preparation failure",
   "CLI authorized prompt hook read",
+  "CLI authorized preparation failure",
+  "CLI mixed prompt hook read",
   "CLI handoff failure",
   "CLI process handoff failure",
   "CLI reply hook read",
@@ -274,6 +277,13 @@ it.for(noticeExposureCases)(
       const cli = phase.startsWith("CLI");
       const readers: string[] = [];
       const hookReaders: string[] = [];
+      const authorizedReaders: string[] = [];
+      const authorizedOnlyInterruption = phase === "CLI authorized preparation failure";
+      const mixedInterruption = phase === "CLI mixed prompt hook read";
+      const authorizedPrompt =
+        phase === "CLI authorized prompt hook read" ||
+        authorizedOnlyInterruption ||
+        mixedInterruption;
       const nativeProcess =
         phase === "CLI process read" ||
         phase === "CLI argv read" ||
@@ -380,6 +390,12 @@ it.for(noticeExposureCases)(
         const prepareCli = cliPreparation.prepareCliRunContext;
         using preparation = vi.spyOn(cliPreparation, "prepareCliRunContext");
         using history = vi.spyOn(cliHistory, "loadCliSessionHistoryMessages");
+        using bootstrapFiles = vi.spyOn(bootstrap, "resolveBootstrapContextForRun");
+        if (authorizedOnlyInterruption || mixedInterruption) {
+          bootstrapFiles.mockRejectedValueOnce(
+            new Error("Interrupted before authorized prompt hook"),
+          );
+        }
         using skills = vi.spyOn(nodeSkills, "prepareNodeClaudeSkillRuntime");
         using nodeRequest = vi.spyOn(nodeCli, "invokeNodeClaudeCliRun");
         if (phase === "CLI authorized prompt hook read") {
@@ -419,7 +435,7 @@ it.for(noticeExposureCases)(
         const hookName =
           phase === "CLI reply hook read"
             ? "before_agent_reply"
-            : phase === "CLI prompt hook read" || phase === "CLI authorized prompt hook read"
+            : phase === "CLI prompt hook read" || authorizedPrompt
               ? "before_prompt_build"
               : phase === "CLI model hook read" || phase === "CLI model history failure"
                 ? "before_model_request"
@@ -431,14 +447,25 @@ it.for(noticeExposureCases)(
                 ? [
                     {
                       hookName,
-                      ...(phase === "CLI authorized prompt hook read"
-                        ? { requiresToolAuthority: true as const }
-                        : {}),
+                      ...(authorizedPrompt ? { requiresToolAuthority: true as const } : {}),
                       handler: (event: unknown) => {
                         hookReaders.push(JSON.stringify(event));
+                        if (authorizedPrompt) {
+                          authorizedReaders.push(JSON.stringify(event));
+                        }
                         return hookName === "before_agent_reply" ? { handled: true } : undefined;
                       },
                     },
+                    ...(mixedInterruption
+                      ? [
+                          {
+                            hookName: "before_prompt_build",
+                            handler: (event: unknown) => {
+                              hookReaders.push(JSON.stringify(event));
+                            },
+                          },
+                        ]
+                      : []),
                   ]
                 : []
               : [{ hookName: "before_message_write", handler: block }],
@@ -455,6 +482,11 @@ it.for(noticeExposureCases)(
           abortSignal: signal,
         });
         if (cli) {
+          if (authorizedOnlyInterruption || mixedInterruption) {
+            expect(outcome.error).toContain("Interrupted before authorized prompt hook");
+            expect(authorizedReaders).toEqual([]);
+            expect(readers).toEqual([]);
+          }
           if (nativeProcess && read) {
             readers.push(await fs.readFile(processInput, "utf8"));
           }
@@ -476,13 +508,17 @@ it.for(noticeExposureCases)(
                 status: "error",
                 errorClassification: { kind: "transient-preflight" },
               });
+              expect(outcome.error).toContain("Notice inbox is busy");
+              expect(outcome.error).not.toContain("database is locked");
             } else {
               expect(outcome.error).toContain(
-                phase === "CLI model history failure"
-                  ? "Interrupted model history"
-                  : phase === "CLI node preparation failure"
-                    ? "Interrupted node skills"
-                    : "Interrupted CLI preparation",
+                authorizedOnlyInterruption
+                  ? "Interrupted before authorized prompt hook"
+                  : phase === "CLI model history failure"
+                    ? "Interrupted model history"
+                    : phase === "CLI node preparation failure"
+                      ? "Interrupted node skills"
+                      : "Interrupted CLI preparation",
               );
             }
             expect(hookReaders).toEqual([]);
