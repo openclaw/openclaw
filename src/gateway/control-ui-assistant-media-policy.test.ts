@@ -41,6 +41,7 @@ import {
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { makeMockHttpResponse } from "./test-http-response.js";
+import { WORKSPACE_DOWNLOAD_CHUNK_BYTES } from "./workspace-file-limits.js";
 
 type GatewayDeviceContext = Pick<
   GatewayRequestContext,
@@ -739,6 +740,22 @@ it("reads home-relative media from a device folder below an @ directory", async 
     );
     await expectBytes(source, { context }, PNG, "image/png");
   }
+});
+
+it("reads each device window once when streaming media", async () => {
+  entry.permissionMode = "full";
+  entry.deviceFolder = { deviceId: "paired-device", path: project };
+  const deviceRoot = path.join(temp, "device");
+  // Spans a second window so the stream continues past the probed one.
+  const large = Buffer.concat([PNG, Buffer.alloc(WORKSPACE_DOWNLOAD_CHUNK_BYTES, 7)]);
+  await image("docs/large.png", deviceRoot, large);
+  const context = deviceContext(deviceRoot);
+  await expectBytes("docs/large.png", { context }, large, "image/png");
+  const windows = context.commands
+    .map((input) => JSON.parse(input) as { operation?: string; offset?: number })
+    .filter((command) => command.operation === "download" && command.offset !== undefined)
+    .map((command) => command.offset);
+  expect(windows).toEqual([0, WORKSPACE_DOWNLOAD_CHUNK_BYTES]);
 });
 
 it("cancels a pending device read when the client disconnects", async () => {

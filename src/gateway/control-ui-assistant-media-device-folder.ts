@@ -18,6 +18,7 @@ import {
 } from "./server-methods/session-repository-workspace-access.js";
 import { streamSessionFileWindows } from "./server-methods/sessions-file-download.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import { WORKSPACE_DOWNLOAD_CHUNK_BYTES } from "./workspace-file-limits.js";
 
 type MediaPolicy = NonNullable<Awaited<ReturnType<typeof resolveAssistantMediaPolicy>>>;
 type DeviceFolder = { deviceId: string; path: string };
@@ -175,7 +176,7 @@ async function openDeviceFolderMedia(
       throw new DeviceFolderMediaError("file-not-found", "File not found");
     }
     const { identity, size, filename } = first;
-    const bytes = (start: number, end: number, abort: AbortSignal) =>
+    const windows = (start: number, end: number, abort: AbortSignal) =>
       streamSessionFileWindows({
         read: (offset, expected) => read(offset, expected, abort),
         identity,
@@ -185,11 +186,25 @@ async function openDeviceFolderMedia(
         signal: abort,
         assertCurrent,
       });
-    const sniff: Buffer[] = [];
-    for await (const chunk of bytes(0, Math.min(size, 8192), signal)) {
-      sniff.push(chunk);
+    // The type probe reads one whole device window; the response serves it instead of reading it again.
+    const firstWindowChunks: Buffer[] = [];
+    for await (const chunk of windows(0, Math.min(size, WORKSPACE_DOWNLOAD_CHUNK_BYTES), signal)) {
+      firstWindowChunks.push(chunk);
     }
-    const head = Buffer.concat(sniff);
+    const firstWindow = Buffer.concat(firstWindowChunks);
+    const bytes = async function* (start: number, end: number, abort: AbortSignal) {
+      let offset = start;
+      if (offset < firstWindow.length) {
+        abort.throwIfAborted();
+        assertCurrent();
+        yield firstWindow.subarray(offset, Math.min(end, firstWindow.length));
+        offset = firstWindow.length;
+      }
+      if (offset < end) {
+        yield* windows(offset, end, abort);
+      }
+    };
+    const head = firstWindow.subarray(0, 8192);
     const mimeType =
       (startsWithSvgRootElement(head.toString("utf8"))
         ? "image/svg+xml"
