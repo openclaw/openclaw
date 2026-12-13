@@ -1,4 +1,3 @@
-// Plugin documentation example tests validate plugin snippets from docs.
 import fs from "node:fs";
 import path from "node:path";
 import JSON5 from "json5";
