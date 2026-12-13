@@ -409,6 +409,30 @@ export async function tryDispatchAcpReplyCore(
       assistantIdempotencyKey: existingRunId,
     });
   };
+  const finishAbortedAttempt = async (): Promise<AcpDispatchAttemptResult> => {
+    queuedFinal = (await deliverDeferredTextFallback()) || queuedFinal;
+    if (turnDispatched) {
+      await persistTranscript(await delivery.resolveAccumulatedDeliveredTranscriptText());
+    }
+    queuedFinal =
+      delivery.hasPendingAnswerDelivery() ||
+      delivery.hasPendingFinalTtsMedia() ||
+      delivery.hasDeliveredFinalReply() ||
+      queuedFinal;
+    const counts = delivery.applyRoutedCounts(params.dispatcher.getQueuedCounts());
+    params.recordProcessed("completed", { reason: "acp_aborted" });
+    params.markIdle("message_aborted");
+    emitAuditTerminal();
+    return { queuedFinal, counts };
+  };
+  const isTurnAdoptionCurrent = (): boolean => {
+    try {
+      params.turnAdoption?.assertCurrent();
+      return true;
+    } catch {
+      return false;
+    }
+  };
   let admittedRunContext: AdmittedRunContext | undefined;
   let nativeActionEvidenceRecorded = false;
   const recordUnsupportedNativeActionEvidence = () => {
@@ -679,18 +703,7 @@ export async function tryDispatchAcpReplyCore(
         })) || queuedFinal;
     }
     if (auditResultStatus === "cancelled" || params.abortSignal?.aborted) {
-      queuedFinal = (await deliverDeferredTextFallback()) || queuedFinal;
-      await persistTranscript(await delivery.resolveAccumulatedDeliveredTranscriptText());
-      queuedFinal =
-        delivery.hasPendingAnswerDelivery() ||
-        delivery.hasPendingFinalTtsMedia() ||
-        delivery.hasDeliveredFinalReply() ||
-        queuedFinal;
-      const counts = delivery.applyRoutedCounts(params.dispatcher.getQueuedCounts());
-      params.recordProcessed("completed", { reason: "acp_aborted" });
-      params.markIdle("message_aborted");
-      emitAuditTerminal();
-      return { queuedFinal, counts };
+      return await finishAbortedAttempt();
     }
 
     await persistTranscript(delivery.getAccumulatedTranscriptText());
@@ -699,6 +712,9 @@ export async function tryDispatchAcpReplyCore(
     emitAuditTerminal();
     return result;
   } catch (err) {
+    if (params.abortSignal?.aborted && !isTurnAdoptionCurrent()) {
+      return await finishAbortedAttempt();
+    }
     params.turnAdoption?.assertCurrent();
     const acpError = toAcpRuntimeError({
       error: err,
