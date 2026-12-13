@@ -128,6 +128,7 @@ suite.define(() => {
       const trigger = page.locator('[data-chat-thinking-select="true"]');
       const menu = page.locator(".chat-controls__effort-menu");
       const slider = menu.locator('input[type="range"]');
+      await attribute(trigger, "aria-disabled").toBe("false");
       await trigger.click();
       await menu.waitFor({ state: "visible" });
       expect(await menu.locator(".chat-controls__speed-panel").count()).toBe(
