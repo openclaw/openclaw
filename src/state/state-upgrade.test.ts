@@ -53,7 +53,7 @@ import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runti
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import type { StateUpgradeRecoveryCleanup } from "./state-upgrade-restore.js";
 import { upgradeStateOnGatewayStart } from "./state-upgrade-startup.js";
-import { upgradeStateDirectory } from "./state-upgrade.js";
+import { recordCommittedTrialConvergence, upgradeStateDirectory } from "./state-upgrade.js";
 
 const dirs: string[] = [];
 const locks: Array<GatewayLockHandle | null> = [];
@@ -111,7 +111,7 @@ it("preserves explicit native Codex provider routes across gateway startup", asy
   });
 });
 
-it("retries config repair after trial rollback and records convergence after commit", async () => {
+it("retries config repair after trial rollback and records trial convergence at commit", async () => {
   await withOpenClawTestState(
     { label: "boot-implicit-primary", env: { OPENAI_API_KEY: "synthetic-openai-key" } },
     async (state) => {
@@ -205,15 +205,10 @@ it("retries config repair after trial rollback and records convergence after com
       expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeUndefined();
 
       await writeTrial({ ...retry, phase: "committed" }, prefix);
-      const started = performance.now();
-      await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
-      console.info(
-        `First ordinary start after committed trial: ${(performance.now() - started).toFixed(1)}ms`,
-      );
-      expect(planning).toHaveBeenCalledTimes(4);
+      await recordCommittedTrialConvergence();
       expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeDefined();
       await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
-      expect(planning).toHaveBeenCalledTimes(4);
+      expect(planning).toHaveBeenCalledTimes(3);
     },
   );
 });
@@ -393,6 +388,83 @@ it.skipIf(process.platform !== "linux")(
           expect.stringMatching(/single-file mount.*openai\/gpt-6-astra.*openclaw doctor --fix/),
         );
         expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+      },
+    );
+  },
+);
+
+it.each(["read-only config", "undecidable migration"] as const)(
+  "records no trial convergence when startup deferred work: %s",
+  async (deferred) => {
+    await withOpenClawTestState(
+      {
+        label: "boot-deferred-trial",
+        env: {
+          OPENAI_API_KEY: "synthetic-openai-key",
+          ...(deferred === "read-only config" ? { OPENCLAW_CONFIG_READONLY: "1" } : {}),
+        },
+      },
+      async (state) => {
+        await state.writeConfig({ plugins: { enabled: false } });
+        openOpenClawStateDatabase({ env: state.env });
+        await closeOpenClawStateDatabaseAsync();
+        if (deferred === "read-only config") {
+          fs.writeFileSync(
+            state.configPath,
+            JSON.stringify({
+              meta: { lastTouchedVersion: "2026.11.6" },
+              plugins: { enabled: false },
+            }),
+          );
+        } else {
+          const plan = startupMigrations.planDoctorStartupMigrations;
+          vi.spyOn(startupMigrations, "planDoctorStartupMigrations").mockImplementation(
+            async (params) => [
+              ...(await plan(params)),
+              {
+                id: "synthetic-choice",
+                pending: "undecidable",
+                databasePaths: [],
+                apply: async () => {
+                  throw new Error("undecidable owners are not applied");
+                },
+              },
+            ],
+          );
+        }
+        const prefix = resolvePrefix(state.env);
+        const target = path.join(prefix, "releases", "candidate", "openclaw");
+        fs.mkdirSync(target, { recursive: true });
+        const pending = await createTrialPending(
+          { runId: "deferred-work", target, previous: state.stateDir, version: "synthetic" },
+          prefix,
+        );
+        await writeTrial({ ...pending, phase: "trial" }, prefix);
+        const warn = vi.fn();
+        const lock = await acquireGatewayLock({
+          env: state.env,
+          role: "sqlite-maintenance",
+          allowInTests: true,
+        });
+        try {
+          await lock!.run(() =>
+            upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }),
+          );
+        } finally {
+          await lock?.release();
+        }
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringMatching(
+            deferred === "read-only config"
+              ? /read-only.*openclaw doctor --fix/
+              : /needs your choice/,
+          ),
+        );
+        await writeTrial({ ...pending, phase: "committed" }, prefix);
+        await recordCommittedTrialConvergence();
+        expect(
+          readMachineState("state.upgrade.convergedBuild", { env: state.env }),
+        ).toBeUndefined();
       },
     );
   },

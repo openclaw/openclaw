@@ -279,13 +279,7 @@ async function materializeCapturedRepositoryWorkspace(
     branch: repository.branch,
     pushRepository: `${remote.owner}/${remote.repo}`,
   };
-  const selected = await readRepositoryGitHubPublicationBranchAsync(branchInput);
-  const published = selected.head;
-  if (selected.unsettled) {
-    throw new Error(
-      "Repository publication is awaiting a GitHub effect observation; retry the Gateway move after publication settles",
-    );
-  }
+  const published = await readRepositoryGitHubPublicationBranchAsync(branchInput);
   const assertOtherOwners = () => {
     params.signal?.throwIfAborted();
     if (preparedRepository.current()?.revision !== repository.revision) {

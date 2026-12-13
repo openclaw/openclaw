@@ -59,6 +59,7 @@ import {
   waitForAgentInputAdmission,
   withAgentInputRecovery,
 } from "../state/agent-database-preparation-context.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
 import { ADMIN_SCOPE } from "./operator-scopes.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -596,7 +597,10 @@ async function resumeRestartStore(
           );
         } else {
           let failed = false;
+          let replacement: Promise<unknown> | undefined;
           try {
+            const memoryImport = marker.memoryImport;
+            const requiredQueuedStartScope = memoryImport ? "operator.write" : undefined;
             authority = await prepareSessionSystemTurnAuthority({
               context,
               ...target,
@@ -605,12 +609,14 @@ async function resumeRestartStore(
               sessionId: entry.sessionId,
               preserveRecordedSource: true,
               operatorSource: selectRestartResumeOperatorSource(entry, marker),
+              requiredQueuedStartScope,
               assertCurrent: () => signal.throwIfAborted(),
             });
             requesterSignal = authority?.authority.signal;
             admissionStage = "target";
             const captured = await captureSessionEventTargetForHost(agentId, sessionKey, {
               operatorAuthority: authority?.authority,
+              requiredQueuedStartScope,
               assertCurrent: () => signal.throwIfAborted(),
             });
             if (captured.sessionId !== entry.sessionId) {
@@ -667,10 +673,13 @@ async function resumeRestartStore(
                     sessionKey,
                     source: "restart",
                     sourceRunId: marker.sourceRunId,
+                    memoryImport,
+                    assertAcceptanceCurrent: memoryImport ? authority?.assertCurrent : undefined,
                     expectedTarget: captured,
                     abortSignal: signal,
                     // A session's latest destination cannot receive the interrupted requester's result.
                     ...(unresolved &&
+                      !memoryImport &&
                       (originalRoute
                         ? {
                             restartReplyToId: originalRoute.replyToId,
@@ -682,12 +691,17 @@ async function resumeRestartStore(
                             },
                           }
                         : { deliver: false })),
+                    ...(memoryImport && {
+                      deliver: false as const,
+                      deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL, to: sessionKey },
+                    }),
                   },
                 ),
             );
             const accepted = acceptRestartResumeReceipt(receipt, sessionKey, authority, log);
             authority = undefined;
             await accepted;
+            replacement = memoryImport ? receipt.settled : undefined;
             summary.record(agentId, sessionKey, "resumed");
           } catch (error) {
             signal.throwIfAborted();
@@ -724,13 +738,23 @@ async function resumeRestartStore(
             });
             summary.record(agentId, sessionKey, "admission-failed");
           }
-          await acknowledgeRestartResumeMarker(
-            { ...target, agentId, sessionKey },
-            entry,
-            marker,
-            assertRecoveryCurrent,
-            failed,
-          );
+          const acknowledge = () =>
+            acknowledgeRestartResumeMarker(
+              { ...target, agentId, sessionKey },
+              entry,
+              marker,
+              assertRecoveryCurrent,
+              failed,
+            );
+          if (replacement) {
+            void replacement
+              .then(acknowledge)
+              .catch((error: unknown) =>
+                log.warn(`Could not settle restart recovery for ${sessionKey}: ${String(error)}`),
+              );
+          } else {
+            await acknowledge();
+          }
           if (failed) {
             await settleRestartRetainedSubagentRun(sessionKey);
           }

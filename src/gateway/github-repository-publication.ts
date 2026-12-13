@@ -41,7 +41,7 @@ import {
   projectGitHubPublicationResult,
 } from "./github-publication-receipt.js";
 import { insertRepositoryGitHubPublicationAsync } from "./github-publication-request-async.js";
-import type { GitHubPublicationRequesterPolicyV2 } from "./github-publication-requester.js";
+import type { GitHubPublicationRequesterV2 } from "./github-publication-requester.js";
 import type { PublicationSessionIdentity as SessionIdentity } from "./github-publication-session.types.js";
 import { bindGitHubPublicationSourceLifetime } from "./github-publication-source.js";
 import {
@@ -81,8 +81,8 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
 }) {
   const { placements, getCommittedRuntimeConfig } = params;
   const prepareSource = async (
-    requester: Pick<GitHubPublicationRequesterPolicyV2, "prepareSource">,
-    selector: Parameters<GitHubPublicationRequesterPolicyV2["prepareSource"]>[0],
+    requester: Pick<GitHubPublicationRequesterV2, "prepareSource">,
+    selector: Parameters<GitHubPublicationRequesterV2["prepareSource"]>[0],
   ) => {
     const source = await requester.prepareSource(selector);
     try {
@@ -126,7 +126,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
     requesterAuthorityJson: string | null;
     origin?: GitHubPublicationOrigin;
   }): Promise<RepositoryGitHubPublicationRow> => {
-    const { head: previous } = await readRepositoryGitHubPublicationBranchAsync({
+    const previous = await readRepositoryGitHubPublicationBranchAsync({
       workspaceId: input.workspace.workspaceId,
       branch: input.workspace.branch,
       pushRepository: input.target.pushRepository,
@@ -187,7 +187,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
   };
   const bindIdleCheckpoint = async (
     row: RepositoryGitHubPublicationRow,
-    requester: Pick<GitHubPublicationRequesterPolicyV2, "assertCurrent" | "prepareSource">,
+    requester: Pick<GitHubPublicationRequesterV2, "assertCurrent" | "prepareSource">,
     assertReservation: () => void,
   ) => {
     const assertCurrent = () => {
@@ -448,7 +448,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
         async (assertCustody) =>
           await execute(row, {
             assertCustody,
-            assertCurrent: input.requester.assertInvocationCurrent,
+            assertCurrent: input.requester.assertCurrent,
             requester: input.requester,
           }),
       );

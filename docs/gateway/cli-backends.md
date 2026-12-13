@@ -14,6 +14,16 @@ OpenClaw can run agent turns through a local AI CLI, such as Claude Code or Gemi
 - Sessions are supported, so follow-up turns stay coherent. During a Claude CLI session turn, the context meter updates when the parent model call reports usage. It does not count a subagent’s context or use the whole turn’s billing total. Backends that report usage only at the end do not show a new measurement mid-turn.
 - Images pass through if the CLI accepts image paths.
 
+Local CLI processes use the native agent's permissions. A chat that requires
+sandboxing cannot switch to a host CLI. Backends that support exact MCP tool
+selection can retain workspace, permission, and optional sandbox restrictions by
+disabling native tools and using OpenClaw's guarded tools. Otherwise, an administrator
+can choose **Continue for this session** to use the native runtime's permissions;
+OpenClaw records that choice on the chat. Model-origin runtime changes cannot grant
+this consent. See [sandbox modes](/gateway/sandboxing/modes-scope-and-backend).
+Filesystem and media tools served by OpenClaw retain their own policy and use the
+prepared session sandbox when one applies.
+
 If Claude continues a turn after a background task finishes, the saved turn usage
 includes both the original query and the continuation. The context meter still
 shows the latest parent call, not the sum.

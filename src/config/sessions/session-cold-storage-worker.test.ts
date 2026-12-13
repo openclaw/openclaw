@@ -24,6 +24,7 @@ import {
   currentId,
   historicalId,
 } from "./session-cold-storage.test-support.js";
+import { TRANSCRIPT_PAYLOAD_SLICE_BYTES } from "./session-transcript-read-bytes.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import * as payloads from "./transcript-payload.js";
 
@@ -247,7 +248,13 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
         type: "message",
         id: `large-${index}`,
         parentId: index ? `large-${index - 1}` : null,
-        message: { role: "user", content: "synthetic repeated payload ".repeat(100) },
+        message: {
+          role: "user",
+          content:
+            index === 3
+              ? "x".repeat(TRANSCRIPT_PAYLOAD_SLICE_BYTES)
+              : "synthetic repeated payload ".repeat(100),
+        },
       })),
     );
     await waitForSessionTranscriptIndexReconcile(fixture.options);
@@ -263,16 +270,25 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
       sql.startsWith('update "transcript_events"') ? "update" : null,
     );
     try {
-      runOpenClawAgentWriteTransaction(
-        (current) => retainSessionColdNavigationInTransaction(current, historicalId, -1, 3),
-        fixture.options,
-      );
+      const sweep = (afterSeq: number, maxRows: number) =>
+        runOpenClawAgentWriteTransaction(
+          (current) =>
+            retainSessionColdNavigationInTransaction(current, historicalId, afterSeq, maxRows),
+          fixture.options,
+        );
+      const first = sweep(-1, 3);
+      expect(first).toEqual({ rows: 3, afterSeq: before[2]!.seq });
       expect(work.counts.update).toBe(1);
       expect(read()).toEqual(
         before.map((row, index) =>
           index < 3 ? Object.assign({}, row, { event_json: null, event_zstd: null }) : row,
         ),
       );
+      const large = sweep(first.afterSeq, 256);
+      expect(large).toEqual({ rows: 1, afterSeq: before[3]!.seq });
+      expect(read().slice(4)).toEqual(before.slice(4));
+      expect(sweep(large.afterSeq, 256)).toEqual({ rows: 4, afterSeq: before[7]!.seq });
+      expect(read().every((row) => row.event_json === null && row.event_zstd === null)).toBe(true);
     } finally {
       work.restore();
     }

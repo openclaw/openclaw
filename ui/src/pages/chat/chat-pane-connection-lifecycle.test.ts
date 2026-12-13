@@ -18,10 +18,14 @@ import { mockDocumentVisibility as trackVisibility } from "../../test-helpers/mo
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
-import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
+import {
+  disposeSelectedSessionMessageSubscription,
+  syncSelectedSessionMessageSubscription,
+} from "./chat-history-subscription.ts";
 import { applyChatAgentsList, loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { inlineCommandPresentation } from "./chat-inline-command-presentation.ts";
+import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
 import {
   createTestChatPane,
   connectPaneTestView,
@@ -185,6 +189,44 @@ const setConnected = (pane: TestChatPane, value: boolean) =>
   Object.defineProperty(pane, "isConnected", { configurable: true, value });
 
 describe("chat pane connection lifecycle", () => {
+  it.each([false, true])(
+    "settles grouped output closed before initial admission (disposed: %s)",
+    async (disposed) => {
+      const pending = createDeferred<{ key: string }>();
+      const messages = [{ role: "assistant", content: "Reply during admission" }];
+      const { pane, state, request } = reconnectPane(
+        { messages, sessionId: "pending-reader" },
+        { "sessions.messages.subscribe": () => pending.promise },
+      );
+      state.settings = { ...state.settings, chatInlineCommands: false };
+      const resource = createChatPaneResourceProps()(state, pane.context);
+      const initial = syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+      const history = loadChatHistory(state, { startup: true, deferBranches: true });
+      await waitForSolid(() =>
+        expect(requestCalls(request, "sessions.messages.subscribe")).toHaveLength(1),
+      );
+      const release = resource.retainGroupedToolOutput?.();
+      await Promise.resolve();
+      expect(chatHistoryRequests(state).subscriptionReady).not.toBe(initial);
+      if (disposed) {
+        disposeSelectedSessionMessageSubscription(state);
+      }
+      release?.();
+      await Promise.resolve();
+      pending.resolve({ key: state.sessionKey });
+      await history;
+      expect(await chatHistoryRequests(state).subscriptionReady).toBe(!disposed);
+      if (disposed) {
+        expect(state.chatSessionMessageSubscription).toBeNull();
+        expect(requestCalls(request, "chat.startup")).toHaveLength(0);
+      } else {
+        expect(state.chatSessionMessageSubscription?.key).toBe(state.sessionKey);
+        expect(state.chatSessionMessageSubscription?.includeLiveToolOutput).not.toBe(true);
+        expect(state.chatMessages).toEqual(messages);
+      }
+    },
+  );
+
   it("reasserts inline-output interest before recovery on reconnect without changing the draft", async () => {
     const { pane, state, request } = reconnectPane({ messages: [], sessionId: "inline-reconnect" });
     state.settings = { ...state.settings, chatInlineCommands: true };
