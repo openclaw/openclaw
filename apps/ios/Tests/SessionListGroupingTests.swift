@@ -50,6 +50,7 @@ struct SessionListGroupingTests {
             let name = switch section.id {
             case let .group(group): group.rawValue
             case let .category(name): "#\(name)"
+            case let .project(project): "project \(project.name)"
             }
             let rows = SessionFamilyRows.rows(section.nodes, collapsed: []).map { row in
                 String(repeating: ">", count: row.depth) + row.id
@@ -89,6 +90,61 @@ struct SessionListGroupingTests {
             knownCategories: ["Empty"],
             needsApproval: { _ in false })
         #expect(Self.layout(sections) == ["#Empty: ", "recent: a"])
+    }
+
+    @Test func `projects fold worktrees without merging unrelated projects with the same name`() {
+        var original = Self.session("original", at: 1, category: "Manual")
+        original.spawnedWorkspaceDir = "/src/atlas"
+        var worktree = Self.session("worktree", at: 2)
+        worktree.spawnedWorkspaceDir = "/src/atlas/.claude/worktrees/new-feature/"
+        var otherProject = Self.session("other-project", at: 3)
+        otherProject.spawnedWorkspaceDir = "/vendor/atlas"
+        let sessions = [original, worktree, otherProject]
+
+        let grouped = SessionListGrouping.sections(
+            sessions, knownCategories: ["Manual"], needsApproval: { _ in false }, groupByProject: true)
+        #expect(Self.layout(grouped) == [
+            "project atlas: worktree,original",
+            "project atlas: other-project",
+            "#Manual: ",
+        ])
+        #expect(Set(grouped.map(\.id)).count == 3)
+
+        let defaults = SessionListGrouping.sections(
+            sessions,
+            knownCategories: ["Manual"],
+            needsApproval: { _ in false })
+        #expect(Self.layout(defaults) == ["#Manual: original", "recent: other-project,worktree"])
+    }
+
+    @Test func `projects keep attention and pins above grouped families and preserve unassigned rows`() {
+        var approvalParent = Self.session("approval-parent", at: 1, pinned: true)
+        approvalParent.spawnedWorkspaceDir = "/src/atlas"
+        var approvalChild = Self.session("approval-child", at: 2, parent: "approval-parent")
+        approvalChild.spawnedWorkspaceDir = "/src/other"
+        var running = Self.session("running", at: 3, running: true)
+        running.spawnedWorkspaceDir = "/src/atlas"
+        var pinned = Self.session("pinned", at: 4, pinned: true)
+        pinned.spawnedWorkspaceDir = "/src/atlas"
+        var parent = Self.session("parent", at: 5)
+        parent.spawnedWorkspaceDir = "/src/atlas"
+        let child = Self.session("child", at: 6, parent: "parent")
+        let manual = Self.session("manual", at: 7, category: "Manual")
+        let recent = Self.session("recent", at: 8)
+
+        let sections = SessionListGrouping.sections(
+            [approvalParent, approvalChild, running, pinned, parent, child, manual, recent],
+            knownCategories: ["Manual"],
+            needsApproval: { $0.key == "approval-child" },
+            groupByProject: true)
+        #expect(Self.layout(sections) == [
+            "needsYou: approval-parent,>approval-child",
+            "working: running",
+            "pinned: pinned",
+            "project atlas: parent,>child",
+            "#Manual: manual",
+            "recent: recent",
+        ])
     }
 
     private static func approval(_ preview: String) -> OpenClawChatAttentionRequest {

@@ -180,7 +180,8 @@ struct CommandSessionsScreen: View {
     @State private var statusScope: SessionStatusScope = .active
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     /// Where each row stood when a finger landed on the list; moves wait until it lifts.
-    @State private var heldPlacement: [String: SessionListSection.ID]?
+    @State private var heldPlacement: (groupByProject: Bool, sections: [String: SessionListSection.ID])?
+    @State private var collapsedProjects: Set<ChatSessionSidebarModel.ProjectIdentity> = []
     /// Parents whose children are closed, and how many children each opened parent lists.
     @State private var collapsedParents: Set<String> = []
     @State private var shownChildren: [String: Int] = [:]
@@ -190,6 +191,12 @@ struct CommandSessionsScreen: View {
     @AppStorage(SessionListGroup.working.collapsedStorageKey) private var workingCollapsed = false
     @AppStorage(SessionListGroup.pinned.collapsedStorageKey) private var pinnedCollapsed = false
     @AppStorage(SessionListGroup.recent.collapsedStorageKey) private var recentCollapsed = false
+    @AppStorage("sessions.groupActiveByProject") private var groupActiveByProject = false
+
+    private var usesProjectGrouping: Bool {
+        self.statusScope == .active && self.groupActiveByProject
+    }
+
     /// From the center of a title's first line to its baseline, so the icon and the trailing mark sit on
     /// that line whether the title wraps or a state line follows.
     @ScaledMetric(relativeTo: .body) private var firstLineCenterToBaseline: CGFloat = 6
@@ -209,7 +216,8 @@ struct CommandSessionsScreen: View {
             visible,
             knownCategories: categories,
             needsApproval: { approvals[$0] != nil },
-            held: self.heldPlacement,
+            groupByProject: self.usesProjectGrouping,
+            held: self.heldPlacement.flatMap { $0.groupByProject == self.usesProjectGrouping ? $0.sections : nil },
             personalPins: self.appModel.displayedSidebarPins,
             homeKeys: [mainSessionKey, self.appModel.mainSessionKey])
         ScrollView {
@@ -259,6 +267,7 @@ struct CommandSessionsScreen: View {
                 let title = switch section.id {
                 case let .group(group): group.title
                 case let .category(name): name
+                case let .project(project): project.name
                 }
                 AccessibilityRotorEntry(title, id: SessionListItem.ID.header(section.id))
             }
@@ -271,6 +280,9 @@ struct CommandSessionsScreen: View {
         }
         .onChange(of: visible) { _, _ in
             self.updateHeldPlacement(sections)
+        }
+        .onChange(of: self.usesProjectGrouping) { _, _ in
+            self.heldPlacement = nil
         }
         .safeAreaBar(edge: .top, spacing: 0) {
             self.topBar(sections: sections, approvals: approvals)
@@ -327,9 +339,8 @@ struct CommandSessionsScreen: View {
         return action
     }
 
-    /// Only what the list really filters by today: the status scopes, in their own words.
     private var filterMenu: some View {
-        let isFiltered = self.statusScope != .active
+        let isFiltered = self.statusScope != .active || self.usesProjectGrouping
         return Menu {
             Picker(selection: self.$statusScope) {
                 ForEach(self.availableStatusScopes, id: \.self) { scope in
@@ -342,6 +353,12 @@ struct CommandSessionsScreen: View {
                     .font(OpenClawType.captionMedium)
             }
             .pickerStyle(.inline)
+            if self.statusScope == .active {
+                Toggle(isOn: self.$groupActiveByProject) {
+                    Text("Group by Project")
+                        .font(OpenClawType.body)
+                }
+            }
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
                 .font(.system(size: 16, weight: .semibold))
@@ -449,6 +466,7 @@ struct CommandSessionsScreen: View {
         switch id {
         case let .group(group): self.collapsedBinding(group).wrappedValue
         case let .category(name): self.appModel.sessionGroups.collapsed.contains(name)
+        case let .project(project): self.collapsedProjects.contains(project)
         }
     }
 
@@ -460,6 +478,19 @@ struct CommandSessionsScreen: View {
                 title: group.title,
                 isCollapsed: self.collapsedBinding(group),
                 id: "Sessions.Group.\(group.rawValue)")
+        case let .project(project):
+            SessionSectionHeader(
+                title: project.name,
+                isCollapsed: Binding(
+                    get: { self.collapsedProjects.contains(project) },
+                    set: { collapsed in
+                        if collapsed {
+                            self.collapsedProjects.insert(project)
+                        } else {
+                            self.collapsedProjects.remove(project)
+                        }
+                    }),
+                id: "Sessions.Project")
         case let .category(name):
             CommandSessionGroupHeader(
                 name: name,
@@ -596,7 +627,7 @@ struct CommandSessionsScreen: View {
     private func updateHeldPlacement(_ shown: [SessionListSection]) {
         if self.scrollAnchor.isScrolling {
             if self.heldPlacement == nil {
-                self.heldPlacement = Self.placements(shown)
+                self.heldPlacement = (self.usesProjectGrouping, Self.placements(shown))
             }
         } else {
             self.heldPlacement = nil

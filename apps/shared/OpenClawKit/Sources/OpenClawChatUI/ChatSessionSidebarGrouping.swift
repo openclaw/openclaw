@@ -18,7 +18,7 @@ extension ChatSessionSidebarModel {
         var titles: [String: String] = [:]
         var people: [String: OpenClawChatSessionEntry.CreatedActor] = [:]
         var personOrder: [String] = []
-        var projects: [String: String] = [:]
+        var projects: [String: ProjectIdentity] = [:]
         var categories = grouping == .category ? known : []
         var returnToGroups = false
         // ui/src/components/app-sidebar-session-tree.ts:102: archived parents never expose descendants, even in All.
@@ -56,10 +56,10 @@ extension ChatSessionSidebarModel {
                 id = "pinned"
             } else if grouping == .none {
                 id = "recent"
-            } else if grouping == .project, let path = self.projectPath(row) {
-                id = "project:\(path)"
-                projects[id] = path
-                titles[id] = self.projectName(fromPath: path)
+            } else if grouping == .project, let project = self.projectIdentity(for: row) {
+                id = "project:\(project.path)"
+                projects[id] = project
+                titles[id] = project.name
             } else if grouping == .person, let actor = row.owner?.actor,
                       let identity = actor.identity, let ownerID = self.identityField(identity, "id"), !ownerID.isEmpty
             {
@@ -102,11 +102,7 @@ extension ChatSessionSidebarModel {
             return comparison == .orderedSame ? leftID.localizedCompare(rightID) == .orderedAscending :
                 comparison == .orderedAscending
         }
-        let projectIDs = projects.keys.sorted {
-            let comparison = (titles[$0] ?? "").localizedCompare(titles[$1] ?? "")
-            return comparison == .orderedSame ? $0
-                .localizedCompare($1) == .orderedAscending : comparison == .orderedAscending
-        }
+        let projectIDs = projects.sorted { $0.value < $1.value }.map(\.key)
         categories = categories.filter { known.contains($0) } + categories.filter { !known.contains($0) }
             .sorted { $0.localizedCompare($1) == .orderedAscending }
         let zones = self.orderedZones(sectionOrder, categories: categories)
@@ -180,13 +176,28 @@ extension ChatSessionSidebarModel {
             .hasPrefix("acp:")
     }
 
-    /// The same project label shown when grouping sessions in the sidebar.
-    public static func projectName(for session: OpenClawChatSessionEntry) -> String? {
-        self.projectPath(session).map(self.projectName(fromPath:))
+    /// Canonical grouping key, ordered by its displayed name and then its full identity.
+    public struct ProjectIdentity: Hashable, Comparable {
+        let path: String
+
+        public var name: String {
+            self.path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? self.path
+        }
+
+        public static func < (lhs: Self, rhs: Self) -> Bool {
+            let comparison = lhs.name.localizedCompare(rhs.name)
+            return comparison == .orderedSame ? lhs.path.localizedCompare(rhs.path) == .orderedAscending :
+                comparison == .orderedAscending
+        }
     }
 
-    private static func projectName(fromPath path: String) -> String {
-        path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path
+    public static func projectIdentity(for session: OpenClawChatSessionEntry) -> ProjectIdentity? {
+        self.projectPath(session).map { ProjectIdentity(path: $0) }
+    }
+
+    /// The same project label shown when grouping sessions in the sidebar.
+    public static func projectName(for session: OpenClawChatSessionEntry) -> String? {
+        self.projectIdentity(for: session)?.name
     }
 
     static func projectPath(_ row: OpenClawChatSessionEntry) -> String? {
