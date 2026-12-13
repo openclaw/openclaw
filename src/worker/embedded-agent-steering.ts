@@ -2,6 +2,7 @@ import type {
   WorkerTurnSteerReceiptParams,
   WorkerTurnSteerReceiptState,
 } from "../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
+import { materializeSteeringRuntimeContext } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import {
   projectRuntimeContextFragments,
   type RuntimeContextFragment,
@@ -180,6 +181,14 @@ export async function runSteerableWorkerPrompt(
         });
       });
   });
+  // A steer's runtime context reaches the model just before its user turn, as on the local boundary.
+  const previousTransform = session.agent.transformContext;
+  if (steering) {
+    session.agent.transformContext = async (messages, signal) =>
+      materializeSteeringRuntimeContext(
+        previousTransform ? await previousTransform(messages, signal) : messages,
+      );
+  }
   // The local session's post-run selection, applied to this run's last request.
   const canContinue = () => {
     const last = session.agent.state.messages.at(-1);
@@ -195,6 +204,9 @@ export async function runSteerableWorkerPrompt(
   } finally {
     steeringOpen = false;
     stopSteering?.();
+    if (steering) {
+      session.agent.transformContext = previousTransform;
+    }
     const isSteered = (message: unknown) => {
       const identity = getSteeringMessageIdentity(message);
       return identity !== undefined && seen.has(identity);

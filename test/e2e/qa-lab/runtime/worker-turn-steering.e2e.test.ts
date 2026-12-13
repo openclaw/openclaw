@@ -886,19 +886,16 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             .toEqual(requests.slice(requestsAtStop, requestsAtAck).map(() => 0));
           // Cancellation took effect: the stopped run neither completes nor calls the model again.
           expect(finished, "stopped run outcome").not.toMatchObject({ status: "ok" });
-          // A continuation answers a tool call; a later turn starts from a user message.
           expect(
             requests.flatMap((request, index) =>
-              requestTimes[index]! > ackAt &&
-              requestRuns[index]! <= 1 &&
-              request.messages.at(-1)?.role === "tool"
-                ? [index + 1]
-                : [],
+              requestTimes[index]! > ackAt && requestRuns[index]! <= 1 ? [index + 1] : [],
             ),
             "stopped run's model requests after the abort ACK",
           ).toEqual([]);
+          // The first response is held through Stop, so the steer can never reach this run.
+          expect(delivered, "steer reached the stopped run").toBe(false);
         }
-        if (isStop && !delivered) {
+        if (isStop) {
           // Stop before the next model request proves the steer unused: as locally, it starts
           // the next turn exactly once, and the user sees it once.
           expect(runStarts, "unused steer re-admitted once after Stop").toEqual([
@@ -926,9 +923,6 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
         expect(steerRow, "delivered steer left a pending row").toBeUndefined();
         if (uiNonceBubbles !== undefined) {
           expect(uiNonceBubbles, "steer bubbles after reload").toBe(1);
-        }
-        if (isStop) {
-          return;
         }
         expect(finished).toMatchObject({ status: "ok" });
         // A later model request of the same run carries the steer exactly once.

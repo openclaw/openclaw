@@ -37,11 +37,18 @@ function steeringSource() {
   return {
     source,
     receipts,
-    deliver: (steerIdentity: string, text = steerIdentity) =>
+    deliver: (steerIdentity: string, text = steerIdentity, runtimeContext?: string) =>
       onFrame?.({
         type: "event",
         event: "worker.turn.steer",
-        payload: { ...target, steerIdentity, text },
+        payload: {
+          ...target,
+          steerIdentity,
+          text,
+          ...(runtimeContext
+            ? { runtimeContext: [{ kind: "conversation-data" as const, text: runtimeContext }] }
+            : {}),
+        },
       }),
     withdraw: (steerIdentity: string) =>
       onFrame?.({
@@ -117,6 +124,31 @@ describe("worker turn steering window", () => {
     expect(requests[0]).not.toContain("STEER-AFTER-DRAIN");
     expect(requests[1]?.split("STEER-AFTER-DRAIN")).toHaveLength(2);
     expect(session.agent.hasQueuedMessages()).toBe(false);
+  });
+
+  it("gives the model a steer's runtime context with its user turn", async () => {
+    const { source, deliver } = steeringSource();
+    const held = heldTool();
+    const requests = recordRequests((model, index) =>
+      index === 1 ? toolCall(model, held.tool.name) : text(model, `answer ${index}`),
+    );
+    const { session } = await createTestSession({ customTools: [held.tool] });
+
+    const run = runSteerableWorkerPrompt(session, source, () =>
+      session.agent.prompt([{ role: "user", content: "work", timestamp: Date.now() }]),
+    );
+    await held.started.promise;
+    deliver("steer-1", "Continue the OpenClaw runtime event.", "CHILD-RESULT-ONLY-IN-CONTEXT");
+    await settle();
+    held.release.resolve();
+    await run;
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).not.toContain("CHILD-RESULT-ONLY-IN-CONTEXT");
+    expect(requests[1]?.split("CHILD-RESULT-ONLY-IN-CONTEXT")).toHaveLength(2);
+    expect(JSON.stringify(session.agent.state.messages)).not.toContain(
+      "CHILD-RESULT-ONLY-IN-CONTEXT",
+    );
   });
 
   it("refuses input that arrives after the run closes, before its terminal", async () => {
