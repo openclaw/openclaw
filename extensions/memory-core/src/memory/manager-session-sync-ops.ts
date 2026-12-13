@@ -239,22 +239,22 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     const unsubscribeTranscripts = onInternalSessionTranscriptUpdate((update) => {
       void this.runInBackgroundContext(() => {
         if (inactive()) {
-          return;
+          return undefined;
         }
         const target = this.resolveSessionTranscriptUpdateSyncTarget(update);
         if (target) {
           this.scheduleSessionDirty(target);
-          return;
+          return undefined;
         }
         if (
           !update.sessionFile ||
           !parseUsageCountedSessionIdFromFileName(path.basename(update.sessionFile))
         ) {
-          return;
+          return undefined;
         }
         const agentId = update.target?.agentId || update.agentId;
         if (agentId && normalizeAgentId(agentId) !== normalizeAgentId(this.agentId)) {
-          return;
+          return undefined;
         }
         if (recoveryAt !== this.sessionRecoveryAt) {
           recoveryAt = this.sessionRecoveryAt;
@@ -270,7 +270,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         if (
           prior ? !revision || revision === prior.revision : attempts.size >= MAX_PENDING_ARCHIVES
         ) {
-          return;
+          return undefined;
         }
         attempts.set(file, { failures: 0, revision });
         pendingFiles.add(file);
