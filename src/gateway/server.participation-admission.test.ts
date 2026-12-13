@@ -444,7 +444,6 @@ it("readmits pending native child and scheduled work under current invitation bo
           },
           { signal },
         );
-        await withinTest(occurrenceEntered.promise, signal);
         await sender.request(
           "session.members.remove",
           { ...target, identityId: carol.id },
@@ -469,6 +468,7 @@ it("readmits pending native child and scheduled work under current invitation bo
             }
             return receipt;
           });
+        await withinTest(occurrenceEntered.promise, signal);
         const beforeRefusedEdit = (await loadCronJobsStore()).jobs.find(({ id }) => id === job.id);
         await expect(
           sender.request(
