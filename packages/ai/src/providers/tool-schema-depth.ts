@@ -2,7 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getAiTransportHost } from "../host.js";
 import { SCHEMA_ARRAY_KEYS, SCHEMA_MAP_KEYS, SCHEMA_OBJECT_KEYS } from "./schema-walk.js";
 
-// Leave stack headroom for TypeBox's generated validators and native grammar compilers.
 export const MAX_TOOL_SCHEMA_DEPTH = 128;
 
 export type ToolSchemaPosition = {
