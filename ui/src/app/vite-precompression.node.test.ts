@@ -9,6 +9,27 @@ import {
 } from "../../config/control-ui-asset-compression.ts";
 import { createControlUiPrecompressedAssetVariants } from "../../vite.config.ts";
 
+it("ships small optional JavaScript as identity while retaining boot and other sidecars", async () => {
+  const small = "/*optional*/".padEnd(32 * 1024 - 1, " ");
+  expect(await createControlUiPrecompressedAssetVariants("assets/optional.js", small)).toEqual([]);
+  for (const [file, source, boot] of [
+    ["assets/optional.js", `${small} `, false],
+    ["assets/boot.js", small, true],
+    ["assets/styles.css", "body{}".padEnd(256, " "), false],
+    ["sw.js", small, false],
+    ["assets/data.json", small, false],
+  ] as const) {
+    const variants = await createControlUiPrecompressedAssetVariants(
+      file,
+      source,
+      new Set(boot ? [file] : []),
+    );
+    expect(variants.map((variant) => variant.fileName)).toEqual([`${file}.br`, `${file}.gz`]);
+    expect(brotliDecompressSync(variants[0]!.source)).toEqual(Buffer.from(source));
+    expect(gunzipSync(variants[1]!.source)).toEqual(Buffer.from(source));
+  }
+});
+
 it("keeps boot Brotli savings and cheaper deferred compression without changing JavaScript", async () => {
   const source = Array.from(
     { length: 3000 },
@@ -50,7 +71,7 @@ it("measures normalized assets with the gzip encoding the build ships", async ()
   const source =
     `import"./runtime-EfGh5678.js";` +
     Array.from(
-      { length: 2000 },
+      { length: 4000 },
       (_, index) =>
         `l${(index * 7) % 251}:${"abcdefghij".slice(index % 7, (index % 7) + 3)}${(index * 7) % 13};`,
     ).join("");

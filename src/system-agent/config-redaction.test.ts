@@ -75,6 +75,437 @@ describe("configuration approval evidence", () => {
     },
   );
 
+  it.each(["mcp", "nodeHost.mcp"])("declines malformed %s argv before ordinary review", (root) => {
+    for (const invalid of [null, 1, false, {}, ["nested"]]) {
+      const args = ["--token", "synthetic-review-credential", invalid];
+      expect(configSet(`${root}.servers.docs.args`, args)).toEqual({ unavailable: true });
+      expect(configSet(`${root}.servers.docs`, { command: "/usr/bin/true", args })).toEqual({
+        unavailable: true,
+      });
+      expect(configSet(root, { servers: { docs: { command: "/usr/bin/true", args } } })).toEqual({
+        unavailable: true,
+      });
+    }
+  });
+
+  it.each(["mcp", "nodeHost.mcp"])("declines embedded credentials in %s map keys", (root) => {
+    for (const container of ["env", "headers"]) {
+      const values = { "Authorization=synthetic-key-secret": "synthetic-key-value" };
+      expect(configSet(`${root}.servers.docs.${container}`, values)).toEqual({ unavailable: true });
+      expect(
+        configSet(`${root}.servers.docs`, { command: "/usr/bin/true", [container]: values }),
+      ).toEqual({ unavailable: true });
+      expect(
+        configSet(root, { servers: { docs: { command: "/usr/bin/true", [container]: values } } }),
+      ).toEqual({ unavailable: true });
+      expect(
+        configSet(`${root}.servers.docs.${container}`, { Authorization: "synthetic-key-value" }),
+      ).toEqual({
+        description: `set config ${root}.servers.docs.${container} to {"Authorization":"<redacted>"}`,
+      });
+    }
+  });
+
+  it.each(["mcp", "nodeHost.mcp"])("declines pasted HTTP header lines in %s", (root) => {
+    const name = "Authorization: Bearer synthetic-header-secret";
+    const path = `${root}.servers.docs.headers[${JSON.stringify(name)}]`;
+    const headers = { [name]: "synthetic-header-value" };
+    expect(configSet(path, "synthetic-header-value")).toEqual({ unavailable: true });
+    expect(configSet(`${root}.servers.docs.headers`, headers)).toEqual({ unavailable: true });
+    expect(configSet(`${root}.servers.docs`, { command: "/usr/bin/true", headers })).toEqual({
+      unavailable: true,
+    });
+    expect(redactSystemAgentConfigPath(path)).toBe("<redacted path>");
+    expect(isSystemAgentSensitiveConfigPathEmbedding(path)).toBe(true);
+    expect(configSet(`${root}.servers.docs.headers`, { "X-Trace-Id": "safe-value" })).toEqual({
+      description: `set config ${root}.servers.docs.headers to {"X-Trace-Id":"<redacted>"}`,
+    });
+  });
+
+  it("keeps Gateway edge-auth header identities review-safe", () => {
+    for (const name of [
+      "Authorization: Bearer synthetic-edge-secret",
+      "Authorization=synthetic-edge-secret",
+    ]) {
+      const path = `gateway.remote.edgeAuth[${JSON.stringify(name)}]`;
+      const edgeAuth = { [name]: "synthetic-edge-value" };
+      expect(configSet(path, "synthetic-edge-value")).toEqual({ unavailable: true });
+      expect(configSet("gateway.remote.edgeAuth", edgeAuth)).toEqual({ unavailable: true });
+      expect(configSet("gateway.remote", { edgeAuth })).toEqual({ unavailable: true });
+      expect(redactSystemAgentConfigPath(path)).toBe("<redacted path>");
+      expect(isSystemAgentSensitiveConfigPathEmbedding(path)).toBe(true);
+    }
+    for (const name of ["Authorization", "X-Trace-Id"]) {
+      const path = `gateway.remote.edgeAuth[${JSON.stringify(name)}]`;
+      expect(redactSystemAgentConfigPath(path)).toBe(path);
+      expect(isSystemAgentSensitiveConfigPathEmbedding(path)).toBe(false);
+      expect(configSet("gateway.remote.edgeAuth", { [name]: "synthetic-edge-value" })).toEqual({
+        description: `set config gateway.remote.edgeAuth to ${JSON.stringify({ [name]: "<redacted>" })}`,
+      });
+    }
+  });
+
+  it.each([
+    "gateway.remote.edgeAuth",
+    "mcp.servers.docs.headers",
+    "nodeHost.mcp.servers.docs.headers",
+    "mcp.servers.docs.env",
+    "nodeHost.mcp.servers.docs.env",
+  ])("projects reference-shaped credential maps at %s by their destination", (path) => {
+    for (const source of ["env", "store"] as const) {
+      const value = { source, provider: "default", id: "SYNTHETIC_HEADER_CREDENTIAL" };
+      const projected = { source: "<redacted>", provider: "<redacted>", id: "<redacted>" };
+      expect(configSet(path, value)).toEqual({
+        description: `set config ${path} to ${JSON.stringify(projected)}`,
+      });
+    }
+  });
+
+  it("preserves reference-valued headers and literal header updates", () => {
+    const map = { source: "env", provider: "default", id: "SYNTHETIC_HEADER_CREDENTIAL" };
+    const config = { gateway: { remote: { edgeAuth: map } } };
+    setRuntimeConfigSnapshot(config, config);
+    expect(configSet("gateway.remote.edgeAuth.id", "replacement-credential")).toEqual({
+      description: 'set config gateway.remote.edgeAuth.id to "<redacted>"',
+    });
+    for (const source of ["env", "store"] as const) {
+      const value = { source, provider: "default", id: "SYNTHETIC_HEADER_REFERENCE" };
+      expect(configSet("gateway.remote.edgeAuth.Authorization", value)).toEqual({
+        description: `set config gateway.remote.edgeAuth.Authorization to ${JSON.stringify(value)}`,
+      });
+    }
+  });
+
+  it.each(["env", "headers"])("preserves the SecretRef contract for the %s header", (name) => {
+    const path = `gateway.remote.edgeAuth[${JSON.stringify(name)}]`;
+    for (const source of ["env", "store"] as const) {
+      const value = { source, provider: "default", id: "SYNTHETIC_HEADER_REFERENCE" };
+      expect(configSet(path, value)).toEqual({
+        description: `set config ${path} to ${JSON.stringify(value)}`,
+      });
+      expect(configSet("gateway.remote.edgeAuth", { [name]: value })).toEqual({
+        description: `set config gateway.remote.edgeAuth to ${JSON.stringify({ [name]: value })}`,
+      });
+    }
+    for (const value of [
+      { source: "file", provider: "mounted", id: "/synthetic/header" },
+      { source: "exec", provider: "vault", id: "synthetic/header" },
+    ] as const) {
+      expect(configSet(path, value)).toEqual({ unavailable: true });
+      expect(configSet("gateway.remote.edgeAuth", { [name]: value })).toEqual({
+        unavailable: true,
+      });
+      const config = { gateway: { remote: { edgeAuth: { [name]: value } } } };
+      setRuntimeConfigSnapshot(config, config);
+      for (const [field, replacement] of [
+        ["id", "synthetic-replacement"],
+        ["source", "env"],
+        ["provider", "default"],
+      ]) {
+        expect(configSet(`${path}.${field}`, replacement)).toEqual({ unavailable: true });
+      }
+    }
+  });
+
+  it.each([
+    "mcp.servers.docs.headers",
+    "nodeHost.mcp.servers.docs.headers",
+    "gateway.remote.edgeAuth",
+  ])("uses the HTTP header-name grammar for %s", (path) => {
+    for (const name of [
+      "Bearer synthetic-header-secret",
+      "Bad Header",
+      "Authorization\r\nsynthetic-header-secret",
+    ]) {
+      expect(configSet(path, { [name]: "synthetic-header-value" })).toEqual({ unavailable: true });
+      expect(configSet(`${path}[${JSON.stringify(name)}]`, "synthetic-header-value")).toEqual({
+        unavailable: true,
+      });
+    }
+    expect(configSet(path, { "X.Trace-Id": "synthetic-header-value" })).toEqual({
+      description: `set config ${path} to {"X.Trace-Id":"<redacted>"}`,
+    });
+  });
+
+  it("redacts complete install-policy argv and declines incomplete context", () => {
+    const path = "security.installPolicy.exec";
+    const args = ["--token", "synthetic-policy-secret", "visible-policy-argument"];
+    expect(configSet(`${path}.args`, args)).toEqual({
+      description: `set config ${path}.args to ["--token","<redacted>","visible-policy-argument"]`,
+    });
+    expect(configSet(path, { source: "exec", command: "/usr/bin/true", args })).toEqual({
+      description: `set config ${path} to {"source":"exec","command":"/usr/bin/true","args":["--token","<redacted>","visible-policy-argument"]}`,
+    });
+    for (const value of ["visible-looking-value", "--token=synthetic-policy-secret"]) {
+      expect(configSet(`${path}.args[1]`, value)).toEqual({ unavailable: true });
+      expect(isSystemAgentSensitiveConfigValueImpl(`${path}.args[1]`, value)).toBe(true);
+    }
+    expect(configSet(`${path}.args`, ["--token", "synthetic-policy-secret", null])).toEqual({
+      unavailable: true,
+    });
+  });
+
+  it.each([
+    "mcp.servers.docs.args",
+    "nodeHost.mcp.servers.docs.args",
+    "security.installPolicy.exec.args",
+  ])("treats malformed contextual argv at %s as sensitive", (path) => {
+    for (const value of [
+      "--token=synthetic-scalar-secret",
+      null,
+      false,
+      1,
+      {},
+      ["--token", "synthetic-scalar-secret", null],
+    ]) {
+      expect(isSystemAgentSensitiveConfigValueImpl(path, value)).toBe(true);
+      expect(configSet(path, value)).toEqual({ unavailable: true });
+    }
+    expect(isSystemAgentSensitiveConfigValueImpl(path, ["--verbose"])).toBe(false);
+  });
+
+  it.each(["mcp.servers.docs", "nodeHost.mcp.servers.docs", "security.installPolicy.exec"])(
+    "validates %s argv before whole-reference projection",
+    (root) => {
+      for (const source of ["env", "store"] as const) {
+        const ref = { source, provider: "default", id: "OCF_663_SYNTHETIC_ARGV_REF" };
+        expect(
+          describeSystemAgentConfigApproval({
+            kind: "config-set-ref",
+            path: `${root}.args`,
+            source,
+            id: ref.id,
+          }),
+        ).toEqual({ unavailable: true });
+        expect(configSet(`${root}.args`, ref)).toEqual({ unavailable: true });
+        expect(configSet(root, { args: ref })).toEqual({ unavailable: true });
+      }
+      expect(configSet(`${root}.args`, "${OCF_663_SYNTHETIC_ARGV_REF}")).toEqual({
+        unavailable: true,
+      });
+      expect(configSet(root, { args: "${OCF_663_SYNTHETIC_ARGV_REF}" })).toEqual({
+        unavailable: true,
+      });
+    },
+  );
+
+  it("uses the same embedding decision for direct and nested credential keys", () => {
+    const key = "token=synthetic-path-credential";
+    const value = { [key]: "visible-value" };
+    expect(
+      isSystemAgentSensitiveConfigPathEmbeddingImpl(`gateway.auth[${JSON.stringify(key)}]`),
+    ).toBe(true);
+    expect(configSet("gateway.auth", value)).toEqual({ unavailable: true });
+    expect(configSet("gateway", { auth: value })).toEqual({ unavailable: true });
+    expect(isSystemAgentSensitiveConfigValueImpl("gateway.auth", value)).toBe(true);
+    expect(isSystemAgentSensitiveConfigValueImpl("gateway", { auth: value })).toBe(true);
+  });
+
+  it("preserves schema-valid dynamic names in direct and nested writes", () => {
+    const controls: Array<[string, string, unknown]> = [
+      ["broadcast", "token=prod", ["telegram"]],
+      ["session.identityLinks", "token=prod", ["telegram:123"]],
+      ["channels.modelByChannel", "token=prod", { chat: "openai/gpt-5.5" }],
+    ];
+    for (const [parent, key, value] of controls) {
+      expect(
+        isSystemAgentSensitiveConfigPathEmbeddingImpl(`${parent}[${JSON.stringify(key)}]`),
+      ).toBe(false);
+      expect(configSet(parent, { [key]: value })).toEqual({
+        description: expect.stringContaining(key),
+      });
+    }
+  });
+
+  it("uses the shared path-redaction decision for rich target and descendant evidence", () => {
+    const key = "syntheticopaquecredential";
+    const path = `gateway.auth.token[${JSON.stringify(key)}]`;
+    expect(redactSystemAgentConfigPathImpl(path)).toBe("<redacted path>");
+    expect(configSet(path, "visible-value")).toEqual({ unavailable: true });
+    expect(configSet("gateway.auth", { token: { [key]: "visible-value" } })).toEqual({
+      unavailable: true,
+    });
+    expect(configSet("gateway", { auth: { token: { [key]: "visible-value" } } })).toEqual({
+      unavailable: true,
+    });
+  });
+
+  it("retains exact declared provider and model fields", () => {
+    const model = { id: "synthetic-model", name: "Synthetic model", maxTokens: 1234 };
+    const provider = { baseUrl: "https://example.invalid/v1", maxTokens: 4321, models: [model] };
+    for (const [path, value] of [
+      ["models.providers.synthetic", provider],
+      ["models.providers.synthetic.models[0]", model],
+      ["models.providers.synthetic.maxTokens", 4321],
+      ["models.providers.synthetic.models[0].maxTokens", 1234],
+    ] as const) {
+      expect(isSystemAgentSensitiveConfigPathEmbeddingImpl(path)).toBe(false);
+      expect(configSet(path, value)).toEqual({
+        description: `set config ${path} to ${JSON.stringify(value)}`,
+      });
+    }
+  });
+
+  it("retains sensitive typed environment names while canonicalizing owner names", () => {
+    const secret = "synthetic-inline-env-credential";
+    const env = { API_KEY: secret, SAFE_LABEL: "visible-label" };
+    const projected = { API_KEY: "<redacted>", SAFE_LABEL: "visible-label" };
+    const controls: Array<[string, unknown, unknown]> = [
+      ["skills.entries.weather.env.API_KEY", secret, "<redacted>"],
+      ["skills.entries.weather.env", env, projected],
+      ["skills.entries.weather", { enabled: false, env }, { enabled: false, env: projected }],
+    ];
+    for (const [path, value, expected] of controls) {
+      expect(isSystemAgentSensitiveConfigValueImpl(path, value)).toBe(true);
+      expect(configSet(path, value)).toEqual({
+        description: `set config ${path} to ${JSON.stringify(expected)}`,
+      });
+    }
+    expect(
+      isSystemAgentSensitiveConfigValueImpl(
+        "skills.entries.weather.env.SAFE_LABEL",
+        "visible-label",
+      ),
+    ).toBe(false);
+  });
+
+  it.each(["mcp", "nodeHost.mcp"])(
+    "declines pasted colon assignments in %s environment keys",
+    (root) => {
+      for (const name of ["API_KEY: synthetic-colon-env-secret", "TRACE:LABEL"]) {
+        const env = { [name]: "visible-label" };
+        const controls: Array<[string, unknown]> = [
+          [`${root}.servers.docs.env[${JSON.stringify(name)}]`, "visible-label"],
+          [`${root}.servers.docs.env`, env],
+          [`${root}.servers.docs`, { enabled: false, command: "/usr/bin/true", env }],
+        ];
+        for (const [path, value] of controls) {
+          expect(configSet(path, value)).toEqual({ unavailable: true });
+          expect(isSystemAgentSensitiveConfigValueImpl(path, value)).toBe(true);
+        }
+      }
+    },
+  );
+
+  it.each([
+    "models.providers.synthetic.baseUrl",
+    "mcp.servers.docs.url",
+    "nodeHost.mcp.servers.docs.url",
+  ])("keeps malformed URL values at %s out of shared text", (path) => {
+    const url = "https://user:synthetic-url-value-secret@example.test/v1";
+    for (const value of [[url], { endpoint: url }]) {
+      expect(isSystemAgentSensitiveConfigValueImpl(path, value)).toBe(true);
+      expect(configSet(path, value)).toEqual({ unavailable: true });
+    }
+    expect(isSystemAgentSensitiveConfigValueImpl(path, url)).toBe(true);
+    expect(JSON.stringify(configSet(path, url))).not.toContain("synthetic-url-value-secret");
+    const safe = "https://example.test/visible-route";
+    expect(isSystemAgentSensitiveConfigValueImpl(path, safe)).toBe(false);
+    expect(configSet(path, safe)).toEqual({
+      description: `set config ${path} to ${JSON.stringify(safe)}`,
+    });
+  });
+
+  it.each(["mcp", "nodeHost.mcp"])(
+    "declines pasted whitespace credentials in %s environment keys",
+    (root) => {
+      for (const separator of [" ", "\t"]) {
+        const name = `API_KEY${separator}synthetic-whitespace-env-secret`;
+        const env = { [name]: "visible-label" };
+        const controls: Array<[string, unknown]> = [
+          [`${root}.servers.docs.env[${JSON.stringify(name)}]`, "visible-label"],
+          [`${root}.servers.docs.env`, env],
+          [`${root}.servers.docs`, { enabled: false, command: "/usr/bin/true", env }],
+        ];
+        for (const [path, value] of controls) {
+          expect(configSet(path, value)).toEqual({ unavailable: true });
+        }
+      }
+    },
+  );
+
+  it.each(["mcp.servers.docs", "nodeHost.mcp.servers.docs", "security.installPolicy.exec"])(
+    "requires complete argv context for removals under %s",
+    (root) => {
+      expect(
+        describeSystemAgentConfigApproval({ kind: "config-unset", path: `${root}.args[0]` }),
+      ).toEqual({ unavailable: true });
+      expect(
+        describeSystemAgentConfigApproval({ kind: "config-unset", path: `${root}.args` }),
+      ).toBeUndefined();
+      expect(
+        describeSystemAgentConfigApproval({ kind: "config-unset", path: `${root}.env.SAFE_LABEL` }),
+      ).toBeUndefined();
+    },
+  );
+
+  it.each(["mcp.servers.docs", "nodeHost.mcp.servers.docs", "security.installPolicy.exec"])(
+    "declines unparsed structured text at %s",
+    (path) => {
+      const secret = "synthetic-structured-value-secret";
+      for (const raw of [
+        `{args:["--token",${JSON.stringify(secret)}]`,
+        `[{env:{API_KEY:${JSON.stringify(secret)}}}`,
+      ]) {
+        expect(describeSystemAgentConfigApproval({ kind: "config-set", path, value: raw })).toEqual(
+          { unavailable: true },
+        );
+        expect(isSystemAgentSensitiveConfigValueImpl(path, raw)).toBe(true);
+      }
+      for (const ordinaryPath of ["messages.responsePrefix", "messages.usageTemplate"]) {
+        expect(configSet(ordinaryPath, "{ordinary plain string")).toEqual({
+          description: `set config ${ordinaryPath} to "{ordinary plain string"`,
+        });
+        expect(isSystemAgentSensitiveConfigValueImpl(ordinaryPath, "{ordinary plain string")).toBe(
+          false,
+        );
+      }
+    },
+  );
+
+  it.each(["mcp.servers.docs", "nodeHost.mcp.servers.docs", "security.installPolicy.exec"])(
+    "declines wrong container shapes under %s",
+    (path) => {
+      const secret = "synthetic-structured-value-secret";
+      const server = {
+        ...(path.startsWith("security.") ? { source: "exec" } : { enabled: false }),
+        command: "/usr/bin/true",
+        args: ["--token", secret],
+      };
+      const parent = path.slice(0, path.lastIndexOf("."));
+      const field = path.slice(path.lastIndexOf(".") + 1);
+      const controls: Array<[string, unknown]> = [
+        [path, [server]],
+        [parent, { [field]: [server] }],
+      ];
+      for (const [target, value] of controls) {
+        expect(configSet(target, value)).toEqual({ unavailable: true });
+        expect(isSystemAgentSensitiveConfigValueImpl(target, value)).toBe(true);
+      }
+      expect(configSet(path, server)).toHaveProperty(
+        "description",
+        expect.stringContaining("<redacted>"),
+      );
+    },
+  );
+
+  it("requires a visible exact target before delegated config removal", () => {
+    for (const path of ["secrets.providers.vault", 'gateway.auth.token["opaque-read-identity"]']) {
+      expect(describeSystemAgentConfigApproval({ kind: "config-unset", path })).toEqual({
+        unavailable: true,
+      });
+    }
+    expect(
+      describeSystemAgentConfigApproval({
+        kind: "config-unset",
+        path: "mcp.servers.docs.env.SAFE_LABEL",
+      }),
+    ).toBeUndefined();
+    expect(
+      describeSystemAgentConfigApproval({ kind: "config-unset", path: "gateway.port" }),
+    ).toBeUndefined();
+  });
+
   it("shows safe reference identity without resolving it", () => {
     for (const source of ["env", "store"] as const) {
       const ref = { source, provider: "default", id: "SYNTHETIC_API_KEY" };
@@ -96,6 +527,34 @@ describe("configuration approval evidence", () => {
     });
     expect(configSet("models.providers.openai.apiKey", "synthetic-plaintext-secret")).toEqual({
       description: 'set config models.providers.openai.apiKey to "<redacted>"',
+    });
+  });
+
+  it.each([
+    "gateway.auth.token",
+    "gateway.remote.token",
+    "gateway.auth.password",
+    "gateway.remote.password",
+    "cron.webhookToken",
+    "tools.media.models[0].request.auth.token",
+  ])("requires a complete reference at %s", (path) => {
+    for (const field of ["id", "source", "provider"]) {
+      expect(configSet(`${path}.${field}`, "synthetic")).toEqual({ unavailable: true });
+    }
+    for (const source of ["env", "store"] as const) {
+      const ref = { source, provider: "default", id: "SYNTHETIC_TOKEN" };
+      expect(configSet(path, ref)).toEqual({
+        description: `set config ${path} to ${JSON.stringify(ref)}`,
+      });
+    }
+  });
+
+  it("preserves ordinary source and identity fields", () => {
+    expect(configSet("models.providers.openai.models[0].id", "safe-model-id")).toEqual({
+      description: 'set config models.providers.openai.models[0].id to "safe-model-id"',
+    });
+    expect(configSet("gateway.mode", "local")).toEqual({
+      description: 'set config gateway.mode to "local"',
     });
   });
 

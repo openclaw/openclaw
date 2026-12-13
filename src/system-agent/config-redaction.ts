@@ -6,7 +6,7 @@ import {
 } from "@openclaw/net-policy/redact-sensitive-url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { CHANNEL_IDS } from "../channels/ids.js";
-import { parseConfigSetPath, parseConfigSetValue } from "../cli/config-cli-path.js";
+import { getAtPath, parseConfigSetPath, parseConfigSetValue } from "../cli/config-cli-path.js";
 import { isKernelOwnedChannelConfigKey } from "../config/channel-config-keys.js";
 import {
   collectChannelSchemaMetadataCore,
@@ -15,11 +15,15 @@ import {
 import { resolveChannelSchemaSelection } from "../config/channel-schema-selection.js";
 import { redactSensitiveArgv } from "../config/redact-argv.js";
 import { REDACTED_SENTINEL, redactConfigObject } from "../config/redact-snapshot.js";
-import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import {
+  getRuntimeConfigSnapshot,
+  getRuntimeConfigSourceSnapshot,
+} from "../config/runtime-snapshot.js";
 import {
   buildConfigSchemaCore,
   classifyConfigSchemaPathSegment,
-  lookupConfigSchema,
+  isConfigSchemaPureRecordPath,
+  isConfigSchemaStructuredValueMismatch,
   type ConfigSchemaResponse,
 } from "../config/schema.js";
 import { findWildcardHintMatch } from "../config/schema.shared.js";
@@ -36,6 +40,7 @@ import {
   SINGLE_VALUE_FILE_REF_ID,
 } from "../secrets/ref-contract.js";
 import type { ConfigUiHint, ConfigUiHints } from "../shared/config-ui-hints-types.js";
+import { isValidHttpHeaderName } from "../shared/gateway-edge-auth-headers.js";
 import { mapNestedStrings } from "../shared/map-nested-strings.js";
 import type { SystemAgentOperation } from "./operation-types.js";
 
@@ -280,7 +285,15 @@ function matchesHintPath(pattern: readonly string[], path: readonly string[]): b
   );
 }
 
-function mcpArgsConfigPathKind(path: readonly string[]): "array" | "entry" | undefined {
+function contextualArgsConfigPathKind(path: readonly string[]): "array" | "entry" | undefined {
+  if (
+    path[0] === "security" &&
+    path[1] === "installPolicy" &&
+    path[2] === "exec" &&
+    path[3] === "args"
+  ) {
+    return path.length === 4 ? "array" : "entry";
+  }
   const start = path[0] === "nodeHost" ? 1 : 0;
   if (path[start] !== "mcp" || path[start + 1] !== "servers" || path[start + 3] !== "args") {
     return undefined;
@@ -293,23 +306,31 @@ function hasSensitiveConfigValue(
   value: unknown,
   metadata: SystemAgentConfigRedactionMetadata,
 ): boolean {
-  const argvPath = mcpArgsConfigPathKind(path);
+  const argvPath = contextualArgsConfigPathKind(path);
   if (argvPath === "entry") {
     // A scalar write does not carry the preceding credential flag.
     return true;
   }
-  if (argvPath === "array" && Array.isArray(value) && value.every((v) => typeof v === "string")) {
+  if (argvPath === "array") {
+    if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) {
+      return true;
+    }
     return redactSensitiveArgv(value).some((entry, index) => entry !== value[index]);
   }
-  if (isUnknownDynamicOwnerPath(path, metadata)) {
+  if (
+    isUnknownDynamicOwnerPath(path, metadata) ||
+    hasSensitiveConfigPathEmbedding(path, metadata)
+  ) {
+    return true;
+  }
+  if (isConfigSchemaStructuredValueMismatch(metadata.schema, path, value)) {
     return true;
   }
   const sensitivity = classifyConfigPath(path, metadata);
   if (
     sensitivity === "always" ||
     (sensitivity === "url" &&
-      typeof value === "string" &&
-      redactSensitiveUrlLikeString(value) !== value)
+      (typeof value !== "string" || redactSensitiveUrlLikeString(value) !== value))
   ) {
     return true;
   }
@@ -352,12 +373,7 @@ function configReviewHintPath(
   const result: string[] = [];
   for (const [index, segment] of path.entries()) {
     const kind = classifyConfigSchemaPathSegment(metadata.schema, path.slice(0, index), segment);
-    const parent = lookupConfigSchema(metadata.schema, result.join(".") || ".")?.schema;
-    const pureRecord =
-      parent &&
-      (!isRecord(parent.properties) || Object.keys(parent.properties).length === 0) &&
-      isRecord(parent.additionalProperties) &&
-      Object.keys(parent.additionalProperties).length > 0;
+    const pureRecord = isConfigSchemaPureRecordPath(metadata.schema, result);
     const namedOwner =
       isSchemaDynamicSegment(path, index, metadata) &&
       metadata.wildcardHintPaths.some(
@@ -367,26 +383,66 @@ function configReviewHintPath(
           hint.slice(0, index).every((part, at) => part === "*" || part === path[at]),
       );
     result.push(
-      kind === "array-index" || (kind === "record-key" && pureRecord) || namedOwner ? "*" : segment,
+      !isSensitiveConfigContainerKey(path, index) &&
+        (kind === "array-index" || (kind === "record-key" && pureRecord) || namedOwner)
+        ? "*"
+        : segment,
     );
   }
   return result.join(".");
 }
 
+function isConfigRecordDestination(
+  parts: readonly string[],
+  metadata: SystemAgentConfigRedactionMetadata,
+): boolean {
+  return isConfigSchemaPureRecordPath(metadata.schema, parts);
+}
+
 export function describeSystemAgentConfigApproval(
   operation: SystemAgentOperation,
 ): { description: string } | { unavailable: true } | undefined {
+  if (operation.kind === "config-unset") {
+    try {
+      const parts = parseConfigSetPath(operation.path);
+      return contextualArgsConfigPathKind(parts) === "entry" ||
+        hasSensitiveConfigPathData(parts, resolveSystemAgentConfigRedactionMetadata())
+        ? { unavailable: true }
+        : undefined;
+    } catch {
+      return { unavailable: true };
+    }
+  }
   if (operation.kind !== "config-set" && operation.kind !== "config-set-ref") {
     return undefined;
   }
   const metadata = resolveSystemAgentConfigRedactionMetadata();
   let unavailable = false;
   const project = (parts: string[], value: unknown, inheritedSensitive = false): unknown => {
-    if (isUnknownDynamicOwnerPath(parts, metadata)) {
+    if (hasSensitiveConfigPathData(parts, metadata)) {
       unavailable = true;
       return "<redacted>";
     }
-    if (isSecretRef(value)) {
+    const hint = resolveConfigUiHint(
+      parts,
+      metadata.uiHints,
+      true,
+      (entry) => entry.sensitive !== undefined,
+    );
+    const canonicalPath = configReviewHintPath(parts, metadata);
+    const sensitive =
+      inheritedSensitive || hint?.sensitive === true || isSensitiveConfigPath(canonicalPath);
+    if (contextualArgsConfigPathKind(parts) === "array") {
+      if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) {
+        unavailable = true;
+        return "<redacted>";
+      }
+      return redactSensitiveArgv(value, "<redacted>").map((entry, index) =>
+        project([...parts, String(index)], entry, sensitive),
+      );
+    }
+    const recordDestination = isConfigRecordDestination(parts, metadata);
+    if (!recordDestination && isSecretRef(value)) {
       if (
         !isValidSecretRef(value) ||
         (value.source !== "env" &&
@@ -398,26 +454,15 @@ export function describeSystemAgentConfigApproval(
       }
       return value;
     }
-    const hint = resolveConfigUiHint(
-      parts,
-      metadata.uiHints,
-      true,
-      (entry) => entry.sensitive !== undefined,
-    );
-    const canonicalPath = configReviewHintPath(parts, metadata);
-    const sensitive =
-      inheritedSensitive || hint?.sensitive === true || isSensitiveConfigPath(canonicalPath);
-    if (typeof value === "string" && parseEnvTemplateSecretRef(value)) {
+    if (!recordDestination && typeof value === "string" && parseEnvTemplateSecretRef(value)) {
       return value;
     }
+    if (isConfigSchemaStructuredValueMismatch(metadata.schema, parts, value)) {
+      unavailable = true;
+      return "<redacted>";
+    }
     if (Array.isArray(value)) {
-      const entries =
-        (canonicalPath === "mcp.servers.*.args" ||
-          canonicalPath === "nodeHost.mcp.servers.*.args") &&
-        value.every((entry) => typeof entry === "string")
-          ? redactSensitiveArgv(value, "<redacted>")
-          : value;
-      return entries.map((entry, index) => project([...parts, String(index)], entry, sensitive));
+      return value.map((entry, index) => project([...parts, String(index)], entry, sensitive));
     }
     if (isRecord(value)) {
       return Object.fromEntries(
@@ -445,10 +490,29 @@ export function describeSystemAgentConfigApproval(
   // Only a complete argv binds the context needed to distinguish a positional
   // argument from a credential value. The existing manual-approval owner gives
   // partial writes actionable local-CLI guidance; automatic authority is unchanged.
-  if (mcpArgsConfigPathKind(parts) === "entry") {
+  if (contextualArgsConfigPathKind(parts) === "entry") {
     return { unavailable: true };
   }
-  if (isSystemAgentSensitiveConfigPathEmbedding(operation.path)) {
+  // A scalar edit does not bind the remaining reference identity. Require the
+  // existing whole-reference review path even when the current source is safe.
+  // The schema covers absent values; the raw source also covers plugin schemas
+  // whose SecretInput is hidden behind a local schema reference.
+  const referenceFields = ["source", "provider", "id"];
+  const parent = parts.slice(0, -1);
+  if (
+    referenceFields.includes(parts.at(-1) ?? "") &&
+    !isConfigRecordDestination(parent, metadata) &&
+    (isSecretRef(
+      getAtPath(getRuntimeConfigSourceSnapshot() ?? getRuntimeConfigSnapshot(), parent).value,
+    ) ||
+      (classifyConfigPath(parent, metadata) === "always" &&
+        referenceFields.every(
+          (field) => classifyConfigSchemaPathSegment(metadata.schema, parent, field) === "property",
+        )))
+  ) {
+    return { unavailable: true };
+  }
+  if (hasSensitiveConfigPathData(parts, metadata)) {
     return { unavailable: true };
   }
   const value =
@@ -479,7 +543,7 @@ function classifyConfigPath(
   metadata: SystemAgentConfigRedactionMetadata,
 ): "always" | "url" | undefined {
   const { uiHints } = metadata;
-  const canonicalPath = path.join(".");
+  const canonicalPath = configReviewHintPath(path, metadata);
   const sensitiveHint = resolveConfigUiHint(
     path,
     uiHints,
@@ -502,7 +566,12 @@ function hasSensitiveSegmentPrefix(
   hintsOnly = false,
 ): boolean {
   const segment = parsedPath[index];
-  if (segment === undefined) {
+  if (
+    segment === undefined ||
+    (!hintsOnly &&
+      classifyConfigSchemaPathSegment(metadata.schema, parsedPath.slice(0, index), segment) ===
+        "property")
+  ) {
     return false;
   }
   const parentPath = hintsOnly
@@ -524,31 +593,55 @@ function hasSensitiveSegmentPrefix(
   return false;
 }
 
+function isHeaderConfigContainerKey(path: readonly string[], index: number): boolean {
+  return (
+    path[index - 1] === "headers" ||
+    (index === 3 && path[0] === "gateway" && path[1] === "remote" && path[2] === "edgeAuth")
+  );
+}
+
+function isSensitiveConfigContainerKey(path: readonly string[], index: number): boolean {
+  return (
+    SENSITIVE_CONFIG_CONTAINER_KEYS.has(path[index - 1] ?? "") ||
+    isHeaderConfigContainerKey(path, index)
+  );
+}
+
 function hasSensitiveContainerAssignment(path: readonly string[], index: number): boolean {
   return (
-    SENSITIVE_CONFIG_CONTAINER_KEYS.has(path[index - 1] ?? "") &&
-    (path[index]?.includes("=") ?? false)
+    (isSensitiveConfigContainerKey(path, index) && /[=:\s]/.test(path[index] ?? "")) ||
+    (isHeaderConfigContainerKey(path, index) && !isValidHttpHeaderName(path[index] ?? ""))
+  );
+}
+
+function hasSensitiveConfigPathData(
+  parsedPath: readonly string[],
+  metadata: SystemAgentConfigRedactionMetadata,
+): boolean {
+  return (
+    isUnknownDynamicOwnerPath(parsedPath, metadata) ||
+    parsedPath.some(
+      (segment, index) =>
+        hasSensitiveContainerAssignment(parsedPath, index) ||
+        (!isDynamicOwnerIdSegment(parsedPath, index) &&
+          !isSchemaDynamicSegment(parsedPath, index, metadata) &&
+          (segment.includes("=") ||
+            (!isSensitiveConfigContainerKey(parsedPath, index) &&
+              hasSensitiveSegmentPrefix(parsedPath, index, metadata)))) ||
+        (index > 0 &&
+          !isSensitiveConfigContainerKey(parsedPath, index) &&
+          classifyConfigPath(parsedPath.slice(0, index), metadata) !== undefined),
+    )
   );
 }
 
 /** Redact unknown-owner paths and data appended after a sensitive key. */
 export function redactSystemAgentConfigPath(path: string): string {
   try {
-    const parsedPath = parseConfigSetPath(path);
-    const metadata = resolveSystemAgentConfigRedactionMetadata();
-    const hasSensitivePathData = parsedPath.some(
-      (segment, index) =>
-        hasSensitiveContainerAssignment(parsedPath, index) ||
-        (!isDynamicOwnerIdSegment(parsedPath, index) &&
-          !isSchemaDynamicSegment(parsedPath, index, metadata) &&
-          (segment.includes("=") ||
-            (!SENSITIVE_CONFIG_CONTAINER_KEYS.has(parsedPath[index - 1] ?? "") &&
-              hasSensitiveSegmentPrefix(parsedPath, index, metadata)))) ||
-        (index > 0 &&
-          !SENSITIVE_CONFIG_CONTAINER_KEYS.has(parsedPath[index - 1] ?? "") &&
-          classifyConfigPath(parsedPath.slice(0, index), metadata) !== undefined),
-    );
-    return isUnknownDynamicOwnerPath(parsedPath, metadata) || hasSensitivePathData
+    return hasSensitiveConfigPathData(
+      parseConfigSetPath(path),
+      resolveSystemAgentConfigRedactionMetadata(),
+    )
       ? "<redacted path>"
       : path;
   } catch {
@@ -556,15 +649,10 @@ export function redactSystemAgentConfigPath(path: string): string {
   }
 }
 
-/** Return whether a path segment embeds data after a sensitive config key. */
-export function isSystemAgentSensitiveConfigPathEmbedding(path: string): boolean {
-  let parsedPath: string[];
-  try {
-    parsedPath = parseConfigSetPath(path);
-  } catch {
-    return true;
-  }
-  const metadata = resolveSystemAgentConfigRedactionMetadata();
+function hasSensitiveConfigPathEmbedding(
+  parsedPath: readonly string[],
+  metadata: SystemAgentConfigRedactionMetadata,
+): boolean {
   const unknownOwner = isUnknownDynamicOwnerPath(parsedPath, metadata);
   return parsedPath.some((segment, index) => {
     if (unknownOwner && segment.includes("=")) {
@@ -575,13 +663,24 @@ export function isSystemAgentSensitiveConfigPathEmbedding(path: string): boolean
     }
     if (
       isDynamicOwnerIdSegment(parsedPath, index) ||
-      SENSITIVE_CONFIG_CONTAINER_KEYS.has(parsedPath[index - 1] ?? "") ||
+      isSensitiveConfigContainerKey(parsedPath, index) ||
       isSchemaDynamicSegment(parsedPath, index, metadata)
     ) {
       return false;
     }
     return segment.includes("=") || hasSensitiveSegmentPrefix(parsedPath, index, metadata);
   });
+}
+
+/** Return whether a path segment embeds data after a sensitive config key. */
+export function isSystemAgentSensitiveConfigPathEmbedding(path: string): boolean {
+  let parsedPath: string[];
+  try {
+    parsedPath = parseConfigSetPath(path);
+  } catch {
+    return true;
+  }
+  return hasSensitiveConfigPathEmbedding(parsedPath, resolveSystemAgentConfigRedactionMetadata());
 }
 
 function redactUnknownDynamicOwners(

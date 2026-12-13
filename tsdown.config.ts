@@ -1030,7 +1030,51 @@ const configs: UserConfig[] = [
         alwaysBundle: (id) =>
           shouldAlwaysBundleDependency(id) || shouldBundleRuntimeSqliteDependency(id),
       },
-      outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames },
+      outputOptions: {
+        chunkFileNames: sharedRuntimeChunkFileNames,
+        codeSplitting: {
+          groups: [
+            {
+              debugName: "shared-core-utils",
+              test: exactIdFilter(
+                ...[
+                  "account-enabled",
+                  "assertion",
+                  "dedupe-by-key",
+                  "env-var-candidates",
+                  "fnv1a",
+                  "html-escape",
+                  "largest-fitting-value",
+                  "levenshtein-distance",
+                  "map-array-if-changed",
+                  "markdown-code",
+                  "node-skill-constraints",
+                  "path-array-index",
+                  "positive-duration",
+                  "regexp",
+                  "shell-quote",
+                  "sort-and-limit",
+                  "star-pattern",
+                  "string-sample",
+                  "text/escape-markdown",
+                  "xml",
+                ].map((name) => path.resolve(repoRoot, `src/shared/${name}.ts`)),
+              ).id,
+              name: (id, context) => {
+                const info = context.getModuleInfo(id);
+                // Coalesce only sealed leaves; preserve entry and lazy boundaries.
+                return info &&
+                  !info.isEntry &&
+                  info.dynamicImporters.length === 0 &&
+                  info.importedIds.length === 0 &&
+                  info.dynamicallyImportedIds.length === 0
+                  ? "shared-core-utils"
+                  : null;
+              },
+            },
+          ],
+        },
+      },
       plugins: [
         createStateSchemaInlinePlugin(),
         createGatewayRunChunkMetadataPlugin(),

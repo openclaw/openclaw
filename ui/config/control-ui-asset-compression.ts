@@ -4,7 +4,9 @@ import { gzip } from "libdeflate";
 // Keep sidecars for startup assets and CSS. Small deferred chunks limit the
 // installed entry count by shipping only the identity response.
 export function shouldPrecompressControlUiAsset(file: string, bytes: number, boot: boolean) {
-  return bytes >= 18 * 1024 || file.toLowerCase().endsWith(".css") || boot;
+  const lower = file.toLowerCase();
+  const minimum = lower.startsWith("assets/") && lower.endsWith(".js") ? 32 * 1024 : 18 * 1024;
+  return bytes >= minimum || lower.endsWith(".css") || boot;
 }
 
 /** Keep asset identities, but remove generated hashes from budget compression. */

@@ -532,6 +532,81 @@ if (loaded.length) assert(loaded[0].startsWith(path.dirname(rootDir) + path.sep)
 `;
 
 describe("tsdown config", () => {
+  it("coalesces sealed shared utilities without changing their exported identities", async () => {
+    const selected = configs.find((config) => hasWorkerEntry(config, "entry", "src/entry.ts"));
+    if (!selected) {
+      throw new Error("Missing root unified build config");
+    }
+    const root = fs.realpathSync(createTempDir("openclaw-tsdown-shared-utils-"));
+    const sources = [
+      "account-enabled",
+      "assertion",
+      "dedupe-by-key",
+      "env-var-candidates",
+      "fnv1a",
+      "html-escape",
+      "largest-fitting-value",
+      "levenshtein-distance",
+      "map-array-if-changed",
+      "markdown-code",
+      "node-skill-constraints",
+      "path-array-index",
+      "positive-duration",
+      "regexp",
+      "shell-quote",
+      "sort-and-limit",
+      "star-pattern",
+      "string-sample",
+      "text/escape-markdown",
+      "xml",
+    ].map((name) => fileURLToPath(new URL(`../../src/shared/${name}.ts`, import.meta.url)));
+    fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
+    const entry: Record<string, string> = {};
+    const exports = sources.map((source, index) => {
+      const file = path.join(root, `leaf${index}.ts`);
+      const statement = `export * as utility${index} from ${JSON.stringify(source)};\n`;
+      fs.writeFileSync(file, statement);
+      entry[`leaf${index}`] = file;
+      return statement;
+    });
+    const common = path.join(root, "common.ts");
+    fs.writeFileSync(common, exports.join(""));
+    entry.common = common;
+    const outDir = path.join(root, "dist");
+    const { bundles } = await build({
+      ...selected,
+      config: false,
+      cwd: root,
+      entry,
+      outDir,
+      tsconfig: false,
+      dts: false,
+      logLevel: "silent",
+    });
+    try {
+      const chunks = bundles.flatMap((bundle) =>
+        bundle.chunks.filter((chunk) => chunk.type === "chunk"),
+      );
+      const shared = chunks.filter((chunk) => chunk.name === "shared-core-utils");
+      expect(shared).toHaveLength(1);
+      expect(shared[0]!.moduleIds.filter((id) => sources.includes(id)).toSorted()).toEqual(
+        sources.toSorted(),
+      );
+      const runtime = await import(pathToFileURL(path.join(outDir, "common.js")).href);
+      for (const [index] of sources.entries()) {
+        const leaf = await import(pathToFileURL(path.join(outDir, `leaf${index}.js`)).href);
+        expect(leaf[`utility${index}`]).toBe(runtime[`utility${index}`]);
+      }
+      expect(runtime.utility4.fnv1aUtf16("hello")).toBe(0x4f9f2cab);
+      expect(runtime.utility5.escapeHtml("<&")).toBe("&lt;&amp;");
+      expect(runtime.utility19.decodeXml("&amp;lt;")).toBe("&lt;");
+    } finally {
+      for (const bundle of bundles) {
+        await bundle[Symbol.asyncDispose]();
+      }
+    }
+  });
+
   it("emits compact JavaScript alongside TypeScript declarations", async () => {
     const selected = configs.find((config) => config.name === TSDOWN_PACKAGE_CONFIG_GROUP)!;
     const root = fs.realpathSync(createTempDir("openclaw-tsdown-mixed-"));
@@ -565,6 +640,79 @@ describe("tsdown config", () => {
       );
       const runtime = await import(pathToFileURL(path.join(root, "dist/entry.js")).href);
       expect(runtime.value).toEqual({ value: "ok" });
+    } finally {
+      for (const bundle of bundles) {
+        await bundle[Symbol.asyncDispose]();
+      }
+    }
+  });
+
+  it("keeps entries, lazy targets, and utilities with dependencies out of the shared group", async () => {
+    const selected = configs.find((config) => hasWorkerEntry(config, "entry", "src/entry.ts"));
+    if (!selected) {
+      throw new Error("Missing root unified build config");
+    }
+    const source = (name: string) =>
+      fileURLToPath(new URL(`../../src/shared/${name}.ts`, import.meta.url));
+    const direct = source("fnv1a");
+    const lazy = source("html-escape");
+    const staticDependency = source("xml");
+    const dynamicDependency = source("shell-quote");
+    const root = fs.realpathSync(createTempDir("openclaw-tsdown-shared-boundaries-"));
+    fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
+    const fixture = path.join(root, "fixture.ts");
+    fs.writeFileSync(
+      fixture,
+      [
+        `export * from ${JSON.stringify(direct)};`,
+        `export * from ${JSON.stringify(staticDependency)};`,
+        `export * from ${JSON.stringify(dynamicDependency)};`,
+        `export * from ${JSON.stringify(source("regexp"))};`,
+        `export * from ${JSON.stringify(source("assertion"))};`,
+        `export const loadHtml = () => import(${JSON.stringify(lazy)});`,
+      ].join("\n"),
+    );
+    const outDir = path.join(root, "dist");
+    const { bundles } = await build({
+      ...selected,
+      config: false,
+      cwd: root,
+      entry: { fixture, direct },
+      outDir,
+      tsconfig: false,
+      dts: false,
+      logLevel: "silent",
+      plugins: [
+        selected.plugins,
+        {
+          name: "fixture:future-utility-dependencies",
+          transform(code, id) {
+            if (id === staticDependency) {
+              return `import "node:os";\n${code}`;
+            }
+            if (id === dynamicDependency) {
+              return `${code}\nexport const loadOs = () => import("node:os");`;
+            }
+            return null;
+          },
+        },
+      ],
+    });
+    try {
+      const chunks = bundles.flatMap((bundle) =>
+        bundle.chunks.filter((chunk) => chunk.type === "chunk"),
+      );
+      const shared = chunks.find((chunk) => chunk.name === "shared-core-utils");
+      expect(shared).toBeDefined();
+      for (const id of [direct, lazy, staticDependency, dynamicDependency]) {
+        expect(shared!.moduleIds).not.toContain(id);
+      }
+      const runtime = await import(pathToFileURL(path.join(outDir, "fixture.js")).href);
+      const directRuntime = await import(pathToFileURL(path.join(outDir, "direct.js")).href);
+      expect(runtime.fnv1aUtf16).toBe(directRuntime.fnv1aUtf16);
+      expect((await runtime.loadHtml()).escapeHtml("<")).toBe("&lt;");
+      expect(runtime.decodeXml("&lt;")).toBe("<");
+      expect((await runtime.loadOs()).platform()).toBe(process.platform);
     } finally {
       for (const bundle of bundles) {
         await bundle[Symbol.asyncDispose]();

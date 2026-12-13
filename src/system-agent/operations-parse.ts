@@ -1,5 +1,5 @@
 import { listAgentRoles } from "../agents/agent-roles.js";
-import { parseConfigSetPath } from "../cli/config-cli-path.js";
+import { parseConfigSetPath, parseConfigSetValue } from "../cli/config-cli-path.js";
 import { DEFAULT_SECRET_PROVIDER_ALIAS } from "../config/types.secrets.js";
 import { formatNonClawHubInstallWarning } from "../plugins/install-provenance.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
@@ -465,9 +465,11 @@ export function describeSystemAgentPersistentOperation(operation: SystemAgentOpe
       return `remove config ${redactSystemAgentConfigPath(operation.path)}`;
     case "config-set": {
       const path = redactSystemAgentConfigPath(operation.path);
-      const value = isSystemAgentSensitiveConfigValue(operation.path, operation.value)
-        ? "<redacted>"
-        : operation.value;
+      const value =
+        path !== operation.path ||
+        isSystemAgentSensitiveConfigValue(operation.path, operation.value)
+          ? "<redacted>"
+          : JSON.stringify(parseConfigSetValue(operation.value, false));
       return `set config ${path} to ${value}`;
     }
     case "config-set-ref":
@@ -565,6 +567,15 @@ export function redactSensitiveCommandText(text: string): string {
     ) {
       return `config set ${displayPath} <redacted secret>`;
     }
+    return `config set ${displayPath} ${JSON.stringify(parseConfigSetValue(operation.value, false))}`;
+  }
+  if (operation.kind === "config-get") {
+    return `config get ${redactSystemAgentConfigPath(operation.path)}`;
+  }
+  if (operation.kind === "config-schema") {
+    return operation.path && operation.path !== "."
+      ? `config schema ${redactSystemAgentConfigPath(operation.path)}`
+      : "config schema .";
   }
   if (operation.kind === "config-unset") {
     return `config unset ${redactSystemAgentConfigPath(operation.path)}`;

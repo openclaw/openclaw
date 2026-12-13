@@ -328,7 +328,9 @@ export async function prepareDelegatedSystemAgentApproval(params: {
           throw new Error("OpenClaw change is no longer pending. Retry the request.");
         }
         const guidance =
-          "This configuration change includes details that ordinary approvals can’t safely display. No change was made. An admin with access to the computer running OpenClaw can inspect the configuration and use openclaw config set locally. For a SecretRef, use --ref-source, --ref-provider, and --ref-id. See https://docs.openclaw.ai/cli/config#config-set-modes.";
+          proposal.operation.kind === "config-unset"
+            ? "This configuration change includes details that ordinary approvals can’t safely display. No change was made. An admin with access to the computer running OpenClaw can inspect the configuration and use openclaw config unset locally."
+            : "This configuration change includes details that ordinary approvals can’t safely display. No change was made. An admin with access to the computer running OpenClaw can inspect the configuration and use openclaw config set locally. For a SecretRef, use --ref-source, --ref-provider, and --ref-id. See https://docs.openclaw.ai/cli/config#config-set-modes.";
         params.session.engine.noteAssistantMessage(guidance);
         return { kind: "completed", reply: { ...reply, text: guidance } };
       }
