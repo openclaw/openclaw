@@ -451,6 +451,7 @@ export type OpenClawPluginServiceContext = {
     measure: <T>(name: string, run: () => T | Promise<T>) => Promise<T>;
   };
   internalDiagnostics?: {
+    readTurnObjectCensus?: typeof import("../infra/turn-object-census.js").readTurnObjectCensus;
     /** Starts transport observation and returns a synchronous process-counter reader. */
     collectOutboundHttpBodyMetrics?: () => {
       read: typeof import("../infra/net/outbound-http-body-metrics.js").getOutboundHttpBodyMetrics;

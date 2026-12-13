@@ -336,6 +336,26 @@ describe("conversation registry", () => {
     }
   });
 
+  it("a related Telegram hint preserves only a different primary in the same window", async () => {
+    const scope = await seed("original", "discord", "session");
+    const original = await primary(scope, "session");
+    expect(original).toHaveProperty("role", "primary");
+    const hint = {
+      ...routedEntry("session", "telegram:group:@roomname", "telegram", 101),
+      chatType: "direct" as const,
+    };
+    await upsertSessionEntry(scope, hint);
+    expect((await primary(scope, "session"))?.conversationRef).toBe(original!.conversationRef);
+    await upsertSessionEntry(scope, { ...hint, chatType: "group", updatedAt: 102 });
+    expect(await primary(scope, "session")).toMatchObject({
+      role: "primary",
+      kind: "group",
+      target: "telegram:group:@roomname",
+    });
+    await upsertSessionEntry(scope, { ...hint, updatedAt: 103 });
+    expect(await primary(scope, "session")).toBeUndefined();
+  });
+
   it("reports ambiguous live owners instead of selecting the newest session", async () => {
     const scope = { agentId: "main", storePath };
     const delivery = { channel: "googlechat", accountId: "default", target: "spaces/shared" };

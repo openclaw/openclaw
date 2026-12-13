@@ -1,0 +1,302 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+
+export type CensusHarness = "embedded" | "codex" | "cli" | "acp";
+export type CensusTrigger = "chat" | "subagent" | "announce" | "cron" | "heartbeat" | "other";
+export type CensusOutcome = "ok" | "error" | "aborted";
+type CensusKind =
+  | "attempt_context"
+  | "session_manager"
+  | "prepared_tools"
+  | "model_runtime_generation"
+  | "turn_async_store"
+  | "host_capability_snapshot"
+  | "session_patch_entry"
+  | "subagent_run_record"
+  | "reply_operation";
+
+type Counts = { created: number; finalized: number };
+type Row = Counts & {
+  kind: CensusKind;
+  harness?: CensusHarness;
+  trigger: CensusTrigger;
+  outcome?: CensusOutcome;
+  liveSettled: number;
+};
+type Scope = {
+  harness?: CensusHarness;
+  trigger: CensusTrigger;
+  outcome?: CensusOutcome;
+  expired: boolean;
+  settledAt?: number;
+  live: number;
+  counts: Map<CensusKind, Counts>;
+};
+
+const settledAgeMs = 10 * 60_000;
+
+function createTurnObjectCensus() {
+  const rows = new Map<string, Row>();
+  const pendingAge = new Set<Scope>();
+  const registrations = new Map<string, { scope: Scope; kind: CensusKind }>();
+  let nextId = 0;
+  let enabled = false;
+
+  function row(scope: Scope, kind: CensusKind): Row {
+    const key = `${kind}:${scope.harness ?? ""}:${scope.trigger}:${scope.outcome ?? ""}`;
+    let counts = rows.get(key);
+    if (!counts) {
+      counts = {
+        kind,
+        harness: scope.harness,
+        trigger: scope.trigger,
+        outcome: scope.outcome,
+        created: 0,
+        finalized: 0,
+        liveSettled: 0,
+      };
+      rows.set(key, counts);
+    }
+    return counts;
+  }
+
+  const registry = new FinalizationRegistry<string>((token) => {
+    const registration = registrations.get(token);
+    if (!registration) {
+      return;
+    }
+    registrations.delete(token);
+    const { scope, kind } = registration;
+    const counts = row(scope, kind);
+    counts.finalized++;
+    if (scope.expired) {
+      counts.liveSettled--;
+    } else {
+      scope.counts.get(kind)!.finalized++;
+    }
+    if (--scope.live === 0 && scope.settledAt !== undefined) {
+      pendingAge.delete(scope);
+      scope.counts.clear();
+    }
+  });
+
+  function ageSettled(cutoff: number) {
+    for (const scope of pendingAge) {
+      if (scope.settledAt! >= cutoff) {
+        continue;
+      }
+      pendingAge.delete(scope);
+      scope.expired = true;
+      for (const [kind, local] of scope.counts) {
+        row(scope, kind).liveSettled += local.created - local.finalized;
+      }
+      scope.counts.clear();
+    }
+  }
+
+  function createScope(
+    harness: CensusHarness | undefined,
+    trigger: CensusTrigger,
+  ): Scope | undefined {
+    return enabled ? { harness, trigger, expired: false, live: 0, counts: new Map() } : undefined;
+  }
+
+  function register(scope: Scope | undefined, kind: CensusKind, target: object | undefined) {
+    if (!scope || !target) {
+      return;
+    }
+    const token = String(++nextId);
+    registry.register(target, token);
+    registrations.set(token, { scope, kind });
+    const counts = row(scope, kind);
+    counts.created++;
+    scope.live++;
+    if (scope.expired) {
+      counts.liveSettled++;
+      return;
+    }
+    if (scope.live === 1 && scope.settledAt !== undefined) {
+      pendingAge.add(scope);
+    }
+    const local = scope.counts.get(kind);
+    if (local) {
+      local.created++;
+    } else {
+      scope.counts.set(kind, { created: 1, finalized: 0 });
+    }
+  }
+
+  function classify(
+    scope: Scope | undefined,
+    harness: CensusHarness | undefined,
+    trigger: CensusTrigger,
+    outcome?: CensusOutcome,
+  ) {
+    if (!scope || scope.settledAt !== undefined) {
+      return;
+    }
+    if (scope.harness === harness && scope.trigger === trigger && scope.outcome === outcome) {
+      return;
+    }
+    for (const [kind, local] of scope.counts) {
+      const previous = row(scope, kind);
+      previous.created -= local.created;
+      previous.finalized -= local.finalized;
+    }
+    scope.harness = harness;
+    scope.trigger = trigger;
+    scope.outcome = outcome;
+    for (const [kind, local] of scope.counts) {
+      const current = row(scope, kind);
+      current.created += local.created;
+      current.finalized += local.finalized;
+    }
+  }
+
+  function settle(scope: Scope | undefined, outcome?: CensusOutcome) {
+    if (!scope || scope.settledAt !== undefined) {
+      return;
+    }
+    classify(scope, scope.harness, scope.trigger, outcome);
+    scope.settledAt = performance.now();
+    if (scope.live > 0) {
+      pendingAge.add(scope);
+    } else {
+      scope.counts.clear();
+    }
+  }
+
+  function snapshot() {
+    ageSettled(performance.now() - settledAgeMs);
+    return Array.from(rows.values(), (counts) => ({
+      ...counts,
+      live: counts.created - counts.finalized,
+    }));
+  }
+
+  return {
+    enable: () => {
+      enabled = true;
+    },
+    createScope,
+    register,
+    classify,
+    settle,
+    snapshot,
+  };
+}
+
+const runtime = resolveGlobalSingleton(Symbol.for("openclaw.turnObjectCensus"), () => ({
+  census: createTurnObjectCensus(),
+  storage: new AsyncLocalStorage<Scope>(),
+  owners: new WeakMap<object, Scope>(),
+}));
+const { census, storage, owners } = runtime;
+
+export const enableTurnObjectCensus = census.enable;
+export const readTurnObjectCensus = census.snapshot;
+
+export function registerTurnObject(kind: CensusKind, target: object | undefined) {
+  if (target) {
+    census.register(storage.getStore(), kind, target);
+  }
+}
+
+export function registerSessionPatchEntry(target: object | undefined, standalone?: Scope) {
+  if (!target) {
+    return standalone;
+  }
+  const current = storage.getStore();
+  const patchScope = standalone ?? (current ? undefined : census.createScope(undefined, "other"));
+  census.register(current ?? patchScope, "session_patch_entry", target);
+  return patchScope;
+}
+
+export function registerTurnObjectOwner(
+  kind: CensusKind,
+  target: object,
+  harness: CensusHarness | undefined,
+  trigger: CensusTrigger,
+  previous?: object,
+) {
+  if (owners.has(target)) {
+    return owners.get(target);
+  }
+  const scope = (previous && owners.get(previous)) || census.createScope(harness, trigger);
+  if (scope) {
+    census.register(scope, kind, target);
+    owners.set(target, scope);
+  }
+  return scope;
+}
+
+export const settleTurnObjectScope = census.settle;
+
+export function settleTurnObjectOwner(target: object, outcome?: CensusOutcome) {
+  census.settle(owners.get(target), outcome);
+}
+
+export function registerReplyTurnStore(operation: object, store: object) {
+  census.register(owners.get(operation), "turn_async_store", store);
+}
+
+function classifyReplyScope(
+  scope: Scope | undefined,
+  harness: CensusHarness | undefined,
+  trigger: CensusTrigger,
+) {
+  if (scope && scope.harness === undefined && scope.counts.has("reply_operation")) {
+    census.classify(scope, harness, trigger === "other" ? scope.trigger : trigger);
+  }
+}
+
+export function classifyReplyTurnObjectOwner(
+  operation: object | undefined,
+  harness: CensusHarness,
+  trigger: CensusTrigger,
+) {
+  if (operation) {
+    classifyReplyScope(owners.get(operation), harness, trigger);
+  }
+}
+
+export function isCurrentReplyTurnObjectOwner(operation: object | undefined) {
+  const scope = storage.getStore();
+  return scope !== undefined && operation !== undefined && owners.get(operation) === scope;
+}
+
+export function runWithTurnObjectOwner<T>(operation: object, run: () => T): T {
+  const scope = owners.get(operation);
+  return scope ? storage.run(scope, run) : run();
+}
+
+export function runWithTurnObjectCensus<T>(
+  harness: CensusHarness | undefined,
+  trigger: CensusTrigger,
+  context: object | undefined,
+  execute: () => Promise<T>,
+  resultOutcome: (result: T) => CensusOutcome,
+  signal?: AbortSignal,
+): Promise<T> {
+  const scope = census.createScope(harness, trigger);
+  if (!scope) {
+    return execute();
+  }
+  const parent = storage.getStore();
+  const effectiveTrigger = trigger === "other" ? (parent?.trigger ?? trigger) : trigger;
+  census.classify(scope, harness, effectiveTrigger);
+  if (harness !== "acp") {
+    classifyReplyScope(parent, harness, effectiveTrigger);
+  }
+  census.register(scope, "attempt_context", context);
+  return storage.run(scope, async () => {
+    let outcome: CensusOutcome = "error";
+    try {
+      const result = await execute();
+      outcome = resultOutcome(result);
+      return result;
+    } finally {
+      census.settle(scope, signal?.aborted ? "aborted" : outcome);
+    }
+  });
+}
