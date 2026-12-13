@@ -1,4 +1,3 @@
-import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
@@ -7,7 +6,6 @@ import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import {
   readSessionMethodAccess,
   readSessionMethodScopeAccess,
@@ -568,16 +566,11 @@ export function createChatPaneSessionActionCallbacks(params: {
     const exact =
       invited ||
       session?.classification === "subagent" ||
-      isSubagentSessionKey(sessionKey) ||
-      !isGatewayCapabilityAdvertised(snapshot, SESSION_ABORT_KEEPS_QUEUE);
+      isSubagentSessionKey(sessionKey);
     const access = readChatSessionActionAccess(snapshot, Boolean(runId) && exact, {
       session,
       runId,
     });
-    const sessionStop = !exact && access.abort.allowed;
-    if (!exact && runId && !sessionStop) {
-      access.abort = readChatSessionActionAccess(snapshot, true, { session, runId }).abort;
-    }
     // Offline Stop captures intent only. The pane retires runs on client
     // replacement; replay checks the original client and current action access.
     if (
@@ -589,7 +582,11 @@ export function createChatPaneSessionActionCallbacks(params: {
     ) {
       access.abort = { allowed: true, requiredScope: "operator.write" };
     }
-    return { ...access, sessionStop, canStop: (!invited || runId) && access.abort.allowed };
+    return {
+      ...access,
+      scope: exact ? undefined : ("session" as const),
+      canStop: (!invited || runId) && access.abort.allowed,
+    };
   };
   const access = readAccess();
   const requireCurrent = (action: SessionAction) => {
@@ -613,7 +610,7 @@ export function createChatPaneSessionActionCallbacks(params: {
         : () => {
             const current = ownsActionTarget() && requireCurrent("abort");
             if (current && current.canStop) {
-              params.onAbort(current.sessionStop ? "session" : undefined);
+              params.onAbort(current.scope);
             }
           },
     onCompact:

@@ -3,7 +3,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { MessageReactionSummary } from "@openclaw/gateway-protocol";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
-import { SESSION_ABORT_KEEPS_QUEUE } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { ControlUiBootstrapConfig } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import type {
   AgentsListResult,
@@ -234,7 +233,7 @@ export function normalizeScenario(
       "draft",
     ],
     hasMultipleSessionSharingIdentities: scenario.hasMultipleSessionSharingIdentities ?? false,
-    featureCapabilities: scenario.featureCapabilities ?? [SESSION_ABORT_KEEPS_QUEUE],
+    featureCapabilities: scenario.featureCapabilities ?? [],
     // This fixture answers catalog RPCs; snapshot scenarios publish their own events.
     connectCapabilities: scenario.connectCapabilities ?? [],
     defaultAgentId,
