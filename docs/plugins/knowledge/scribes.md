@@ -521,9 +521,10 @@ can’t load. If several imports are active, the card shows **Stop** only
 when session history identifies which import is running.
 
 If the assistant takes too long to reply, **Stop** appears in the
-**Waiting for a reply** notice. If the import
-already reported a result, the card keeps that result. If you stop a running
-import before it reports a result, the card shows **Stopped**.
+**Waiting for a reply** notice. If the import already reported a result,
+the card keeps that result. If you stop a running import before it reports
+a result, the card shows **Stopped** only when no other Memory import is
+active. If another import is active, the card shows its status instead.
 
 **Stop** cancels only the import. If the import was waiting behind a question,
 you’ll see “Import stopped.” The card shows **Available** while the question
@@ -539,7 +540,7 @@ check the result. OpenClaw won’t send another **Stop** request on its own.
 | On                | Its automation is enabled and the last run did not fail.                                                                                    |
 | Needs attention   | Its last run reported `needs attention`: it finished without doing its work, and nothing outside the run held it back.                      |
 | Disabled          | Its automation is disabled.                                                                                                                 |
-| Stopped           | A Learn from Memory import was canceled. Choose **Start again…** to retry.                                                                  |
+| Stopped           | A running Memory import was canceled before it reported a result, and no other import is active. Choose **Start again…** to retry.          |
 | Failing           | A run failed, the scheduler disabled the automation after repeated failures, or a one-time run was interrupted before reporting its result. |
 | Done              | A once scribe finished.                                                                                                                     |
 | Session not found | The automation exists but its session was archived or deleted. Repair restores an archived one or starts a new one.                         |
