@@ -11,10 +11,15 @@
  * result once its filler sentence is done, and by then a quick consult has finished. Such a
  * repeat gets the same answer again, silently, instead of a second consult. The same limit
  * applies: after the person was heard or a user turn was sent, a call starts normally.
+ *
+ * The call that answers an utterance can overtake the end of that utterance: the provider then
+ * reports the end of the person's speech and its transcript right after the call. Those two
+ * signals belong to the request the call is for. They are not the person speaking again.
  */
 import { isDeepStrictEqual } from "node:util";
 import {
   FunctionResponseScheduling,
+  VoiceActivityType,
   type FunctionResponse,
   type LiveServerMessage,
 } from "@google/genai";
@@ -90,6 +95,13 @@ export class GoogleLivePendingCalls {
   /** Keyed by the call id the host knows. */
   private readonly calls = new Map<string, GoogleLivePendingCall>();
   private answered: GoogleLiveAnsweredCall[] = [];
+  /** The provider reported that the person began to speak and not yet that they stopped. */
+  private utteranceOpen = false;
+  /**
+   * Signals still due for the utterance a call came in during. Every call and answer that is
+   * open to repeats by then came after the start of that utterance, so they stay open.
+   */
+  private readonly ownUtterance = { end: false, transcript: false };
 
   /**
    * `send` returns false when the response could only be queued for a reconnect. A response
@@ -134,6 +146,11 @@ export class GoogleLivePendingCalls {
       return true;
     }
     this.calls.set(callId, { name, args, ids: [callId], connection });
+    if (this.utteranceOpen) {
+      // The call overtook the end of the utterance it answers.
+      this.ownUtterance.end = true;
+      this.ownUtterance.transcript = true;
+    }
     return false;
   }
 
@@ -249,14 +266,35 @@ export class GoogleLivePendingCalls {
 
   /**
    * Close to repeats when the provider reports that the person speaks or interrupted. The
-   * transcript of what the person said may only arrive after the model's next call; voice
-   * activity and the interruption come before it.
+   * transcript of what the person said may only arrive after the model's next call; the start
+   * of the utterance and the interruption come before it. The end and the transcript of an
+   * utterance that a call came in during do not close: the person has not spoken since.
    */
   observe(message: LiveServerMessage): void {
     const content = message.serverContent;
-    if (message.voiceActivity || content?.interrupted || content?.inputTranscription) {
+    if (content?.interrupted) {
       this.closeToRepeats();
     }
+    if (message.voiceActivity) {
+      this.observeVoiceActivity(message.voiceActivity.voiceActivityType);
+    }
+    if (content?.inputTranscription) {
+      if (this.ownUtterance.transcript) {
+        this.ownUtterance.transcript = false;
+      } else {
+        this.closeToRepeats();
+      }
+    }
+  }
+
+  private observeVoiceActivity(type: VoiceActivityType | undefined): void {
+    if (type === VoiceActivityType.ACTIVITY_END && this.ownUtterance.end) {
+      this.utteranceOpen = false;
+      this.ownUtterance.end = false;
+      return;
+    }
+    this.closeToRepeats();
+    this.utteranceOpen = type === VoiceActivityType.ACTIVITY_START;
   }
 
   /** The person was heard or a user turn went out: a later identical call may be a new request. */
@@ -265,10 +303,15 @@ export class GoogleLivePendingCalls {
       call.closed = true;
     }
     this.answered = [];
+    this.ownUtterance.end = false;
+    this.ownUtterance.transcript = false;
   }
 
   clear(): void {
     this.calls.clear();
     this.answered = [];
+    this.utteranceOpen = false;
+    this.ownUtterance.end = false;
+    this.ownUtterance.transcript = false;
   }
 }

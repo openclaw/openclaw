@@ -203,6 +203,82 @@ describe("Google Live repeated consult call", () => {
     expect(results.started()).toEqual(["first", "second"]);
   });
 
+  const speechStarts = (): void =>
+    receive({ voiceActivity: { voiceActivityType: VoiceActivityType.ACTIVITY_START } });
+  /** The end of the person's utterance as Gemini 4 Live reports it: transcript, then the end. */
+  const speechEnds = (): void => {
+    receive({ serverContent: { inputTranscription: { text: ASKED } } });
+    receive({ voiceActivity: { voiceActivityType: VoiceActivityType.ACTIVITY_END } });
+  };
+
+  // Recorded with gemini-4-live: the call came 10 ms before the transcript and the end of the
+  // utterance it answers, the repeat 380 ms later, and the host ran the consult twice.
+  it("runs one consult when the first call overtook the end of the utterance it answers", async () => {
+    const results = await connectBridge();
+    speechStarts();
+    callConsult("first", ASKED);
+    results.working("first");
+    speechEnds();
+    callConsult("repeated", ASKED);
+    results.final("first");
+
+    expect(results.started()).toEqual(["first"]);
+    expect(sent()).toEqual([
+      ...INTERIMS,
+      ["first", "WHEN_IDLE", undefined],
+      ["repeated", "SILENT", undefined],
+    ]);
+  });
+
+  it("gives a repeat the answer again when the answered call overtook the end of its utterance", async () => {
+    const results = await connectBridge();
+    speechStarts();
+    callConsult("first", ASKED);
+    results.working("first");
+    results.final("first");
+    speechEnds();
+    callConsult("repeated", ASKED);
+
+    expect(results.started()).toEqual(["first"]);
+    expect(answers()).toEqual([
+      ["first", "WHEN_IDLE", ANSWER],
+      ["repeated", "SILENT", ANSWER],
+    ]);
+  });
+
+  it.each([
+    ["began to speak again", speechStarts],
+    [
+      "was transcribed again",
+      () => receive({ serverContent: { inputTranscription: { text: ASKED } } }),
+    ],
+    ["interrupted", () => receive({ serverContent: { interrupted: true } })],
+  ] as const)(
+    "runs a consult of its own when the person %s after the utterance the call overtook",
+    async (_case, heardAgain) => {
+      const results = await connectBridge();
+      speechStarts();
+      callConsult("first", ASKED);
+      results.working("first");
+      speechEnds();
+      heardAgain();
+      callConsult("second", ASKED);
+
+      expect(results.started()).toEqual(["first", "second"]);
+    },
+  );
+
+  it("runs a consult of its own when the person spoke on after a call that came before they began", async () => {
+    const results = await connectBridge();
+    callConsult("first", ASKED);
+    results.working("first");
+    speechStarts();
+    speechEnds();
+    callConsult("second", ASKED);
+
+    expect(results.started()).toEqual(["first", "second"]);
+  });
+
   it("runs a consult of its own when two identical consults are already working", async () => {
     const results = await connectBridge();
     callConsult("first", ASKED);
