@@ -661,17 +661,27 @@ describe("resolveSandboxContext", () => {
     15_000,
   );
 
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([0o555, 0o444])(
-    "uses private skills when the operator directory denies creation or lookup (mode %i)",
-    async (mode) => {
+  it
+    .skipIf(process.platform === "win32" || process.getuid?.() === 0)
+    .each(["creation", "lookup", "lock creation"])(
+    "uses private skills when the operator directory denies %s",
+    async (operation) => {
       const workspaceDir = await createSandboxFixtureDir("exec-workspace");
       const stateDir = await createSandboxFixtureDir("exec-state");
       const scratch = await createSandboxFixtureDir("exec-temp");
-      const parent = path.join(stateDir, "sandbox");
-      await fs.mkdir(parent, { mode });
+      const env = { ...process.env, OPENCLAW_STATE_DIR: scratch };
+      let parent = path.join(stateDir, "sandbox");
       await using lifetime = new AsyncDisposableStack();
-      pinRuntimePaths({ ...process.env, OPENCLAW_STATE_DIR: scratch }, { stateDir, lifetime });
       try {
+        if (operation === "lock creation") {
+          await using previous = new AsyncDisposableStack();
+          pinRuntimePaths(env, { stateDir, lifetime: previous });
+          parent = (await prepareTemporaryLayout(workspaceDir)).skillsWorkspaceDir;
+        } else {
+          await fs.mkdir(parent);
+        }
+        await fs.chmod(parent, operation === "lookup" ? 0o444 : 0o555);
+        pinRuntimePaths(env, { stateDir, lifetime });
         const layout = await prepareTemporaryLayout(workspaceDir);
         expect(layout.skillsWorkspaceDir).toContain(scratch);
         expect(layout.temporarySkills?.mountPlan.binds).toContainEqual(
@@ -679,7 +689,7 @@ describe("resolveSandboxContext", () => {
             `${layout.skillsWorkspaceDir}/skills:/job/.openclaw/sandbox-skills/skills:ro,`,
           ),
         );
-        expect(await fs.readdir(parent)).toEqual([]);
+        expect(await fs.readdir(parent)).toEqual(operation === "lock creation" ? ["skills"] : []);
         await expect(
           prepareTemporaryLayout(workspaceDir, undefined, [`${scratch}:/extra:rw`]),
         ).rejects.toThrow(

@@ -5,6 +5,7 @@ import { STATE_DIR } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { pathEntryExists } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import {
   captureNamespacedStateLeaseProcessOwner,
@@ -53,6 +54,12 @@ const skillsLockOwner = z.object({
   starttime: z.number().int().nonnegative().nullable(),
 });
 
+function isStoragePermissionError(error: unknown) {
+  return (
+    hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM") || hasErrnoCode(error, "EROFS")
+  );
+}
+
 async function acquireTemporarySkillsLock(directory: string) {
   const current = captureNamespacedStateLeaseProcessOwner();
   let unverifiable = false;
@@ -84,6 +91,9 @@ async function acquireTemporarySkillsLock(directory: string) {
       reentrantOwner: STATE_DIR,
     });
   } catch (error) {
+    if (isStoragePermissionError(error) && !(await pathEntryExists(`${directory}.lock`))) {
+      return undefined;
+    }
     if (hasErrnoCode(error, "file_lock_timeout") || hasErrnoCode(error, "file_lock_stale")) {
       throw new Error(
         unverifiable
@@ -173,12 +183,7 @@ export async function ensureSandboxWorkspaceLayout(
       } catch (error) {
         const cause =
           error instanceof Error && hasErrnoCode(error, "path-alias") ? error.cause : error;
-        if (
-          reusableSkills &&
-          (hasErrnoCode(cause, "EACCES") ||
-            hasErrnoCode(cause, "EPERM") ||
-            hasErrnoCode(cause, "EROFS"))
-        ) {
+        if (reusableSkills && isStoragePermissionError(cause)) {
           assertCurrent?.();
           return undefined;
         }
@@ -195,9 +200,18 @@ export async function ensureSandboxWorkspaceLayout(
         assertCurrent,
         guard?.stateOwnerPath,
       );
-      return protectsTemporarySkills(plan, cfg.docker.workdir, Boolean(namespace))
-        ? plan
-        : undefined;
+      if (!protectsTemporarySkills(plan, cfg.docker.workdir, Boolean(namespace))) {
+        return undefined;
+      }
+      if (reusableSkills) {
+        const lock = await acquireTemporarySkillsLock(path.join(skillsDir, "skills"));
+        if (!lock) {
+          assertCurrent?.();
+          return undefined;
+        }
+        reusableSkills.defer(lock.release);
+      }
+      return plan;
     };
     mountPlan = await prepareProtectedPlan(skillsWorkspaceDir);
     if (!mountPlan && reusableSkills) {
@@ -282,10 +296,6 @@ export async function ensureSandboxWorkspaceLayout(
   if (mountPlan) {
     const owner = reusableSkills;
     const directory = path.join(skillsWorkspaceDir, "skills");
-    if (owner) {
-      const lock = await acquireTemporarySkillsLock(directory);
-      owner.defer(lock.release);
-    }
     result.temporarySkills = {
       mountPlan,
       sync: async () => {
