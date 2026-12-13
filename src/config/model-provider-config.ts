@@ -103,6 +103,9 @@ function hasNonEmptyRecord(value: unknown): boolean {
   return record !== undefined && Object.keys(record).length > 0;
 }
 
+const CANONICAL_THINKING_LEVEL_RE =
+  /^(off|minimal|low|medium|high|xhigh|adaptive|max|ultra|persistent)$/u;
+
 function hasRequestCompatOverrides(compat: ModelDefinitionConfig["compat"]): boolean {
   return Object.entries(compat ?? {}).some(([key, value]) => {
     if (key === "supportsReasoningEffort") {
@@ -118,6 +121,16 @@ function hasRequestCompatOverrides(compat: ModelDefinitionConfig["compat"]): boo
             /^(none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/u.test(effort),
         )
       );
+    }
+    if (key === "thinkingLevels") {
+      return !(
+        Array.isArray(value) &&
+        value.some((level) => level !== "off") &&
+        value.every((level) => typeof level === "string" && CANONICAL_THINKING_LEVEL_RE.test(level))
+      );
+    }
+    if (key === "defaultThinkingLevel") {
+      return !(typeof value === "string" && CANONICAL_THINKING_LEVEL_RE.test(value));
     }
     if (key === "supportsTemperature") {
       return typeof value !== "boolean";
