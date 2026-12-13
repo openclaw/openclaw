@@ -152,14 +152,17 @@ describe("Plan follow-up after a delivered answer", () => {
   });
 
   it.each([
-    { origin: "current", expected: false },
-    { origin: "earlier", expected: true },
-  ])("checks a plan with an armed command from the $origin run", async ({ origin, expected }) => {
+    { yielded: false, expected: true },
+    { yielded: true, expected: false },
+  ])("checks work with a running service (yielded: $yielded)", async ({ yielded, expected }) => {
     const { params } = planFixture();
     const command = createProcessSessionFixture({ id: "plan-command", backgrounded: true });
     command.agentId = params.base.run.agentId;
     command.sessionKey = params.sessionKey;
-    command.startedByRunId = origin === "current" ? params.sourceRunId : "earlier-run";
+    command.startedByRunId = params.sourceRunId;
+    if (yielded) {
+      params.result = { ...planned, meta: { ...planned.meta, yielded: true } };
+    }
     addSession(command);
     try {
       expect(await enqueueTurnSuccessor({ ...params, goalActive: false })).toBe(expected);

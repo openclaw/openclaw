@@ -82,9 +82,10 @@ The follow-up is skipped when the person sends a new message first, stops the
 session, or resets it, and when the session has an active Goal (the Goal's own
 continuation takes the next turn). Scheduled and cron turns, `openclaw agent`,
 session forks, Talk, and subagent runs do not queue a follow-up. A pending child
-result or a command from this run that will wake the chat on exit takes precedence
-instead. Old cards do not restart idle work. Completed, cleared, and note-only replacements do not request a
-follow-up. Other agent harnesses retain their own finalization policies.
+result or an explicit yield to wait for a command takes precedence. A running
+service alone does not block a check: verification may need that service alive.
+Old cards do not restart idle work. Completed, cleared, and note-only replacements
+do not request a follow-up. Other agent harnesses retain their own finalization policies.
 
 ## Pause without marking work complete
 
