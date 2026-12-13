@@ -4,6 +4,7 @@ import type { APIChannel } from "discord-api-types/v10";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   extensionForMime,
+  MediaFetchError,
   normalizePollDurationHours,
   normalizePollInput,
   type PollInput,
@@ -349,6 +350,7 @@ type DiscordMediaSendParams = DiscordTextSendParams &
     mediaUrl: string;
     filename?: string;
     maxBytes?: number;
+    onMissingFile: (error: MediaFetchError) => Promise<never>;
   };
 
 async function sendDiscordMedia(params: DiscordMediaSendParams) {
@@ -357,6 +359,11 @@ async function sendDiscordMedia(params: DiscordMediaSendParams) {
     mediaAccess: params.mediaAccess,
     mediaLocalRoots: params.mediaLocalRoots,
     mediaReadFile: params.mediaReadFile,
+  }).catch((error: unknown) => {
+    if (error instanceof MediaFetchError && error.status === 404) {
+      return params.onMissingFile(error);
+    }
+    throw error;
   });
   const resolvedFileName =
     params.filename?.trim() ||
