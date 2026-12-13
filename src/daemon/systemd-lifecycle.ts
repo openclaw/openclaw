@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
@@ -162,12 +163,13 @@ type LegacySystemdUnit = {
   unitPath: string;
 };
 
-async function findLegacySystemdUnits(
-  env: GatewayServiceEnv,
-): Promise<Array<LegacySystemdUnit & { present: boolean; backupOnly: boolean; owned: boolean }>> {
-  const results: Array<
-    LegacySystemdUnit & { present: boolean; backupOnly: boolean; owned: boolean }
-  > = [];
+type LegacySystemdCandidate = LegacySystemdUnit & {
+  definition: string | undefined;
+  backupOnly: boolean;
+};
+
+async function findLegacySystemdUnits(env: GatewayServiceEnv): Promise<LegacySystemdCandidate[]> {
+  const results: LegacySystemdCandidate[] = [];
   for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
     const unitPath = resolveSystemdUnitPathForName(env, name);
     const contents = await fs.readFile(unitPath, "utf8").catch(ignoreMissingPath);
@@ -175,19 +177,7 @@ async function findLegacySystemdUnits(
     const definition = backupOnly
       ? await fs.readFile(`${unitPath}.bak`, "utf8").catch(ignoreMissingPath)
       : contents;
-    results.push({
-      name,
-      unitPath,
-      present: definition !== undefined,
-      backupOnly,
-      owned:
-        definition !== undefined &&
-        Boolean(
-          detectDefaultSystemdGatewayServiceMarker(definition, {
-            allowEnvironmentFiles: !backupOnly,
-          }),
-        ),
-    });
+    results.push({ name, unitPath, definition, backupOnly });
   }
   return results;
 }
@@ -196,6 +186,55 @@ function legacySystemdOwnershipError(unitName: string): Error {
   return new Error(
     `Legacy service ${unitName} is still running or its ownership could not be verified. Inspect \`systemctl --user cat ${unitName}\`, resolve its ownership or pending configuration changes, and retry uninstall before deleting Gateway data.`,
   );
+}
+
+async function readLegacySystemdManagerEnvironment(
+  env: GatewayServiceEnv,
+  unitName: string,
+): Promise<GatewayServiceEnv> {
+  const unavailable = () => legacySystemdOwnershipError(unitName);
+  const { query, binding, destination, close } = await createSystemdCommandQuery(
+    env,
+    unitName,
+    { timeoutMs: 5000 },
+    unavailable,
+  );
+  try {
+    const [values] =
+      (await query(
+        [
+          "get-property",
+          destination,
+          "/org/freedesktop/systemd1",
+          "org.freedesktop.systemd1.Manager",
+          "Environment",
+        ],
+        ["as"],
+      )) ?? [];
+    if (!isStringArray(values)) {
+      throw unavailable();
+    }
+    const keys = new Set([
+      "HOME",
+      "OPENCLAW_HOME",
+      "OPENCLAW_STATE_DIR",
+      "OPENCLAW_CONFIG_PATH",
+      "OPENCLAW_PROFILE",
+      "NODE_OPTIONS",
+    ]);
+    const environment: GatewayServiceEnv = {};
+    for (const value of values) {
+      const separator = value.indexOf("=");
+      const key = value.slice(0, separator);
+      if (separator > 0 && keys.has(key)) {
+        environment[key] = value.slice(separator + 1);
+      }
+    }
+    await binding?.verify();
+    return environment;
+  } finally {
+    await close();
+  }
 }
 
 async function readLegacySystemdUnitState(env: GatewayServiceEnv, unitName: string) {
@@ -266,15 +305,28 @@ export async function uninstallLegacySystemdUnits({
     return units;
   }
 
-  const existing = units.find((unit) => unit.present);
+  const existing = units.find((unit) => unit.definition !== undefined);
   if (existing && !(await isSystemctlAvailable(env))) {
     throw legacySystemdOwnershipError(`${existing.name}.service`);
   }
+  const inheritedEnvironment = {
+    ...env,
+    OPENCLAW_PROFILE: undefined,
+    NODE_OPTIONS: undefined,
+    ...(existing ? await readLegacySystemdManagerEnvironment(env, `${existing.name}.service`) : {}),
+  };
   const removedUnits: LegacySystemdUnit[] = [];
   let removedAny = false;
   for (const unit of units) {
     const unitName = `${unit.name}.service`;
-    if (!unit.owned) {
+    const owned =
+      unit.definition !== undefined &&
+      Boolean(
+        await detectDefaultSystemdGatewayServiceMarker(unit.definition, inheritedEnvironment, {
+          allowEnvironmentFiles: !unit.backupOnly,
+        }),
+      );
+    if (!owned) {
       await assertLegacySystemdRuntimeQuiescent(env, unitName);
       continue;
     }
@@ -301,9 +353,14 @@ export async function uninstallLegacySystemdUnits({
         systemdReadTarget: { scope: "user", unitName, unitPath: unit.unitPath },
       },
     );
-    const effectiveOwned = command && Boolean(detectGatewayCommandMarker(command.programArguments));
+    const effectiveEnvironment = { ...inheritedEnvironment, ...command?.environment };
+    const effectiveOwned =
+      command &&
+      Boolean(await detectGatewayCommandMarker(command.programArguments, effectiveEnvironment));
 
-    const profile = command ? resolveGatewayCommandProfile(command) : undefined;
+    const profile = command
+      ? resolveGatewayCommandProfile({ ...command, environment: effectiveEnvironment })
+      : undefined;
     if (
       !command ||
       !effectiveOwned ||
@@ -317,7 +374,9 @@ export async function uninstallLegacySystemdUnits({
     }
     const backupPath = `${unit.unitPath}.bak`;
     const backup = await fs.readFile(backupPath, "utf8").catch(ignoreMissingPath);
-    const ownedBackup = backup !== undefined && detectDefaultSystemdGatewayServiceMarker(backup);
+    const ownedBackup =
+      backup !== undefined &&
+      (await detectDefaultSystemdGatewayServiceMarker(backup, inheritedEnvironment));
     await disableAndStopSystemdUserUnitForRemoval(env, unitName);
     await assertLegacySystemdRuntimeQuiescent(env, unitName);
 

@@ -10,9 +10,21 @@ export function createSystemdExecFixture(
   run: (
     ...args: Parameters<typeof import("./exec-file.js").execFileUtf8>
   ) => Promise<ExecResult | undefined>,
-  version: { useScenarioResponse: boolean; useLegacyStateResponse?: boolean },
+  version: {
+    useScenarioResponse: boolean;
+    useLegacyStateResponse?: boolean;
+    useManagerEnvironmentResponse?: boolean;
+  },
 ): typeof import("./exec-file.js").execFileUtf8 {
   return async (command, args, options) => {
+    if (
+      command === "busctl" &&
+      !version.useManagerEnvironmentResponse &&
+      args.includes("org.freedesktop.systemd1.Manager") &&
+      args.at(-1) === "Environment"
+    ) {
+      return nativeExit(JSON.stringify({ type: "as", data: [] }));
+    }
     if (
       command === "busctl" &&
       !version.useLegacyStateResponse &&

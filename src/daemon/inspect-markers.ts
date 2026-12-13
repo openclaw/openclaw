@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { hasNodeStartupHooks, parseNodeOptionsEnvVar } from "../../node-runtime-env.mjs";
 import {
   getCommandPositionalsWithRootOptions,
   getRootOptionAwareCommandPath,
@@ -13,8 +14,8 @@ import {
 } from "../infra/command-carriers.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { normalizeExecutableToken } from "../infra/exec-wrapper-tokens.js";
-import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
-import { resolveGitReleaseEntrypointForLauncher } from "../infra/git-release-paths.js";
+import { classifyOpenClawArgv, readProcessPackageIdentity } from "../infra/gateway-process-argv.js";
+import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
@@ -31,7 +32,7 @@ import {
 import { resolveGeneratedEnvWrapperLayout } from "./launchd-plist.js";
 import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { resolveServiceCommandProfile, type ServiceCommandProfile } from "./service-env-merge.js";
-import type { GatewayServiceCommandConfig } from "./service-types.js";
+import type { GatewayServiceCommandConfig, GatewayServiceEnv } from "./service-types.js";
 import {
   parseSystemdExecStart,
   parseSystemdInlineEnvironment,
@@ -198,16 +199,19 @@ export function hasGatewayServiceMarker(value: unknown): boolean {
   );
 }
 
-export function detectDefaultSystemdGatewayServiceMarker(
+export async function detectDefaultSystemdGatewayServiceMarker(
   contents: string,
+  inheritedEnvironment: GatewayServiceEnv,
   options: { allowEnvironmentFiles?: boolean } = {},
-): Marker | null {
-  const environment = parseSystemdInlineEnvironment(contents);
+): Promise<Marker | null> {
+  const environment = { ...inheritedEnvironment, ...parseSystemdInlineEnvironment(contents) };
   const { commands, hasEnvironmentFiles } = readSystemdExecutionDefinition(contents);
   if (hasEnvironmentFiles && !options.allowEnvironmentFiles) {
     return null;
   }
-  const markers = commands.map(detectGatewayCommandMarker);
+  const markers = await Promise.all(
+    commands.map((command) => detectGatewayCommandMarker(command, environment)),
+  );
   const marker =
     markers.length > 0 && markers.every((value) => value !== null) ? markers[0]! : null;
   if (!marker) {
@@ -269,7 +273,10 @@ export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknow
   return EXTRA_MARKERS.find((marker) => launchCommand.includes(marker)) ?? null;
 }
 
-export function detectGatewayCommandMarker(programArguments: string[]): Marker | null {
+export async function detectGatewayCommandMarker(
+  programArguments: string[],
+  environment: GatewayServiceEnv,
+): Promise<Marker | null> {
   const args = resolveGatewayCommandArgv(programArguments, true);
   if (!args || !hasGatewaySubcommandArg(args)) {
     return null;
@@ -279,6 +286,18 @@ export function detectGatewayCommandMarker(programArguments: string[]): Marker |
     return null;
   }
   const entryIndex = typeof position === "number" ? position : 0;
+  const execArgv = typeof position === "number" ? args.slice(1, entryIndex) : [];
+  const nodeOptions = parseNodeOptionsEnvVar(environment.NODE_OPTIONS);
+  if (
+    nodeOptions === null ||
+    hasNodeStartupHooks(execArgv, environment.NODE_OPTIONS) ||
+    [...execArgv, ...nodeOptions].some((arg) =>
+      /^--env-file(?:-if-exists)?(?:=|$)/.test(arg.replaceAll("_", "-")),
+    ) ||
+    resolveRuntimeScriptPosition(args).operands.some((operand) => operand.module)
+  ) {
+    return null;
+  }
   const subcommand = getCommandPositionalsWithRootOptions(["node", ...args.slice(entryIndex)], {
     commandPath: ["gateway"],
     maxPositionals: 1,
@@ -291,14 +310,9 @@ export function detectGatewayCommandMarker(programArguments: string[]): Marker |
     return "openclaw";
   }
   const entrypoint = args[entryIndex]!;
-  const resident = resolveGitReleaseEntrypointForLauncher(entrypoint);
-  if (
-    resident &&
-    classifyOpenClawArgv(["node", resident, ...args.slice(entryIndex + 1)], {
-      command: "gateway",
-    }).kind === "openclaw"
-  ) {
-    return "openclaw";
+  if (path.basename(entrypoint) === GIT_RELEASE_LAUNCHER) {
+    const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+    return (await isManagedReleaseLauncher(entrypoint, environment)) ? "openclaw" : null;
   }
   const entry = normalizeLowercaseStringOrEmpty(entrypoint);
   const direct = /(?:^|\/)(openclaw|clawdbot)(?:\.mjs)?$/.exec(entry);
@@ -307,6 +321,33 @@ export function detectGatewayCommandMarker(programArguments: string[]): Marker |
       entry,
     );
   const marker = direct?.[1] ?? packaged?.[1];
+  if (packaged) {
+    if (!path.isAbsolute(entrypoint)) {
+      return null;
+    }
+    let resolved: string;
+    try {
+      resolved = await fs.realpath(entrypoint);
+    } catch (error) {
+      return hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")
+        ? marker === "openclaw" || marker === "clawdbot"
+          ? marker
+          : null
+        : null;
+    }
+    const suffix =
+      /(?:^|\/)(dist\/(?:entry|index)\.m?js|src\/(?:entry|index)\.ts|scripts\/run-node\.mjs)$/.exec(
+        resolved.replaceAll("\\", "/"),
+      )?.[1];
+    if (!suffix) {
+      return null;
+    }
+    const identity = readProcessPackageIdentity(resolved.slice(0, -suffix.length));
+    return identity.kind === "package" &&
+      (identity.name === "openclaw" || identity.name === "clawdbot")
+      ? identity.name
+      : null;
+  }
   return marker === "openclaw" || marker === "clawdbot" ? marker : null;
 }
 

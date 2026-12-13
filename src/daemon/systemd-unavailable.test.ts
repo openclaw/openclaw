@@ -92,6 +92,7 @@ describe.skipIf(process.platform === "win32")("systemd process availability", ()
 case "$*" in
 "--user --auto-start=no get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager Version") printf 's "252.39"\\n' ;;
 *" GetUnit s clawdbot-gateway.service") printf 'Call failed: Unit clawdbot-gateway.service not loaded.\\n' >&2; exit 1 ;;
+*" org.freedesktop.systemd1.Manager Environment") printf '{"type":"as","data":[]}\\n' ;;
 *) exit 91 ;;
 esac
 `,
