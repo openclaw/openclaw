@@ -338,8 +338,10 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     const result = await this.runCheckedCommand({
       // Keep stat's original parent/basename metadata semantics, while its
       // boundary check validates the container-visible backing rather than a hidden host alias.
+      // Stat the parent first: dash's `cd` error for a missing directory lacks the errno text.
       checks: [{ target: resolved.target, options: { action: "stat files" } }],
-      script: 'set -eu\ncd -- "$1"\nLC_ALL=C stat -c "%F|%s|%y" -- "$2"',
+      script:
+        'set -eu\nLC_ALL=C stat -c "%F" -- "$1" >/dev/null\ncd -- "$1"\nLC_ALL=C stat -c "%F|%s|%y" -- "$2"',
       args: [anchoredTarget.canonicalParentPath, anchoredTarget.basename],
       allowFailure: true,
       signal: params.signal,
