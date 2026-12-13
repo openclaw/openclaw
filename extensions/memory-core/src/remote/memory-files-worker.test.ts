@@ -12,6 +12,12 @@ import { readAgentMemoryFile } from "openclaw/plugin-sdk/memory-core-host-runtim
 import { expect, it, vi } from "vitest";
 import { MemoryFileWatcher } from "../memory/file-watcher.js";
 import { MemoryWatchPolicy } from "../memory/watch-policy.js";
+import {
+  commitMemoryContent,
+  hashMemoryContent,
+  readMemoryContent,
+  resolveMemoryWritePath,
+} from "../short-term-promotion-memory-write.js";
 import { serveMemoryFiles } from "./memory-files-worker.js";
 import { memoryWatchFixture, request } from "./memory-worker.test-support.js";
 
@@ -70,6 +76,53 @@ it("binds a remote recall excerpt to the opened file but the Gateway workspace's
     fileHash: hash("sha256", bytes),
   });
 });
+
+it.runIf(process.platform !== "win32")(
+  "preserves linked memory through the remote maintenance owner",
+  async () => {
+    const remote = fixture.state.workspaceDir;
+    const gateway = path.join(remote, "gateway");
+    const target = path.join(remote, "notes.md");
+    const memoryPath = path.join(remote, "MEMORY.md");
+    const original = "# Remote memory\n";
+    const content = `${original}- promoted note\n`;
+    await fs.writeFile(target, original);
+    await fs.symlink(target, memoryPath);
+    const files = createWorkspaceMemoryFileClient({
+      workspaceDir: gateway,
+      remoteWorkspaceDir: remote,
+      signal: new AbortController().signal,
+      subscribe: async () => {},
+      request: async (line) => {
+        const output = new PassThrough();
+        await serveMemoryFiles({ workspace: remote, input: Readable.from([line]), output });
+        return String(output.read());
+      },
+    });
+    const unavailable = vi.fn().mockRejectedValue(new Error("Unexpected Gateway read"));
+    fixture.cleanup(
+      registerAgentWorkspaceAccess(gateway, {
+        memoryFiles: files,
+        bridge: { readFile: unavailable, writeFile: unavailable, stat: unavailable },
+      }),
+    );
+
+    const resolved = await resolveMemoryWritePath(path.join(gateway, "MEMORY.md"), gateway);
+    expect(await readMemoryContent(resolved, gateway)).toBe(original);
+    await commitMemoryContent({
+      workspaceDir: gateway,
+      filePath: resolved,
+      expectedHash: hashMemoryContent(original),
+      expectedContent: original,
+      content,
+      tempPrefix: "MEMORY.md.test",
+      allowInPlaceFallback: true,
+    });
+    expect(await fs.readlink(memoryPath)).toBe(target);
+    expect(await fs.readFile(target, "utf8")).toBe(content);
+    expect(unavailable).not.toHaveBeenCalled();
+  },
+);
 
 function start<T extends Writable>(output: T, watch = true) {
   const input = new PassThrough();

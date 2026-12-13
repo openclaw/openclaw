@@ -54,6 +54,8 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
     "Optional low-level agent runtime policy for this provider. Use provider/model runtime policy instead of agent-wide runtime pins; omitted/default lets OpenClaw choose the runtime for the selected provider.",
   "models.providers.*.agentRuntime.id":
     'Provider agent runtime id: "openclaw", "auto", a registered plugin harness id such as "codex", or a supported CLI backend alias such as "claude-cli". OpenAI on the official endpoint defaults to the Codex harness when omitted.',
+  "models.providers.*.nativeCodexRouting":
+    "For the codex provider only: preserve an explicitly configured native app-server catalog and its model references during Doctor and startup migrations. Enable only when the native provider is configured in Codex. Does not configure the endpoint or grant access.",
   "models.providers.*.localService":
     "Optional on-demand local model server process for this provider. OpenClaw checks healthUrl, starts the command when needed, waits for readiness, and then sends the model request.",
   "models.providers.*.remote":
@@ -225,6 +227,8 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
     'Chooses which sources are indexed: "memory" reads MEMORY.md + memory files, and "sessions" includes chat history. Keep ["memory"] unless you need recall from prior chats.',
   "memory.search.extraPaths":
     "Adds extra directories or .md files to the memory index beyond default memory files. Entries may be path strings or objects with a root-relative glob pattern. When multimodal memory is enabled, matching image/audio files under these paths are also eligible for indexing.",
+  "memory.search.excludePaths":
+    'Optional workspace-relative globs excluded from memory indexing and file watching, for example ["memory/archive/**"]. Dreaming reports under memory/dreaming/ are always excluded. Changing the list changes the index scope: the next memory search or sync rebuilds the index and drops rows for excluded files, which can re-embed content; openclaw memory index rebuilds on demand.',
   "memory.search.extraPaths.*.path":
     "Sets the extra memory directory or file. Relative paths resolve from the agent workspace; direct file entries are indexed exactly.",
   "memory.search.extraPaths.*.pattern":

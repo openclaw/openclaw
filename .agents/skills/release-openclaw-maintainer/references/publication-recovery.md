@@ -4,7 +4,7 @@ Use `$one-password` before any credential operation, and `$release-private`
 when available for maintainer credential locators. Core package publishing is
 GitHub OIDC trusted publishing; never substitute `NPM_TOKEN` or plugin OTP
 commands. GitHub's `npm-release` environment must be approved by
-`@openclaw/openclaw-release-managers` once on the parent. Its attested approval
+`@openclaw/release-managers-openclaw` once on the parent. Its attested approval
 receipt lets npm and ClawHub children skip their human gates. npm trusted
 publishers use `npm-publish`, which admits only protected `release-publish/*`
 tags. Direct human npm recovery keeps a separate `npm-release` approval job.
@@ -96,6 +96,13 @@ Classify a failure before changing Git state:
 - P-only admission/verifier/publisher, credential, infrastructure, monitor,
   approval, or selector failure: keep C/Q and recover the smallest failed surface.
   Change independent P only when needed; preserve original producer identities.
+- Stale notes on an already signed regular stable tag (first seen in the
+  [2026.12.2 recovery](https://github.com/openclaw/openclaw/pull/211596) after
+  [#211194](https://github.com/openclaw/openclaw/pull/211194)): regenerate the notes and
+  contribution record for the exact tagged SHA, land them on main, and pin the
+  publisher to that reviewed tooling commit. Preflight, stable carry, and GitHub
+  rendering use the repaired notes only when the record names the exact signed
+  candidate. Neither the signed tag nor its qualification evidence changes.
 - Uncertain qualification dispatch: reconcile the retained request read-only.
   Explicit resume is allowed only before any Q ref mutation or FRV POST; never
   retry an uncertain mutation or relabel historical requests as candidate-owned.
@@ -106,9 +113,12 @@ limits count admitted product attempts, not infrastructure retries.
 
 ## Published version, failed parent
 
-Registry propagation may briefly return E404 after a successful npm child.
-Use bounded `--prefer-online` reads and preserve the verified tarball/integrity
-metadata. For an already-published version, run:
+Registry propagation may return E404 after a successful npm child. For direct
+publication, use the failed parent's recovery command: it pins the original core
+child and only dispatches closeout after a read-only `--prefer-online` check
+can see the exact version. If it is still absent, repeat the read after propagation;
+do not dispatch a fresh publisher. Registry visibility does not replace verification
+of the tarball, original child provenance, or existing approvals.
 
 If `npm publish` returns E409 with `Cannot publish over previously staged
 version`, treat that exact package and version as staged or completed, not
@@ -209,9 +219,11 @@ packages recorded as `npm-token-bootstrap` on the approved
 [first-package route](first-package.md); their recovery does not wait on this
 exchange. If no recovered package uses `npm-oidc`, skip this check.
 
-A regular release parent with core npm publication enabled may continue when one or more
-`npm-oidc` matrix entries return the exact npm `ENEEDAUTH` code. Each deferred
-entry uploads a `plugin-npm-deferred-auth-*` checkpoint. Treat every checkpoint
+A regular release parent with core npm publication enabled continues core
+publication, without a rerun or approval, when one or more `npm-oidc` matrix
+entries return the exact npm `ENEEDAUTH` code. Each deferred entry uploads a
+`plugin-npm-deferred-auth-*` checkpoint, and the parent's
+`report_auth_deferred_plugin_npm` job fails so the run finishes red. Treat every checkpoint
 as an unpublished package, not a successful plugin publication. After the npm
 trusted-publisher binding is repaired, run the read-only exchange above for all
 deferred package names, then publish only that selected set:

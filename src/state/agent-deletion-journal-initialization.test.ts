@@ -83,7 +83,6 @@ it.each([
     const pathname = stateSqlitePath(env);
     fs.mkdirSync(path.dirname(pathname), { recursive: true });
     removeState(env);
-    // The native app creates this schema-zero table before the first core writer.
     using native = new DatabaseSync(pathname);
     native.exec(`
         CREATE TABLE macos_port_guardian_records (

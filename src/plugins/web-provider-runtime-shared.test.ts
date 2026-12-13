@@ -86,6 +86,30 @@ describe("web-provider-runtime-shared", () => {
     },
   );
 
+  it.each([
+    { owner: true, pluginId: "brave" },
+    { owner: false, pluginId: "other-search" },
+  ])(
+    "uses the Gateway request registry only when it owns the candidates (owner $owner)",
+    ({ owner, pluginId }) => {
+      const requestRegistry = createEmptyPluginRegistry();
+      requestRegistry.plugins.push({ id: pluginId, status: "loaded" } as never);
+      const loadedRegistry = createEmptyPluginRegistry();
+      mocks.loadOpenClawPlugins.mockReturnValue(loadedRegistry);
+      const mapRegistryProviders = vi.fn(() => []);
+
+      withPluginRuntimeRegistryScope(requestRegistry, () =>
+        resolvePluginWebProviders({ config: {} }, resolution({ mapRegistryProviders })),
+      );
+
+      expect(mapRegistryProviders).toHaveBeenCalledExactlyOnceWith({
+        registry: owner ? requestRegistry : loadedRegistry,
+        onlyPluginIds: ["brave"],
+      });
+      expect(mocks.loadOpenClawPlugins).toHaveBeenCalledTimes(owner ? 0 : 1);
+    },
+  );
+
   it("loads only the candidate plugins when no generation is bound", () => {
     const loadedRegistry = createEmptyPluginRegistry();
     const config = { plugins: { entries: {} } };

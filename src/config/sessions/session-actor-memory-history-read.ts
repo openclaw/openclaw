@@ -24,7 +24,6 @@ import {
 import { readSessionActorMemoryVisibleDelta } from "./session-actor-memory-visible-delta.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
 
-/** Runs synchronously in the actor's owner-wide FIFO. The facade detaches its result. */
 export function readSessionActorMemoryHistoryQuery(
   state: SessionActorMemoryState,
   query: SessionActorMemoryHistoryQuery,
@@ -64,8 +63,12 @@ export function readSessionActorMemoryHistoryQuery(
     : scope;
   switch (query.type) {
     case "session.history.replay-groups":
-      // Resolve the full active path before clipping by admission; clipping first can revive a branch.
-      return readSessionActorMemoryReplayGroups(selected, query.input.selection, admission?.rawSeq);
+      return readSessionActorMemoryReplayGroups(
+        selected,
+        query.input.selection,
+        admission?.rawSeq,
+        admission?.entryId,
+      );
     case "session.history.hydrate": {
       const max = query.input.maxEventBytes;
       if (!query.input.limits && max !== undefined && Number.isFinite(max) && max >= 0) {

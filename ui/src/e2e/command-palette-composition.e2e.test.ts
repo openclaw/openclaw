@@ -53,7 +53,6 @@ suite.define(() => {
 
       for (const composition of ["active", "keyCode229"] as const) {
         for (const key of ["Enter", "Escape", "ArrowDown", "ArrowUp"]) {
-          // Synthetic events exercise mounted browser handlers, not a native IME candidate window.
           const dispatched = await input.evaluate(
             (element, args) => {
               const event = new KeyboardEvent("keydown", {

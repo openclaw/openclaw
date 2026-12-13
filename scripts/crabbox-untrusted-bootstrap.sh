@@ -3,19 +3,12 @@ set -euo pipefail
 
 node_version="24.22.1"
 pnpm_spec="pnpm@12.15.0+sha512.b3951d6d6ff4a9f13dc7cf56cd28d2b8eb37dbcc9c68e52e1e1191873ea9f82a017287ab50baadc5ccc494f036c67c0e47eb13608c2fa36f47711b61ea128e61"
-# Keep exact formerly trusted pins so older contributor heads remain verifiable.
+# Keep exact fixed pins so older contributor heads remain verifiable.
+# pnpm >=12.0.0 <12.10.0 is affected by CVE-2026-145650.
 historical_pnpm_specs=(
   "pnpm@12.12.1+sha512.b7f98934c0b1f29a65f5da52f2d7f994e7faad573ffdddea1497fb4dcb5aec051590ee7c7d95a38172b4bfae103a5b83edf2ee866e11731c2cafa96063610ac5"
   "pnpm@12.11.1+sha512.5b0e3288239a7ea4155d2094f547066e122a1376b3cd785a680c9112e116913e64aaaecf20dd83cc34030fa67013f5c5511f9cf430dd8384188b4c60b8a2ad1e"
   "pnpm@12.10.1+sha512.ba40a37eb1a370d60fea8c4cf1d364c13bcccef518e98ad2bcee954f539d38da37458e58261a3fa55e06523450ea0ffff9f497b135be41f2c15c1642bacace6c"
-  "pnpm@12.9.0+sha512.8f64efa0b792986ca98ae568791bcd7722807e274c4f0c1d9853c62116495c584119db98762a2a5343b1684d361b9ae26fdd16d551666d7635346d3fae830ddd"
-  "pnpm@12.7.0+sha512.9c56477e360068d6e9dca6a92efb4e46b3dc5a52fcebf3d84d78b9736c0ded589a561621a52f68219a7a39facc63cdc079c3226ef9c9d5f02b79f74e69a807b6"
-  "pnpm@12.5.1+sha512.e3f305bc784a2bc89f5ad3b6138889470fae8d2af5f36b61216ec91c2c3d64089775f9de38aac331044ea40f245cb0d5666392dfdf65824e1907ef6a2c62de5f"
-  "pnpm@12.5.0+sha512.9cdbaa34ffacae1768635ac0d23e94db6201c7d59bf3da236b23d67c8f6b794d1dab323bcd5bcc51b55c8cafbf6f19a24e4aa61d6ab7772aa3b5cc85e325dc4d"
-  "pnpm@12.4.2+sha512.08adc6613180275c7c9edada39dcf08c9c61ad4e7eaf330a4f3461f102b0f907423454d117f98e72d47fef0616070644d7bffc973a6a57f5090a6d7c368b07c9"
-  "pnpm@12.4.0+sha512.37536c26ed40ab4134b6511e09f6b27f3ebb45687468f2406ca3805279a4e5ca158c1931350ad9774d6ab2108d71b3dbaeb39943159294375e4d053e8e05685c"
-  "pnpm@12.3.4+sha512.961aa41fb077da3a04a441d9f8e15ebc0c96da8ef710b2eb67bf9ee7cb0610eabd48f1fd85f51cffe73846785fa0f87c56a3a872a1d893f8446741b5cce45457"
-  "pnpm@12.1.0+sha512.d9b8276d97f6ec86e49815877f91ee9f63cee61f2063b304e43b6dab8fa07ce8a9afd46d2facd39f921e6a9d06b3c75a81349c7b888c2d22886bae0229901037"
 )
 
 if [[ $# -lt 2 ]]; then
@@ -128,6 +121,11 @@ try {
 }
 if (!approvedPins.includes(pkg?.packageManager)) {
   console.error("refusing untrusted run: packageManager pin differs from trusted main or approved history");
+  console.error("Preserve existing work; do not reset or rebase to recover from this error.");
+  console.error(`When authorized, set package.json packageManager to ${approvedPins[0]} and regenerate pnpm-lock.yaml with that toolchain.`);
+  console.error("In the approved secretless environment, run: pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts");
+  console.error("Limit the recovery change to those two files, and commit and push it when authorized.");
+  console.error("Then stop the old untrusted lease and retry on a fresh lease bound to the full new head SHA.");
   process.exit(1);
 }
 process.stdout.write(pkg.packageManager);
@@ -162,36 +160,6 @@ case "$pnpm_version:$node_arch" in
   12.10.1:arm64)
     pnpm_native_sha512="a0174ca7af52702f549e7886e2a640415af67c10d25e39b8ca4ffbdaf904572ae5c12db7c8cc5c45097b41da37b205cf032818e935a73d12a6e2b5f38e8c96ef"
     ;;
-  12.9.0:x64)
-    pnpm_native_sha512="12500d614c10b8c7d6a8c251e26e4be61f732a3bc629c03c862da9bade09d43331dac99568d1a41a7c6481e21880c8e617b505c6564370be2322d912720b16e0"
-    ;;
-  12.9.0:arm64)
-    pnpm_native_sha512="535981a06dbbf89fc7b9662d559390aef6e22a74e50ec0d5cf2ae8290a87b096931d35e2d07e58f9f5351a353231c346e6bfc45ed6e1a7d880c10b7ae2e5d3c5"
-    ;;
-  12.7.0:x64)
-    pnpm_native_sha512="8065bb349166af7dc827a299bbed70f74281b45c4c55fffe0141bc68a269cb8bfa7519d4779bfce0f707d9e8d4bb1a7f7e6df3334218ea1f4bc1c60fbbd77176"
-    ;;
-  12.7.0:arm64)
-    pnpm_native_sha512="bf03d053e06ddea5cc8738dc98c6b6e56df23fc3b217dc85c47a288ebd744099bd951526cff4b0b4cda81db1ca64a93289dfe7826300457b02845cae4508a0e7"
-    ;;
-  12.5.1:x64)
-    pnpm_native_sha512="dcf914058a39cf8760b659d3348163ed01a9703500baa5f3f561958a03c309e71c127846891916980e75d364e66091edc093f72df984f9917d3c6796867f29f5"
-    ;;
-  12.5.1:arm64)
-    pnpm_native_sha512="ea16cc596dbf790a356f9c2f40f7bf9dd2c75531fcf116afe8df9f7c3e3f87a22e14c8d60a06ac15862c16fd06aefa6a444031dd2c26652be58bed0d157a9bc4"
-    ;;
-  12.5.0:x64)
-    pnpm_native_sha512="f27d1f5ed98258cab9e7c003d59796f5d2261bc4f0418eb0b3a8ec61ca1157edae04170b10727995f797bc18fdf749e87f04bb5d98a1a990efcb52c192729605"
-    ;;
-  12.5.0:arm64)
-    pnpm_native_sha512="9f3b25522cbb2c01647b79e22ca752687714745788852288d35d35bb740a5aee90e13ffbe605304d4c5c30f573dacbd452672d5c0740bfa727a64c9fbcad92ae"
-    ;;
-  12.4.2:x64)
-    pnpm_native_sha512="fe96edd145536bc34c0e1cce58b4117d9e86f5138a5e524f66dc7ce3906ac967dcee10ab5978532c177bd323b6cbcf84f8858dde81ccd6cfc9b0840d1a4d72be"
-    ;;
-  12.4.2:arm64)
-    pnpm_native_sha512="d9d4a20d7ca1c7e4531ec7b0c5ec7c7ff8d58ea417589da8a30e240951c459d64a781a60331bd9e9f1e44c050125782a85b2880c7bee3656413fb8097d458be4"
-    ;;
 esac
 pnpm_archive="pnpm-${pnpm_version}.tgz"
 pnpm_native_archive="exe.linux-${node_arch}-${pnpm_version}.tgz"
@@ -203,7 +171,7 @@ if [[ -n "$pnpm_native_sha512" ]] &&
 fi
 
 # Only public toolchain artifacts need shared access; keep caller state private.
-sudo /usr/bin/env -i PATH=/usr/bin:/bin /bin/bash -s -- \
+sudo /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -s -- \
   "$install_root" "$corepack_home" "$pnpm_spec" "$pnpm_seed" "$node_arch" <<'INSTALL'
 set -euo pipefail
 umask 022
@@ -236,8 +204,12 @@ fs.writeFileSync(file, JSON.stringify({
 METADATA
   export COREPACK_ENABLE_NETWORK=0
 fi
-# Corepack must select and warm the approved pin outside the untrusted checkout.
+# Keep system package setup and Corepack outside the untrusted checkout.
 cd "$install_root"
+if [[ ! -x /usr/bin/unzip ]]; then
+  /usr/bin/apt-get update --allow-releaseinfo-change-label
+  /usr/bin/apt-get install -y --no-install-recommends unzip
+fi
 /usr/bin/env \
   COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
   COREPACK_HOME="$corepack_home" \

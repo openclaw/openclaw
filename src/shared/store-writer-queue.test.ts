@@ -197,7 +197,6 @@ it.each([0, 10])("shares I/O turns across chunks (writer cost %s)", async (cost)
   release.resolve();
   const results = await settled;
   await ioProgress;
-  // I/O must not wait for even one successor from every busy store at once.
   expect(Math.max(...batches)).toBeLessThan(orders.length);
   if (cost) {
     expect(Math.max(...batches)).toBe(1);
@@ -352,7 +351,6 @@ it.each(["clear", "drain"] as const)(
     );
     const laterWriter = vi.fn(async () => {});
     const later = mode === "clear" ? write("later", laterWriter) : undefined;
-    // A fresh lane would admit this writer while the active one still owns the store.
     expect(laterWriter).not.toHaveBeenCalled();
     expect(activeDrain).toBeInstanceOf(Promise);
     await rejected;

@@ -45,6 +45,7 @@ import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-so
 import { summarizeWorkerEnvironment } from "../worker-environments/environment-summary.js";
 import { resolveWorkerPlacementCapabilities } from "../worker-environments/placement-capabilities.js";
 import type { WorkerEnvironmentServiceRecord } from "../worker-environments/service-contract.js";
+import { unreadableWorkerEnvironmentMessage } from "../worker-environments/store-errors.js";
 import { formatForLog } from "../ws-log.js";
 import {
   dispatchableWorkerProfileIds,
@@ -114,7 +115,6 @@ const adoptSuggestedWorkerProfile = defineValidatedGatewayHandler(
       const { configHandlers } = await import("./config.js");
       authority.assertCurrent();
       let saved = false;
-      // The config owner commits with its snapshot CAS; restart-required writes may stay inactive.
       await configHandlers["config.patch"]!({
         ...options,
         req: { ...options.req, method: "config.patch" },
@@ -285,8 +285,6 @@ function summarizeNodeEnvironment(
   requiredCommands: readonly string[],
   liveNode: NodeSession | undefined,
 ): EnvironmentSummary {
-  // Expose both declared capabilities and command names so older node
-  // runtimes still advertise useful execution surfaces in one stable list.
   const capabilities = uniqueSortedStrings(node.caps, node.commands);
   const platform = node.platform?.trim();
   const allowlist =
@@ -348,7 +346,7 @@ function summarizeNodeEnvironment(
 }
 export async function listGatewayEnvironments(
   context: GatewayRequestContext,
-  workers = readWorkerInventory(context, false).workers,
+  inventory = readWorkerInventory(context, false),
   runtimeId?: string,
   includeDesktopSetup = false,
 ): Promise<EnvironmentSummary[]> {
@@ -357,10 +355,8 @@ export async function listGatewayEnvironments(
     context.nodeRegistry,
     placement?.executionMode === "worker-turn" ? "worker-environments" : "environments",
   );
-  // Orphaned or failed rows that retain a node binding still own its pairing role.
-  // Only destroyed proves enrollment retirement; teardown-failed rows clear nodeDeviceId.
   const managedCloudNodeIds = new Set(
-    workers.flatMap((environment) =>
+    inventory.workers.flatMap((environment) =>
       environment.providerId !== "device" &&
       environment.nodeDeviceId &&
       environment.state !== "destroyed"
@@ -385,7 +381,7 @@ export async function listGatewayEnvironments(
   return [
     gateway,
     ...nodes
-      .filter((node) => !managedCloudNodeIds.has(node.nodeId))
+      .filter((node) => !inventory.unreadable.length && !managedCloudNodeIds.has(node.nodeId))
       .map((node) =>
         summarizeNodeEnvironment(
           node,
@@ -398,11 +394,14 @@ export async function listGatewayEnvironments(
 }
 function readWorkerInventory(context: GatewayRequestContext, includePreparedDetails: boolean) {
   try {
+    const inventory = context.workerEnvironmentService?.listForDisplay();
     return {
-      workers: context.workerEnvironmentService?.list() ?? [],
-      preparedPool: includePreparedDetails
-        ? context.workerEnvironmentService?.readPreparedPoolSummary()
-        : undefined,
+      workers: inventory?.environments ?? [],
+      unreadable: inventory?.unreadable ?? [],
+      preparedPool:
+        includePreparedDetails && !inventory?.unreadable.length
+          ? context.workerEnvironmentService?.readPreparedPoolSummary()
+          : undefined,
     };
   } catch {
     throw new Error("environment inventory unavailable");
@@ -482,20 +481,29 @@ export const environmentsHandlers: GatewayRequestHandlers = {
     await respondUnavailableOnThrow(respond, async () => {
       let environments: EnvironmentSummary[] = [];
       let workers: WorkerEnvironmentServiceRecord[] = [];
+      let unreadable: EnvironmentSummary[] = [];
       let preparedPool: EnvironmentsListResult["preparedPool"];
       if (params.projection !== "profiles") {
         const inventory = readWorkerInventory(context, includePreparedDetails);
         workers = inventory.workers;
+        unreadable = inventory.unreadable.map((row) => ({
+          id: row.environmentId,
+          type: "worker",
+          status: "error",
+          label: unreadableWorkerEnvironmentMessage(row),
+        }));
         preparedPool = inventory.preparedPool;
         environments = await listGatewayEnvironments(
           context,
-          workers,
+          inventory,
           params.runtimeId,
           params.includeDesktopSetup,
         );
       }
-      const profiles = await listWorkerProfilesWithMachines(context);
-      const suggestedProfile = await listSuggestedWorkerProfile(context);
+      const profiles =
+        params.includeProfiles === false ? [] : await listWorkerProfilesWithMachines(context);
+      const suggestedProfile =
+        params.includeProfiles === false ? undefined : await listSuggestedWorkerProfile(context);
       authority.assertCurrent();
       const dispatchableProfileIds = dispatchableWorkerProfileIds(profiles, options);
       const includeCurrentPreparedDetails =
@@ -506,13 +514,15 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         ...workers.map((record) =>
           summarizeWorkerEnvironment(record, summarizedAtMs, {
             includePreparedDetails: includeCurrentPreparedDetails,
+            nodeConnected:
+              !record.nodeDeviceId || Boolean(context.nodeRegistry.get(record.nodeDeviceId)),
           }),
         ),
       );
       respond(
         true,
         {
-          environments,
+          environments: [...environments, ...unreadable],
           ...(profiles.length > 0 ? { dispatchableProfileIds } : {}),
           ...(suggestedProfile ? { suggestedProfile } : {}),
           ...(context.getRuntimeConfig().cloudWorkers?.requiredProfile
@@ -564,6 +574,8 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         Boolean(worker),
         worker
           ? summarizeWorkerEnvironment(worker, Date.now(), {
+              nodeConnected:
+                !worker.nodeDeviceId || Boolean(context.nodeRegistry.get(worker.nodeDeviceId)),
               includePreparedDetails:
                 params.includePreparedDetails === true &&
                 authorizeOperatorScopesForRequiredScope(ADMIN_SCOPE, client?.connect.scopes ?? [])
@@ -626,13 +638,9 @@ export const environmentsHandlers: GatewayRequestHandlers = {
             assertCurrent,
           )
         : await service.destroyUnattached(params.environmentId, assertCurrent);
-      // Destruction is authoritative. Project the dead worker into its owning
-      // placement before returning, or immediate session deletion stays fenced.
       try {
         await placementService?.reconcileActive?.(params.environmentId);
       } catch (error) {
-        // The provider mutation has committed. Keep its success authoritative;
-        // the periodic recovery sweep will retry this projection.
         context.logGateway.warn(
           `worker placement reconciliation after destroy failed: ${formatForLog(error)}`,
         );

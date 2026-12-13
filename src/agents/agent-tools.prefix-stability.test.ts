@@ -1,4 +1,3 @@
-// Prompt-cache invariant: per-turn facts must not change tool definitions.
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
@@ -10,19 +9,22 @@ import { resolveChatSendCallerContext } from "../gateway/server-methods/gateway-
 import { createSessionMutationTestClient } from "../gateway/server-methods/sessions-mutations.owner.test-support.js";
 import { ensureOutboundSessionEntry } from "../infra/outbound/outbound-session.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
-import { createOpenClawCodingTools } from "./agent-tools.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
+import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
   createCodeModeTools,
 } from "./code-mode.js";
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective-tool-policy.js";
 import {
   clearEmbeddedSessionPromptStates,
   persistSessionSystemPrompt,
@@ -31,8 +33,10 @@ import {
   retainEmbeddedSessionPromptState,
 } from "./embedded-agent-runner/session-prompt-state.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
+import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import type { SessionEntry } from "./sessions/session-manager-types.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
+import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { withCronManagementCaller } from "./tools/cron-tool.management.test-support.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
@@ -155,10 +159,12 @@ it.each(["browser", "cli", "acp"] as const)(
     );
     expect(expected.names).toContain("message");
     expect(expected.names).toContain("sessions_create");
-    expect(expected.names.includes("ask_user")).toBe(clientKind !== "acp");
-    expect(createOpenClawCodingTools(operator).some((tool) => tool.name === "screen")).toBe(
-      clientKind === "browser",
-    );
+    const listed = createOpenClawCodingTools(operator);
+    const available = (name: string) =>
+      isAgentToolExecutionAvailable(listed.find((tool) => tool.name === name)!);
+    expect(expected.names).toEqual(expect.arrayContaining(["ask_user", "screen"]));
+    expect(available("ask_user")).toBe(clientKind !== "acp");
+    expect(available("screen")).toBe(clientKind === "browser");
     await update({
       Provider: "webchat",
       GatewayClientCaps: [],
@@ -173,11 +179,12 @@ it.each(["browser", "cli", "acp"] as const)(
     });
     expect(render({ ...wake, inputProvenance: undefined, trigger: "event" })).toEqual(expected);
 
-    // A new operator declaration replaces the old client's capabilities.
     await update({ ...callerContext, GatewayClientCaps: [] });
-    const refreshedNames = createOpenClawCodingTools(operator).map((tool) => tool.name);
-    expect(refreshedNames).not.toContain("screen");
-    expect(refreshedNames).toContain("ask_user");
+    const refreshed = createOpenClawCodingTools({ ...operator, clientCaps: [] });
+    expect(refreshed.map((tool) => tool.name)).toEqual(expected.names);
+    expect(isAgentToolExecutionAvailable(refreshed.find((tool) => tool.name === "screen")!)).toBe(
+      false,
+    );
   },
 );
 
@@ -191,7 +198,6 @@ it("retains WebChat prompt reactions independently of an external delivery route
     ChatType: "direct",
   } as const;
   await update(external);
-  // A WebChat operator declaration must not replace the configured external route.
   await update({ ...callerContext, OriginatingChannel: "telegram" });
   const render = (options: ToolOptions) => {
     const message = createOpenClawCodingTools(options).find((tool) => tool.name === "message")!;
@@ -229,10 +235,8 @@ it("keeps the message definition when a channel turn or outbound send follows We
     surface(createOpenClawCodingTools(options).filter((tool) => tool.name === "message"));
   const expected = render(operator);
   expect(expected).toHaveLength(1);
-  // Telegram delivers the next prompt on the same session.
   await update(external);
   expect(render(channelTurn)).toEqual(expected);
-  // The agent's own Telegram send records the route through outbound bookkeeping.
   await ensureOutboundSessionEntry({
     cfg: sessionConfig,
     channel: "telegram",
@@ -297,12 +301,10 @@ it("refuses a wake-turn screen call without a requesting UI through the executio
     expect(screen).toBeDefined();
     const result = await screen!.execute("wake-screen", { action: "sidebar_show" });
     expect(result.details).toMatchObject({ gated: true });
-    expect(JSON.stringify(result.content)).toContain("open Control UI");
     expect(JSON.stringify(result.content)).toContain(
-      senderIsOwner
-        ? "requires a connected requesting client"
-        : "needs the Gateway owner's authority",
+      "screen requires a connected requesting client with ui-commands; ask again from the open Control UI.",
     );
+    expect(JSON.stringify(result.content)).not.toContain("owner's authority");
   }
 });
 
@@ -317,7 +319,6 @@ it.each(["channel-owner", "unknown"] as const)(
       origin,
     );
     expect(granted.some((tool) => tool.includes('"name":"automations"'))).toBe(true);
-    // Another session id leaves nothing in process memory to carry the granted listing.
     const ungranted = { ...turn, runId: "run-no-grant", sessionId: "fresh" };
     expect(surface(createOpenClawCodingTools(ungranted))).toEqual(granted);
   },
@@ -383,13 +384,63 @@ it("offers the human turn's skill authoring definitions on an internal turn", as
   const user = authoring(userTurn, resolve(session.sessionKey, human));
   const wake = completionTurn("exec");
   expect(user.map((tool) => tool.name)).toEqual(["skill_library"]);
-  expect(surface(authoring(wake))).not.toEqual(surface(user));
+  const ungranted = authoring(wake);
+  expect(ungranted.map((tool) => tool.name)).toEqual(["skill_library"]);
+  expect(isAgentToolExecutionAvailable(ungranted[0]!)).toBe(false);
   const stable = authoring(wake, resolve(session.sessionKey, undefined));
   expect(surface(stable)).toEqual(surface(user));
   const library = stable.find((tool) => tool.name === "skill_library")!;
   await expect(
     library.execute("personal-list", { action: "list", target: "personal" }),
   ).rejects.toThrow("fresh message");
+});
+it("lists skill_library from a channel-first turn and runs it on the granted operator turn", async () => {
+  let calls = 0;
+  const granted: SkillLibraryAuthoringCapability = {
+    target: "personal",
+    defaultTarget: "personal",
+    multipleProfiles: false,
+    bind: () => {},
+    invoke: async () => {
+      calls += 1;
+      return {
+        entries: [],
+        profileId: "owner",
+        multipleProfiles: false,
+        defaultTarget: "personal",
+        canManageWorkspace: false,
+        defaultSelectionLimit: 0,
+      };
+    },
+  };
+  const channelTurn = createOpenClawCodingTools(userTurn);
+  const operatorTurn = createOpenClawCodingTools({
+    ...userTurn,
+    messageProvider: "webchat",
+    messageChannel: "webchat",
+    messageTo: undefined,
+    clientCaps: ["ui-commands", "inline-widgets"],
+    skillLibraryAuthoring: granted,
+  });
+  expect(channelTurn.map((tool) => tool.name).toSorted()).toEqual(
+    operatorTurn.map((tool) => tool.name).toSorted(),
+  );
+  expect(surface(channelTurn.filter((tool) => tool.name === "skill_library"))).toEqual(
+    surface(operatorTurn.filter((tool) => tool.name === "skill_library")),
+  );
+  const refused = await channelTurn
+    .find((tool) => tool.name === "skill_library")!
+    .execute("channel-list", { action: "list" });
+  expect(refused.details).toMatchObject({ gated: true });
+  expect(JSON.stringify(refused.content)).toContain(
+    "skill_library needs a skill-authoring grant, and this turn has none",
+  );
+  expect(JSON.stringify(refused.content)).toContain("Ask again from the open Control UI.");
+  expect(calls).toBe(0);
+  await operatorTurn
+    .find((tool) => tool.name === "skill_library")!
+    .execute("operator-list", { action: "list" });
+  expect(calls).toBe(1);
 });
 it("offers the same message definition on a source-bound completion turn", () => {
   const assemble = (sourceReplyOnly: boolean) =>
@@ -518,7 +569,6 @@ it("offers the session's tool definitions and refuses tools outside the replayed
 
 it("sends one tool surface and one system prompt to every source and client of a filtering session", async () => {
   const { sessionKey, store, operator, wake, update, callerContext } = await webchatSession();
-  // Code Mode, Tool Search off and include/exclude lists filter per turn (no fixed listing).
   const sessionId = "prefix-class-session";
   const lease = retainEmbeddedSessionPromptState(sessionId);
   onTestFinished(() => {
@@ -554,7 +604,6 @@ it("sends one tool surface and one system prompt to every source and client of a
       toolPolicy: "session-policy",
       entries,
       tools: built,
-      admitNewTools: true,
       sessionId,
     });
     await persistSessionSystemPrompt(lease.state, append);
@@ -583,17 +632,13 @@ it("sends one tool surface and one system prompt to every source and client of a
     scopes: ["operator.write"],
   });
 
-  // Control UI starts the series.
   await withGatewayToolCallerIdentity({ agentId: "main", sessionKey, operatorAuthority }, () =>
     turn(operator, "Base.\nReasoning: on"),
   );
-  // A channel turn records no client capabilities.
   await update(telegram);
   await turn(channelTurn, "Base.\nReasoning: off");
-  // A second client with different capabilities.
   await update(cliContext);
   await turn({ ...operator, clientCaps: cliClient.connect.caps }, "Base.\nReasoning: on");
-  // Outbound delivery bookkeeping records the external route.
   await updateSessionLastRoute({
     storePath: store,
     sessionKey,
@@ -614,12 +659,141 @@ it("sends one tool surface and one system prompt to every source and client of a
   );
   await turn({ ...wake, trigger: "cron", jobId: "prefix-class-wake" }, "Base.\nReasoning: off");
   await turn(wake, "Base.\nReasoning: off");
-  // Control UI again, after every other source rewrote the session's recorded facts.
   await update(callerContext);
   await turn(operator, "Base.\nReasoning: on");
 
-  // The sources really do build different definitions; the session still sends one surface.
   expect(sent.built.size).toBeGreaterThan(1);
   expect(sent.tools.size).toBe(1);
   expect(sent.system.size).toBe(1);
+});
+
+it.each<[string, NonNullable<OpenClawConfig["tools"]>, boolean]>([
+  ["Tool Search off", { toolSearch: false }, true],
+  ["an include list", { toolSearch: { enabled: true, mode: "tools", include: [] } }, true],
+  ["Code Mode", { codeMode: true, toolSearch: true }, false],
+])(
+  "lists one tool set with %s and refuses a tool until the turn allows it",
+  async (_surface, tools, includeToolSearchControls) => {
+    const { sessionConfig, operator } = await webchatSession();
+    const surfaceConfig: OpenClawConfig = {
+      ...sessionConfig,
+      tools: { ...sessionConfig.tools, ...tools },
+    };
+    setRuntimeConfigSnapshot(surfaceConfig);
+    const operatorTurn: ToolOptions = {
+      ...operator,
+      config: surfaceConfig,
+      includeToolSearchControls,
+    };
+    const narrowedTurn: ToolOptions = {
+      ...operatorTurn,
+      clientCaps: undefined,
+      disableMessageTool: true,
+      trigger: "event",
+    };
+    const narrowed = createOpenClawCodingTools(narrowedTurn);
+    const full = createOpenClawCodingTools(operatorTurn);
+    expect(surface(narrowed)).toEqual(surface(full));
+    for (const name of ["message", "screen"]) {
+      const before = narrowed.find((tool) => tool.name === name)!;
+      const after = full.find((tool) => tool.name === name)!;
+      expect(isAgentToolExecutionAvailable(before)).toBe(false);
+      expect(isAgentToolExecutionAvailable(after)).toBe(true);
+    }
+    const refused = await narrowed.find((tool) => tool.name === "screen")!.execute("screen", {});
+    expect(refused.details).toMatchObject({ gated: true });
+    expect(JSON.stringify(refused.content)).toContain("ask again from the open Control UI");
+  },
+);
+
+it("lists one tool set for a run allowlist and a per-sender deny, and refuses their calls", async () => {
+  const { sessionConfig, operator } = await webchatSession();
+  const deniedConfig: OpenClawConfig = {
+    ...sessionConfig,
+    tools: {
+      ...sessionConfig.tools,
+      toolsBySender: { "id:guest": { deny: ["web_fetch"] } },
+    },
+  };
+  setRuntimeConfigSnapshot(deniedConfig);
+  const owner: ToolOptions = { ...operator, config: deniedConfig };
+  const wake: ToolOptions = {
+    ...owner,
+    senderId: undefined,
+    senderIsOwner: false,
+    trigger: "cron",
+    runtimeToolAllowlist: ["read"],
+  };
+  const guest: ToolOptions = { ...owner, senderId: "guest", senderIsOwner: false };
+  const full = createOpenClawCodingTools(owner);
+  const narrowed = createOpenClawCodingTools(wake);
+  const denied = createOpenClawCodingTools(guest);
+  expect(surface(narrowed)).toEqual(surface(full));
+  expect(surface(denied)).toEqual(surface(full));
+  const guestFetch = denied.find((tool) => tool.name === "web_fetch")!;
+  expect(isAgentToolExecutionAvailable(guestFetch)).toBe(false);
+  expect(isAgentToolExecutionAvailable(full.find((tool) => tool.name === "web_fetch")!)).toBe(true);
+  expect((await guestFetch.execute("fetch", { url: "https://example.com" })).details).toMatchObject(
+    { gated: true },
+  );
+});
+
+it("lists one MCP tool set for a per-sender deny, and refuses the denied sender's call", async () => {
+  const { sessionKey, sessionConfig, operator } = await webchatSession();
+  const deniedConfig: OpenClawConfig = {
+    ...sessionConfig,
+    tools: { ...sessionConfig.tools, toolsBySender: { "id:guest": { deny: ["docs__*"] } } },
+  };
+  setRuntimeConfigSnapshot(deniedConfig);
+  const owner: ToolOptions = { ...operator, config: deniedConfig };
+  const guest: ToolOptions = { ...owner, senderId: "guest", senderIsOwner: false };
+  const turnTools = async (turn: ToolOptions) => {
+    const docs = createStubTool("docs__search");
+    setPluginToolMeta(docs, { pluginId: "bundle-mcp", optional: false });
+    const mcp = applyFinalEffectiveToolPolicy({
+      bundledTools: [docs],
+      config: deniedConfig,
+      conversationCapabilityProfile: await prepareConversationCapabilityProfile({
+        config: deniedConfig,
+        sessionKey,
+        messageProvider: turn.messageProvider,
+        senderId: turn.senderId,
+        senderIsOwner: turn.senderIsOwner,
+      }),
+      warn: () => {},
+      fixedListing: true,
+    });
+    return [...createOpenClawCodingTools(turn), ...mcp];
+  };
+  const full = await turnTools(owner);
+  const denied = await turnTools(guest);
+  expect(surface(denied)).toEqual(surface(full));
+  const guestDocs = denied.find((tool) => tool.name === "docs__search")!;
+  expect(isAgentToolExecutionAvailable(guestDocs)).toBe(false);
+  expect(isAgentToolExecutionAvailable(full.find((tool) => tool.name === "docs__search")!)).toBe(
+    true,
+  );
+  expect((await guestDocs.execute("search", {})).details).toMatchObject({ gated: true });
+});
+
+it("keeps one owner list across a participant turn in a shared session", async () => {
+  const { sessionKey, operator } = await webchatSession();
+  const participant = prepareParticipationTestRun({
+    kind: "send",
+    profileId: "guest-profile",
+    sessionKey,
+  });
+  const ownerBefore = createOpenClawCodingTools(operator);
+  const guestTurn = createOpenClawCodingToolsInternal({
+    ...operator,
+    unverifiedExecutionPolicy: true,
+    senderId: "guest",
+    senderIsOwner: false,
+    pluginExecutionAuthority: participant.pluginExecutionAuthority,
+  });
+  const ownerAfter = createOpenClawCodingTools(operator);
+  expect(surface(ownerAfter)).toEqual(surface(ownerBefore));
+  const ownerNames = new Set(ownerBefore.map((tool) => tool.name));
+  expect(guestTurn.length).toBeLessThan(ownerNames.size);
+  expect(guestTurn.filter((tool) => !ownerNames.has(tool.name))).toEqual([]);
 });

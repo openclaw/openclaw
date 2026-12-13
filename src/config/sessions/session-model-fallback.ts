@@ -1,3 +1,5 @@
+import type { FastMode } from "@openclaw/normalization-core/string-coerce";
+
 export type AgentPatchedSessionModelFallback = {
   prevModel: string;
   prevProvider: string;
@@ -12,6 +14,7 @@ export type AgentPatchedSessionModelFallback = {
   prevAuthProfileOverrideCompactionCount?: number;
   prevContextWindow?: string;
   prevThinkingLevel?: string;
+  prevFastMode?: FastMode | null;
   lastValidatedPatchTs?: number;
   ts: number;
   source: "agent-patch";
@@ -32,6 +35,7 @@ export function createAgentPatchedSessionModelFallback(params: {
     authProfileOverrideCompactionCount?: number;
     contextWindow?: string;
     thinkingLevel?: string;
+    fastMode?: FastMode;
   };
   ts: number;
 }): AgentPatchedSessionModelFallback {
@@ -60,6 +64,7 @@ export function createAgentPatchedSessionModelFallback(params: {
       : {}),
     ...(entry.contextWindow ? { prevContextWindow: entry.contextWindow } : {}),
     ...(entry.thinkingLevel ? { prevThinkingLevel: entry.thinkingLevel } : {}),
+    prevFastMode: entry.fastMode ?? null,
     ts: params.ts,
     source: "agent-patch",
   };

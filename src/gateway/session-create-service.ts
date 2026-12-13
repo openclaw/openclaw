@@ -146,8 +146,6 @@ export async function createGatewaySession(
       ? { ...result, initializationNotCommitted: true }
       : result;
   } catch (error) {
-    // Unknown writer outcomes never authorize retry. Before writer admission, no
-    // destination commit was possible; preserve the original denial as the cause.
     if (
       catalogInitialization &&
       !hasSqliteWorkerOutcomeUnknown(error) &&
@@ -178,8 +176,6 @@ async function createGatewaySessionInScope(
   if (modelInputError) {
     return { ok: false, error: modelInputError };
   }
-  // Fresh account authority covers title generation and resource preparation,
-  // not just the final row. An inherited parent pin is not a new selection.
   let validateRuntimeSelection: (() => ErrorShape | undefined) | undefined;
   let validateVisibility: (() => ErrorShape | undefined) | undefined;
   let releaseRuntimeSelection: (() => void) | undefined;
@@ -343,8 +339,6 @@ async function createGatewaySessionInScope(
     return invalidSessionRequest("sessions.create key must differ from parentSessionKey");
   }
   if (explicitTargetKey && !params.initialEntry) {
-    // A trusted initializer holds the lifecycle fence through afterCreate. Waiting
-    // on that fence would deadlock callers that must reject its visible pending row.
     if (initialTargetEntry?.initializationPending === true) {
       return initializingSessionFailure();
     }
@@ -514,8 +508,6 @@ async function createGatewaySessionInScope(
       });
     }
 
-    // The locked parent owns delegated isolation, including signed remote callers whose
-    // transport context carries only agent identity and cannot carry creator authority.
     const { creation, ownerAssignment: inheritedSpawnOwner } = resolveSessionCreateInheritance({
       request: params,
       parent: { entry: currentParentSessionEntry, target: parentSessionTarget },
@@ -550,7 +542,6 @@ async function createGatewaySessionInScope(
       return permission;
     }
     assertPermissionDefaultCurrent = permission.assertCurrent;
-    // Delegated isolation survives changes to the creator's current role.
     const creationSandbox =
       creation?.sandbox ?? (creation ? resolveCreatorSandbox(params.cfg, creation) : undefined);
     const sandboxRequired =
@@ -582,8 +573,6 @@ async function createGatewaySessionInScope(
     }
     const inheritedWorkspace = forkWorkspace?.value;
     const requestedRoot = normalizeOptionalString(params.spawnedCwd ?? params.sessionRoot);
-    // The parent lock has resolved inherited policy; validate direct roots before binding
-    // a child or allowing transcript/baseline preparation to process the selected checkout.
     if (sandboxRequired && requestedRoot && !params.execNode) {
       const root = await prepareSessionCreateFilesystemRoot({
         cfg: params.cfg,
@@ -653,8 +642,6 @@ async function createGatewaySessionInScope(
         storePath: target.storePath,
       },
       async ({ existingEntry, targetEntry, labelInUse }) => {
-        // This callback owns generated and explicit keys alike; no existing row
-        // is the canonical signal that this request will actually create one.
         if (!existingEntry) {
           const creationError = authorizeGatewaySessionCreation({
             cfg: params.cfg,
@@ -705,8 +692,6 @@ async function createGatewaySessionInScope(
             return current.ok ? undefined : current.error;
           };
         }
-        // Adoption of an existing key must not stamp provenance or emit a
-        // `created` event; only a genuinely new row is a node creation.
         createdNewEntry = existingEntry === undefined;
         const requestedModel = normalizeOptionalString(params.model);
         const requestedContextWindow = normalizeOptionalString(params.contextWindow);
@@ -728,6 +713,8 @@ async function createGatewaySessionInScope(
           isLabelInUse: () => labelInUse,
           storeKey: target.canonicalKey,
           agentId: target.agentId,
+          recordFullAccessConsent:
+            params.recordFullAccessConsent === true && params.permissionMode === "full",
           preparedSessionRoot: sessionRoot,
           preparedAgentRuntime: catalogAgentRuntime,
           patch: buildSessionCreateSettingsPatch(
@@ -768,8 +755,6 @@ async function createGatewaySessionInScope(
         const initialAgentHarnessId = params.initialEntry
           ? normalizeOptionalString(params.initialEntry.agentHarnessId)
           : undefined;
-        // Initializers compare their callback snapshot with the stored row during finalization.
-        // Normalize before both so persistence cannot make this creation look like external drift.
         const initialColor = params.initialEntry?.color
           ? normalizeSessionColorValue(params.initialEntry.color)
           : null;
@@ -793,14 +778,9 @@ async function createGatewaySessionInScope(
             requestedModel,
             createdNewEntry,
           }),
-          // New rows must expose the same canonical delivery shape to callbacks
-          // that the SQLite writer persists, or guarded finalization sees its own write as drift.
           ...(existingEntry === undefined && patched.entry.delivery === undefined
             ? { delivery: normalizeSessionDeliveryState() }
             : {}),
-          // Stamp provenance only for genuinely new rows: adopting an existing key
-          // must not restamp write-once node facts (this direct store write bypasses
-          // the merge-level write-once guard), and legacy rows stay "unknown".
           ...(creation && createdNewEntry
             ? buildSessionCreationStamp({ ...creation, sandbox: creationSandbox, incognito })
             : {}),
@@ -848,8 +828,6 @@ async function createGatewaySessionInScope(
           ...(authorizedPluginCreation && params.initialEntry?.modelOverrideRouteResolution
             ? { modelOverrideRouteResolution: params.initialEntry.modelOverrideRouteResolution }
             : {}),
-          // Seeded CLI bindings ride only the plugin-authorized creation path;
-          // harness creations must never smuggle pre-bound CLI session ids.
           ...(authorizedPluginCreation && params.initialEntry?.cliSessionBindings
             ? { cliSessionBindings: structuredClone(params.initialEntry.cliSessionBindings) }
             : {}),
@@ -860,7 +838,6 @@ async function createGatewaySessionInScope(
           ...(params.initialEntry?.pluginExtensions !== undefined
             ? { pluginExtensions: structuredClone(params.initialEntry.pluginExtensions) }
             : {}),
-          // Ordinary catalog handoffs retain logical origin without taking plugin runtime ownership.
           ...(createdNewEntry && params.initialCatalogContinuation
             ? {
                 pluginExtensions: {
@@ -871,10 +848,6 @@ async function createGatewaySessionInScope(
                 },
               }
             : {}),
-          // Spawn lineage is declared, never inferred: spawn-owned creations pass
-          // spawnDepth explicitly; everything else (operator chats, forks, harness
-          // and plugin sessions) persists as a depth-0 root. Reused entries keep
-          // their stored depth.
           ...(existingEntry === undefined ? { spawnDepth: params.spawnDepth ?? 0 } : {}),
           ...(existingEntry === undefined ? spawnToolPolicy : {}),
           ...(existingEntry === undefined && incognito ? { incognito: true as const } : {}),
@@ -919,7 +892,6 @@ async function createGatewaySessionInScope(
             validateRuntimeSelection = account.validate;
             commitGuard?.();
             if (account.profileId) {
-              // Pin before the first turn; later default changes must not claim this session.
               entry.authProfileOverride = account.profileId;
               entry.authProfileOverrideSource = "user-link";
               delete entry.authProfileOverrideCompactionCount;
@@ -961,10 +933,14 @@ async function createGatewaySessionInScope(
           entry.publicShare = prepareSessionPublicShareGrant(entry, target.canonicalKey);
         }
         if (params.fork !== true) {
-          return withInitialSessionTranscript(patched, entry, params, {
+          const prepared = withInitialSessionTranscript(patched, entry, params, {
             cwd: runtimeCwd,
             isNew: createdNewEntry,
           });
+          if (params.beforeCreateCommit) {
+            await params.beforeCreateCommit(prepared.entry, createdNewEntry);
+          }
+          return prepared;
         }
         if (!canonicalParentSessionKey || !currentParentSessionEntry || !parentSessionTarget) {
           return unavailableSessionRequest("failed to resolve parent session for fork");
@@ -987,7 +963,7 @@ async function createGatewaySessionInScope(
           ? { certifyNotCommitted: true as const }
           : {}),
         creationOperation: params.creationOperation,
-        label,
+        label: creation?.via === "spawn" && creation.unclaimedLabel ? undefined : label,
         ...(params.initialEntry
           ? {
               activeSessionKey: target.canonicalKey,
@@ -1072,8 +1048,6 @@ async function createGatewaySessionInScope(
       });
     }
     if (createdNewEntry) {
-      // The created fact belongs to this row generation; record it before a
-      // same-key delete can acquire the lifecycle fence and purge that state.
       await recordSessionCreated(params.cfg, {
         sessionKey: createdContext.key,
         agentId: createdContext.agentId,
@@ -1085,8 +1059,6 @@ async function createGatewaySessionInScope(
       const parentEntry = currentParentSessionEntry;
       const { emitGatewaySessionEndPluginHook, emitGatewaySessionStartPluginHook } =
         await loadSessionLifecycleRuntime();
-      // Child key shape does not establish lifecycle ownership. The caller owns
-      // that fact; omission keeps the shipped rollover for out-of-tree clients.
       if (params.succeedsParent !== false) {
         emitGatewaySessionEndPluginHook({
           cfg: params.cfg,
@@ -1140,8 +1112,6 @@ async function createGatewaySessionInScope(
     parentSessionTarget,
     holdParentLifecycle,
   });
-  // Generated, keyed, same-store, and cross-agent creations all share the
-  // lifecycle owner's canonical identity order and one active mutation fence.
   onPhase?.("lifecycleAdmission");
   try {
     const result = await runSessionMutation({

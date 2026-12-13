@@ -27,9 +27,7 @@ import {
 } from "./transcript-payload.js";
 import { selectVisibleTranscriptEvents } from "./transcript-visible-events.js";
 
-// Keep supplied-key probes below SQLite's conservative variable ceiling.
 const TRANSCRIPT_MIRROR_KEY_QUERY_BATCH_SIZE = 900;
-// Legacy runs without an indexed input can only be correlated while still recent.
 const TRANSCRIPT_MIRROR_RUN_LOOKBACK_EVENTS = 4096;
 
 type TranscriptMirrorFacts = {
@@ -39,7 +37,6 @@ type TranscriptMirrorFacts = {
   sourceEvents?: TranscriptEvent[];
 };
 
-/** Read projection readiness once in the mirror's transaction snapshot. */
 function readTranscriptMirrorProjection(database: OpenClawAgentDatabase, sessionId: string) {
   const db = getSessionKysely(database.db);
   const state = executeSqliteQueryTakeFirstSync(
@@ -76,14 +73,12 @@ function readTranscriptMirrorProjection(database: OpenClawAgentDatabase, session
   if (state.needs_rebuild === 0 && state.indexed_seq === state.seq) {
     return { fallbackEvents: undefined, anchorsReady: !state.has_unclassified };
   }
-  // Raw rows stay authoritative if projection maintenance has not caught up.
   return {
     fallbackEvents: loadTranscriptEventsFromDatabase(database, sessionId),
     anchorsReady: false,
   };
 }
 
-/** Reads the bounded identity facts needed by transcript mirrors. */
 export function readTranscriptMirrorFacts(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
@@ -161,8 +156,6 @@ export function readTranscriptMirrorFacts(
             database.db,
             transcriptEventNavigationSql(database.db, "event"),
           );
-          // UNION keeps each branch independently indexable; an OR here scans
-          // the session. The input bounds long runs without truncating them.
           query = query.unionAll(
             events
               .where("event.session_id", "=", resolved.sessionId)
@@ -185,7 +178,6 @@ export function readTranscriptMirrorFacts(
                   ),
                 ),
               )
-              // Rows native fields cannot decode are matched by their run ID in JavaScript.
               .where((eb) =>
                 eb.or([
                   eb(transcriptEventRunIdSql(database.db, "event"), "=", sourceRunId),
@@ -246,7 +238,6 @@ export function readTranscriptMirrorFacts(
   );
 }
 
-/** Extracts supplied mirror identities from authoritative transcript events. */
 function readMirrorFactsFromEvents(
   events: readonly TranscriptEvent[],
   candidateKeys: ReadonlySet<string>,

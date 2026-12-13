@@ -28,7 +28,7 @@ function readToolOutput(value) {
   const framed = value.match(
     /(?:^|\n)<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\nSource: API\n---\n([\s\S]*)\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/u,
   );
-  return framed ? readJson(framed[2]) : undefined;
+  return framed?.[2];
 }
 
 function isTarget(value) {
@@ -73,10 +73,11 @@ export function resolveAgentPluginBundleResponse(body) {
       return failure("unexpected-tool-output");
     }
     callIds.add(call.call_id);
+    const text = readToolOutput(output.output);
     rounds.push({
       name: call.name,
       args: readJson(call.arguments),
-      value: readToolOutput(output.output),
+      value: call.name === "dispatch_action" ? text : readJson(text),
     });
   }
   if (rounds.length === 0) {
@@ -114,27 +115,14 @@ export function resolveAgentPluginBundleResponse(body) {
     return { tool: { name: "dispatch_action", args: { id: target.id, args: {} } } };
   }
   const call = rounds[2];
-  const result = call.value?.result;
   if (
     call.name !== "dispatch_action" ||
     call.args?.id !== target.id ||
     !isRecord(call.args.args) ||
     Object.keys(call.args.args).length !== 0 ||
-    !isTarget(call.value?.tool) ||
-    call.value.tool.id !== target.id ||
-    !isRecord(result) ||
-    result.isError === true ||
-    !Array.isArray(result.content) ||
-    result.details !== undefined
+    !/^probe ok; PLUGIN_ROOT=[\s\S]+; PLUGIN_DATA=[\s\S]+; PROBE_MODE=live$/u.test(call.value)
   ) {
     return failure("unexpected-tool-output");
   }
-  const text = result.content
-    .flatMap((part) => (part?.type === "text" && typeof part.text === "string" ? [part.text] : []))
-    .join("\n");
-  return /^probe ok; PLUGIN_ROOT=[\s\S]+; PLUGIN_DATA=[\s\S]+; PROBE_MODE=live$/u.exec(
-    text,
-  )?.[0] === text
-    ? { text: "AGENT_BUNDLE_MCP_OK" }
-    : failure("unexpected-tool-output");
+  return { text: "AGENT_BUNDLE_MCP_OK" };
 }

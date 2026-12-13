@@ -32,6 +32,7 @@ export function createFirecrawlWebFetchProvider(): WebFetchProviderPlugin {
           extractMode,
           access: "keyless",
           maxChars,
+          sourceMaxChars: executionContext?.sourceMaxChars,
           ...(executionContext?.signal ? { signal: executionContext.signal } : {}),
           ...(proxy ? { proxy } : {}),
           ...(storeInCache !== undefined ? { storeInCache } : {}),

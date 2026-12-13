@@ -1,14 +1,12 @@
 import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
+import { mergeProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import {
   PREPARED_THINKING_POLICY,
   type ThinkingCatalogPolicyCarrier,
 } from "../plugins/provider-thinking-catalog.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
-import {
-  modelTransportRoutesMatch,
-  normalizeCatalogRouteBaseUrl,
-  resolveCatalogOwnedModelCompat,
-} from "./model-compat-catalog.js";
+import { modelTransportRoutesMatch, normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
+import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
 
 function mergeCatalogFields<T extends object>(
   base: T | undefined,
@@ -63,11 +61,6 @@ type ThinkingFacts = {
   compat?: { defaultThinkingLevel?: string; thinkingLevels?: readonly string[] } | null;
 };
 
-/**
- * Merges a configured thinking map over a catalog row's, per key. When the catalog row owns its
- * thinking profile (`ownsThinkingProfile`) and the configured row does not, config can only
- * exclude levels: a map written for the earlier provider hook must not widen the profile.
- */
 export function mergeConfiguredThinkingLevelMap(
   base: ThinkingFacts,
   configured: ThinkingFacts,
@@ -88,16 +81,10 @@ export function overlayCatalogMetadata(
   overlay: ModelCatalogEntry,
   options?: {
     preserveBaseCompat?: boolean;
-    /** Keep the donor transport for subsequent route projection. */
     preserveBaseRoute?: boolean;
   },
 ): ModelCatalogEntry {
-  // Catalog rows with one logical provider/id may describe different physical
-  // routes. Capabilities are atomic with their route; never carry them across
-  // an API/endpoint change when the new source omits those facts.
   const routeChanged = catalogRouteChanges(base, overlay);
-  // Applied configured routes need exact capability provenance, while names
-  // retain the existing rule for known transport changes.
   const clearBaseCapabilities =
     options?.preserveBaseCompat && !options.preserveBaseRoute
       ? !modelTransportRoutesMatch(base, overlay)
@@ -105,9 +92,6 @@ export function overlayCatalogMetadata(
   const routeBase = clearBaseCapabilities ? clearRouteBoundCatalogMetadata(base) : base;
   const params = mergeCatalogFields(routeBase.params, overlay.params);
   const thinkingLevelMap = mergeConfiguredThinkingLevelMap(routeBase, overlay);
-  // Options + default are one normalized unit (default ∈ options): an overlay
-  // that replaces the options list must also own the default, or a base default
-  // absent from the new list would leak through the field-by-field merge.
   const {
     contextWindows: _baseContextWindows,
     contextWindowDefault: _baseContextWindowDefault,
@@ -121,8 +105,6 @@ export function overlayCatalogMetadata(
     : (overlay.contextWindowDefault ?? routeBase.contextWindowDefault) || undefined;
   const applyRoute = !options?.preserveBaseRoute;
   const inferenceRouteChanged = !modelTransportRoutesMatch(base, overlay);
-  // Losing route provenance keeps only an explicit chat veto, so a typed-only row never
-  // becomes legacy chat and Decision facts never reach another route.
   const inference =
     !applyRoute && inferenceRouteChanged
       ? base.inference
@@ -173,6 +155,10 @@ export function overlayCatalogMetadata(
           },
           configuredCompat: overlay.compat,
         })
-      : mergeCatalogFields(routeBase.compat, overlay.compat),
+      : mergeProfileDefaultOrigin(
+          mergeCatalogFields(routeBase.compat, overlay.compat),
+          routeBase.compat,
+          overlay.compat,
+        ),
   };
 }

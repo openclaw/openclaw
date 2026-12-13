@@ -2934,7 +2934,7 @@ async function profileKitchenSinkResources(reportPath: string) {
           );
           // Equal warmup and neutral work isolate enabled-plugin host overhead.
           // Never retry measured RPCs: a failed response must remain a failed operation.
-          assertGatewayHealthPayload(await rpc("health", {}));
+          assertGatewayHealthPayload(await rpc("health", { probe: true }));
           const idle = async (phase: string) => {
             const before = await sample();
             await delay(report.measurement.idleMs);
@@ -3104,7 +3104,7 @@ async function main(resourceReport?: string) {
       throw new Error(`/readyz did not report ready: ${boundedJsonPreview(readyz)}`);
     }
 
-    const health = await retryRpcCall("health", {}, rpcOptions);
+    const health = await retryRpcCall("health", { probe: true }, rpcOptions);
     assertGatewayHealthPayload(health);
     const status = await retryRpcCall("status", {}, rpcOptions);
     assertGatewayStatusPayload(status);

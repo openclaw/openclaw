@@ -2,7 +2,6 @@ import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harn
 
 type HostCapabilities = AgentHarnessAttemptParamsV2["hostCapabilities"];
 
-/** Minimal host authority for tests that do not exercise host policy or approvals. */
 export function createCopilotTestHostCapabilities(
   createToolSurface?: HostCapabilities["createToolSurface"],
   bindToolSurface: HostCapabilities["bindToolSurface"] = (tools) => tools,

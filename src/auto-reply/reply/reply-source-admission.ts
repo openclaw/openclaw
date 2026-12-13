@@ -23,7 +23,6 @@ import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { completeFollowupRunLifecycle } from "./queue/lifecycle.js";
 import type { FollowupRun } from "./queue/types.js";
 
-/** Acquire original input custody before maintenance or a provider can consume it. */
 export async function prepareReplySourceAdmission(params: {
   operation: ReplyOperation;
   followupRun: FollowupRun;
@@ -34,8 +33,6 @@ export async function prepareReplySourceAdmission(params: {
   if (!recorder) {
     return undefined;
   }
-  // Session events re-admit stale policy before their owner claims the durable source.
-  // Early staging would bind that stable source to an attempt that never ran.
   if (followupRun.run.internalEventExecution) {
     return undefined;
   }
@@ -64,8 +61,6 @@ export async function prepareReplySourceAdmission(params: {
     : undefined;
   try {
     if (ownsCustody && getReplyOperationSessionTarget(operation)) {
-      // First-turn staging precedes dispatch; use this operation's initialized
-      // physical actor instead of the recorder's pre-initialization Gateway locator.
       bindUserTurnInputActor(recorder, {
         phase: "acceptInput",
         acquire: async () => {
@@ -90,35 +85,6 @@ export async function prepareReplySourceAdmission(params: {
   }
 }
 
-/** Required preflight can invoke models and tools before the reply runner exists. */
-export async function admitReplyMaintenance(
-  turn: {
-    readonly runId: string;
-    queued: FollowupRun;
-    operation: ReplyOperation;
-  },
-  sessionKey: string | undefined,
-  assertCurrent: () => void,
-): Promise<void> {
-  const execution = turn.queued.run.internalEventExecution;
-  await execution?.beforeScheduledStart?.(turn.runId);
-  assertCurrent();
-  // Maintenance owns the occurrence before effects, preventing pre-execution policy replay.
-  execution?.onStarted(turn.runId);
-  const automation = turn.queued.run.scheduledAutomation;
-  if (automation && sessionKey) {
-    automation.onExecutionStarted?.({
-      runId: turn.runId,
-      sessionId: turn.operation.sessionId,
-      sessionKey,
-      provider: turn.queued.run.provider,
-      model: turn.queued.run.model,
-    });
-    automation.onExecutionPhase?.({ jobId: automation.job.id, phase: "context_engine" });
-  }
-}
-
-/** Acquire caller-owned custody before publishing a queued execution. */
 export async function enqueueReplySourceAdmission(params: {
   options?: Pick<InternalGetReplyOptions, "turnAdoptionLifecycle" | "userTurnTranscriptRecorder">;
   input: SessionControllerInput;
@@ -139,8 +105,6 @@ export async function enqueueReplySourceAdmission(params: {
   };
   let staged = false;
   if (recorder && !recorder.getPendingInputMessage?.() && !recorder.hasPersisted()) {
-    // Gateway recorders own cleanup, but slash commands skip initial staging.
-    // Execution policy still resolves when the queued turn is admitted.
     const accepted = await recorder.stageApproved?.({ runId, assertCurrent });
     assertCurrent();
     if (recorder.isPendingInputConsumed?.()) {
@@ -154,8 +118,6 @@ export async function enqueueReplySourceAdmission(params: {
   }
   const enqueued = params.enqueue();
   if (!enqueued && staged) {
-    // Terminal overflow already records its own cause. Retryable capacity pressure
-    // leaves the accepted row and its live owner with the mailbox.
     if (recorder?.isPendingInputConsumed?.()) {
       recorder.releasePendingInput?.();
     }
@@ -164,7 +126,6 @@ export async function enqueueReplySourceAdmission(params: {
   return enqueued;
 }
 
-/** Only unattributed host inputs may fall back to the current session principal. */
 export async function prepareReplySystemPrincipalAuthority(params: {
   followupRun: FollowupRun;
   sessionKey?: string;
@@ -204,7 +165,6 @@ export async function prepareReplySystemPrincipalAuthority(params: {
   return principal;
 }
 
-/** Admit a queued command-owner source once, retaining only the execution's lifetime afterward. */
 export async function prepareReplyCommandOwnerAuthority(params: {
   run: FollowupRun["run"];
   config: OpenClawConfig;
@@ -213,7 +173,6 @@ export async function prepareReplyCommandOwnerAuthority(params: {
   assertCurrent: () => void;
 }): Promise<void> {
   const { run, operation } = params;
-  // Command-owner policy belongs to the host, not the model's scoped execution config.
   const config = getRuntimeConfigSnapshot() ?? params.config;
   const origin = run.requesterOrigin;
   const retainedOwner = getCommandOwnerAuthority(run);
@@ -273,7 +232,6 @@ export async function prepareReplyCommandOwnerAuthority(params: {
       recoveryReference: owner.recoveryReference,
       channelPrincipal,
       isCurrent: () => senderIsOwner && !operation.abortSignal.aborted && !operation.result,
-      // A successor re-admits these native source facts, not this operation's lifetime.
       successor: {
         recoveryReference: owner.recoveryReference,
         channelPrincipal,
@@ -281,7 +239,6 @@ export async function prepareReplyCommandOwnerAuthority(params: {
       },
     });
   } else if (!params.hasOperatorAuthority && retainedOwner) {
-    // A profile-only or legacy owner has no authenticated source for another owner turn.
     run.senderIsOwner = false;
     run.traceAuthorized = false;
     bindCommandOwnerAuthority(run, { isCurrent: () => false });

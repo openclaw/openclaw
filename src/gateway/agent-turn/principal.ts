@@ -7,7 +7,6 @@ import { transferGatewayOperatorSourceIdentity } from "../operator-run-authority
 import type { GatewayClient, GatewayRequestContext } from "../server-methods/shared-types.js";
 import type { AgentTurnPrincipal } from "./types.js";
 
-/** Captures the transport identity without rebuilding its trusted metadata. */
 export function captureAgentTurnPrincipal(client: GatewayClient | null): AgentTurnPrincipal | null {
   if (!client) {
     return null;
@@ -28,7 +27,6 @@ export function captureAgentTurnPrincipal(client: GatewayClient | null): AgentTu
   return principal;
 }
 
-/** Preserve capability-gated tool-event observation across agent turn entry paths. */
 export function resolveAgentTurnRunObserver(params: {
   principal: AgentTurnPrincipal | null;
   registerToolEventRecipient: GatewayRequestContext["registerToolEventRecipient"];

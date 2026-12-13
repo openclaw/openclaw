@@ -93,7 +93,6 @@ suite.define(() => {
           await page
             .locator('[data-position-marker-id="active-reload-fresh-result"]')
             .waitFor({ state: "attached" });
-          // End-follow waits for native row measurements after the rows attach.
           if (anchor === "end" && appendedPairs === 1) {
             await page.waitForFunction(refreshedTranscriptIsAtEnd);
           }
@@ -112,7 +111,6 @@ suite.define(() => {
               return pane?.state.chatMessages.length === count;
             }, fixture.live.length);
             if (anchor === "end" && appendedPairs === 1) {
-              // The prior end still looks settled until the completed run's resize is measured.
               await page.waitForFunction(() => {
                 const run = document.querySelector<HTMLElement>(
                   '.chat-thread .chat-virtual-row[data-virtual-row-key^="agent-run:"]:not([data-prepared-row])',
@@ -243,7 +241,6 @@ suite.define(() => {
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         await page.screenshot({ path: path.join(suite.artifactDir, "cached.png") });
       }
-      // Connect is still held: every character must come from the disk snapshot.
       expect(await body.textContent()).toBe(liveText);
       expect(await body.textContent()).not.toContain("...(truncated)...");
       const cachedHeight = await body.evaluate((element) => element.getBoundingClientRect().height);

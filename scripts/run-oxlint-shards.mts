@@ -385,9 +385,23 @@ export async function main(
     splitExtensions,
     only: shardArgs.only,
   });
+  const shardConcurrency = resolveOxlintShardConcurrency({
+    env,
+    platform: process.platform,
+    hostResources,
+    splitCore: shardArgs.splitCore,
+    splitExtensions,
+  });
   const stripedShards = selectExtensionOxlintStripe(
     selectCoreOxlintStripe(filterOxlintShards(shards, shardArgs.only), shardArgs.coreStripe, {
       isolateLargeTargets: true,
+      splitGateway:
+        process.platform === "linux" &&
+        env.GITHUB_ACTIONS === "true" &&
+        shardConcurrency === 1 &&
+        !shardArgs.files &&
+        shardArgs.oxlintArgs.length === 1 &&
+        shardArgs.oxlintArgs[0] === "--threads=1",
     }),
     shardArgs.extensionStripe,
   );
@@ -434,13 +448,6 @@ export async function main(
         return code;
       }
     }
-    const shardConcurrency = resolveOxlintShardConcurrency({
-      env,
-      platform: process.platform,
-      hostResources,
-      splitCore: shardArgs.splitCore,
-      splitExtensions,
-    });
     // stderr: stdout may carry machine-readable oxlint output for callers.
     console.error(
       `[oxlint] shard concurrency ${Math.max(1, Math.min(shardConcurrency, selectedShards.length))} ` +
@@ -628,7 +635,10 @@ export function filterOxlintShards<T extends { name: string }>(shards: T[], only
 export function selectCoreOxlintStripe(
   shards: OxlintShard[],
   stripe: ShardStripe | undefined,
-  { isolateLargeTargets = false }: { isolateLargeTargets?: boolean } = {},
+  {
+    isolateLargeTargets = false,
+    splitGateway = false,
+  }: { isolateLargeTargets?: boolean; splitGateway?: boolean } = {},
 ) {
   if (!stripe) {
     return shards;
@@ -659,10 +669,23 @@ export function selectCoreOxlintStripe(
           },
         ]
       : []),
-    ...isolatedTargets.map((target) => ({
-      name: `core:stripe:${stripe.index}:${target.replaceAll("/", ":")}`,
-      args: ["--tsconfig", CORE_TS_CONFIG, target],
-    })),
+    ...isolatedTargets.flatMap((target) => {
+      const name = `core:stripe:${stripe.index}:${target.replaceAll("/", ":")}`;
+      const args = ["--tsconfig", CORE_TS_CONFIG, target];
+      if (target !== "src/gateway" || !splitGateway) {
+        return [{ name, args }];
+      }
+      // Keep native directory traversal and nested ignores in both smaller checker processes.
+      const subtrees = ["src/gateway/server-methods", "src/gateway/worker-environments"];
+      return [
+        {
+          name,
+          args: [...args, ...subtrees.map((dir) => `--ignore-pattern=${dir}/**`)],
+          canonicalTargets: [target],
+        },
+        { name: `${name}:subtrees`, args: ["--tsconfig", CORE_TS_CONFIG, ...subtrees] },
+      ];
+    }),
   ];
 }
 

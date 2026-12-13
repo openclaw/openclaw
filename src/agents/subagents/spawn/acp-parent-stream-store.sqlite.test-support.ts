@@ -14,7 +14,6 @@ export async function recordAcpParentStreamEventsForTest(
     events: Array<{ event: Record<string, unknown>; createdAt: number }>;
   },
 ): Promise<void> {
-  // Seed historical diagnostics: live relays no longer write this table.
   runOpenClawAgentWriteTransaction((database) => {
     const db = getNodeSqliteKysely<AcpParentStreamDatabase>(database.db);
     executeSqliteQuerySync(

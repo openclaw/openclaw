@@ -52,7 +52,6 @@ async function createFixture(
     updatedBy: "fixture",
     ...(kind === "secret" ? { allowedHosts: ["gateway.example.test"] } : {}),
   });
-  // Model already-corrupt published state without using the guarded store writer.
   openStateDb({ env })
     .db.prepare("UPDATE secret_store_entries SET value = ? WHERE name = ?")
     .run(value, entry.name);
@@ -125,7 +124,6 @@ it.each([
   expect(await detectGatewayAuthHealth(ctx)).toEqual(
     proxy || !healthy ? [expect.objectContaining(finding)] : [],
   );
-  // Each of these only reports: the run below changes no credential.
   await expect(pending()).resolves.toBe("none");
   await run();
   expectNote(

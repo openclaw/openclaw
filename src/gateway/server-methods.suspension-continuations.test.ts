@@ -284,8 +284,6 @@ describe("draining Gateway completion ownership", () => {
       manager.request({ id: "question-owned", questions: questionChoices, timeoutMs: 60_000 });
     });
     root.release();
-    // question.request returns before question.waitAnswer begins. The pending
-    // question itself retains the exact admitted root across that RPC boundary.
     expect(getActiveGatewayRootWorkCount()).toBe(1);
     const answer = manager.waitAnswer("question-owned");
     closeAdmission("restart drain");
@@ -340,7 +338,6 @@ describe("draining Gateway completion ownership", () => {
         ...request,
         onResolved: () => {
           manager.reset();
-          // The second producer was admitted before drain, independently of the old question.
           replacement = replacementRoot.run(async () => {
             manager.request(request);
           });
@@ -480,8 +477,6 @@ describe("restart lifecycle completion ownership", () => {
           return handleNodeInvokeProgress(options);
         },
       );
-      // Lifecycle invokes have no stream consumer, but authenticated progress
-      // still records execution and prevents a contradictory not-ready replay.
       expect(progressed).toHaveBeenCalledWith(true, { ok: true, ignored: true }, undefined);
       expect(getActiveGatewayRootWorkCount()).toBe(0);
       if (mode !== "direct close") {

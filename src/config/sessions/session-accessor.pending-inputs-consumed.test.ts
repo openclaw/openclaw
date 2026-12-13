@@ -1,6 +1,3 @@
-import { spawnSync } from "node:child_process";
-import fs from "node:fs";
-import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -21,12 +18,13 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
-import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
+import { spawnNodeEvalSync } from "../../test-utils/node-process.js";
 import {
   appendTranscriptMessage,
   appendTranscriptMessageSync,
   deleteSessionEntryLifecycle,
   loadTranscriptEvents,
+  persistSessionTranscriptTurn,
   readSessionSubmittedInput,
   upsertSessionEntryCore,
 } from "./session-accessor.js";
@@ -177,6 +175,26 @@ afterEach(async () => {
   }
   await Promise.allSettled(retained.map(async (receipt) => receipt.settled?.()));
   await close();
+});
+
+it("retries display-only input after its receipt is retired without accepting changed text", async () => {
+  const runId = "display-only-retry";
+  const source = await stage(runId);
+  const displayOnly = { ...source.message, excludeFromContext: true as const };
+  const committed = await source.run(() =>
+    persistSessionTranscriptTurn(scope(), { messages: [{ message: displayOnly }] }),
+  );
+  expect(committed.messages).toEqual([
+    expect.objectContaining({ appended: true, message: displayOnly }),
+  ]);
+  await finish(source);
+  expect(pendingRows("input_id")).toEqual([]);
+  const retry = await stage(runId, { trackCompletion: true });
+  expect(retry.message).toEqual(displayOnly);
+  await finish(retry);
+  await expect(
+    request(runId, { trackCompletion: true, message: message(runId, "changed text") }),
+  ).rejects.toThrow("conflicts with the committed input");
 });
 
 it.each([false, true])(
@@ -756,20 +774,26 @@ it("atomically retires legacy owed output without model context or duplicate dis
     endCause: "restart-unrecoverable",
     legacyOwedOutput: { expectedLifecycleRevision: null },
   };
-  const inputFile = path.join(path.dirname(target.storePath), "legacy-output-test.json");
-  const child = (crash: string) => {
-    fs.writeFileSync(inputFile, JSON.stringify({ target, input, crash }));
-    return spawnSync(
-      resolveTestNodeExecPath(),
-      ["--import", "./scripts/tsx.mjs", "./test/helpers/legacy-owed-output-child.ts", inputFile],
+  const child = (crash: "before" | "after" | "replay") =>
+    spawnNodeEvalSync(
+      `
+        import { readFileSync } from "node:fs";
+        import { mutatePendingInput } from "./src/config/sessions/session-pending-input-operations.kernel.ts";
+        import { closeOpenClawAgentDatabasesAsync, runOpenClawAgentWriteTransaction } from "./src/state/openclaw-agent-db.ts";
+        const { target, input, crash } = JSON.parse(readFileSync(0, "utf8"));
+        runOpenClawAgentWriteTransaction((database) => {
+          mutatePendingInput(input, { writeTransaction: (_label, _owner, run) => run(database), admit() {} }, () => {});
+          if (crash === "before") process.kill(process.pid, "SIGKILL");
+        }, { agentId: target.agentId, path: target.storePath }, { operationLabel: "test.legacy-output" });
+        if (crash === "after") process.kill(process.pid, "SIGKILL");
+        await closeOpenClawAgentDatabasesAsync();
+      `,
       {
-        cwd: process.cwd(),
-        env: process.env,
-        encoding: "utf8",
+        imports: ["./scripts/tsx.mjs"],
+        input: JSON.stringify({ target, input, crash }),
         timeout: 60_000,
       },
     );
-  };
   await close();
   expect(child("before")).toMatchObject({ status: null, signal: "SIGKILL" });
   expect(pendingRows("state")).toEqual([{ state: "queued" }]);

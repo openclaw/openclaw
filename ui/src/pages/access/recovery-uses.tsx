@@ -4,7 +4,6 @@ import type { AccessParams } from "./access-location.ts";
 import { personInitials } from "./people-format.ts";
 import type { Member, MemberRecoveryUse } from "./types.ts";
 
-/** Gateway-owned history remains visible even when its member or browser no longer exists. */
 export function RecoveryUses(props: {
   uses: MemberRecoveryUse[];
   members: Member[];
@@ -16,7 +15,8 @@ export function RecoveryUses(props: {
         <h3 id="ocid-access-recovery-uses">Recovery kit history</h3>
         <p class="ocid-access__hint">
           Browsers added with a member's recovery kit. These records stay after a kit is replaced or
-          a member or browser is removed. Dismissing an Inbox notice does not remove its record.
+          a member or browser is removed. Dismissing the alert in Notifications does not remove its
+          record.
         </p>
         <ul class="ocid-access__list">
           <For each={props.uses.toSorted((a, b) => b.seq - a.seq)} keyed={(use) => use.seq}>

@@ -52,6 +52,39 @@ describe("candidate model profile preparation", () => {
     expect(first.modelProfile.resolved.context.runtime).toBe("embedded");
   });
 
+  it("preserves the declared backing bytes and invalidates reuse when they change", () => {
+    const seen: Array<string | undefined> = [];
+    const policy: ProviderModelProfilePolicy = {
+      resolveModelProfileClasses: ({ catalogCanonicalModelId, classes }) => {
+        seen.push(catalogCanonicalModelId);
+        return classes;
+      },
+    };
+    const modelParams = { canonicalModelId: "" };
+    const first = prepareCandidateModelProfile({ ...selected, policy, modelParams });
+    modelParams.canonicalModelId = " backing-model ";
+    const next = prepareCandidateModelProfile({
+      ...selected,
+      policy,
+      modelParams,
+      previous: first,
+    });
+    expect(first.catalogCanonicalModelId).toBe("");
+    expect(next.catalogCanonicalModelId).toBe(" backing-model ");
+    expect(next).not.toBe(first);
+    expect(prepareCandidateModelProfile({ ...selected, policy, modelParams, previous: next })).toBe(
+      next,
+    );
+    const undeclared = prepareCandidateModelProfile({
+      ...selected,
+      policy,
+      modelParams: { canonicalModelId: 5 },
+      previous: next,
+    });
+    expect(undeclared.catalogCanonicalModelId).toBeUndefined();
+    expect(seen).toEqual(["", " backing-model ", undefined]);
+  });
+
   it("replaces a profile when the selected owner policy changes", () => {
     const first = prepareCandidateModelProfile(selected);
     const next = prepareCandidateModelProfile({

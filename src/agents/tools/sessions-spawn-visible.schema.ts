@@ -22,7 +22,7 @@ export const SESSIONS_SPAWN_SESSION_SCHEMA = {
   visible: Type.Optional(
     Type.Boolean({
       description:
-        "Persistent sidebar session only when the user requests a separate session or needs to revisit and steer it independently. Internal QA/coding/review/test workers: omit or false. Subagent runtime only; default run mode and empty attachments accepted; no thread/thinking/lightContext or attachment staging.",
+        "Persistent sidebar session only when the user requests a separate session or needs to revisit and steer it independently. Internal QA/coding/review/test workers: omit or false. Subagent runtime only; default run mode and empty attachments accepted; no thread/lightContext or attachment staging.",
     }),
   ),
   group: Type.Optional(
@@ -66,15 +66,9 @@ export function validateVisibleSpawnOptions(
   raw: Record<string, unknown>,
   runtime: "subagent" | "acp",
 ): void {
-  // A visible session starts one run; empty attachment fields request no staging.
   const requestedMode = raw.mode === "run" ? undefined : raw.mode;
   const unsupported = [
     ["runtime", runtime === "subagent" ? undefined : runtime, 'supports runtime="subagent" only'],
-    [
-      "thinking",
-      readToolStringParam(raw, "thinking"),
-      "thinking overrides are not wired to the sessions.create path",
-    ],
     [
       "thread",
       raw.thread === true ? true : undefined,
@@ -107,7 +101,6 @@ export function validateVisibleSpawnOptions(
   }
 }
 
-/** Formats the visible spawn call a model should retry with. */
 export function correctedVisibleSpawnCall(raw: Record<string, unknown>): string {
   const corrected = Object.fromEntries(
     [
@@ -117,6 +110,7 @@ export function correctedVisibleSpawnCall(raw: Record<string, unknown>): string 
       "label",
       "agentId",
       "model",
+      "thinking",
       "runTimeoutSeconds",
       "cwd",
       "expectsCompletionMessage",

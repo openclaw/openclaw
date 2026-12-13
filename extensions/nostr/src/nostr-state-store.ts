@@ -6,21 +6,15 @@ const PROFILE_STATE_VERSION = 1;
 
 type NostrBusState = {
   version: 2;
-  /** Unix timestamp (seconds) of the last processed event */
   lastProcessedAt: number | null;
-  /** Gateway startup timestamp (seconds) - events before this are old */
   gatewayStartedAt: number | null;
-  /** Retired replay-guard seed, cleared after durable ingress tombstone migration. */
   recentEventIds: string[];
 };
 
-/** Profile publish state (separate from bus state) */
 type NostrProfileState = {
   version: 1;
-  /** Unix timestamp (seconds) of last successful profile publish */
   lastPublishedAt: number | null;
   lastPublishedEventId: string | null;
-  /** Per-relay publish results from last attempt */
   lastPublishResults: Record<string, "ok" | "failed" | "timeout"> | null;
 };
 
@@ -61,11 +55,6 @@ export async function writeNostrBusState(params: {
   await openNostrBusStateStore().register(normalizeNostrStateAccountId(params.accountId), payload);
 }
 
-/**
- * Determine the `since` timestamp for subscription.
- * Returns the later of: lastProcessedAt or gatewayStartedAt (both from state),
- * falling back to `now` for fresh starts.
- */
 export function computeSinceTimestamp(
   state: NostrBusState | null,
   nowSec: number = Math.floor(Date.now() / 1000),

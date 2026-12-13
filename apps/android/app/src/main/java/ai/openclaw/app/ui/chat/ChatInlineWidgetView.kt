@@ -5,7 +5,6 @@ import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWidgetSurfaceRole
 import ai.openclaw.app.gateway.GatewayTlsParams
 import ai.openclaw.app.gateway.buildGatewayTlsConfig
-import ai.openclaw.app.gateway.normalizeGatewayTlsFingerprintInput
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.AppDropdownMenu
 import ai.openclaw.app.ui.design.ClawTheme
@@ -356,7 +355,7 @@ private class InlineWidgetWebViewClient(
   private val onFailure: () -> Unit,
   private val onRendererGone: () -> Unit,
 ) : WebViewClient() {
-  private val documentClient = buildWidgetClient(resource.tlsFingerprintSha256)
+  private val documentClient = buildWidgetClient(resource.tls)
 
   @Volatile private var allowsStaticResources = false
 
@@ -376,7 +375,7 @@ private class InlineWidgetWebViewClient(
       view.stopLoading()
     }
     allowsStaticResources = false
-    documentClient?.let(::closeWidgetClientAsync)
+    closeWidgetClientAsync(documentClient)
     if (!rendererGone) view.removeAllViews()
     view.destroy()
     return true
@@ -418,7 +417,7 @@ private class InlineWidgetWebViewClient(
         sameDocument(resource.url, request.url.toString())
     if (!allowed) return widgetErrorResponse(statusCode = 403, reason = "Blocked")
     allowsStaticResources = false
-    if (documentClient == null || (resource.tlsFingerprintSha256 != null && scheme != "https")) return widgetErrorResponse(statusCode = 502, reason = "Widget unavailable")
+    if (resource.tls != null && scheme != "https") return widgetErrorResponse(statusCode = 502, reason = "Widget unavailable")
     val response = fetchWidgetDocument(client = documentClient, url = request.url.toString())
     if (released) return widgetErrorResponse(statusCode = 403, reason = "Blocked")
     allowsStaticResources = hasWidgetResourcePolicy(response.responseHeaders?.get("Content-Security-Policy"))
@@ -450,16 +449,9 @@ private class InlineWidgetWebViewClient(
   }
 }
 
-internal fun buildWidgetClient(rawFingerprint: String?): OkHttpClient? {
+internal fun buildWidgetClient(params: GatewayTlsParams?): OkHttpClient {
   val builder = OkHttpClient.Builder()
-  if (rawFingerprint != null) {
-    val fingerprint = normalizeGatewayTlsFingerprintInput(rawFingerprint) ?: return null
-    val tls =
-      buildGatewayTlsConfig(
-        GatewayTlsParams(
-          expectedFingerprint = fingerprint,
-        ),
-      ) ?: return null
+  buildGatewayTlsConfig(params)?.let { tls ->
     builder.sslSocketFactory(tls.sslSocketFactory, tls.trustManager).hostnameVerifier(tls.hostnameVerifier)
   }
   return builder

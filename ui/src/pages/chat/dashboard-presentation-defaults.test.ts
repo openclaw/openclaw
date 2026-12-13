@@ -273,7 +273,6 @@ describe("dashboard default activation and personal layout persistence", () => {
         command: { kind: "set_chat_dock", dock: requested === "expanded" ? "hidden" : "right" },
       });
       expectPresentation(h.state.sidebarLayout, requested === "expanded");
-      // A child update can run before the parent publishes the requested route.
       h.sync();
       h.pane.routeFace = "dashboard";
       h.sync();
@@ -627,8 +626,7 @@ describe("dashboard shared default in the native Dashboard menu", () => {
     expect(h.state.chatError).toContain("Dashboard default denied");
     expect(showToast).toHaveBeenCalledWith({
       severity: "error",
-      message: t("chat.sidePanel.defaultSaveError"),
-      detail: new Error("Dashboard default denied"),
+      message: "OpenClaw couldn’t confirm the dashboard default was saved.",
       anchor: h.pane.element,
     });
     const retry = (await h.header()).querySelector<HTMLButtonElement>(defaultAction);

@@ -136,8 +136,6 @@ suite.define(() => {
       expect.soft(loading.rounded).toBe(true);
       expect.soft(loading.background).not.toBe("rgba(0, 0, 0, 0)");
       await Promise.all(pending.map((route) => route.fulfill({ status: 404, body: "Not found" })));
-      // A cached miss can replace the image frame with standalone initials.
-      // Read the named image and its painted fallback together across that replacement.
       await expect
         .poll(() =>
           avatar.evaluate((element) => {

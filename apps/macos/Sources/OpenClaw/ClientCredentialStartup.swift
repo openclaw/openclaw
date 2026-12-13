@@ -71,7 +71,12 @@ enum ClientCredentialStartup {
     struct GatewayServiceSchemaRefusal: LocalizedError {
         let message: String
 
-        var errorDescription: String? { "Could not prepare local client credentials. " + self.message }
-        var recoverySuggestion: String? { self.message }
+        var errorDescription: String? {
+            "Could not prepare local client credentials. " + self.message
+        }
+
+        var recoverySuggestion: String? {
+            self.message
+        }
     }
 }

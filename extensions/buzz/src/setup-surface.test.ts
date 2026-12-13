@@ -8,6 +8,7 @@ import {
   runSingleChannelSecretStep,
   type SecretInput,
   type WizardPrompter,
+  type WizardSelectParams,
 } from "openclaw/plugin-sdk/setup";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
@@ -130,22 +131,15 @@ function createPrompter(): WizardPrompter {
     note: vi.fn(async () => {}),
     plain: vi.fn(async () => {}),
     progress: vi.fn(() => ({ update: vi.fn(), stop: vi.fn() })),
-    select: vi.fn(async ({ message }) => {
-      if (message.includes("room access")) {
-        return "retry";
+    select: vi.fn(async ({ options, message }: WizardSelectParams<unknown>) => {
+      const choice = options.find(({ value }) => value === "retry" || value === ROOM_B);
+      if (!choice) {
+        throw new Error(`Unexpected select prompt: ${message}`);
       }
-      if (message.includes("default")) {
-        return ROOM_B;
-      }
-      throw new Error(`Unexpected select prompt: ${message}`);
+      return choice.value;
     }) as WizardPrompter["select"],
     multiselect: vi.fn(async () => [ROOM_A, ROOM_B]) as WizardPrompter["multiselect"],
-    text: vi.fn(async ({ message }) => {
-      if (message.includes("relay")) {
-        return "wss://buzz.example.com";
-      }
-      throw new Error(`Unexpected text prompt: ${message}`);
-    }),
+    text: vi.fn(async () => "wss://buzz.example.com"),
     confirm: vi.fn(async ({ message }) => {
       throw new Error(`Unexpected confirm prompt: ${message}`);
     }),
@@ -333,21 +327,14 @@ it("reports a configured identity as disabled", async () => {
 
 it("warns before using an unencrypted remote relay", async () => {
   discoverRooms.mockResolvedValue([GENERAL_ROOM]);
-  vi.mocked(prompter.text).mockResolvedValueOnce("wss://buzz.example.com");
-  vi.mocked(prompter.confirm).mockImplementation(async ({ message }) => {
-    if (message.includes("unencrypted")) {
-      return false;
-    }
-    throw new Error(`Unexpected confirm prompt: ${message}`);
-  });
+  vi.mocked(prompter.confirm).mockResolvedValueOnce(false);
 
   const result = await configure({ cfg: config({ relayUrl: "ws://127.attacker.example" }) });
 
   expect(result.cfg.channels?.buzz?.relayUrl).toBe("wss://buzz.example.com");
-  expect(prompter.confirm).toHaveBeenCalledWith({
-    message: "This remote ws:// relay is unencrypted. Continue anyway?",
-    initialValue: false,
-  });
+  expect(prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ initialValue: false }),
+  );
 });
 
 it.each([

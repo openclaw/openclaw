@@ -1,4 +1,3 @@
-// Coverage for deciding when embedded run results should trigger model fallback.
 import { describe, expect, it } from "vitest";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildKnownAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
@@ -182,8 +181,6 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   );
 
   it("does not fallback when sessions_spawn accepted a child session", () => {
-    // Accepted child sessions mean the turn made progress even if the parent did
-    // not emit a normal assistant reply.
     expect(
       classifyEmbeddedAgentRunResultForModelFallback({
         provider: "mock-openai",
@@ -252,7 +249,15 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
         "openai/gpt-5.5 ended with a provider error: You've reached your Codex subscription usage limit. Next reset in 32 minutes, Jun 20 at 3:44 PM EDT. Wait until the reset time, use another Codex account if available, or switch to another configured model/provider.",
     },
     {
-      // HTTP 500 is a server failure, not a timeout.
+      name: "keeps model memory failures eligible for a different model",
+      provider: "ollama",
+      model: "qwen3:8b",
+      rawError: "500 model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+      reason: "route_unavailable",
+      message:
+        "ollama/qwen3:8b ended with a provider error: 500 model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+    },
+    {
       name: "treats a provider 500 error payload as a fallback-eligible server_error",
       provider: "custom",
       model: "llama-3.1",
@@ -426,8 +431,6 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   });
 
   it("preserves hook block results with auth-like error payload text", () => {
-    // Hook policy blocks are intentional local decisions, not provider failures
-    // that should rotate models.
     const result = classifyEmbeddedAgentRunResultForModelFallback({
       provider: "custom",
       model: "gpt-5.5",
@@ -713,5 +716,25 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     });
 
     expect(result).toBeNull();
+  });
+
+  it("sends partial visible text from a fallback-safe incomplete turn to the next model", () => {
+    const text = "⚠️ The model wrote a tool call as text. Please try again.";
+    const result = classifyResult("custom", "relay", {
+      payloads: [{ isError: true, text }],
+      meta: {
+        durationMs: 42,
+        replayInvalid: true,
+        finalAssistantVisibleText: "Working on it",
+        terminalReply: { disposition: "visible", text },
+        error: { kind: "incomplete_turn", message: text, fallbackSafe: true },
+      },
+    });
+
+    expect(result).toMatchObject({
+      reason: "format",
+      code: "incomplete_result",
+      preserveResultOnExhaustion: true,
+    });
   });
 });

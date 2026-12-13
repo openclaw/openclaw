@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   deviceApprover,
-  formatAgo,
   memberDeviceRemovalCount,
   memberPresence,
   memberRunning,
@@ -33,7 +32,7 @@ describe("People page wording", () => {
     expect(memberPresence([device(1, NOW)], NOW)).toBe("active now");
     expect(memberPresence([device(0, NOW - 5 * 60_000)], NOW)).toBe("last seen 5 min ago");
     expect(memberPresence([device(0, null)], NOW)).toBe("not seen yet");
-    expect(formatAgo(NOW - 2 * 86_400_000, NOW)).toBe("2 days ago");
+    expect(memberPresence([device(0, NOW - 2 * 86_400_000)], NOW)).toBe("last seen 2 days ago");
   });
 
   it("uses persisted seconds after restart and the latest live activity when present", () => {

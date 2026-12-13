@@ -276,6 +276,16 @@ describe("firecrawl tools", () => {
     expect(JSON.stringify(result)).not.toContain("<s>");
   });
 
+  it("retains extracted text for saved output beyond the inline budget", async () => {
+    const body = "Page one\n".repeat(200) + "Last page";
+    mockJsonResponse({ data: scrapeData(body) });
+    const result = await providerTool("fetch").execute(
+      { url: "https://example.com/document.pdf", maxChars: 100 },
+      { sourceMaxChars: body.length },
+    );
+    expect(result).toMatchObject({ text: body, truncated: false });
+  });
+
   it.each([undefined, 1_200])(
     "bounds scrape bodies and metadata with maxCharsCap %s",
     async (maxCharsCap) => {
@@ -407,7 +417,6 @@ describe("firecrawl tools", () => {
                   entry === "text tool" ? { url, extractMode: "text", proxy: "invalid" } : input,
                 )
               ).details;
-      // The fetch-provider tool forwards proxy/cache but not the full scrape option surface.
       const defaults = entry === "fetch provider" || entry === "text tool";
       expect(response.body()).toEqual({
         url,

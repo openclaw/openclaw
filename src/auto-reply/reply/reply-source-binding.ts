@@ -30,7 +30,6 @@ type SourceWithPreparationRetry = SessionControllerInput & {
   [sourcePreparationRetry]?: ReplySourcePreparationRetry;
 };
 
-/** Gateway-owned retry policy follows its exact source without expanding public option types. */
 export function bindReplySourcePreparationRetry(
   input: SessionControllerInput,
   retry: ReplySourcePreparationRetry,
@@ -52,7 +51,6 @@ export function bindReplySourceInput<T extends object>(
   return Object.assign(carrier, { [replySource]: input });
 }
 
-/** Participants reserve their own physical source rather than inheriting the group root. */
 export function clearReplySourceInput<T extends object>(carrier: T & ReplySourceBinding): T {
   delete carrier[replySource];
   return carrier;
@@ -70,7 +68,6 @@ export function readReplySourceInput(
   return direct[replySource] ?? lifecycle?.[replySource];
 }
 
-/** Capture only an actual physical source scope, before asynchronous preparation. */
 export async function prepareReplySourceInput(
   ctx: MsgContext,
   cfg: OpenClawConfig,
@@ -95,7 +92,6 @@ export async function prepareReplySourceInput(
     config: cfg,
     fallbackAgentId: ctx.AgentId,
   });
-  // Reserve the persisted identity used by initialization, not its transport spelling.
   const sessionKey = canonicalizeMainSessionAlias({
     cfg,
     agentId,
@@ -109,9 +105,11 @@ export async function prepareReplySourceInput(
   const storePath =
     resolveExplicitSessionStorePathForScope({ agentId, sessionKey: sourceSessionKey }) ??
     resolveSessionStorePathCore(cfg.session?.store, { agentId });
-  const policy = resolveQueueSettingsCore({ cfg, channel: ctx.Provider ?? ctx.Surface });
-  // Ambient events may not preempt a user turn. Full directive
-  // resolution refines policy on this same input before queue publication.
+  const policy = resolveQueueSettingsCore({
+    cfg,
+    channel: ctx.Provider ?? ctx.Surface,
+    chatType: ctx.ChatType,
+  });
   if (ctx.InboundEventKind === "room_event") {
     policy.mode = "followup";
   }
@@ -120,11 +118,9 @@ export async function prepareReplySourceInput(
   );
   const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   if (signal?.aborted) {
-    // Dispatch owns the skipped outcome for input cancelled before admission.
     return { options: { ...prepared, abortSignal: signal }, created: false };
   }
   signal?.throwIfAborted();
-  // A fresh FIFO reservation would block the recovery input it is waiting for.
   const preparation = waitForAgentInputAdmission(agentId, { cfg, sessionKey, signal });
   if (preparation) {
     await preparation;
@@ -144,8 +140,6 @@ export async function prepareReplySourceInput(
     adapter: {
       signal,
       authority: options?.operatorAuthority,
-      // The retained person (a scheduled job's captured source, a linked channel sender) may stop
-      // this turn. Hook and session-principal turns carry no operatorAuthority at reservation.
       initiatingPersonalOperator: options?.operatorAuthority,
     },
   });
@@ -166,7 +160,6 @@ export function bindReplySourceToFollowup(
   return input;
 }
 
-/** Only a resolved native/explicit command continuation may leave its source. */
 export function retargetReplySourceForExecution(params: {
   ctx: MsgContext;
   options: InternalGetReplyOptions | undefined;
@@ -201,7 +194,6 @@ export function retargetReplySourceForExecution(params: {
   );
 }
 
-/** Non-turn/failed preparation retires only its source, never a queued or raw owner. */
 export function retireUnadoptedReplySource(input: SessionControllerInput | undefined): void {
   if (input && !input.claim && !input.custody.enqueued && !input.injection) {
     retireSessionControllerInput(input);

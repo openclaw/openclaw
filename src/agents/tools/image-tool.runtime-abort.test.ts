@@ -129,7 +129,10 @@ describe("image tool run abort", () => {
         const execution = work.track(() => runWithRequester(() => tool.execute("policy", args)));
         if (scenario === "permitted fallback") {
           await expect(execution).resolves.toMatchObject({
-            content: [{ type: "text", text: "ok" }],
+            content: [
+              { type: "text", text: "ok" },
+              { type: "text", text: "Image model: test-provider/allowed" },
+            ],
           });
           expect(spies.describeImage).toHaveBeenCalledWith(
             expect.objectContaining({ provider: "test-provider", model: "allowed" }),
@@ -238,8 +241,6 @@ describe("image tool run abort", () => {
 
     await expect(execution).rejects.toThrow();
 
-    // Only the first image is fetched; the loop exits before the rest and the
-    // paid vision provider is never called for the dead run.
     expect(loadWebMedia).toHaveBeenCalledTimes(1);
     expect(spies.describeImage).not.toHaveBeenCalled();
     expect(spies.describeImages).not.toHaveBeenCalled();

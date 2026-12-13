@@ -1,4 +1,3 @@
-// Android node required-command tests cover live capability suite gating.
 import { describe, expect, it } from "vitest";
 import {
   ANDROID_NODE_REQUIRED_NON_INTERACTIVE_COMMANDS,
