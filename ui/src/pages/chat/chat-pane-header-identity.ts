@@ -57,6 +57,7 @@ export function resolveChatPaneParentSession(
   const parent = sessions.find((row) => areUiSessionKeysEquivalent(row.key, parentKey));
   if (
     !parent ||
+    (session.movedRunId && areUiSessionKeysEquivalent(session.forkSource?.sessionKey, parentKey)) ||
     areUiSessionKeysEquivalent(parent.parentSessionKey, session.key) ||
     areUiSessionKeysEquivalent(parent.spawnedBy, session.key)
   ) {

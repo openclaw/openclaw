@@ -23,6 +23,15 @@ it("omits unresolved, self-referential and mutual parents", () => {
   expect(resolveChatPaneParentSession(original, [moved, original])).toBeNull();
 
   const prior = row({ key: "agent:main:prior", displayName: "Notes" });
+  const parent = { ...prior, key: original.key };
+  const fork = { ...moved, displayName: parent.displayName };
+  expect(resolveChatPaneParentSession(fork, [parent])?.key).toBe(parent.key);
+  const continuation = {
+    ...fork,
+    movedRunId: "workflow",
+    forkSource: { sessionKey: parent.key, sessionId: "source" },
+  };
+  expect(resolveChatPaneParentSession(continuation, [parent])).toBeNull();
   const nested = { ...original, parentSessionKey: prior.key, displayName: prior.displayName };
   expect(resolveChatPaneParentSession(moved, [nested, prior])).toBeNull();
   expect(resolveChatPaneParentSession(nested, [moved, prior])?.key).toBe(prior.key);
