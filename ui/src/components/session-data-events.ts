@@ -23,8 +23,8 @@ export type SidebarContinuation = {
   readonly pendingLineage: ReadonlySet<string>;
   scope: SessionListOptions;
   error: string | null;
-  readonly loading: boolean;
-  project(base: SessionListSnapshot["result"]): SessionListSnapshot["result"];
+  publish(): void;
+  project(base: SessionListSnapshot): SessionListSnapshot;
   loadMore(): Promise<boolean | undefined>;
   dispose(): void;
 };
@@ -134,20 +134,17 @@ export function sidebarSessionListQuery(owner: SidebarSessionQueryOwner, agentId
 
 export function publishSidebarSessionList(
   owner: SidebarSessionListOwner,
-  snapshot: SessionListSnapshot,
+  base: SessionListSnapshot,
 ): void {
-  const observed = owner.sidebarContinuation;
-  const continuation =
-    observed && (observed.scope.agentId ?? null) === snapshot.agentId ? observed : undefined;
-  const result = continuation?.project(snapshot.result) ?? snapshot.result;
-  owner.sessionsResult = result;
+  const snapshot = owner.sidebarContinuation?.project(base) ?? base;
+  owner.sessionsResult = snapshot.result;
   owner.sessionsAgentId = snapshot.agentId;
-  owner.sessionsLoading = snapshot.loading || continuation?.loading === true;
+  owner.sessionsLoading = snapshot.loading;
   owner.sessionsStartupPending = snapshot.startupPending === true;
-  if (result && snapshot.agentId) {
+  if (snapshot.result && snapshot.agentId) {
     const agentId = normalizeAgentId(snapshot.agentId);
-    if (owner.sessionResultsByAgent[agentId] !== result) {
-      owner.sessionResultsByAgent = { ...owner.sessionResultsByAgent, [agentId]: result };
+    if (owner.sessionResultsByAgent[agentId] !== snapshot.result) {
+      owner.sessionResultsByAgent = { ...owner.sessionResultsByAgent, [agentId]: snapshot.result };
     }
   }
 }

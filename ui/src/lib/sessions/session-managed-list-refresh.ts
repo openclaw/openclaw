@@ -68,7 +68,7 @@ export function getManagedSessionList(
     readRevision: 0,
     connectionEpoch: null,
     snapshot: { result: null, agentId: null, loading: false, error: null },
-    retention: null,
+    retainSnapshot: false,
     listeners: new Set(),
     coordinator: createSessionEventRefreshCoordinator({
       active: false,
@@ -554,8 +554,9 @@ export function createSessionManagedListRefresh(
 
   const refreshManaged = (
     entry: ManagedSessionList,
-    refresh: ManagedSessionListRefresh,
+    request: ManagedSessionListRefresh,
   ): Promise<void> => {
+    let refresh = request;
     const scope = host.connection.capture();
     if (!scope || (refresh.background && entry.deniedConnectionEpoch === scope.epoch)) {
       return Promise.resolve();
@@ -611,7 +612,7 @@ export function createSessionManagedListRefresh(
       refresh: ManagedSessionListRefresh,
       isCurrent: () => boolean = () => true,
     ): Promise<void> {
-      entry.retention = "snapshot";
+      entry.retainSnapshot = true;
       if (!refresh.background || entry.pending) {
         return refreshManaged(entry, refresh);
       }

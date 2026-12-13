@@ -5,6 +5,7 @@ import { isRetryableGatewayReadError } from "../lib/gateway-errors.ts";
 import { appendSessionResults } from "../lib/sessions/reconcile.ts";
 import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
 import {
+  isPrimarySessionListQuery,
   prepareSessionRefreshOptions,
   supportsWorkerKeyFilter,
 } from "../lib/sessions/session-list-query.ts";
@@ -12,7 +13,7 @@ import { MAX_SESSION_LINEAGE_DEPTH } from "./app-sidebar-child-session-data.ts";
 import type { AppSidebarOwner } from "./app-sidebar-owner.tsx";
 import { resolveSidebarSessionParentKey } from "./app-sidebar-session-parent.ts";
 import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
-import type { SidebarContinuation } from "./session-data-events.ts";
+import { publishSidebarSessionList, type SidebarContinuation } from "./session-data-events.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
@@ -123,12 +124,23 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     pendingLineage,
     scope,
     error: snapshot.error,
-    get loading() {
-      return snapshot.loading;
+    publish() {
+      const base = sessions.listSnapshot(query);
+      if (
+        base.agentId === query.agentId &&
+        (!sessions.presentation.resultCached || !isPrimarySessionListQuery(query))
+      ) {
+        publishSidebarSessionList(owner, base);
+        owner.requestSessionDataUpdate();
+      }
     },
-    project(base) {
+    project(primary) {
+      if (primary.agentId !== query.agentId) {
+        return primary;
+      }
+      const base = primary.result;
       const page = snapshot.pagination ?? snapshot.result;
-      return projection.read(
+      const result = projection.read(
         () => [base, rows, page],
         () =>
           base && page
@@ -139,6 +151,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
               }
             : base,
       );
+      return { ...primary, result, loading: primary.loading || snapshot.loading };
     },
     async loadMore() {
       const connection = sessions.captureConnectionScope();
@@ -190,7 +203,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       if (current()) {
         lookup.row = worker?.key === key && !worker.archived ? worker : null;
         rows = project();
-        owner.publishContinuation();
+        entry.publish();
       }
       return;
     }
@@ -265,7 +278,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       }
       rows = project();
     }
-    owner.publishContinuation();
+    entry.publish();
   });
   if (owner.sidebarContinuation !== entry) {
     observation.dispose();

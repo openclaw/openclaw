@@ -103,19 +103,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     return paging.pageSidebarSessions(this);
   }
 
-  publishContinuation(): void {
-    const sessions = this.context.sessions;
-    if (hasSidebarListFilter(this.inputs)) {
-      publishSidebarSessionList(
-        this,
-        sessions.listSnapshot(this.sessionListQuery(this.expandedAgentId())),
-      );
-      this.requestSessionDataUpdate();
-    } else if (sessions.presentation.agentId === this.expandedAgentId()) {
-      this.updateSessions(sessions);
-    }
-  }
-
   private retireSidebarContinuation(): void {
     this.sidebarContinuation?.dispose();
     this.sidebarContinuation = undefined;
@@ -504,9 +491,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
           : [];
       this.sessionCatalogPageDepths.clear();
     }
-    if (agentChanged) {
-      this.retireSidebarContinuation();
-    }
     if (agentChanged && !ownsCurrentCanonicalList) {
       // A replacement capability may publish its new-agent list before selection synchronizes.
       this.clearSessionCache();
@@ -617,8 +601,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const client = gateway.snapshot.client;
     const connected = gateway.snapshot.phase === "connected";
     if (connected && this.sidebarContinuation && !supportsWorkerKeyFilter(gateway.snapshot)) {
+      const continuation = this.sidebarContinuation;
       this.retireSidebarContinuation();
-      this.publishContinuation();
+      continuation.publish();
     }
     const sessionSourceChanged =
       gateway !== this.gatewaySource ||
