@@ -2,28 +2,36 @@ import Testing
 @testable import OpenClaw
 
 struct ChatActionsMenuTests {
-    @Test func `a saved chat offers every section in order`() {
+    @Test func `a saved chat offers every section in order and ends with Delete`() {
         let sections = ChatActionsMenu.sections(
             isMainChat: false,
             isSaved: true,
             hasInfoPage: true,
             hasContextUsage: true,
-            canArchive: true)
+            canArchive: true,
+            canDelete: true)
         #expect(sections == [
             [.newChat],
-            [.pin, .moveToGroup],
-            [.archive],
+            [.pin, .moveToGroup, .hiddenPullRequests],
+            [.delete],
         ])
     }
 
-    @Test func `saved chat without info page keeps archive after context usage`() {
+    @Test func `saved chat without info page keeps rename, context usage and archive before Delete`() {
         let sections = ChatActionsMenu.sections(
             isMainChat: false,
             isSaved: true,
             hasInfoPage: false,
             hasContextUsage: true,
-            canArchive: true)
-        #expect(sections == [[.newChat], [.pin, .rename, .moveToGroup], [.contextUsage], [.archive]])
+            canArchive: true,
+            canDelete: true)
+        #expect(sections == [
+            [.newChat],
+            [.pin, .rename, .moveToGroup, .hiddenPullRequests],
+            [.contextUsage],
+            [.archive],
+            [.delete],
+        ])
     }
 
     @Test func `the main chat has no New Chat, Archive or Delete`() {
@@ -32,9 +40,10 @@ struct ChatActionsMenuTests {
             isSaved: true,
             hasInfoPage: true,
             hasContextUsage: true,
-            canArchive: false)
+            canArchive: false,
+            canDelete: true)
         #expect(sections == [
-            [.pin, .rename, .moveToGroup],
+            [.pin, .rename, .moveToGroup, .hiddenPullRequests],
         ])
     }
 
@@ -44,7 +53,8 @@ struct ChatActionsMenuTests {
             isSaved: false,
             hasInfoPage: false,
             hasContextUsage: false,
-            canArchive: true)
+            canArchive: true,
+            canDelete: true)
         #expect(sections == [[.newChat]])
     }
 }
