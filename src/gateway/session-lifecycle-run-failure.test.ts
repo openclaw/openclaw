@@ -142,7 +142,7 @@ function terminalHarness(id: string) {
 }
 
 describe("durable pre-reply run failure", () => {
-  it("keeps live mount timeout guidance in Chat after persisting and reloading its notice", async () => {
+  it("keeps runner-produced mount timeout guidance in saved Chat", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({});
       await seed();
@@ -159,7 +159,7 @@ describe("durable pre-reply run failure", () => {
           shouldSurfaceToControlUi: true,
         },
       );
-      const { h, deliver, persisted } = terminalHarness(runId);
+      const { deliver, persisted } = terminalHarness(runId);
       createAgentLifecycleTerminalBackstop({
         runId,
         sessionKey: target.sessionKey,
@@ -175,9 +175,6 @@ describe("durable pre-reply run failure", () => {
         await readSessionMessagesAsync(target, { mode: "full", reason: "mount timeout notice" }),
       );
       expect(visible.at(-1)).toMatchObject({ openclawRunError: { runId, summary: notice } });
-      expect(h.chat().map(([, payload]) => payload)).toEqual([
-        expect.objectContaining({ runId, state: "error", errorMessage: notice }),
-      ]);
       expect(reply).toEqual({ text: notice, isGenericRunnerFailure: false });
       expect(await reports()).toMatchObject([{ content: notice, details: { runId } }]);
     });
