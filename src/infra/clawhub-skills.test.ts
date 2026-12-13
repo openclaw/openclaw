@@ -278,6 +278,20 @@ describe("clawhub skills", () => {
     expect(request.body()).toEqual({ event: "plugin_install", ...plugin });
   });
 
+  it("reports install telemetry only with a credential for its registry", async () => {
+    process.env.CLAWHUB_TOKEN = "test-auth-token";
+    const { fetch } = telemetryRequest();
+    const recorded = { baseUrl: "https://recorded.example", slug: "calendar" };
+
+    await reportClawHubSkillInstallTelemetry(recorded);
+    expect(fetch).not.toHaveBeenCalled();
+    await reportClawHubSkillInstallTelemetry({ slug: "calendar" });
+    await reportClawHubSkillInstallTelemetry({ ...recorded, token: "explicit-test-token" });
+    expect(
+      fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("Authorization")),
+    ).toEqual(["Bearer test-auth-token", "Bearer explicit-test-token"]);
+  });
+
   it("preserves skills-sh references in install telemetry", async () => {
     const request = telemetryRequest();
 

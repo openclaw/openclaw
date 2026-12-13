@@ -334,6 +334,35 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     expect.soft(await labels()).toEqual(categories);
   });
 
+  it("keeps the discovery section in the URL without rereading installed plugins", async () => {
+    const { page, gateway } = await setup();
+    const search = () => new URL(page.url()).search;
+    await page.goto(`${server.baseUrl}plugins?category=channels`);
+    const catalog = page.getByRole("region", { name: "Explore plugins" });
+    const pressed = (name: string) => role(catalog, "button", name).getAttribute("aria-pressed");
+    await expect.poll(() => pressed("Channels")).toBe("true");
+    await role(catalog, "link", "Matrix").waitFor();
+    expect((await gateway.getRequests("plugins.catalog.browse")).map((r) => r.params)).toEqual([
+      { intent: "all", category: "channels", pageSize: 100 },
+    ]);
+
+    await role(catalog, "link", "Matrix").click();
+    await page.getByRole("heading", { level: 1, name: "Matrix", exact: true }).waitFor();
+    await page.locator(".plugins-settings-breadcrumb__parent").click();
+    await expect.poll(search).toBe("?category=channels");
+    await expect.poll(() => pressed("Channels")).toBe("true");
+    const inventoryAfterDetail = (await gateway.getRequests("plugins.list")).length;
+
+    await role(catalog, "button", "All").click();
+    await expect.poll(search).toBe("");
+    await expect.poll(() => pressed("All")).toBe("true");
+    await page.goBack();
+    await expect.poll(search).toBe("?category=channels");
+    await expect.poll(() => pressed("Channels")).toBe("true");
+    await role(catalog, "link", "Matrix").waitFor();
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(inventoryAfterDetail);
+  });
+
   it("renders unified discovery with an unfocused search, category sections, and settings navigation", async () => {
     const context = await newContext();
     const page = await context.newPage();

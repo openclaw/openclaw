@@ -1,4 +1,4 @@
-import { elementScroll, observeElementOffset, type Virtualizer } from "@tanstack/virtual-core";
+import { observeElementOffset, type Virtualizer } from "@tanstack/virtual-core";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { isTranscriptScrollKey, isTranscriptScrollWheel } from "../chat-scroll-input.ts";
 import type { ChatScrollToEndOptions } from "../scroll.ts";
@@ -10,6 +10,7 @@ import {
   publishTranscriptScroll,
   subscribeTranscriptScroll,
   type TranscriptScrollObservation,
+  writeTranscriptScroll,
 } from "./chat-transcript-scroll-events.ts";
 import type {
   ChatTranscriptPendingScrollOffset,
@@ -158,7 +159,7 @@ export function scrollTranscriptOffset(
   host: { layout: TranscriptLayoutOwner; contentElement: HTMLElement | null },
   headerHeight: number,
   offset: number,
-  options: Parameters<typeof elementScroll>[1],
+  options: { adjustments?: number; behavior?: ScrollBehavior },
   instance: Virtualizer<HTMLDivElement, HTMLElement>,
 ): void {
   if (options.behavior === undefined && host.contentElement) {
@@ -183,11 +184,13 @@ export function scrollTranscriptOffset(
   ) {
     command.offset = offset;
   }
-  elementScroll(
-    offset,
-    shrinkingSmoothEnd ? { ...options, behavior: "smooth" } : options,
-    instance,
-  );
+  if (element) {
+    writeTranscriptScroll(
+      element,
+      offset + (options.adjustments ?? 0),
+      shrinkingSmoothEnd ? "smooth" : (options.behavior ?? "auto"),
+    );
+  }
   // TanStack omits behavior for measurement, anchor sync, and compensation retries.
   // Explicit commands carry their resolved behavior.
   state.recordProgrammaticScroll?.(before, element?.scrollTop ?? 0, options.behavior === undefined);

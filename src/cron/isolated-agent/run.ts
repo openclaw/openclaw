@@ -481,9 +481,11 @@ async function runCronIsolatedAgentTurnInTrace(
                   },
                   abortReason,
                   isAborted,
-                  immutableThinkLevel: prepared.context.thinkingSelection.immutableThinkLevel,
-                  thinkingCatalog: prepared.context.thinkingSelection.catalog,
-                  loadThinkingCatalog: prepared.context.thinkingSelection.loadThinkingCatalog,
+                  thinking: {
+                    pinnedLevel: prepared.context.thinkingSelection.immutableThinkLevel,
+                    catalog: prepared.context.thinkingSelection.catalog,
+                    loadCatalog: prepared.context.thinkingSelection.loadThinkingCatalog,
+                  },
                   executionIdentity: params.executionIdentity,
                   admissionSource: params.admissionSource,
                 });

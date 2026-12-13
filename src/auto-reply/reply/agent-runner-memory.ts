@@ -40,7 +40,7 @@ import { buildRunEntrySelection } from "./agent-runner-run-params.js";
 import {
   buildEmbeddedRunExecutionParams,
   buildModelResolveContext,
-  resolveRunThinkingForFallbackCandidate,
+  buildRunEntryThinking,
 } from "./agent-runner-utils.js";
 import {
   buildVisibleMemoryFlushFailure,
@@ -324,6 +324,10 @@ export async function runMemoryFlushIfNeeded(
             cfg: params.cfg,
           }),
       },
+      thinking: {
+        ...buildRunEntryThinking(params.followupRun.run, entry?.thinkingLevel),
+        runtimeSessionEntry: entry,
+      },
       behavior: { kind: "maintenance" },
       sessionOverride: { kind: "preserve" },
       abortSignal: deferredLifecycle.signal,
@@ -333,23 +337,11 @@ export async function runMemoryFlushIfNeeded(
         const keepPin =
           !sessionRuntimeOverride ||
           (sessionRuntimeOverride === pinnedHarnessId && sessionRuntimeOverride !== "openclaw");
-        const candidateThinking = resolveRunThinkingForFallbackCandidate({
-          sessionThinkLevel: entry?.thinkingLevel,
-          cfg: params.cfg,
-          provider,
-          modelId: model,
-          run: params.followupRun.run,
-          catalog: params.followupRun.run.thinkingCatalog,
-          agentId: params.followupRun.run.agentId,
-          sessionKey: sourcePolicySessionKey,
-          sessionEntry: entry,
-          agentRuntime: sessionRuntimeOverride,
-        });
         const runBaseParams = await buildEmbeddedRunExecutionParams({
           run: {
             ...maintenanceRun,
-            thinkLevel: candidateThinking.level,
-            thinkingExplicit: candidateThinking.thinkingExplicit,
+            thinkLevel: runOptions.plan.thinkLevel,
+            thinkingExplicit: runOptions.plan.thinkingExplicit,
           },
           sessionCtx: {},
           hasRepliedRef: undefined,

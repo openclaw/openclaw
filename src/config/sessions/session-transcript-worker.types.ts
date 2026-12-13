@@ -37,7 +37,6 @@ import type {
   ConversationRecord,
 } from "./conversation-registry.types.js";
 import type { ArchivedSessionEvictionBatch } from "./disk-budget.types.js";
-import type { SessionGoalOperationLookupResult } from "./goals-operations.types.js";
 import type {
   SessionPendingArchivesWorkerInput,
   SessionArchivePruningWorkerInput,
@@ -183,7 +182,6 @@ import type {
 } from "./session-transcript-worker-read.types.js";
 import type {
   ConversationDeliveryWorkerInput,
-  SessionGoalOperationReceiptWorkerInput,
   SessionPendingInputReceiptsWorkerInput,
 } from "./session-transcript-worker-receipts.types.js";
 import type {
@@ -333,6 +331,13 @@ export type SessionHistoryWorkerInput =
   | SessionTranscriptInventoryWorkerInput
   | SessionColdMetadataWorkerInput
   | SessionColdStorageInventoryWorkerInput
+  | {
+      kind: "session-maintenance-usage";
+      database: { agentId: string; path: string };
+      env: NodeJS.ProcessEnv;
+      storePath: string;
+      measureDisk: boolean;
+    }
   | SessionTranscriptHydrationWorkerInput
   | SessionPreparedCompactionInput
   | SessionTranscriptMaintenanceWorkerInput
@@ -362,7 +367,6 @@ export type SessionHistoryWorkerInput =
   | PendingInputOrphansWorkerInput
   | SessionPendingInputReceiptsWorkerInput
   | PendingInputSourceWorker.Input
-  | SessionGoalOperationReceiptWorkerInput
   | ConversationRowsWorkerInput
   | ConversationBindingsWorkerInput
   | ConversationDeliveryWorkerInput
@@ -486,6 +490,12 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       hotTranscripts: number;
       coldTranscripts: number;
       embeddedArchiveBytes: number;
+      detachPreview?: { eligible: number; skipped: number };
+    };
+    "session-maintenance-usage": {
+      kind: "session-maintenance-usage";
+      unarchived: number;
+      diskBytes?: number;
     };
     "sqlite-target": { target: ResolvedSqliteStoreTarget };
     "branch-summaries": { kind: "branch-summaries"; result: SessionBranchSummaryReadResult };
@@ -508,10 +518,6 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     "session-reactions": SessionReactionsWorkerResult;
     "session-membership-facts": SessionMembershipFacts;
     "session-progress-card": { kind: "session-progress-card"; card: ProgressCard | null };
-    "goal-operation-receipt": {
-      kind: "goal-operation-receipt";
-      result: SessionGoalOperationLookupResult;
-    };
     "session-pending-input-source": PendingInputSourceWorker.Value;
     "session-pending-input-history": {
       kind: "session-pending-input-history";
@@ -647,6 +653,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readColdMetadata: CancellableSessionHistoryReader<"cold-metadata">;
     readRuntimeTarget: SessionHistoryReader<"session-runtime-target", "target">;
     readColdStorageInventory: SessionHistoryReader<"cold-storage-inventory">;
+    readMaintenanceUsage: CancellableSessionHistoryReader<"session-maintenance-usage">;
     searchTranscripts: (
       params: SessionTranscriptSearchWorkerInput["params"],
       readIndexStatus: (signal: AbortSignal) => Promise<boolean>,
@@ -694,7 +701,6 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readMembershipFacts: SessionHistoryReader<"session-membership-facts">;
     readProgressCard: SessionHistoryReader<"session-progress-card", "card">;
     readConversationDelivery: SessionHistoryReader<"conversation-delivery", "record">;
-    readGoalOperationReceipt: SessionHistoryReader<"goal-operation-receipt", "result">;
     readPendingInputSource: PendingInputSourceWorker.Reader;
     readPendingInputHistory: SessionHistoryReader<"session-pending-input-history", "snapshot">;
     readPendingInputOrphans: SessionHistoryReader<"session-pending-input-orphans", "targets">;

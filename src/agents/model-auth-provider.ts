@@ -1,6 +1,7 @@
 /**
  * Ordered credential resolution for one provider request.
  */
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -40,6 +41,7 @@ import * as authConfig from "./model-auth-provider-config.js";
 import { resolveModelProviderAuthConfig } from "./model-auth-provider-route.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "./model-auth-runtime-config.js";
 import {
+  OAUTH_ACCESS_HASH,
   assertProviderAuthSupportsHttp,
   ProviderAuthError,
   resolveDirectProviderCredentialMode,
@@ -331,7 +333,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
     store: AuthProfileStore,
   ) => {
     const mode = resolved.profileType ?? credential?.type;
-    return authConfig.projectResolvedProfileAuth({
+    const auth = authConfig.projectResolvedProfileAuth({
       apiKey: resolved.apiKey,
       enabled: params.secretSentinels,
       profileId: resolvedProfileId,
@@ -341,6 +343,10 @@ async function resolveApiKeyForProviderCoreInner(input: {
       authFlow: credential?.type === "oauth" ? credential.authFlow : undefined,
       accountId: credential?.type === "oauth" ? credential.accountId : undefined,
     });
+    if (resolved.credential?.type === "oauth" && resolved.credential.access) {
+      auth[OAUTH_ACCESS_HASH] = sha256Hex(resolved.credential.access);
+    }
+    return auth;
   };
 
   if (profileId) {
@@ -490,8 +496,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
       authConfig.assertInlineProviderApiKeyUsable({ store, provider });
     }
   };
-  // An incompatible env credential restarts profile-first selection; absence continues in place.
-  const resolveEnvAuth = async (): Promise<ResolvedProviderAuth | null | "incompatible"> => {
+  const resolveEnvAuth = async (): Promise<ResolvedProviderAuth | null> => {
     const resolved = authConfig.resolveConfigAwareEnvApiKey(
       cfg,
       provider,
@@ -510,7 +515,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
       await assertInlineSourceUsable(resolved.source);
     }
     if (!modeAllowed(mode)) {
-      return "incompatible";
+      return null;
     }
     return {
       apiKey: authConfig.sentinelizeConfigSecretRefEnvApiKey({
@@ -526,9 +531,6 @@ async function resolveApiKeyForProviderCoreInner(input: {
   };
   if (params.credentialPrecedence === "env-first") {
     const auth = await resolveEnvAuth();
-    if (auth === "incompatible") {
-      return resolveApiKeyForProviderCore({ ...params, credentialPrecedence: "profile-first" });
-    }
     if (auth) {
       return auth;
     }
@@ -669,7 +671,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
   }
 
   const envAuth = await resolveEnvAuth();
-  if (envAuth && envAuth !== "incompatible") {
+  if (envAuth) {
     return envAuth;
   }
 

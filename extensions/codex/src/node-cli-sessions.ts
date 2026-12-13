@@ -123,16 +123,28 @@ export function createCodexCliSessionNodeInvokePolicies(): OpenClawPluginNodeInv
     {
       commands: [CODEX_CLI_SESSION_RESUME_COMMAND],
       dangerous: true,
-      handle: (ctx) =>
-        isRecord(ctx.params) &&
-        (ctx.params.agentId !== undefined || ctx.params.sourceHomeId !== undefined) &&
-        !ctx.node?.caps?.includes(CODEX_CLI_SESSION_SOURCE_CAPABILITY)
-          ? {
-              ok: false,
-              code: "CODEX_NODE_SOURCE_UNAVAILABLE",
-              message: CODEX_CLI_SESSION_SOURCE_UPGRADE_MESSAGE,
-            }
-          : ctx.invokeNode(),
+      handle: (ctx) => {
+        if (!ctx.client?.scopes?.includes("operator.admin")) {
+          return {
+            ok: false,
+            code: "CODEX_NODE_RESUME_ADMIN_REQUIRED",
+            message:
+              "Resuming Codex directly requires admin access (operator.admin). Continue through the Codex session catalog or an authorized /codex chat.",
+          };
+        }
+        if (
+          isRecord(ctx.params) &&
+          (ctx.params.agentId !== undefined || ctx.params.sourceHomeId !== undefined) &&
+          !ctx.node?.caps?.includes(CODEX_CLI_SESSION_SOURCE_CAPABILITY)
+        ) {
+          return {
+            ok: false,
+            code: "CODEX_NODE_SOURCE_UNAVAILABLE",
+            message: CODEX_CLI_SESSION_SOURCE_UPGRADE_MESSAGE,
+          };
+        }
+        return ctx.invokeNode();
+      },
     },
   ];
 }

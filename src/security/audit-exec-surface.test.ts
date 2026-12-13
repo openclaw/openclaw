@@ -151,6 +151,44 @@ describe("security audit exec surface findings", () => {
     );
   });
 
+  it.each([
+    ["global legacy policy", { tools: { exec: { security: "full", ask: "off" } } }, true],
+    [
+      "agent legacy override",
+      {
+        tools: { exec: { mode: "ask" } },
+        agents: { entries: { worker: { tools: { exec: { security: "full", ask: "off" } } } } },
+      },
+      true,
+    ],
+    ["partial legacy policy", { tools: { exec: { ask: "off" } } }, true],
+    [
+      "modern policy with an unrelated legacy agent",
+      {
+        tools: { exec: { mode: "full" } },
+        agents: {
+          entries: {
+            main: {},
+            restricted: { tools: { exec: { security: "deny", ask: "off" } } },
+          },
+        },
+      },
+      false,
+    ],
+  ] as const)("gives actionable full-trust remediation for %s", async (_name, cfg, legacy) => {
+    const finding = requireFinding(
+      await collectSecurityAuditFindings(cfg),
+      "tools.exec.security_full_configured",
+      { severity: "warn" },
+    );
+    expect(finding.remediation).toContain('tools.exec.mode="ask" or "allowlist"');
+    if (legacy) {
+      expect(finding.remediation).toMatch(/openclaw doctor --fix.*migrate.*then/i);
+    } else {
+      expect(finding.remediation).not.toContain("doctor --fix");
+    }
+  });
+
   it.each([undefined, { mode: "non-main" }] as const)(
     "reports host exec with disabled approvals (sandbox=%j)",
     async (sandbox) => {
@@ -447,6 +485,20 @@ describe("security audit exec surface findings", () => {
     expect(report.suppressedFindings).toEqual([dangerousDetail(gmailFlag)]);
     expect(report.findings).toContainEqual(
       dangerousDetail("tools.exec.applyPatch.workspaceOnly=false"),
+    );
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({ checkId: "security.audit.suppressions.active" }),
+    );
+  });
+
+  it("does not report configured suppressions as a dangerous flag", async () => {
+    const report = await auditConfig({
+      agents: { entries: { main: {} } },
+      security: { audit: { suppressions: [{ checkId: "plugins.code_safety" }] } },
+    });
+
+    expect(report.findings).not.toContainEqual(
+      expect.objectContaining({ checkId: "config.insecure_or_dangerous_flags" }),
     );
     expect(report.findings).toContainEqual(
       expect.objectContaining({ checkId: "security.audit.suppressions.active" }),

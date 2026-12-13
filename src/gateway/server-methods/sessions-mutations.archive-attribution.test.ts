@@ -97,6 +97,7 @@ async function invokePatchSession(
 ) {
   const responses: Parameters<RespondFn>[] = [];
   await sessionMutationHandlers[method]?.({
+    req: { type: "req", id: method, method, params },
     params,
     client: requestClient,
     context: {

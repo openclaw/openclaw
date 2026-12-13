@@ -1,6 +1,7 @@
 // Plugin runtime types describe activated plugin capabilities exposed to core execution.
 // Owner schema module import keeps the ProtocolSchemas registry out of the
 // public plugin-sdk dts graph (check-plugin-sdk-exports guards this).
+import type { MentionPluginPage } from "../../../packages/gateway-protocol/src/schema/human-mentions.js";
 import type { NodePluginToolDescriptor } from "../../../packages/gateway-protocol/src/schema/nodes.js";
 import type { AgentWaitResult } from "../../agents/run-wait.types.js";
 import type { SessionPendingInputReceipt } from "../../config/sessions/session-history-read.types.js";
@@ -256,6 +257,13 @@ export type PluginRuntime = PluginRuntimeCore & {
      * caller may write, without a model run. The caller is named as the Inbox sender.
      */
     appendAgentMessage: (params: RuntimeAgentMessage) => Promise<RuntimeAgentMessageResult>;
+    notifyPage: (params: {
+      sessionKey: string;
+      agentId?: string;
+      profileId: string;
+      page: Omit<MentionPluginPage, "pluginId">;
+      idempotencyKey: string;
+    }) => Promise<RuntimeAgentMessageResult>;
     /** Keyed fact invalidations; callers own unsubscribe. Broad store changes are excluded. */
     subscribeSessionChanges: (
       listener: (event: { agentId: string; sessionKey: string; factsInvalidated?: string }) => void,

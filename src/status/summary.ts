@@ -316,6 +316,7 @@ export async function prepareStatusSummary(
     includeSensitive?: boolean;
     includeChannelSummary?: boolean;
     includeCliProjection?: boolean;
+    includeSessionMaintenanceWarnings?: boolean;
     config?: OpenClawConfig;
     sourceConfig?: OpenClawConfig;
     hostDesktopStatus?: import("../gateway/desktop/host-source.js").HostDesktopStatus;
@@ -466,7 +467,7 @@ export async function prepareStatusSummary(
       ),
   ] as const);
   // Join independent snapshots before publication revalidates surviving agents.
-  const [sessionDetails, hostDesktopStatus, secretEgressProxy] =
+  const [sessionDetails, hostDesktopStatus, secretEgressProxy, sessionMaintenanceWarnings] =
     await settleCurrentReadPreparations([
       includeSensitive
         ? prepareSessionStatusDetails(cfg, Date.now(), sessionStores.candidates)
@@ -476,6 +477,12 @@ export async function prepareStatusSummary(
           .then(({ inspectHostDesktop }) => inspectHostDesktop({ config: cfg.desktop?.host }))
           .then(({ status }) => status),
       Promise.resolve().then(getSecretEgressCertificateStatus),
+      cfg.session?.maintenance?.mode === "warn" &&
+      (options.includeCliProjection || options.includeSessionMaintenanceWarnings)
+        ? import("../config/sessions/session-maintenance-warnings.js").then(
+            ({ readSessionMaintenanceWarnings }) => readSessionMaintenanceWarnings(cfg),
+          )
+        : undefined,
     ] as const);
   const databaseStores = options.includeCliProjection
     ? (
@@ -528,6 +535,7 @@ export async function prepareStatusSummary(
         sessionStores: publishedStores,
         summary: {
           runtimeVersion: resolveRuntimeServiceVersion(process.env),
+          ...(sessionMaintenanceWarnings ? { sessionMaintenanceWarnings } : {}),
           ...(databaseStores
             ? {
                 databaseStores: includeSensitive

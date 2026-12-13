@@ -896,6 +896,7 @@
   --github-mark: var(--github-item-icon);
 
   inset-inline-start: 0.4em;
+  top: calc(0.08em + (1lh - 1em) / 2);
 }
 
 /* GitHub Octicons issue-opened-16 and git-pull-request-16 (MIT). */

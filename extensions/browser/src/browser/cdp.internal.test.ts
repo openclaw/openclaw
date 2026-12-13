@@ -44,10 +44,12 @@ it.each<[CaptureOptions, Record<string, unknown>, boolean]>([
   const { wsUrl, messages } = await startMockWsServer({
     "Page.bringToFront": cdpError("unsupported"),
     "Page.captureScreenshot": cdpResult({ data: Buffer.from("image").toString("base64") }),
+    "Runtime.evaluate": runtimeValueResult([1920, 1080]),
   });
-  expect(await captureScreenshot({ wsUrl, ...options, timeoutMs: 12_345 })).toEqual(
-    Buffer.from("image"),
-  );
+  expect(await captureScreenshot({ wsUrl, ...options, timeoutMs: 12_345 })).toEqual({
+    buffer: Buffer.from("image"),
+    ...(options.fullPage ? {} : { viewport: { width: 1920, height: 1080 } }),
+  });
   expect(socket).toHaveBeenCalledWith(wsUrl, expect.any(Function), {
     commandTimeoutMs: 12_345,
     lookup: undefined,
@@ -57,13 +59,17 @@ it.each<[CaptureOptions, Record<string, unknown>, boolean]>([
   expect(messages.map(({ method }) => method)).toEqual([
     "Page.enable",
     ...(activates ? ["Page.bringToFront"] : []),
+    ...(options.fullPage ? [] : ["Runtime.evaluate"]),
     "Page.captureScreenshot",
   ]);
   expect(messages.at(-1)?.params).toEqual(params);
 });
 
 it("rejects a capture with no image data", async () => {
-  const server = await startMockWsServer({ "Page.captureScreenshot": cdpResult() });
+  const server = await startMockWsServer({
+    "Page.captureScreenshot": cdpResult(),
+    "Runtime.evaluate": runtimeValueResult(null),
+  });
   await expect(captureScreenshot({ wsUrl: server.wsUrl })).rejects.toThrow(
     "Screenshot failed: missing data",
   );

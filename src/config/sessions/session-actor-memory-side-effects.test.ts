@@ -10,6 +10,7 @@ import {
   loadSqliteTrajectoryRuntimeEvents,
   loadSqliteTrajectoryRuntimeEventRowsSync,
 } from "../../trajectory/runtime-store.sqlite.js";
+import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import type { TrajectoryEvent } from "../../trajectory/types.js";
 import { appendTranscriptMessage, upsertSessionEntryCore } from "./session-accessor.js";
 import { createSessionActorMemoryConversations } from "./session-actor-memory-conversation-contract.js";
@@ -24,6 +25,7 @@ import { failSessionActorMemoryPublication } from "./session-actor-memory-public
 import { mutateSessionActorMemorySideEffects } from "./session-actor-memory-side-effects.js";
 import { createSessionActorMemoryState } from "./session-actor-memory-state.js";
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
+import { runWithSessionActorStorage } from "./session-actor-storage-binding.js";
 import type {
   SessionActorStorageOutcome,
   SessionActorStorageWrites,
@@ -157,7 +159,7 @@ function trajectory(sessionId: string, text: string, seq: number): TrajectoryEve
     traceId: "trace",
     source: "runtime",
     type: "test",
-    ts: "2026-10-11T00:00:00.000Z",
+    ts: new Date().toISOString(),
     seq,
     sessionId,
     runId: `run-${seq}`,
@@ -358,15 +360,23 @@ describe("memory session side-data consumers", () => {
         maxEventCount: 0,
       }),
     ).toEqual([{ event: newer, seq: 1 }]);
-    const retained = trajectory(second.scope.sessionId, "new", 2);
-    await second.mutate("session.trajectory.append", {
-      sessionId: second.scope.sessionId,
-      events: [{ runId: retained.runId, ts: retained.ts, line: JSON.stringify(retained) }],
-      maxRuntimeBytes: 1000,
-      maxGlobalRuntimeBytes: 1,
+    const cfg = { session: { maintenance: { trajectoryMaxBytes: 1 } } };
+    await runWithSessionActorStorage(second.binding, async () => {
+      const recorder = await createTrajectoryRuntimeRecorder({
+        cfg,
+        env,
+        sessionId: second.scope.sessionId,
+        sessionKey: second.scope.sessionKey,
+        sessionTarget: second.scope,
+      });
+      assert(recorder, "Expected memory trajectory recorder");
+      recorder.recordEvent("current");
+      await recorder.flush();
     });
     expect(await loadSqliteTrajectoryRuntimeEvents(first.scope)).toEqual([]);
-    expect(await loadSqliteTrajectoryRuntimeEvents(second.scope)).toHaveLength(1);
+    expect(await loadSqliteTrajectoryRuntimeEvents(second.scope)).toMatchObject([
+      { type: "current" },
+    ]);
     const oversized = trajectory(first.scope.sessionId, "x".repeat(2000), 3);
     sink.write(oversized, JSON.stringify(oversized));
     await sink.flush();
