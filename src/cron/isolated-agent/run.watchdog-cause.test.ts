@@ -64,10 +64,23 @@ describe("runCronIsolatedAgentTurn watchdog cause", () => {
       });
       const signal = new AbortController().signal;
       const result = await runCron({ ...makeIsolatedAgentParamsFixture(), abortSignal: signal });
+      const expectedDiagnostic =
+        'Command lane "cron-nested" task timed out: owner deadline reached after 1000ms';
       expect(signal.aborted).toBe(false);
       expect(result).toMatchObject({
         status: "error",
+        ...(userStop ? {} : { error: "cron: job execution timed out" }),
         errorClassification: userStop ? { kind: "aborted" } : { kind: "reason", reason: "timeout" },
+        diagnostics: {
+          summary: expectedDiagnostic,
+          entries: [
+            expect.objectContaining({
+              source: "cron-setup",
+              severity: "error",
+              message: expectedDiagnostic,
+            }),
+          ],
+        },
       });
       expect(
         resolveTransientCronRetryDecision({ ...result, error: result.error, consecutiveErrors: 1 })
