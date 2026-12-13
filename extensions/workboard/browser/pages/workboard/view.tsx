@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { t } from "../../i18n/index.ts";
@@ -8,6 +8,7 @@ import { createElementRefs } from "../../lib/element-refs.ts";
 import {
   cardsWithPendingDrops,
   matchesWorkboardArchiveFilter,
+  workboardCardSessionKey,
 } from "../../lib/workboard/card-state.ts";
 import {
   groupWorkboardCardsByStatus,
@@ -16,6 +17,7 @@ import {
 import { loadWorkboard } from "../../lib/workboard/loading.ts";
 import { dispatchWorkboard } from "../../lib/workboard/mutations.ts";
 import { workboardHasActiveWrites } from "../../lib/workboard/runtime.ts";
+import { isReservedSessionKey } from "../../lib/workboard/session-links.ts";
 import {
   WORKBOARD_PRIORITIES,
   type WorkboardCard,
@@ -137,7 +139,11 @@ function WorkboardColumns(props: {
 }
 
 export function WorkboardView(
-  props: WorkboardProps & { onRefresh: () => void; onFocusTarget?: (element: HTMLElement) => void },
+  props: WorkboardProps & {
+    onRefresh: () => void;
+    onFocusTarget?: (element: HTMLElement) => void;
+    onSessionTiles?: (scope: string | null | undefined) => void;
+  },
 ) {
   let filterTrigger: HTMLButtonElement | undefined;
   let filterClose: HTMLButtonElement | undefined;
@@ -320,6 +326,7 @@ export function WorkboardView(
       unfilteredCards,
       activeBoardFilter,
       filtered,
+      cardsIgnoringAttention: () => cardsForFilters("attention"),
       cardsKnown,
       statusCards: () => (cardsKnown ? cardsForFilters("status") : null),
       selectedCards,
@@ -341,6 +348,27 @@ export function WorkboardView(
         Boolean(current.bulkDialog) ||
         Boolean(getVisibleDetailCard(current)),
     };
+  });
+  const tileScope = createMemo(() => {
+    if (!props.onSessionTiles || !props.presented || !props.connected) {
+      return undefined;
+    }
+    const current = view();
+    const tiles = state().attentionFilter.has("stale")
+      ? current.cardsIgnoringAttention()
+      : current.filtered;
+    const linked = tiles.some((card) => {
+      const key = workboardCardSessionKey(card);
+      return key && !isReservedSessionKey(key);
+    });
+    return linked ? (props.scopeAgentId ?? null) : undefined;
+  });
+  createEffect(tileScope, (scope) => {
+    if (scope !== undefined) {
+      props.onSessionTiles?.(scope);
+      return () => props.onSessionTiles?.(undefined);
+    }
+    return undefined;
   });
   const clearFilters = (button: HTMLButtonElement, focusTarget?: HTMLButtonElement) => {
     if (button.ownerDocument.activeElement === button) {

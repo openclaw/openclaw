@@ -471,7 +471,17 @@ export function createSessionManagedListRefresh(
   };
   const resumePrimary = () => {
     const next = queuedPrimary;
-    if (!next || primaryRead || (next.requiresRoster && !primary.demanded())) {
+    if (next?.requiresRoster && !primary.demanded()) {
+      next.completions = next.completions.filter((waiter) => {
+        if (!waiter.requiresRoster) {
+          return true;
+        }
+        waiter.complete(null);
+        return false;
+      });
+      return;
+    }
+    if (!next || primaryRead) {
       return;
     }
     if (next.intent !== "explicit" && !next.foreground) {
@@ -508,7 +518,14 @@ export function createSessionManagedListRefresh(
           bootstrap,
           requiresRoster,
           completions: completion
-            ? [{ options, reconcile: intent === "reconcile", complete: completion.resolve }]
+            ? [
+                {
+                  options,
+                  requiresRoster,
+                  reconcile: intent === "reconcile",
+                  complete: completion.resolve,
+                },
+              ]
             : [],
         },
         host.snapshot(),

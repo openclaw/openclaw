@@ -116,6 +116,51 @@ describe("session selection hydration", () => {
     expect(h.sessions.listSnapshot(scope).result?.sessions).toEqual([archived]);
     expect(h.sessions.state.result).toBeNull();
   });
+  it("recovers observed archive membership when the drawer closes before reconnect admission", async () => {
+    const coordinator = createConnectionBootstrapCoordinator();
+    const archived = row("agent:main:archived", 1, { archived: true });
+    const active = row("agent:main:active");
+    const reads: unknown[] = [];
+    const request = listRequest((params) => {
+      reads.push(params?.archived);
+      return sessionsResult(params?.archived ? [archived] : [active], reads.length);
+    });
+    const h = createSubscriptionHydrationHarness(request, "main", {
+      connectionBootstrap: coordinator,
+      initialRosterVisible: false,
+    });
+    onTestFinished(() => h.sessions.dispose());
+    onTestFinished(() => coordinator.reset());
+    onTestFinished(
+      h.gateway.subscribe(({ client, phase }) =>
+        coordinator.synchronize({ client, connected: phase === "connected" }),
+      ),
+    );
+    const scope = { agentId: "main", archivedFilter: "archived" } as const;
+    onTestFinished(h.sessions.subscribeList(scope, () => {}));
+    h.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual([true]);
+
+    h.disconnect();
+    h.sessions.setNavigationRosterVisible(true);
+    coordinator.setForegroundRoute("agent:main:main");
+    h.connect();
+    h.sessions.setNavigationRosterVisible(false);
+    coordinator.setForegroundPane(
+      {},
+      { sessionKey: "agent:main:main", client: h.client, ready: true },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual([true, true]);
+    expect(h.sessions.listSnapshot(scope).result).toMatchObject({ ts: 2, sessions: [archived] });
+    expect(h.sessions.state.result).toBeNull();
+
+    h.sessions.setNavigationRosterVisible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual([true, true, undefined]);
+    expectRoster(h.sessions, "main", sessionsResult([active]));
+  });
   it("parks hidden roster reads without retiring an in-flight window or an explicit consumer", async () => {
     const pending = createDeferred<SessionsListResult>();
     const agents: string[] = [];

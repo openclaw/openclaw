@@ -2,7 +2,7 @@
 import { render } from "@solidjs/web";
 import type { ControlUiView } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { createSignal, Match, onSettled, Show, Switch } from "solid-js";
+import { createSignal, Match, Show, Switch } from "solid-js";
 import { workboardReadAccess, type WorkboardReadAccess } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { AgentPicker } from "../../components/host-components.tsx";
@@ -89,6 +89,8 @@ export function createWorkboardPage(
       pageError?: string;
       boards: typeof state.boards;
       boardDraft: BoardDraft | null;
+      directoryError: string | null;
+      scopeChoices: ReturnType<typeof workboardScopeSessionChoices>;
       revision: number;
     };
     const [presentation, setPresentation] = createSignal<PagePresentation>();
@@ -138,6 +140,18 @@ export function createWorkboardPage(
     const arrivalsError = notice("background", "error");
     const actionResult = notice("action", "info");
     const boardSaveError = notice("action", "error");
+    let tileScope: string | null | undefined;
+    let directoryScope: string | null | undefined;
+    let directory: ReturnType<typeof host.sessions.observe> | undefined;
+    let directoryRows: readonly GatewaySessionRow[] | undefined;
+    let directoryError: string | null = null;
+    const releaseDirectory = () => {
+      directory?.dispose();
+      directory = undefined;
+      directoryScope = undefined;
+      directoryRows = undefined;
+      directoryError = null;
+    };
     let roster: readonly GatewaySessionRow[] | undefined;
     let sessions = indexWorkboardSessions([]);
     const publishPresentation = () => {
@@ -228,7 +242,12 @@ export function createWorkboardPage(
       return load;
     };
     const synchronizeConnection = () => {
-      const nextAccess = workboardReadAccess(host.connection);
+      const connection = host.connection;
+      if (!connection.canRead && directory) {
+        releaseDirectory();
+        sessionResolver.sync(undefined, false);
+      }
+      const nextAccess = workboardReadAccess(connection);
       if (access === nextAccess) {
         return;
       }
@@ -256,6 +275,8 @@ export function createWorkboardPage(
       const scope = host.agents.scopeId;
       if (observedScope !== scope) {
         if (observedScope !== undefined) {
+          releaseDirectory();
+          sessionResolver.sync(undefined, false);
           pendingLinkedCard = undefined;
         }
         observedScope = scope;
@@ -274,7 +295,8 @@ export function createWorkboardPage(
         boardId === WORKBOARD_ALL_BOARDS_FILTER
           ? null
           : state.boards.find((board) => board.id === boardId);
-      sessionsBoard.sync(selectedBoard, connected && context.presented);
+      const cannotRead = !host.connection.canRead;
+      sessionsBoard.sync(cannotRead ? undefined : selectedBoard, connected && context.presented);
       if (connected && context.presented) {
         refreshActive = true;
         const linkedCard = context.props.cardId || undefined;
@@ -339,21 +361,61 @@ export function createWorkboardPage(
         isDisposed: () => disposed,
         publish: publishPresentation,
       });
+      const showsCards = selectedBoard?.kind !== "sessions";
+      const unavailableTarget =
+        cannotRead || (selectedBoard === undefined && workboard.boardsReady)
+          ? "board"
+          : selectedBoard !== undefined && lastLinkedCard && linkedCardUnavailable
+            ? "card"
+            : undefined;
+      const cardDraft = !unavailableTarget && showsCards && state.draftOpen;
+      const sessionDraft =
+        cardDraft || (unavailableTarget !== "board" && boardDraft?.kind === "sessions");
+      const keepDraftWindow = context.presented && sessionDraft && directoryScope === scope;
       const focusedCard = state.draftOpen
         ? state.cards.find((card) => card.id === state.editingCardId)
         : getVisibleDetailCard(state);
-      sessionResolver.sync(
-        focusedCard ? workboardCardSessionKey(focusedCard) : undefined,
-        connected && context.presented,
-      );
+      if (connected || !keepDraftWindow || !cardDraft) {
+        sessionResolver.sync(
+          focusedCard ? workboardCardSessionKey(focusedCard) : undefined,
+          connected && context.presented,
+        );
+      }
       const sessionResolution = sessionResolver.resolution;
+      const hostRows =
+        connected && context.presented && (showsCards || sessionDraft)
+          ? host.sessions.rows
+          : undefined;
+      const nextScope =
+        keepDraftWindow ||
+        (hostRows &&
+          (sessionDraft ||
+            (!unavailableTarget && !hostRows.length && showsCards && tileScope === scope)))
+          ? scope
+          : undefined;
+      if (nextScope !== directoryScope) {
+        releaseDirectory();
+        directoryScope = nextScope;
+        if (nextScope !== undefined) {
+          directory = host.sessions.observe(
+            { agentId: nextScope ?? undefined, limit: 100, includeDerivedTitles: true },
+            ({ result, error }) => {
+              directoryRows = result?.sessions;
+              directoryError = error;
+              publishPresentation();
+            },
+          );
+        }
+      }
       const sessionError =
         sessionResolution && sessionResolution.status !== "resolved"
           ? sessionResolution.error
           : undefined;
-      const pageError = [metadataError, sessionError].filter(Boolean).join("\n") || undefined;
+      const pageError =
+        [metadataError, boardDraft?.kind === "sessions" ? null : directoryError, sessionError]
+          .filter(Boolean)
+          .join("\n") || undefined;
       const cardsKnown = state.loaded || state.cards.length > 0;
-      const showsCards = selectedBoard?.kind !== "sessions";
       const readError = runtime.loadError ?? state.lastRefreshError ?? undefined;
       const initialError = showsCards && !cardsKnown ? readError : undefined;
       if (context.presented && showsCards) {
@@ -380,7 +442,7 @@ export function createWorkboardPage(
         );
       }
       const nextRoster =
-        connected && selectedBoard?.kind !== "sessions" ? host.sessions.rows : undefined;
+        connected && showsCards ? (hostRows?.length ? hostRows : directoryRows) : undefined;
       if (nextRoster !== roster) {
         roster = nextRoster;
         sessions = indexWorkboardSessions(roster ?? []);
@@ -404,6 +466,7 @@ export function createWorkboardPage(
         agentsList,
         defaultAgentId,
         sessions,
+        draftSessions: cardDraft && nextRoster !== directoryRows ? directoryRows : undefined,
         sessionResolution,
         scopeAgentId: scope,
         onClearAgentScope: () => host.agents.setScope(null),
@@ -426,23 +489,26 @@ export function createWorkboardPage(
         state.agentFilter,
       );
       reconcileSelectionScope(workboardProps);
-      const cannotRead = host.connection.connected && !connected;
       setPresentation({
         workboardProps,
         selectedBoard: cannotRead ? undefined : selectedBoard,
         boardAutomation: selectedBoard?.automationJobId
           ? automations.get(selectedBoard.automationJobId)?.state
           : undefined,
-        unavailableTarget:
-          cannotRead || (selectedBoard === undefined && workboard.boardsReady)
-            ? "board"
-            : selectedBoard !== undefined && lastLinkedCard && linkedCardUnavailable
-              ? "card"
-              : undefined,
+        unavailableTarget,
         pageError,
         cannotRead,
         boards: state.boards,
         boardDraft,
+        directoryError,
+        scopeChoices:
+          boardDraft?.kind === "sessions" && directoryScope !== undefined
+            ? workboardScopeSessionChoices(
+                sessionsBoard.snapshot?.sessions,
+                hostRows ?? [],
+                directoryRows ?? [],
+              )
+            : [],
         revision: ++revision,
       });
     };
@@ -580,6 +646,10 @@ export function createWorkboardPage(
                     heading={<PageHeading />}
                     scopeControl={() => <ScopeControl />}
                     onFocusTarget={onFocusTarget}
+                    onSessionTiles={(agentId) => {
+                      tileScope = agentId;
+                      publishPresentation();
+                    }}
                   />
                 }
               >
@@ -612,90 +682,66 @@ export function createWorkboardPage(
               </Switch>
               {}
               <Show when={current().unavailableTarget !== "board" && current().boardDraft} keyed>
-                {(draft) => {
-                  const [rows, setRows] = createSignal(() => host.sessions.rows);
-                  onSettled(() => {
-                    if (draft.kind !== "sessions") {
-                      return undefined;
+                {(draft) => (
+                  <BoardModal
+                    draft={draft}
+                    automation={
+                      current().selectedBoard?.id === draft.id
+                        ? current().boardAutomation
+                        : undefined
                     }
-                    const directory = host.sessions.observe(
-                      { includeDerivedTitles: true },
-                      ({ result, error }) => {
-                        if (result) {
-                          setRows(result.sessions);
-                        }
-                        if (error) {
-                          boardSaveError(error);
-                        }
-                      },
-                    );
-                    return () => directory.dispose();
-                  });
-                  return (
-                    <BoardModal
-                      draft={draft}
-                      automation={
-                        current().selectedBoard?.id === draft.id
-                          ? current().boardAutomation
-                          : undefined
+                    revision={current().revision}
+                    pageError={
+                      current().selectedBoard?.kind === "sessions" ? current().pageError : undefined
+                    }
+                    directoryError={current().directoryError}
+                    onSaveError={boardSaveError}
+                    client={liveClient()}
+                    sessions={current().scopeChoices}
+                    canWrite={canWrite()}
+                    onChange={publishPresentation}
+                    onCancel={() => {
+                      boardSaveError();
+                      boardDraft = null;
+                      publishPresentation();
+                    }}
+                    onSaved={(board) => {
+                      if (disposed) {
+                        return;
                       }
-                      revision={current().revision}
-                      pageError={
-                        current().selectedBoard?.kind === "sessions"
-                          ? current().pageError
-                          : undefined
+                      const creating = boardDraft?.create;
+                      const savedNavigation = navigationGeneration;
+                      boardDraft = null;
+                      if (creating) {
+                        invalidateWorkboardLoads(workboard);
+                        registerBoardNavigation(board);
+                        host.ui.pinNavigation(`board-${board.id}`);
                       }
-                      onSaveError={boardSaveError}
-                      client={liveClient()}
-                      sessions={
-                        (current().revision,
-                        workboardScopeSessionChoices(sessionsBoard.snapshot?.sessions, rows()))
-                      }
-                      canWrite={canWrite()}
-                      onChange={publishPresentation}
-                      onCancel={() => {
-                        boardSaveError();
-                        boardDraft = null;
-                        publishPresentation();
-                      }}
-                      onSaved={(board) => {
-                        if (disposed) {
+                      void refreshWorkboard({
+                        host: workboard,
+                        client: host,
+                        source: "manual",
+                      }).then(() => {
+                        if (
+                          disposed ||
+                          !context.presented ||
+                          savedNavigation !== navigationGeneration
+                        ) {
                           return;
                         }
-                        const creating = boardDraft?.create;
-                        const savedNavigation = navigationGeneration;
-                        boardDraft = null;
                         if (creating) {
-                          invalidateWorkboardLoads(workboard);
-                          registerBoardNavigation(board);
-                          host.ui.pinNavigation(`board-${board.id}`);
+                          navigateBoard(board.id);
+                        } else if (
+                          state.boards.find((candidate) => candidate.id === state.boardFilter)
+                            ?.kind === "sessions"
+                        ) {
+                          void sessionsBoard.read();
                         }
-                        void refreshWorkboard({
-                          host: workboard,
-                          client: host,
-                          source: "manual",
-                        }).then(() => {
-                          if (
-                            disposed ||
-                            !context.presented ||
-                            savedNavigation !== navigationGeneration
-                          ) {
-                            return;
-                          }
-                          if (creating) {
-                            navigateBoard(board.id);
-                          } else if (
-                            state.boards.find((candidate) => candidate.id === state.boardFilter)
-                              ?.kind === "sessions"
-                          ) {
-                            void sessionsBoard.read();
-                          }
-                        });
-                        publishPresentation();
-                      }}
-                    />
-                  );
-                }}
+                      });
+                      publishPresentation();
+                    }}
+                  />
+                )}
               </Show>
             </>
           )}
@@ -759,6 +805,14 @@ export function createWorkboardPage(
         const changedBoard =
           context.props.boardId !== next.props.boardId ||
           context.props.boardFilter !== next.props.boardFilter;
+        if (
+          changedBoard ||
+          !next.presented ||
+          (!connected && context.props.cardId !== next.props.cardId)
+        ) {
+          releaseDirectory();
+          sessionResolver.sync(undefined, false);
+        }
         if (changedBoard) {
           pendingLinkedCard = undefined;
           lastLinkedCard = undefined;
@@ -787,6 +841,7 @@ export function createWorkboardPage(
         unsubscribeState();
         unsubscribeEvents();
         unsubscribeCron();
+        releaseDirectory();
         sessionsBoard.dispose();
         sessionResolver.dispose();
         stopVisibility();

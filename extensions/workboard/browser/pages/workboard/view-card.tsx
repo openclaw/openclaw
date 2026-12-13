@@ -46,9 +46,7 @@ export function WorkboardCardView(input: {
   const dependencies = createMemo(() =>
     getWorkboardDependencyState(input.card, state().cards, !state().nextCursor),
   );
-  const lifecycle = createMemo(() =>
-    getWorkboardLifecycle(input.card, input.workboard.sessions, input.workboard.sessionResolution),
-  );
+  const lifecycle = createMemo(() => getWorkboardLifecycle(input.card, input.workboard.sessions));
   const now = createMemo(() => {
     void input.workboard.revision;
     return Date.now();

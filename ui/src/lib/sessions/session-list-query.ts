@@ -453,6 +453,7 @@ export type QueuedSessionRefresh = {
   errorOwner: { options: SessionRefreshOptions; isCurrent?: () => boolean };
   completions: Array<{
     options: SessionRefreshOptions;
+    requiresRoster?: boolean;
     reconcile: boolean;
     complete: (refresh: Promise<SessionRefreshAttempt | null> | null) => void;
   }>;

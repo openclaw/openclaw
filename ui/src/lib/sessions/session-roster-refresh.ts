@@ -357,9 +357,7 @@ export function createSessionRosterRefresh(
     }
     if (before !== demanded()) {
       eventRefreshCoordinator.setActive(pageActive && demanded());
-      if (active) {
-        requests.resumePrimary();
-      }
+      requests.resumePrimary();
     }
   };
 
