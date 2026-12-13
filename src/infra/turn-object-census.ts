@@ -84,11 +84,11 @@ function createTurnObjectCensus() {
     if (--registration.live === 0) {
       registrations.delete(token);
     }
-    const { scope, row } = registration;
+    const { scope, row: counts } = registration;
     registration.finalized++;
-    row.finalized++;
+    counts.finalized++;
     if (scope.expired) {
-      row.liveSettled--;
+      counts.liveSettled--;
     }
     if (--scope.live === 0 && scope.settledAt !== undefined) {
       pendingAge.delete(scope);
