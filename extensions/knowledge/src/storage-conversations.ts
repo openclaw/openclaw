@@ -247,7 +247,7 @@ export class StorageConversations extends StorageIngestion {
               { items: input.lessons, attribution },
               withdrawn,
             );
-        const excerpts = plan.flatMap((item, n) => {
+        const pendingExcerpts = plan.flatMap((item, n) => {
           const id = publicationRequestId(
             canonical(["conversation-excerpt", requestId, intent, n]),
           );
@@ -259,7 +259,7 @@ export class StorageConversations extends StorageIngestion {
         });
         return {
           checkpoint: conversationCheckpoint(data, withdrawn),
-          excerpts,
+          excerpts: pendingExcerpts,
           fingerprint: data.ontology?.fingerprint,
         };
       });

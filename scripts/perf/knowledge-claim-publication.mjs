@@ -427,7 +427,11 @@ async function measure() {
     }
     assert(claims.every((r) => r.valid && r.metadata.evidence?.length));
     const git = (...args) =>
-      execFileSync("git", args, { cwd: config.root, encoding: "utf8" }).trim();
+      execFileSync("git", args, {
+        cwd: config.root,
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      }).trim();
     const tree = git("rev-parse", "HEAD^{tree}");
     assert.equal(git("diff", "--name-only", "HEAD", "--", "private"), "");
     const committed = new Set(
