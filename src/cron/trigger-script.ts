@@ -27,6 +27,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   resolveEmbeddedAttemptToolConstructionPlan,
 } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { scheduledKnowledgeScribeBindings } from "../agents/knowledge-scribe-scope.js";
 import { runAgentCleanupStep } from "../agents/run-cleanup-timeout.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../agents/runtime-plugins.js";
 import { resolveSandboxContext } from "../agents/sandbox/context.js";
@@ -144,6 +145,7 @@ type PrepareTriggerRuntime = (params: {
   jobId: string;
   agentId?: string;
   toolsAllow?: ToolGrant;
+  toolBindings?: ReturnType<typeof scheduledKnowledgeScribeBindings>;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   callerOrigin?: CronScheduledToolCallerOrigin;
   execTarget?: CronToolsAllowExecTarget;
@@ -297,6 +299,7 @@ async function prepareTriggerRuntime(
               messageActionTurnCapability,
               requireExplicitMessageTarget: authority?.pluginExecutionAuthority ? true : undefined,
               abortSignal: signal,
+              toolBindings: params.toolBindings,
               prepareHostFileMutation: assertSource?.prepareSessionSourceStorageEffect,
               exec: { config, allowBackground: false },
               sandbox,
@@ -342,6 +345,7 @@ async function prepareTriggerRuntime(
           workspaceDir: effectiveWorkspace,
           agentDir,
           toolsAllow: params.toolsAllow,
+          scribeReaders: params.toolBindings?.scribeReaders,
           capabilityProfile: await resolveCapabilityProfile(admitted, authority),
           reservedToolNames,
           hookContext: { ...context, runId, trigger: "cron" },
@@ -385,6 +389,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     const agentId = resolveTriggerAgentId(request.runtimeConfig, request.agentId);
     const toolsAllowKey = JSON.stringify([
       request.toolsAllow ?? null,
+      request.toolBindings ?? null,
       request.scheduledToolPolicy ?? null,
       request.callerOrigin ?? null,
       request.execTarget ?? null,
@@ -513,6 +518,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         jobId: job.id,
         agentId: job.agentId,
         toolsAllow: toolsAllow ?? (activation ? ["*"] : undefined),
+        toolBindings: scheduledKnowledgeScribeBindings(job),
         scheduledToolPolicy: activation
           ? activation.scheduledToolPolicy
           : resolveCronScheduledToolPolicy({
