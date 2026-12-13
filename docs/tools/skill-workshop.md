@@ -174,8 +174,9 @@ cleanup also diets one oversized learned skill per agent:
    no rules.
 3. **Check.** OpenClaw copies the moved sections verbatim, re-pointing their
    relative links, and requires every link and heading anchor to resolve, every
-   new reference to be linked from `SKILL.md`, `SKILL.md` to shrink by at least
-   20%, and every file to pass normal Workshop validation. Skills that use
+   new reference to be linked from `SKILL.md`, every reference that was
+   reachable from it to stay reachable, `SKILL.md` to shrink by at least 20%,
+   and every file to pass normal Workshop validation. Skills that use
    titled or reference-style Markdown links are not split.
 4. **Review.** A separate model call compares the original `SKILL.md` with the
    rewrite rule by rule. It reports rules that were dropped or weakened, rules
