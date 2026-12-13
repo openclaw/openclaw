@@ -7,7 +7,8 @@ import type { TranscriptAttachmentEntry } from "./chat-sidebar-content-types.ts"
 
 const retries = vi.hoisted(() => [] as string[]);
 
-vi.mock("./chat-message-image-action.tsx", () => ({
+vi.mock("./chat-message-image-action.tsx", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./chat-message-image-action.tsx")>()),
   MessageImageAction: (props: {
     image: { url: string };
     render: (action: () => { onRetry: () => void }) => unknown;
