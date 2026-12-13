@@ -87,6 +87,7 @@ it("runs a stored command only while its original OCID device stays admitted", a
 
       await cron.run(once.id, "force");
       expect(fs.readFileSync(ran, "utf8")).toBe("x");
+      expect(cron.getJob(once.id)?.enabled).toBe(false);
       expect(cron.getJob(once.id)?.state).toMatchObject({
         lastRunStatus: "error",
         lastError: expect.stringContaining("operator authority"),
