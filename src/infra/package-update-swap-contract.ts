@@ -16,12 +16,9 @@ export type PackageActivationOptions = {
   onWarning?: (message: string) => void;
 };
 
-/** The orchestrator owns schema safety and service verification before confirming or restoring. */
 export type PackageUpdateTransaction = {
   backupRoot: string;
-  /** Capture root outside journal retirement; cleared when snapshots must be retained. */
   databaseBackupRoot?: string;
-  /** Drops server-side captures; retirement calls it before removing the snapshot root. */
   discardDatabaseCaptures?: () => Promise<void>;
   assertRollbackSafe?: () => Promise<void>;
   rollback: (
@@ -35,8 +32,6 @@ export type PackageUpdateTransaction = {
   ) => Promise<UpdateStepResult | void>;
 };
 
-// Service suspension and cancellation belong to the caller. Carry their exact
-// cause through package failure handling without reclassifying service safety.
 export class PackageUpdateActivationError extends Error {
   constructor(cause: unknown) {
     super("Package activation preparation failed", { cause });
@@ -50,9 +45,7 @@ export type StagedPackageInstall = {
   installTarget: ResolvedGlobalInstallTarget;
   native?: NativePackageStage;
   activationCustody?: boolean;
-  /** Set when the stage is a release behind the package link of this prefix. */
   release?: PackageReleaseTarget;
-  /** Why this update could not use the release layout; reported by the swap that replaces it. */
   releaseUnavailable?: string;
 };
 
@@ -70,7 +63,6 @@ export type StagedPackageSwapParams = {
   activation?: PackageActivationOptions;
   localOverrides?: { reapply: boolean; env?: NodeJS.ProcessEnv };
   onLocalOverrides?: (result: LocalPackageOverridesResult) => void;
-  /** Records the switch before the link changes. */
   onPackageRelease?: (release: PackageReleaseRecord) => void | Promise<void>;
 };
 

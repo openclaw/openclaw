@@ -55,7 +55,6 @@ export async function writeGeneratedHtmlProvenance(
     ) {
       return receipt.facts.result;
     }
-    // Unknown outcomes retain their original error and are never replayed.
     throw error;
   }
 }

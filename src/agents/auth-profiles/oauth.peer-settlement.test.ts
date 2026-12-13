@@ -103,7 +103,6 @@ describe("OAuth refresh peer settlement", () => {
   });
 
   it("retains a peer claim when its committed fence reply is lost", async () => {
-    // OAuth fixtures reset the module registry before loading the auth runtime.
     const [workerPublications, { SqliteWorkerError }] = await Promise.all([
       import("../../state/openclaw-agent-worker-store.js"),
       import("../../infra/sqlite-worker-contract.js"),
@@ -245,7 +244,6 @@ describe("OAuth refresh peer settlement", () => {
       refresh: "independent-refresh",
       accountId: "acct-b",
     });
-    // Create the historical copy first; a save after the shared owner exists is inherited.
     saveAuthProfileStore(original, peerAgentDir);
     saveAuthProfileStore(original, fx.mainDir);
     saveAuthProfileStore(replacement, otherAgentDir);

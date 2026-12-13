@@ -14,7 +14,6 @@ import { assertOpenClawStateLeaseWorkerOwnedInTransaction } from "./openclaw-sta
 
 const log = createSubsystemLogger("state/agent-deletion");
 
-/** Keep lease grants separate from the agent command's commit and publication grants. */
 function withLeaseAdmission<T>(
   guard: AgentDeletionWorkerGuard,
   run: (inLeaseAdmission: <Value>(operation: () => Value) => Value) => T,
@@ -39,7 +38,6 @@ function withLeaseAdmission<T>(
   }
 }
 
-/** The executing agent worker holds agent -> shared locks through the actual agent COMMIT. */
 export function withAgentDeletionWorkerCleanup<T>(
   guard: AgentDeletionWorkerGuard,
   target: {
@@ -114,8 +112,6 @@ export function withAgentDeletionWorkerCleanup<T>(
                     "commit",
                   ),
                 );
-                // The lease grant yields to the host; keep source and physical authority live
-                // until the original agent transaction actually commits.
                 assertSourceCurrent();
                 assertLease(database);
                 commit();
@@ -134,9 +130,7 @@ export function withAgentDeletionWorkerCleanup<T>(
               agentId: guard.predicate.agentId,
               error,
             });
-          } catch {
-            // A diagnostic cannot roll back durable agent rows or companion bindings.
-          }
+          } catch {}
         }
       },
     },

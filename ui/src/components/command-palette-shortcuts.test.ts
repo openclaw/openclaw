@@ -80,7 +80,6 @@ describe("CommandPalette platform shortcuts", () => {
       expect(start.disabled).toBe(true);
       expect(start.hidden).toBe(false);
       expect(start.getAttribute("aria-label")).toBe("Start new session in background");
-      // A label on the send button would break the composer's round arrow.
       expect(start.textContent?.trim()).toBe("");
       const editQuery = chord(other);
       input.dispatchEvent(editQuery);

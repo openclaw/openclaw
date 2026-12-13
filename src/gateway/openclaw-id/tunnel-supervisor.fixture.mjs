@@ -1,5 +1,3 @@
-// Fake tunnel child for supervisor tests. FAKE_TUNNEL_MODE selects its behavior;
-// FAKE_TUNNEL_MARKER (a directory) records one file per start so tests can count restarts.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -11,7 +9,6 @@ process.on("disconnect", () => process.exit(0));
 if (mode === "unavailable") {
   process.exit(78);
 }
-// The binding "appears" once the test creates FAKE_TUNNEL_AVAILABLE.
 if (mode === "unavailable-until" && !fs.existsSync(process.env.FAKE_TUNNEL_AVAILABLE ?? "")) {
   process.exit(78);
 }

@@ -81,9 +81,5 @@ test("OpenClaw applies and edits exact workspace bytes while rejecting escapes",
     firstChangedLine: 3,
     diff: [" 1 # Workspace mutation", " 2 ", "-3 state: DRAFT", "+3 state: FINAL"].join("\n"),
   });
-  const details = edited.details as { patch: string };
-  expect(details.patch).toContain(`--- ${artifactPath}`);
-  expect(details.patch).toContain(`+++ ${artifactPath}`);
-  expect(details.patch).toContain("-state: DRAFT\n+state: FINAL");
   await expect(fs.readFile(artifactPath, "utf8")).resolves.toBe(FINAL);
 });

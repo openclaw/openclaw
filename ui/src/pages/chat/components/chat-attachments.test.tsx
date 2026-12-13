@@ -76,8 +76,6 @@ it("admits same-name image payloads with independent identities", () => {
   expect(attachments.map(payloads.getChatAttachmentDataUrl)).toEqual(sources);
 });
 
-// jsdom omits Blob.arrayBuffer; retain real File identity while supplying the
-// browser byte-reading contract from this fixture's own bytes.
 function resizePngFixture(bytes?: Uint8Array<ArrayBuffer>): File {
   const data =
     bytes ??
@@ -238,7 +236,7 @@ describe("chat attachment read failures", () => {
   });
 
   async function expectFileToast(
-    message = "File too large.",
+    message = "Over the size limit.",
     description: string | null = "Try a smaller file.",
   ) {
     await toastHost.updateComplete;
@@ -392,7 +390,7 @@ describe("chat attachment read failures", () => {
         );
       }
       expect(container.querySelector(".chat-attachment-failures")).toBeNull();
-      await expectFileToast("Could not attach file.", "Try again.");
+      await expectFileToast("Couldn’t attach this file.", "Try adding it again.");
     },
   );
 
@@ -491,7 +489,7 @@ describe("chat attachment read failures", () => {
       });
       await toastHost.updateComplete;
       await expectFileToast(
-        name === "empty.png" ? "OpenClaw can’t attach empty files." : "File too large.",
+        name === "empty.png" ? "OpenClaw can’t attach empty files." : "Over the size limit.",
         name === "empty.png" ? null : "Try a smaller file.",
       );
       if (accepted) {
@@ -591,7 +589,6 @@ describe("chat attachment read failures", () => {
         header.setUint32(16, 10_000);
         header.setUint32(20, 10_000);
       } else if (failure === "animation") {
-        // Advertise APNG before IDAT; header admission must refuse before decode.
         const control = new Uint8Array(20);
         const chunk = new DataView(control.buffer);
         chunk.setUint32(0, 8);

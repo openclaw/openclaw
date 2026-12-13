@@ -69,8 +69,6 @@ export class RealtimeTalkPcmInputPump {
     this.sink.gain.value = 0;
     this.processor.onaudioprocess = (event) => onSamples(event.inputBuffer.getChannelData(0));
     this.source.connect(this.processor);
-    // Keep the processor in the rendered graph without turning capture into a
-    // local microphone monitor that can feed speakers back into barge-in.
     this.processor.connect(this.sink);
     this.sink.connect(context.destination);
   }
@@ -116,21 +114,17 @@ export class RealtimeTalkMediaStreamMeter {
       analyser.smoothingTimeConstant = 0;
       source.connect(analyser);
       this.releaseVisibility = listen(document, "visibilitychange", () => {
-        // Shared contexts also capture audio. Only the decorative context may pause.
         const meterContext = this.context;
         if (this.ownsContext && meterContext) {
           void (document.hidden ? meterContext.suspend() : meterContext.resume()).catch(() => {});
         }
         this.updateSampling();
       });
-      // Session setup can finish after the user switches away from its tab.
       if (document.hidden && this.ownsContext) {
         void context.suspend().catch(() => {});
       }
       this.updateSampling();
     } catch {
-      // Metering is feedback only; capture must still work if Web Audio analysis
-      // is unavailable in an otherwise functional WebRTC browser.
       this.stop();
     }
   }
@@ -164,12 +158,10 @@ export class RealtimeTalkMediaStreamMeter {
       globalThis.clearInterval(this.timer);
       this.timer = null;
     }
-    // Metering is decorative. Capture and playback continue while the tab is hidden.
     if (!this.analyser || document.hidden) {
       return;
     }
     this.timer = globalThis.setInterval(() => this.publishCurrentLevel(), 100);
-    // A level callback can synchronously stop the transport; own its timer first.
     this.publishCurrentLevel();
   }
 
@@ -209,7 +201,6 @@ const REALTIME_TALK_PCM_OUTPUT_MAX_SOURCES = 4_096;
 
 type RealtimeTalkPcmOutputQueuePlayResult = "queued" | "ignored" | "overflow";
 
-// Owns Web Audio sources and their completion callbacks; stop retires sources before ending them.
 export class RealtimeTalkPcmOutputQueue {
   private context: AudioContext | null = null;
   private sampleRateHz = 0;
@@ -265,8 +256,6 @@ export class RealtimeTalkPcmOutputQueue {
         samples[i] = view.getInt16(i * 2, true) / 0x8000;
       }
     } catch {
-      // Malformed base64 in a relayed frame must not throw back into the
-      // realtime event path; drop it like any other ignorable frame.
       return "ignored";
     }
     if (samples.length === 0) {
@@ -294,8 +283,6 @@ export class RealtimeTalkPcmOutputQueue {
   }
 
   stop(): void {
-    // Release ownership first so synchronous or late `ended` events from stopped
-    // sources cannot affect audio queued by a replacement playback turn.
     const sources = [...this.sources];
     this.sourceListeners?.abort();
     this.sourceListeners = null;

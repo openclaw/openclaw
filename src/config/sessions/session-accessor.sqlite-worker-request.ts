@@ -46,14 +46,12 @@ import {
   type SqliteMutationWorkerTransport,
 } from "./session-accessor.sqlite-worker-transport.js";
 
-/** The database owner closed this request; caller cancellation and completion stay distinct. */
 export class SqliteMutationWorkerRetiredError extends Error {
   constructor() {
     super("SQLite mutation Worker request was revoked");
   }
 }
 
-/** Register before the first await and drain through the parent's retained claim release. */
 export function withSqliteMutationWorkerLifetime<T>(
   options: { agentId: string; path: string; env?: NodeJS.ProcessEnv },
   run: (request: {
@@ -151,14 +149,12 @@ export type SqliteMutationWorkerMessage<Result> =
       validation?: OpenClawAgentDatabaseValidation;
     };
 
-/** Transport settlement is separate from the caller's refused authority. */
 export class SqliteMutationWorkerSettledRefusal extends Error {
   constructor(cause: Error) {
     super(cause.message, { cause });
   }
 }
 
-/** Share request authority, not connection lifetime: cold mutations join exit; sweeps join each result. */
 export function runSqliteMutationWorkerRequest<Result>(params: {
   transport: SqliteMutationWorkerTransport;
   operationId: number;
@@ -172,11 +168,9 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
   onCommitRequest?: () => void;
   nativeStopped?: Promise<void>;
   withWriteAdmission: SqliteWorkerWriteAdmission<Result>;
-  /** Capture a delivered result before releasing the writer and its fallible companions. Must not throw. */
   onResultReceived?: (result: Result) => void;
   validationOwner?: SqliteMutationWorkerValidationOwner;
   validationPath?: string;
-  /** Opening proof remains revocable and is adopted only against the worker's native identity. */
   readOpeningValidation?: () => OpenClawAgentDatabaseValidation | undefined;
   dispatch?: () => void;
   getFailure?: () => Error | undefined;
@@ -225,16 +219,12 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
     try {
       validationOwner.claim.assertCurrent();
     } catch {
-      // Retirement after settlement cannot revive proof or reject an acknowledged result.
       return;
     }
     receiveValidation?.(validationOwner.claim.identity, validation);
   };
   const worker = transport.channel;
   return new Promise((resolve, reject) => {
-    // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun Worker fix ships.
-    // TODO(bun): Rely on the Worker's native async resource once Bun ships
-    // https://github.com/oven-sh/bun/pull/42593.
     const runInOperationContext = AsyncLocalStorage.snapshot();
     const settlement = createDeferredCore<SqliteWorkerOperationSettlement>();
     const retained = { settled: settlement.promise, nativeStopped: params.nativeStopped };
@@ -267,7 +257,6 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
     };
     const error = (failure: unknown) =>
       runInOperationContext(() => {
-        // Parent authority failures take precedence over the Worker's generic unwind error.
         transportError ??= toStringifiedError(failure);
       });
     const messageError = (failure: unknown) =>
@@ -325,7 +314,6 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
           finish();
         }
       });
-    // Worker events inherit its first caller; each request must retain its own authority context.
     const receiveInOperationContext = (message: SqliteMutationWorkerMessage<Result>) => {
       if (message.operationId !== operationId) {
         return;
@@ -334,7 +322,6 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
         try {
           params.onCommitRequest?.();
         } catch (failure) {
-          // The rejected shared gate makes the Worker roll back and unwind.
           workerError ??= toStringifiedError(failure);
         }
       } else if (message.type === "admission-request") {
@@ -458,8 +445,6 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
                   if (transport.kind === "pooled") {
                     recordWorkerMessage("admission", "to_worker");
                   }
-                  // Refusal holds the FIFO until exit. The owner publishes successful results
-                  // before returning this writer section; preliminary admissions release separately.
                   await requested.released.promise;
                   if (metadata?.failure) {
                     throw toErrorObject(metadata.failure, "SQLite worker admission failed");
@@ -531,7 +516,6 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
     try {
       params.dispatch?.();
     } catch (failure) {
-      // Uncertain dispatch is terminal; never replay on a successor Worker.
       fail(failure);
     }
   });

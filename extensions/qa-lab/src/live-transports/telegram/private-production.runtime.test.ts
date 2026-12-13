@@ -125,7 +125,6 @@ it("publishes complete private handoffs before accepting native UI acknowledgeme
     return handle;
   });
 
-  // Expose Node's direct writeFile open/write boundary to the same real-FS observer.
   const realWriteFile = fsp.writeFile.bind(fsp);
   vi.spyOn(fsp, "writeFile").mockImplementation(async (file, data, options) => {
     if (file !== requestPath || typeof file !== "string") {
@@ -153,7 +152,6 @@ it("publishes complete private handoffs before accepting native UI acknowledgeme
     } catch (error) {
       observationErrors.push(error);
     }
-    // Settle the real producer even if the captured handoff is invalid; assert after cleanup.
     writeJson(path.join(proofRoot, `${requestToken}.ack.json`), {
       schemaVersion: 1,
       token: requestToken,

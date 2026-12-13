@@ -3,6 +3,7 @@ import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
+import { resolveShutdownReserveMs } from "../infra/gateway-shutdown-budget.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasGatewayContextOwner } from "../plugins/runtime/gateway-request-scope.js";
 import { getProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
@@ -19,7 +20,6 @@ const shutdownLog = createSubsystemLogger("gateway/shutdown");
 
 export type GatewayRunShutdownParams = {
   resolveGatewayContext: GatewayContextResolver;
-  /** Snapshot live owners once, before cancellation changes their running state. */
   persistRunningSessionsForRestart?: (
     signal: AbortSignal,
     collectNotice: (notice: RestartResumeNotice) => void,
@@ -28,16 +28,30 @@ export type GatewayRunShutdownParams = {
   cancelReceivedWork?: (reason?: Error) => void;
 };
 
-/** A committed shutdown records running sessions, then aborts instead of waiting for models. */
 export async function prepareGatewayRunShutdown(
   params: GatewayRunShutdownParams & {
     warnings: string[];
   },
 ) {
+  const effects = captureGatewaySessionWorkAdmissionInterruption(params.resolveGatewayContext);
+  const inspectDetails = () => ({ effects: effects.describePending() });
+  const prepared = await measureGatewayCloseStep(
+    "restart.close.session-abort",
+    () => settleGatewayRunShutdown(params, effects),
+    undefined,
+    inspectDetails,
+  );
+  return { ...prepared, inspectDetails };
+}
+
+async function settleGatewayRunShutdown(
+  params: GatewayRunShutdownParams & { warnings: string[] },
+  effects: ReturnType<typeof captureGatewaySessionWorkAdmissionInterruption>,
+) {
   const sources = listRpcSourceEntries().filter(([, entry]) =>
     hasGatewayContextOwner(entry.input, params.resolveGatewayContext),
   );
-  const capture = captureSessionControllerStop({
+  const owners = {
     inputs: [...sessionControllerMailboxes()].flatMap((mailbox) =>
       mailbox.entries.filter((input) =>
         hasGatewayContextOwner(input, params.resolveGatewayContext),
@@ -46,15 +60,14 @@ export async function prepareGatewayRunShutdown(
     operations: [...activeSessionOperations()].filter((operation) =>
       hasGatewayContextOwner(operation, params.resolveGatewayContext),
     ),
-  });
-  const effects = captureGatewaySessionWorkAdmissionInterruption(params.resolveGatewayContext);
+  };
   const persistence = new AbortController();
   const notices: RestartResumeNotice[] = [];
-  // Leave time for abort finalizers and resource retirement within the owner's deadline.
   const budget = getProcessCleanupBudget();
   const remainingCleanupMs = () =>
-    budget ? Math.min(10_000, Math.max(0, budget.deadline - performance.now())) : 1_000;
-  const persistenceMs = remainingCleanupMs();
+    budget ? Math.max(0, budget.deadline - performance.now()) : 1_000;
+  const remainingMs = remainingCleanupMs();
+  const persistenceMs = budget ? remainingMs - resolveShutdownReserveMs(remainingMs) : remainingMs;
   let failure: { error: unknown } | undefined;
   try {
     await raceWithTimeout(
@@ -80,8 +93,6 @@ export async function prepareGatewayRunShutdown(
     failure = { error };
   }
   if (notices.length > 0) {
-    // Only committed markers reach here. A slow channel must not delay turn cancellation
-    // past the cleanup budget or turn a successful save into a persistence failure.
     const controller = new AbortController();
     try {
       const outcomes = await raceWithTimeout(
@@ -97,11 +108,11 @@ export async function prepareGatewayRunShutdown(
       controller.abort();
     }
   }
-  // Start child retirement, then signal every captured owner before joining any of them.
   const subagents = measureGatewayCloseStep("restart.close.subagent-settlement", async () =>
     params.terminateRunningSubagentsForShutdown?.(),
   );
   void subagents.catch(() => {});
+  const capture = captureSessionControllerStop(owners);
   stopSession({
     capture,
     source: "restart",
@@ -110,7 +121,6 @@ export async function prepareGatewayRunShutdown(
       recordGatewayShutdownWarning(params.warnings, "session-abort");
       return "continue";
     },
-    // A restart notice is not a final reply. Cancellation still runs normal finalizers.
     cancelInput: (_input, cancel) => cancel(),
     cancelOperation: (operation, cancel) =>
       operation.lifecycleGeneration !== undefined &&
@@ -122,7 +132,7 @@ export async function prepareGatewayRunShutdown(
   const reason = createAgentRunRestartAbortError();
   params.cancelReceivedWork?.(reason);
   const interrupted = effects.interrupt(reason);
-  const subagentMs = remainingCleanupMs();
+  const subagentMs = Math.min(10_000, remainingCleanupMs());
   try {
     await raceWithTimeout(
       () => subagents,
@@ -136,7 +146,6 @@ export async function prepareGatewayRunShutdown(
     shutdownLog.warn(`Subagent settlement failed: ${String(error)}`);
     failure ??= { error };
   }
-  // Raw model/tool ownership is resource cleanup, not permission to wait forever.
   const terminalPersistence = sources.flatMap(([, source]) =>
     source.adapter.projectSessionTerminalPersistence
       ? [source.adapter.projectSessionTerminalPersistence]

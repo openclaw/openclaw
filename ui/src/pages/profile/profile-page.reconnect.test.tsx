@@ -52,7 +52,6 @@ it("admits the canonical model-account profile, then Refresh updates its label a
   const accounts = page.querySelector("openclaw-model-accounts");
   expect(request).toHaveBeenCalledWith("users.listModelAccounts", { profileId: profile.id });
   const account = accounts?.querySelector(".profile-auth-account-picker");
-  // The sign-in panel names the person an added account would belong to.
   accounts?.querySelector<HTMLButtonElement>(".profile-auth-add-account")?.click();
   await waitForSolid(() => expect(accounts?.textContent).toContain("Ada"));
 

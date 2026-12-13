@@ -349,7 +349,6 @@ it.each(metadataMutationCases)(
         `);
     }
     const run = () => {
-      // Raw fixture connections leave this physical file unadmitted until the writer opens it.
       {
         using external = new DatabaseSync(options.path);
         const before = readSchemaMarkers(external);

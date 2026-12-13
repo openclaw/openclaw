@@ -42,6 +42,7 @@ import {
 import {
   getOpenClawStateRuntimeSchema,
   getOpenClawStatePredecessorSchema,
+  withLegacySessionInbox,
   withLegacyWorkshopActivity,
 } from "../../src/state/openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../src/state/openclaw-state-schema.js";
@@ -65,7 +66,9 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
   }
   // An already-loaded updater can read replacement catalog assets after a build swap.
-  const beforeWorkshopActivity = withLegacyWorkshopActivity(getOpenClawStatePredecessorSchema(42));
+  const beforeSessionInbox = withLegacySessionInbox(getOpenClawStatePredecessorSchema(42));
+  add("state-before-session-inbox", "state", beforeSessionInbox);
+  const beforeWorkshopActivity = withLegacyWorkshopActivity(beforeSessionInbox);
   add("state-before-workshop-activity", "state", beforeWorkshopActivity);
   const beforeWorkerLoss = getOpenClawStatePredecessorSchema(41);
   const beforeApprovalProfile = withLegacyApprovalProfile(beforeWorkerLoss);
@@ -156,6 +159,7 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
         }),
       );
       for (const [era, schema] of [
+        ["before-session-inbox", beforeSessionInbox],
         ["before-workshop-activity", beforeWorkshopActivity],
         ["before-v42", beforeWorkerLoss],
         ["before-v41", beforeApprovalProfile],

@@ -81,14 +81,12 @@ type TuiGoalCommandOptions = {
   command: string;
 };
 
-/** Event envelope delivered from Gateway or the embedded backend into the TUI. */
 export type TuiEvent = {
   event: string;
   payload?: unknown;
   seq?: number;
 };
 
-/** Session-list payload rendered by session pickers and status surfaces. */
 export type TuiSessionList = {
   ts: number;
   path: string;
@@ -152,7 +150,6 @@ export type TuiModelCatalogScope = {
   sessionKey?: string;
 };
 
-/** Minimal backend interface shared by Gateway and embedded local TUI modes. */
 export type TuiBackend = {
   connection: {
     url: string;
@@ -169,17 +166,11 @@ export type TuiBackend = {
   cancelPendingRequests?: (scope: TuiRequestScope) => void;
   subscribeSessionEvents?: () => Promise<unknown>;
   sendChat: (opts: ChatSendOptions) => Promise<TuiChatSendResult>;
-  /** runId optional: omit for session-scoped abort (queued turns then active). */
   abortChat: (opts: {
     sessionKey: string;
     agentId?: string;
     runId?: string;
   }) => Promise<{ ok: boolean; aborted: boolean; runIds?: string[] }>;
-  /**
-   * Whole-session Stop (`/stop`): also ends earlier turns' subagents and side runs. A caller
-   * who may not manage the session gets the turn-scoped Stop with `turnOnly`. Absent when the
-   * backend has no session-wide Stop.
-   */
   abortSession?: (opts: {
     sessionKey: string;
     agentId?: string;

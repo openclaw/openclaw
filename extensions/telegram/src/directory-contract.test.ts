@@ -1,4 +1,3 @@
-// Telegram tests cover directory contract plugin behavior.
 import { expectDirectoryIds } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { withEnvAsync } from "openclaw/plugin-sdk/test-env";

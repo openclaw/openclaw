@@ -732,7 +732,6 @@ describe("doctor repair sequencing", () => {
 
       expect(deferrals()).toHaveLength(1);
       expect(result.warningNotes).toContain(DEFERRED_UPDATE_MODEL_RETIREMENT_WARNING);
-      // Deciding to wait must not apply the repair it is waiting for.
       expect(result.state.candidate).toStrictEqual(modelConfig());
       expect(result.state.pendingChanges).toBe(false);
     });

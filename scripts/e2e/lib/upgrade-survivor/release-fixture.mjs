@@ -122,18 +122,18 @@ patch(
 );
 patch(
   "src/infra/database-engine/agent-port-descriptor.ts",
-  `, ${previous.agentSchema - 1}].includes(`,
-  `, ${previous.agentSchema - 1}, ${previous.agentSchema}].includes(`,
+  `, ${previous.agentSchema - 1},\n      ].includes(`,
+  `, ${previous.agentSchema - 1}, ${previous.agentSchema},\n      ].includes(`,
 );
 patch(
   "src/state/openclaw-agent-db-session-migrations.ts",
-  "    migrateSessionArchiveUndoMarker(db);\n  }\n}",
-  `    migrateSessionArchiveUndoMarker(db);
-  }
-  if (crossesVersion(${agentSchema})) {
+  "}\n\nfunction migrateSessionArchiveUndoMarker(",
+  `  if (crossesVersion(${agentSchema})) {
     db.exec("CREATE TABLE IF NOT EXISTS fixture_agent_addition (id INTEGER PRIMARY KEY) STRICT");
   }
-}`,
+}
+
+function migrateSessionArchiveUndoMarker(`,
 );
 // State preparation has committed; the candidate has not opened its listener.
 patch(

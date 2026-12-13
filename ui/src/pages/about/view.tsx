@@ -24,7 +24,6 @@ import "../../styles/settings.css";
 
 registerAboutEnglish();
 
-/** Identity facts rendered for one running artifact. Missing facts are omitted. */
 type AboutBuild = {
   version: string | null;
   commit: string | null;
@@ -41,7 +40,6 @@ type AboutProps = {
 };
 
 const SHORT_COMMIT_LENGTH = 7;
-// Keep official support distinct from self-service docs and social links.
 type AboutLink = { href: string; labelKey: string } & (
   | { kind: "icon"; name: IconName }
   | { kind: "brand"; name: BrandIconName }
@@ -86,7 +84,6 @@ const BUILT_AT_FORMAT: Intl.DateTimeFormatOptions = {
   timeZoneName: "short",
 };
 
-/** What a report needs to name this build: version and full commit, or whichever exists. */
 function buildReport(build: AboutBuild): string | null {
   if (build.version && build.commit) {
     return `${build.version} (${build.commit})`;
@@ -94,7 +91,6 @@ function buildReport(build: AboutBuild): string | null {
   return build.version || build.commit;
 }
 
-/** One running artifact: its name, then its facts as a line the eye can read as an identity. */
 function BuildRow(props: { title: string; label: string; build: AboutBuild }) {
   const builtAt = createMemo(() =>
     formatDateTimeMs(Date.parse(props.build.builtAt ?? ""), BUILT_AT_FORMAT, ""),

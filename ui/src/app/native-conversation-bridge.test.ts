@@ -155,7 +155,6 @@ function fixture(features: string[] = []) {
 }
 
 async function flush() {
-  // Drain the serialized command and postMessage microtasks, without timer polling.
   for (let i = 0; i < 24; i++) {
     await Promise.resolve();
   }

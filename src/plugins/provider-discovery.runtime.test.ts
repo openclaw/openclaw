@@ -1,4 +1,3 @@
-/** Covers provider discovery runtime loading from plugin manifests and registries. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
@@ -9,7 +8,6 @@ import {
 import type { ProviderPlugin } from "./types.js";
 
 const mocks = vi.hoisted(() => {
-  // Bind provider discovery to this file's mocks in non-isolated plugin workers.
   vi.resetModules();
   const loadSource = vi.fn();
   const initialize = <T>(run: () => T): T => run();

@@ -1,4 +1,3 @@
-// Discord tests cover voice participant classification.
 import { describe, expect, it } from "vitest";
 import {
   countDiscordVoiceHumanParticipants,

@@ -330,6 +330,25 @@ describe("ProjectsPage", () => {
     expect(page.runtimeConfig.patchFromSnapshot).toHaveBeenCalledOnce();
   });
 
+  it("reports when the selected role is missing from the write snapshot", async () => {
+    const roles: Partial<typeof ROLES> = { ...ROLES };
+    const page = createProjectsPage(listRequest(), { roles });
+    await page.ready();
+    await openDetails(page, "docs");
+    const saving = createDeferred();
+    page.holdPatches(saving.promise);
+    page.switchFor("contractor").click();
+    await waitForSolid(() => expect(page.model.operation).toBe("access"));
+    delete roles.contractor;
+    saving.resolve();
+    await expectErrorToast(
+      page,
+      "Couldn’t confirm project access for contractor.",
+      "Couldn’t find contractor in the available role list. Check the role’s access in Settings before trying again.",
+    );
+    expect(page.patches).toHaveLength(0);
+  });
+
   it("disables role switches when the Gateway configuration is read-only", async () => {
     const page = createProjectsPage(listRequest(), { readOnly: true });
     await page.ready();

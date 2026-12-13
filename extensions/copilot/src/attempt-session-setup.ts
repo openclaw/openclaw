@@ -167,8 +167,6 @@ export async function createCopilotSessionSetup(params: {
     promptBuild.prompt === input.prompt ? input : { ...input, prompt: promptBuild.prompt };
   const promptTools = promptPolicyResult?.tools ?? [];
   const finalDeveloperInstructions = promptBuild.developerInstructions;
-  // Restricted turns may expose native ask_user only when its policy-filtered
-  // OpenClaw equivalent is callable on this turn, not merely listed.
   const includeAskUser =
     !ringZeroSystemAgentRun &&
     (attemptInput.pluginHarnessToolPolicyRestricted !== true ||

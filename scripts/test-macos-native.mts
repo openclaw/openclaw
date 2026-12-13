@@ -581,6 +581,8 @@ await runWithFailedTrailer("macos-native", async () => {
                 "browser-sign-in-after",
                 "dashboard-reconnect-before",
                 "dashboard-reconnect-after",
+                "dashboard-personal-sign-in-failure",
+                "dashboard-personal-sign-in-reloaded",
                 "guest-model-permitted",
                 "guest-model-null",
                 "guest-model-open",

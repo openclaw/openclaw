@@ -21,7 +21,6 @@ export function buildMcpAppFrameHostContext(
   const rect = element?.getBoundingClientRect();
   const touch = navigator.maxTouchPoints > 0 || window.matchMedia?.("(pointer: coarse)").matches;
   const themeMode = document.documentElement.dataset.themeMode;
-  // The SDK schema preserves optional style values while normalizing its complete key map.
   return McpUiHostContextSchema.parse({
     theme:
       themeMode === "light" || themeMode === "dark"
@@ -43,9 +42,6 @@ export function buildMcpAppFrameHostContext(
       hover: window.matchMedia?.("(hover: hover)").matches,
     },
     safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
-    // Additive alongside `theme`: the string says which appearance is active,
-    // these say what it actually resolves to. Republished by the same theme
-    // subscription that re-sends this context.
     styles: { variables: collectMcpAppStyleVariables() },
   });
 }
@@ -129,7 +125,7 @@ export async function waitForMcpAppInitialization(
   }
 }
 
-export async function waitForMcpAppHandlerRegistration(): Promise<void> {
+export async function waitForMcpAppPaint(): Promise<void> {
   await Promise.race([
     new Promise<void>((resolve) => {
       window.requestAnimationFrame(() => {

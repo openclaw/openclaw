@@ -53,12 +53,24 @@ struct ChatFileAttachment: View {
         Button {
             self.requestID = UUID()
         } label: {
+            #if os(iOS)
+            ChatResourceTile(name: self.label, nameLineLimit: 2) {
+                if self.isLoading {
+                    ProgressView()
+                } else {
+                    OpenClawChatPickerAttachmentMetadata.glyph(mimeType: self.mimeType, fileName: self.fileName)
+                }
+            } detail: {
+                Text(self.isLoading ? "Downloading…" : "Download file")
+            } trailing: {
+                if !self.isLoading {
+                    Image(systemName: "arrow.down.circle")
+                        .accessibilityHidden(true)
+                }
+            }
+            #else
             HStack(spacing: 8) {
-                #if os(iOS)
-                OpenClawChatPickerAttachmentMetadata.glyph(mimeType: self.mimeType, fileName: self.fileName)
-                #else
                 Image(systemName: "doc").accessibilityHidden(true)
-                #endif
                 VStack(alignment: .leading, spacing: 2) {
                     Text(self.label)
                         .font(OpenClawChatTypography.footnote)
@@ -77,6 +89,7 @@ struct ChatFileAttachment: View {
             }
             .padding(10)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+            #endif
         }
         .buttonStyle(.plain)
         .disabled(!self.resolverReady || self.isLoading)

@@ -28,8 +28,6 @@ it.each([
   expect(resolveInitialCronDelivery(createInput(target, payload))).toEqual(expected);
 });
 
-// Direct service callers do not pass through normalizeCronJobCreate, so keep
-// the public add and declarative convergence paths pinned to the same default.
 const { logger, makeStorePath } = setupCronServiceSuite({
   prefix: "openclaw-cron-initial-delivery-",
 });

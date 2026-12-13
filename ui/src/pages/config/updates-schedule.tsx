@@ -40,8 +40,6 @@ export function UpdatesSchedule(props: {
   onChange: (expression: string | undefined) => void;
 }) {
   const parsed = createMemo(() => readSchedule(props.expression));
-  // Custom is an editing mode, not another persisted representation. Preserve it
-  // while typing a cron expression that happens to match one of the presets.
   const [custom, setCustom] = createSignal(false);
   const preset = () => (custom() ? "custom" : parsed().preset);
   const expression = createMemo(() => props.expression ?? "0 * * * *");

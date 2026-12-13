@@ -39,7 +39,6 @@ function normalizeInworldTemperature(value: unknown): number | undefined {
   return asFiniteNumberInRange(value, { min: 0, minExclusive: true, max: 2 });
 }
 
-// Inworld accepts audioConfig.speakingRate between 0.5 and 1.5 (1.0 = native speed).
 const INWORLD_SPEAKING_RATE_RANGE = { min: 0.5, max: 1.5 } as const;
 
 function normalizeInworldSpeakingRate(value: unknown): number | undefined {
@@ -189,7 +188,6 @@ export function buildInworldSpeechProvider(): SpeechProviderPlugin {
       ...(normalizeInworldTemperature(params.temperature) == null
         ? {}
         : { temperature: normalizeInworldTemperature(params.temperature) }),
-      // talk.speak carries pace as `speed` (TalkSpeakParamsSchema); map it to Inworld's speakingRate.
       ...(normalizeInworldSpeakingRate(params.speed) == null
         ? {}
         : { speakingRate: normalizeInworldSpeakingRate(params.speed) }),
@@ -206,7 +204,6 @@ export function buildInworldSpeechProvider(): SpeechProviderPlugin {
         timeoutMs: req.timeoutMs,
       });
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

@@ -115,8 +115,6 @@ const baseSlackApprovalCapability = createApproverRestrictedNativeApprovalCapabi
     isSlackPluginApprovalAuthorizedSender(params) &&
     (!params.request ||
       resolvePluginApprovalSlackApprovers(params.cfg, params.request) === undefined ||
-      // Custody must use the same account eligibility as delivery so a dormant
-      // sibling account cannot make an unbound request impossible to approve.
       (await shouldHandleSlackNativeApprovalRequest({
         cfg: params.cfg,
         accountId: params.accountId,
@@ -157,8 +155,6 @@ export const slackApprovalCapability: ChannelApprovalCapability = {
   getActionAvailabilityStateAsync: async (params) =>
     params.approvalKind === "plugin" &&
     params.cfg.approvals?.plugin?.slack &&
-    // An unmatched override retains legacy /approve availability even when
-    // native exec delivery is off; only a selected list changes that route.
     (!params.request ||
       !isSlackPluginApprovalRequest(params.request) ||
       resolvePluginApprovalSlackApprovers(params.cfg, params.request) !== undefined)
@@ -180,8 +176,6 @@ export const slackApprovalCapability: ChannelApprovalCapability = {
       shouldConsiderSlackNativeForwardingSuppression(input) &&
       input.approvalKind === "plugin" &&
       isSlackPluginApprovalRequest(input.request) &&
-      // Selected reviewers receive native DMs. A generic target might be a
-      // different user or channel, and cannot enforce that recipient list.
       resolvePluginApprovalSlackApprovers(input.cfg, input.request) !== undefined,
     shouldSuppressForwardingFallbackAsync: async (input) => {
       if (!shouldConsiderSlackNativeForwardingSuppression(input)) {
@@ -215,8 +209,6 @@ export const slackApprovalCapability: ChannelApprovalCapability = {
           if (approvalKind !== "plugin" || !isSlackPluginApprovalRequest(request)) {
             return described;
           }
-          // A selected reviewer list owns the card destination even when
-          // forwarding would otherwise use the origin session.
           if (resolvePluginApprovalSlackApprovers(params.cfg, request) !== undefined) {
             return {
               ...described,
