@@ -530,9 +530,8 @@ describe("plugin-state-store.runtime", () => {
               { ...options, ownerId: `core:${pluginId}` },
               authority,
             );
-          case "withCurrent":
-            return runtime.openKeyedStore<string>(options).withCurrent!(authority);
         }
+        return runtime.openKeyedStore<string>(options).withCurrent!(authority);
       };
       expect(() => open(entrypoint === "withCurrent" ? 10 : 1)).toThrow("Action expired");
       authority.current = true;
