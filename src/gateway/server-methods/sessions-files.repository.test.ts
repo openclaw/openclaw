@@ -848,11 +848,12 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
 it("opens home-relative files in a device folder below an @ directory", async () => {
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-at-parent";
+  placementDir = "/home/user/@team/project";
   await upsertSessionEntryCore(
     { agentId: "main", sessionKey },
     {
       sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
+      deviceFolder: { deviceId: "paired-device", path: placementDir },
       lifecycleRevision,
       updatedAt: Date.now(),
     },
@@ -860,7 +861,6 @@ it("opens home-relative files in a device folder below an @ directory", async ()
   writeFile("notes.txt", "device notes\n");
   writeFile("@report.txt", "literal at\n");
   writeFile("report.txt", "sibling\n");
-  // The device expands its own home, where the folder lives at ~/@team/project.
   const currentReader = run.getMockImplementation()!;
   run.mockImplementation(async (command) => {
     const input = JSON.parse(command.input!);
@@ -1206,6 +1206,57 @@ it("opens a folder literally named ~ from browse and search, then downloads what
     (error: unknown) => String(error),
   );
   expect(refused).toContain("Update OpenClaw on the device");
+
+  run.mockImplementation(currentReader);
+  expect(await openAndDownload("~/~/report.txt")).toEqual(tildeFile);
+  run.mockImplementation(async (command) => {
+    const input = JSON.parse(command.input!);
+    const reread: Record<string, string> = {
+      "~/~/report.txt": "~/report.txt",
+      "./~/report.txt": "report.txt",
+    };
+    return currentReader(
+      reread[input.path]
+        ? { ...command, input: JSON.stringify({ ...input, path: reread[input.path] }) }
+        : command,
+    );
+  });
+  for (const selection of ["~/~/report.txt", "./~/report.txt"]) {
+    await expect(files.request("get", selection)).rejects.toThrow("rename the folder named ~");
+  }
+  const homeRefused = await files.request("download", "~/~/report.txt", undefined, connection).then(
+    (result) => JSON.stringify(result),
+    (error: unknown) => String(error),
+  );
+  expect(homeRefused).toContain("rename the folder named ~");
+});
+
+it("keeps an encoded backslash in a POSIX device asset reference", async () => {
+  sessionKey = "agent:main:dashboard:device-folder-encoded-asset";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  fs.mkdirSync(workspaceFile("docs\\archive"));
+  fs.mkdirSync(workspaceFile("docs/archive"), { recursive: true });
+  writeFile("index.html", '<link rel="stylesheet" href="docs%5Carchive/style.css">');
+  writeFile("docs\\archive/style.css", "body { color: teal; }\n");
+  writeFile("docs/archive/style.css", "body { color: red; }\n");
+  const { assets } = await files.ok("assets", {
+    path: "index.html",
+    refs: ["docs%5Carchive/style.css"],
+  });
+  expect(assets).toEqual([
+    expect.objectContaining({
+      ref: "docs%5Carchive/style.css",
+      content: Buffer.from("body { color: teal; }\n").toString("base64"),
+    }),
+  ]);
 });
 
 it("joins preview assets beside a Windows device document path", async () => {

@@ -26,7 +26,7 @@ function relativeAssetPath(ref: string): string | undefined {
     return undefined;
   }
   try {
-    const decoded = decodeURIComponent(value.split(/[?#]/u, 1)[0] ?? "").replaceAll("\\", "/");
+    const decoded = decodeURIComponent((value.split(/[?#]/u, 1)[0] ?? "").replaceAll("\\", "/"));
     if (
       !decoded ||
       decoded.startsWith("/") ||

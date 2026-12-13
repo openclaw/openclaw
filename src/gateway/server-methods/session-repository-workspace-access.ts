@@ -181,7 +181,12 @@ export async function resolveDeviceFolderWorkspaceAccess(
       }
       if (devicePaths === path.win32 ? /^~(?:$|[\\/])/.test(text) : /^~(?:$|\/)/.test(text)) {
         const home = devicePaths === path.win32 ? text.replaceAll("\\", "/") : text;
-        return home.split("/").some((segment) => segment.startsWith("@")) ? { home } : undefined;
+        const segments = home.split("/").slice(1);
+        return segments.includes("~")
+          ? { home, marker: "~" as const }
+          : segments.some((segment) => segment.startsWith("@"))
+            ? { home }
+            : undefined;
       }
       const relative = devicePaths
         .relative(folder.path, devicePaths.resolve(folder.path, text))
@@ -266,23 +271,33 @@ export async function resolveDeviceFolderWorkspaceAccess(
       ...request,
       path: selected?.relative ? `./${selected.relative}` : (requestedPath ?? literalPath),
     };
+    const expectedPath = selected?.relative
+      ? literalPath
+      : path.posix.normalize(literalPath).replace(/^~\/?/, "");
+    const marker = selected && "marker" in selected ? selected.marker : "@";
     const assertOpened = (file: { missing?: boolean; workspacePath?: string } | undefined) => {
       const opened = (
         devicePaths === path.win32
           ? file?.workspacePath?.replaceAll("\\", "/")
           : file?.workspacePath
       )?.replace(/^\.\//, "");
-      const requested = selected?.relative ? literalPath : path.posix.normalize(literalPath);
+      const folderPath = (
+        devicePaths === path.win32 ? folder.path.replaceAll("\\", "/") : folder.path
+      ).replace(/\/+$/, "");
       const matches = selected?.relative
         ? opened === literalPath
-        : Boolean(opened && (requested === opened || requested.endsWith(`/${opened}`)));
+        : Boolean(
+            opened &&
+            (expectedPath === opened ||
+              (expectedPath.endsWith(`/${opened}`) &&
+                folderPath.endsWith(`/${expectedPath.slice(0, -opened.length - 1)}`))),
+          );
       if (file && !file.missing && !matches) {
-        throw new DeviceFolderLiteralNameError(literalPath);
+        throw new DeviceFolderLiteralNameError(literalPath, marker);
       }
     };
     const preparing =
       operation === "download" && !("offset" in request && request.offset !== undefined);
-    const marker = selected && "marker" in selected ? selected.marker : "@";
     if (preparing && marker === "@") {
       assertOpened((await run("get", { path: literal.path, files: [] })).file);
     }
@@ -293,7 +308,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
     }
     if (preparing && marker === "~" && "status" in result) {
       if (result.status === "ok") {
-        if (!openedRealPath(result.identity)?.endsWith(`/${literalPath}`)) {
+        if (!openedRealPath(result.identity)?.endsWith(`/${expectedPath}`)) {
           throw new DeviceFolderLiteralNameError(literalPath, "~");
         }
       } else if (!("reason" in result && result.reason)) {
