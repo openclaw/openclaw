@@ -14,6 +14,7 @@ import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
 import { resolveTelegramAccount, resolveTelegramMediaRuntimeOptions } from "./accounts.js";
 import { normalizeTelegramApiRoot } from "./api-root.js";
 import { normalizeAllowFrom } from "./bot-access.js";
+import { TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB } from "./bot-handlers.media.js";
 import {
   createTelegramMessageContextRuntime,
   createTelegramMessageSessionRuntime,
@@ -126,11 +127,15 @@ export function createTelegramMessagePipeline({
   // reads buffer the file.
   const cloudApi =
     new URL(normalizeTelegramApiRoot(telegramCfg.apiRoot)).hostname === "api.telegram.org";
-  const defaultInboundMb = cloudApi ? 20 : telegramCfg.trustedLocalFileRoots?.length ? 100 : 2000;
+  const defaultInboundMb = cloudApi
+    ? TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB
+    : telegramCfg.trustedLocalFileRoots?.length
+      ? 100
+      : 2000;
   const resolveInboundMediaLimit = () => {
     const limit = resolveChannelMediaLimit({ cfg: readConfig(), channel: "telegram", accountId });
     const defaultBytes = defaultInboundMb * 1024 * 1024;
-    if (cloudApi && (limit.source === "default" || limit.maxBytes > defaultBytes)) {
+    if (cloudApi && (limit.source === "default" || limit.maxBytes >= defaultBytes)) {
       return { ...limit, maxBytes: defaultBytes, source: "platform" as const };
     }
     return limit.source === "default" ? { ...limit, maxBytes: defaultBytes } : limit;

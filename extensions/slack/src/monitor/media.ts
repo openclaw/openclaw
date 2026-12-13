@@ -254,6 +254,13 @@ function resolveForwardedAttachmentImageUrl(
   }
 }
 
+/** The reason to report when a download failed only because the file is over the media limit. */
+function resolveOverLimitReason(error: unknown, overLimitReason: string | undefined) {
+  return error instanceof MediaFetchError && error.code === "max_bytes"
+    ? overLimitReason
+    : undefined;
+}
+
 export async function resolveSlackMedia(params: {
   files?: SlackFile[];
   client?: SlackWebClient;
@@ -321,12 +328,9 @@ export async function resolveSlackMedia(params: {
         try {
           return await downloadSlackMediaFile({ ...params, file, url, govSlack });
         } catch (error) {
-          if (
-            params.overLimitReason &&
-            error instanceof MediaFetchError &&
-            error.code === "max_bytes"
-          ) {
-            reason = params.overLimitReason;
+          const overLimit = resolveOverLimitReason(error, params.overLimitReason);
+          if (overLimit) {
+            reason = overLimit;
             break;
           }
           // Download errors can contain URLs and response bodies; redact before bounding
@@ -473,12 +477,9 @@ export async function resolveSlackAttachmentContent(params: {
                 placeholder: `[Forwarded image: ${label}]`,
               });
             } catch (error) {
-              if (
-                params.overLimitReason &&
-                error instanceof MediaFetchError &&
-                error.code === "max_bytes"
-              ) {
-                textBlocks.push(`[Forwarded image unavailable (${params.overLimitReason})]`);
+              const overLimit = resolveOverLimitReason(error, params.overLimitReason);
+              if (overLimit) {
+                textBlocks.push(`[Forwarded image unavailable (${overLimit})]`);
               }
               unavailableMediaCount += 1;
               slackMediaLog.warn("slack: forwarded image unavailable");
