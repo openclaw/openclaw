@@ -59,21 +59,30 @@ function usageGateway(request: ReturnType<typeof createGatewayRequestMock>) {
   return { gateway, publish, client };
 }
 
-function mountPage(gateway: ContextGateway, key = "first", empty = false, compact = false) {
+function mountPage(
+  gateway: ContextGateway,
+  key = "first",
+  options: { empty?: boolean; compact?: boolean; messages?: readonly unknown[] } = {},
+) {
   return mountSolid(() => (
     <ChatContextPanel
       presented
       details={{
         currentAgentId: "main",
+        get messages() {
+          return options.messages;
+        },
         pullRequestsGateway: gateway,
         selectedSession: {
           key: `agent:main:${key}`,
           kind: "direct",
           sessionId: key,
-          ...(empty ? {} : { totalTokens: 50000, totalTokensFresh: true, contextTokens: 100000 }),
+          ...(options.empty
+            ? {}
+            : { totalTokens: 50000, totalTokensFresh: true, contextTokens: 100000 }),
         },
         runActive: false,
-        ...(compact ? { onCompact: vi.fn() } : {}),
+        ...(options.compact ? { onCompact: vi.fn() } : {}),
       }}
     />
   ));
@@ -334,7 +343,7 @@ function mountContextPage(
       ),
     });
   }
-  const view = mountPage(gateway, "first", options.empty, true);
+  const view = mountPage(gateway, "first", { empty: options.empty, compact: true });
   flush();
   const requested = !options.empty && !options.offline && !options.restricted;
   expect(request).toHaveBeenCalledTimes(requested ? 1 : 0);
@@ -490,3 +499,72 @@ it.each([
     view.unmount();
   }
 });
+
+it.each([20, 100, 400])(
+  "keeps %i measured tool steps grouped when the next prompt arrives",
+  async (size) => {
+    const call = (id: number, tokens: number, tool = false) => ({
+      role: "assistant",
+      content: tool
+        ? [
+            {
+              type: "toolCall",
+              id: `step-${id}`,
+              name: "read",
+              arguments: { path: `step-${id}.txt` },
+            },
+          ]
+        : [],
+      usage: { contextUsage: { state: "available", promptTokens: tokens } },
+    });
+    const prompt = { role: "user", content: "Check the file." };
+    const [messages, setMessages] = createSignal<unknown[]>(
+      Array.from({ length: size }, (_, i) => [
+        { ...prompt },
+        call(i, 10000 + (i * (i + 1)) / 2, true),
+        call(i, 10000 + (i * (i + 1)) / 2 + i + 1),
+      ]).flat(),
+    );
+    const request = createGatewayRequestMock().mockResolvedValue(usage("first"));
+    const { gateway } = usageGateway(request);
+    const view = mountPage(gateway, "first", {
+      get messages() {
+        return messages();
+      },
+    });
+    try {
+      await refresh(gateway);
+      flush();
+      const button = categoryButton(view.container, "messages");
+      button.click();
+      flush();
+      const section = () => view.container.querySelector('[data-context-section="messages"]')!;
+      const rows = () => Array.from(section().querySelectorAll(".chat-context__entry"));
+      expect(section().textContent).toContain("Since your last message");
+      expect(section().textContent).toContain("Earlier in this chat");
+      expect(rows()).toHaveLength(size > 20 ? 8 : size);
+      expect(rows()[0]?.textContent).toContain(`step-${size - 1}.txt`);
+      expect(rows()[1]?.textContent).toContain(`step-${size - 2}.txt`);
+      const earlierRow = rows()[1];
+      const lookup = vi.spyOn(Array.prototype, "indexOf");
+      try {
+        setMessages((held) => [...held, prompt]);
+        flush();
+        const stepLookups = lookup.mock.calls.filter(([step]) => Array.isArray(step?.cards));
+        expect(stepLookups).toHaveLength(0);
+      } finally {
+        lookup.mockRestore();
+      }
+      expect(rows()[1]).toBe(earlierRow);
+      expect(section().textContent).not.toContain("Since your last message");
+      expect(section().textContent).toContain("Earlier in this chat");
+      expect(rows()).toHaveLength(size > 20 ? 8 : size);
+      expect(rows()[0]?.textContent).toContain(`step-${size - 1}.txt`);
+      expect(rows()[0]?.textContent).toContain(String(size));
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  },
+);

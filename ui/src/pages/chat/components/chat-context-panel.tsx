@@ -18,7 +18,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
-import { contextGrowthSteps, type ContextGrowthStep } from "../chat-context-growth.ts";
+import { contextGrowthSteps } from "../chat-context-growth.ts";
 import { getContextNoticeViewModel } from "./chat-composer-context-model.ts";
 import { ContextCompactButton, type ContextCompactProps } from "./chat-context-compact.tsx";
 import {
@@ -56,15 +56,19 @@ function ContextEmpty(props: { message: string; onRetry?: () => void }) {
   );
 }
 
-function stepGroups(steps: ContextGrowthStep[]): ContextGroup[] {
-  return (["latest-steps", "earlier-steps"] as const).map((kind) => ({
+function stepGroups({ steps, latestStart }: ReturnType<typeof contextGrowthSteps>): ContextGroup[] {
+  return (
+    [
+      ["latest-steps", latestStart, steps.length],
+      ["earlier-steps", 0, latestStart],
+    ] as const
+  ).map(([kind, start, end]) => ({
     key: kind,
     kind,
     tokens: null,
     entries: steps
-      .filter((step) => step.latest === (kind === "latest-steps"))
-      .toSorted((a, b) => b.tokens - a.tokens)
-      .map((step) => {
+      .slice(start, end)
+      .map((step, index) => {
         const card = step.cards[0]!;
         const view = resolveToolCallView(card);
         const verb = resolveToolRowVerb(view, "succeeded");
@@ -75,7 +79,7 @@ function stepGroups(steps: ContextGrowthStep[]): ContextGroup[] {
               ? t("chat.toolCards.ranCommand", { command: commandPreview(view.command) })
               : resolveToolDisplay(card).label;
         return {
-          key: `${kind}:${steps.indexOf(step)}`,
+          key: `${kind}:${start + index}`,
           name:
             step.cards.length > 1
               ? t("chat.sessionDetails.contextStepMore", {
@@ -85,7 +89,8 @@ function stepGroups(steps: ContextGrowthStep[]): ContextGroup[] {
               : name,
           tokens: step.tokens,
         };
-      }),
+      })
+      .toSorted((a, b) => b.tokens - a.tokens),
   }));
 }
 
