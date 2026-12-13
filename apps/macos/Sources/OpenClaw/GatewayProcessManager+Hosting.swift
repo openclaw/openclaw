@@ -360,6 +360,7 @@ extension GatewayProcessManager {
             guard self.isCurrentGatewayStart(startGeneration) else { return }
             let environment = try self.appHostedEnvironment(runtime: runtime)
             try OpenClawConfigFile.ensureAppHostedGatewayAuth(environment: environment)
+            var launchedForThisPort = false
             let pid = try await self.childSupervisor.start(
                 configuration: .init(
                     bun: runtime.bun,
@@ -368,11 +369,31 @@ extension GatewayProcessManager {
                     logPath: GatewayLaunchAgentManager.launchdGatewayLogPath(),
                     port: port,
                     allowUnconfigured: self.hostsLocalGatewayWithRemotePrimary),
-                mayLaunch: { self.permitsAppHostedChildStart(generation: startGeneration, port: port) })
+                mayLaunch: {
+                    // The supervisor skips admission when returning an already-owned PID.
+                    launchedForThisPort = self.permitsAppHostedChildStart(generation: startGeneration, port: port)
+                    return launchedForThisPort
+                })
             { [weak self] event in
                 self?.handleChildEvent(event, port: port)
             }
-            guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
+            guard !Task.isCancelled, self.isCurrentGatewayStart(startGeneration),
+                  self.childSupervisor.processIdentifier == pid, self.gatewayHosting == .app,
+                  !AppStateStore.shared.isPaused,
+                  !CommandResolver.connectionModeIsRemote() || self.hostsLocalGatewayWithRemotePrimary
+            else { return }
+            let currentPort = GatewayEnvironment.gatewayPort()
+            guard currentPort == port else {
+                if launchedForThisPort {
+                    await self.childSupervisor.stop()
+                    // If the port moved again during the drain, even back to the original, Retry is still needed.
+                    self.settleAppHostedStartAfterPortChange(generation: startGeneration, port: currentPort)
+                } else if self.status == .starting, !self.hostingChangeInProgress {
+                    self.fail("The Gateway port changed from \(port) to \(currentPort) during startup. " +
+                        "Stop the existing app-hosted Gateway, then Retry on the configured port.")
+                }
+                return
+            }
             await self.observeChildReadiness(pid: pid, port: port, generation: startGeneration)
         } catch is CancellationError {
             return

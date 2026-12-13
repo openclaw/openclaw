@@ -2152,11 +2152,7 @@ extension GatewayProcessManager {
         guard self.admitExternalResponder(origin, port: context.port) else { throw CancellationError() }
         if let pending = self.pendingExternalSnapshot {
             if self.externalSnapshotIsCurrent(pending.receipt, connection: connection, port: context.port) {
-                // A route-only success cannot grant socket readiness or erase a leased negative. A later
-                // negative can revoke buffered ready data, but cannot identify a replacement socket.
-                if pending.health?.readyData != nil, (try? response.get().isReady) != true {
-                    pending.observeHealth(.notReady)
-                }
+                // Route discovery can wake this receipt, but only health bound to its lease can change readiness.
                 self.reconcileExternalGateway(pending.receipt, connection: connection)
                 throw GatewayHealthStartupPending()
             }
