@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import * as mcpHttpFetch from "./mcp-http-fetch.js";
 
-// Profile refresh/projection and origin isolation use real owners in mcp-auth-profile.integration.test.ts.
 const authMocks = vi.hoisted(() => ({
   resolveMcpOAuthAccessToken: vi.fn(),
 }));
