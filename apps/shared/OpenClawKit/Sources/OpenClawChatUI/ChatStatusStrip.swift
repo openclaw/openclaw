@@ -108,6 +108,8 @@ public enum OpenClawChatStatusPriority {
     public static let unreachable = 100
     public static let notConnected = 90
     public static let reconnecting = 70
+    /// Your turn waits for the session creator's approval.
+    public static let participantApproval = 30
 }
 
 /// The one owner of what the strip above the composer shows. One per chat view model.
