@@ -108,7 +108,10 @@ const exhausted = values["exhausted-knowledge"];
 const budget = new ProjectMemoryBudget();
 if (exhausted) {
   await budget.run(
-    () => new Promise<void>((resolve) => setTimeout(resolve, PROJECT_MEMORY_BUDGET_MS + 10)),
+    () =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, PROJECT_MEMORY_BUDGET_MS + 10);
+      }),
   );
 }
 const sizes = values.messages ? [Number(values.messages)] : [64, 200, 1_000];
