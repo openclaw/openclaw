@@ -43,7 +43,6 @@ import type { UpdateDatabaseGenerations } from "./update-database-generations.js
 import { isPublicUpdateFailureCode } from "./update-failure-public-codes.js";
 import type { UpdateRecoveryCaptureAcquisition } from "./update-recovery-capture-acquisition.js";
 
-// Worker progress replaces these labels once the selected step reports its own phase.
 const WORKER_STARTUP_PHASES = new Map<unknown, string>([
   ["versions", "schema inspection startup"],
   ["database-generations", "database generation verification"],
@@ -69,7 +68,6 @@ export async function runUpdateStateInspectionWorker(params: {
   readOnlySource?: string;
   sources?: readonly string[];
   ioBudget?: "deadline";
-  /** Best-effort callers continue after failure and compose their own guidance. */
   retryAdvice?: boolean;
   maxOutputBytes?: number;
   onProgress?: (progress: UpdateStateInspectionProgress) => void;
@@ -80,7 +78,6 @@ export async function runUpdateStateInspectionWorker(params: {
       : runtimeProcessEntrypoints.updateCandidateState),
     root: params.root,
   });
-  // Default inspection belongs to this updater; explicit roots select the target's runtime.
   const source =
     params.root === undefined
       ? captureRuntimeWorkerSource(selectedUrl)
@@ -92,7 +89,6 @@ export async function runUpdateStateInspectionWorker(params: {
   const inspection = createUpdateStateInspectionDiagnostics({
     operation: "State schema inspection",
     phase: WORKER_STARTUP_PHASES.get(params.input.mode) ?? "shared database discovery",
-    // Size admission omits missing files, so callers that verify absence name their full scope.
     paths: params.readOnlySource
       ? [params.readOnlySource]
       : (params.sources ??
@@ -144,8 +140,6 @@ export async function runUpdateStateInspectionWorker(params: {
           baseEnv: params.sourceEnv,
           env: {
             XDG_CACHE_HOME: params.stagingRoot,
-            // Managed update snapshot selection prefers TMPDIR over XDG_CACHE_HOME.
-            // Keep native migration images inside the parent-owned cleanup tree.
             ...(params.input.mode === "sqlite-generations" ? { TMPDIR: params.stagingRoot } : {}),
             ...(sourceTsconfigPath ? { TSX_TSCONFIG_PATH: sourceTsconfigPath } : {}),
           },
@@ -229,7 +223,6 @@ export function parseUpdateStateInspectionWorker<T>(
   }
 }
 
-/** Raw fingerprint reads need their own process so descriptor closes cannot release caller locks. */
 export async function readUpdateDatabaseGenerationsIsolated(
   paths: readonly string[],
   options: UpdateDatabaseGenerationReadOptions = {},
@@ -255,7 +248,6 @@ export async function readUpdateDatabaseGenerationPairIsolated(
   return inspectUpdateDatabaseGenerations(paths, options, true);
 }
 
-/** Native migration custody already owns SQLite selection; inspect its image without catalog classification. */
 export async function readUpdateSqliteDatabaseGenerationPairIsolated(
   paths: readonly string[],
   options: UpdateDatabaseGenerationReadOptions = {},
@@ -285,7 +277,6 @@ async function inspectUpdateDatabaseGenerations(
     const worker = { nodeRunner: process.execPath, sourceEnv, stagingRoot, timeoutMs, signal };
     const inventorySchema = z.record(z.string(), z.nullable(z.string().regex(/^[a-f0-9]{64}$/u)));
     const carried = paired ? options.verifiedDatabases : undefined;
-    // Explicit roots can select another release. A path alias that does not match just hashes fresh.
     const local =
       carried &&
       (root === undefined ||
