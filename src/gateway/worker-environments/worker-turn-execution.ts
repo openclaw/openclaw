@@ -574,10 +574,7 @@ export async function executeWorkerTurn(
       const promptContext = await runPrepared(() => prepareWorkerTurnPrompt(promptPreparation));
       using mcpQuestions = new DisposableStack();
       // Prompt hooks may refuse more tools after construction; launch only what stays callable.
-      const launchRuntime = toolRuntime;
-      const launchCallableNames = new Set(
-        [...callableToolNames].filter((name) => launchRuntime.isToolCallable(name)),
-      );
+      const launchCallableNames = toolRuntime.filterCallableToolNames(callableToolNames);
       const { allowedToolNames, issueAuthority, bindAuthority } = await prepareWorkerLaunchTools({
         ...turnOwner,
         surface,
