@@ -431,7 +431,9 @@ it.for(noticeExposureCases)(
                 ? [
                     {
                       hookName,
-                      requiresToolAuthority: phase === "CLI authorized prompt hook read",
+                      ...(phase === "CLI authorized prompt hook read"
+                        ? { requiresToolAuthority: true as const }
+                        : {}),
                       handler: (event: unknown) => {
                         hookReaders.push(JSON.stringify(event));
                         return hookName === "before_agent_reply" ? { handled: true } : undefined;
