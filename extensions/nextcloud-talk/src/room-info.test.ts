@@ -275,3 +275,20 @@ it("distinguishes an interrupted group metadata body from malformed JSON", async
   await expect(lookupGroup()).resolves.toBeUndefined();
   expect(release).toHaveBeenCalledTimes(2);
 });
+
+it("keeps valid ingress metadata through strict refusal and unavailable room API", async () => {
+  const account = lookupAccount("independent");
+  const roomToken = "privategroup";
+  const verify = () => resolveNextcloudTalkRoomKind({ account, roomToken, verifyGroup: true });
+  const ingress = () => resolveNextcloudTalkRoomKind({ account, roomToken });
+  mockResponse(
+    roomResponse(2),
+    new Response(null, { status: 403 }),
+    new Response(null, { status: 503 }),
+  );
+  expect(await ingress()).toBe("group");
+  expect(await verify()).toBeUndefined();
+  await expect(verify()).rejects.toThrow("503");
+  expect(await ingress()).toBe("group");
+  expect(fetchWithSsrFGuard).toHaveBeenCalledTimes(3);
+});

@@ -50,6 +50,8 @@ const fields = new Set(["action", "channel", "accountId", "target", "message", "
 
 function handoffNextStep(reason: string): string {
   switch (reason) {
+    case "request_id_conflict":
+      return "Nothing new was posted. To inspect the existing request, reuse its ID with the original target and text.";
     case "room_binding_ambiguous":
       return "No request was posted. Ask the operator to resolve the destination room's binding or choose another room.";
     case "room_binding_unavailable":

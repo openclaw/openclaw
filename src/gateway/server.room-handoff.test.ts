@@ -298,6 +298,12 @@ it("completes a claimed handoff across a neutral config reload and source capabi
       status: "sent",
       platformMessageId: "ordinary",
     });
+    expect(await invoke("Different agenda", "agenda-1")).toMatchObject({
+      reason: "request_id_conflict",
+      post: "not_attempted",
+      turn: "not_started",
+      nextStep: expect.stringContaining("original target and text"),
+    });
     multipleAccounts = true;
     expect(await invoke(question, "multiple")).toMatchObject({
       post: "not_attempted",

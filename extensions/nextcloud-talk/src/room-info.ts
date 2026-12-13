@@ -54,24 +54,29 @@ export async function resolveNextcloudTalkRoomKind(params: {
   if (!apiCredentials || !baseUrl) {
     return undefined;
   }
-  const key = JSON.stringify([
-    params.verifyGroup === true,
-    account.accountId,
-    baseUrl,
-    roomToken,
-    apiCredentials.apiUser,
-    sha256Hex(apiCredentials.apiPassword),
-    account.config.network?.dangerouslyAllowPrivateNetwork === true,
-  ]);
-  const cached = roomCache.get(key);
-  if (!params.verifyGroup && cached && performance.now() < cached.expiresAt) {
-    return cached.kind;
+  const key = params.verifyGroup
+    ? undefined
+    : JSON.stringify([
+        account.accountId,
+        baseUrl,
+        roomToken,
+        apiCredentials.apiUser,
+        sha256Hex(apiCredentials.apiPassword),
+        account.config.network?.dangerouslyAllowPrivateNetwork === true,
+      ]);
+  if (key !== undefined) {
+    const cached = roomCache.get(key);
+    if (cached && performance.now() < cached.expiresAt) {
+      return cached.kind;
+    }
+    roomCache.delete(key);
   }
-  roomCache.delete(key);
+  const remember = (kind: NextcloudTalkRoomKind | undefined, ttl: number) =>
+    key === undefined ? kind : cacheRoomInfo(key, kind, ttl);
 
   const fallback = (error: unknown) => {
     runtime?.error?.(`nextcloud-talk: room lookup error: ${String(error)}`);
-    return cacheRoomInfo(key, undefined, ROOM_CACHE_ERROR_TTL_MS);
+    return remember(undefined, ROOM_CACHE_ERROR_TTL_MS);
   };
   const parsedBaseUrl = URL.parse(baseUrl);
   if (!parsedBaseUrl || !["http:", "https:"].includes(parsedBaseUrl.protocol)) {
@@ -107,7 +112,7 @@ export async function resolveNextcloudTalkRoomKind(params: {
         throw new Error(`Nextcloud Talk room lookup failed (${status})`);
       }
       runtime?.log?.(`nextcloud-talk: room lookup failed (${status}) token=${roomToken}`);
-      return cacheRoomInfo(key, undefined, ROOM_CACHE_ERROR_TTL_MS);
+      return remember(undefined, ROOM_CACHE_ERROR_TTL_MS);
     }
     try {
       const payload = await readProviderJsonResponse<{
@@ -131,7 +136,7 @@ export async function resolveNextcloudTalkRoomKind(params: {
           : undefined;
       }
       const kind = resolveRoomKindFromType(type);
-      return kind ? cacheRoomInfo(key, kind, ROOM_CACHE_TTL_MS) : undefined;
+      return kind ? remember(kind, ROOM_CACHE_TTL_MS) : undefined;
     } catch (error) {
       if (
         params.verifyGroup &&
