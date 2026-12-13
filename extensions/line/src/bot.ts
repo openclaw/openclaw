@@ -15,7 +15,6 @@ const DEFAULT_MEDIA_MAX_MB = 10;
 interface LineBotOptions {
   accountId?: string;
   runtime: RuntimeEnv;
-  buildContext?: typeof import("openclaw/plugin-sdk/channel-inbound").buildChannelInboundEventContext;
   config: OpenClawConfig;
   onMessage: Parameters<typeof handleLineWebhookEvents>[1]["processMessage"];
 }
@@ -67,7 +66,6 @@ export function createLineBot(opts: LineBotOptions) {
         cfg,
         account,
         runtime,
-        buildContext: opts.buildContext,
         mediaMaxBytes,
         processMessage: opts.onMessage,
         ...(control.turnAdoptionLifecycle

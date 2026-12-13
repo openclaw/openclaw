@@ -13,6 +13,7 @@ const modes = [
   ["recovery", true],
   ["canonical", true],
   ["untrusted", false],
+  ["compare-failed", false],
   ["wrong-workflow", false],
   ["wrong-path", false],
   ["wrong-source", false],
@@ -62,6 +63,10 @@ function verifyPluginRun(mode: (typeof modes)[number][0]) {
   git(trusted, "commit", "--allow-empty", "-m", "untrusted tooling");
   const untrustedSha = git(trusted, "rev-parse", "HEAD");
   git(trusted, "checkout", "main");
+  git(trusted, "commit", "--allow-empty", "-m", "new publisher tooling");
+  const publisherSha = git(trusted, "rev-parse", "HEAD");
+  git(trusted, "fetch", "--depth=1", "file://" + trusted, publisherSha);
+  expect(git(trusted, "rev-list", "HEAD")).toBe(publisherSha);
   write(
     "bin/gh",
     `#!/bin/sh
@@ -70,6 +75,8 @@ test "$1" = api
 case "$2" in
   repos/openclaw/openclaw/actions/runs/123) fixture="$PLUGIN_RUN_FIXTURE" ;;
   repos/openclaw/openclaw/actions/workflows/247919831) fixture="$PLUGIN_WORKFLOW_FIXTURE" ;;
+  'repos/openclaw/openclaw/compare/${toolingSha}...${publisherSha}?per_page=1'|'repos/openclaw/openclaw/compare/${untrustedSha}...${publisherSha}?per_page=1')
+    fixture="$PLUGIN_LINEAGE_FIXTURE" ;;
   *) echo "Unexpected GitHub API endpoint: $2" >&2; exit 1 ;;
 esac
 shift 2
@@ -98,6 +105,9 @@ fi
     head_sha: mode === "canonical" ? sourceSha : mode === "untrusted" ? untrustedSha : toolingSha,
     path: `.github/workflows/${mode === "wrong-path" ? "ci" : "plugin-npm-release"}.yml`,
   });
+  const lineageFile = write("lineage.json", {
+    status: mode === "untrusted" ? "diverged" : "ahead",
+  });
   const workflow = parse(
     readFileSync(".github/workflows/openclaw-npm-release.yml", "utf8"),
   ) as Workflow;
@@ -115,13 +125,14 @@ fi
       PATH: `${join(root, "bin")}:${process.env.PATH}`,
       PLUGIN_RUN_FIXTURE: runFile,
       PLUGIN_WORKFLOW_FIXTURE: workflowFile,
+      PLUGIN_LINEAGE_FIXTURE: mode === "compare-failed" ? join(root, "missing.json") : lineageFile,
       PLUGIN_NPM_RUN_ID: "123",
       GITHUB_REPOSITORY: "openclaw/openclaw",
       RELEASE_NPM_DIST_TAG: "extended-stable",
       EXPECTED_EXTENDED_STABLE_BRANCH: releaseBranch,
       RUN_KIND: "plugin",
       WORKFLOW_REF: `refs/heads/${mode === "candidate-publisher" ? releaseBranch : "main"}`,
-      WORKFLOW_SHA: toolingSha,
+      WORKFLOW_SHA: publisherSha,
     },
   });
 }

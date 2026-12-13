@@ -3,6 +3,7 @@ import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { modelKey } from "../agents/model-ref-shared.js";
 import {
   buildModelAliasIndex,
+  inferUniqueProviderFromConfiguredModels,
   resolveModelRefFromString,
 } from "../agents/model-selection-shared.js";
 import {
@@ -27,7 +28,7 @@ export function collectAuditModelRefs(cfg: OpenClawConfig): AuditModelRef[] {
     allowPluginNormalization: false,
   });
   const out: AuditModelRef[] = [];
-  const add = (value: unknown, source: string) => {
+  const add = (value: unknown, source: string, agentId?: string) => {
     if (typeof value !== "string") {
       return;
     }
@@ -35,12 +36,18 @@ export function collectAuditModelRefs(cfg: OpenClawConfig): AuditModelRef[] {
     if (!raw) {
       return;
     }
-    // Audit runs before provider/plugin runtime loading, so only config-defined aliases
-    // are normalized here; unresolved values are still reported with their original text.
+    const defaultProvider = raw.includes("/")
+      ? DEFAULT_PROVIDER
+      : (inferUniqueProviderFromConfiguredModels({
+          cfg,
+          model: raw,
+          agentId,
+          allowManifestNormalization: false,
+        }) ?? DEFAULT_PROVIDER);
     const resolved = resolveModelRefFromString({
       cfg,
       raw,
-      defaultProvider: DEFAULT_PROVIDER,
+      defaultProvider,
       aliasIndex,
       allowPluginNormalization: false,
     })?.ref;
@@ -60,13 +67,13 @@ export function collectAuditModelRefs(cfg: OpenClawConfig): AuditModelRef[] {
       typeof (agent as { id?: unknown }).id === "string" ? (agent as { id: string }).id : "";
     const model = (agent as { model?: unknown }).model;
     if (typeof model === "string") {
-      add(model, `agents.entries.${id}.model`);
+      add(model, `agents.entries.${id}.model`, id);
     } else if (model && typeof model === "object") {
-      add((model as { primary?: unknown }).primary, `agents.entries.${id}.model.primary`);
+      add((model as { primary?: unknown }).primary, `agents.entries.${id}.model.primary`, id);
       const fallbacks = (model as { fallbacks?: unknown }).fallbacks;
       if (Array.isArray(fallbacks)) {
         for (const fallback of fallbacks) {
-          add(fallback, `agents.entries.${id}.model.fallbacks`);
+          add(fallback, `agents.entries.${id}.model.fallbacks`, id);
         }
       }
     }

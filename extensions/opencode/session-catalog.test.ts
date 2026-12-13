@@ -66,9 +66,8 @@ vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => ({
   resolveAcpSessionAvailability: acpRuntimeMocks.resolveAcpSessionAvailability,
 }));
 
-vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
+vi.mock("#test/session-transcript-lock-runtime", async (importOriginal) => {
+  const actual = await importOriginal<object>();
   return {
     ...actual,
     withSessionTranscriptWrite: async (
@@ -933,7 +932,7 @@ describe("OpenCode session catalog", () => {
         items: [{ type: "invalid", text: "bad" }],
       }),
     );
-    await expect(readPairedNode(catalog!)).rejects.toThrow("invalid transcript page");
+    await expect(readPairedNode(catalog!)).rejects.toThrow("invalid chat history page");
 
     invoke.mockClear();
     await expect(readPairedNode(catalog!, { cursor: "" })).rejects.toThrow("cursor is invalid");

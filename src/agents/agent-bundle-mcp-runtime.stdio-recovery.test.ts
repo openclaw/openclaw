@@ -60,7 +60,7 @@ it.skipIf(process.platform === "win32")(
       release = next.releaseLease;
       const prepared = await snapshotMcpTools(next);
       release = undefined;
-      expect(prepared).toEqual({ bytes: "[]", diagnostics: [] });
+      expect(prepared).toEqual({ schemas: [], bytes: "[]", diagnostics: [] });
     } finally {
       release?.();
       await manager.disposeAll().finally(() => vi.restoreAllMocks());

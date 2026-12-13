@@ -1,14 +1,26 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import type { WebSocket } from "ws";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../test/helpers/gateway-integration-fixtures.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { decodePairingSetupCode } from "../pairing/setup-code.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import * as workerContext from "../state/openclaw-state-worker-context.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
+import { createGatewayAuthRateLimiter } from "./auth-rate-limit.js";
 import { loadDeviceIdentity } from "./device-authz.test-helpers.js";
+import { createHooksConfig } from "./hooks-test-helpers.js";
+import { createTestGatewayServer, AUTH_TOKEN } from "./server-http.test-harness.js";
+import { createHooksRequestHandler } from "./server/hooks-request-handler.js";
+import { createGatewayPluginRequestHandler } from "./server/plugins-http.js";
 import {
   connectOk,
   createGatewaySuiteHarness,
@@ -94,6 +106,107 @@ async function expectConcurrent(url: string, statuses: number[], bodies: Record<
   }
 }
 
+it("leaves mapped hooks and plugin paths containing j outside the join budget", async () => {
+  const scheduler = createTestGatewayScheduler("fake-timers");
+  const joinRateLimiter = createGatewayAuthRateLimiter(
+    { maxAttempts: 2, exemptLoopback: false, pruneIntervalMs: 0 },
+    { scheduler },
+  );
+  const dispatchWakeHook = vi.fn(() => ({ eventOutcome: "queued" as const }));
+  const hooksConfig = createHooksConfig();
+  hooksConfig.mappings = [
+    {
+      id: "join-route-hook",
+      matchPath: "j",
+      action: "wake",
+      textTemplate: "Join route regression: {{payload.subject}}",
+      wakeMode: "next-heartbeat",
+    },
+  ];
+  const log = createSubsystemLogger("test/join-route");
+  const registry = createEmptyPluginRegistry();
+  registry.httpRoutes.push({
+    pluginId: "join-route-fixture",
+    source: "test",
+    path: "/demo",
+    match: "prefix",
+    auth: "plugin",
+    handler: (_req, res) => {
+      res.end("plugin route");
+      return true;
+    },
+  });
+  const server = createTestGatewayServer({
+    resolvedAuth: AUTH_TOKEN,
+    overrides: {
+      controlUiBasePath: "/proxy/j/app",
+      getRuntimeConfig: () => ({
+        plugins: {
+          entries: { "device-pair": { config: { publicUrl: "wss://join.example/configured" } } },
+        },
+      }),
+      joinRateLimiter,
+      handleHooksRequest: createHooksRequestHandler({
+        scheduler,
+        getHooksConfig: () => hooksConfig,
+        bindHost: "127.0.0.1",
+        port: 18789,
+        logHooks: log,
+        dispatchWakeHook,
+        dispatchAgentHook: () => {
+          throw new Error("Unexpected agent hook");
+        },
+      }),
+      handlePluginRequest: createGatewayPluginRequestHandler({ registry, log }),
+      shouldEnforcePluginGatewayAuth: () => false,
+    },
+  });
+  onTestFinished(async () => {
+    await closeHttpServer(server);
+    joinRateLimiter.dispose();
+  });
+  const origin = await listenLoopback(server);
+  const setup = await mintJoinUrl();
+  const hook = await fetch(`${origin}/hooks/j`, {
+    method: "POST",
+    headers: { authorization: "Bearer hook-secret", "content-type": "application/json" },
+    body: JSON.stringify({ subject: "hook reached" }),
+  });
+  expect
+    .soft([hook.status, await hook.text()])
+    .toEqual([200, JSON.stringify({ ok: true, mode: "next-heartbeat", eventOutcome: "queued" })]);
+  expect.soft(dispatchWakeHook).toHaveBeenCalledWith(
+    expect.objectContaining({
+      text: "Join route regression: hook reached",
+      mode: "next-heartbeat",
+    }),
+    "main",
+    expect.any(Function),
+  );
+  for (const path of [
+    "/demo/ok",
+    "/demo/j",
+    "/demo/j/bar",
+    "/demo/assets/j/app.js",
+    `/demo/j/${shortcodeFromUrl(setup.joinUrl)}`,
+  ]) {
+    const response = await fetch(`${origin}${path}`);
+    expect.soft([response.status, await response.text()], path).toEqual([200, "plugin route"]);
+  }
+  await expectJoined(setup);
+  for (const [path, status] of [
+    ["/proxy/j/app/j", 404],
+    [`/configured/j/${"z".repeat(22)}`, 404],
+    [`/j/${"z".repeat(22)}`, 429],
+  ] as const) {
+    const response = await fetch(`${origin}${path}`);
+    expect([response.status, await response.json()], path).toEqual([
+      status,
+      status === 404 ? opaqueNotFound : { error: "rate_limited" },
+    ]);
+  }
+});
+
 it("keeps the code-less /j route claimed by the join handler", async () => {
   // One miss only: a second recorded failure would trip the suite's
   // maxAttempts=2 limiter before the next test's successful reset.
@@ -113,16 +226,21 @@ it("mints by RPC and redeems by HTTP without caller-thread join-code SQL", async
   expect(joinCodeSql).toEqual([]);
 });
 
-it("routes advertised context paths when the shortcode begins with j", async () => {
-  const setup = await mintJoinUrl("/public-gateway");
-  const originalShortcode = shortcodeFromUrl(setup.joinUrl);
-  const jPrefixedShortcode = `j${"a".repeat(21)}`;
-  accessJoinCode(setup.joinUrl, { shortcode: jPrefixedShortcode });
-  const joinUrl = new URL(setup.joinUrl);
-  joinUrl.pathname = joinUrl.pathname.replace(originalShortcode, jPrefixedShortcode);
+it.each(["/public-gateway", "/proxy/j/app"])(
+  "routes advertised context %s when the shortcode begins with j",
+  async (contextPath) => {
+    const setup = await mintJoinUrl(contextPath);
+    const bare = await fetch(`http://127.0.0.1:${harness.port}${contextPath}/j`);
+    expect([bare.status, await bare.json()]).toEqual([404, opaqueNotFound]);
+    const originalShortcode = shortcodeFromUrl(setup.joinUrl);
+    const jPrefixedShortcode = `j${"a".repeat(21)}`;
+    accessJoinCode(setup.joinUrl, { shortcode: jPrefixedShortcode });
+    const joinUrl = new URL(setup.joinUrl);
+    joinUrl.pathname = joinUrl.pathname.replace(originalShortcode, jPrefixedShortcode);
 
-  await expectJoined({ ...setup, joinUrl: joinUrl.href });
-});
+    await expectJoined({ ...setup, joinUrl: joinUrl.href });
+  },
+);
 
 it("approves the joined node's initial surface but gates a later manifest escalation", async () => {
   const payload = await expectJoined(await mintJoinUrl());

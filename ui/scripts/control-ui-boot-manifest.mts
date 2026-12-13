@@ -5,7 +5,6 @@
 // warm routes, and keeps fetched modules reachable from what each route requested.
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -25,11 +24,12 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 const manifestPath = path.join(repoRoot, "ui", "config", "control-ui-boot-modules.json");
 const SETTLE_MS = 3_000;
 const READY_TIMEOUT_MS = 60_000;
-// Idle decoration must not become a route preload just because the capture
-// waits for background work to settle after the composer is already visible.
-const idleEntries = new Set([
+// Decoration and Details discovery can start after the composer is visible.
+// Neither belongs to the boot bundle needed to show the pending composer.
+const deferredEntries = new Set([
   "ui/src/app/app-shell-idle.runtime.ts",
   "ui/src/components/lobster-pet.tsx",
+  "ui/src/pages/chat/components/chat-details-observers.tsx",
 ]);
 
 const mime: Record<string, string> = {
@@ -227,7 +227,9 @@ function partitionBootKeys(routes: Record<"new" | "chat", Set<string>>) {
 }
 
 async function main(): Promise<void> {
-  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-control-ui-boot-"));
+  const artifactRoot = path.join(repoRoot, ".artifacts");
+  fs.mkdirSync(artifactRoot, { recursive: true });
+  const distDir = fs.mkdtempSync(path.join(artifactRoot, "control-ui-boot-"));
   try {
     const config = controlUiViteConfig({ outDir: distDir });
     const graph: BootCaptureGraph = {
@@ -289,7 +291,7 @@ async function main(): Promise<void> {
         const chunks = await collectBootChunkPaths(server.baseUrl, distDir, route);
         const requestedEntries = [...chunks]
           .flatMap((chunk) => graph.dynamicEntries.get(chunk) ?? [])
-          .filter((id) => !idleEntries.has(controlUiBootManifestKey(id)));
+          .filter((id) => !deferredEntries.has(controlUiBootManifestKey(id)));
         routeEntries[route] = new Set(requestedEntries.map(controlUiBootManifestKey));
         // Fetched shared chunks can co-locate modules only the other route
         // imports; keep the modules reachable from what this route requested.

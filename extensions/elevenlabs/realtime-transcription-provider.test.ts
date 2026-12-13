@@ -4,6 +4,7 @@ import {
   createRealtimeTranscriptionWebSocketSession,
   type RealtimeTranscriptionSessionCreateRequest,
 } from "openclaw/plugin-sdk/realtime-transcription-session";
+import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
@@ -17,8 +18,12 @@ vi.mock("./config-api.js", () => ({
 
 import { buildElevenLabsRealtimeTranscriptionProvider } from "./realtime-transcription-provider-factory.js";
 
+// The saved-key store is fixture-owned; no test reads real credentials.
+const savedKey = vi.fn<(lookup: object) => Promise<string | undefined>>();
 const provider = buildElevenLabsRealtimeTranscriptionProvider({
   createRealtimeTranscriptionWebSocketSession,
+  isProviderAuthProfileConfiguredAsync: async (lookup) => (await savedKey(lookup)) !== undefined,
+  resolveProviderAuthProfileApiKey: savedKey,
 });
 
 const committed = { message_type: "committed_transcript", text: "yes" };
@@ -38,9 +43,13 @@ async function createSession(
   const server = createServer();
   const wss = new WebSocketServer({ server, maxPayload: 1024 * 1024 });
   const requests: URL[] = [];
+  const chunks: { audio_base_64: string; commit?: boolean }[] = [];
+  const apiKeys: unknown[] = [];
   let connectionCount = 0;
   wss.on("connection", (ws, request) => {
+    ws.on("message", (data) => chunks.push(JSON.parse(rawDataToString(data))));
     requests.push(new URL(request.url ?? "/", "http://127.0.0.1"));
+    apiKeys.push(request.headers["xi-api-key"]);
     for (const event of [initialEvent, ...(eventsByConnection[connectionCount++] ?? [])]) {
       ws.send(JSON.stringify(event));
     }
@@ -65,7 +74,7 @@ async function createSession(
     await promisify(wss.close.bind(wss))();
     await promisify(server.close.bind(server))();
   };
-  return { session, requests };
+  return { session, requests, apiKeys, chunks, wss };
 }
 
 describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
@@ -74,6 +83,45 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     cleanup = undefined;
     vi.unstubAllEnvs();
     resolveApiKeyMock.mockReset();
+    savedKey.mockReset();
+  });
+
+  it("closes the socket after delivering the final commit on shutdown", async () => {
+    const onTranscript = vi.fn();
+    const onClose = vi.fn();
+    const { session, chunks, wss } = await createSession([], { onTranscript, onClose });
+    await session.connect();
+    session.close();
+    await vi.waitFor(() =>
+      expect(chunks).toContainEqual(expect.objectContaining({ commit: true })),
+    );
+    for (const socket of wss.clients) {
+      socket.send(JSON.stringify(committed));
+    }
+    await vi.waitFor(() => expect(wss.clients.size).toBe(0));
+    expect(onTranscript).toHaveBeenCalledWith(committed.text);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("drains the manual pause commit and its timestamp echo before the stop commit", async () => {
+    const onTranscript = vi.fn();
+    const { session, chunks, wss } = await createSession([], {
+      providerConfig: { commitStrategy: "manual" },
+      onTranscript,
+    });
+    await session.connect();
+    session.sendAudio(Buffer.alloc(800, 0x20));
+    session.sendAudio(Buffer.alloc(6400, 0xff));
+    session.sendAudio(Buffer.alloc(800, 0x20));
+    session.close();
+    await vi.waitFor(() => expect(chunks.filter((chunk) => chunk.commit)).toHaveLength(2));
+    for (const socket of wss.clients) {
+      for (const event of [committed, timestamped, committedNo]) {
+        socket.send(JSON.stringify(event));
+      }
+    }
+    await vi.waitFor(() => expect(wss.clients.size).toBe(0));
+    expect(onTranscript.mock.calls).toEqual([["yes"], ["no"]]);
   });
 
   it("normalizes nested config and connects with the configured URL params", async () => {
@@ -109,6 +157,36 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     expect(requests[0]?.searchParams.get("commit_strategy")).toBe("vad");
     expect(requests[0]?.searchParams.get("language_code")).toBe("en");
   });
+
+  it.each([
+    ["manual", "ulaw_8000", 8000, 1, 0xff],
+    ["manual", "pcm_16000", 16000, 2, 0],
+    ["vad", "ulaw_8000", 8000, 1, 0xff],
+  ] as const)(
+    "segments %s %s audio independently of packet size",
+    async (commitStrategy, audioFormat, sampleRate, bytesPerSample, zero) => {
+      const { session, chunks } = await createSession([], {
+        providerConfig: { commitStrategy, audioFormat, sampleRate },
+      });
+      await session.connect();
+      const speech = Buffer.alloc((sampleRate / 50) * bytesPerSample, 0x20);
+      const quiet = Buffer.alloc((sampleRate / 2) * bytesPerSample, zero);
+      const frames = [quiet, quiet, speech, quiet, speech, quiet, quiet, quiet, speech];
+      for (const frame of frames) {
+        session.sendAudio(frame);
+      }
+      session.close();
+      await vi.waitFor(() => expect(chunks).toHaveLength(frames.length + 1));
+      expect(chunks.map((chunk) => chunk.commit)).toEqual([
+        ...frames.map((_, index) => commitStrategy === "manual" && index === 6),
+        true,
+      ]);
+      expect(chunks.map((chunk) => chunk.audio_base_64)).toEqual([
+        ...frames.map((frame) => frame.toString("base64")),
+        "",
+      ]);
+    },
+  );
 
   it.each([false, true])(
     "reports provider errors exactly once (pre-ready: %s)",
@@ -168,14 +246,38 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     }
   });
 
-  it("rejects whitespace-only environment keys before session creation", async () => {
+  it.each([
+    ["a key saved for ElevenLabs", "", null, "", "saved-key"],
+    ["the Voice Call key before a saved one", "config-key", null, "", "config-key"],
+    ["ELEVENLABS_API_KEY before a saved one", "", "env-key", "", "env-key"],
+    ["XI_API_KEY before a saved one", "", null, "xi-key", "xi-key"],
+  ])("connects with %s", async (_name, apiKey, envKey, xiKey, expected) => {
+    resolveApiKeyMock.mockReturnValue(envKey);
+    vi.stubEnv("XI_API_KEY", xiKey);
+    savedKey.mockResolvedValue("saved-key");
+
+    const readiness = { cfg: {}, providerConfig: { apiKey } };
+    // Unnamed, as a candidate of automatic selection, the saved key does not count.
+    expect(await provider.isConfiguredAsync?.(readiness)).toBe(expected !== "saved-key");
+    expect(await provider.isConfiguredAsync?.({ ...readiness, selectedExplicitly: true })).toBe(
+      true,
+    );
+    const { session, apiKeys } = await createSession([], { cfg: {}, providerConfig: { apiKey } });
+    await session.connect();
+    expect(apiKeys).toEqual([expected]);
+    // Only a provider with no other key asks the store, and only for its own API key.
+    const lookup = { provider: "elevenlabs", cfg: {}, profileTypes: ["api_key"] };
+    expect(savedKey.mock.calls).toEqual(expected === "saved-key" ? [[lookup], [lookup]] : []);
+  });
+
+  it("rejects whitespace-only environment keys when connecting", async () => {
     resolveApiKeyMock.mockReturnValue(null);
     vi.stubEnv("ELEVENLABS_API_KEY", "");
     vi.stubEnv("XI_API_KEY", "   ");
 
     expect(await provider.isConfiguredAsync?.({ cfg: {}, providerConfig: {} })).toBe(false);
-    expect(() => provider.createSession({ providerConfig: {} })).toThrow(
-      "ElevenLabs API key missing",
-    );
+    const session = provider.createSession({ providerConfig: {} });
+    await expect(session.connect()).rejects.toThrow("ElevenLabs API key missing");
+    session.close();
   });
 });

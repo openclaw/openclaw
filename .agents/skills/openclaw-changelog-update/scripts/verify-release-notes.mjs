@@ -1,11 +1,17 @@
 #!/usr/bin/env -S node --import tsx
 
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -14,27 +20,44 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  authorsMatch,
+  backportPullRequestOrigins,
+  canonicalMainCommitMatches,
+  cherryPickOrigins,
+  normalizedCommitSubject,
+  pathsOverlap,
+  loadChangelogShippedBaseline,
+} from "../../../../scripts/lib/release-changelog-baseline.mts";
+import {
   findReleaseChangelog,
   loadChangelogCollection,
   loadReleaseChangelog,
   writeReleaseChangelog,
 } from "../../../../scripts/lib/release-changelog.mjs";
-import { parseReleaseVersion } from "../../../../scripts/lib/release-version.mjs";
+import {
+  compareReleaseVersions,
+  parseReleaseVersion,
+} from "../../../../scripts/lib/release-version.mjs";
 import {
   extractChangelogReleaseSections,
   formatContributionRecordProvenance,
   formatShippedBaselineExclusions,
-  loadReleaseNotesForTag,
   parseContributionRecordProvenance,
   parseShippedBaselineExclusions,
-  releaseNotesVersionForTag,
   verifyGithubReleaseNotes,
 } from "../../../../scripts/render-github-release-notes.mts";
+
+export {
+  canonicalMainCommitMatches,
+  cumulativeShippedPullRequests,
+} from "../../../../scripts/lib/release-changelog-baseline.mts";
 
 const repo = "openclaw/openclaw";
 const githubSnapshotSchemaVersion = 1;
 const githubSnapshotCheckpointInterval = 25;
 const commitAssociationQueryBatchSize = 20;
+const maxFallbackAssociationCommits = 500;
+const maxFallbackAssociationRequests = 50;
 const excludedHandles = new Set([
   "openclaw",
   "clawsweeper",
@@ -90,10 +113,10 @@ function fail(message) {
 function printUsage() {
   console.log(`Usage:
   node --import tsx .agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs \\
-    [--base <tag-or-sha|npm-beta>] --target <tag-or-sha> --version <version> [options]
+    [--base <tag-or-sha|npm-beta|npm-stable>] --target <tag-or-sha> --version <version> [options]
 
 Required:
-  --base <ref>          Release range start; beta versions default to npm-beta.
+  --base <ref>          Previous release; defaults to npm-stable (npm-beta for beta).
                        Capture npm beta before publication; reuse the resolved tag on retries.
   --target <ref>        Release range end.
   --version <version>   Release changelog version heading to verify.
@@ -102,12 +125,17 @@ Options:
   --manifest <path>     Read or write the complete contribution record ledger.
   --github-snapshot <path>
                         Override the exact-range GitHub GraphQL snapshot path.
+  --historical-issue-snapshot <path>
+                        Immutable historical issue evidence (not a live cache).
+  --historical-issue-snapshot-sha256 <digest>
+                        Required SHA-256 of the historical evidence bytes.
   --no-github-snapshot  Disable GitHub GraphQL snapshot reuse.
   --refresh-github-snapshot
                         Ignore an existing exact-range snapshot and rebuild it.
   --main-ref <ref>      Canonical mainline used to replace backport PRs.
   --release-branch <ref>
                         Ref whose history must contain the generation target.
+  --source-ref <ref>    Read initial notes from an immutable Git commit; read-only.
   --seed-ref <ref>      Use an existing release section as editorial input.
   --shipped-ref <tag>   Exclude PRs already recorded by this shipped tag; repeatable.
   --release-provenance <sha -> #PR[, #PR]>
@@ -131,10 +159,13 @@ export function parseArgs(argv) {
     manifestPath: undefined,
     githubSnapshotPath: undefined,
     mainRef: undefined,
+    historicalIssueSnapshotPath: undefined,
+    historicalIssueSnapshotSha256: undefined,
     releaseBranch: /** @type {string | undefined} */ (undefined),
     noGithubSnapshot: false,
     regularStableVersion: undefined,
     refreshGithubSnapshot: false,
+    sourceRef: /** @type {string | undefined} */ (undefined),
     seedRef: /** @type {string | undefined} */ (undefined),
     shippedRefs: [],
     writeLedger: false,
@@ -156,9 +187,12 @@ export function parseArgs(argv) {
     ["--shipped-ref", "shippedRefs"],
     ["--github-snapshot", "githubSnapshotPath"],
     ["--main-ref", "mainRef"],
+    ["--historical-issue-snapshot", "historicalIssueSnapshotPath"],
+    ["--historical-issue-snapshot-sha256", "historicalIssueSnapshotSha256"],
     ["--release-branch", "releaseBranch"],
     ["--manifest", "manifestPath"],
     ["--regular-stable-version", "regularStableVersion"],
+    ["--source-ref", "sourceRef"],
     ["--seed-ref", "seedRef"],
   ]);
 
@@ -187,8 +221,13 @@ export function parseArgs(argv) {
   }
 
   if (!options.help) {
-    if (!options.base && parseReleaseVersion(options.version ?? "")?.channel === "beta") {
-      options.base = "npm-beta";
+    if (!options.base) {
+      const version = parseReleaseVersion(options.version ?? "");
+      if (version?.channel === "beta") {
+        options.base = "npm-beta";
+      } else if (version?.channel === "stable" && version.patch < 33) {
+        options.base = "npm-stable";
+      }
     }
     for (const name of ["base", "target", "version"]) {
       if (!options[name]) {
@@ -207,6 +246,14 @@ export function parseArgs(argv) {
   if (options.noGithubSnapshot && options.refreshGithubSnapshot) {
     fail("--no-github-snapshot cannot be combined with --refresh-github-snapshot");
   }
+  if (
+    Boolean(options.historicalIssueSnapshotPath) !== Boolean(options.historicalIssueSnapshotSha256)
+  ) {
+    fail("historical issue snapshot requires both path and sha256");
+  }
+  if (options.sourceRef && options.writeLedger) {
+    fail("--source-ref cannot be combined with --write-ledger");
+  }
   const uniqueShippedRefs = new Set(options.shippedRefs);
   if (uniqueShippedRefs.size !== options.shippedRefs.length) {
     fail("--shipped-ref values must be unique");
@@ -219,13 +266,52 @@ function run(command, args, options = {}) {
   return execFileSync(command, args, {
     encoding: "utf8",
     env: { ...process.env, NO_COLOR: "1", ...options.env },
-    maxBuffer: 16 * 1024 * 1024,
+    // Final-tag accounting can read more than 16 MiB of main history.
+    maxBuffer: 64 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
 }
 
 function git(args) {
   return run("git", args).trimEnd();
+}
+
+function* gitLogRecords(args) {
+  // Release histories exceed the command buffer. Spool once, then decode complete
+  // records so UTF-8 characters spanning read boundaries remain intact.
+  const directory = mkdtempSync(path.join(tmpdir(), "openclaw-release-log-"));
+  const output = path.join(directory, "log");
+  let descriptor;
+  try {
+    git(["log", `--output=${output}`, ...args]);
+    descriptor = openSync(output, "r");
+    let parts = [];
+    for (;;) {
+      const buffer = Buffer.allocUnsafe(64 * 1024);
+      const length = readSync(descriptor, buffer, 0, buffer.length, null);
+      if (!length) {
+        break;
+      }
+      const chunk = buffer.subarray(0, length);
+      let start = 0;
+      for (let end = chunk.indexOf(0x1e); end !== -1; end = chunk.indexOf(0x1e, start)) {
+        parts.push(chunk.subarray(start, end));
+        yield Buffer.concat(parts).toString("utf8");
+        parts = [];
+        start = end + 1;
+      }
+      parts.push(chunk.subarray(start));
+    }
+    const tail = Buffer.concat(parts).toString("utf8").trimEnd();
+    if (tail) {
+      yield tail;
+    }
+  } finally {
+    if (descriptor !== undefined) {
+      closeSync(descriptor);
+    }
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 function gitIsAncestor(base, target) {
@@ -301,7 +387,32 @@ function fetchGithubApi(args) {
     return JSON.parse(run("gh", ["api", ...args]).replace(ansiEscapePattern, ""));
   } catch (error) {
     if (typeof error.stdout === "string" && error.stdout.trim() !== "") {
-      return JSON.parse(error.stdout.replace(ansiEscapePattern, ""));
+      const response = JSON.parse(error.stdout.replace(ansiEscapePattern, ""));
+      // gh exits 1 for GraphQL NOT_FOUND as well as real command failures.
+      // Only a structured GraphQL error response may reach call-specific admission.
+      // gh prefixes only the first line of a batch of GraphQL error messages.
+      if (
+        error.status === 1 &&
+        !error.signal &&
+        Array.isArray(response.errors) &&
+        response.errors.length > 0 &&
+        (error.stderr ?? "")
+          .trim()
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .every(
+            (line) =>
+              line === "octopool: graphql delegated to personal token" ||
+              response.errors.some(
+                (entry) =>
+                  line === "error: GraphQL request failed" ||
+                  (typeof entry.message === "string" &&
+                    (line === entry.message || line === "gh: " + entry.message)),
+              ),
+          )
+      ) {
+        return response;
+      }
     }
     throw error;
   }
@@ -809,57 +920,6 @@ export function pullRequestTitleFromCommitSubject(subject, number) {
   return match?.groups?.number === String(number) ? match.groups.title : undefined;
 }
 
-function completeContributionRecord(section, label) {
-  const recordStart = section.source.search(/\n### Complete contribution record\r?$/m);
-  if (recordStart < 0) {
-    fail(`${label} is missing ### Complete contribution record`);
-  }
-  const recordSource = section.source.slice(recordStart);
-  const provenance = parseContributionRecordProvenance(recordSource);
-  if (!provenance || !/^[0-9a-f]{40}$/u.test(provenance.target)) {
-    fail(`${label} is missing exact complete contribution record provenance`);
-  }
-  const record = contributionRecordFor(section);
-  const declaredCount = provenance.uniquePullRequests;
-  return { record, declaredCount };
-}
-
-export function cumulativeShippedPullRequests(changelog, label) {
-  const sections = extractChangelogReleaseSections(changelog).filter(
-    (section) =>
-      section.version !== "Unreleased" &&
-      section.source.includes("\n### Complete contribution record"),
-  );
-  if (sections.length === 0) {
-    fail(`${label} is missing ### Complete contribution record`);
-  }
-  const pullRequests = new Set();
-  for (const section of sections) {
-    const record = contributionRecordFor(section);
-    for (const number of record.pullRequests.keys()) {
-      pullRequests.add(number);
-    }
-  }
-  return pullRequests;
-}
-
-function shippedBaselineFor(ref) {
-  const version = releaseNotesVersionForTag(ref);
-  const tagRef = `refs/tags/${ref}`;
-  git(["rev-parse", `${tagRef}^{commit}`]);
-  const rootDir = process.cwd();
-  const changelog = loadChangelogCollection({ rootDir, ref: tagRef, recordsOnly: true });
-  const source = loadReleaseNotesForTag({ rootDir, ref: tagRef, tag: ref, version });
-  completeContributionRecord(
-    sectionFor(source.record ?? source.section, source.version),
-    `shipped baseline ${ref}`,
-  );
-  return {
-    ref,
-    pullRequests: cumulativeShippedPullRequests(changelog, `shipped baseline ${ref}`),
-  };
-}
-
 export function subtractShippedPullRequests(source, baselines) {
   const excluded = new Set();
   const metadata = [];
@@ -885,6 +945,22 @@ export function subtractShippedPullRequests(source, baselines) {
       pullRequests: sortedPullRequests,
     });
   }
+  // References belonging only to already-shipped PRs are outside this release.
+  // Keep shared references and references from direct commits in the inventory.
+  const shippedReferences = new Set();
+  const retainedReferences = new Set();
+  for (const commit of source.activeCommits) {
+    const references =
+      commit.pullRequests.length > 0 && commit.pullRequests.every((number) => excluded.has(number))
+        ? shippedReferences
+        : retainedReferences;
+    for (const number of commit.references) {
+      references.add(number);
+    }
+  }
+  source.references = source.references.filter(
+    (number) => !shippedReferences.has(number) || retainedReferences.has(number),
+  );
   return { baselines: metadata, pullRequests: excluded };
 }
 
@@ -968,26 +1044,6 @@ function appendReferences(references, additions) {
   }
 }
 
-function normalizedCommitSubject(subject) {
-  return subject
-    .replace(/(?:\s+\(#\d+\))+\s*$/, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-}
-
-function cherryPickOrigins(message) {
-  return [...message.matchAll(/^\(cherry picked from commit ([0-9a-f]{40})\)$/gim)].map((match) =>
-    match[1].toLowerCase(),
-  );
-}
-
-function backportPullRequestOrigins(message) {
-  return [
-    ...message.matchAll(/^Backport of #(\d+) to release\/[A-Za-z0-9._/-]+(?:\.)?\s*$/gim),
-  ].map((match) => Number(match[1]));
-}
-
 function releaseProvenanceMarker(line) {
   const match = line.match(/^Release provenance: ([0-9a-f]{40}) -> (#\d+(?:,\s*#\d+)*)\.?\s*$/i);
   if (!match) {
@@ -1068,62 +1124,6 @@ function changedPathsForCommit(hash) {
   );
 }
 
-function authorsMatch(left, right) {
-  const leftEmail = left.authorEmail?.trim().toLowerCase();
-  const rightEmail = right.authorEmail?.trim().toLowerCase();
-  if (leftEmail && rightEmail && leftEmail === rightEmail) {
-    return true;
-  }
-  return (
-    left.authorName?.trim().toLowerCase() === right.authorName?.trim().toLowerCase() &&
-    Boolean(left.authorName?.trim())
-  );
-}
-
-function pathsOverlap(left, right) {
-  for (const filePath of left) {
-    if (right.has(filePath)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function canonicalMainCommitMatches(commit, candidates) {
-  const exact = candidates.find((candidate) => candidate.hash === commit.hash);
-  if (exact) {
-    return [exact.hash];
-  }
-
-  const origins = new Set(cherryPickOrigins(commit.body));
-  const explicit = candidates
-    .filter((candidate) => origins.has(candidate.hash))
-    .map((candidate) => candidate.hash);
-  if (explicit.length > 0) {
-    return [...new Set(explicit)];
-  }
-
-  const pullRequestOrigins = new Set(backportPullRequestOrigins(commit.body));
-  if (pullRequestOrigins.size > 0) {
-    const pullRequestMatches = candidates.filter(
-      (candidate) =>
-        (candidate.pullRequests ?? []).some((number) => pullRequestOrigins.has(number)) &&
-        authorsMatch(commit, candidate) &&
-        pathsOverlap(commit.changedPaths, candidate.changedPaths),
-    );
-    return pullRequestMatches.length === 1 ? [pullRequestMatches[0].hash] : [];
-  }
-
-  const subject = normalizedCommitSubject(commit.subject);
-  const matches = candidates.filter(
-    (candidate) =>
-      normalizedCommitSubject(candidate.subject) === subject &&
-      authorsMatch(commit, candidate) &&
-      pathsOverlap(commit.changedPaths, candidate.changedPaths),
-  );
-  return matches.length === 1 ? [matches[0].hash] : [];
-}
-
 export function canonicalPullRequests(
   currentPullRequests,
   mainPullRequests,
@@ -1138,16 +1138,14 @@ function canonicalMainCommits(base, mainRef, filters = []) {
     return [];
   }
   const mainCommit = /** @type {string} */ (gitCommit(mainRef, true));
-  const mainBase = git(["merge-base", base, mainCommit]);
-  const output = git([
-    "log",
-    "--reverse",
-    "--format=%H%x1f%s%x1f%an%x1f%ae%x1f%B%x1e",
-    ...filters,
-    `${mainBase}..${mainCommit}`,
-  ]);
+  const mainBase = gitMergeBase(base, mainCommit);
+  return canonicalCommitRecords(["--reverse", ...filters, `${mainBase}..${mainCommit}`]);
+}
+
+function canonicalCommitRecords(args) {
+  const records = gitLogRecords(["--format=%H%x1f%s%x1f%an%x1f%ae%x1f%B%x1e", ...args]);
   const commits = [];
-  for (const record of output.split("\x1e")) {
+  for (const record of records) {
     if (!record) {
       continue;
     }
@@ -1164,26 +1162,25 @@ function canonicalMainCommits(base, mainRef, filters = []) {
   return commits;
 }
 
-function sourceCommits(base, target, mainRef, releaseProvenance = []) {
+function sourceCommits(base, target, mainRef, releaseProvenance, githubNodes) {
   const targetCommit = git(["rev-parse", `${target}^{commit}`]);
   const targetHistory = new Set(git(["rev-list", targetCommit]).split("\n"));
   const mainCommit = mainRef ? gitCommit(mainRef, true) : undefined;
   const mainHistory = mainCommit ? new Set(git(["rev-list", mainCommit]).split("\n")) : new Set();
-  if (!gitIsAncestor(base, targetCommit)) {
+  if (!/^v[0-9]/u.test(base) && !gitIsAncestor(base, targetCommit)) {
     fail(`release range base ${base} must be an ancestor of target ${target}`);
   }
-  const mergeBase = git(["merge-base", base, targetCommit]);
+  const mergeBase = gitMergeBase(base, targetCommit);
   const targetTimestamp = Date.parse(git(["show", "-s", "--format=%cI", targetCommit]));
   if (!Number.isFinite(targetTimestamp)) {
     fail(`could not resolve timestamp for release target ${target}`);
   }
-  const output = git([
-    "log",
+  const records = gitLogRecords([
     // Merged side branches carry source PRs too; first-parent hides their credit.
     "--topo-order",
     "--reverse",
     "--format=%H%x1f%s%x1f%an%x1f%ae%x1f%cI%x1f%B%x1e",
-    `${mergeBase}..${targetCommit}`,
+    `${base}..${targetCommit}`,
   ]);
   const revertedTargetsByCommit = new Map();
   const revertedHashesFor = (hash, subject, body) => {
@@ -1198,7 +1195,7 @@ function sourceCommits(base, target, mainRef, releaseProvenance = []) {
   };
   const commits = new Map();
   const revertsByTarget = new Map();
-  for (const record of output.split("\x1e")) {
+  for (const record of records) {
     if (!record) {
       continue;
     }
@@ -1242,6 +1239,7 @@ function sourceCommits(base, target, mainRef, releaseProvenance = []) {
     return value;
   }
   const revertedCommitStates = new Map();
+  const revertedCommits = new Map();
   function revertedCommitStatesFor(ref, seen = new Set()) {
     let hash;
     try {
@@ -1269,6 +1267,7 @@ function sourceCommits(base, target, mainRef, releaseProvenance = []) {
       targetStates.length > 0
         ? targetStates.map((state) => Object.assign({}, state, { depth: state.depth + 1 }))
         : [{ depth: 0, hash, references: referencesIn(message) }];
+    revertedCommits.set(hash, { hash, subject, body });
     revertedCommitStates.set(hash, states);
     return states;
   }
@@ -1329,16 +1328,36 @@ function sourceCommits(base, target, mainRef, releaseProvenance = []) {
       }
     }
   }
-  const activePullRequests = resolveAssociatedPullRequests(
-    activeCommits.map((commit) => commit.hash),
-    targetTimestamp,
-    targetHistory,
-  );
   const provenanceOverrides = collectReleaseProvenanceOverrides(activeCommits, releaseProvenance);
   const mainCommits = canonicalMainCommits(base, mainCommit);
   const mainCommitsByHash = new Map(mainCommits.map((commit) => [commit.hash, commit]));
+  const revertedSources = [...revertedCommitHashes].map(
+    (hash) => commits.get(hash) ?? revertedCommits.get(hash),
+  );
+  const originsBeforeMainRange = new Set();
+  for (const commit of [...activeCommits, ...revertedSources]) {
+    for (const origin of cherryPickOrigins(commit.body)) {
+      if (mainHistory.has(origin) && !mainCommitsByHash.has(origin)) {
+        originsBeforeMainRange.add(origin);
+      }
+    }
+  }
+  if (originsBeforeMainRange.size > 0) {
+    for (const origin of canonicalCommitRecords([
+      "--no-walk=unsorted",
+      ...originsBeforeMainRange,
+    ])) {
+      mainCommitsByHash.set(origin.hash, origin);
+    }
+  }
   const mainCommitsBySubject = new Map();
+  const mainCommitsByOrigin = new Map();
   for (const commit of mainCommits) {
+    for (const origin of cherryPickOrigins(commit.body)) {
+      const carriers = mainCommitsByOrigin.get(origin) ?? [];
+      carriers.push(commit);
+      mainCommitsByOrigin.set(origin, carriers);
+    }
     const subject = normalizedCommitSubject(commit.subject);
     const matches = mainCommitsBySubject.get(subject) ?? [];
     matches.push(commit);
@@ -1362,9 +1381,12 @@ function sourceCommits(base, target, mainRef, releaseProvenance = []) {
       canonicalMainCommitsByReleaseCommit.set(commit.hash, []);
       continue;
     }
-    const explicit = cherryPickOrigins(commit.body)
-      .map((origin) => mainCommitsByHash.get(origin))
-      .filter(Boolean);
+    const explicit = [
+      ...cherryPickOrigins(commit.body)
+        .map((origin) => mainCommitsByHash.get(origin))
+        .filter(Boolean),
+      ...(mainCommitsByOrigin.get(commit.hash) ?? []),
+    ];
     if (explicit.length > 0) {
       const matches = [...new Set(explicit.map((candidate) => candidate.hash))];
       canonicalMainCommitsByReleaseCommit.set(commit.hash, matches);
@@ -1373,7 +1395,6 @@ function sourceCommits(base, target, mainRef, releaseProvenance = []) {
       }
       continue;
     }
-    const releaseCommit = withChangedPaths(commit);
     const pullRequestOrigins = backportPullRequestOrigins(commit.body);
     const candidates = new Map(
       (mainCommitsBySubject.get(normalizedCommitSubject(commit.subject)) ?? []).map((candidate) => [
@@ -1381,6 +1402,10 @@ function sourceCommits(base, target, mainRef, releaseProvenance = []) {
         candidate,
       ]),
     );
+    if (candidates.size === 0 && pullRequestOrigins.length === 0) {
+      continue;
+    }
+    const releaseCommit = withChangedPaths(commit);
     if (pullRequestOrigins.length > 0) {
       for (const candidate of mainCommits) {
         if (!authorsMatch(releaseCommit, candidate)) {
@@ -1396,8 +1421,24 @@ function sourceCommits(base, target, mainRef, releaseProvenance = []) {
     }
     pendingCanonicalMatches.push({ candidates, commit: releaseCommit, pullRequestOrigins });
   }
-  const candidateMainPullRequests = resolveAssociatedPullRequests(
-    [...mainAssociationCandidateHashes],
+  const revertedOrigins = revertedSources.flatMap((commit) =>
+    cherryPickOrigins(commit.body)
+      .map((hash) => mainCommitsByHash.get(hash))
+      .filter(Boolean),
+  );
+  const candidateMainCommits = [...mainAssociationCandidateHashes].map((hash) =>
+    mainCommitsByHash.get(hash),
+  );
+  const associations = createAssociationResolver(githubNodes, [
+    ...activeCommits,
+    ...revertedSources,
+    ...revertedOrigins,
+    ...candidateMainCommits,
+    ...[...canonicalMainHashes].map((hash) => mainCommitsByHash.get(hash)),
+    ...pendingCanonicalMatches.flatMap(({ candidates }) => [...candidates.values()]),
+  ]);
+  const candidateMainPullRequests = associations.resolve(
+    candidateMainCommits,
     Number.POSITIVE_INFINITY,
     mainHistory,
   );
@@ -1424,10 +1465,17 @@ function sourceCommits(base, target, mainRef, releaseProvenance = []) {
       canonicalMainHashes.add(hash);
     }
   }
-  const canonicalMainPullRequests = resolveAssociatedPullRequests(
-    [...canonicalMainHashes],
+  const canonicalMainPullRequests = associations.resolve(
+    [...canonicalMainHashes].map((hash) => mainCommitsByHash.get(hash)),
     Number.POSITIVE_INFINITY,
     mainHistory,
+  );
+  const activePullRequests = associations.resolve(
+    activeCommits,
+    targetTimestamp,
+    targetHistory,
+    (hash) =>
+      provenanceOverrides.has(hash) || canonicalMainCommitsByReleaseCommit.get(hash)?.length > 0,
   );
   const pullRequests = new Set();
   const nonRevertPullRequests = new Set();
@@ -1474,11 +1522,13 @@ function sourceCommits(base, target, mainRef, releaseProvenance = []) {
     addHandles(commit.coauthors, resolvedCoauthors.get(commit.hash) ?? []);
   }
   const revertedPullRequests = new Set();
-  for (const revertedPullRequestNumbers of resolveAssociatedPullRequests(
-    [...revertedCommitHashes],
-    targetTimestamp,
-    new Set([...targetHistory, ...mainHistory]),
-  ).values()) {
+  for (const revertedPullRequestNumbers of associations
+    .resolve(
+      [...revertedSources, ...revertedOrigins],
+      targetTimestamp,
+      new Set([...targetHistory, ...mainHistory]),
+    )
+    .values()) {
     for (const number of revertedPullRequestNumbers) {
       revertedPullRequests.add(number);
     }
@@ -1507,6 +1557,7 @@ function sourceCommits(base, target, mainRef, releaseProvenance = []) {
 
   return {
     activeCommits,
+    associationLookups: associations.stats,
     mainCommit,
     mergeBase,
     pullRequests,
@@ -1519,18 +1570,44 @@ function sourceCommits(base, target, mainRef, releaseProvenance = []) {
   };
 }
 
-function graphql(query) {
+function graphql(query, notFoundNumbers = [], optionalUserAliases = []) {
   let lastError;
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
       const response = githubApi(["graphql", "-f", `query=${query}`]);
+      const errors = response?.errors ?? [];
+      const allowed = githubNotFoundReferences(response ?? {}, notFoundNumbers);
+      if (
+        !Array.isArray(errors) ||
+        errors.some(
+          (error) =>
+            error.type !== "NOT_FOUND" ||
+            (!optionalUserAliases.some(
+              (alias) =>
+                error.path?.length === 1 &&
+                error.path[0] === alias &&
+                response.data?.[alias] === null,
+            ) &&
+              !allowed.some(
+                (number) =>
+                  error.path?.[0] === "n" + number &&
+                  error.path?.[1] === "issueOrPullRequest" &&
+                  error.path.length === 2 &&
+                  response.data?.["n" + number]?.issueOrPullRequest === null,
+              )),
+        )
+      ) {
+        const failure = new Error("GitHub GraphQL errors: " + JSON.stringify(errors));
+        failure.cause = "graphql-errors";
+        throw failure;
+      }
       if (response?.data && typeof response.data === "object") {
         return response;
       }
-      const errors = Array.isArray(response?.errors)
+      const messages = Array.isArray(response?.errors)
         ? response.errors.map((error) => error?.message).filter(Boolean)
         : [];
-      const detail = [...errors, response?.message].filter(Boolean).join("\n");
+      const detail = [...messages, response?.message].filter(Boolean).join("\n");
       throw new Error(
         detail
           ? `GitHub GraphQL response did not include data:\n${detail}`
@@ -1541,6 +1618,7 @@ function graphql(query) {
       const message = [error?.message, error?.stdout, error?.stderr].filter(Boolean).join("\n");
       // Historical ranges batch hundreds of objects; only retry transient transport failures.
       if (
+        error.cause === "graphql-errors" ||
         !/(?:operation timed out|ECONNRESET|ETIMEDOUT|EAI_AGAIN|TLS handshake timeout|stream error: .*CANCEL|unexpected end of JSON input|unexpected EOF|upstream connect error|connection termination|connection reset by peer|error connecting to api\.github\.com|Unexpected token '<'|something went wrong|temporarily unavailable|internal server error|rate limit)/i.test(
           message,
         )
@@ -1555,87 +1633,109 @@ function graphql(query) {
   throw lastError;
 }
 
-function resolveAssociatedPullRequests(commitHashes, targetTimestamp, history) {
-  const pullRequestsByCommit = new Map();
-  const pending = [];
-  function appendPullRequests(commitHash, connection) {
-    const pullRequests = pullRequestsByCommit.get(commitHash) ?? [];
-    const seen = new Set(pullRequests);
-    for (const pullRequest of connection?.nodes ?? []) {
-      // GitHub's mergedAt can trail the merge commit timestamp by a second.
-      // Keep an exact merge-commit association so a release ending there does not drop its PR.
-      const isExactMergeCommit = pullRequest.mergeCommit?.oid === commitHash;
-      if (
-        pullRequest.mergedAt &&
-        history.has(pullRequest.mergeCommit?.oid) &&
-        (isExactMergeCommit || mergedByTarget(pullRequest.mergedAt, targetTimestamp)) &&
-        !seen.has(pullRequest.number)
-      ) {
-        pullRequests.push(pullRequest.number);
-        seen.add(pullRequest.number);
+function mergeTitlePullRequest(subject) {
+  return Number(
+    subject.match(/\(#([1-9]\d*)\)\s*$/u)?.[1] ??
+      subject.match(/^Merge pull request #([1-9]\d*) from /u)?.[1],
+  );
+}
+
+function createAssociationResolver(githubNodes, candidates) {
+  const candidateNumbers = [
+    ...new Set(candidates.map((commit) => mergeTitlePullRequest(commit.subject))),
+  ].filter((number) => Number.isInteger(number) && number <= 2147483647);
+  const { nodes: metadata } = githubNodes.lookup(candidateNumbers);
+  const fallback = new Map();
+  const localMatches = new Set();
+  const stats = { verifiedMergeCommits: 0, fallbackCommits: 0, fallbackRequests: 0 };
+  return {
+    stats,
+    resolve(commits, targetTimestamp, history, hasOtherLocalEvidence = () => false) {
+      const result = new Map();
+      const unresolved = new Set();
+      for (const { hash, subject } of commits) {
+        const number = mergeTitlePullRequest(subject);
+        const node = metadata.get(number);
+        if (
+          node?.__typename === "PullRequest" &&
+          node.mergedAt &&
+          node.mergeCommit?.oid === hash &&
+          history.has(hash)
+        ) {
+          // Exact merge SHA, not a number that happens to occur in a subject.
+          result.set(hash, [number]);
+          localMatches.add(hash);
+        } else if (!hasOtherLocalEvidence(hash)) {
+          unresolved.add(hash);
+        }
       }
-    }
-    pullRequestsByCommit.set(commitHash, pullRequests);
-    if (connection?.pageInfo?.hasNextPage) {
-      pending.push({ commitHash, cursor: connection.pageInfo.endCursor });
-    }
-  }
-  for (let index = 0; index < commitHashes.length; index += commitAssociationQueryBatchSize) {
-    const chunk = commitHashes.slice(index, index + commitAssociationQueryBatchSize);
-    const fields = chunk
-      .map(
-        (hash, offset) =>
-          `c${index + offset}: repository(owner: "openclaw", name: "openclaw") {
-            object(expression: ${JSON.stringify(hash)}) {
-              ... on Commit {
-                associatedPullRequests(first: 100) {
-                  nodes {
-                    number
-                    mergedAt
-                    mergeCommit { oid }
-                  }
-                  pageInfo { hasNextPage endCursor }
-                }
-              }
-            }
-          }`,
-      )
-      .join("\n");
-    const { data } = graphql(`query { ${fields} }`);
-    for (let offset = 0; offset < chunk.length; offset += 1) {
-      appendPullRequests(chunk[offset], data[`c${index + offset}`]?.object?.associatedPullRequests);
-    }
+      stats.verifiedMergeCommits = localMatches.size;
+      const missing = [...unresolved].filter((hash) => !fallback.has(hash));
+      stats.fallbackCommits = fallback.size + missing.length;
+      if (stats.fallbackCommits > maxFallbackAssociationCommits) {
+        fail(
+          `release PR association needs ${stats.fallbackCommits} commit fallbacks (limit ${maxFallbackAssociationCommits}); supply missing canonical release provenance or check the Git history and release boundary`,
+        );
+      }
+      lookupCommitAssociations(missing, fallback, stats);
+      for (const hash of unresolved) {
+        const numbers = (fallback.get(hash) ?? [])
+          .filter(
+            (pr) =>
+              pr.mergedAt &&
+              history.has(pr.mergeCommit?.oid) &&
+              // GitHub's mergedAt can trail the exact merge commit timestamp.
+              (pr.mergeCommit.oid === hash || mergedByTarget(pr.mergedAt, targetTimestamp)),
+          )
+          .map((pr) => pr.number);
+        result.set(hash, [...new Set(numbers)]);
+      }
+      return result;
+    },
+  };
+}
+
+function lookupCommitAssociations(hashes, fallback, stats) {
+  const pending = hashes.map((hash) => ({ hash, cursor: null }));
+  for (const hash of hashes) {
+    fallback.set(hash, []);
   }
   while (pending.length > 0) {
-    const chunk = pending.splice(0, 20);
+    if (stats.fallbackRequests >= maxFallbackAssociationRequests) {
+      fail(
+        `release PR association exceeded ${maxFallbackAssociationRequests} commit fallback requests for ${stats.fallbackCommits} commits`,
+      );
+    }
+    stats.fallbackRequests++;
+    const chunk = pending.splice(0, commitAssociationQueryBatchSize);
     const fields = chunk
       .map(
-        (item, offset) =>
+        ({ hash, cursor }, offset) =>
           `c${offset}: repository(owner: "openclaw", name: "openclaw") {
-            object(expression: ${JSON.stringify(item.commitHash)}) {
-              ... on Commit {
-                associatedPullRequests(first: 100, after: ${JSON.stringify(item.cursor)}) {
-                  nodes {
-                    number
-                    mergedAt
-                    mergeCommit { oid }
-                  }
-                  pageInfo { hasNextPage endCursor }
-                }
-              }
+        object(expression: ${JSON.stringify(hash)}) {
+          ... on Commit {
+            associatedPullRequests(first: 100${cursor === null ? "" : ", after: " + JSON.stringify(cursor)}) {
+              nodes { number mergedAt mergeCommit { oid } }
+              pageInfo { hasNextPage endCursor }
             }
-          }`,
+          }
+        }
+      }`,
       )
       .join("\n");
     const { data } = graphql(`query { ${fields} }`);
-    for (let offset = 0; offset < chunk.length; offset += 1) {
-      appendPullRequests(
-        chunk[offset].commitHash,
-        data[`c${offset}`]?.object?.associatedPullRequests,
-      );
+    for (const [offset, { hash, cursor }] of chunk.entries()) {
+      const connection = data[`c${offset}`]?.object?.associatedPullRequests;
+      fallback.get(hash).push(...(connection?.nodes ?? []));
+      if (connection?.pageInfo?.hasNextPage) {
+        const nextCursor = connection.pageInfo.endCursor;
+        if (!nextCursor || nextCursor === cursor) {
+          fail(`GitHub returned an invalid PR association cursor for commit ${hash}`);
+        }
+        pending.push({ hash, cursor: nextCursor });
+      }
     }
   }
-  return pullRequestsByCommit;
 }
 
 function issueConnectionName(node) {
@@ -1800,8 +1900,8 @@ function resolveReferences(numbers) {
   const notFound = new Set();
   // GitHub's issue-number argument is GraphQL Int; Actions run IDs can exceed it.
   const issueNumbers = numbers.filter((number) => number <= 2147483647);
-  for (let index = 0; index < issueNumbers.length; index += 40) {
-    const chunk = issueNumbers.slice(index, index + 40);
+  for (let index = 0; index < issueNumbers.length; index += 100) {
+    const chunk = issueNumbers.slice(index, index + 100);
     const fields = chunk
       .map(
         (number) => `n${number}: repository(owner: "openclaw", name: "openclaw") {
@@ -1821,7 +1921,14 @@ function resolveReferences(numbers) {
               title
               baseRefName
               mergedAt
-              mergeCommit { oid message }
+              mergeCommit {
+                oid
+                message
+                authors(first: 20) {
+                  nodes { email user { login } }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
               author { __typename login }
               closingIssuesReferences(first: 100) {
                 nodes { number }
@@ -1832,7 +1939,7 @@ function resolveReferences(numbers) {
         }`,
       )
       .join("\n");
-    const response = graphql(`query { ${fields} }`);
+    const response = graphql(`query { ${fields} }`, chunk);
     for (const number of githubNotFoundReferences(response, chunk)) {
       notFound.add(number);
     }
@@ -1843,7 +1950,237 @@ function resolveReferences(numbers) {
       }
     }
   }
-  return { nodes: resolveIssueRelationshipPages(nodes), notFound };
+  return { nodes, notFound };
+}
+
+function createReferenceLookup() {
+  const known = new Map();
+  return {
+    lookup(numbers, expandRelationships = false) {
+      // Reuse only live positive evidence; a later lookup can invalidate historical recovery.
+      const { nodes, notFound } = resolveReferences(numbers.filter((number) => !known.has(number)));
+      for (const [number, node] of nodes) {
+        known.set(number, node);
+      }
+      const resolved = new Map(
+        numbers.filter((number) => known.has(number)).map((number) => [number, known.get(number)]),
+      );
+      return {
+        nodes: expandRelationships ? resolveIssueRelationshipPages(resolved) : resolved,
+        notFound,
+      };
+    },
+  };
+}
+
+// Historical snapshots are evidence, never a cache for a different endpoint.
+export function loadHistoricalIssueSnapshot({
+  filePath,
+  sha256,
+  base,
+  target,
+  isAncestor = gitIsAncestor,
+}) {
+  const bytes = readFileSync(filePath);
+  if (
+    !/^[0-9a-f]{64}$/.test(sha256 ?? "") ||
+    createHash("sha256").update(bytes).digest("hex") !== sha256
+  ) {
+    fail("historical issue snapshot digest mismatch");
+  }
+  const snapshot = JSON.parse(bytes.toString("utf8"));
+  if (
+    snapshot.schemaVersion !== githubSnapshotSchemaVersion ||
+    snapshot.repository !== repo ||
+    !/^[0-9a-f]{40}$/.test(snapshot.base ?? "") ||
+    !isAncestor(base, snapshot.base) ||
+    !/^[0-9a-f]{40}$/.test(snapshot.target ?? "") ||
+    !snapshot.responses ||
+    typeof snapshot.responses !== "object" ||
+    Array.isArray(snapshot.responses) ||
+    !isAncestor(snapshot.base, snapshot.target) ||
+    !isAncestor(snapshot.target, target)
+  ) {
+    fail("historical issue snapshot repository/range mismatch");
+  }
+  const nodes = new Map();
+  for (const [key, response] of Object.entries(snapshot.responses)) {
+    const args = JSON.parse(key);
+    if (!Array.isArray(args) || args[0] !== "graphql" || response.errors?.length) {
+      continue;
+    }
+    const query = args.find((arg) => typeof arg === "string" && arg.startsWith("query=")) ?? "";
+    // Only the collector's exact repository/number lookup establishes identity.
+    for (const match of query.matchAll(
+      /n([1-9]\d*): repository\(owner: "openclaw", name: "openclaw"\)\s*\{\s*issueOrPullRequest\(number: ([1-9]\d*)\)/g,
+    )) {
+      const number = Number(match[1]);
+      const node = response.data?.["n" + number]?.issueOrPullRequest;
+      if (
+        match[1] !== match[2] ||
+        !node ||
+        node.number !== number ||
+        !["Issue", "PullRequest"].includes(node.__typename)
+      ) {
+        fail("invalid historical reference identity #" + number);
+      }
+      if (nodes.has(number) && JSON.stringify(nodes.get(number)) !== JSON.stringify(node)) {
+        fail("conflicting historical reference #" + number);
+      }
+      nodes.set(number, node);
+    }
+  }
+  return {
+    nodes,
+    snapshot: { repository: repo, base: snapshot.base, target: snapshot.target, sha256 },
+  };
+}
+
+function completeRelationship(node, name) {
+  const connection = node?.[name];
+  return connection?.pageInfo?.hasNextPage === false &&
+    Array.isArray(connection.nodes) &&
+    connection.nodes.every((entry) => Number.isSafeInteger(entry.number) && entry.number > 0) &&
+    new Set(connection.nodes.map((entry) => entry.number)).size === connection.nodes.length
+    ? connection.nodes.map((entry) => entry.number)
+    : undefined;
+}
+
+export function recoverUnavailableIssues({
+  numbers,
+  nodes,
+  notFound,
+  evidence,
+  record,
+  recordTarget,
+  recordBase,
+  source,
+  isAncestor = gitIsAncestor,
+}) {
+  const recovered = [];
+  if (!evidence) {
+    return recovered;
+  }
+  for (const number of numbers) {
+    const historical = evidence.nodes.get(number);
+    if (historical?.__typename !== "Issue") {
+      continue;
+    }
+    const live = nodes.get(number);
+    if (live) {
+      if (
+        live.__typename !== "Issue" ||
+        live.number !== number ||
+        live.author?.__typename !== historical.author?.__typename ||
+        live.author?.login?.toLowerCase() !== historical.author?.login?.toLowerCase()
+      ) {
+        fail("conflicting live historical issue identity #" + number);
+      }
+      continue;
+    }
+    if (!notFound.has(number)) {
+      continue;
+    }
+    const closing = completeRelationship(historical, "closedByPullRequestsReferences");
+    const prNumber = closing?.length === 1 ? closing[0] : undefined;
+    const priorPr = evidence.nodes.get(prNumber);
+    const pr = nodes.get(prNumber);
+    const row = record.pullRequests.get(prNumber);
+    const merge = pr?.mergeCommit?.oid;
+    const priorIssues = completeRelationship(priorPr, "closingIssuesReferences");
+    const currentIssues = completeRelationship(pr, "closingIssuesReferences");
+    const coveredCommits = source.activeCommits.filter((commit) => {
+      if (!commit.pullRequests.includes(prNumber)) {
+        return false;
+      }
+      if (commit.hash === merge) {
+        return true;
+      }
+      const origins = [...commit.body.matchAll(/^Source commit: ([0-9a-f]{40})$/gm)];
+      const cherryPicks = [
+        ...commit.body.matchAll(/^\(cherry picked from commit ([0-9a-f]{40})\)$/gm),
+      ];
+      const pullRequests = [...commit.body.matchAll(/^Source PR: (\S+)$/gm)];
+      return (
+        pullRequestTitleFromCommitSubject(commit.subject, prNumber) === priorPr?.title &&
+        ((origins.length === 1 &&
+          origins[0][1] === merge &&
+          pullRequests.length === 1 &&
+          pullRequests[0][1] === "https://github.com/" + repo + "/pull/" + prNumber &&
+          cherryPicks.every((entry) => entry[1] === merge)) ||
+          (origins.length === 0 &&
+            pullRequests.length === 0 &&
+            cherryPicks.length === 1 &&
+            cherryPicks[0][1] === merge))
+      );
+    });
+    const coveredCommit = coveredCommits.length === 1 ? coveredCommits[0].hash : undefined;
+    const conflictingPr = [...evidence.nodes.values(), ...nodes.values()].some(
+      (node) =>
+        node.__typename === "PullRequest" &&
+        node.number !== prNumber &&
+        node.closingIssuesReferences?.nodes?.some((issue) => issue.number === number),
+    );
+    if (
+      conflictingPr ||
+      typeof historical.title !== "string" ||
+      !historical.title ||
+      historical.author?.__typename !== "User" ||
+      !isEligibleHandle(historical.author.login) ||
+      !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(historical.author.login) ||
+      priorPr?.__typename !== "PullRequest" ||
+      pr?.__typename !== "PullRequest" ||
+      pr.number !== prNumber ||
+      priorPr.number !== prNumber ||
+      priorPr.baseRefName !== "main" ||
+      pr.baseRefName !== "main" ||
+      !pr.mergedAt ||
+      pr.mergedAt !== priorPr.mergedAt ||
+      merge !== priorPr.mergeCommit?.oid ||
+      priorPr.author?.__typename !== "User" ||
+      pr.author?.__typename !== "User" ||
+      pr.author.login?.toLowerCase() !== priorPr.author?.login?.toLowerCase() ||
+      !priorIssues?.includes(number) ||
+      !currentIssues ||
+      !row?.references.includes(number) ||
+      !row.thanks.some(
+        (handle) => handle.toLowerCase() === historical.author.login.toLowerCase(),
+      ) ||
+      !source.pullRequests.has(prNumber) ||
+      !coveredCommit ||
+      !source.targetHistory.has(coveredCommit) ||
+      !mergedByTarget(pr.mergedAt, source.targetTimestamp) ||
+      !recordTarget ||
+      recordBase !== evidence.snapshot.base ||
+      !isAncestor(recordTarget, evidence.snapshot.target) ||
+      !isAncestor(recordTarget, source.target) ||
+      !isAncestor(coveredCommit, recordTarget) ||
+      !isAncestor(coveredCommit, evidence.snapshot.target) ||
+      isAncestor(coveredCommit, evidence.snapshot.base)
+    ) {
+      fail("insufficient historical issue provenance #" + number);
+    }
+    const provenance = {
+      number,
+      historicalIdentity: historical.author,
+      snapshot: evidence.snapshot,
+      recordTarget,
+      pullRequest: prNumber,
+      mergeCommit: merge,
+      coveredCommit,
+    };
+    // Preserve historical reporter credit, without presenting it as a live identity.
+    nodes.set(number, {
+      __typename: "Issue",
+      number,
+      title: historical.title,
+      recordedThanks: [historical.author.login],
+      closedByPullRequestsReferences: historical.closedByPullRequestsReferences,
+      historicalProvenance: provenance,
+    });
+    recovered.push(provenance);
+  }
+  return recovered;
 }
 
 // A vanished GitHub PR is recoverable only when a prior exact-SHA ledger
@@ -2018,7 +2355,12 @@ function resolveGitHubHandles(handles) {
           `u${index + offset}: user(login: ${JSON.stringify(handle)}) { __typename login }`,
       )
       .join("\n");
-    const { data } = graphql(`query { ${fields} }`);
+    // Missing users are optional credit, unlike required issue/PR references.
+    const { data } = graphql(
+      `query { ${fields} }`,
+      [],
+      chunk.map((_, offset) => `u${index + offset}`),
+    );
     for (let offset = 0; offset < chunk.length; offset += 1) {
       const user = data[`u${index + offset}`];
       if (user?.__typename === "User" && isEligibleHandle(user.login)) {
@@ -2074,6 +2416,7 @@ function resolvePullRequestCoauthors(nodes) {
   const commits = pullRequests.map((node) => ({
     hash: node.mergeCommit.oid,
     coauthorEmails: coauthorEmailsIn(node.mergeCommit.message),
+    authors: node.mergeCommit.authors,
   }));
   const resolved = resolveCommitCoauthors(commits);
   return new Map(
@@ -2083,9 +2426,30 @@ function resolvePullRequestCoauthors(nodes) {
 
 function resolveCommitCoauthors(commits) {
   const resolved = new Map();
-  const pending = commits
-    .filter((commit) => commit.coauthorEmails.length > 0)
-    .map((commit) => ({ commit, cursor: null }));
+  const pending = [];
+  function appendAuthors(commit, connection, cursor) {
+    const coauthorEmails = new Set(commit.coauthorEmails.map((email) => email.toLowerCase()));
+    const handles = (connection?.nodes ?? [])
+      .filter((author) => coauthorEmails.has(author.email?.toLowerCase()))
+      .map((author) => author.user?.login);
+    resolved.set(commit.hash, addHandles(resolved.get(commit.hash) ?? [], handles));
+    if (connection?.pageInfo?.hasNextPage) {
+      const nextCursor = connection.pageInfo.endCursor;
+      if (typeof nextCursor !== "string" || !nextCursor || nextCursor === cursor) {
+        fail(`GitHub returned an invalid authors cursor for commit ${commit.hash}`);
+      }
+      pending.push({ commit, cursor: nextCursor });
+    }
+  }
+  for (const commit of commits) {
+    if (commit.coauthorEmails.length > 0) {
+      if (commit.authors) {
+        appendAuthors(commit, commit.authors, null);
+      } else {
+        pending.push({ commit, cursor: null });
+      }
+    }
+  }
   while (pending.length > 0) {
     const chunk = pending.splice(0, 40);
     const fields = chunk
@@ -2109,19 +2473,7 @@ function resolveCommitCoauthors(commits) {
     const { data } = graphql(`query { ${fields} }`);
     for (let offset = 0; offset < chunk.length; offset += 1) {
       const { commit, cursor } = chunk[offset];
-      const coauthorEmails = new Set(commit.coauthorEmails.map((email) => email.toLowerCase()));
-      const connection = data[`c${offset}`]?.object?.authors;
-      const handles = (connection?.nodes ?? [])
-        .filter((author) => coauthorEmails.has(author.email?.toLowerCase()))
-        .map((author) => author.user?.login);
-      resolved.set(commit.hash, addHandles(resolved.get(commit.hash) ?? [], handles));
-      if (connection?.pageInfo?.hasNextPage) {
-        const nextCursor = connection.pageInfo.endCursor;
-        if (typeof nextCursor !== "string" || !nextCursor || nextCursor === cursor) {
-          fail(`GitHub returned an invalid authors cursor for commit ${commit.hash}`);
-        }
-        pending.push({ commit, cursor: nextCursor });
-      }
+      appendAuthors(commit, data[`c${offset}`]?.object?.authors, cursor);
     }
   }
   return resolved;
@@ -2242,7 +2594,13 @@ function editorialCreditsForLine(line, pullRequestsByNumber, directCommits, node
       addHandles(contributors, entry.thanks);
     } else if (node?.__typename === "Issue") {
       known = true;
-      addHandles(contributors, thanksFor(node, []));
+      if (
+        !node.historicalProvenance ||
+        !referencesIn(line).some((reference) => pullRequestsByNumber.has(reference)) ||
+        referencesIn(line).includes(node.historicalProvenance.pullRequest)
+      ) {
+        addHandles(contributors, thanksFor(node, []));
+      }
     }
   }
   return known ? contributors : undefined;
@@ -2293,6 +2651,7 @@ function issueEntries(numbers, nodes) {
       return {
         number,
         thanks,
+        historicalProvenance: node.historicalProvenance,
         title: node.title.replace(/\s+/g, " ").trim(),
       };
     })
@@ -2320,9 +2679,22 @@ function legacyIssuesByPullRequest(priorRecord, nodes) {
 function contributionRelationships(source, nodes, resolvedContributors) {
   const issuesByPullRequest = new Map();
   const directCommits = [];
+  for (const [number, node] of nodes) {
+    if (node.historicalProvenance) {
+      const pr = node.historicalProvenance.pullRequest;
+      issuesByPullRequest.set(pr, [
+        ...(issuesByPullRequest.get(pr) ?? []),
+        ...issueEntries([number], nodes),
+      ]);
+    }
+  }
   for (const commit of source.activeCommits) {
     const pullRequests = commit.pullRequests;
-    const issues = issueEntries(commit.closingReferences, nodes);
+    const issues = issueEntries(commit.closingReferences, nodes).filter(
+      (issue) =>
+        !issue.historicalProvenance ||
+        commit.pullRequests.includes(issue.historicalProvenance.pullRequest),
+    );
     if (pullRequests.length === 0) {
       const authorHandle = commit.authorHandle
         ? resolvedContributors.get(commit.authorHandle.toLowerCase())
@@ -2386,6 +2758,7 @@ export function ledgerFor(
   shippedBaselines,
   targetTimestamp,
   targetHistory,
+  canonicalMain,
 ) {
   const entries = references.map((number) => {
     const node = nodes.get(number);
@@ -2441,6 +2814,9 @@ export function ledgerFor(
       relationships.issuesByPullRequest.get(entry.number) ?? [],
       issueEntries(priorReferences, nodes),
       issueEntries(legacyIssues.get(entry.number) ?? [], nodes),
+    ).filter(
+      (issue) =>
+        !issue.historicalProvenance || issue.historicalProvenance.pullRequest === entry.number,
     );
     const thanks = [...entry.thanks];
     for (const issue of linkedIssues) {
@@ -2468,6 +2844,7 @@ export function ledgerFor(
     "",
     `${formatContributionRecordProvenance({ base, target, ...provenance })} The generation manifest also supplies direct commits as editorial input; the grouped notes above prioritize user impact.`,
     ...(shippedBaselineLine ? ["", shippedBaselineLine] : []),
+    ...(canonicalMain ? ["", "Canonical main history: " + canonicalMain + "."] : []),
     "",
     "#### Pull requests",
     "",
@@ -2714,6 +3091,9 @@ function manifestFor(options, source, ledger, directCommitRecords) {
   const unlinkedCommits = directCommits.filter((commit) => commit.references.length === 0);
   return {
     schemaVersion: 3,
+    diagnostics: source.diagnostics,
+    canonicalMain: source.mainCommit,
+    changelogSource: options.changelogSource,
     base: options.base,
     target: options.target,
     mergeBase: source.mergeBase,
@@ -2721,6 +3101,7 @@ function manifestFor(options, source, ledger, directCommitRecords) {
     shippedBaselines: source.shippedBaselines,
     workflowRuns: source.workflowRuns,
     unavailableReferences: source.unavailableReferences,
+    recoveredIssues: source.recoveredIssues,
     source: {
       references: ledger.entries.length,
       ...ledger.provenance,
@@ -2791,6 +3172,29 @@ function writeFileAtomic(filePath, contents) {
   }
 }
 
+function canonicalArtifactPath(file) {
+  let ancestor = path.resolve(file);
+  const missing = [];
+  while (!existsSync(ancestor)) {
+    missing.unshift(path.basename(ancestor));
+    ancestor = path.dirname(ancestor);
+  }
+  return path.join(realpathSync(ancestor), ...missing);
+}
+
+function assertSeparateOutput(input, output, message) {
+  if (canonicalArtifactPath(input) === canonicalArtifactPath(output)) {
+    fail(message);
+  }
+  if (existsSync(input) && existsSync(output)) {
+    const original = statSync(input);
+    const destination = statSync(output);
+    if (original.dev === destination.dev && original.ino === destination.ino) {
+      fail(message);
+    }
+  }
+}
+
 function loadOrInitializeReleaseChangelog(rootDir, version, writeLedger) {
   const existing = findReleaseChangelog({ rootDir, version });
   if (existing || !writeLedger) {
@@ -2810,53 +3214,55 @@ function main() {
     printUsage();
     return;
   }
-  if (options.base === "npm-beta") {
+  if (options.base === "npm-beta" || options.base === "npm-stable") {
     const candidate = parseReleaseVersion(options.version);
-    if (candidate?.channel !== "beta") {
-      fail("--base npm-beta requires an exact beta changelog version");
+    const channel = options.base === "npm-beta" ? "beta" : "latest";
+    if (
+      !candidate ||
+      (channel === "beta"
+        ? candidate.channel !== "beta"
+        : candidate.channel !== "stable" || candidate.patch >= 33)
+    ) {
+      fail(
+        "registry baseline requires a matching regular release channel; extended-stable requires its captured --base tag",
+      );
     }
     const previous = JSON.parse(
       run("npm", [
         "view",
-        "openclaw@beta",
+        "openclaw@" + channel,
         "version",
         "--json",
         "--registry=https://registry.npmjs.org",
       ]),
     );
     const baseline = typeof previous === "string" ? parseReleaseVersion(previous) : null;
-    if (!baseline || baseline.channel === "alpha" || baseline.patch >= 33) {
-      fail("npm beta did not resolve to a supported regular release version");
-    }
-    const compareBase =
-      candidate.year - baseline.year ||
-      candidate.month - baseline.month ||
-      candidate.patch - baseline.patch;
     if (
-      compareBase < 0 ||
-      (compareBase === 0 &&
-        (baseline.channel !== "beta" || baseline.betaNumber >= candidate.betaNumber))
+      !baseline ||
+      baseline.channel === "alpha" ||
+      baseline.patch >= 33 ||
+      (channel === "latest" && baseline.channel !== "stable")
     ) {
+      fail("npm " + channel + " did not resolve to a supported regular release version");
+    }
+    if ((compareReleaseVersions(baseline.version, candidate.version) ?? 0) >= 0) {
       fail(
-        "npm beta already points to this candidate or a newer version; reuse the previously captured --base tag for verification or recovery",
+        "npm " +
+          channel +
+          " already points to this candidate or a newer version; reuse the previously captured --base tag for verification or recovery",
       );
     }
     // Resolve once before discovery. The manifest and contribution provenance
     // retain this tag; publication/verification never consult a moving selector.
     options.base = `v${baseline.version}`;
   }
-  if (
-    parseReleaseVersion(options.version)?.channel === "beta" &&
-    /^v[0-9]/u.test(options.base) &&
-    !gitIsAncestor(options.base, options.target)
-  ) {
-    // Stable closeout may forward-port a release without retaining tag ancestry.
-    // Keep the reachable range strict and subtract the shipped record through
-    // its existing owner rather than documenting already-shipped PRs again.
-    if (!options.shippedRefs.includes(options.base)) {
-      options.shippedRefs.push(options.base);
-    }
-    options.base = gitMergeBase(options.base, options.target);
+  // Keep the shipped identity in provenance, including divergent release branches.
+  if (/^v[0-9]/u.test(options.base) && !options.shippedRefs.includes(options.base)) {
+    options.shippedRefs.push(options.base);
+  }
+  // Preserve early recovery guidance for divergent/shallow shipped tags.
+  if (/^v[0-9]/u.test(options.base)) {
+    gitMergeBase(options.base, options.target);
   }
   const rootDir = process.cwd();
   if (options.releaseBranch && !gitIsAncestor(options.target, options.releaseBranch)) {
@@ -2864,11 +3270,54 @@ function main() {
       `release notes target ${options.target} is not reachable from canonical release branch ${options.releaseBranch}; generate notes from that branch's frozen tip`,
     );
   }
-  const releaseSource = loadOrInitializeReleaseChangelog(
-    rootDir,
-    options.version,
-    options.writeLedger,
-  );
+  if (options.historicalIssueSnapshotPath) {
+    const input = realpathSync(options.historicalIssueSnapshotPath);
+    const base = git(["rev-parse", options.base + "^{commit}"]);
+    const target = git(["rev-parse", options.target + "^{commit}"]);
+    const outputs = [
+      options.manifestPath,
+      options.githubSnapshotPath ??
+        defaultGithubSnapshotPath(base, target, git(["rev-parse", "--git-common-dir"])),
+      ...(options.writeLedger
+        ? [
+            "CHANGELOG.md",
+            "CHANGELOG/" + options.version + ".md",
+            "CHANGELOG/records/" + options.version + ".md",
+          ]
+        : []),
+    ];
+    for (const output of outputs.filter(Boolean)) {
+      assertSeparateOutput(input, output, "historical issue snapshot must not be an output path");
+    }
+  }
+  const historicalEvidence = options.historicalIssueSnapshotPath
+    ? loadHistoricalIssueSnapshot({
+        filePath: options.historicalIssueSnapshotPath,
+        sha256: options.historicalIssueSnapshotSha256,
+        base: git(["rev-parse", options.base + "^{commit}"]),
+        target: git(["rev-parse", options.target + "^{commit}"]),
+      })
+    : undefined;
+  const releaseSource = options.sourceRef
+    ? loadReleaseChangelog({ rootDir, version: options.version, ref: options.sourceRef })
+    : loadOrInitializeReleaseChangelog(rootDir, options.version, options.writeLedger);
+  if (options.sourceRef) {
+    options.changelogSource = {
+      ref: releaseSource.ref,
+      sourcePath: releaseSource.sourcePath,
+      recordPath: releaseSource.recordPath,
+      format: releaseSource.format,
+    };
+    for (const output of [options.manifestPath, options.githubSnapshotPath].filter(Boolean)) {
+      for (const input of [
+        "CHANGELOG.md",
+        "CHANGELOG/" + releaseSource.version + ".md",
+        "CHANGELOG/records/" + releaseSource.version + ".md",
+      ]) {
+        assertSeparateOutput(input, output, "source artifact must not be an output path");
+      }
+    }
+  }
   if (releaseSource.format !== "initial") {
     fail("docs-mirrored release notes must be verified by the docs-publication workflow");
   }
@@ -2878,11 +3327,13 @@ function main() {
   githubSnapshotState = initializeGithubSnapshot(options);
   const changelog = releaseSource.section;
   const section = sectionFor(changelog, options.version);
+  const githubNodes = createReferenceLookup();
   const source = sourceCommits(
     options.base,
     options.target,
     options.mainRef ?? "origin/main",
     options.releaseProvenance,
+    githubNodes,
   );
   const committedSource = findReleaseChangelog({
     rootDir,
@@ -2898,7 +3349,50 @@ function main() {
   const committedRecordTarget = committedSection
     ? contributionRecordTarget(committedSection)
     : undefined;
-  const shippedBaselineRecords = options.shippedRefs.map(shippedBaselineFor);
+  const committedRecordBase = committedSection
+    ? parseContributionRecordProvenance(committedSection.source)?.base
+    : undefined;
+  const recordBase = committedRecordBase ? gitCommit(committedRecordBase) : undefined;
+  // Cumulative stable accounting can include a prior beta's audited range.
+  // Read its committed record without retargeting the original snapshot.
+  let historicalRecord = committedRecord;
+  let historicalRecordTarget = committedRecordTarget;
+  let historicalRecordBase = recordBase;
+  if (historicalEvidence) {
+    const matches = extractChangelogReleaseSections(
+      loadChangelogCollection({ rootDir, ref: source.target, recordsOnly: true }),
+    ).filter((entry) => {
+      // Only the matching audited range is evidence for this recovery. Unrelated
+      // historical records can predate the current ledger format or invariants.
+      const auditLine = entry.source.match(/^This audited record covers the complete .+$/mu)?.[0];
+      if (!auditLine?.includes(`..${historicalEvidence.snapshot.target} history:`)) {
+        return false;
+      }
+      const provenance = parseContributionRecordProvenance(entry.source);
+      return (
+        provenance &&
+        provenance.target === historicalEvidence.snapshot.target &&
+        gitCommit(provenance.base) === historicalEvidence.snapshot.base
+      );
+    });
+    if (matches.length > 1) {
+      fail("ambiguous committed historical contribution record");
+    }
+    if (matches.length === 1) {
+      historicalRecord = contributionRecordFor(matches[0]);
+      historicalRecordTarget = contributionRecordTarget(matches[0]);
+      historicalRecordBase = historicalEvidence.snapshot.base;
+    }
+  }
+  const shippedBaselineRecords = options.shippedRefs.map((ref) =>
+    loadChangelogShippedBaseline(ref, rootDir, source.mainCommit ?? source.target),
+  );
+  source.diagnostics = shippedBaselineRecords.flatMap((baseline) => baseline.diagnostics);
+  if (!/^v[0-9]/u.test(options.base)) {
+    source.diagnostics.push(
+      "Explicit non-release base retained for historical replay; use the previous shipped tag for new release notes, not a main closeout SHA.",
+    );
+  }
   const shippedExclusions = subtractShippedPullRequests(source, shippedBaselineRecords);
   source.shippedBaselines = shippedExclusions.baselines;
   const preexistingNotes = section.source.replace(
@@ -2963,22 +3457,50 @@ function main() {
   appendReferences(references, noteReferences);
   appendReferences(references, effectiveRenderedRecordReferences);
   appendReferences(references, recordedReferences);
-  let { nodes } = resolveReferences(references);
+  // Hidden issues also disappear from live PR edges. The committed row names
+  // the bounded historical candidates; it does not by itself establish recovery.
+  if (historicalEvidence) {
+    appendReferences(
+      references,
+      [...historicalRecord.pullRequests].flatMap(([number, row]) =>
+        source.pullRequests.has(number)
+          ? row.references.filter(
+              (reference) => historicalEvidence.nodes.get(reference)?.__typename === "Issue",
+            )
+          : [],
+      ),
+    );
+  }
+  const resolveWithRecovery = (numbers) => {
+    // Recovery adds historical nodes only to this lookup result, never the live cache.
+    const resolution = githubNodes.lookup(numbers, true);
+    recoverUnavailablePullRequests({
+      numbers,
+      nodes: resolution.nodes,
+      record: committedRecord,
+      recordTarget: committedRecordTarget,
+      source,
+    });
+    source.recoveredIssues = recoverUnavailableIssues({
+      numbers,
+      ...resolution,
+      evidence: historicalEvidence,
+      record: historicalRecord,
+      recordTarget: historicalRecordTarget,
+      recordBase: historicalRecordBase,
+      source,
+    });
+    return resolution;
+  };
+  let { nodes } = resolveWithRecovery(references);
   let highestResolved = Math.max(0, ...nodes.keys());
   const legacyIssuePullRequests = [...legacyIssuesByPullRequest(priorRecord, nodes).keys()].filter(
     (number) => !shippedExclusions.pullRequests.has(number),
   );
   appendReferences(references, legacyIssuePullRequests);
-  const resolution = resolveReferences(references);
+  const resolution = resolveWithRecovery(references);
   nodes = resolution.nodes;
   highestResolved = Math.max(highestResolved, ...nodes.keys());
-  const recoveredPullRequests = recoverUnavailablePullRequests({
-    numbers: references,
-    nodes,
-    record: committedRecord,
-    recordTarget: committedRecordTarget,
-    source,
-  });
   const workflowRuns = resolveSourceWorkflowRuns(source, nodes, [
     ...noteReferences,
     ...effectiveRenderedRecordReferences,
@@ -3023,7 +3545,13 @@ function main() {
         .join(", ")}`,
     );
   }
-  validateReleaseProvenanceOverrides(source.provenanceOverrides, nodes, source.mainCommit);
+  validateReleaseProvenanceOverrides(
+    source.provenanceOverrides,
+    nodes,
+    source.mainCommit,
+    gitIsAncestor,
+    (numbers) => githubNodes.lookup(numbers).nodes,
+  );
   const provisionalEntries = references
     .map((number) => nodes.get(number))
     .filter((node) => node?.__typename === "PullRequest");
@@ -3034,11 +3562,11 @@ function main() {
   const resolvedReferences = [...references];
   appendReferences(resolvedReferences, titleReferenceNumbers);
   appendReferences(resolvedReferences, closingIssueNumbers);
-  ({ nodes } = resolveReferences(resolvedReferences));
-  for (const [number, node] of recoveredPullRequests) {
-    if (!nodes.has(number)) {
-      nodes.set(number, node);
-    }
+  ({ nodes } = resolveWithRecovery(resolvedReferences));
+  references = resolvedReferences;
+  const unresolvedFinal = references.filter((number) => !nodes.has(number));
+  if (unresolvedFinal.length > 0) {
+    fail("GitHub could not resolve final references: " + unresolvedFinal.join(", "));
   }
   const invalidRecordedPullRequests = [...priorRecord.pullRequests.keys()].filter((number) => {
     const node = nodes.get(number);
@@ -3051,14 +3579,6 @@ function main() {
   if (!options.writeLedger && invalidRecordedPullRequests.length > 0) {
     fail(
       `contribution record contains unresolved or unmerged PRs: ${invalidRecordedPullRequests
-        .map((number) => `#${number}`)
-        .join(", ")}`,
-    );
-  }
-  const unresolvedTitleReferences = titleReferenceNumbers.filter((number) => !nodes.has(number));
-  if (unresolvedTitleReferences.length > 0) {
-    fail(
-      `GitHub could not resolve PR-title references: ${unresolvedTitleReferences
         .map((number) => `#${number}`)
         .join(", ")}`,
     );
@@ -3089,6 +3609,7 @@ function main() {
     source.shippedBaselines,
     source.targetTimestamp,
     source.targetHistory,
+    source.mainCommit,
   );
   const contamination = contaminatingPullRequestReferences({
     noteReferences,
@@ -3154,11 +3675,20 @@ function main() {
     }
   }
   if (errors.length === 0 && options.writeLedger) {
+    // Discovery can take minutes; do not replace notes edited while it was running.
+    if (loadReleaseChangelog({ rootDir, version: options.version }).section !== changelog) {
+      fail("Changelog changed during release-note generation; preserve the edits and rerun.");
+    }
     writeReleaseChangelog({ rootDir, version: options.version, section: candidateChangelog });
   }
 
   const result = {
+    associationLookups: source.associationLookups,
+    diagnostics: source.diagnostics,
+    canonicalMain: source.mainCommit,
+    changelogSource: options.changelogSource,
     workflowRuns,
+    recoveredIssues: source.recoveredIssues,
     base: options.base,
     target: source.target,
     mergeBase: source.mergeBase,
@@ -3185,11 +3715,14 @@ function main() {
   if (options.json) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } else {
+    for (const diagnostic of source.diagnostics) {
+      console.error("Warning: " + diagnostic);
+    }
     const snapshotSummary = githubSnapshotState
       ? `, GitHub snapshot ${githubSnapshotState.hits} hits/${githubSnapshotState.misses} misses`
       : "";
     process.stdout.write(
-      `${options.version}: ${ledger.provenance.uniquePullRequests} unique PRs (${ledger.provenance.inRangePullRequests} in-range + ${ledger.provenance.retainedSeedOnlyPullRequests} retained seed-only), ${ledger.issues.length} issues, ${errors.length === 0 ? "verified" : `${errors.length} errors`}${snapshotSummary}\n`,
+      `${options.version}: ${ledger.provenance.uniquePullRequests} unique PRs (${ledger.provenance.inRangePullRequests} in-range + ${ledger.provenance.retainedSeedOnlyPullRequests} retained seed-only), ${ledger.issues.length} issues, ${errors.length === 0 ? "verified" : `${errors.length} errors`}${snapshotSummary}; ${source.associationLookups.verifiedMergeCommits} verified squash/merge SHAs, ${source.associationLookups.fallbackCommits} commit fallbacks in ${source.associationLookups.fallbackRequests} GraphQL batches\n`,
     );
     if (errors.length > 0) {
       process.stdout.write(

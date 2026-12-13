@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import type { CronHistoryResult } from "../../../packages/gateway-protocol/src/index.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -13,6 +14,9 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createCronSessionRowWriter } from "../../cron/isolated-agent/run-prepare-runtime.js";
+import { createPersistCronSessionEntry } from "../../cron/isolated-agent/run-session-state.js";
+import { prepareCronSession } from "../../cron/isolated-agent/session.js";
 import type { CronService } from "../../cron/service.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import * as cronReadOnly from "../../cron/store/read-only.js";
@@ -41,6 +45,7 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
+import * as sharingFactsRead from "../session-sharing-facts-read.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import {
@@ -374,7 +379,7 @@ it("does not disclose hidden session keys in cron.history errors", () =>
           undefined,
           {
             code: "UNAVAILABLE",
-            message: "The recorded cron transcript is unavailable. Refresh the run and try again.",
+            message: "The chat for this run is unavailable. Refresh the run and try again.",
           },
         ],
       ]);
@@ -511,4 +516,146 @@ it.each(["sharing", "binding", "retention", "transcript owner"] as const)(
         expect(JSON.stringify(result.calls)).not.toContain(unrelatedKey);
       },
     ),
+);
+
+it.each([false, true])(
+  "revalidates retained history after final-binding rollover (revoke sharing: %s)",
+  (revokeSharing) =>
+    withCronTranscript(async ({ baseKey, query }) => {
+      const readBinding = cronReadOnly.readCronRunHistoryBinding;
+      let reads = 0;
+      const binding = vi
+        .spyOn(cronReadOnly, "readCronRunHistoryBinding")
+        .mockImplementation(async (...args) => {
+          reads += 1;
+          if (reads === 2) {
+            const cronSession = await prepareCronSession({
+              cfg: { agents: { entries: { main: {} } } },
+              agentId: "main",
+              sessionKey: baseKey,
+              nowMs: Date.now(),
+              forceNew: true,
+            });
+            await createPersistCronSessionEntry({
+              cronSession,
+              agentSessionKey: baseKey,
+              workspaceDir: process.cwd(),
+              persistSessionEntry: createCronSessionRowWriter({
+                agentId: "main",
+                agentSessionKey: baseKey,
+              }),
+            })();
+            if (revokeSharing) {
+              await patchSessionEntryCore({ agentId: "main", sessionKey: baseKey }, () => ({
+                visibility: "draft",
+              }));
+            }
+          }
+          return readBinding(...args);
+        });
+      try {
+        const result = await query({ runId: "public-old-run" });
+        expect(result.ok).toBe(!revokeSharing);
+        expect(reads).toBe(3);
+        expect(result.calls).toHaveLength(1);
+        if (revokeSharing) {
+          expect(result.payload?.messages).toBeUndefined();
+          expect(JSON.stringify(result.calls)).not.toContain(baseKey);
+        } else {
+          expectMessages(result, "Old first", "Old second", "Old last");
+        }
+      } finally {
+        binding.mockRestore();
+      }
+    }),
+);
+
+it("reads retained history while the successor's root write is pending", () =>
+  withCronTranscript(async ({ latest, query }) => {
+    const readBinding = cronReadOnly.readCronRunHistoryBinding;
+    let write: ReturnType<typeof upsertSessionEntryCore> | undefined;
+    const binding = vi
+      .spyOn(cronReadOnly, "readCronRunHistoryBinding")
+      .mockImplementationOnce(readBinding)
+      .mockImplementationOnce(async (...args) => {
+        const selected = await readBinding(...args);
+        const granted = createDeferred();
+        write = upsertSessionEntryCore(
+          latest,
+          { sessionId: "queued-successor", updatedAt: 3 },
+          { assertCommitAllowed: granted.resolve },
+        );
+        // Finish the binding read at the final grant, before the worker's commit reply.
+        await awaitGateBeforeSettlement(granted.promise, write, "successor skipped commit grant");
+        return selected;
+      });
+    try {
+      const result = await query({ runId: "public-old-run" });
+      expect(await write).toMatchObject({ sessionId: "queued-successor" });
+      expect(result.ok, JSON.stringify(result.calls)).toBe(true);
+      expectMessages(result, "Old first", "Old second", "Old last");
+    } finally {
+      binding.mockRestore();
+      await write;
+    }
+  }));
+
+it.each([false, true])(
+  "reads retained history after sharing preparation rollover (revoke sharing: %s)",
+  (revokeSharing) =>
+    withCronTranscript(async ({ baseKey, query }) => {
+      const acquire = sharingFactsRead.createSessionSharingFactAcquisition;
+      let rotated = false;
+      const probe = vi
+        .spyOn(sharingFactsRead, "createSessionSharingFactAcquisition")
+        .mockImplementation((params) => {
+          const acquisition = acquire(params);
+          const read = acquisition.read;
+          return {
+            ...acquisition,
+            async read(input, publishSource) {
+              const facts = await read(input, publishSource);
+              if (!rotated && input.sessionKeys.includes(baseKey)) {
+                rotated = true;
+                const cronSession = await prepareCronSession({
+                  cfg: { agents: { entries: { main: {} } } },
+                  agentId: "main",
+                  sessionKey: baseKey,
+                  nowMs: Date.now(),
+                  forceNew: true,
+                });
+                await createPersistCronSessionEntry({
+                  cronSession,
+                  agentSessionKey: baseKey,
+                  workspaceDir: process.cwd(),
+                  persistSessionEntry: createCronSessionRowWriter({
+                    agentId: "main",
+                    agentSessionKey: baseKey,
+                  }),
+                })();
+                if (revokeSharing) {
+                  await patchSessionEntryCore({ agentId: "main", sessionKey: baseKey }, () => ({
+                    visibility: "draft",
+                  }));
+                }
+              }
+              return facts;
+            },
+          };
+        });
+      try {
+        const result = await query({ runId: "public-old-run" });
+        expect(rotated).toBe(true);
+        expect(result.ok).toBe(!revokeSharing);
+        expect(result.calls).toHaveLength(1);
+        if (revokeSharing) {
+          expect(result.payload?.messages).toBeUndefined();
+          expect(JSON.stringify(result.calls)).not.toContain(baseKey);
+        } else {
+          expectMessages(result, "Old first", "Old second", "Old last");
+        }
+      } finally {
+        probe.mockRestore();
+      }
+    }),
 );

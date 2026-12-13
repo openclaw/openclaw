@@ -77,7 +77,7 @@ function writeContextEngineTurnOutboxPayload(
       ? params.payload.admission
       : params.payload.boundary.admission;
   const advancementKey = admission.logicalTurnId;
-  const payloadJson = JSON.stringify(params.payload);
+  let payloadJson = JSON.stringify(params.payload);
   const existing = executeSqliteQueryTakeFirstSync(
     params.database.db,
     db
@@ -98,6 +98,13 @@ function writeContextEngineTurnOutboxPayload(
         existingPayload.boundary.admission.entryId === admission.entryId &&
         existingPayload.boundary.terminal.entryId === params.payload.boundary.terminal.entryId);
     if (transitionMatches) {
+      if (params.payload.state === "ready" && existingPayload.state === "accepted") {
+        // Publication cannot replace or erase the source committed at acceptance.
+        payloadJson = JSON.stringify({
+          ...params.payload,
+          operatorSource: existingPayload.operatorSource,
+        });
+      }
       executeSqliteQuerySync(
         params.database.db,
         db
@@ -154,6 +161,7 @@ export function acceptContextEngineTurnIntent(params: OutboxKernelParams<"accept
       boundary: params.boundary,
       state: "accepted",
       runtimeContext: params.runtimeContext,
+      operatorSource: params.operatorSource,
     },
   });
 }
@@ -246,6 +254,7 @@ function advanceAcceptedContextEngineTurn(
       boundary: payload.boundary,
       messages: closedTurn.messages,
       runtimeContext: payload.runtimeContext,
+      operatorSource: payload.operatorSource,
     },
   });
   return closedTurn.kind;
@@ -263,7 +272,17 @@ export function recoverContextEngineTurnOutbox(params: {
     params.database.db,
     db
       .selectFrom("context_engine_turn_outbox")
-      .select(["advancement_key", "payload_json"])
+      .select((eb) => [
+        "advancement_key",
+        // Ready bodies stay unread here; the drain hydrates them in bounded batches.
+        eb
+          .case()
+          .when("payload_state", "=", "ready")
+          .then(null)
+          .else(eb.ref("payload_json"))
+          .end()
+          .as("payload_json"),
+      ])
       .where("engine_id", "=", params.engineId)
       .where("owner_plugin_id", params.ownerPluginId ? "=" : "is", params.ownerPluginId ?? null)
       .where("session_id", "=", params.sessionId)
@@ -273,6 +292,10 @@ export function recoverContextEngineTurnOutbox(params: {
   ).rows;
   let pending = false;
   for (const row of rows) {
+    if (row.payload_json === null) {
+      pending = true;
+      continue;
+    }
     // SAFETY: This module's typed writers own the persisted outbox payload union.
     const payload = JSON.parse(row.payload_json) as ContextEngineTurnOutboxPayload;
     if (payload.state === "ready") {

@@ -34,7 +34,7 @@ function sender(surface: "preferred" | "legacy") {
   return send;
 }
 
-// Discovery and runtime validation share this schema (#131292).
+// Discovery and runtime validation share this schema.
 function assertConfigAcceptance(value: unknown, expected: boolean, label: string): void {
   const runtime = a2aPluginConfigSchema.runtime;
   assert(runtime, "expected A2A runtime config schema");

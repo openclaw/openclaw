@@ -1,4 +1,5 @@
 import {
+  getReplyPayloadMetadata,
   isReplyPayloadTerminalContent,
   markReplyPayloadForSourceSuppressionDelivery,
   setReplyPayloadMetadata,
@@ -6,17 +7,15 @@ import {
 } from "../../../auto-reply/reply-payload.js";
 import type { SessionTranscriptWriterFence } from "../../../config/sessions/transcript-write-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import {
-  captureModelCostPricing,
-  estimateAggregateUsageCostAsync,
-} from "../../../utils/usage-format.js";
+import { captureModelCostPricing } from "../../../model-catalog/usage-pricing.js";
+import { estimateAggregateUsageCostAsync } from "../../../utils/usage-format.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import {
   buildAgentRunTerminalOutcome,
   classifyAgentRunTerminalOutcome,
 } from "../../agent-run-terminal-outcome.js";
 import { runAgentHarnessSettledTurnFinalization } from "../../harness/selection.js";
-import type { AgentHarness } from "../../harness/types.js";
+import type { AgentHarnessImplementation } from "../../harness/types.js";
 import { observeReplyDelivery, resolveReplyExpectation } from "../../reply-completion.js";
 import { withSessionManagerWriteAssertion } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
@@ -33,7 +32,8 @@ import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { resolveRuntimeModelAttempt } from "./backend.js";
 import {
-  isSettledTurnCutOffByOutputLimit,
+  isSettledTurnCutOffByLengthLimit,
+  resolveSettledTurnFinalizationRequest,
   shouldTreatEmptyAssistantReplyAsSilent,
 } from "./incomplete-turn-recovery.js";
 import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
@@ -44,8 +44,7 @@ import {
   type EmbeddedRunTerminalState,
 } from "./terminal-outcome.js";
 import { prepareEmbeddedRunTerminal } from "./terminal-preparation.js";
-import { resolveSettledTurnFinalizationRequest } from "./terminal-resolution.js";
-import type { EmbeddedRunAttemptParams } from "./types.js";
+import type { NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
 type TerminalPreparationInput = Parameters<typeof prepareEmbeddedRunTerminal>[0];
 type CreateAttemptControls = ReturnType<
@@ -63,7 +62,7 @@ type TerminalPreparationBase = Omit<
 >;
 
 type SettledTurnFinalizationOptions = {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   modelApi: string | undefined;
   executionContract: string | undefined;
   hasTerminalToolPresentation: boolean;
@@ -89,6 +88,11 @@ async function prepareSettledTurnFinalization(
     });
     if (costUsd !== undefined) {
       meta.costUsd = costUsd;
+      if (meta.usage) {
+        meta.usage.cost = { ...meta.usage.cost, total: costUsd };
+      }
+    } else if (meta.usage) {
+      delete meta.usage.cost;
     }
   };
   const minimumAssistantMessageIndex = (attempt.answerSegments?.at(-1)?.messageEnd ?? -1) + 1;
@@ -168,10 +172,10 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
   terminalBase: TerminalPreparationBase;
   lastRunPromptUsage: TerminalPreparationInput["lastRunPromptUsage"];
   finalization: {
-    preparedAttempt: EmbeddedRunAttemptParams;
-    sessionTarget?: EmbeddedRunAttemptParams["sessionTarget"];
+    preparedAttempt: NativeAwareEmbeddedRunAttemptParams;
+    sessionTarget?: NativeAwareEmbeddedRunAttemptParams["sessionTarget"];
     sessionWriterFence?: SessionTranscriptWriterFence;
-    harness: AgentHarness;
+    harness: AgentHarnessImplementation;
     modelApi: string | undefined;
     executionContract: string | undefined;
     hasTerminalToolPresentation: boolean;
@@ -214,7 +218,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     input.finalization.abortSignal,
   );
   if (!assertFinalizationActive) {
-    throw new Error("admitted run authority is no longer active");
+    throw new Error("This agent run is no longer active. Start a new turn to retry.");
   }
   const runParams = input.terminalBase.runParams;
   const errorContext = input.terminalBase.activeErrorContext;
@@ -310,11 +314,11 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     return preserveInitial("failed");
   }
 
-  const recoveredOutputLimit =
+  const recoveredLengthStop =
     finalizerAnswered &&
     finalizationOutcome === "answered" &&
     initial.terminalState.outcome.stopReason === "length";
-  // A summary recovers the reply, but cannot complete work interrupted by an output limit.
+  // A summary recovers the reply, but cannot complete work interrupted by a length limit.
   const completion =
     finalizationOutcome !== "answered" && preserveOriginalTerminal
       ? initial
@@ -326,7 +330,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
             finalizationOutcome !== "answered"
               ? initial.terminalState
               : {
-                  outcome: recoveredOutputLimit
+                  outcome: recoveredLengthStop
                     ? buildAgentRunTerminalOutcome({
                         ...initial.terminalState.outcome,
                         status: "error",
@@ -354,7 +358,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
   if (
     finalizationOutcome === "answered" &&
     finalizedPrepared.payloadsWithToolMedia?.length &&
-    isSettledTurnCutOffByOutputLimit(initial.attempt)
+    isSettledTurnCutOffByLengthLimit(initial.attempt)
   ) {
     finalizedPrepared.payloadsWithToolMedia.push(
       setReplyPayloadMetadata({ text: CUT_OFF_SUMMARY_NOTICE_TEXT }, { hostNotice: true }),
@@ -362,7 +366,10 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
   }
   // Only a real finalizer answer may cross source-reply suppression.
   finalizedPrepared.payloadsWithToolMedia?.forEach((payload) => {
-    if (finalizationOutcome === "answered") {
+    if (
+      finalizationOutcome === "answered" &&
+      getReplyPayloadMetadata(payload)?.precedingInputAnswer !== true
+    ) {
       markReplyPayloadForSourceSuppressionDelivery(payload);
     }
     if (sessionWriterDeliveryAuthority) {
@@ -378,7 +385,9 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
       finalizedPrepared.sourceReplyDeliveryState === "missing"
         ? finalizedPrepared.payloadsWithToolMedia
         : finalizedPrepared.payloadsWithToolMedia?.filter(
-            (payload) => !isReplyPayloadTerminalContent(payload),
+            (payload) =>
+              getReplyPayloadMetadata(payload)?.precedingInputAnswer === true ||
+              !isReplyPayloadTerminalContent(payload),
           ),
     // A failed recovery has no authored answer for stranded-reply recovery.
     ...(finalizationOutcome !== "answered" &&
@@ -390,6 +399,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
         }
       : {}),
     attemptToolSummary: prepared.attemptToolSummary,
+    runToolSummary: prepared.runToolSummary,
     failureSignal: prepared.failureSignal,
     terminalToolFailure: prepared.terminalToolFailure,
   };
@@ -397,7 +407,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     // Recovery owns the selected terminal only after delivery observation and
     // authority checks; failed or cancelled summaries retain the original facts.
     assertFinalizationActive();
-    if (!recoveredOutputLimit) {
+    if (!recoveredLengthStop) {
       runParams.onAttemptTerminalReplaced?.();
     }
   }
@@ -411,7 +421,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
 }
 
 function resolveSessionWriterDeliveryAuthority(
-  attempt: EmbeddedRunAttemptParams,
+  attempt: NativeAwareEmbeddedRunAttemptParams,
 ): ReplyPayloadMetadata["sessionWriterDeliveryAuthority"] {
   const target = attempt.sessionTarget;
   const sessionKey = target?.sessionKey ?? attempt.sessionKey;
@@ -434,9 +444,9 @@ function resolveSessionWriterDeliveryAuthority(
 }
 
 async function runPreparedSettledTurnFinalization(input: {
-  attempt: EmbeddedRunAttemptParams;
+  attempt: NativeAwareEmbeddedRunAttemptParams;
   settledAttempt: EmbeddedRunAttemptWithReceiptEvidence;
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   prompt: string;
   createAttemptControls: CreateAttemptControls;
   abortSignal: AbortSignal;
@@ -458,6 +468,7 @@ async function runPreparedSettledTurnFinalization(input: {
       admittedRunContext: input.attempt.admittedRunContext,
       agentId: input.attempt.agentId,
       sessionKey: input.attempt.sessionKey,
+      runtimePolicySessionKey: input.attempt.sandboxSessionKey,
     });
     const finalization = await withGatewayToolCallerIdentity(callerIdentity, () =>
       runAgentHarnessSettledTurnFinalization(
@@ -484,6 +495,10 @@ async function runPreparedSettledTurnFinalization(input: {
     const { settledAttempt, prompt } = input;
     const { agentHarnessId, runtimePlan } = input.attempt;
     const { preparedTerminalReply } = result;
+    const precedingSegments = settledAttempt.answerSegments;
+    const precedingTextEnd = precedingSegments?.at(-1)?.textEnd ?? 0;
+    const precedingAssistantTexts =
+      precedingTextEnd > 0 ? settledAttempt.assistantTexts.slice(0, precedingTextEnd) : [];
     // Finalization replaces terminal ownership, not host-private facts from settled tools.
     // Its response model does not replace the original runtime-owned selection.
     // Replay, abort, and lifecycle state remain finalizer-local.
@@ -506,8 +521,12 @@ async function runPreparedSettledTurnFinalization(input: {
         systemPromptReport: settledAttempt.systemPromptReport,
         finalPromptText: prompt,
         ...copyAttemptDeliveryState(settledAttempt),
+        ...(precedingSegments?.length ? { answerSegments: precedingSegments } : {}),
         messagesSnapshot: [...settledAttempt.messagesSnapshot, result.assistant],
-        assistantTexts: preparedTerminalReply.text ? [preparedTerminalReply.text] : [],
+        assistantTexts: [
+          ...precedingAssistantTexts,
+          ...(preparedTerminalReply.text ? [preparedTerminalReply.text] : []),
+        ],
         assistantTranscriptOwned: result.assistantTranscriptOwned,
         assistantTranscriptIdempotencyKey: result.assistantTranscriptIdempotencyKey,
         lastAssistantTextMessageIndex: result.assistantMessageIndex,

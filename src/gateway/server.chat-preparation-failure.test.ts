@@ -1,11 +1,15 @@
 // Real WebSocket coverage for failures returned before any agent runtime lifecycle exists.
+import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { git, initializeGitFixture } from "../agents/worktrees/git-fixture.test-support.js";
 import { buildKnownAgentRunFailureReplyPayload } from "../auto-reply/reply/agent-runner-failure-reply.js";
 import { clearConfigCache } from "../config/config.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
+import * as gitExec from "../infra/git-exec.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import {
   connectOk,
@@ -95,6 +99,8 @@ test.each(["direct", "queued"] as const)(
           frame.payload?.runId === runId &&
           frame.payload?.state === "error",
       );
+      // Observe early rejection while the RPC settles; the await below still checks it.
+      void terminal.catch(() => undefined);
       const started = await rpcReq(socket, "chat.send", {
         sessionKey: scope.sessionKey,
         message: "Land it.",
@@ -130,5 +136,109 @@ test.each(["direct", "queued"] as const)(
       reader.close();
     }
     expect(loadSessionEntry(scope)).toMatchObject({ status: "failed", lastRunId: runId });
+  },
+);
+
+test.each(["clean", "ownership failure"] as const)(
+  "prepares the same session's Worktree with %s",
+  async (scenario) => {
+    const root = await fs.realpath(temporaryDirectories.make("openclaw-chat-worktree-retry-"));
+    const workspace = await initializeGitFixture(root, "repo", "README.md", "seed\n");
+    const baseCommit = await git(workspace, "rev-parse", "HEAD");
+    const name = "chat-worktree-retry";
+    const branch = `openclaw/${name}`;
+    const storePath = path.join(root, "sessions.json");
+    testState.sessionStorePath = storePath;
+    const sessionId = scenario === "clean" ? "worktree-clean-session" : "worktree-retry-session";
+    const sessionKey = `agent:main:${sessionId}`;
+    await writeSessionStore({ entries: {} });
+    replaceSessionEntrySync(
+      { storePath, agentId: "main", sessionKey },
+      {
+        sessionId,
+        updatedAt: Date.now(),
+        pendingWorktree: { name, workspace, baseRef: "HEAD", baseCommit, titleSource: "" },
+      },
+    );
+    const execute = gitExec.executeGitCommand;
+    let checkout: string | undefined;
+    using probe = vi
+      .spyOn(gitExec, "executeGitCommand")
+      .mockImplementation(async (cwd, args, options) => {
+        if (path.basename(cwd) === name) {
+          checkout = cwd;
+          return await execute(cwd, args, {
+            ...options,
+            env: {
+              ...options?.env,
+              GIT_CONFIG_GLOBAL: path.join(root, "empty.gitconfig"),
+              GIT_CONFIG_NOSYSTEM: "1",
+              GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+            },
+          });
+        }
+        return await execute(cwd, args, options);
+      });
+    if (scenario === "clean") {
+      probe.mockRestore();
+    }
+    dispatchInboundMessageMock.mockImplementationOnce(async ({ dispatcher, replyOptions }) => {
+      await replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+      dispatcher.sendFinalReply({ text: "Workspace is ready." });
+      await dispatcher.waitForIdle();
+      return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+    });
+    const socket = await gateway.openWs();
+    try {
+      await connectOk(socket);
+      const send = async (sequence: number) => {
+        const runId = `${sessionId}-${sequence}`;
+        const terminal = onceMessage(
+          socket,
+          (frame) =>
+            frame.event === "chat" &&
+            frame.payload?.runId === runId &&
+            (frame.payload?.state === "error" || frame.payload?.state === "final"),
+        );
+        void terminal.catch(() => undefined);
+        const started = await rpcReq(socket, "chat.send", {
+          sessionKey,
+          message: "Read the workspace.",
+          idempotencyKey: runId,
+        });
+        expect(started.payload).toMatchObject({ runId, status: "started" });
+        const settled = captureSessionControllerSettlement({
+          scope: storePath,
+          identities: [sessionKey, sessionId],
+        });
+        try {
+          return (await terminal).payload;
+        } finally {
+          await settled;
+        }
+      };
+      const first = await send(1);
+      if (scenario === "ownership failure") {
+        expect(first).toMatchObject({
+          state: "error",
+          errorMessage: expect.stringContaining("detected dubious ownership"),
+        });
+        expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+        expect.soft(await git(workspace, "branch", "--list", branch)).toBe("");
+        await expect.soft(fs.access(checkout!)).rejects.toMatchObject({ code: "ENOENT" });
+        probe.mockRestore();
+        expect(await send(2)).toMatchObject({ state: "final" });
+      } else {
+        expect(first).toMatchObject({ state: "final" });
+      }
+      expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+      const entry = loadSessionEntry({ agentId: "main", sessionKey, storePath });
+      expect(entry).toMatchObject({ sessionId, worktree: { branch } });
+      expect(entry?.pendingWorktree).toBeUndefined();
+      expect(await fs.readFile(path.join(entry!.spawnedCwd!, "README.md"), "utf8")).toBe("seed\n");
+      expect(await git(entry!.spawnedCwd!, "status", "--porcelain")).toBe("");
+    } finally {
+      socket.close();
+    }
   },
 );

@@ -14,6 +14,7 @@ import {
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { build } from "tsdown";
 import { afterEach, expect, it, vi } from "vitest";
 import { collectPackageDistImportErrors } from "../../scripts/lib/package-dist-imports.mjs";
@@ -294,6 +295,10 @@ it.each(
           for (const method of ["spawn", "spawnSync"]) {
             const original = childProcess[method];
             childProcess[method] = function(file, ...args) {
+              if (kind === "managed" && process.platform === "win32" &&
+                  (String(file).endsWith("wmic.exe") || String(args[0]).includes("GetProcessById("))) {
+                file = path.join(process.cwd(), "missing-creation-time-command.exe");
+              }
               if (String(file).endsWith("windows-security-helper.exe")) helperCalls.push(String(file));
               return Reflect.apply(original, this, [file, ...args]);
             };
@@ -303,8 +308,9 @@ it.each(
           if (kind === "managed") {
           if (process.platform === "win32") {
             const store = await runtime.prepareManagedHandoffLeaseStore({
-              databasePath: process.argv[5], serviceManagerEnv: {},
+              databasePath: process.argv[5], serviceManagerEnv: {}, readBirth: runtime.readStagedWindowsProcessBirth,
             });
+            assert.equal(store.readProcessStartIdentity(process.ppid), process.argv[6]);
             assert.deepEqual(store.read(process.cwd()), { kind: "absent" });
             const acquired = store.acquire(process.cwd(), "fixture-owner", { kind: "update" });
             assert.equal(acquired.kind, "acquired");
@@ -341,6 +347,7 @@ it.each(
         preparedPackage?.anchor ?? "",
         preparedPackage?.journal.read().descriptor.operationId ?? "",
         databasePath,
+        windows ? String(Math.floor(readProcessIdentity(process.pid)!.startTimeMicros / 1000)) : "",
       ],
       childOptions,
     );

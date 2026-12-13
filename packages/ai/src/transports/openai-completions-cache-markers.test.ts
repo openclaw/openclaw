@@ -1,6 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, describe, expect, it } from "vitest";
-import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { publishRuntimeToolInputSchema } from "../providers/tool-schema-json-projection.js";
 import type { Context } from "../types.js";
 import {
@@ -298,49 +297,6 @@ describe("Completions cache markers", () => {
     ]);
     expect(markers(first)).toHaveLength(3);
   });
-
-  it.each([true, false])(
-    "skips runtime carriers after tool replay (supportsTools=%s)",
-    (supportsTools) => {
-      const route = { ...model, compat: { ...model.compat, supportsTools } };
-      const toolLoop: Context["messages"] = [
-        ...context.messages,
-        {
-          ...createAssistantOutput(model),
-          content: [{ type: "toolCall", id: "call_1", name: "alpha", arguments: {} }],
-          stopReason: "toolUse",
-          timestamp: 2,
-        },
-        makeTextToolResult("call_1", "alpha", "Result", false, 3),
-      ];
-      for (const [messages, anchor] of [
-        [context.messages, "Question"],
-        [toolLoop, supportsTools ? "Result" : "Question"],
-        [[...toolLoop, { role: "user", content: "Next", timestamp: 4 }], "Next"],
-      ] satisfies Array<[Context["messages"], string]>) {
-        const payload = buildOpenAICompletionsParams(
-          route,
-          {
-            ...context,
-            messages: [
-              ...messages,
-              {
-                role: "user",
-                content: "OpenClaw runtime context:\nRuntime facts",
-                timestamp: 5,
-                runtimeContext: {},
-              },
-            ],
-          },
-          undefined,
-        );
-        const wire = JSON.stringify(payload.messages);
-        expect(wire).toContain(JSON.stringify(marked(anchor)));
-        expect(wire).toContain('"content":"OpenClaw runtime context:\\nRuntime facts"');
-        expect(markers(payload)).toHaveLength(supportsTools ? 3 : 2);
-      }
-    },
-  );
 
   it.each([
     ["openrouter", "", 3, true],

@@ -32,6 +32,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -39,8 +47,24 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import org.commonmark.node.Paragraph
+import org.commonmark.parser.Parser
 import java.text.DateFormat
 import java.util.Date
+
+private val questionMessageParser by lazy { Parser.builder().enabledBlockTypes(emptySet()).build() }
+
+private fun questionMessageText(message: String): AnnotatedString =
+  buildAnnotatedString {
+    // Only carry text and typography into the decision card, not links, images, or HTML controls.
+    for (block in markdownSiblings(questionMessageParser.parse(message).firstChild)) {
+      if (block !is Paragraph) continue
+      if (length > 0) append("\n\n")
+      val inline = buildChatInlineMarkdown(block)
+      append(AnnotatedString(inline.text, spanStyles = inline.spanStyles))
+    }
+    if (length == 0) append(message)
+  }
 
 @Composable
 internal fun ChatQuestionCard(
@@ -75,6 +99,9 @@ internal fun ChatQuestionCard(
       modifier = Modifier.padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+      prompt.record.message?.let { message ->
+        Text(text = remember(message) { questionMessageText(message) }, style = ClawTheme.type.body, color = ClawTheme.colors.text)
+      }
       prompt.record.questions.forEach { question ->
         SecretStoreConsent(
           prompt = prompt,
@@ -84,6 +111,7 @@ internal fun ChatQuestionCard(
         )
         QuestionSection(
           question = question,
+          showQuestionText = question.question != prompt.record.message,
           draft = draft,
           enabled = pending,
           onDraftChanged = { update -> onDraftChanged(prompt, update) },
@@ -193,6 +221,7 @@ private fun ChatQuestionSummary(
 @Composable
 private fun QuestionSection(
   question: Question,
+  showQuestionText: Boolean,
   draft: ChatQuestionDraft,
   enabled: Boolean,
   onDraftChanged: ((ChatQuestionDraft) -> ChatQuestionDraft) -> Unit,
@@ -204,11 +233,23 @@ private fun QuestionSection(
       color = ClawTheme.colors.text,
       fontWeight = FontWeight.SemiBold,
     )
-    Text(text = question.question, style = ClawTheme.type.body, color = ClawTheme.colors.text)
+    if (showQuestionText) {
+      Text(text = question.question, style = ClawTheme.type.body, color = ClawTheme.colors.text)
+    }
     question.options.forEach { option ->
       val selected = (option.value ?: option.label) in draft.selectedOptions[question.questionId].orEmpty()
       Surface(
         onClick = { onDraftChanged { it.toggle(question, option.value ?: option.label) } },
+        modifier =
+          Modifier.semantics {
+            if (question.multiSelect == true) {
+              role = Role.Checkbox
+              toggleableState = if (selected) ToggleableState.On else ToggleableState.Off
+            } else {
+              role = Role.RadioButton
+              this.selected = selected
+            }
+          },
         enabled = enabled,
         shape = RoundedCornerShape(ClawTheme.radii.row),
         color = if (selected) ClawTheme.colors.surfacePressed else ClawTheme.colors.surface,

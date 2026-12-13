@@ -1,7 +1,12 @@
 import { asOptionalRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Browser } from "playwright-core";
-import { MAX_NETWORK_REQUESTS, type BrowserNetworkRequest } from "./pw-session-contracts.js";
+import {
+  MAX_NETWORK_REQUESTS,
+  type BrowserNetworkRequest,
+  type BrowserObservationSource,
+  type ObservedEntry,
+} from "./pw-session-contracts.js";
 
 function resourceType(type: string | undefined): string {
   switch (type) {
@@ -30,8 +35,8 @@ type NetworkLog = {
   targetId: string;
   sessionId: string;
   nextId: number;
-  records: Map<string, { key: string; record: BrowserNetworkRequest }>;
-  pending: Map<string, BrowserNetworkRequest>;
+  records: Map<string, { key: string; record: ObservedEntry<BrowserNetworkRequest> }>;
+  pending: Map<string, ObservedEntry<BrowserNetworkRequest>>;
 };
 
 /** Observe the existing CDP stream without subscribing to Playwright's retained Request objects. */
@@ -61,7 +66,7 @@ export function createCdpNetworkLog() {
     }
   };
   return {
-    receive(message: Record<string, unknown>): void {
+    receive(message: Record<string, unknown>, observationSource?: BrowserObservationSource): void {
       const method = readStringField(message, "method");
       if (
         method !== "Target.attachedToTarget" &&
@@ -127,12 +132,13 @@ export function createCdpNetworkLog() {
           return;
         }
         setResponse(previous, params.redirectResponse);
-        const record: BrowserNetworkRequest = {
+        const record: ObservedEntry<BrowserNetworkRequest> = {
           id: `r${++log.nextId}`,
           timestamp: new Date().toISOString(),
           method: requestMethod,
           url: truncateUtf16Safe(url, 2_048),
           resourceType: resourceType(readStringField(params, "type")),
+          ...(observationSource ? { observationSource } : {}),
         };
         log.records.set(record.id, { key, record });
         log.pending.set(key, record);
@@ -160,7 +166,7 @@ export function createCdpNetworkLog() {
         log.pending.delete(key);
       }
     },
-    read(targetId: string, clear = false): BrowserNetworkRequest[] {
+    read(targetId: string, clear = false): ObservedEntry<BrowserNetworkRequest>[] {
       const log = targets.get(targetId);
       const records = log ? [...log.records.values()].map(({ record }) => record) : [];
       if (clear) {

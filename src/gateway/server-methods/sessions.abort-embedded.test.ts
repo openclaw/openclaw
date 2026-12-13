@@ -25,6 +25,7 @@ import {
   releaseSessionControllerClaim,
 } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import * as stopController from "../../sessions/session-controller.stop.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
@@ -32,7 +33,11 @@ import { registerChatAbortController } from "../chat-abort.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { cancelGatewayWorkerSessionWork } from "../server-worker-placement-cancel.js";
-import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
+import {
+  roleClient,
+  rolePolicyConfig,
+  sharingPolicyClient,
+} from "../session-sharing.test-utils.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import { createActiveRun } from "./chat.abort.test-helpers.js";
@@ -261,7 +266,12 @@ it.each(["chat.abort", "sessions.abort", "controller-backed"] as const)(
     try {
       await withExecRequestTurn({ identity: { runId, ...parentIdentity } }, async () => {
         const sendStop = () =>
-          requestStop(method, roleClient("write", "http-stop-operator"), context, respond);
+          requestStop(
+            method,
+            sharingPolicyClient({ scopes: ["operator.admin"] }),
+            context,
+            respond,
+          );
         await (registration?.entry
           ? withSessionControllerSource(registration.entry.input, sendStop)
           : sendStop());
@@ -532,7 +542,7 @@ it.each([false, true])(
     );
     const respond = vi.fn();
     try {
-      await requestStop("sessions.abort", client, context, respond);
+      await requestStop("sessions.abort", client, context, respond, { clearQueued: true });
       await successorRegistration;
       expect(queued.input.abortSignal.aborted).toBe(true);
       expect(abort).not.toHaveBeenCalled();
@@ -791,3 +801,113 @@ it.each([true, false])(
     }
   },
 );
+
+// A run that holds the chat without an RPC chat source (restart resume, cron session target,
+// goal continuation) runs its tools inside an exec request turn, as a real run does.
+const insideRun = (runId: string, run: () => Promise<unknown>) =>
+  withExecRequestTurn({ identity: { runId, ...parentIdentity } }, run);
+const adminClient = () => sharingPolicyClient({ scopes: ["operator.admin"] });
+
+it.each([
+  ["restart-resumed", "resumed-run"],
+  ["cron conversation target", "cron:nightly-digest:run-1"],
+  ["goal continuation", "goal-continuation-run"],
+])("exact chat.abort stops a %s run with one controller capture", async (_kind, runId) => {
+  const target = await seedEmbeddedSession(runId);
+  const context = createDirectChatContext({ getRuntimeConfig });
+  const abort = vi.fn(() => clearActiveEmbeddedRun(parentId, handle, parentKey));
+  const handle = createEmbeddedRunHandle({ runId, abort });
+  setActiveEmbeddedRun(parentId, handle, parentKey, undefined, "main");
+  const capture = vi.spyOn(stopController, "captureSessionControllerStop");
+  let responseEntry: ReturnType<typeof sessions.loadSessionEntry>;
+  const respond = vi.fn(() => {
+    responseEntry = sessions.loadSessionEntry(target);
+  });
+  try {
+    await insideRun(runId, () =>
+      requestStop("chat.abort", adminClient(), context, respond, { runId }),
+    );
+    expect(abort).toHaveBeenCalledOnce();
+    expect(capture).toHaveBeenCalledOnce();
+    expectStopResponse(respond, { ok: true, aborted: true, runIds: [runId] });
+    expectCancelledSession(responseEntry, runId);
+  } finally {
+    capture.mockRestore();
+    clearActiveEmbeddedRun(parentId, handle, parentKey);
+  }
+});
+
+it("exact chat.abort of a finalizing run does not report a stop", async () => {
+  const runId = "finalizing-run";
+  await seedEmbeddedSession(runId);
+  const context = createDirectChatContext({ getRuntimeConfig });
+  const abort = vi.fn();
+  const handle = createEmbeddedRunHandle({ runId, abort, isAbortable: false });
+  setActiveEmbeddedRun(parentId, handle, parentKey, undefined, "main");
+  const respond = vi.fn();
+  try {
+    await insideRun(runId, () =>
+      requestStop("chat.abort", adminClient(), context, respond, { runId }),
+    );
+    expect(abort).not.toHaveBeenCalled();
+    expectStopResponse(respond, { ok: true, aborted: false, runIds: [] });
+  } finally {
+    clearActiveEmbeddedRun(parentId, handle, parentKey);
+  }
+});
+
+it("exact chat.abort on an idle session says nothing was stopped", async () => {
+  await seedEmbeddedSession("idle-run");
+  const respond = vi.fn();
+  await requestStop(
+    "chat.abort",
+    adminClient(),
+    createDirectChatContext({ getRuntimeConfig }),
+    respond,
+    { runId: "idle-run" },
+  );
+  expectStopResponse(respond, { ok: true, aborted: false, runIds: [] });
+});
+
+it("exact chat.abort leaves another agent's run on a shared key running", async () => {
+  const runId = "other-agent-run";
+  await seedEmbeddedSession(runId);
+  const abort = vi.fn();
+  const handle = createEmbeddedRunHandle({ runId, abort });
+  setActiveEmbeddedRun(parentId, handle, parentKey, undefined, "work");
+  const respond = vi.fn();
+  try {
+    await requestStop(
+      "chat.abort",
+      adminClient(),
+      createDirectChatContext({ getRuntimeConfig }),
+      respond,
+      { runId },
+    );
+    expect(abort).not.toHaveBeenCalled();
+    expectStopResponse(respond, { ok: true, aborted: false, runIds: [] });
+  } finally {
+    clearActiveEmbeddedRun(parentId, handle, parentKey);
+  }
+});
+
+it("a second Stop right after a successful one says nothing was stopped", async () => {
+  const runId = "double-stop-run";
+  await seedEmbeddedSession(runId);
+  const context = createDirectChatContext({ getRuntimeConfig });
+  const abort = vi.fn(() => clearActiveEmbeddedRun(parentId, handle, parentKey));
+  const handle = createEmbeddedRunHandle({ runId, abort });
+  setActiveEmbeddedRun(parentId, handle, parentKey, undefined, "main");
+  const first = vi.fn();
+  const second = vi.fn();
+  try {
+    await insideRun(runId, async () => {
+      await requestStop("chat.abort", adminClient(), context, first);
+      await requestStop("chat.abort", adminClient(), context, second);
+    });
+    expectStopResponse(first, { ok: true, aborted: true, runIds: [runId] });
+    expectStopResponse(second, { ok: true, aborted: false, runIds: [] });
+  } finally {
+    clearActiveEmbeddedRun(parentId, handle, parentKey);
+  }
+});

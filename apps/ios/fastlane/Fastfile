@@ -469,9 +469,18 @@ def with_screenshot_simulator(template = nil, watch_name: nil, diagnostics: nil)
         screenshot_phase(diagnostics, operation, device: name, udid: udid) do
           current = available_simulator_devices.find { |device| device.fetch("udid") == udid }
           next unless current
-          next if operation == "shutdown" && current.fetch("state") == "Shutdown"
+          if operation == "shutdown"
+            next if current.fetch("state") == "Shutdown"
 
-          sh("xcrun", "simctl", operation, udid)
+            # CoreSimulator can finish shutting down after the inventory check.
+            sh("xcrun", "simctl", operation, udid, error_callback: ->(output) {
+              already_shutdown = "An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):\n" \
+                "Unable to shutdown device in current state: Shutdown"
+              UI.shell_error!(output.strip) unless output.strip == already_shutdown
+            })
+          else
+            sh("xcrun", "simctl", operation, udid)
+          end
           if diagnostics
             diagnostics.events.last["activeSimulatorCount"] = available_simulator_devices.count { |device| device.fetch("state") != "Shutdown" }
           end

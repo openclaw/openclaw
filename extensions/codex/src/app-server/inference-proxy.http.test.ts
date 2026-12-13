@@ -11,6 +11,7 @@ import { createServer } from "node:https";
 import { Socket } from "node:net";
 import { buffer as readBody } from "node:stream/consumers";
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { PROXY_FIXTURE_CERTIFICATE, PROXY_FIXTURE_KEY } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,6 +25,7 @@ import {
   createNativeModelSourceFixture,
 } from "./native-subagent-monitor.test-support.js";
 import { isJsonObject } from "./protocol.js";
+import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 const transport = vi.hoisted(() => ({ origin: "" }));
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (original) => {
@@ -154,6 +156,130 @@ async function waitForUpstreamClose() {
 }
 
 describe("inference HTTP transport ownership", () => {
+  it.each(["client", "upstream"])(
+    "classifies a streamed response closed by the %s",
+    async (side) => {
+      const warn = vi.spyOn(embeddedAgentLog, "warn");
+      const event = 'data: {"type":"response.completed","response":{"id":"resp_test"}}\n\n';
+      handle = (_req, res) =>
+        res.writeHead(200, { "content-type": "text/event-stream" }).write(event);
+      const upload = post();
+      const response = await upload.response;
+      let received = "";
+      for await (const chunk of response.setEncoding("utf8").iterator({ destroyOnReturn: false })) {
+        received += chunk;
+        if (received.endsWith("\n\n")) {
+          break;
+        }
+      }
+      expect(received).toBe(event);
+      if (side === "client") {
+        response.destroy();
+      } else {
+        server.closeAllConnections();
+      }
+      await Promise.all([upload.closed, waitForUpstreamClose()]);
+      const failures = warn.mock.calls.filter(
+        ([message]) => message === "codex inference HTTP relay failed",
+      );
+      expect(failures).toHaveLength(side === "client" ? 0 : 1);
+    },
+  );
+
+  it.each(["", `?client_version=${CODEX_APP_SERVER_VERSION}`])(
+    "relays catalog GETs%s without mixing native accounts or requiring a turn",
+    async (query) => {
+      const bindModelExecution = vi.fn(() => {
+        throw new Error("Catalog discovery must not bind a model execution");
+      });
+      proxy.close();
+      proxy = await createCodexInferenceProxy({
+        upstream: new URL("https://api.openai.com/v1"),
+        assertCurrent: () => {},
+        bindModelExecution,
+      });
+      const seen: string[] = [];
+      handle = (req, res) => {
+        expect(req.url).toBe("/v1/models" + query);
+        expect(req.method).toBe("GET");
+        const account = String(req.headers["chatgpt-account-id"]);
+        seen.push(account);
+        expect(req.headers.authorization).toBe(`Bearer synthetic-${account}`);
+        expect(req.headers).not.toHaveProperty("x-openai-chatpass-test");
+        res.writeHead(account === "expired" ? 401 : 200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ account }));
+      };
+      for (const account of ["first", "second", "expired"]) {
+        const response = await fetch(proxy.baseUrl + "/models" + query, {
+          headers: { authorization: `Bearer synthetic-${account}`, "chatgpt-account-id": account },
+        });
+        expect(response.status).toBe(account === "expired" ? 401 : 200);
+        expect(await response.json()).toEqual({ account });
+      }
+      expect(seen).toEqual(["first", "second", "expired"]);
+      expect(bindModelExecution).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["disconnect", "relay shutdown"])(
+    "releases a streaming catalog response after %s",
+    async (cause) => {
+      handle = (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write('{"models":[');
+      };
+      const controller = new AbortController();
+      const response = await fetch(proxy.baseUrl + "/models", { signal: controller.signal });
+      expect(response.status).toBe(200);
+      const body = response.text();
+      const rejected = expect(body).rejects.toThrow();
+      if (cause === "disconnect") {
+        controller.abort();
+      } else {
+        proxy.close();
+      }
+      await rejected;
+      await waitForUpstreamClose();
+    },
+  );
+
+  it.each([
+    ["GET", "/responses"],
+    ["DELETE", "/models"],
+    ["GET", "/models?redirect=https://elsewhere.invalid"],
+    ["GET", "/models?client_version=one&client_version=two"],
+  ])("rejects unsupported discovery %s %s without a retryable failure", async (method, path) => {
+    let forwarded = false;
+    handle = (_req, res) => {
+      forwarded = true;
+      res.end();
+    };
+    const response = await fetch(proxy.baseUrl + path, { method });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "unsupported_relay_operation" } });
+    expect(forwarded).toBe(false);
+  });
+
+  it("rejects catalog requests with bodies before forwarding", async () => {
+    let forwarded = false;
+    handle = (_req, res) => {
+      forwarded = true;
+      res.end();
+    };
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const req = request(
+        proxy.baseUrl + "/models",
+        { method: "GET", headers: { "content-length": "4" } },
+        resolve,
+      );
+      req.once("error", reject);
+      req.end("body");
+    });
+    expect(response.statusCode).toBe(400);
+    await readBody(response);
+    expect(forwarded).toBe(false);
+  });
+
   it.each([false, true])(
     "authorizes a fork after early parent cleanup=%s",
     async (earlyCleanup) => {

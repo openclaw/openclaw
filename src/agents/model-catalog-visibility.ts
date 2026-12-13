@@ -99,6 +99,7 @@ export async function resolveLogicalVisibleModelCatalog(
 /** Prepare host facts once; observe revocable state only in the synchronous publication. */
 export async function prepareLogicalVisibleModelCatalog(
   params: LogicalModelCatalogParams & {
+    projection?: "entry" | "runtimeEntry";
     prepareEntry(
       entry: ModelCatalogEntry,
       routeVariants: readonly ModelCatalogEntry[],
@@ -217,7 +218,7 @@ export async function prepareLogicalVisibleModelCatalog(
           entry,
           state.routeProjection,
           publicationKeyOf(entry),
-        ).entry;
+        )[params.projection ?? "entry"];
         // A selected native runtime owns its opaque model; a donor label does not.
         if (
           row.inference?.chat === false ||
@@ -297,14 +298,17 @@ export async function prepareLogicalVisibleModelCatalog(
       );
     });
     // Selected physical routes must lead dedupe so sibling metadata cannot win.
-    // Deprecated/disabled rows stay selectable; configured and current refs remain picker-visible.
+    // Deprecated, disabled and unlikely-chat rows stay selectable by ref and in the "all"
+    // view; configured and current refs remain picker-visible.
     return publish(
       projectEntries([...preferred, ...kept, ...retained, ...routeBacked]).filter(
         (entry) =>
           (params.view === "configured" ||
             policy.allows({ provider: entry.provider, model: entry.id })) &&
           (publicationKeyOf(entry) === retainedKey ||
-            (entry.status !== "deprecated" && entry.status !== "disabled") ||
+            (entry.status !== "deprecated" &&
+              entry.status !== "disabled" &&
+              entry.inference?.chatEvidence !== "unlikely") ||
             configuredKeys.has(publicationKeyOf(entry))),
       ),
     );

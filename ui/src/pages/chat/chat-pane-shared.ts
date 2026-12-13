@@ -140,8 +140,9 @@ export type ChatPaneConnectionScope = {
 // Keeping those key classes separate prevents an open menu from silently dropping a letter.
 const CHAT_PRINTABLE_KEY_TARGET_SELECTOR =
   "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='combobox'], [role='listbox'], [role='textbox'], [data-chat-autotype-exempt]";
-const CHAT_SPACE_ACTIVATION_SELECTOR =
-  "a[href], button, summary, [role='button'], [role='checkbox'], [role='link'], [role='listbox'], [role='menu'], [role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [role='option'], [role='radio'], [role='switch'], [role='tab']";
+// Controls own Space as activation; the transcript keeps it for native (Shift+)Space scrolling.
+const CHAT_SPACE_KEY_TARGET_SELECTOR =
+  "a[href], button, summary, [role='button'], [role='checkbox'], [role='link'], [role='listbox'], [role='menu'], [role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [role='option'], [role='radio'], [role='switch'], [role='tab'], .chat-thread";
 const CHAT_DROPDOWN_KEYS = new Set([
   " ",
   "Enter",
@@ -173,7 +174,7 @@ function keyboardEventPathHasInteractiveTarget(event: KeyboardEvent): boolean {
           menuOwnsShortcut(target, event.key) ||
           (!(event.target instanceof HTMLAnchorElement) &&
             questionOwnsNumericShortcut(target, event.key)) ||
-          (event.key === " " && target.matches(CHAT_SPACE_ACTIVATION_SELECTOR))),
+          (event.key === " " && target.matches(CHAT_SPACE_KEY_TARGET_SELECTOR))),
     );
 }
 
@@ -190,6 +191,42 @@ function openDropdownOwnsKey(root: HTMLElement, key: string): boolean {
         menuOwnsShortcut(overlay.surface, key) ||
         (key.length === 1 && Boolean(findMenuSearch(overlay.surface)))),
   );
+}
+
+/**
+ * Escape anywhere in the visible pane stops its run, as it does in the composer.
+ * Callers listen on window, after the event bubbles past every element and document
+ * owner, so menus, fields, panels and replies keep Escape.
+ */
+export function stopChatRunFromEscape(
+  root: HTMLElement,
+  event: KeyboardEvent,
+  stopRun: (() => boolean) | null,
+): void {
+  const doc = root.ownerDocument;
+  const target = event.target;
+  if (
+    event.key !== "Escape" ||
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.shiftKey ||
+    // A reload or a closed panel leaves focus on the page itself.
+    !(target === doc.body || (target instanceof Node && root.contains(target))) ||
+    openDropdownOwnsKey(root, event.key) ||
+    registryFor(doc).stack.length > 0 ||
+    keyboardEventPathHasInteractiveTarget(event) ||
+    root.closest("[inert]") ||
+    hasModalSurface(doc)
+  ) {
+    return;
+  }
+  if (stopRun?.()) {
+    event.preventDefault();
+  }
 }
 
 export function focusChatComposerFromKeydown(

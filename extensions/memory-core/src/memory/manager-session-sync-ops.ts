@@ -224,9 +224,11 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     const existingRows = await this.database.readSourceState({
       source: "sessions",
     });
-    const indexedPaths = inspectSources ? new Set(existingRows.map((row) => row.path)) : undefined;
+    const indexedPaths = new Set(existingRows.map((row) => row.path));
     const sqliteCorpusEntries = corpusEntries.filter(
-      (entry) => entry.transcriptSource === "sqlite",
+      (entry) =>
+        entry.transcriptSource === "sqlite" &&
+        (inspectSources || indexedPaths.has(this.sessionPathForCorpusEntry(entry))),
     );
     const transcriptStats = await readMemoryTranscriptStatsInWorker(
       sqliteCorpusEntries.map((entry) => ({
@@ -243,7 +245,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       sqliteCorpusEntries.map((entry, index) => [entry, transcriptStats[index]] as const),
     );
     const excludedEntries = new Set<SessionTranscriptCorpusEntry>();
-    if (indexedPaths) {
+    if (inspectSources) {
       const unindexed = corpusEntries.filter(
         (entry) => !indexedPaths.has(this.sessionPathForCorpusEntry(entry)),
       );
@@ -277,6 +279,13 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
               return null;
             }
             if (corpusEntry.transcriptSource === "sqlite") {
+              // New SQLite sources are already dirty; indexing will read them after the quiet period.
+              if (!statsByEntry.has(corpusEntry)) {
+                return {
+                  absPath: corpusEntry.sessionFile,
+                  path: this.sessionPathForCorpusEntry(corpusEntry),
+                };
+              }
               const stats = statsByEntry.get(corpusEntry);
               return stats
                 ? statSessionEntrySync(

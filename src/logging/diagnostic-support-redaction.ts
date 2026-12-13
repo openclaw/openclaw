@@ -5,7 +5,8 @@ import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensit
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { valid as validVersion } from "semver";
-import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi-strip.js";
+import { isSensitiveArgvFlag } from "../config/redact-argv.js";
 import { REDACTED_SENTINEL } from "../config/redact-sentinel.js";
 import { isSecretRefShape } from "../config/redact-snapshot.secret-ref.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
@@ -28,7 +29,7 @@ const PRIVATE_MAP_SUPPORT_FIELD_RE =
 const CONFIG_PRIVATE_FIELD_RE =
   /(?:allow[-_]?from|allow[-_]?to|deny[-_]?from|deny[-_]?to|blocked[-_]?from|blocked[-_]?users|owner[-_]?id|sender[-_]?id|recipient[-_]?id)/iu;
 const SENSITIVE_COMMAND_ARG_RE =
-  /^--(?:aws[-_]?secret[-_]?access[-_]?key|awsSecretAccessKey|SecretAccessKey|api[-_]?key|hook[-_]?token|password|password-file|passwd|secret|token)(?:=.*)?$/iu;
+  /^--(?:aws[-_]?secret[-_]?access[-_]?key|awsSecretAccessKey|SecretAccessKey|api[-_]?key|hook[-_]?token|password|password-file|passwd|secret|token)$/iu;
 const BASIC_AUTH_RE = /\bBasic\s+[A-Za-z0-9+/]+={0,2}/giu;
 const COOKIE_HEADER_RE = /\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/giu;
 const AWS_ACCESS_KEY_ID_RE = /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/gu;
@@ -57,6 +58,8 @@ const TRUNCATED_SUPPORT_FIELD = "<truncated>";
 export type SupportRedactionContext = {
   env: NodeJS.ProcessEnv;
   stateDir: string;
+  /** Compact diagnostics can require relative paths to stay private too. */
+  redactRelativePaths?: boolean;
   /** Shared only within one export; raw identifiers and their mapping never leave memory. */
   identifierKeys?: Map<string, string>;
   /** Exporters supply schema classification without adding it to shared logging's closure. */
@@ -302,9 +305,6 @@ const WINDOWS_NAMESPACE_MARKER_LENGTH = 4;
 
 function namespaceMarkerLengthBefore(value: string, endIndex: number): number {
   const start = endIndex - WINDOWS_NAMESPACE_MARKER_LENGTH;
-  if (start < 0) {
-    return 0;
-  }
   return WINDOWS_NAMESPACE_MARKER_RE.test(value.slice(start, endIndex))
     ? WINDOWS_NAMESPACE_MARKER_LENGTH
     : 0;
@@ -403,9 +403,11 @@ export function redactSupportDiagnosticLine(
   );
   const redacted = redactSupportString(first, context, { maxLength: Number.MAX_SAFE_INTEGER });
   // Paths may contain spaces and quotes; neither can safely mark the end of private text.
-  // Retain the diagnostic prefix and redact the rest rather than guess.
+  // Relative paths require dropping the prefix too; closed causes survive below.
   const paths = redacted.replace(
-    /["'`]?(?:file:\/\/|\$OPENCLAW_STATE_DIR|(?:^|(?<=[\s=(:["'`]))(?:~[\\/]|[A-Za-z]:[\\/]|\/+|\\+)).*/gu,
+    context.redactRelativePaths
+      ? /^.*[\\/].*/u
+      : /["'`]?(?:file:\/\/|\$OPENCLAW_STATE_DIR|(?:^|(?<=[\s=(:["'`]))(?:~[\\/]|[A-Za-z]:[\\/]|\/+|\\+)).*/gu,
     "[redacted-path]",
   );
   const commandRedacted = paths.replace(
@@ -675,24 +677,23 @@ export function redactPublicSupportDiagnosticLine(
   );
 }
 
-function sanitizeCommandArguments(args: unknown[], redaction: SupportRedactionContext): unknown[] {
+function sanitizeCommandArguments(args: unknown[], sanitize: (arg: unknown) => unknown): unknown[] {
   let redactNext = false;
   return args.map((arg) => {
-    if (typeof arg !== "string") {
-      return sanitizeSupportSnapshotValue(arg, redaction);
-    }
     if (redactNext) {
       redactNext = false;
-      return "<redacted>";
+      return typeof arg === "string" ? "<redacted>" : sanitize(arg);
     }
-    if (SENSITIVE_COMMAND_ARG_RE.test(arg)) {
-      const hasInlineValue = arg.includes("=");
-      if (!hasInlineValue) {
-        redactNext = true;
-      }
-      return hasInlineValue ? arg.replace(/[=].*/u, "=<redacted>") : arg;
+    if (typeof arg !== "string") {
+      return sanitize(arg);
     }
-    return redactSupportString(arg, redaction);
+    const equalsIndex = arg.indexOf("=");
+    const flag = equalsIndex < 0 ? arg : arg.slice(0, equalsIndex);
+    if (isSensitiveArgvFlag(flag) || SENSITIVE_COMMAND_ARG_RE.test(flag)) {
+      redactNext = equalsIndex < 0;
+      return redactNext ? arg : `${flag}=<redacted>`;
+    }
+    return sanitize(arg);
   });
 }
 
@@ -747,10 +748,13 @@ function sanitizeSupportValue(
     }
     const count = value.length;
     const items = value.slice(0, MAX_SUPPORT_ARRAY_ITEMS);
+    const sanitizeItem = (entry: unknown) =>
+      sanitizeSupportValue(entry, redaction, key, depth + 1, config);
+    // Config and plugin argument lists do not share one field name.
     return supportArrayResult(
-      !config && key === "programArguments"
-        ? sanitizeCommandArguments(items, redaction)
-        : items.map((entry) => sanitizeSupportValue(entry, redaction, key, depth + 1, config)),
+      config || key === "programArguments"
+        ? sanitizeCommandArguments(items, sanitizeItem)
+        : items.map(sanitizeItem),
       count,
     );
   }

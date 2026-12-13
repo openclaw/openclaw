@@ -1,4 +1,4 @@
-// Per-dispatch settled-delivery ledger (#114768). Answers "did this turn produce
+// Per-dispatch settled-delivery ledger. Answers "did this turn produce
 // a visible message" from transport settlement, not queue/route admission. Every
 // dispatcher send in the dispatch pipeline uses the shared send operation and every
 // routed transport result is recorded, so no delivery lane can bypass the

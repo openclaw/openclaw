@@ -2,10 +2,10 @@ import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import type { SkillInstallOption } from "../skills/discovery/status.types.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { runWizardWithPromptNavigation } from "../wizard/navigation-prompter.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
-import { withPlatform } from "../wizard/setup.finalize.test-support.js";
 import { makePrompter, makeRuntime } from "./setup/__tests__/test-utils.js";
 
 const mocks = vi.hoisted(() => ({
@@ -162,7 +162,7 @@ describe("setupSkills", () => {
   it.each([undefined, "/home/linuxbrew/.linuxbrew/bin/brew"])(
     "offers container brew installs only when brew resolves (%s)",
     async (brew) => {
-      await withPlatform("linux", async () => {
+      await withMockedPlatform("linux", async () => {
         mockMissingBrewStatus([createBrewSkill()]);
         mocks.isContainerEnvironment.mockReturnValue(true);
         mocks.resolveBrewExecutable.mockReturnValue(brew);
@@ -190,7 +190,7 @@ describe("setupSkills", () => {
   it.each(["__skip__", "nano-pdf"])(
     "offers only bundled recipes and checks prerequisites after selection (%s)",
     async (selected) => {
-      await withPlatform("linux", async () => {
+      await withMockedPlatform("linux", async () => {
         mockMissingBrewStatus([
           createWorkspaceSkill({ name: "repo-helper", installKind: "node" }),
           createNodeSkill(),
@@ -305,7 +305,7 @@ describe("setupSkills", () => {
   });
 
   it("groups Go prerequisite skips discovered after policy approval", async () => {
-    await withPlatform("linux", async () => {
+    await withMockedPlatform("linux", async () => {
       mockMissingBrewStatus([
         createBundledSkill({
           name: "blogwatcher",

@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
@@ -69,6 +69,39 @@ describe("worker bundle archive", () => {
     expect(await directoryHash(destination)).toBe(bundleHash);
   });
 
+  it("reads and extracts a worker bundle written by tar 7.5.22", async () => {
+    const fixture = path.join(
+      import.meta.dirname,
+      "test-fixtures",
+      "worker-bundle-tar7.tar.gz.fixture",
+    );
+    const worker = "export const worker = true;\n";
+    const entrypoint = "#!/usr/bin/env node\n";
+    const manifest = await readWorkerBundleArchiveManifest(fixture, limits);
+    expect(manifest).toEqual([
+      {
+        path: "dist/worker.js",
+        mode: process.platform === "win32" ? 0o700 : 0o600,
+        size: Buffer.byteLength(worker),
+        sha256: createHash("sha256").update(worker).digest("hex"),
+      },
+      {
+        path: "openclaw.mjs",
+        mode: 0o700,
+        size: Buffer.byteLength(entrypoint),
+        sha256: createHash("sha256").update(entrypoint).digest("hex"),
+      },
+    ]);
+    const bundleHash = hashWorkerBundleManifest(manifest);
+    await extractWorkerBundleArchive({
+      tarballPath: fixture,
+      destination,
+      expectedBundleHash: bundleHash,
+      limits,
+    });
+    expect(await directoryHash(destination)).toBe(bundleHash);
+  });
+
   it("rejects archive links before extraction", async () => {
     await artifact("target", "target");
     await fs.symlink("target", path.join(source, "openclaw.mjs"));
@@ -103,13 +136,11 @@ describe("worker bundle archive", () => {
       const probe = `
       import assert from "node:assert/strict";
       import fs from "node:fs";
-      import { syncBuiltinESMExports } from "node:module";
       const createReadStream = fs.createReadStream;
       let input;
       // Exercise header-boundary cancellation without a transfer-sized fixture.
       fs.createReadStream = (file, options) =>
         (input = createReadStream(file, { ...options, highWaterMark: 1024 }));
-      syncBuiltinESMExports();
       const { readWorkerBundleArchiveManifest } = await import(${JSON.stringify(archiveUrl.href)});
       await assert.rejects(
         readWorkerBundleArchiveManifest(process.argv[1], ${JSON.stringify(scenarioLimits)}),
@@ -147,6 +178,33 @@ describe("worker bundle archive", () => {
       { path: "tail", size: 2 * 1024 * 1024 },
       { path: "zeros", size: 5 * 1024 * 1024 },
     ]);
+  });
+
+  it("admits an archive close to the decompression ratio bound", async () => {
+    await artifact("zeros", Buffer.alloc(8 * 1024 * 1024));
+    await artifact("tail", randomBytes(128 * 1024));
+    await pack(["zeros", "tail"]);
+
+    const manifest = await archiveManifest();
+    expect(manifest.map(({ path: entryPath, size }) => ({ path: entryPath, size }))).toEqual([
+      { path: "tail", size: 128 * 1024 },
+      { path: "zeros", size: 8 * 1024 * 1024 },
+    ]);
+  });
+
+  it("rejects an archive that exceeds the decompression ratio bound", async () => {
+    await artifact("zeros", Buffer.alloc(8 * 1024 * 1024));
+    await pack(["zeros"]);
+
+    await expect(archiveManifest()).rejects.toThrow(/decompression ratio/iu);
+  });
+
+  it("rejects archive paths deeper than the archive depth limit", async () => {
+    const deepPath = Array.from({ length: 65 }, (_, index) => `d${index}`).join("/");
+    await artifact(deepPath, "deep");
+    await pack([deepPath]);
+
+    await expect(archiveManifest()).rejects.toThrow("Invalid worker bundle archive path");
   });
 
   it.each(["replacement", "oversized", "symlink"] as const)(

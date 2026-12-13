@@ -36,6 +36,38 @@ function refusalAttempt(provider: string, replaySafe: boolean) {
 }
 
 describe("incomplete-turn terminal metadata", () => {
+  it.each(["length", "visible", "tool"] as const)(
+    "does not replace the existing %s outcome with a hidden-reasoning notice",
+    (kind) => {
+      const assistant = buildEmbeddedRunnerAssistant({
+        stopReason: kind === "length" ? "length" : "stop",
+        content:
+          kind === "visible"
+            ? [{ type: "text", text: "Hi." }]
+            : kind === "tool"
+              ? [{ type: "toolCall", id: "read-1", name: "read", arguments: {} }]
+              : [],
+        diagnostics: [{ type: "reasoning_suppressed", timestamp: 0 }],
+      });
+      const text = payloadText(
+        makeEmbeddedRunnerAttempt({
+          currentAttemptAssistant: assistant,
+          lastAssistant: assistant,
+        }),
+        kind === "visible" ? 1 : 0,
+      );
+      if (kind === "length") {
+        expect(text).toBe(
+          "⚠️ The model reached its output token limit before generating an answer. Please try again.",
+        );
+      } else if (kind === "visible") {
+        expect(text).toBeNull();
+      } else {
+        expect(text ?? "").not.toContain("returned only reasoning");
+      }
+    },
+  );
+
   it("accepts a completed speech-only answer with provider reasoning", () => {
     const assistant = buildEmbeddedRunnerAssistant({
       content: [
@@ -53,12 +85,57 @@ describe("incomplete-turn terminal metadata", () => {
     expect(payloadText(attempt, 1)).toBeNull();
   });
 
+  it("keeps the tool-effects warning with reasoning-disabled configuration advice", () => {
+    const assistant = buildEmbeddedRunnerAssistant({
+      provider: "local",
+      model: "proof-model",
+      stopReason: "error",
+      errorCode: "reasoning_disabled",
+      content: [],
+      diagnostics: [{ type: "reasoning_suppressed", timestamp: 0 }],
+    });
+    const attempt = makeEmbeddedRunnerAttempt({
+      currentAttemptAssistant: assistant,
+      lastAssistant: assistant,
+      toolMetas: [{ toolName: "write" }],
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    });
+
+    expect(payloadText(attempt)).toBe(
+      "local/proof-model returned only reasoning while configured reasoning: false. " +
+        "Set reasoning: true for this model in models.providers.local.models or choose a non-thinking model. " +
+        "Note: some tool actions may have already been executed — please verify before retrying.",
+    );
+  });
+
   it("keeps the side-effect warning when the terminal error is a provider refusal", () => {
     const attempt = refusalAttempt("anthropic", false);
 
     expect(payloadText(attempt)).toBe(
-      "No answer was returned. Ask again if you still need one. Note: some tool actions may have already been executed — please verify before retrying.",
+      "The provider refused this request (category: cyber). Revise the request and try again. Note: some tool actions may have already been executed — please verify before retrying.",
     );
+  });
+
+  it("explains a code-only Responses policy stop after tools have run", () => {
+    const assistant = buildEmbeddedRunnerAssistant({
+      provider: "openai",
+      api: "openai-responses",
+      stopReason: "error",
+      errorCode: "cyber_policy",
+      errorType: "invalid_request",
+      errorMessage: "Synthetic private provider diagnostic.",
+    });
+    const attempt = makeEmbeddedRunnerAttempt({
+      currentAttemptAssistant: assistant,
+      lastAssistant: assistant,
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    });
+    const notice = payloadText(attempt);
+
+    expect(notice).toBe(
+      "The provider stopped this reply under its cybersecurity policy. Check any tool results first.",
+    );
+    expect(resolveReplayInvalidFlag({ attempt, incompleteTurnText: notice })).toBe(true);
   });
 
   it("keeps an explicitly replay-safe structured provider refusal replayable", () => {

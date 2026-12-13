@@ -631,29 +631,31 @@ export function WorkspaceRows(props: {
                   active={active()}
                   instant={instant()}
                 >
-                  <Errored
-                    fallback={(error) => (
-                      <div class="workspace-desktop__notice" role="alert">
-                        {formatUiError(error())}
-                      </div>
-                    )}
-                  >
-                    <Loading
-                      on={directory()}
-                      fallback={
-                        <div class="workspace-desktop__notice" role="status">
-                          {t("chat.workspaceFiles.loading")}
+                  <Show when={!browser()}>
+                    <Errored
+                      fallback={(error) => (
+                        <div class="workspace-desktop__notice" role="alert">
+                          {formatUiError(error())}
                         </div>
-                      }
+                      )}
                     >
-                      {latest(read)}
-                      <Show when={isPending(read)}>
-                        <div class="workspace-desktop__notice" role="status">
-                          {t("chat.workspaceFiles.loading")}
-                        </div>
-                      </Show>
-                    </Loading>
-                  </Errored>
+                      <Loading
+                        on={directory()}
+                        fallback={
+                          <div class="workspace-desktop__notice" role="status">
+                            {t("chat.workspaceFiles.loading")}
+                          </div>
+                        }
+                      >
+                        {latest(read)}
+                        <Show when={isPending(read)}>
+                          <div class="workspace-desktop__notice" role="status">
+                            {t("chat.workspaceFiles.loading")}
+                          </div>
+                        </Show>
+                      </Loading>
+                    </Errored>
+                  </Show>
                   <Show when={browser()?.truncated}>
                     <div class="workspace-desktop__notice" role="status">
                       {t("chat.workspaceFiles.truncated")}

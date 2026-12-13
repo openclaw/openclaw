@@ -8,19 +8,17 @@ import { sha256File } from "../../infra/directory-durability.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { readPackageManifest, type NodePackageManifest } from "./node-bootstrap-package.js";
 
-export type DependencyManifest = NodePackageManifest;
-
 export type NodeBootstrapDependency = {
   requestedName: string;
   root: string;
   prefix: string;
-  manifest: DependencyManifest;
+  manifest: NodePackageManifest;
 };
 
 /** Materialize Node's installed dependency graph, retaining nested version contexts without links. */
 export async function collectNodeBootstrapDependencies(
   root: string,
-  manifest: DependencyManifest,
+  manifest: NodePackageManifest,
   target: { platform: string; arch: string },
   dependencyRoots: ReadonlyMap<string, string> = new Map(),
 ): Promise<NodeBootstrapDependency[]> {
@@ -28,7 +26,7 @@ export async function collectNodeBootstrapDependencies(
   const rootPlacements = new Map<string, string>();
   const visit = async (
     source: string,
-    parent: DependencyManifest,
+    parent: NodePackageManifest,
     prefix: string,
     ancestors: readonly ReadonlyMap<string, string>[],
   ): Promise<void> => {
@@ -128,7 +126,7 @@ export type NodeBootstrapDependencyTarget = {
 /** Offline inputs are qualified against the same installed source and frozen lock. */
 export async function collectNodeBootstrapDependencyTargets(
   packageRoot: string,
-  sourcePackage: DependencyManifest,
+  sourcePackage: NodePackageManifest,
 ): Promise<NodeBootstrapDependencyTarget[]> {
   const targets: NodeBootstrapDependencyTarget[] = [
     { platform: process.platform, arch: process.arch, root: packageRoot, prefix: "" },

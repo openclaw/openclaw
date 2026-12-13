@@ -629,6 +629,11 @@
 }
 
 @media (max-width: 640px) {
+  .dreams-review__search {
+    flex-wrap: wrap;
+    margin-inline: var(--space-4);
+  }
+
   /* A narrow sky stacks moon, bubble and sleeper instead of spreading them. */
   .dreams {
     --dreams-sleeper-y: 306px;

@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../test/helpers/promise.js";
 import type { CliDeps } from "../cli/deps.types.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { createMockCronStateForJobs } from "../cron/service.test-harness.js";
 import { listPage } from "../cron/service/ops-read.js";
 import type { CronJob } from "../cron/types.js";
+import {
+  getGatewayServiceInstallation,
+  withGatewayServiceInstallation,
+} from "../infra/gateway-service-installation-context.js";
 import {
   createSqliteReadOnlyWorkerScope,
   isSqliteInspectionDeadlineOwnedByCaller,
@@ -44,9 +52,23 @@ describe("createLazyGatewayCronState", () => {
     const broker = await createBroker();
     let observedBroker: unknown = "not-built";
     let observedReadOnlyScope = false;
+    let observedInstallation: unknown;
+    let observedOperationInstallation: unknown;
+    const originalStatus = cron.status;
+    cron.status = vi.fn(async () => {
+      observedOperationInstallation = getGatewayServiceInstallation();
+      return await originalStatus();
+    });
+    const installation = {
+      root: "/fixture/service",
+      version: "1",
+      cliVersion: "1",
+      databasePath: "/fixture/state.sqlite",
+    };
     buildGatewayCronService.mockImplementationOnce(() => {
       observedBroker = getSpawnBroker();
       observedReadOnlyScope = isSqliteInspectionDeadlineOwnedByCaller();
+      observedInstallation = getGatewayServiceInstallation();
       return state;
     });
     const readers = createSqliteReadOnlyWorkerScope({
@@ -54,7 +76,11 @@ describe("createLazyGatewayCronState", () => {
       deadlineOwnedByCaller: true,
     });
     lazy = readers.run(() =>
-      runWithSpawnBroker(broker, () => createLazyGatewayCronState(createParams())),
+      runWithSpawnBroker(broker, () =>
+        withGatewayServiceInstallation({ installation }, () =>
+          createLazyGatewayCronState(createParams()),
+        ),
+      ),
     );
     state.readHeartbeatSummary = vi.fn(async () => []);
     expect(lazy.readHeartbeatSummary).toBeUndefined();
@@ -63,7 +89,6 @@ describe("createLazyGatewayCronState", () => {
     expect(buildGatewayCronService).not.toHaveBeenCalled();
     expect(lazy.cron.getJob("demo")).toBeUndefined();
     expect(lazy.cron.getLoadedJobs()).toBeUndefined();
-    expect(lazy.cron.getDefaultAgentId()).toBeUndefined();
     try {
       await runInDetachedAsyncContext(() => lazy.cron.status());
     } finally {
@@ -76,6 +101,20 @@ describe("createLazyGatewayCronState", () => {
     expect(lazy.readHeartbeatSummary).toBe(state.readHeartbeatSummary);
     expect(observedBroker === broker).toBe(true);
     expect(observedReadOnlyScope).toBe(true);
+    expect(observedInstallation).toEqual(installation);
+    expect(observedOperationInstallation).toEqual(installation);
+  });
+
+  it("resolves the current automation owner before the scheduler loads", ({ onTestFinished }) => {
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const agents = { ownership: "explicit", entries: { ops: {}, research: {} } } as const;
+    setRuntimeConfigSnapshot({
+      agents: { ...agents, defaults: { systemAgent: { agentId: "ops" } } },
+    });
+    expect(lazy.cron.getDefaultAgentId()).toBe("ops");
+    setRuntimeConfigSnapshot({ agents });
+    expect(lazy.cron.getDefaultAgentId()).toBeUndefined();
+    expect(buildGatewayCronService).not.toHaveBeenCalled();
   });
 
   it("keeps visibility filtering inside the loaded service's page snapshot", async () => {
@@ -181,6 +220,7 @@ describe("createLazyGatewayCronState", () => {
       return { ok: true, eventOutcome: "queued" };
     };
     const request = lazy.deferHookWake!({
+      hookAction: "wake",
       text: "Scheduled notice",
       agentId: "main",
       commitGuard() {},
@@ -318,6 +358,7 @@ function createCronService() {
     runEvent: vi.fn<GatewayCronServiceContract["runEvent"]>(async () => ({ kind: "invalidated" })),
     waitForManualRun: vi.fn(async () => true),
     getJob: vi.fn(() => undefined),
+    acceptsScriptPayload: vi.fn(() => false),
     getLoadedJobs: vi.fn<GatewayCronServiceContract["getLoadedJobs"]>(() => undefined),
     readJob: vi.fn(async () => undefined),
     readScratch: vi.fn(async () => ({ currentRevision: 0 })),

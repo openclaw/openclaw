@@ -6,8 +6,12 @@ const require = createRequire(import.meta.url);
 process.argv.splice(1, 1);
 const childProcess = require("node:child_process");
 const MAX_WORKSPACE_HASH_MEMO_BYTES = 8388608;
+const manifestFilesystem = require("node:fs");
 const crypto = require("node:crypto");
-const fs = require("node:fs");
+const fs = manifestFilesystem;
+const captureDiagnostics = require("node:diagnostics_channel").channel(
+  "openclaw.workspace.capture.step",
+);
 const path = require("node:path");
 
 const STAGED_INPUT_DIRECTORY_PREFIX = "media/inbound/openclaw-staged-";
@@ -68,10 +72,14 @@ const DERIVED_WORKSPACE_ROOT_PATHS = [
   ".cargo/registry",
   ".cargo/git",
   ".gradle/caches",
+  ".local/share/NuGet/http-cache",
+  ".local/share/NuGet/v3-cache",
+  ".nuget/packages",
   ".cache/vitest",
   ".cache/bun-transpiler",
   ".cache/openclaw/bun",
   ".cache/ms-playwright",
+  ".cache/convex/binaries",
   ".local/share/pnpm/store",
   "artifacts/task-environment/local/share/pnpm/store",
   ".openclaw/.pnpm-store",
@@ -98,9 +106,12 @@ function buildCacheInputPaths(paths = []) {
   return retained;
 }
 const RUNTIME_WORKSPACE_ROOT_PATHS = [".artifacts/dist-artifacts.lock", ".openclaw/tmp"];
-const DERIVED_WORKSPACE_SEGMENT_RE = new RegExp(
+const DERIVED_WORKSPACE_SEGMENT_RES = [
+  "(?:^|/)(?:__pycache__|\\.pytest_cache|\\.mypy_cache|\\.ruff_cache|node_modules|build/intermediates|build/outputs/apk|build/outputs/bundle|bin/Debug|bin/Release|obj/Debug|obj/Release|\\.DS_Store|[^/]*\\.pyc|[^/]*\\.pyo|openclaw-inbound-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-4[0-9a-f][0-9a-f][0-9a-f]-[89ab][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])(?![^/])",
+  "(?:^|/)(?:__pycache__|\\.pytest_cache|\\.mypy_cache|\\.ruff_cache|node_modules|build/intermediates|build/outputs/apk|build/outputs/bundle|\\.DS_Store|[^/]*\\.pyc|[^/]*\\.pyo|openclaw-inbound-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-4[0-9a-f][0-9a-f][0-9a-f]-[89ab][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])(?![^/])",
+  "(?:^|/)(?:__pycache__|\\.pytest_cache|\\.mypy_cache|\\.ruff_cache|node_modules|bin/Debug|bin/Release|obj/Debug|obj/Release|\\.DS_Store|[^/]*\\.pyc|[^/]*\\.pyo|openclaw-inbound-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-4[0-9a-f][0-9a-f][0-9a-f]-[89ab][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])(?![^/])",
   "(?:^|/)(?:__pycache__|\\.pytest_cache|\\.mypy_cache|\\.ruff_cache|node_modules|\\.DS_Store|[^/]*\\.pyc|[^/]*\\.pyo|openclaw-inbound-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-4[0-9a-f][0-9a-f][0-9a-f]-[89ab][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])(?![^/])",
-);
+].map((pattern) => new RegExp(pattern));
 function isRuntimeOwnedWorkspacePath(relativePath) {
   return (
     relativePath === ".git" ||
@@ -115,9 +126,9 @@ function isRuntimeOwnedWorkspacePath(relativePath) {
 }
 function isDerivedWorkspacePath(
   relativePath,
-  retainedInput = false,
-  excludeBuildCaches = false,
-  includeLegacyPnpmStore = false,
+  retainedInput,
+  excludeBuildCaches,
+  legacyDerivedEligibilitySubset,
 ) {
   if (isRuntimeOwnedWorkspacePath(relativePath)) {
     return true;
@@ -129,13 +140,17 @@ function isDerivedWorkspacePath(
   if (
     DERIVED_WORKSPACE_ROOT_PATHS.some(
       (root) =>
-        (!includeLegacyPnpmStore || root !== PNPM_FALLBACK_STORE_ROOT_PATH) &&
+        (root !== PNPM_FALLBACK_STORE_ROOT_PATH ||
+          !legacyDerivedEligibilitySubset?.includes("pnpm")) &&
         (relativePath === root || relativePath.startsWith(root + "/")),
     )
   ) {
     return true;
   }
-  return DERIVED_WORKSPACE_SEGMENT_RE.test(relativePath);
+  const legacySegments =
+    (legacyDerivedEligibilitySubset?.includes("agp") ? 2 : 0) +
+    (legacyDerivedEligibilitySubset?.includes("dotnet") ? 1 : 0);
+  return DERIVED_WORKSPACE_SEGMENT_RES[legacySegments].test(relativePath);
 }
 function projectWorkspaceEntries(entries, isRetainedInput, excludeBuildCaches = false) {
   const nonemptyDirectories = new Set();
@@ -421,7 +436,7 @@ function addEntry(relative) {
   const absolute = path.join(root, relative);
   let stats;
   try {
-    stats = fs.lstatSync(absolute);
+    stats = fs.lstatSync(absolute, { bigint: true });
   } catch (error) {
     if (error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return;
     throw error;
@@ -429,11 +444,25 @@ function addEntry(relative) {
   recordNode(relative, absolute, stats);
 }
 function recordNode(relative, absolute, stats) {
-  const mode = stats.mode & 0o777;
+  const mode = Number(stats.mode & 0o777n);
   if (stats.isDirectory()) {
     recordEntry(relative, { path: relative, type: "directory", mode });
   } else if (stats.isFile()) {
-    recordEntry(relative, { path: relative, type: "file", mode, size: stats.size, sha256: null });
+    const identity = workspaceStatIdentity("worker", stats);
+    const reusable = workspaceCtimeIsReusable(stats.ctimeNs, Date.now());
+    const sha256 = reusable ? hashMemo.get(identity) : undefined;
+    recordEntry(relative, {
+      path: relative,
+      type: "file",
+      mode,
+      size: Number(stats.size),
+      sha256: sha256 ?? null,
+    });
+    if (sha256) {
+      capturedHashMemo.set(identity, sha256);
+      usedHashMemo.set(identity, sha256);
+      metrics.memoHitCount += 1;
+    }
   } else if (stats.isSymbolicLink()) {
     const target = fs.readlinkSync(absolute);
     if (target.includes("\\") || path.posix.isAbsolute(target) || path.win32.parse(target).root) {
@@ -483,7 +512,7 @@ function walk(relativeDirectory) {
   for (const name of names.toSorted(comparePathNames)) {
     const relative = relativeDirectory ? relativeDirectory + "/" + name : name;
     const absolute = path.join(root, relative);
-    const stats = fs.lstatSync(absolute);
+    const stats = fs.lstatSync(absolute, { bigint: true });
     if (stats.isDirectory()) {
       if (!walk(relative)) {
         hasDerivedEntry = true;
@@ -501,7 +530,7 @@ function comparePathNames(left, right) {
 async function nulPaths(args) {
   const value = await readManifestGit(
     root,
-    ["ls-files", "-z", ...args],
+    ["-c", "core.fsmonitor=false", "ls-files", "-z", ...args],
     MAX_WORKSPACE_INVENTORY_PATH_BYTES,
   );
   const paths = value.toString("utf8").split("\0").filter(Boolean);
@@ -653,6 +682,12 @@ async function hashFiles(entries) {
       if (failure) return;
       const entry = entries[next++];
       if (entry.type !== "file") {
+        continue;
+      }
+      if (entry.sha256) {
+        openedBytes += entry.size;
+        if (openedBytes > MAX_WORKSPACE_INVENTORY_TOTAL_BYTES)
+          fail("worker workspace manifest exceeds its eligible byte limit");
         continue;
       }
       const absolute = path.join(root, entry.path);
@@ -876,7 +911,7 @@ async function main() {
     for (const relative of await eligiblePaths(ignoredPaths)) addWithParents(relative);
     if (!eligibleOnly) {
       const absolute = path.join(root, ".artifacts");
-      const stats = fs.lstatSync(absolute, { throwIfNoEntry: false });
+      const stats = fs.lstatSync(absolute, { throwIfNoEntry: false, bigint: true });
       if (stats && (!stats.isDirectory() || walk(".artifacts"))) {
         recordNode(".artifacts", absolute, stats);
       }
@@ -886,7 +921,15 @@ async function main() {
   }
   const entries = [...entriesByPath.values()];
   assertSerializedManifestBudget(requestedBaseCommit, entries);
+  const hashStartedAt = captureDiagnostics.hasSubscribers ? performance.now() : 0;
   await hashFiles(entries);
+  if (captureDiagnostics.hasSubscribers)
+    captureDiagnostics.publish({
+      step: "content hash pass",
+      elapsedMs: performance.now() - hashStartedAt,
+      contentHashCount: metrics.contentHashCount,
+      memoHitCount: metrics.memoHitCount,
+    });
   preserveWindowsFileModes(entries, manifestRoot);
   const manifest = serializeManifest(requestedBaseCommit, entries);
   assertManifestCurrent();

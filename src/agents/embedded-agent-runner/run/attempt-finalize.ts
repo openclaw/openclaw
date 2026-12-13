@@ -9,6 +9,7 @@ import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE } from "../../bootstrap-files.js";
 import { hasAnyNonEmptyString } from "../../delivery-evidence-values.js";
 import { countActiveToolExecutions } from "../../embedded-agent-subscribe.handlers.tools.start.js";
@@ -185,6 +186,7 @@ export async function completeEmbeddedAttemptAfterTurn(
     yieldAborted: boolean;
     transcriptLeafId: string | null;
     promptStartedAt: number;
+    deferCompletionHooks?: boolean;
     beforeAgentFinalizeRevisionReason?: string;
   },
 ): Promise<void> {
@@ -341,6 +343,7 @@ export async function completeEmbeddedAttemptAfterTurn(
     attempt.operation !== "settled-tool-finalization" &&
     attempt.sessionPersistence !== "detached" &&
     !beforeAgentFinalizeRevisionReason &&
+    !prompt.deferCompletionHooks &&
     // A refresh continues this logical turn; agent_end fires once, after its final attempt.
     !(
       executionState.terminal.kind === "ok" &&
@@ -408,7 +411,9 @@ export async function completeEmbeddedAttemptAfterTurn(
         ),
         authProfileId: attempt.authProfileId,
         // Prompt hooks can narrow the bundle; report the surface the model could call.
-        toolNames: promptToolPolicy.current.uncompactedEffectiveTools.map((tool) => tool.name),
+        toolNames: promptToolPolicy.current.uncompactedEffectiveTools
+          .filter(isAgentToolExecutionAvailable)
+          .map((tool) => tool.name),
         compacted: compactionOccurredThisAttempt,
         ...(attempt.config ? { config: attempt.config } : {}),
       },

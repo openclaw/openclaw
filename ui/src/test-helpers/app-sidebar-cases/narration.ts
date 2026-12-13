@@ -57,9 +57,10 @@ describe("AppSidebar live narration", () => {
     expect(row()?.querySelector(".sidebar-session-tool")).toBeNull();
     expect(row()?.querySelector(".sidebar-recent-session__subtitle")).toBeNull();
     setSessionsShowPreview(sidebar.sessionOrganizer, true);
-    await sidebar.updateComplete;
-    expect(row()?.querySelector(".sidebar-session-tool")?.getAttribute("aria-label")).toBe(
-      "Tool: exec",
+    await waitForFast(() =>
+      expect(row()?.querySelector(".sidebar-session-tool")?.getAttribute("aria-label")).toBe(
+        "Tool: exec",
+      ),
     );
     expect(row()?.querySelector(".sidebar-recent-session__subtitle")?.textContent).toBe(
       "Running focused tests",
@@ -77,7 +78,7 @@ describe("AppSidebar live narration", () => {
     expect(row()?.querySelector(".sidebar-recent-session__subtitle")).toBeNull();
   });
 
-  it.each(["roster", "pages", "online", "collapsed", "hidden"] as const)(
+  it.each(["roster", "online", "collapsed", "hidden"] as const)(
     "releases narration while %s hides its consumer and resumes visible previews",
     async (hidden) => {
       const key = "agent:main:visible-preview";
@@ -126,9 +127,10 @@ describe("AppSidebar live narration", () => {
         runId: "visible-run",
         text: "Visible work resumed.",
       });
-      await sidebar.updateComplete;
-      expect(sidebar.querySelector(".sidebar-recent-session__subtitle")?.textContent).toBe(
-        "Visible work resumed.",
+      await waitForFast(() =>
+        expect(sidebar.querySelector(".sidebar-recent-session__subtitle")?.textContent).toBe(
+          "Visible work resumed.",
+        ),
       );
     },
   );

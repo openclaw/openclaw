@@ -1,11 +1,12 @@
 // Strict cron announcement transport tests cover scheduler-authorized alert delivery.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as deliveryQueue from "../infra/delivery-queue-sqlite.js";
+import type { InternalDeliverOutboundPayloadsParams as DeliverOutboundPayloadsParams } from "../infra/outbound/deliver-contracts.js";
 import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
+  type OutboundDeliveryResult,
 } from "../infra/outbound/deliver-types.js";
-import type { DeliverOutboundPayloadsParams } from "../infra/outbound/deliver.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeJob } from "./isolated-agent.test-harness.js";
 
@@ -44,6 +45,7 @@ function send(overrides: Partial<Parameters<typeof sendCronAnnouncePayloadStrict
 }
 
 describe("sendCronAnnouncePayloadStrict", () => {
+  let capturedQueueContext: ReturnType<typeof deliveryQueue.captureDeliveryQueueStateContext>;
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -51,21 +53,31 @@ describe("sendCronAnnouncePayloadStrict", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    capturedQueueContext = deliveryQueue.captureDeliveryQueueStateContext();
+    vi.spyOn(deliveryQueue, "captureDeliveryQueueStateContext").mockReturnValue(
+      capturedQueueContext,
+    );
     vi.spyOn(deliveryQueue, "inspectDeliveryQueueReceipt").mockResolvedValue({
       status: undefined,
       pendingEntry: null,
     });
     mocks.deliverOutboundPayloads
       .mockReset()
-      .mockImplementation(async (params: DeliverOutboundPayloadsParams) => {
-        for (const payload of params.payloads) {
-          params.onDeliveredPayload?.({
-            text: payload.text ?? "",
-            mediaUrls: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
+      .mockImplementation(
+        async (params: DeliverOutboundPayloadsParams): Promise<OutboundDeliveryResult[]> => {
+          const results = params.payloads.map((payload, index) => {
+            params.onDeliveredPayload?.({
+              text: payload.text ?? "",
+              mediaUrls: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
+            });
+            const result = { channel: params.channel, messageId: `notification-${index + 1}` };
+            params.onPayloadDeliveryOutcome?.({ index, status: "sent", results: [result] });
+            return result;
           });
-        }
-        return [{ ok: true }];
-      });
+          params.onDeliveryBatch?.(true);
+          return results;
+        },
+      );
   });
 
   it("sends all prepared payloads under one destination-scoped intent", async () => {
@@ -96,7 +108,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
         bestEffort: false,
         deliveryIntentId: "cron-direct-delivery:v1:cron:job-1:1000:telegram:bot-a:123:42",
       }),
-      undefined,
+      capturedQueueContext,
       undefined,
     );
   });
@@ -119,7 +131,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
             },
           ],
         }),
-        undefined,
+        capturedQueueContext,
         undefined,
       );
     },
@@ -181,19 +193,19 @@ describe("sendCronAnnouncePayloadStrict", () => {
         return [delivered];
       },
     );
-    const onDeliveryAttempt = vi.fn();
+    const onDeliveryState = vi.fn();
     const delivery = send({
-      onDeliveryAttempt,
+      onDeliveryState,
     });
 
     await firstResult;
     try {
-      expect(onDeliveryAttempt).toHaveBeenLastCalledWith(true);
+      expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
     } finally {
       releaseDelivery();
-      await delivery;
+      await expect(delivery).rejects.toThrow("could not be confirmed as delivered");
     }
-    expect(onDeliveryAttempt).toHaveBeenLastCalledWith(true);
+    expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
   });
 
   it.each([
@@ -211,15 +223,17 @@ describe("sendCronAnnouncePayloadStrict", () => {
           return [];
         },
       );
-      const onDeliveryAttempt = vi.fn();
+      const onDeliveryState = vi.fn();
 
       const result = await send({
         payload: { text: "Scheduled result" },
-        onDeliveryAttempt,
+        onDeliveryState,
       });
 
       expect(result).toEqual({ status: "suppressed", reason });
-      expect(onDeliveryAttempt).toHaveBeenCalledExactlyOnceWith(recipientReached);
+      expect(onDeliveryState).toHaveBeenCalledExactlyOnceWith(
+        recipientReached ? "unknown" : "not-delivered",
+      );
       expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
     },
   );
@@ -260,15 +274,15 @@ describe("sendCronAnnouncePayloadStrict", () => {
           return failureKind === "raw-partial" ? [firstChunk] : [];
         },
       );
-      const onDeliveryAttempt = vi.fn();
+      const onDeliveryState = vi.fn();
 
       await expect(
         send({
-          onDeliveryAttempt,
+          onDeliveryState,
         }),
       ).rejects.toThrow(deliveryError.message);
 
-      expect(onDeliveryAttempt).toHaveBeenLastCalledWith(true);
+      expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
       expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
     },
   );

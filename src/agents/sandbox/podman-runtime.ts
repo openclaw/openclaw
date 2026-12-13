@@ -9,15 +9,15 @@ import {
   type SandboxContainerEngine,
   type SandboxContainerEngineTarget,
 } from "./container-engine.js";
+import type { ReadOnlyWorkspaceSkillMount } from "./fs-bridge.types.js";
 import { hashTextSha256 } from "./hash.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
+import { mountTargetCoversPodmanInit, PODMAN_INIT_PATH } from "./podman-init-mount.js";
 import type { SandboxConfig, SandboxDockerConfig, SandboxWorkspaceAccess } from "./types.js";
-import type { ReadOnlyWorkspaceSkillMount } from "./workspace-mounts.js";
 
 // Matches the other sandbox engine control calls: on a busy host `podman info` waits on
 // storage locks for several seconds while the engine is still healthy.
 const SANDBOX_ENGINE_PROBE_TIMEOUT_MS = 30_000;
-const PODMAN_INIT_PATH = "/run/podman-init";
 const PODMAN_KEEP_ID_MAPPING_MIN_VERSION = [4, 3] as const;
 const PODMAN_GPUS_MIN_VERSION = [5, 0] as const;
 
@@ -325,16 +325,6 @@ export function bindPodmanSandboxEngine(
   };
 }
 
-function mountTargetCoversPodmanInit(target: string): boolean {
-  const normalizedTarget = path.posix.normalize(target);
-  return (
-    normalizedTarget === "/" ||
-    normalizedTarget === PODMAN_INIT_PATH ||
-    PODMAN_INIT_PATH.startsWith(`${normalizedTarget}/`) ||
-    normalizedTarget.startsWith(`${PODMAN_INIT_PATH}/`)
-  );
-}
-
 function assertPodmanMachineBindSourcesSupported(params: {
   cfg: SandboxDockerConfig;
   workspaceDir: string;
@@ -399,7 +389,7 @@ export function resolvePodmanSandboxCreatePolicy(params: {
     }) === true;
   if (hasInitMountConflict) {
     throw invalidPodmanConfig(
-      "Podman sandbox configuration would cover Podman's init path at /run/podman-init. Remove the conflicting tmpfs or bind mount so orphaned sandbox processes can be reaped.",
+      `Podman sandbox configuration would cover Podman's init path at ${PODMAN_INIT_PATH}. Remove the conflicting tmpfs or bind mount so orphaned sandbox processes can be reaped.`,
     );
   }
   if (params.runtimeInfo.machine) {

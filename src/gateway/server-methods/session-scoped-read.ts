@@ -1,5 +1,6 @@
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import type { SessionEntryReadScope } from "../../config/sessions/session-accessor.types.js";
+import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
@@ -7,6 +8,7 @@ import {
   operatorSessionCap,
   resolveGatewayOperatorRoleActor,
 } from "../operator-role-policy.js";
+import { readSessionMemberFacts } from "../session-member-profile.js";
 import {
   hasSessionReadAccessChanged,
   hiddenSessionNotFound,
@@ -30,7 +32,7 @@ import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
  * including main for an agent the caller's role excludes, stays indistinguishable from a hidden
  * one for narrow readers.
  */
-function isStartableMainSession(params: {
+export function isStartableMainSession(params: {
   cfg: OpenClawConfig;
   client: GatewayClient | null | undefined;
   sessionKey: string;
@@ -50,7 +52,7 @@ function isStartableMainSession(params: {
   );
 }
 
-/** Person-owned reads retain visibility, row generation and the physical store through I/O. */
+/** Person-owned reads decide visibility once, then retain row generation and the store through I/O. */
 export async function retainSessionScopedRead(
   options: GatewayRequestHandlerOptions,
   sessionKey: string,
@@ -108,43 +110,55 @@ export async function retainSessionScopedRead(
   };
   const assertCurrent = () => {
     authority.assertCurrent();
-    const currentCfg = getConfig();
-    assertRoutingCurrent(currentCfg);
-    const currentActor = resolveGatewayOperatorRoleActor(options.client);
-    const visible = prepareSessionSharing({
-      client: options.client,
-      cfg: currentCfg,
-    }).entryFilter;
-    const isMember = Boolean(
-      profileId && sharing?.readCurrent(currentCfg).membership.has(profileId),
-    );
+    assertRoutingCurrent(getConfig());
+    if (!read.isCurrentAtResponse()) {
+      throw new SessionMutationAuthorizationChangedError(hiddenSessionNotFound(sessionKey));
+    }
+  };
+  try {
     if (
-      (narrow &&
-        (!operatorProfileId ||
-          currentActor?.kind !== "operator" ||
-          currentActor.profileId !== operatorProfileId)) ||
+      operatorSessionCap(options.client, cfg) === "invited" ||
+      prepareSessionSharing({ cfg, client: options.client }).invitedAccessCeiling
+    ) {
+      sharing = await prepareSessionSharingRead({ cfg, sessionKey, agentId });
+    }
+    const facts = sharing?.readCurrent(cfg);
+    const visible = prepareSessionSharing({ client: options.client, cfg }).entryFilter;
+    const isMember = readSessionMemberFacts(profileId, facts).present;
+    if (
+      (narrow && !operatorProfileId) ||
       (narrow &&
         !operatorScopeSatisfied("operator.sessions.read", options.client?.connect.scopes ?? [])) ||
-      sharingIdentity(options.client, currentActor)?.id !== profileId ||
       (readOptions.requireMaterialized &&
         !read.entry?.sessionId &&
         !(
           readOptions.allowStartableMain &&
           !read.entry &&
-          isStartableMainSession({ cfg: currentCfg, client: options.client, sessionKey, agentId })
+          isStartableMainSession({ cfg, client: options.client, sessionKey, agentId })
         )) ||
-      !read.isCurrentAtResponse() ||
       (read.entry && visible?.(read.legacyKey ?? read.canonicalKey, read.entry, isMember) === false)
     ) {
       throw new SessionMutationAuthorizationChangedError(hiddenSessionNotFound(sessionKey));
     }
-  };
-  try {
-    if (operatorSessionCap(options.client, cfg) === "invited") {
-      sharing = await prepareSessionSharingRead({ cfg, sessionKey, agentId });
-    }
     assertCurrent();
-    return { assertCurrent, release, prepared: read };
+    return {
+      assertCurrent,
+      release,
+      prepared: read,
+      isInvitedWorkspaceTarget: (target: {
+        agentId: string;
+        canonicalKey: string;
+        entry?: { sessionId?: string };
+      }) => {
+        return Boolean(
+          facts &&
+          readSessionMemberFacts(profileId, facts).present &&
+          facts.target?.agentId === target.agentId &&
+          facts.target.canonicalKey === target.canonicalKey &&
+          captureSessionEntryView(facts.target.entry, ["sessionId"]).matches(target.entry),
+        );
+      },
+    };
   } catch (error) {
     release();
     throw error;

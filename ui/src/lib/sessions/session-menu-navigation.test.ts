@@ -87,6 +87,22 @@ it.each([false, true])("copies credential-free session links (preview=%s)", asyn
     `https://gateway.example.test/remote${preview ? "/share" : ""}${sessionPath}`,
   );
 });
+it.each([false, true])(
+  "copies claw-address links for claw members (preview=%s)",
+  async (preview) => {
+    Object.assign(params.context.gateway.snapshot.hello!, {
+      controlUiUrl: "https://gateway.example.test/remote",
+      controlUiClawUrl: "https://studio-k7x2q.claws.example.test/remote",
+    });
+
+    await run(preview ? "copy-session-preview-link" : "copy-session-link");
+
+    const href = vi.mocked(copyToClipboard).mock.calls.at(-1)?.[0];
+    expect(new URL(href ?? "").origin).toBe(
+      preview ? "https://gateway.example.test" : "https://studio-k7x2q.claws.example.test",
+    );
+  },
+);
 it("keeps catalog preview targets without connection credentials", async () => {
   params.session = {
     key: "agent:research:catalog:codex:dev%3Amac:thread%2F123",
@@ -104,8 +120,10 @@ it("keeps catalog preview targets without connection credentials", async () => {
 });
 
 it.each(["open-new-tab", "open-new-window"] as const)(
-  "opens %s with a detached opener",
+  "opens an off-page Dashboard in %s with a detached opener",
   async (kind) => {
+    params.session = { ...session, boardFace: "dashboard" };
+    params.context.sessions.state.result!.sessions = [];
     const opened = { opener: window, location: { replace: vi.fn() } };
     opened.location.replace.mockImplementation(() => expect(opened.opener).toBeNull());
     vi.spyOn(window, "open").mockReturnValue(opened as unknown as Window);
@@ -231,7 +249,7 @@ it.each(["view", "connection", "pending"])(
 
 it("denies transcript reads without a compatible read scope", async () => {
   params.context.gateway.snapshot.hello!.auth!.scopes = [];
-  await rejectCopy(t("sessionsView.actionRequiresScope", { scope: "operator.sessions.read" }));
+  await rejectCopy(t("sessionsView.actionPermissionDenied"));
   expect(request).not.toHaveBeenCalled();
 });
 

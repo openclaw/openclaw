@@ -496,6 +496,11 @@ Use `prepareSkillCommandsForAgents` and `prepareSkillCommandsForWorkspace` from
 existing command helpers. Await preparation before registering commands or
 publishing a menu so managed-library selection runs through its database worker.
 
+For a shared native menu, pass a `Set<string>` as `collectReservedNames` to
+`prepareSkillCommandsForAgents`. Pass that set as `reservedSecondaryNames` to
+`mergeNativeCommandSpecs` when adding plugin commands. This keeps a plugin
+from taking a shortcut that belongs to different skills on different agents.
+
 The synchronous `listSkillCommandsForAgents` and `listSkillCommandsForWorkspace`
 methods retain their array results until an announced later stable release. They are
 deprecated and warn once per plugin and capability family on use. Bundled
@@ -816,9 +821,13 @@ metadata through the worker. `statSessionEntrySync` remains available through
 only projects those values and does not query SQLite. `buildSessionEntry`
 renders SQLite exports in the worker and assembles the complete entry on the
 caller. With an `onTranscriptMessage` observer, the worker also delivers the
-original messages and timestamps in bounded pages and the observer runs on the
-caller. Memory engines that only need pages, the entry hash or provenance use
-`streamSessionEntry` or `streamSessionEntries`, which deliver about 1 MiB of
+original messages and timestamps in bounded pages. Because this legacy callback
+cannot retract observations, the caller retains those messages until each entry
+succeeds, discards abandoned attempts, and invokes the observer once per message
+in the successful snapshot. Full builders and streaming calls that supply this
+legacy observer may retain the full original message payloads. Memory engines
+that only need pages, the entry hash or provenance use `streamSessionEntry` or
+`streamSessionEntries` without a legacy observer; these deliver about 1 MiB of
 rendered lines at a time and never hold the complete export.
 
 ## Prepare session entry changes

@@ -27,6 +27,21 @@ function makeStore(
 }
 
 describe("persisted auth profile boundary", () => {
+  it("drops malformed device keys and refresh grant timestamps at the persisted boundary", () => {
+    const store = coercePersistedAuthProfileStore({
+      version: AUTH_STORE_VERSION,
+      profiles: {
+        "google:default": {
+          ...oauth("access", "refresh", 4_102_444_800_000, "google"),
+          dpop: { jwk: { kty: "RSA" } },
+          refreshExpiresAt: "tomorrow",
+        },
+      },
+    });
+    expect(store?.profiles["google:default"]).toEqual(
+      oauth("access", "refresh", 4_102_444_800_000, "google"),
+    );
+  });
   it.each([
     { mode: "api_key", provider: "example", apiKey: "synthetic-key" },
     { type: "api_key", provider: "example", key: { source: "env", id: "SYNTHETIC_KEY" } },

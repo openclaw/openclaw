@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { afterEach, expect, it } from "vitest";
@@ -6,6 +7,7 @@ import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.tes
 import { readSubagentRunAnnounceResultUsing } from "../../agents/subagents/announce/subagent-announce-result.js";
 import { readSessionMessageByIdAsync } from "../../gateway/session-transcript-readers.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
+import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -23,11 +25,14 @@ import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
+import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
+import { findSessionTranscriptEventInWorker } from "./session-cold-storage-read.worker.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
 import { maintenanceConfig } from "./session-cold-storage.test-support.js";
 import type { SessionTranscriptEventMatch } from "./session-history-read.types.js";
 import { readLatestTranscriptAssistantTextAsync } from "./session-transcript-assistant-read.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { findTranscriptEvent } from "./session-transcript-match.js";
 import { hasSessionTranscriptMessage } from "./session-transcript-message-presence.js";
@@ -175,6 +180,33 @@ it("recovers the exact complete child answer without preventing host event progr
     expect(hostSql.queries).toEqual([]);
     expect(old).toMatchObject({ prepared: { text: fullAnswer }, hostProgressBeforeResult: true });
     expect(old.prepared.isCurrent()).toBe(true);
+  }));
+
+it("selects the child answer over a later same-run model fallback notice", () =>
+  withOpenClawTestState({ label: "transcript-fallback-notice" }, async (state) => {
+    const scope = transcriptScope(state, "fallback-child");
+    const runId = "fallback-run";
+    const answer = assistant("answer", runId, { __openclaw: { runId, runTerminal: true } });
+    const notice = assistant("notice", runId, {
+      content: "Selected model fixture/a restored (was fixture/b).",
+      provider: "openclaw",
+      model: "delivery-mirror",
+      openclawDeliveryMirror: {
+        kind: "model-fallback",
+        phase: "restored",
+        runId,
+        fromModel: "fixture/b",
+        toModel: "fixture/a",
+      },
+    });
+    await createSessionEntryWithTranscript(scope, () => ({
+      ok: true,
+      entry: { sessionId: scope.sessionId, updatedAt: 1 },
+      transcriptEvents: [answer, notice],
+    }));
+
+    await expectMatch(scope, { kind: "visible-final", runId }, answer);
+    await expect(loadSessionTranscriptEvents(scope)).resolves.toEqual([answer, notice]);
   }));
 
 it("keeps match filters and active anchors authoritative across worker payload encodings", () =>
@@ -379,4 +411,106 @@ it("keeps match filters and active anchors authoritative across worker payload e
         expect(readSessionColdTranscript(database.db, sessionId)).toEqual(archive);
       }
     }
+  }));
+
+it("stops cold matches after verifying the matching archive chunk", () =>
+  withOpenClawTestState({ label: "cold-match-early-stop" }, async (state) => {
+    await captureRuntimeConfigAsyncReader()();
+    const sessionId = "large-cold-match";
+    const scope = transcriptScope(state, sessionId);
+    const options = { agentId: scope.agentId, env: state.env, path: scope.storePath };
+    const database = openOpenClawAgentDatabase(options);
+    const largeContent = "archive payload ".repeat(70_000);
+    const answer = assistant("cold-answer", "cold-run", { content: "selected answer" });
+    const events = [
+      { type: "session", id: sessionId, version: 3 },
+      ...Array.from({ length: 18 }, (_, index) => ({
+        type: "message",
+        id: "large-tool-" + index,
+        parentId: null,
+        timestamp: new Date(index + 2).toISOString(),
+        message: { role: "toolResult", content: largeContent },
+      })),
+      answer,
+    ];
+    await createSessionEntryWithTranscript(scope, () => ({
+      ok: true,
+      entry: { sessionId, updatedAt: 1 },
+      transcriptEvents: events,
+    }));
+    await expect(readSessionMessageByIdAsync(scope, "cold-answer")).resolves.toMatchObject({
+      found: true,
+    });
+    const expectedLatest = await readLatestTranscriptAssistantTextAsync(scope);
+    await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      db.prepare(
+        "UPDATE session_windows SET updated_at = 1, transcript_updated_at = 1 WHERE session_id = ?",
+      ).run(sessionId);
+    }, options);
+    await expect(
+      runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) }),
+    ).resolves.toMatchObject({ archivedTranscripts: 1 });
+    const chunks = database.db
+      .prepare(
+        "SELECT archive_name FROM session_transcript_cold_archive_chunks WHERE session_id = ? ORDER BY chunk_index",
+      )
+      .all(sessionId) as Array<{ archive_name: string }>;
+    expect(chunks.length).toBeGreaterThan(1);
+    const answerSeq = database.db
+      .prepare("SELECT seq FROM transcript_event_identities WHERE session_id = ? AND event_id = ?")
+      .get(sessionId, "cold-answer") as { seq: number } | undefined;
+    expect(answerSeq).toBeDefined();
+    expect(
+      database.db
+        .prepare(
+          "SELECT event_json, event_zstd FROM transcript_events WHERE session_id = ? AND seq = ?",
+        )
+        .get(sessionId, answerSeq!.seq),
+    ).toEqual({ event_json: null, event_zstd: null });
+
+    const activeRow = database.db
+      .prepare(
+        "SELECT event_seq, context_eligible FROM session_transcript_active_events WHERE session_id = ? AND event_seq != ? AND context_eligible IS NOT NULL ORDER BY active_position LIMIT 1",
+      )
+      .get(sessionId, answerSeq!.seq) as
+      | { event_seq: number; context_eligible: number | null }
+      | undefined;
+    expect(activeRow).toBeDefined();
+    expect(activeRow?.context_eligible).not.toBeNull();
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      db.prepare(
+        "UPDATE session_transcript_active_events SET context_eligible = NULL WHERE session_id = ? AND event_seq = ?",
+      ).run(sessionId, activeRow!.event_seq);
+    }, options);
+    const workerDatabase = {
+      db: openNodeSqliteDatabase(database.path, { readOnly: true }),
+      path: database.path,
+    };
+    await fs.writeFile(
+      resolveSessionColdArchivePath(database.path, chunks[0]!.archive_name),
+      Buffer.from("corrupt older archive chunk"),
+    );
+    let staleError: unknown;
+    try {
+      findSessionTranscriptEventInWorker(workerDatabase, {
+        target: { agentId: scope.agentId, sessionId, sessionKey: scope.sessionKey },
+        match: { kind: "active-assistant", runId: "missing-cold-run" },
+      });
+    } catch (error) {
+      staleError = error;
+    } finally {
+      workerDatabase.db.close();
+    }
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      db.prepare(
+        "UPDATE session_transcript_active_events SET context_eligible = ? WHERE session_id = ? AND event_seq = ?",
+      ).run(activeRow!.context_eligible, sessionId, activeRow!.event_seq);
+    }, options);
+
+    await expectMatch(scope, { kind: "visible-final", runId: "cold-run" }, answer);
+    await expectMatch(scope, { kind: "active-assistant", runId: "cold-run" }, answer);
+    await expect(hasSessionTranscriptMessage(scope)).resolves.toBe(true);
+    await expect(readLatestTranscriptAssistantTextAsync(scope)).resolves.toEqual(expectedLatest);
+    expect(staleError).toBeInstanceOf(SessionTranscriptColdError);
   }));

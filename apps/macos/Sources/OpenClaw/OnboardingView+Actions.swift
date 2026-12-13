@@ -11,6 +11,11 @@ extension OnboardingView {
         return task
     }
 
+    func beginOpenClawIDSignIn() {
+        self.openClawID.begin(.connect)
+        self.showOpenClawID = true
+    }
+
     func selectLocalGateway() {
         if state.connectionMode != .local {
             resetGatewayBoundAIState()
@@ -75,7 +80,7 @@ extension OnboardingView {
     }
 
     func commitRecommendedConnectionIfNeeded(for pageIndex: Int) {
-        if pageIndex == connectionPageIndex,
+        if pageIndex == welcomePageIndex,
            defaultsToLocalGateway, !remoteSetupSelected,
            state.connectionMode == .unconfigured
         {
@@ -83,12 +88,22 @@ extension OnboardingView {
         }
     }
 
+    /// A verified AI connection completes setup: there is no tour or confirmation
+    /// page. OpenClaw ID builds first offer optional reachability for this Mac.
     func advanceAfterInference() {
         guard self.activePageIndex != self.reachabilityPageIndex,
               self.activePageIndex != self.readyPageIndex else { return }
-        let destination = self.state.connectionMode == .local ? self.reachabilityPageIndex : self.readyPageIndex
-        if let cursor = self.pageOrder.firstIndex(of: destination) {
+        if self.state.connectionMode == .local, MacOpenClawIDFeature.isEnabled,
+           let cursor = self.pageOrder.firstIndex(of: self.reachabilityPageIndex)
+        {
             withAnimation { self.currentPage = cursor }
+            return
+        }
+        // Finish after the connected callback returns: closing the window resets
+        // route-bound AI state that its caller still reads.
+        Task { @MainActor in
+            guard self.aiSetup.connected else { return }
+            self.finish()
         }
     }
 
@@ -101,10 +116,18 @@ extension OnboardingView {
         OnboardingController.shared.close()
         guard openPrimaryDashboard, finishState.connectionCompletion == nil,
               state.connectionMode != .unconfigured else { return true }
-        // Fresh activation hands off to the dashboard's custodian onboarding, which
-        // owns the remaining first-run steps (memory import, channels, permissions,
-        // hatch). A live-verified pre-existing setup reopens the normal dashboard.
-        dashboardHandoffOpener(aiSetup.verifiedExistingInference ? .dashboard : .custodianOnboarding)
+        // The verified completion owns its destination: a fresh primary model opens
+        // the agent chat, a utility-only model opens OpenClaw help, and a verified
+        // pre-existing setup reopens the normal dashboard. Optional setup (channels,
+        // memory import, permissions) stays available from Settings.
+        let handoff: OnboardingDashboardHandoff = if primaryIsJoinedClaw {
+            .dashboard
+        } else if case let .connected(handoff) = aiSetup.phase {
+            handoff
+        } else {
+            .custodianOnboarding
+        }
+        dashboardHandoffOpener(handoff)
         return true
     }
 }

@@ -1,12 +1,10 @@
 import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
 import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
-import type {
-  SessionWorkspaceDirectory,
-  SessionWorkspaceFilter,
-} from "./chat-sidebar-content-types.ts";
+import type { SessionWorkspaceFilter } from "./chat-sidebar-content-types.ts";
 
-type BrowserEntry = NonNullable<SessionWorkspaceListResult["browser"]>["entries"][number];
+type Browser = NonNullable<SessionWorkspaceListResult["browser"]>;
+type BrowserEntry = Browser["entries"][number];
 export type WorkspaceCatalogFile = {
   key: string;
   path: string;
@@ -57,7 +55,7 @@ function mergeActivity(
 /** Projection of actual listed/touched paths. It never scans or fetches a tree. */
 export function projectWorkspaceCatalog(
   list: SessionWorkspaceListResult | null,
-  directories: Readonly<Record<string, Pick<SessionWorkspaceDirectory, "browser">>> = {},
+  directories: readonly Browser[] = [],
   filePlacement: "project" | "session" = "project",
 ) {
   const project = new Map<string, WorkspaceCatalogRow>();
@@ -95,13 +93,19 @@ export function projectWorkspaceCatalog(
       addParents(entry.path);
     }
   };
-  for (const directory of Object.values(directories)) {
-    for (const entry of directory.browser?.entries ?? []) {
+  for (const directory of directories) {
+    for (const entry of directory.entries) {
       addEntry(entry);
     }
   }
-  if (!list?.browser?.search || filePlacement === "session") {
-    for (const entry of list?.browser?.entries ?? []) {
+  // The accepted current folder is also retained for tree navigation.
+  const browser = list?.browser;
+  if (
+    browser &&
+    (!browser.search || filePlacement === "session") &&
+    !directories.includes(browser)
+  ) {
+    for (const entry of browser.entries) {
       addEntry(entry);
     }
   }
@@ -223,7 +227,7 @@ export function workspaceCatalogSearch(
   }
   // Canonically equivalent names may arrive in either Unicode form; compare on NFC.
   const normalizedSearch = foldSearchCase(search).normalize("NFC");
-  const catalog = projectWorkspaceCatalog(list, {}, filePlacement);
+  const catalog = projectWorkspaceCatalog(list, [], filePlacement);
   const results = new Map<string, WorkspaceCatalogFile & { directory?: boolean }>();
   // Clearing a flat search retains its listed rows; a different query cannot reuse them.
   const project =

@@ -131,6 +131,7 @@ describe("applyExtraParamsToAgent Moonshot", () => {
         payload: {
           model: modelId,
           messages: createReadToolCallHistory(),
+          tools: [{ type: "function", function: { name: "read" } }],
         },
         cfg: moonshotConfig(modelId, {
           thinking: { type: "disabled", keep: "all" },
@@ -169,6 +170,7 @@ describe("applyExtraParamsToAgent Moonshot", () => {
       payload: {
         model: "kimi-k3",
         messages: createReadToolCallHistory(),
+        tools: [{ type: "function", function: { name: "read" } }],
       },
       cfg: moonshotConfig("kimi-k3", {
         thinking: { type: "disabled", keep: "all" },

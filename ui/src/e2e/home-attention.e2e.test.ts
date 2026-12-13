@@ -330,7 +330,7 @@ suite.define(() => {
         await expectStyles(compact, {
           width: "20px",
           height: "20px",
-          "background-image": expect.stringContaining(`compact/${theme}/mp3.svg`),
+          "background-image": expect.stringContaining(`compact/${theme}/wav.svg`),
         });
         await expectStyles(documentCard, { display: "block", padding: "0px" });
         const danger = await unavailable.evaluate((card) => {

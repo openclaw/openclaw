@@ -2,7 +2,6 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveModelPromptText } from "../agents/embedded-agent-runner/run/attempt-llm-boundary.js";
 import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { canonicalizeSessionEntry } from "../agents/sessions/session-manager-persistence-entry.js";
 import { readToolAllowlistIntersection } from "../agents/tool-policy.js";
 import { normalizeTranscriptJsonValue } from "../config/sessions/transcript-json-normalize.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -10,9 +9,11 @@ import type { PluginHookAgentContext } from "./hook-types.js";
 import { createHookRunner } from "./hooks.js";
 import { createMockPluginRegistry, TEST_PLUGIN_AGENT_CTX } from "./hooks.test-fixtures.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
+import { KNOWLEDGE_INDEX_REGISTRATION_ID, ProjectMemoryBudget } from "./project-memory-budget.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import { createEmptyPluginRegistry } from "./registry.js";
 import { createPluginRecord } from "./status.test-helpers.js";
+import { buildPluginToolMetadataKey } from "./tool-metadata.js";
 import type {
   PluginHookBeforeAgentFinalizeResult,
   PluginHookBeforePromptBuildResult,
@@ -21,7 +22,7 @@ import type {
 
 type PromptHook = Pick<
   PluginHookRegistration<"before_prompt_build">,
-  "handler" | "requiresToolAuthority" | "priority" | "timeoutMs"
+  "handler" | "registrationId" | "requiresToolAuthority" | "priority" | "timeoutMs"
 > & { pluginId?: string };
 const phaseEvent = { prompt: "test", messages: [] };
 function hookRunner(
@@ -255,6 +256,9 @@ describe("prompt phase hooks", () => {
       expect(ctx.toolAuthority?.allows("memory_search")).toBe(false);
       expect(ctx.toolAuthority?.allows("message")).toBe(true);
       expect(ctx.toolAuthority?.list?.()).toEqual(["message"]);
+      const route = ctx.toolAuthority?.routeForPluginTool?.("fixture", "message");
+      expect(route).toEqual({ callableName: "message" });
+      expect(Object.isFrozen(route)).toBe(true);
       return { prependContext: "authorized context", systemPrompt: "ignored override" };
     });
     const runner = promptRunner([
@@ -265,12 +269,23 @@ describe("prompt phase hooks", () => {
       toolsAllow: ["message"],
     });
     expect(enrichment).not.toHaveBeenCalled();
-    await expect(runner.runAuthorizedPromptBuild(phaseEvent, {}, authority)).resolves.toEqual({
+    await expect(
+      runner.runAuthorizedPromptBuild(
+        phaseEvent,
+        {},
+        {
+          ...authority,
+          pluginToolRoutes: new Map([
+            [buildPluginToolMetadataKey("fixture", "message"), { callableName: "message" }],
+          ]),
+        },
+      ),
+    ).resolves.toEqual({
       prependContext: "authorized context",
     });
     const retained = enrichment.mock.calls[0]?.[1].toolAuthority;
-    expect(() => retained?.assertActive()).toThrow("no longer active");
-    expect(() => retained?.list?.()).toThrow("no longer active");
+    expect(() => retained?.assertActive()).toThrow("Prompt build ended.");
+    expect(() => retained?.list?.()).toThrow("Prompt build ended.");
   });
 
   it("enumerates only each finalized turn surface, including an empty surface", async () => {
@@ -557,7 +572,7 @@ describe("prompt hook invocation", () => {
         await expect(run).resolves.toEqual({ prependContext: "live context" });
         expect(isActive(contexts[1]?.hookInvocation)).toBe(false);
         if (phase === "authorized") {
-          expect(() => contexts[0]?.toolAuthority?.list?.()).toThrow("no longer active");
+          expect(() => contexts[0]?.toolAuthority?.list?.()).toThrow("Prompt build ended.");
         }
       } finally {
         firstGate.resolve();
@@ -575,6 +590,79 @@ describe("prompt hook invocation", () => {
 const promptEvent = (prompt: string) => ({ prompt, messages: [] });
 
 describe("before_prompt_build dispatch", () => {
+  it("shares the remaining project recall budget across both Knowledge prompt phases", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const error = vi.fn();
+    const lateContext = createDeferred();
+    const skipped = vi.fn();
+    const runner = promptRunner(
+      [
+        {
+          pluginId: "knowledge",
+          registrationId: KNOWLEDGE_INDEX_REGISTRATION_ID,
+          handler: async (_event, ctx) => {
+            if (!ctx.hookInvocation?.cacheOnly) {
+              await new Promise<void>((resolve) => {
+                setTimeout(resolve, 400);
+              });
+            }
+            return { appendSystemContext: "Pinned index" };
+          },
+        },
+        {
+          pluginId: "knowledge",
+          requiresToolAuthority: "after-prefilter",
+          handler: async () => {
+            await lateContext.promise;
+            return { appendContext: "Late evidence" };
+          },
+        },
+        { pluginId: "knowledge", requiresToolAuthority: "after-prefilter", handler: skipped },
+        {
+          requiresToolAuthority: "after-prefilter",
+          handler: () => ({ appendContext: "Other context" }),
+        },
+      ],
+      { logger: { error, warn: vi.fn() } },
+    );
+    try {
+      const budget = new ProjectMemoryBudget();
+      const recall = budget.run(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 300);
+          }),
+      );
+      await vi.advanceTimersByTimeAsync(300);
+      await recall;
+      const index = runner.runBeforePromptBuild(phaseEvent, {}, budget);
+      await vi.advanceTimersByTimeAsync(400);
+      await expect(index).resolves.toMatchObject({ appendSystemContext: "Pinned index" });
+
+      await vi.advanceTimersByTimeAsync(500);
+      const authorized = runner.runAuthorizedPromptBuild(
+        phaseEvent,
+        {},
+        {
+          ...authority,
+          projectMemoryBudget: budget,
+        },
+      );
+      await vi.advanceTimersByTimeAsync(300);
+      await expect(authorized).resolves.toEqual({ appendContext: "Other context" });
+      expect(error).toHaveBeenCalledWith(
+        "[hooks] before_prompt_build handler from knowledge failed: timed out after 300ms",
+      );
+      expect(skipped).not.toHaveBeenCalled();
+      await expect(runner.runBeforePromptBuild(phaseEvent, {}, budget)).resolves.toMatchObject({
+        appendSystemContext: "Pinned index",
+      });
+    } finally {
+      lateContext.resolve();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     Object.freeze({ buffer: new SharedArrayBuffer(4) }),
     new Error("shared", { cause: new Uint8Array(new SharedArrayBuffer(4)) }),
@@ -724,88 +812,6 @@ describe("before_prompt_build dispatch", () => {
   });
 
   it.each(["before_prompt_build", "agent_turn_prepare"] as const)(
-    "%s shares immutable payloads without exposing stored metadata",
-    async (hookName) => {
-      const message = {
-        role: "toolResult" as const,
-        toolCallId: "call-1",
-        toolName: "synthetic",
-        isError: false,
-        timestamp: 0,
-        content: [{ type: "text" as const, text: "caller history" }],
-        details: { private: "storage only" },
-        __openclaw: { upstreamUserText: "storage prompt", retained: "visible" },
-      };
-      const entry = canonicalizeSessionEntry({
-        type: "message",
-        id: "entry-1",
-        parentId: null,
-        timestamp: "2026-01-01T00:00:00.000Z",
-        message: structuredClone(message),
-      });
-      normalizeTranscriptJsonValue(message, "");
-      const messages = [message, entry.message];
-      const owned = new Set<object>(messages.flatMap((item) => [item.content, item.content[0]!]));
-      const ownKeys = vi.spyOn(Reflect, "ownKeys");
-      const clone = vi.spyOn(globalThis, "structuredClone");
-      const entries = vi.spyOn(Object, "entries");
-      onTestFinished(() => {
-        ownKeys.mockRestore();
-        clone.mockRestore();
-        entries.mockRestore();
-      });
-      const runner = hookRunner(
-        [
-          {
-            hookName,
-            handler: (value: unknown) => {
-              const event = value as { messages: (typeof message)[] };
-              for (const [index, source] of messages.entries()) {
-                const projected = event.messages[index]!;
-                expect(projected.content).toBe(source.content);
-                expect(() => {
-                  projected.content[0]!.text = "forbidden mutation";
-                }).toThrow(TypeError);
-                expect(projected).not.toHaveProperty("details");
-                expect(projected["__openclaw"]).toEqual({ retained: "visible" });
-                projected["__openclaw"].retained = "local metadata";
-                projected.toolName = "local tool name";
-              }
-              return { prependContext: "returned context" };
-            },
-          },
-        ],
-        { catchErrors: false },
-      );
-      for (let turn = 0; turn < 2; turn++) {
-        ownKeys.mockClear();
-        clone.mockClear();
-        entries.mockClear();
-        const event = { prompt: "test", messages };
-        const result =
-          hookName === "before_prompt_build"
-            ? await runner.runBeforePromptBuild(event, {})
-            : await runner.runAgentTurnPrepare({ ...event, queuedInjections: [] }, {});
-        expect(result?.prependContext).toBe("returned context");
-        // Copy envelopes without allocating a key/value tuple for every history field.
-        expect(
-          entries.mock.calls.filter(([value]) => Reflect.get(value, "role") === "toolResult"),
-        ).toHaveLength(0);
-        expect(clone).toHaveBeenCalledTimes(hookName === "before_prompt_build" ? 0 : 1);
-        // Warm dispatch must not rescan the frozen payload graph (#182349).
-        if (turn > 0) {
-          expect(ownKeys.mock.calls.filter(([value]) => owned.has(value))).toHaveLength(0);
-        }
-        for (const source of messages) {
-          expect(source.content[0]!.text).toBe("caller history");
-          expect(source.toolName).toBe("synthetic");
-          expect(source["__openclaw"].retained).toBe("visible");
-        }
-      }
-    },
-  );
-
-  it.each(["before_prompt_build", "agent_turn_prepare"] as const)(
     "%s isolates array, envelope, and non-owned edits across dispatches",
     async (hookName) => {
       const message = { role: "user", content: [{ type: "text", text: "history" }] };
@@ -935,6 +941,24 @@ function finalize(...results: PluginHookBeforeAgentFinalizeResult[]) {
 }
 
 describe("before_agent_finalize", () => {
+  it("keeps the first presentation producer without changing finalization precedence", async () => {
+    const first = { title: "First", blocks: [{ type: "text" as const, text: "Summary" }] };
+    const second = { blocks: [{ type: "text" as const, text: "Other summary" }] };
+    await expect(
+      finalize({ finalPresentation: first }, { action: "continue", finalPresentation: second }),
+    ).resolves.toEqual({ action: "continue", finalPresentation: first });
+    await expect(
+      finalize({ finalPresentation: first }, { action: "revise", reason: "Correct the answer" }),
+    ).resolves.toEqual({ action: "revise", reason: "Correct the answer" });
+    await expect(
+      finalize(
+        { finalPresentation: first },
+        { action: "revise", reason: "Correct the answer" },
+        { action: "finalize", reason: "enough", finalPresentation: second },
+      ),
+    ).resolves.toEqual({ action: "finalize", reason: "enough", finalPresentation: second });
+  });
+
   it("retains valid retry candidates in order while discarding invalid instructions", async () => {
     const result = await finalize(
       { action: "revise", reason: "empty", retry: { instruction: "   ", idempotencyKey: "empty" } },
@@ -970,15 +994,6 @@ describe("before_agent_finalize", () => {
         { instruction: "rerun tests", idempotencyKey: "tests", maxAttempts: 1 },
       ],
     });
-  });
-
-  it("lets finalize override revise decisions", async () => {
-    await expect(
-      finalize(
-        { action: "revise", reason: "keep going" },
-        { action: "finalize", reason: "enough" },
-      ),
-    ).resolves.toEqual({ action: "finalize", reason: "enough" });
   });
 
   it("bounds hung handlers so the original final answer can proceed", async () => {

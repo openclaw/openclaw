@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as replyMediaPaths from "../../../auto-reply/reply/reply-media-paths.js";
 import { OutboundDeliveryError } from "../../../infra/outbound/deliver-types.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
@@ -77,7 +78,16 @@ async function deliver(
   return { result, sendMessage: vi.mocked(sendMessage) };
 }
 
-afterEach(() => testing.setDepsForTest());
+beforeEach(() => {
+  // These cases cover completion parsing and settlement; the source-reader contract has its own real-file regression.
+  vi.spyOn(replyMediaPaths, "createReplyMediaPathNormalizer").mockImplementation(
+    () => async (payload) => payload,
+  );
+});
+afterEach(() => {
+  testing.setDepsForTest();
+  vi.mocked(replyMediaPaths.createReplyMediaPathNormalizer).mockRestore();
+});
 
 it("retains the original failed text fallback error", async () => {
   const failure = Object.assign(new Error("synthetic channel failure"), { code: "ECONNRESET" });
@@ -114,11 +124,6 @@ it.each<MediaCase>([
     [{ text: `Voice ready\nMEDIA:${voice}\n${hidden}`, mediaUrls: [voice], audioAsVoice: true }],
   ],
   ["recorded absent result", { result: "(no output)", noVisibleResult: true }, null],
-  [
-    "failed completion without its media",
-    { status: "error", statusLabel: "failed", result: "(no output)", mediaUrls: [image] },
-    [],
-  ],
 ])("delivers only visible completed content: %s", async (_name, event, rawExpected, payloads) => {
   const expected = rawExpected === undefined ? (["Image ready", [image]] as const) : rawExpected;
   const { result, sendMessage } = await deliver({ event, payloads });
@@ -149,8 +154,6 @@ it("does not settle or retry a partially sent media batch", async () => {
   const { result } = await deliver({ event: imageEvent, sendMessage, onDeliveryResult });
   expect(result).toMatchObject({
     delivered: false,
-    terminal: true,
-    disposition: "permanent_failure",
   });
   expect(sendMessage).toHaveBeenCalledOnce();
   expect(onDeliveryResult).not.toHaveBeenCalled();

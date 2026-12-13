@@ -4,7 +4,7 @@ import {
   matchesSubagentChildSessionOwner,
   resolveRecordedRequester,
 } from "./subagent-child-owner-match.js";
-import { isDeliverySuspended } from "./subagent-delivery-state.js";
+import { isDeliveryTerminalForRequesterSettle } from "./subagent-delivery-state.js";
 import {
   buildSubagentRunReadTopology,
   resolveControllerSessionKey,
@@ -13,6 +13,7 @@ import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
   isSameSubagentRun,
+  isSameSubagentTask,
   latestSubagentRun,
   recordLatestSubagentRun,
 } from "./subagent-run-generation.js";
@@ -20,48 +21,52 @@ import {
   getSubagentRunStaleAt,
   hasSubagentRunEnded,
   isRetainedUnendedSubagentRun,
+  isSubagentRunLive,
+  isSubagentRunQueued,
+  RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS,
+  shouldKeepSubagentRunChildLink,
 } from "./subagent-run-liveness.js";
+import {
+  getSubagentSessionRuntimeMs,
+  getSubagentSessionStartedAt,
+  isSubagentRunPausedForContinuation,
+  resolveSubagentSessionStatus,
+} from "./subagent-session-metrics.js";
+import type { SubagentSessionReadLookup } from "./subagent-session-read-scope.js";
 
-function isDeliveryTerminalForRequesterSettle(
-  entry: Pick<SubagentRunRecord, "delivery" | "pauseReason">,
-): boolean {
-  return (
-    isDeliverySuspended(entry) ||
-    entry.delivery?.status === "delivered" ||
-    (entry.delivery?.status === "not_required" && entry.pauseReason !== "sessions_yield") ||
-    entry.delivery?.status === "discarded" ||
-    entry.delivery?.disposition === "delivered" ||
-    entry.delivery?.disposition === "intentional_non_delivery" ||
-    entry.delivery?.disposition === "permanent_failure"
-  );
+function readSessionDisplayFacts(entry: SubagentRunReadRecord | null, now: number) {
+  if (!entry) {
+    return null;
+  }
+  const identity: object = entry;
+  return {
+    identity,
+    model: entry.model,
+    ownerSessionKey: resolveControllerSessionKey(entry).trim() || undefined,
+    active: isSubagentRunLive(entry) || isSubagentRunQueued(entry),
+    paused: isSubagentRunPausedForContinuation(entry),
+    status: resolveSubagentSessionStatus(entry),
+    startedAt: getSubagentSessionStartedAt(entry),
+    endedAt: entry.execution.endedAt,
+    runtimeMs: getSubagentSessionRuntimeMs(entry, now),
+    clock: Number.isFinite(entry.execution.endedAt) ? undefined : now,
+    childLinkExpiresAt: hasSubagentRunEnded(entry)
+      ? entry.execution.endedAt + RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS
+      : Infinity,
+    retainChildLink: shouldKeepSubagentRunChildLink(entry, { now }),
+  };
 }
 
-export function matchesSubagentRequesterSession(
-  entry: Pick<
-    SubagentRunRecord,
-    "completionRequesterSessionId" | "completionRequesterLifecycleRevision"
-  >,
-  requester: { sessionId: string; lifecycleRevision?: string },
-): boolean {
-  return (
-    entry.completionRequesterSessionId === requester.sessionId &&
-    entry.completionRequesterLifecycleRevision === requester.lifecycleRevision
-  );
-}
-
-/** Lists requester-owned runs, optionally scoped to a requester run or session incarnation. */
+/** Lists runs of a requester chat, optionally scoped to a requester run. */
 export function listRunsForRequesterFromRuns(
   runs: Map<string, SubagentRunRecord>,
   requesterSessionKey: string,
   options?: {
     requesterRunId?: string;
-    requesterSessionId?: string;
-    requesterLifecycleRevision?: string;
     requesterAgentId?: string;
     requesterStorePath?: string | null;
   },
   candidates: Iterable<SubagentRunRecord> = runs.values(),
-  preparedLatest?: LatestSubagentRunReadIndex,
 ): SubagentRunRecord[] {
   const key = requesterSessionKey.trim();
   if (!key) {
@@ -72,32 +77,19 @@ export function listRunsForRequesterFromRuns(
   const requesterRun = requesterRunId ? runs.get(requesterRunId) : undefined;
   const requesterRunMatchesScope =
     requesterRun && requesterRun.childSessionKey === key ? requesterRun : undefined;
-  // When a requester run is provided, only include children created while that run was active.
   const lowerBound =
     requesterRunMatchesScope?.execution.startedAt ?? requesterRunMatchesScope?.createdAt;
   const upperBound = requesterRunMatchesScope?.execution.endedAt;
-  // A newer owner outside this incarnation must still supersede its older row.
-  const latestRuns =
-    options?.requesterSessionId === undefined
-      ? undefined
-      : (preparedLatest ?? buildLatestSubagentRunReadIndexFromRuns(runs));
 
   return [...candidates].filter(
     (entry) =>
       entry.requesterSessionKey === key &&
-      (options?.requesterSessionId === undefined ||
-        matchesSubagentRequesterSession(entry, {
-          sessionId: options.requesterSessionId,
-          lifecycleRevision: options.requesterLifecycleRevision,
-        })) &&
-      (!latestRuns ||
-        latestRuns.getLatestSubagentRun(entry.childSessionKey, entry.childAgentId) === entry) &&
       (!options?.requesterAgentId ||
         resolveRecordedRequester(entry) === options.requesterAgentId) &&
       (options?.requesterStorePath === undefined ||
         (entry.requesterStorePath ?? null) === options.requesterStorePath) &&
-      (typeof lowerBound !== "number" || entry.createdAt >= lowerBound) &&
-      (typeof upperBound !== "number" || entry.createdAt <= upperBound),
+      (typeof lowerBound !== "number" || (entry.taskCreatedAt ?? entry.createdAt) >= lowerBound) &&
+      (typeof upperBound !== "number" || (entry.taskCreatedAt ?? entry.createdAt) <= upperBound),
   );
 }
 
@@ -152,7 +144,9 @@ export function selectConnectedSettledSubagentWave(
 }
 
 export function listRunsForControllerFromRuns<T extends SubagentRunReadRecord>(
-  runs: ReadonlyMap<string, T>,
+  runs: ReadonlyMap<string, T> & {
+    readLookup?: Pick<SubagentSessionReadLookup, "selectControllers">;
+  },
   controllerSessionKey: string,
   controllerAgentId?: string,
 ): T[] {
@@ -161,7 +155,9 @@ export function listRunsForControllerFromRuns<T extends SubagentRunReadRecord>(
     return [];
   }
   const keyOwner = parseAgentSessionKey(key)?.agentId;
-  return [...runs.values()].filter(
+  const ids = runs.readLookup?.selectControllers(new Set([key]));
+  const candidates = ids?.map((id) => runs.get(id)!) ?? [...runs.values()];
+  return candidates.filter(
     (entry) =>
       resolveControllerSessionKey(entry) === key &&
       (!controllerAgentId || (keyOwner ?? entry.requesterAgentId) === controllerAgentId),
@@ -180,17 +176,22 @@ export type SubagentRunReadIndex<T extends SubagentRunReadRecord = SubagentRunRe
     inMemoryChanges: ReadonlyMap<string, T | undefined>,
     now?: number,
   ): SubagentRunReadIndex<T>;
-  getDisplaySubagentRun(childSessionKey: string): T | null;
+  getSessionDisplayFacts(
+    childSessionKey: string,
+    now?: number,
+  ): ReturnType<typeof readSessionDisplayFacts>;
   latestRunsByChildSessionKey: ReadonlyMap<string, T>;
   runsByChildSessionKey: ReadonlyMap<string, readonly T[]>;
   activeRequesterSessionKeys(): ReadonlySet<string>;
+  activeChildRunDeadlines(): ReadonlyMap<string, number>;
   countActiveDescendantRuns(rootSessionKey: string): number;
   /** Inclusive grace boundary; time-dependent facts are unchanged through this instant. */
-  nextChangeAt(rootSessionKey: string): number;
+  nextChangeAt(rootSessionKey: string, directOnly?: boolean): number;
+  retainsChildRun(parentKey: string, childKey: string): boolean;
   hasUnendedRuns(rootSessionKey: string): boolean;
   countPendingDescendantRuns(
     rootSessionKey: string,
-    options?: { excludeSuspendedDelivery?: boolean },
+    options?: { excludeSettledDelivery?: boolean; childSessionKeys?: readonly string[] },
   ): number;
   hasDescendantRunAwaitingSettle(
     rootSessionKey: string,
@@ -203,13 +204,20 @@ export type SubagentRunReadIndex<T extends SubagentRunReadRecord = SubagentRunRe
 };
 
 export type LatestSubagentRunReadIndex<T extends SubagentRunReadRecord = SubagentRunRecord> = {
-  getLatestSubagentRun: (childSessionKey: string, childAgentId?: string) => T | null;
+  runsByChildSessionKey: ReadonlyMap<string, readonly T[]>;
+  latestRunsByChildSessionKey: ReadonlyMap<string, T>;
+  getLatestSubagentRun: (
+    childSessionKey: string,
+    childAgentId?: string,
+    task?: Pick<T, "runId" | "taskRunId">,
+  ) => T | null;
 };
 
 export function buildLatestSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecord>(
   runs: Map<string, T>,
 ): LatestSubagentRunReadIndex<T> {
   const runsByChildSessionKey = new Map<string, T[]>();
+  const latestRunsByChildSessionKey = new Map<string, T>();
   for (const entry of runs.values()) {
     const childSessionKey = entry.childSessionKey.trim();
     if (!childSessionKey) {
@@ -218,17 +226,23 @@ export function buildLatestSubagentRunReadIndexFromRuns<T extends SubagentRunRea
     const bucket = runsByChildSessionKey.get(childSessionKey) ?? [];
     bucket.push(entry);
     runsByChildSessionKey.set(childSessionKey, bucket);
+    recordLatestSubagentRun(latestRunsByChildSessionKey, childSessionKey, entry);
   }
   return {
-    getLatestSubagentRun: (childSessionKey, childAgentId) => {
+    runsByChildSessionKey,
+    latestRunsByChildSessionKey,
+    getLatestSubagentRun: (childSessionKey, childAgentId, task) => {
       const key = childSessionKey.trim();
       return (
-        latestSubagentRun(runsByChildSessionKey.get(key) ?? [], (entry) =>
-          matchesSubagentChildSessionOwner(
-            { childSessionKey: key, childAgentId: entry.childAgentId },
-            key,
-            childAgentId,
-          ),
+        latestSubagentRun(
+          runsByChildSessionKey.get(key) ?? [],
+          (entry) =>
+            (!task || isSameSubagentTask(entry, task)) &&
+            matchesSubagentChildSessionOwner(
+              { childSessionKey: key, childAgentId: entry.childAgentId },
+              key,
+              childAgentId,
+            ),
         ) ?? null
       );
     },
@@ -284,7 +298,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     const pendingDescendantCountBySessionKey = new Map<string, number>();
     const admissionPendingDescendantCountBySessionKey = new Map<string, number>();
     const displayByChildSessionKey = new Map<string, T | null>();
-    const getDisplaySubagentRun = (childSessionKey: string): T | null => {
+    const selectSessionDisplayRun = (childSessionKey: string): T | null => {
       const key = childSessionKey.trim();
       if (!key || !runsByChildSessionKey.has(key)) {
         return null;
@@ -309,8 +323,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       options?: {
         excludeRunId?: string;
         settledBefore?: number;
-        excludeSuspendedDelivery?: boolean;
-        treatSuspendedDeliveryAsSettled?: boolean;
+        excludeSettledDelivery?: boolean;
         stopAtFirst?: boolean;
       },
     ): number => {
@@ -334,9 +347,8 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
         }
         const runPending = hasSubagentRunEnded(entry)
           ? typeof entry.cleanupCompletedAt !== "number" &&
-            !(options?.excludeSuspendedDelivery === true && isDeliverySuspended(entry)) &&
             !(
-              options?.treatSuspendedDeliveryAsSettled === true &&
+              options?.excludeSettledDelivery === true &&
               isDeliveryTerminalForRequesterSettle(entry)
             )
           : isRetainedReadRun(entry, clock);
@@ -353,7 +365,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     const cachedDescendantCount = (
       rootSessionKey: string,
       counts: Map<string, number>,
-      options?: { excludeSuspendedDelivery?: boolean },
+      options?: { excludeSettledDelivery?: boolean },
     ): number => {
       const root = rootSessionKey.trim();
       const descendants = getDescendantKeys(root);
@@ -381,10 +393,13 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
         (runsByChildSessionKey.get(root)?.some((entry) => !hasSubagentRunEnded(entry)) ?? false)
       );
     };
-    const nextChangeAt = (rootSessionKey: string): number => {
+    const nextChangeAt = (rootSessionKey: string, directOnly = false): number => {
       const root = rootSessionKey.trim();
-      active.prepare(clock);
-      let next = active.activeByRoot.get(root)?.nextChange ?? Infinity;
+      let next = Infinity;
+      if (!directOnly) {
+        active.prepare(clock);
+        next = active.activeByRoot.get(root)?.nextChange ?? Infinity;
+      }
       const candidates = runsByChildSessionKey.get(root) ?? [];
       let position = 0;
       while (position < candidates.length) {
@@ -394,16 +409,25 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     };
     const countPendingDescendantRuns = (
       rootSessionKey: string,
-      options?: { excludeSuspendedDelivery?: boolean },
-    ) =>
-      // Admission can settle suspended delivery while cleanup still retains the result.
-      cachedDescendantCount(
+      options?: { excludeSettledDelivery?: boolean; childSessionKeys?: readonly string[] },
+    ) => {
+      if (options?.childSessionKeys) {
+        const descendants = new Set(getDescendantKeys(rootSessionKey.trim()));
+        const scoped = options.childSessionKeys.filter((key) => descendants.has(key));
+        return countDescendantRuns(
+          [...new Set([...scoped, ...scoped.flatMap((key) => getDescendantKeys(key))])],
+          options,
+        );
+      }
+      // Admission follows delivery settlement while cleanup may still retain the result.
+      return cachedDescendantCount(
         rootSessionKey,
-        options?.excludeSuspendedDelivery
+        options?.excludeSettledDelivery
           ? admissionPendingDescendantCountBySessionKey
           : pendingDescendantCountBySessionKey,
         options,
       );
+    };
 
     const hasDescendantRunAwaitingSettle = (
       rootSessionKey: string,
@@ -413,7 +437,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       countDescendantRuns(getDescendantKeys(rootSessionKey), {
         excludeRunId,
         settledBefore,
-        treatSuspendedDeliveryAsSettled: true,
+        excludeSettledDelivery: true,
         stopAtFirst: true,
       }) > 0;
 
@@ -425,15 +449,25 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       revision: topology.revision,
       atTime,
       patch,
-      getDisplaySubagentRun,
+      // Selection is captured; custody and elapsed runtime are current query facts.
+      getSessionDisplayFacts: (key, queryTime = clock) =>
+        readSessionDisplayFacts(selectSessionDisplayRun(key), queryTime),
       latestRunsByChildSessionKey,
       runsByChildSessionKey,
+      activeChildRunDeadlines: () => {
+        active.prepare(clock);
+        return active.activeChildDeadlines;
+      },
       activeRequesterSessionKeys: () => {
         active.prepare(clock);
         return active.activeRequesters;
       },
       countActiveDescendantRuns,
       nextChangeAt,
+      retainsChildRun(parentKey, childKey) {
+        const child = latestRunsByChildSessionKey.get(childKey);
+        return child?.requesterSessionKey === parentKey && isRetainedReadRun(child, clock);
+      },
       hasUnendedRuns,
       countPendingDescendantRuns,
       hasDescendantRunAwaitingSettle,
@@ -448,7 +482,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     clock = Date.now(),
   ): SubagentRunReadIndex<T> {
     const { affected, membershipChanged } = topology.patch(changes, inMemoryChanges);
-    active.patch(affected, membershipChanged, clock);
+    active.patch(affected, membershipChanged);
     return atTime(clock);
   }
   // Capture display classification; descendant queries inspect live owners at use time.
@@ -547,57 +581,6 @@ export function listSwarmRunsForGroupFromRuns<T extends SubagentRunReadRecord>(
         (entry.swarmRequesterSessionKey ?? entry.requesterSessionKey) === requesterKey) &&
       (!requesterAgentId || resolveRecordedRequester(entry) === requesterAgentId),
   );
-}
-
-/** Counts active direct child runs plus completed children that still have pending descendants. */
-export function countActiveRunsForSessionFromRuns<T extends SubagentRunReadRecord>(
-  runs: Map<string, T>,
-  controllerSessionKey: string,
-  options?: { collect?: boolean; requesterAgentId?: string },
-): number {
-  const key = controllerSessionKey.trim();
-  if (!key) {
-    return 0;
-  }
-
-  const now = Date.now();
-  let readIndex: SubagentRunReadIndex<T> | undefined;
-
-  const latestByChildSessionKey = new Map<string, T>();
-  // Records already carry collect, and spawn admission is not request-hot, so a
-  // filtered snapshot is simpler than maintaining a second registry index.
-  for (const entry of runs.values()) {
-    if (options?.collect !== undefined && (entry.collect === true) !== options.collect) {
-      continue;
-    }
-    const ownerSessionKey = entry.collect
-      ? entry.swarmRequesterSessionKey?.trim() || resolveControllerSessionKey(entry)
-      : resolveControllerSessionKey(entry);
-    if (ownerSessionKey !== key) {
-      continue;
-    }
-    if (options?.requesterAgentId && resolveRecordedRequester(entry) !== options.requesterAgentId) {
-      continue;
-    }
-    recordLatestSubagentRun(latestByChildSessionKey, entry.childSessionKey, entry);
-  }
-
-  let count = 0;
-  for (const entry of latestByChildSessionKey.values()) {
-    if (isRetainedUnendedSubagentRun(entry)) {
-      count += 1;
-      continue;
-    }
-    readIndex ??= buildSubagentRunReadIndexFromRuns({ runs, now });
-    if (
-      readIndex.countPendingDescendantRuns(entry.childSessionKey, {
-        excludeSuspendedDelivery: true,
-      }) > 0
-    ) {
-      count += 1;
-    }
-  }
-  return count;
 }
 
 export function buildScopedSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecord>(

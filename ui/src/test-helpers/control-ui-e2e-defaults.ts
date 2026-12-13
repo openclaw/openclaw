@@ -1,4 +1,5 @@
 import type {
+  BackupStatusResult,
   ChannelsStatusResult,
   EnvironmentsListResult,
   UserProfile,
@@ -19,7 +20,10 @@ import type { ChannelsPairingListResult } from "../api/types.ts";
 import type { ControlUiMockPresenceUser } from "./control-ui-e2e-contract.ts";
 
 export const defaultControlUiFeatureMethods = [
+  "agent.identity.get",
   "agents.create",
+  "agents.list",
+  "channels.status",
   "chat.abort",
   "chat.history",
   "chat.send",
@@ -27,11 +31,13 @@ export const defaultControlUiFeatureMethods = [
   "chat.metadata",
   "chat.startup",
   "config.apply",
+  "config.get",
   "config.patch",
   "config.schema",
   "config.set",
   "device.scopes.requestUpgrade",
   "device.scopes.waitUpgrade",
+  "models.list",
   "session.members.add",
   "session.members.list",
   "session.members.listEvidence",
@@ -51,6 +57,7 @@ export const defaultControlUiFeatureMethods = [
   "sessions.groups.delete",
   "sessions.groups.defaults",
   "sessions.groups.list",
+  "sessions.groups.create",
   "sessions.groups.put",
   "sessions.groups.rename",
   "sessions.groups.update",
@@ -114,8 +121,12 @@ export function createControlUiDefaultResponses(scenario: {
     // supply explicit outcomes without materializing sessions during a read.
     "sessions.catalog.resolve": null,
     "beam.owned.resolve": null,
+    "mcp.authStatus": { servers: [] },
     "approval.history": { items: [] } satisfies ApprovalHistoryResult,
     "exec.approval.grants.list": { grants: [] } satisfies ExecApprovalGrantsListResult,
+    "openclaw.setup.options": {
+      __mockError: { code: "UNAVAILABLE", message: "setup options not mocked" },
+    },
     "openclaw.chat.history": { turns: [] } satisfies SystemAgentChatHistoryResult,
     "sessions.usage": {
       updatedAt: now.getTime(),
@@ -134,6 +145,7 @@ export function createControlUiDefaultResponses(scenario: {
         costDaily: [],
       },
     } satisfies SessionsUsageResult,
+    "environments.session.status": { attachment: null },
     "environments.list": {
       environments: [],
       profiles: [],
@@ -142,6 +154,7 @@ export function createControlUiDefaultResponses(scenario: {
       current: true,
       worktree: true,
     } satisfies ProjectsCheckoutOptionsResult,
+    "backup.status": { targets: [], schedules: [], locations: [] } satisfies BackupStatusResult,
     "doctor.memory.status": {
       agentId: "main",
       provider: "none",

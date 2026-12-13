@@ -115,6 +115,21 @@ it("captures inherited tool policy once and keeps both sides independently mutab
   expect(entry.inheritedToolDeny).toEqual(["browser"]);
 });
 
+it("normalizes absent delivery only for retained session-access comparisons", () => {
+  const absent: InternalSessionEntry = { sessionId, updatedAt: 1 };
+  const none: InternalSessionEntry = { ...absent, delivery: { kind: "none" } };
+  expect(sessionSharingEntriesEqual(absent, none, "session-access")).toBe(true);
+  expect(sessionSharingEntriesEqual(none, absent, "session-access")).toBe(true);
+  expect(sessionSharingEntriesEqual(absent, none, "sharing")).toBe(false);
+  expect(
+    sessionSharingEntriesEqual(
+      absent,
+      { ...none, delivery: { kind: "internal" } },
+      "session-access",
+    ),
+  ).toBe(false);
+});
+
 it("retains channel provenance and invalidates sharing when its route changes", () => {
   const entry: InternalSessionEntry = {
     sessionId,
@@ -131,6 +146,9 @@ it("retains channel provenance and invalidates sharing when its route changes", 
   expect(retained.createdVia).toBe("channel");
   expect(retained.delivery).toEqual(entry.delivery);
   expect(sessionSharingEntriesEqual(entry, retained, "session-access")).toBe(true);
+  expect(
+    sessionSharingEntriesEqual({ ...entry, delivery: undefined }, retained, "session-access"),
+  ).toBe(false);
   if (entry.delivery?.kind !== "external") {
     throw new Error("expected external route");
   }

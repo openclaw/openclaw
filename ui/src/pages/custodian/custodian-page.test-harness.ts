@@ -8,6 +8,7 @@ import type {
 import type { ChannelsStatusSnapshot } from "../../api/types.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import type { ChannelsState } from "../../lib/channels/index.ts";
+import * as uuid from "../../lib/uuid.ts";
 import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
@@ -19,6 +20,26 @@ import {
 import { createChannelsState } from "../channels/view.test-support.ts";
 import { CustodianSessionStore } from "./custodian-session-store.ts";
 import "./custodian-page.tsx";
+
+export const pageHooks = {
+  stubUuid: (): void => {
+    vi.spyOn(uuid, "generateUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
+  },
+  setup: (): void => {
+    // Start each page with a fresh session identity.
+    localStorage.clear();
+    pageHooks.stubUuid();
+    window.history.replaceState({}, "", "/");
+  },
+  teardown: (): void => {
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+  },
+  teardownWithStorage: (): void => {
+    localStorage.clear();
+    pageHooks.teardown();
+  },
+};
 
 type TestCustodianPage = HTMLElement & {
   onboarding: boolean;

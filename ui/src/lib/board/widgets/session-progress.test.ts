@@ -227,7 +227,9 @@ it("uses the exact target's live status even when it is outside the roster", asy
   );
 
   owner.disconnect();
-  await vi.waitFor(() => expect(runtime()).toContain("Disconnected · Activity may be outdated"));
+  await vi.waitFor(() =>
+    expect(runtime()).toContain("Not connected to the Gateway. Activity may be out of date."),
+  );
   expect(owner.subscriptions()[0]).toBe(0);
   unavailable = true;
   owner.connect();

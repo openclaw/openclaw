@@ -7,14 +7,15 @@ import type { SlackActionContext } from "./action-runtime.js";
 import { handleSlackAction, slackActionRuntime } from "./action-runtime.js";
 import { sendSlackMessage as sendSlackMessageThroughPublicOwner } from "./actions.js";
 import { parseSlackBlocksInput } from "./blocks-input.js";
+import { setSlackChannelPolicyBindings } from "./channel-policy-state.js";
 import { registerSlackInstallationState } from "./installation-identity-state.js";
-import type { SlackSendResult } from "./send.js";
+import type { SlackSendResult } from "./send-results.js";
 import { buildSlackThreadingToolContext } from "./threading-tool-context.js";
 
 const originalSlackActionRuntime = { ...slackActionRuntime };
 const deleteSlackMessage = vi.fn(async (..._args: unknown[]) => ({}));
 const downloadSlackFile = vi.fn(async (..._args: unknown[]): Promise<unknown> => null);
-const editSlackMessage = vi.fn(async (..._args: unknown[]) => ({}));
+const applySlackMessageEdit = vi.fn(async (..._args: unknown[]) => "updated");
 const getSlackMemberInfo = vi.fn(async (..._args: unknown[]) => ({}));
 const listSlackEmojis = vi.fn(async (..._args: unknown[]) => ({}));
 const listSlackPins = vi.fn(async (..._args: unknown[]) => ({}));
@@ -101,6 +102,7 @@ afterEach(() => {
   for (const installation of installations.splice(0)) {
     installation.release();
   }
+  setSlackChannelPolicyBindings("default", new Map());
 });
 const scopedOptions = () => ({ cfg, teamId: "T123" });
 
@@ -160,7 +162,16 @@ it("scopes every message and pin write to the trusted current workspace", async 
   await sendText("created", {}, trustedContext);
   await act({ action: "editMessage", ...message, content: "updated" }, trustedContext);
   for (const action of ["deleteMessage", "pinMessage", "unpinMessage"]) {
-    await act({ action, ...message }, trustedContext);
+    const result = await act({ action, ...message }, trustedContext);
+    if (action === "deleteMessage") {
+      expect(result.details).toEqual({ ok: true });
+      expect(result.content).toEqual([{ type: "text", text: '{"ok":true}' }]);
+      expect(Reflect.get(result, Symbol.for("openclaw.messageAction.appliedMutation"))).toEqual({
+        ...message,
+        accountId: "default",
+        teamId: "T123",
+      });
+    }
   }
   expectSend(
     0,
@@ -168,7 +179,7 @@ it("scopes every message and pin write to the trusted current workspace", async 
     { mediaUrl: undefined, threadTs: undefined, blocks: undefined },
     "team:T123:channel:C123",
   );
-  expect(editSlackMessage).toHaveBeenCalledWith("C123", "123.456", "updated", {
+  expect(applySlackMessageEdit).toHaveBeenCalledWith("C123", "123.456", "updated", {
     ...scopedOptions(),
     blocks: undefined,
   });
@@ -205,6 +216,7 @@ it("scopes history, file, reaction, and emoji reads to the trusted workspace", a
     after: undefined,
     threadId: "1712345678.123456",
     messageId: "1712345678.654321",
+    includeUserProfiles: true,
   });
   expect(history.details).toMatchObject({
     ok: true,
@@ -318,7 +330,7 @@ beforeEach(() => {
   Object.assign(slackActionRuntime, originalSlackActionRuntime, {
     deleteSlackMessage,
     downloadSlackFile,
-    editSlackMessage,
+    applySlackMessageEdit,
     getSlackMemberInfo,
     listSlackEmojis,
     listSlackPins,
@@ -648,7 +660,7 @@ it("delivers a prepared presentation plan in order on one resolved thread", asyn
 it("edits blocks without requiring text", async () => {
   const blocks = [{ type: "section", text: { type: "mrkdwn", text: "updated" } }];
   await act({ action: "editMessage", ...message, blocks });
-  expect(editSlackMessage).toHaveBeenCalledWith("C123", "123.456", "", { cfg, blocks });
+  expect(applySlackMessageEdit).toHaveBeenCalledWith("C123", "123.456", "", { cfg, blocks });
 });
 
 it("keeps the batched reply thread available after a failed upload", async () => {
@@ -833,6 +845,55 @@ it.each([
     expect(resolveSlackConversationName).not.toHaveBeenCalled();
   }
   expect(readSlackMessages).not.toHaveBeenCalled();
+});
+
+it.each([
+  {
+    name: "a name key under a wildcard",
+    overrides: {
+      groupPolicy: "allowlist",
+      channels: { "*": {}, "#hr-private": { enabled: false } },
+    },
+  },
+  {
+    name: "a name key under open policy",
+    overrides: { groupPolicy: "open", channels: { "#hr-private": { enabled: false } } },
+  },
+  {
+    name: "a lowercase ID key listed after an allowing name key",
+    overrides: {
+      groupPolicy: "allowlist",
+      channels: { "#hr-private": { enabled: true }, c0hrpriv001: { enabled: false } },
+    },
+  },
+])("refuses reads of a channel disabled by $name", async ({ overrides }) => {
+  cfg = slackConfig(overrides);
+  const bindings = Object.keys(overrides.channels)
+    .filter((key) => key !== "*")
+    .map((key): [string, string] => [key, "C0HRPRIV001"]);
+  setSlackChannelPolicyBindings("default", new Map(bindings));
+  for (const channelId of ["C0HRPRIV001", "c0hrpriv001"]) {
+    await expect(act({ action: "readMessages", channelId }, trustedContext)).rejects.toThrow(
+      "Slack read target channel is not allowed.",
+    );
+  }
+  expect(readSlackMessages).not.toHaveBeenCalled();
+});
+
+it("admits a channel through a resolved name key only while that key is configured", async () => {
+  readSlackMessages.mockResolvedValueOnce({ messages: [], hasMore: false });
+  setSlackChannelPolicyBindings("default", new Map([["#eng", "C0ENG000001"]]));
+  const read = { action: "readMessages", channelId: "C0ENG000001" };
+
+  cfg = slackConfig({ groupPolicy: "allowlist", channels: { "#eng": { enabled: true } } });
+  await act(read, trustedContext);
+  expect(readSlackMessages.mock.calls[0]?.[0]).toBe("C0ENG000001");
+
+  cfg = slackConfig({ groupPolicy: "allowlist", channels: { C123: { enabled: true } } });
+  await expect(act(read, trustedContext)).rejects.toThrow(
+    "Slack read target channel is not allowed.",
+  );
+  expect(readSlackMessages).toHaveBeenCalledOnce();
 });
 
 it("fails closed for read-like Slack actions when provider config is missing", async () => {

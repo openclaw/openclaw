@@ -16,7 +16,6 @@ export type ResolveWebSearchDefinitionParams = {
   sandboxed?: boolean;
   runtimeWebSearch?: RuntimeWebSearchMetadata;
   providerId?: string;
-  preferRuntimeProviders?: boolean;
   preferInputConfig?: boolean;
 };
 

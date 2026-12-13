@@ -1,4 +1,9 @@
-import type { XApiClient, XPost } from "./api.js";
+import type { XApiClient, XPost, XUser } from "./api.js";
+
+/** Necessary audience metadata; public work-session publication also needs an app-only lookup. */
+export function hasPublicXPostMetadata(post: XPost, authors: ReadonlyMap<string, XUser>): boolean {
+  return !post.withheld && authors.get(post.author_id)?.protected === false;
+}
 
 /** Never infer audience from a permalink, mention feed, or user-context API success. */
 export async function verifyPublicXThread(
@@ -25,9 +30,8 @@ export async function verifyPublicXThread(
         publicPost.text === post.text &&
         publicPost.author_id === post.author_id &&
         publicPost.conversation_id === post.conversation_id &&
-        !publicPost.withheld &&
         !post.withheld &&
-        authors.get(post.author_id)?.protected === false
+        hasPublicXPostMetadata(publicPost, authors)
       );
     });
   } catch {

@@ -3,9 +3,7 @@ import { asPositiveInteger } from "@openclaw/normalization-core/number-coercion"
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
-  renderMessagePresentationChartFallbackText,
   renderMessagePresentationControlFallbackLabel,
-  renderMessagePresentationTableFallbackText,
   resolveMessagePresentationActionValue,
   resolveMessagePresentationButtonAction,
   resolveMessagePresentationOptionAction,
@@ -16,6 +14,10 @@ import type {
   MessagePresentationButton,
   MessagePresentationOption,
 } from "../../../interactive/payload.js";
+import {
+  renderMessagePresentationChartFallbackText,
+  renderMessagePresentationTableFallbackText,
+} from "../../../interactive/presentation-data-fallback.js";
 import { chunkItems } from "../../../utils/chunk-items.js";
 import type { ChannelPresentationCapabilities } from "../outbound.types.js";
 
@@ -464,10 +466,17 @@ export function adaptMessagePresentationForChannel(params: {
     }
     return block.type === "divider" && capabilities?.divider === false ? [] : [block];
   });
+  const { titleUrl, ...presentation } = params.presentation;
+  // A channel that cannot link its title still shows the link, after the blocks.
+  const linkFallback =
+    titleUrl && capabilities?.titleLinks !== true
+      ? [{ type: "text" as const, text: titleUrl }]
+      : [];
   return {
-    ...params.presentation,
-    ...(params.presentation.title ? { title: titleBlocks[0]?.text } : {}),
-    blocks: [...titleBlocks.slice(1), ...blocks],
+    ...presentation,
+    ...(presentation.title ? { title: titleBlocks[0]?.text } : {}),
+    ...(titleUrl && linkFallback.length === 0 ? { titleUrl } : {}),
+    blocks: [...titleBlocks.slice(1), ...blocks, ...linkFallback],
   };
 }
 

@@ -439,6 +439,20 @@ it("uses the request-authorized Telegram membership owner for an ordinary partic
 it.each([
   ["nonmember", { member: false }],
   ["private ACL", { private: true }],
+  ["denied source ACL", { source: true, allowed: false }],
+] as const)("keeps full-router reads fail-closed for %s", async (_label, options) => {
+  await fixture(options, async ({ content, dispatchRead }) => {
+    for (const method of ["sessions.get", "sessions.preview"] as const) {
+      const response = await dispatchRead(method);
+      expect(response[0]).toBe(false);
+      expect(JSON.stringify(response)).not.toContain(content);
+    }
+  });
+});
+
+it.each([
+  ["nonmember", { member: false }],
+  ["private ACL", { private: true }],
   ["revoked source ACL", { source: true, allowed: false }],
 ] as const)("keeps preview fail-closed for %s", async (_label, options) => {
   await fixture(options, async ({ resolve, preview }) => {

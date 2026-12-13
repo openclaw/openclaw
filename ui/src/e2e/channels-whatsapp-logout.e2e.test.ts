@@ -5,6 +5,7 @@ import { emptyPairingSnapshot } from "../pages/channels/pairing.test-support.ts"
 import {
   installMockGateway,
   type MockGatewayControls,
+  reconnectMockGateway,
   waitForConfirmModal,
 } from "../test-helpers/control-ui-e2e.ts";
 import { selectPickerValue } from "../test-helpers/select-picker-e2e.ts";
@@ -116,7 +117,7 @@ suite.define(() => {
       },
       async (page, gateway) => {
         const slackRow = page.locator(".channels-item", { hasText: "Slack" }).first();
-        await slackRow.getByRole("button", { name: "Set up", exact: true }).click();
+        await slackRow.getByRole("button", { name: "Set up Slack", exact: true }).click();
         const wizard = page.locator(".channels-wizard");
         await button(wizard, "Continue").click();
 
@@ -131,6 +132,91 @@ suite.define(() => {
       },
       contextOptions,
       ["channels.status", "channels.pairing.list", "wizard.start", "wizard.next"],
+    );
+  });
+
+  it("opens the receiving agent chat for a bound WhatsApp account", async () => {
+    const accountId = "work";
+    const cfg = {
+      agents: { entries: { main: {}, helper: {} } },
+      bindings: [{ agentId: "helper", match: { channel: "whatsapp", accountId } }],
+      channels: { whatsapp: { accounts: { work: { selfChatMode: false } } } },
+    };
+    const before = channelStatus(
+      { whatsapp: "WhatsApp" },
+      { whatsapp: { configured: false } },
+      { channelMeta: [{ id: "whatsapp", label: "WhatsApp" }] },
+    );
+    await withChannels(
+      {
+        "channels.status": before,
+        "config.get": { ...configSnapshot(cfg, "binding"), runtimeConfig: cfg },
+        "wizard.start": {
+          done: true,
+          status: "done",
+          channels: ["whatsapp"],
+          accounts: [{ channel: "whatsapp", accountId }],
+        },
+        "web.login.start": { connected: true, message: "Already linked." },
+      },
+      async (page, gateway) => {
+        await button(page, "Set up WhatsApp").waitFor();
+        await gateway.setMethodResponse("channels.status", {
+          ...before,
+          channelAccounts: {
+            whatsapp: [{ accountId, lastConnectedAt: 100, lastDirectDispatchAt: 200 }],
+          },
+          channels: { whatsapp: linked },
+        });
+        await button(page, "Set up WhatsApp").click();
+        await button(page.locator(".channels-wizard"), "Open chat").click();
+        await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/chat\/helper(?:\/|$)/u);
+      },
+    );
+  });
+
+  it("resumes an open WhatsApp setup on reconnect without replacing a phone link", async () => {
+    await withChannels(
+      {
+        "channels.status": channelStatus(
+          { whatsapp: "WhatsApp" },
+          { whatsapp: { configured: false } },
+          {
+            channelMeta: [{ id: "whatsapp", label: "WhatsApp" }],
+          },
+        ),
+        "wizard.start": {
+          done: true,
+          status: "done",
+          channels: ["whatsapp"],
+          accounts: [{ channel: "whatsapp", accountId: "work" }],
+        },
+        "web.login.start": { qrDataUrl: QR_DATA_URL },
+      },
+      async (page, gateway) => {
+        await gateway.setMethodDelay("web.login.wait", "forever");
+        await button(page, "Set up WhatsApp").click();
+        const dialog = page.locator(".channels-wizard");
+        await dialog.getByRole("img", { name: "WhatsApp QR" }).waitFor();
+        await gateway.waitForRequest("web.login.wait");
+        // A phone that finished scanning while the Gateway was offline needs no second scan.
+        await gateway.setMethodResponse("web.login.start", {
+          connected: true,
+          message: "Already linked.",
+        });
+        await reconnectMockGateway(page, gateway, "whatsapp-new-boot");
+        await expectRequests(gateway, "web.login.start", 2);
+        expect((await gateway.getRequests("web.login.start"))[1]?.params).toMatchObject({
+          channel: "whatsapp",
+          accountId: "work",
+          force: false,
+        });
+        await dialog.getByText("WhatsApp is connected", { exact: true }).waitFor();
+        expect(await dialog.getByRole("img", { name: "WhatsApp QR" }).count()).toBe(0);
+        await button(dialog, "Done").click();
+        await reconnectMockGateway(page, gateway);
+        await expectRequests(gateway, "web.login.start", 2);
+      },
     );
   });
 
@@ -229,6 +315,8 @@ suite.define(() => {
         },
       },
       async (page, gateway, assets) => {
+        // The phone has not scanned yet, so the view's wait on the shown code stays open.
+        await gateway.setMethodDelay("web.login.wait", "forever");
         const detail = await openChannel(page);
         const logout = detail.getByRole("button", { name: "Logout" });
         await logout.waitFor();
@@ -240,6 +328,12 @@ suite.define(() => {
         const qr = detail.getByRole("img", { name: "WhatsApp QR" });
         await qr.waitFor();
         await expect(qr.getAttribute("src")).resolves.toBe(QR_DATA_URL);
+        await gateway.waitForRequest("web.login.wait");
+        expect((await gateway.getRequests("web.login.wait"))[0]?.params).toMatchObject({
+          channel: "whatsapp",
+          timeoutMs: 180_000,
+          currentQrDataUrl: QR_DATA_URL,
+        });
 
         await logout.click();
         await expectRequests(gateway, "channels.logout", 0);
@@ -315,6 +409,56 @@ suite.define(() => {
       }
     });
   });
+
+  it.each([
+    { name: "Support Desk", duplicate: false },
+    { name: "Support Desk", duplicate: true },
+    { name: undefined, duplicate: false },
+  ])(
+    "identifies the WhatsApp logout target ($name, duplicate: $duplicate)",
+    async ({ name, duplicate }) => {
+      const accountId = "wa-team-042";
+      await withChannels(
+        {
+          "channels.status": whatsappStatus({
+            channelAccounts: {
+              whatsapp: [
+                { accountId: "wa-other-019", name: duplicate ? name : "Dispatch", ...linked },
+                { accountId, name, ...linked },
+              ],
+            },
+            channelDefaultAccountId: { whatsapp: accountId },
+          }),
+          "channels.logout": { channel: "whatsapp", accountId, cleared: true, loggedOut: true },
+        },
+        async (page, gateway) => {
+          const detail = await openChannel(page);
+          const logout = button(detail, "Logout");
+          await logout.click();
+          const confirmation = page
+            .locator("openclaw-modal-dialog")
+            .filter({ has: button(page, "Cancel") });
+          const confirm = await waitForConfirmModal(page, confirmation);
+          expect(await confirm.getByRole("heading").textContent()).toBe(
+            name ? `Log out of ${name} on WhatsApp?` : `Log out of WhatsApp account ${accountId}?`,
+          );
+          expect(await confirm.textContent()).toContain(
+            `Logging out of account ${accountId} stops its listener`,
+          );
+          await button(confirm, "Cancel").click();
+          await expectRequests(gateway, "channels.logout", 0);
+          await logout.click();
+          await button(await waitForConfirmModal(page, confirmation), "Logout").click();
+          await expectRequests(gateway, "channels.logout", 1);
+          expect((await gateway.getRequests("channels.logout"))[0]?.params).toEqual({
+            channel: "whatsapp",
+            accountId,
+          });
+        },
+        { ...contextOptions, viewport: { width: 1100, height: 760 }, colorScheme: "light" },
+      );
+    },
+  );
 
   it("rejects a captured custom-account logout after the Gateway reconnects", async () => {
     await withChannels(

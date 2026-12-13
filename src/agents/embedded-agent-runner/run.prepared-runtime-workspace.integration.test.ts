@@ -10,6 +10,7 @@ import {
 } from "../../plugins/loader.test-fixtures.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { createColdPluginFixture } from "../../plugins/test-helpers/cold-plugin-fixtures.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
@@ -25,17 +26,18 @@ const providerPluginId = "scripted-anthropic";
 const siblingPluginId = "registration-rollback";
 const sessionId = "prepared-runtime-workspace";
 
-it("admits a second workspace turn through real prepared runtime after registration rollback", async () => {
+it("admits real prepared turns after registration rollback", async () => {
   await withOpenClawTestState({ label: "prepared-workspace-turns" }, async (state) => {
     const bundled = state.path("bundled");
     await fs.mkdir(bundled);
     const registrations: string[] = [];
     let activeTurn = 0;
-    const requests: Array<Context["systemPrompt"]> = [];
-    const messages: string[] = [];
+    const requests: Array<Pick<Context, "systemPrompt" | "messages">> = [];
     const stream: StreamFn = (model, context) => {
-      requests.push(context.systemPrompt);
-      messages.push(JSON.stringify(context.messages));
+      requests.push({
+        systemPrompt: context.systemPrompt,
+        messages: structuredClone(context.messages),
+      });
       const message = makeAgentAssistantMessage({
         api: model.api,
         provider: model.provider,
@@ -83,7 +85,7 @@ module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
   ${
     pluginId === siblingPluginId
       ? 'if (turn === 1) throw new Error("Synthetic registration rollback");'
-      : 'api.registerProvider({ id: "anthropic", label: "Scripted Anthropic", auth: [], wrapStreamFn: () => (model, context, options) => bridge.stream(model, context, options) });'
+      : `api.registerProvider({ id: "anthropic", label: "Scripted Anthropic", auth: [], wrapStreamFn: () => (model, context, options) => bridge.stream(model, context, options) });`
   }
 } };
 `,
@@ -169,12 +171,27 @@ module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
             expect(network).not.toHaveBeenCalled();
             expect(registrations).toContain(`${siblingPluginId}:0`);
             expect(registrations).toContain(`${siblingPluginId}:1`);
-            // The session keeps its pinned prompt; the edit arrives as an appended update.
-            expect(requests).toEqual([
-              expect.stringContaining("Original workspace instruction."),
-              requests[0],
-            ]);
-            expect(messages[1]).toContain("Updated workspace instruction.");
+            expect(requests).toHaveLength(2);
+            for (const request of requests) {
+              const carriers = request.messages.filter(
+                (message) => message.role === "user" && message.runtimeContext !== undefined,
+              );
+              expect(carriers.length).toBeGreaterThan(0);
+            }
+            expect(requests[0]?.systemPrompt).toContain("Original workspace instruction.");
+            expect(requests[1]?.systemPrompt).toBe(requests[0]?.systemPrompt);
+            expect(requests[1]?.systemPrompt).not.toContain("Updated workspace instruction.");
+            expect(
+              requests.map(({ messages }) =>
+                messages
+                  .filter((message) =>
+                    extractTextFromChatContent(message.content)?.includes(
+                      "Updated workspace instruction.",
+                    ),
+                  )
+                  .map((message) => message.role),
+              ),
+            ).toEqual([[], ["user"]]);
           } finally {
             await resetPreparedModelRuntimeSnapshotsForTest();
             resetPluginLoaderTestStateForTest();

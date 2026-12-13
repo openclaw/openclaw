@@ -1,6 +1,7 @@
 // Connection-aware OpenClaw ID account menu. Gateway-verified identity owns the
 // header; local browser sign-in controls only the loopback onboarding actions.
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import {
@@ -14,10 +15,7 @@ import type {
   OpenClawIdSignedIn,
   OpenClawIdStatusResult,
 } from "../../lib/openclaw-id/types.ts";
-import {
-  openClawIdErrorToast,
-  type OpenClawIdErrorContext,
-} from "../../lib/openclaw-id/ui-error.ts";
+import { openClawIdUiError, type OpenClawIdErrorContext } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
 import { renderSidebarMenuAction } from "../app-sidebar-dropdown.tsx";
@@ -31,11 +29,13 @@ registerEnglishCatalog(registerOpenClawIdEnglish);
 const VALUE_PREFIX = "openclaw-id:";
 const SIGN_IN = `${VALUE_PREFIX}sign-in`;
 const MAKE_REACHABLE = `${VALUE_PREFIX}make-reachable`;
+const APPROVE_DEVICE = `${VALUE_PREFIX}approve-device`;
 const DEVICES = `${VALUE_PREFIX}devices`;
 const SIGN_OUT = `${VALUE_PREFIX}sign-out`;
 const COPY_LINK = `${VALUE_PREFIX}copy-link`;
 const MOVE_KEYS = `${VALUE_PREFIX}move-keys`;
 const PUBLISH_KEYS = `${VALUE_PREFIX}publish-keys`;
+const UNLINK = `${VALUE_PREFIX}unlink`;
 
 /** Derives the compact account header without ever displaying an account ID. */
 export function openClawIdMenuIdentity(status: OpenClawIdStatusResult) {
@@ -186,6 +186,21 @@ function keyAttentionEntries(
   return entries;
 }
 
+// Unlinking signs with this computer's Gateway key over direct loopback; it needs no OpenClaw ID
+// sign-in, so it stays reachable when the account session expired, and when only the endpoint key
+// is refused. Hidden when the Gateway key is refused. Never offered over the tunnel.
+function unlinkEntries(status: OpenClawIdStatusResult): MenuEntry[] {
+  const gatewayKeyRefused =
+    status.status.state === "keys_refused" && status.status.key !== "endpoint";
+  return status.channel === "local_operator" && status.link.linked && !gatewayKeyRefused
+    ? [renderSidebarMenuAction(UNLINK, t("openclawId.unlinkFromOpenClawId"), "circleX")]
+    : [];
+}
+
+function isTunnelMember(status: OpenClawIdStatusResult): boolean {
+  return status.channel === "tunnel" && status.connection?.kind === "member" && !status.owner;
+}
+
 /**
  * One claw card, followed by its account actions. `publication` is the owner-only
  * publication state (`openclawId.people`), read on this computer; a personal admin's comes
@@ -244,6 +259,7 @@ export function openClawIdMenuEntries(
           </button>
         ),
       },
+      ...unlinkEntries(status),
     ];
   }
   const card: MenuEntry[] = [];
@@ -349,6 +365,7 @@ export function openClawIdMenuEntries(
   if (status.channel === "local_operator" && status.link.linked && openClawIdAccount()) {
     entries.push(...keyAttentionEntries(status, publication));
     entries.push(renderSidebarMenuAction(MOVE_KEYS, t("openclawId.moveToNewKeys"), "key"));
+    entries.push(...unlinkEntries(status));
   } else if (
     status.remoteAccessSetup === "personal_admin" &&
     status.link.linked &&
@@ -357,7 +374,16 @@ export function openClawIdMenuEntries(
     // Moving to new keys stays on the computer that runs this claw; publishing them does not.
     entries.push(...keyAttentionEntries(status, publication ?? status.publication));
   }
-  if (status.owner && status.link.linked && (status.channel === "tunnel" || openClawIdAccount())) {
+  if (isTunnelMember(status)) {
+    entries.push(
+      renderSidebarMenuAction(APPROVE_DEVICE, t("openclawId.approveNewDevice"), "plus"),
+      renderSidebarMenuAction(DEVICES, t("openclawId.yourDevices"), "monitor"),
+    );
+  } else if (
+    status.owner &&
+    status.link.linked &&
+    (status.channel === "tunnel" || openClawIdAccount())
+  ) {
     entries.push(renderSidebarMenuAction(DEVICES, t("openclawId.yourDevices"), "monitor"));
   }
   return entries;
@@ -396,7 +422,7 @@ function openDialog(open: () => Promise<unknown>, context: OpenClawIdErrorContex
   open().catch((error: unknown) =>
     showToast({
       severity: "error",
-      message: openClawIdErrorToast(error, context),
+      message: openClawIdUiError(error, context).message,
       durationMs: 12_000,
     }),
   );
@@ -410,7 +436,9 @@ function startMakeReachable(
   status: OpenClawIdStatusResult,
 ) {
   openDialog(async () =>
-    (await import("./make-reachable-dialog.tsx")).showMakeReachableDialog({
+    (
+      await retryControlUiImport(() => import("./make-reachable-dialog.tsx"))
+    ).showMakeReachableDialog({
       client,
       loaderDomain,
       signedIn: openClawIdAccount(),
@@ -468,9 +496,15 @@ export function selectOpenClawIdMenuValue(
     return false;
   }
   const { client, status } = context;
-  if (value === DEVICES && client && status?.owner) {
+  if ((value === APPROVE_DEVICE || value === DEVICES) && isTunnelMember(status)) {
+    window.location.assign(
+      `/_loader/?stay=1&view=${value === APPROVE_DEVICE ? "approve" : "devices"}`,
+    );
+  } else if (value === DEVICES && client && status?.owner) {
     openDialog(async () =>
-      (await import("./owner-devices-dialog.tsx")).showOwnerDevicesDialog({ client }),
+      (
+        await retryControlUiImport(() => import("./owner-devices-dialog.tsx"))
+      ).showOwnerDevicesDialog({ client }),
     );
   } else if (value === COPY_LINK && status?.channel === "local_operator" && status.link.hostname) {
     void copyToClipboard(`https://${status.link.hostname}`).then((copied) => {
@@ -500,7 +534,9 @@ export function selectOpenClawIdMenuValue(
   } else if (value === SIGN_IN && client && status.accountSignIn === "device") {
     openDialog(
       async () =>
-        (await import("./device-sign-in-dialog.tsx")).showDeviceSignInDialog({
+        (
+          await retryControlUiImport(() => import("./device-sign-in-dialog.tsx"))
+        ).showDeviceSignInDialog({
           client,
           basePath: context.basePath,
         }),
@@ -513,7 +549,7 @@ export function selectOpenClawIdMenuValue(
       (error: unknown) =>
         showToast({
           severity: "error",
-          message: openClawIdErrorToast(error, "signIn"),
+          message: openClawIdUiError(error, "signIn").message,
           durationMs: 12_000,
         }),
     );
@@ -526,18 +562,37 @@ export function selectOpenClawIdMenuValue(
       openDialog(async () => {
         if (
           await (
-            await import("./move-keys-dialog.tsx")
+            await retryControlUiImport(() => import("./move-keys-dialog.tsx"))
           ).showMoveKeysDialog({ client, signedIn, hostname })
         ) {
           context.onKeysChanged?.();
         }
       });
     }
+  } else if (
+    value === UNLINK &&
+    client &&
+    status.channel === "local_operator" &&
+    status.link.linked &&
+    status.link.hostname
+  ) {
+    const hostname = status.link.hostname;
+    openDialog(async () => {
+      if (
+        await (
+          await retryControlUiImport(() => import("./unlink-dialog.tsx"))
+        ).showUnlinkDialog({ client, hostname })
+      ) {
+        context.onKeysChanged?.();
+      }
+    });
   } else if (value === PUBLISH_KEYS && client) {
     const signedIn = setupSignedIn(status);
     if (signedIn) {
       openDialog(async () => {
-        const { publishWithLinkCode } = await import("../../lib/openclaw-id/rebind.ts");
+        const { publishWithLinkCode } = await retryControlUiImport(
+          () => import("../../lib/openclaw-id/rebind.ts"),
+        );
         const { publication } = await publishWithLinkCode(client, signedIn);
         if (publication?.state === "failed") {
           throw Object.assign(new Error("OpenClaw ID publication failed"), publication);

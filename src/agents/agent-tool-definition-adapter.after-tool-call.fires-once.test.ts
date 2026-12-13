@@ -1,4 +1,4 @@
-// Regression: both adapter and subscription are active in embedded runs (PR #27283).
+// Regression: both adapter and subscription are active in embedded runs.
 import { expectDefined } from "@openclaw/normalization-core";
 import type { AgentTool } from "openclaw/plugin-sdk/agent-core";
 import { Type } from "typebox";

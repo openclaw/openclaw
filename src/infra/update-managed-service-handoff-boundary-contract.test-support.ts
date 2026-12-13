@@ -3,10 +3,14 @@ import type { UpdateRunRecord } from "./update-run-record.js";
 
 export type ManagedServiceBoundaryOptions = ManagedServiceManagerBoundaryOptions & {
   updaterStopped?: "native" | "legacy";
-  interruptedUpdate?: "before" | "prepared" | "publishing" | "after" | "risk";
-  /** The killed updater reserved a cohort for this run or another; risk fails its repair. */
-  pluginCohort?: "own" | "foreign" | "risk";
+  interruptedUpdate?: "before" | "prepared" | "exchanging" | "publishing" | "after" | "risk";
+  /** An older run carries a data-at-risk mark that post-core repair finds consistent. */
+  olderMark?: true;
   finalizeFailure?: true;
+  /** The updater bound its child lease to a candidate worker; "killed" dies with it. */
+  candidateWorker?: "killed" | "exits";
+  /** The updater stopped its finalizer at the deadline and left recovery pending. */
+  finalizerTimeout?: true;
   trigger?: "cli" | "api" | "campaign";
   origin?: UpdateRunRecord["origin"];
   controlDisconnect?: "transferred" | "unarmed" | "dead-parent";

@@ -302,7 +302,7 @@ it("withdrawal durably hides pages and transitive dependents, preserves evidence
   f.store.withDatabase((db: any) => {
     for (const row of db
       .prepare(
-        "SELECT name FROM sqlite_master WHERE name LIKE 'keyword_fts_v1_%' AND sql LIKE 'CREATE VIRTUAL%' ",
+        "SELECT name FROM sqlite_master WHERE name LIKE 'keyword_fts_v2_%' AND sql LIKE 'CREATE VIRTUAL%' ",
       )
       .all()) {
       db.exec(`DROP TABLE ${row.name}`);
@@ -509,6 +509,42 @@ const supersede = async (f: any, by: any, superseded: any[], extra = {}) =>
     },
     f.owner,
   );
+
+it("keeps a page citation to the original superseded claim across unrelated edits", async () => {
+  const f = await foundation();
+  const original = await f.service.create_claim(
+    f.claim({ title: "Running", body: "## Details\n\nThe job is running." }),
+    f.owner,
+  );
+  const outcome = await f.service.create_claim(f.claim({ title: "Finished" }), f.owner);
+  const page = await f.service.save_page(
+    { ...draft(), body: `Earlier status: [[${original.id}]]. See [[${original.id}#Details]].` },
+    f.owner,
+  );
+  const expectedLinks = [
+    { href: `#wiki=${original.id}`, id: original.id },
+    { href: `#wiki=${original.id}%23Details`, id: original.id },
+  ];
+  const verify = () => f.service.verify({ records: [{ id: page.id, expectedLinks }] }, f.owner);
+  expect((await verify()).failed).toBe(0);
+  await supersede(f, outcome, [original]);
+  const detail = await f.service.record_detail({ id: page.id }, f.owner);
+  expect(detail.links).toEqual(
+    expectedLinks.map(({ href, id }) => ({ href, id, status: "resolved" })),
+  );
+  expect(detail.record.hash).toBe(page.hash);
+  expect((await verify()).failed).toBe(0);
+  await f.service.save_page(
+    edit(detail.record, { body: detail.record.body + " Unrelated edit." }),
+    f.owner,
+  );
+  expect((await verify()).failed).toBe(0);
+  expect((await f.service.lookup({ query: original.id }, f.owner)).total).toBe(0);
+  await f.service.withdraw(withdrawal(await read(f, original.id)), f.owner);
+  expect((await verify()).problems).toEqual(
+    expect.arrayContaining([expect.objectContaining({ code: "missing-link" })]),
+  );
+});
 
 it("supersede retires snapshots by an existing outcome without a copy; only undo restores them", async () => {
   const f = await foundation();

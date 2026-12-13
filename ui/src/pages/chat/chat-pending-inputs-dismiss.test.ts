@@ -175,7 +175,7 @@ describe("cancelled pending input dismissal", () => {
           ...page.items,
           {
             ...retained("user-stopped", "cancelled", "Keep my stopped request", 104),
-            cancelledByUser: true,
+            endCause: "user-stop",
           },
         ],
       },
@@ -184,8 +184,13 @@ describe("cancelled pending input dismissal", () => {
     expect(writer.text()).toContain("Keep my stopped request");
     expect(writer.named(firstLabel)).not.toBeNull();
     expect(writer.text()).not.toContain("Dismiss all");
-    const viewer = await setup(() => dismissed([]), { canDismissPendingInputs: false });
+    const viewer = await setup(() => dismissed([]), {
+      canSend: false,
+      canDismissPendingInputs: false,
+    });
     expect(viewer.dismissButtons()).toHaveLength(0);
+    expect(viewer.text()).toContain("Canceled");
+    expect(viewer.text()).not.toMatch(/send it again/i);
   });
 
   it("hides a dismissed row at once and keeps it hidden after the Gateway confirms", async () => {

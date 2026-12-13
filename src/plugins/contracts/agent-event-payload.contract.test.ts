@@ -1,13 +1,23 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resetAgentEventsForTest } from "../../infra/agent-events.js";
+import {
+  emitAgentAuditEvent,
+  emitAgentEvent,
+  onAgentEvent,
+  onAgentEventForRun,
+  resetAgentEventsForTest,
+  type AgentEventPayload,
+} from "../../infra/agent-events.js";
+import { registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   clearPluginHostRuntimeState,
   dispatchPluginAgentEventSubscriptions,
 } from "../host-hook-runtime.js";
 import { createEmptyPluginRegistry } from "../registry-empty.js";
 import { registrationFixture } from "../registry-registration.test-support.js";
-import { setActivePluginRegistry } from "../runtime.js";
+import { setActivePluginRegistry, waitForPluginRegistryRetirement } from "../runtime.js";
+import { getPluginRuntimeGatewayRequestScope } from "../runtime/gateway-request-scope.js";
 import type { OpenClawPluginApi } from "../types.js";
 
 type Subscription = Parameters<OpenClawPluginApi["registerAgentEventSubscription"]>[0];
@@ -19,22 +29,10 @@ function subscribe(options: Omit<Subscription, "id" | "handle">) {
   });
   return {
     handle,
-    send: (data: Record<string, unknown>, sessionKey?: string) => {
+    send: (data: Record<string, unknown>, sessionKey?: string, stream = "tool") => {
       const preamble = { retainedText: "original preamble" };
-      const event = {
-        runId: "run-payload",
-        seq: 1,
-        ts: 0,
-        stream: "tool",
-        sessionKey,
-        data,
-        preamble,
-      };
-      dispatchPluginAgentEventSubscriptions({
-        registry,
-        event,
-        isLive: () => true,
-      });
+      const event = { runId: "run-payload", seq: 1, ts: 0, stream, sessionKey, data, preamble };
+      dispatchPluginAgentEventSubscriptions({ registry, event, isLive: () => true });
       return event;
     },
   };
@@ -47,6 +45,121 @@ afterEach(() => {
 });
 
 describe("agent event subscription payloads", () => {
+  it("routes exec audit to explicit subscriptions on a separate run sequence", async () => {
+    const runId = "exec-audit-probe";
+    const explicit = vi.fn<Subscription["handle"]>();
+    const wildcard = vi.fn<Subscription["handle"]>();
+    const emptyFilter = vi.fn<Subscription["handle"]>();
+    const { register, registry } = registrationFixture();
+    register({ id: "event-payload" }, (api) => {
+      const registerEvent = api.agent.events.registerAgentEventSubscription;
+      registerEvent({ id: "explicit", streams: ["exec_audit", "lifecycle"], handle: explicit });
+      registerEvent({ id: "wildcard", handle: wildcard });
+      registerEvent({ id: "empty", streams: [], handle: emptyFilter });
+    });
+    setActivePluginRegistry(registry);
+    const global = vi.fn<(event: AgentEventPayload) => void>();
+    const forRun = vi.fn<(event: AgentEventPayload) => void>();
+    onAgentEvent(global);
+    onAgentEventForRun(runId, forRun);
+
+    emitAgentEvent({ runId, stream: "tool", data: { phase: "start" } });
+    registerAgentRunContext(runId, { sessionKey: "main" });
+    emitAgentEvent({ runId, stream: "exec_audit", data: { phase: "attempt_started" } });
+    emitAgentAuditEvent({
+      runId: "synthetic-audit",
+      stream: "lifecycle",
+      data: { phase: "start", startedAt: 1 },
+    });
+    emitAgentEvent({ runId, stream: "exec_audit", data: { phase: "attempt_completed" } });
+    emitAgentEvent({ runId, stream: "tool", data: { phase: "result" } });
+
+    for (const listener of [global, forRun, wildcard, emptyFilter, explicit]) {
+      const stream = listener === explicit ? "exec_audit" : "tool";
+      expect(listener.mock.calls.map(([event]) => [event.stream, event.seq])).toEqual([
+        [stream, 1],
+        [stream, 2],
+      ]);
+    }
+    await setImmediate();
+  });
+
+  it("keeps worker-sized call IDs only on untagged exec audit metadata", async () => {
+    const { handle, send } = subscribe({ streams: ["exec_audit"], payload: "metadata" });
+    const toolCallId = "😀".repeat(256);
+    const tagged = { toolCallId, pluginId: "x".repeat(257) };
+    const accessor = Object.defineProperty({ toolCallId }, "pluginId", {
+      enumerable: true,
+      get: () => expect.fail(),
+    });
+    for (const data of [{ toolCallId }, { toolCallId: "x".repeat(257) }, tagged, accessor]) {
+      send(data, undefined, "exec_audit");
+    }
+    expect(handle.mock.calls.map(([event]) => event.data)).toEqual([{ toolCallId }, {}, {}, {}]);
+    await setImmediate();
+  });
+
+  it.each(["lifecycle", "tool"])(
+    "rejects unmatched %s events without entering plugin execution",
+    (stream) => {
+      const { handle, send } = subscribe({ streams: [stream], phases: ["start"] });
+      const enter = vi.spyOn(AsyncLocalStorage.prototype, "enterWith");
+      try {
+        send({ phase: "update" });
+        expect(handle).not.toHaveBeenCalled();
+        expect(enter).not.toHaveBeenCalled();
+      } finally {
+        enter.mockRestore();
+      }
+    },
+  );
+
+  it("keeps matched listeners in their own generation across registry replacement", async () => {
+    const observed: unknown[] = [];
+    const fixtures = [registrationFixture(), registrationFixture()];
+    let oldHandle: Subscription["handle"] | undefined;
+    for (const [generation, fixture] of fixtures.entries()) {
+      for (const id of ["first", "second"]) {
+        fixture.register({ id }, (api) => {
+          api.agent.events.registerAgentEventSubscription({
+            id: "events",
+            streams: ["tool"],
+            phases: ["start"],
+            async handle() {
+              await Promise.resolve();
+              const scope = getPluginRuntimeGatewayRequestScope();
+              observed.push([
+                generation,
+                scope?.pluginId,
+                scope?.pluginRegistry === fixture.registry,
+              ]);
+            },
+          });
+        });
+      }
+      oldHandle ??= fixture.registry.agentEventSubscriptions[0]!.subscription.handle;
+      setActivePluginRegistry(fixture.registry);
+      emitAgentEvent({ runId: "generation-probe", stream: "tool", data: { phase: "start" } });
+      await setImmediate();
+      expect(getPluginRuntimeGatewayRequestScope()).toBeUndefined();
+    }
+    expect(observed).toEqual([
+      [0, "first", true],
+      [0, "second", true],
+      [1, "first", true],
+      [1, "second", true],
+    ]);
+    const oldRegistry = fixtures[0]!.registry;
+    await waitForPluginRegistryRetirement(oldRegistry);
+    const retiredHandle = oldHandle!;
+    expect(() =>
+      retiredHandle(
+        { runId: "retired", seq: 1, ts: 0, stream: "tool", data: { phase: "start" } },
+        { getRunContext: () => undefined, setRunContext() {}, clearRunContext() {} },
+      ),
+    ).toThrow("reloaded or disabled");
+  });
+
   it.each([
     { phases: undefined, payload: undefined },
     { phases: [], payload: "full" as const },
@@ -92,6 +205,7 @@ describe("agent event subscription payloads", () => {
       };
       const full = () => ({
         long: "a".repeat(257),
+        toolCallId: "😀".repeat(129),
         nested: { text: "tool output" },
         array: [1, 2],
         absent: undefined,

@@ -1,14 +1,23 @@
 import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { dirname } from "node:path";
+import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionsResolveResult } from "../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 
 vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, mkdtempSync: vi.fn(actual.mkdtempSync) };
+  const actual = await importOriginal<
+    typeof import("node:fs") & { default: typeof import("node:fs") }
+  >();
+  const overrides = {
+    mkdtempSync: vi.fn((prefix: string) => {
+      const dir = actual.mkdtempSync(prefix);
+      configDirectories.add(dir);
+      return dir;
+    }),
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
 
 const spawnedChild = Object.assign(new EventEmitter(), { kill: vi.fn() });
@@ -37,8 +46,7 @@ const grant = (sessionKey = "agent:main:main") => ({
   env: { OPENCLAW_MCP_TOKEN: "tok-123" },
 });
 vi.mock("node:child_process", () => ({
-  spawn: vi.fn((_bin: string, args: string[]) => {
-    configDirectories.add(dirname(args[2]!));
+  spawn: vi.fn(() => {
     spawned.resolve();
     return spawnedChild;
   }),
@@ -88,6 +96,8 @@ let exitCode: number | undefined;
 vi.mock("../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: {
+    writeJson: vi.fn(),
+    writeStdout: vi.fn(),
     log: (m: string) => logs.push(m),
     error: (m: string) => logs.push(`ERR:${m}`),
     exit: vi.fn((c: number) => {
@@ -141,6 +151,8 @@ describe("openclaw attach (action)", () => {
       });
     gatewayCalls.length = 0;
     logs.length = 0;
+    vi.mocked(defaultRuntime.writeJson).mockClear();
+    vi.mocked(defaultRuntime.writeStdout).mockClear();
     exitCode = undefined;
     spawnedChild.removeAllListeners();
     spawnedChild.kill.mockClear();
@@ -150,21 +162,6 @@ describe("openclaw attach (action)", () => {
     revokeWork = async () => {};
     spawnedChild.emit("close", 0, null);
     await Promise.all(activeActions);
-    const { spawn } = await import("node:child_process");
-    for (const call of vi.mocked(spawn).mock.calls) {
-      const args = call[1];
-      if (Array.isArray(args) && typeof args[2] === "string") {
-        configDirectories.add(dirname(args[2]));
-      }
-    }
-    for (const line of logs) {
-      if (line.startsWith("{")) {
-        const parsed = JSON.parse(line) as { configPath?: string };
-        if (parsed.configPath) {
-          configDirectories.add(dirname(parsed.configPath));
-        }
-      }
-    }
     for (const dir of configDirectories) {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -253,8 +250,21 @@ describe("openclaw attach (action)", () => {
       requiredStoredDeviceAuthScopes: ["operator.admin"],
       params: { sessionKey: "global", agentId: "ops" },
     });
-    const printed = JSON.parse(logs[0]!) as { configPath: string };
-    expect(existsSync(printed.configPath)).toBe(true);
+    expect(logs).toEqual([]);
+    const [dir] = configDirectories;
+    const configPath = join(dir!, ".mcp.json");
+    const expiresAt = new Date(grant().expiresAtMs).toISOString();
+    expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith({
+      sessionKey: "global",
+      expiresAt,
+      env: grant().env,
+      configPath,
+      launch: ["claude", "--strict-mcp-config", "--mcp-config", configPath],
+    });
+    expect(defaultRuntime.writeStdout).toHaveBeenCalledExactlyOnceWith(
+      `Grant is live until ${expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${configPath} when done.`,
+    );
+    expect(existsSync(configPath)).toBe(true);
     expect(gatewayCalls.some((call) => call.method === "attach.revoke")).toBe(false);
   });
 

@@ -17,6 +17,25 @@ it("keeps only the trailing completed month eligible across the year boundary", 
   );
 });
 
+it("keeps the newly retired line eligible for two weeks after main advances", () => {
+  const december = (day: number) => Date.UTC(2026, 11, day);
+  expect(() =>
+    validateActiveExtendedStableLine("2026.10.35", "2026.12.1", undefined, december(1)),
+  ).not.toThrow();
+  expect(() =>
+    validateActiveExtendedStableLine("2026.10.35", "2026.12.1", undefined, december(14) + 1),
+  ).not.toThrow();
+  expect(() =>
+    validateActiveExtendedStableLine("2026.10.35", "2026.12.1", undefined, december(15)),
+  ).toThrow("only the trailing completed month");
+  expect(() =>
+    validateActiveExtendedStableLine("2026.9.40", "2026.12.1", undefined, december(1)),
+  ).toThrow("only the trailing completed month");
+  expect(() =>
+    validateActiveExtendedStableLine("2026.10.35", "2026.12.1", undefined, Date.UTC(2026, 10, 30)),
+  ).toThrow("only the trailing completed month");
+});
+
 it.skipIf(process.platform === "win32").each([
   ["2026.8.1", 42, ""],
   ["2026.9.1", 1, "only the trailing completed month"],

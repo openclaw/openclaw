@@ -37,6 +37,7 @@ import { refreshClientPresence } from "./client-presence.js";
 import { closeGatewayTransportWithGrace } from "./connection-transport-close.js";
 import type {
   GatewayConnectionTransport,
+  GatewayFrameWriteObserver,
   PrepareGatewayAuthenticatedReceive,
 } from "./connection-transport.js";
 import { sanitizeWsLogValue, stringMetaValue } from "./ws-connection-diagnostics.js";
@@ -264,7 +265,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     closeGatewayTransportWithGrace(socket, code, reason ?? "");
   };
   const close = closeWithGrace;
-  const closeRemoteIngress = () => closeWithGrace(1008, "remote Control UI ingress closed");
+  const closeRemoteIngress = () => closeWithGrace(1008, "remote web app ingress closed");
   remoteIngress?.signal.addEventListener("abort", closeRemoteIngress, { once: true });
   socket.once("close", () =>
     remoteIngress?.signal.removeEventListener("abort", closeRemoteIngress),
@@ -274,7 +275,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     closeWithGrace(1012, connectionKind === "worker" ? "gateway-shutdown" : "service restart");
   });
 
-  const send = (obj: unknown) => {
+  const send = (obj: unknown, observeWrite?: GatewayFrameWriteObserver) => {
     if (!hasCurrentRemoteControlUiIngress(remoteIngress)) {
       closeRemoteIngress();
       return { kind: "unavailable" } as const;
@@ -307,15 +308,18 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     } catch (error) {
       return { kind: "serialization", error } as const;
     }
+    let onWritten: ReturnType<GatewayFrameWriteObserver> | undefined;
     try {
-      const wireBytes = socket.send(encoded, { binary: false });
+      onWritten = observeWrite?.(encoded.byteLength);
+      const wireBytes = socket.send(encoded, { binary: false }, onWritten);
       const bytes = encoded.byteLength;
       const frame = asOptionalRecord(obj);
       if (frame?.type === "event" && typeof frame.event === "string") {
         socket.recordEventSent?.(frame.event, encoded, undefined, undefined, wireBytes);
       }
       return { kind: "sent", bytes } as const;
-    } catch {
+    } catch (error) {
+      onWritten?.(error instanceof Error ? error : new Error("WebSocket send failed"));
       socket.terminate();
       retireConnection();
       return { kind: "unavailable" } as const;

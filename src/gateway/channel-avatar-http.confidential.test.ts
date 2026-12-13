@@ -147,7 +147,6 @@ async function fixture(invited: boolean) {
         invited: {
           agents: "*",
           scopes: ["operator.read", "operator.write"],
-          // @ts-expect-error Runtime invitation policy precedes config enum activation.
           sessions: { others: "invited" },
         },
       },
@@ -215,7 +214,7 @@ it.each([false, true])(
   },
 );
 it.each(["audience", "membership"] as const)(
-  "finishes an admitted avatar read and applies %s revocation to the next request",
+  "refuses avatar bytes after %s revocation during and after the awaited load",
   async (revocation) => {
     const { scope, request } = await fixture(revocation === "membership");
     const entered = createDeferredCore();
@@ -250,11 +249,11 @@ it.each(["audience", "membership"] as const)(
       }
       release.resolve();
       const response = await pending;
-      expect(response.status).toBe(200);
-      expect(response.headers.get("content-type")).toBe("image/png");
-      expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+      expect(response.status).toBe(403);
+      expect(response.headers.get("content-type")).not.toBe("image/png");
+      expect(response.headers.get("etag")).toBeNull();
+      expect(await response.text()).not.toContain(bytes.toString("base64"));
       expect(media.read).toHaveBeenCalledTimes(1);
-
       const denied = await request("selected");
       expect(denied.status).toBe(403);
       expect(media.read).toHaveBeenCalledTimes(1);
@@ -264,6 +263,55 @@ it.each(["audience", "membership"] as const)(
     }
   },
 );
+
+it("refuses a superseded avatar while its bytes are loading", async () => {
+  const { scope, request } = await fixture(false);
+  const entered = createDeferredCore();
+  const release = createDeferredCore();
+  media.read.mockImplementationOnce(async () => {
+    entered.resolve();
+    await release.promise;
+    return { buffer: bytes };
+  });
+  const pending = request("selected");
+  try {
+    await awaitGateBeforeSettlement(entered.promise, pending, "avatar media read");
+    await applySessionEntryCanonicalReplacements({
+      agentId: scope.agentId,
+      storePath,
+      sessionKeys: [scope.sessionKey],
+      update: (rows) => ({
+        result: undefined,
+        replacements: rows.map((row) => {
+          const delivery = row.entry.delivery;
+          if (delivery?.kind !== "external") {
+            throw new Error("expected external delivery");
+          }
+          return {
+            ...row,
+            previousSessionKeys: [],
+            entry: {
+              ...row.entry,
+              delivery: {
+                ...delivery,
+                origin: { ...delivery.origin, avatar: "/state/media/inbound/replaced.png" },
+              },
+            },
+          };
+        }),
+      }),
+    });
+    release.resolve();
+    const response = await pending;
+    expect(response.status).not.toBe(200);
+    expect(response.headers.get("content-type") ?? "").not.toMatch(/^image\//);
+    expect(response.headers.get("etag")).toBeNull();
+    expect(Buffer.from(await response.arrayBuffer()).equals(bytes)).toBe(false);
+  } finally {
+    release.resolve();
+    await pending;
+  }
+});
 
 type ImageConsumer = "avatar" | "workspace icon";
 async function sourceFixture(consumer: ImageConsumer) {
@@ -442,16 +490,10 @@ it.each([
       });
       release.resolve();
       const result = await pending;
-      if (consumer === "avatar") {
-        expect(result.response.status).toBe(200);
-        expect(result.response.headers.get("content-type")).toBe("image/png");
-        expect(result.body).toEqual(bytes);
-      } else {
-        expect(result.response.status).toBe(503);
-        expect(result.response.headers.get("content-type") ?? "").not.toMatch(/^image\//);
-        expect(result.response.headers.get("etag")).toBeNull();
-        expect(result.body.includes(bytes)).toBe(false);
-      }
+      expect(result.response.status).toBe(consumer === "avatar" ? 403 : 503);
+      expect(result.response.headers.get("content-type") ?? "").not.toMatch(/^image\//);
+      expect(result.response.headers.get("etag")).toBeNull();
+      expect(result.body.includes(bytes)).toBe(false);
       expect((await request("selected")).response.status).toBe(403);
       const creator = await request("creator");
       expect(creator.response.status, creator.body.toString()).toBe(200);

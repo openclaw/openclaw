@@ -1,3 +1,4 @@
+import type { Worker } from "node:worker_threads";
 import type { StoreConfig } from "./real-vault.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { StorageClient } from "./storage-client.js";
@@ -19,8 +20,9 @@ export class StoreRuntime {
   constructor(
     readonly config: StoreConfig,
     changed?: () => void,
+    takePrepared?: () => Worker | undefined,
   ) {
-    this.client = new StorageClient(config, changed);
+    this.client = new StorageClient(config, changed, takePrepared);
   }
   get vaultId() {
     return this.config.vaultId;

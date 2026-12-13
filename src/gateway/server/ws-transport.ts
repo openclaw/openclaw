@@ -54,6 +54,9 @@ export function createGatewayWebSocketTransport(
     get bufferedAmount() {
       return socket.bufferedAmount + pendingBytes;
     },
+    get bytesWritten() {
+      return stream.bytesWritten;
+    },
     acceptsDeflatedSegments: compression?.acceptsDeflatedSegments ?? false,
     recordEventSent(event, frame, sessionEvent, presenceMode, wireBytes) {
       if (

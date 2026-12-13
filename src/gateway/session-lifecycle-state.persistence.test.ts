@@ -124,6 +124,22 @@ async function stopSubscriptions(subscriptions: Subscriptions | undefined) {
   subscriptions?.lifecycleUnsub();
 }
 
+it("does not warn or broadcast an unowned terminal in a multi-agent gateway", async () => {
+  setRuntimeConfigSnapshot({ agents: { ownership: "explicit", entries: { ops: {}, work: {} } } });
+  const fixture = createSubscriptionTestFixture();
+  const params = fixture.createParams();
+  const subscriptions = startGatewayEventSubscriptions(params);
+  try {
+    for (const phase of ["error", "end"]) {
+      emitAgentEvent({ runId: `unowned-${phase}`, stream: "lifecycle", data: { phase } });
+    }
+  } finally {
+    await stopSubscriptions(subscriptions);
+  }
+  expect(fixture.warn).not.toHaveBeenCalled();
+  expect(params.broadcast).not.toHaveBeenCalledWith("agent", expect.anything(), expect.anything());
+});
+
 it("persists current-run timing after pre-start failure and clears it on the next run", async () => {
   const target = createTarget("agent:main:timing");
   let now = 1_000_000;
@@ -398,7 +414,7 @@ it.each(["success", "failed-write"])(
       interruption = startSessionControllerInterruption({
         scope: target.storePath,
         identities: [target.sessionKey, sessionId],
-        reason: termination.createAgentRunDirectAbortError(),
+        reason: termination.createAgentRunDirectAbortError("rpc"),
       });
       expect(registration.controller.signal.aborted).toBe(true);
       emitLifecycle({
@@ -476,7 +492,7 @@ it.each(["success", "failed-write"])(
         expect.objectContaining({ runId, status: "killed", hasActiveRun: false, runtimeMs: 1_000 }),
         new Set(["session-observer"]),
         {
-          dropIfSlow: true,
+          dropIfSlow: false,
           sessionEventSubscriptionKeys: [target.sessionKey],
           prepareSessionProjection: expect.any(Function),
         },

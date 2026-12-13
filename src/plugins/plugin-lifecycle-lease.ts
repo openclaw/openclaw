@@ -3,7 +3,10 @@ import path from "node:path";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import type { OpenClawStateWorkerLeaseContext } from "../state/openclaw-state-lease-context.js";
+import type {
+  OpenClawStateLeasePreparedCommand,
+  OpenClawStateWorkerLeaseContext,
+} from "../state/openclaw-state-lease-context.js";
 import {
   OpenClawStateLeaseError,
   withOpenClawStateLease,
@@ -75,6 +78,8 @@ type PluginLifecycleLeaseOptions = Pick<
   waitMs?: number;
   /** Opt in only when protected mutations cannot outlive this process. */
   processBound?: boolean;
+  /** Worker handler required by the work acquiring this lease. */
+  prepareCommand?: OpenClawStateLeasePreparedCommand;
   /** Additional live caller authority; never replaces the plugin lease. */
   assertCurrent?: () => void;
 };
@@ -332,6 +337,7 @@ export async function withPluginLifecycleLease<T>(
     withOpenClawStateLease(
       {
         ...PLUGIN_LIFECYCLE_LEASE_IDENTITY,
+        prepareCommand: options.prepareCommand,
         database: {
           scope: "shared",
           schemaPolicy: options.schemaPolicy,
@@ -419,6 +425,7 @@ export async function withPluginLifecycleLeaseAsync<T>(
     withOpenClawStateLeaseAsync(
       {
         ...PLUGIN_LIFECYCLE_LEASE_IDENTITY,
+        prepareCommand: options.prepareCommand,
         leaseMs: options.leaseMs ?? DEFAULT_PLUGIN_LIFECYCLE_LEASE_MS,
         waitMs,
         processBound: options.processBound,

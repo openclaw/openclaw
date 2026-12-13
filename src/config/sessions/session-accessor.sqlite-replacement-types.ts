@@ -1,3 +1,4 @@
+import type { LegacyOpenClawIdMemberRoleImport } from "../../gateway/openclaw-id/member-source-role-import.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
@@ -22,10 +23,12 @@ export type ReplacementDatabaseOptions = OpenClawAgentDatabaseOptions & { path: 
 
 export type SqliteSessionEntryReplacement = SessionEntryReplacement & {
   previousSessionKeys?: readonly string[];
+  archiveUndo?: import("./session-archive-undo.js").SessionArchiveUndoIntent;
   accessMutation?: boolean;
 };
 
 export type SessionEntryReplacementCommit = {
+  memberSourceRoleImport?: LegacyOpenClawIdMemberRoleImport;
   creationOperation?: SessionCreationOperation;
   fieldPatch?: {
     fields: readonly (keyof SessionEntry)[];

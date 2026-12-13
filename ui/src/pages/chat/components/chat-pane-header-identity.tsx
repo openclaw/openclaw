@@ -17,6 +17,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { isSessionTitlePending } from "../../../lib/session-display.ts";
 import { nativeListener } from "../../../lib/solid-native-listener.ts";
 import type { ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
+import { ChatSessionPublicIndicator } from "./chat-session-sharing-shared.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -49,40 +50,59 @@ function CrumbSeparator(props: { merged: boolean }) {
   );
 }
 
-export function IdentityCrumbs(props: ChatPaneHeaderProps) {
+type IdentityProps = ChatPaneHeaderProps & { mobileHost?: boolean };
+
+export function IdentityCrumbs(props: IdentityProps) {
   const hasAgent = () => Boolean(props.agent) && !props.mergedChrome;
   const hasProject = () => !hasAgent() && !props.catalog && Boolean(props.workspaceLabel);
   const status = () =>
-    props.mergedChrome && props.gatewayStatus?.kind !== "connected" && props.gatewayStatus?.kind;
-  return (
-    <div class="chat-pane__crumbs">
-      <Show when={hasAgent() || hasProject() || status()}>
-        <div class="chat-pane__project-row">
-          <Show
-            when={hasAgent()}
-            fallback={
-              <Show when={status()} fallback={<ProjectCrumb {...props} />}>
+    !props.mobileHost &&
+    props.mergedChrome &&
+    props.gatewayStatus?.kind !== "connected" &&
+    props.gatewayStatus?.kind;
+  const project = (
+    <Show when={hasAgent() || hasProject() || status()}>
+      <div class={props.mobileHost ? "mobile-header__project" : "chat-pane__project-row"}>
+        <Show
+          when={hasAgent()}
+          fallback={
+            <>
+              <Show when={hasProject()}>
+                <ProjectCrumb {...props} />
+              </Show>
+              <Show when={status()}>
                 <div class="mobile-connection-status">
                   <GatewayStatus {...props.gatewayStatus!} />
                 </div>
               </Show>
-            }
-          >
-            <AgentCrumb {...props} agent={props.agent!} />
-          </Show>
-        </div>
-      </Show>
-      <div class="chat-pane__session-trail">
-        <Show when={hasAgent() || hasProject()}>
+            </>
+          }
+        >
+          <AgentCrumb {...props} agent={props.agent!} />
+        </Show>
+      </div>
+    </Show>
+  );
+  return (
+    <div
+      class={
+        props.mobileHost
+          ? ["mobile-header__identity", { "mobile-header__identity--title-only": !hasProject() }]
+          : "chat-pane__crumbs"
+      }
+    >
+      {!props.mobileHost && project}
+      <div class={props.mobileHost ? "mobile-header__title-row" : "chat-pane__session-trail"}>
+        <Show when={!props.mobileHost && (hasAgent() || hasProject())}>
           <CrumbSeparator merged={props.mergedChrome} />
         </Show>
-        <Show when={props.parentSession}>
+        <Show when={!props.mobileHost && props.parentSession}>
           {(parent) => (
             <>
               <button
                 class="chat-pane__parent-session"
                 type="button"
-                title={t("chat.sessionHeader.openParent", { title: parent().title })}
+                title={parent().title}
                 aria-label={t("chat.sessionHeader.openParent", { title: parent().title })}
                 onClick={() => props.onOpenParentSession(parent().key)}
               >
@@ -93,7 +113,11 @@ export function IdentityCrumbs(props: ChatPaneHeaderProps) {
           )}
         </Show>
         <SessionCrumb {...props} />
+        <Show when={props.mobileHost && props.publicAccessIndicator}>
+          {(access) => <ChatSessionPublicIndicator {...access()} mobile />}
+        </Show>
       </div>
+      {props.mobileHost && project}
     </div>
   );
 }
@@ -119,13 +143,19 @@ export function AgentCrumb(
   );
 }
 
-function SessionTitle(props: ChatPaneHeaderProps) {
+function SessionTitle(props: IdentityProps) {
+  const overflow = useScrollState(true, false);
   return (
     <>
-      <SessionColorDot
-        value={props.catalog ? props.catalogColor : (props.sessionColor ?? props.session?.color)}
-      />
-      <span class="chat-pane__session-title-text">
+      <Show when={!props.mobileHost}>
+        <SessionColorDot
+          value={props.catalog ? props.catalogColor : (props.sessionColor ?? props.session?.color)}
+        />
+      </Show>
+      <span
+        ref={overflow}
+        class={props.mobileHost ? "mobile-header__title-text" : "chat-pane__session-title-text"}
+      >
         <Show
           when={
             props.titlePending ??
@@ -140,19 +170,35 @@ function SessionTitle(props: ChatPaneHeaderProps) {
   );
 }
 
-function SessionCrumb(props: ChatPaneHeaderProps) {
+function SessionCrumb(props: IdentityProps) {
   return (
     <Show
-      when={props.editing}
+      when={!props.mobileHost && props.editing}
       fallback={
         <Show
-          when={Boolean(props.catalog || !props.session || props.renameDisabledReason)}
+          when={
+            !props.mobileHost &&
+            Boolean(props.catalog || !props.session || props.renameDisabledReason)
+          }
           fallback={
             <button
-              class="chat-pane__session-title chat-pane__session-title-button"
+              class={
+                props.mobileHost
+                  ? "mobile-header__title"
+                  : "chat-pane__session-title chat-pane__session-title-button"
+              }
               type="button"
-              aria-label={t("chat.sessionHeader.renameAria", { title: props.title })}
-              onClick={() => props.onBeginRename()}
+              disabled={props.mobileHost && !props.onOpenDetails}
+              aria-label={
+                props.mobileHost
+                  ? `${props.title} — ${t("chat.details")}`
+                  : t("chat.sessionHeader.renameAria", { title: props.title })
+              }
+              onClick={(event) =>
+                props.mobileHost
+                  ? props.onOpenDetails?.(event.currentTarget)
+                  : props.onBeginRename()
+              }
             >
               <SessionTitle {...props} />
             </button>
@@ -217,7 +263,7 @@ export function SessionRenameInput(
 
 let nextWorkspaceMenuId = 0;
 
-export function ProjectCrumb(props: ChatPaneHeaderProps) {
+function ProjectCrumb(props: ChatPaneHeaderProps) {
   const overflow = useScrollState(true, false);
   const id = `chat-workspace-${++nextWorkspaceMenuId}`;
   const copied = () => props.copiedAction === "copy-path" || props.copiedAction === "copy-branch";

@@ -1,7 +1,11 @@
-import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
+import {
+  buildAgentHookContextChannelFields,
+  buildAgentHookContextIdentityFields,
+} from "../../plugins/hook-agent-context.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-agent-context.types.js";
 import type { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
+import type { ProjectMemoryBudget } from "../../plugins/project-memory-budget.js";
 import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
 import { buildAgentHookMemoryAudienceFields } from "../harness/hook-context.js";
 import { cliBackendLog } from "./log.js";
@@ -38,6 +42,7 @@ export async function prepareCliTurnHookContext(
   },
 ) {
   const turnAudience = await resolveCliTurnMemoryAudience(run, facts);
+  const { requesterDeviceId, execRequestOwners } = buildAgentHookContextIdentityFields(run);
   return {
     turnAudience,
     promptBuildHookContext: {
@@ -53,6 +58,8 @@ export async function prepareCliTurnHookContext(
       inputProvenance: run.inputProvenance,
       ...buildAgentHookMemoryAudienceFields(turnAudience.memoryAudience, run.sessionKey),
       ...buildAgentHookContextChannelFields(run),
+      ...(requesterDeviceId ? { requesterDeviceId } : {}),
+      ...(execRequestOwners ? { execRequestOwners } : {}),
     },
   };
 }
@@ -90,6 +97,7 @@ export async function runCliAuthorizedPromptBuild(params: {
   admitted: Awaited<ReturnType<typeof admitCliRunParams>>;
   toolAuthorityFingerprint: string | undefined;
   hookCtx: PluginHookAgentContext;
+  projectMemoryBudget?: ProjectMemoryBudget;
   messages: () => Promise<unknown[]>;
   activeToolNames: readonly string[];
   invalidatedReason?: string;
@@ -121,7 +129,12 @@ export async function runCliAuthorizedPromptBuild(params: {
         },
       },
       params.hookCtx,
-      { toolAuthorityFingerprint, activeToolNames: params.activeToolNames, assertHostActive },
+      {
+        toolAuthorityFingerprint,
+        activeToolNames: params.activeToolNames,
+        assertHostActive,
+        projectMemoryBudget: params.projectMemoryBudget,
+      },
     );
   } catch (error) {
     cliBackendLog.warn(`authorized CLI prompt-build hook failed: ${String(error)}`);

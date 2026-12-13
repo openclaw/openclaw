@@ -27,6 +27,10 @@ vi.mock("../config/sessions/session-entry-source-authority.js", async (importOri
     await importOriginal<typeof import("../config/sessions/session-entry-source-authority.js")>();
   return {
     ...original,
+    // The real SQLite predicate is exercised in the confidential HTTP suite.
+    captureSessionEntrySourceAssertion: () => ({
+      prepareSessionSource: async () => ({ assertCurrent() {}, release() {} }),
+    }),
     captureSessionEntryMetadataRead: (
       ...args: Parameters<typeof original.captureSessionEntryMetadataRead>
     ) =>

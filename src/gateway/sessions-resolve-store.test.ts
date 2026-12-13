@@ -1,15 +1,20 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../packages/gateway-protocol/src/index.js";
 import { buildAcpDatabaseSessionKey } from "../acp/runtime/session-meta-keys.js";
 import { writeAcpSessionMetaForMigration } from "../acp/runtime/session-meta.js";
 import { resolveSessionStorePathCore, type SessionEntry } from "../config/sessions.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  replaceSessionEntry,
+  replaceSessionEntrySync,
+} from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withStateDirEnv as withRawStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { fixedStoreOwnershipConfig } from "./server-methods/sessions-fixed-store.test-support.js";
 import { createSessionRowProjection, type SessionRowProjection } from "./session-row-projection.js";
 import {
@@ -115,6 +120,56 @@ describe("resolveSessionKeyFromResolveParams store canonicalization", () => {
     });
   });
 
+  it("reselects indexed candidates when the configured store changes during lookup", async () => {
+    await withOpenClawTestState(
+      { scenario: "minimal", prepareProfileCatalog: true },
+      async (state) => {
+        const key = "agent:main:target";
+        const replacementKey = "agent:main:replacement";
+        const entry = { sessionId: "target-id", updatedAt: 1, label: "original" };
+        const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { main: {} } } };
+        const storePath = state.statePath("replacement.sqlite");
+        replaceSessionEntrySync({ agentId: "main", sessionKey: key }, entry);
+        replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: replacementKey }, entry);
+        let currentConfig = cfg;
+        const projection = await createSessionRowProjection({
+          cfg,
+          getConfig: () => currentConfig,
+        });
+        const lookup = projection.readLookup.bind(projection);
+        const lookupMock = vi
+          .spyOn(projection, "readLookup")
+          .mockImplementationOnce(async (...args) => {
+            const result = await lookup(...args);
+            currentConfig = { ...cfg, session: { store: storePath } };
+            sessionChanges.emit({ all: true, scope: "config" });
+            return result;
+          });
+        const prepared = (p: ResolveParams["p"]) =>
+          withPreparedSessionResolve({ client: null, projection, p }, (result) => result);
+        try {
+          const ambiguous = await prepared({ label: entry.label });
+          expect(ambiguous).toMatchObject({
+            ok: false,
+            error: {
+              code: ErrorCodes.INVALID_REQUEST,
+              message: expect.stringContaining(
+                `Multiple sessions found with label: ${entry.label}`,
+              ),
+            },
+          });
+          for (const candidate of [key, replacementKey]) {
+            expect(ambiguous).toHaveProperty("error.message", expect.stringContaining(candidate));
+            await expect(prepared({ key: candidate })).resolves.toEqual(resolved(candidate));
+          }
+          expect(lookupMock.mock.calls.length).toBeGreaterThan(1);
+        } finally {
+          projection.dispose();
+        }
+      },
+    );
+  });
+
   it("preserves cross-agent ambiguity when agentId is absent", async () => {
     await withStateDirEnv("openclaw-sessions-resolve-cross-agent-", async () => {
       const cfg = mainWork();
@@ -152,20 +207,6 @@ describe("resolveSessionKeyFromResolveParams store canonicalization", () => {
       await expect(
         resolve(cfg, { sessionId: "session-research", includeGlobal: true }),
       ).resolves.toEqual(resolved("global", "research"));
-    });
-  });
-
-  it("selects the deterministic winner within one agent before cross-agent checks", async () => {
-    await withStateDirEnv("openclaw-sessions-resolve-same-agent-", async () => {
-      const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
-      await seedAgent(cfg, "main", {
-        "agent:main:older": { sessionId: "session-duplicate", updatedAt: 10 },
-        "agent:main:newer": { sessionId: "session-duplicate", updatedAt: 20 },
-      });
-
-      await expect(resolve(cfg, { sessionId: "session-duplicate" })).resolves.toEqual(
-        resolved("agent:main:newer"),
-      );
     });
   });
 

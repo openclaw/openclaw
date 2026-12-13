@@ -50,10 +50,112 @@ describe("direct embedded retry lifecycle", () => {
     await session?.cleanup();
   });
 
+  it.each(["default", "finish", "repeat"] as const)(
+    "dispatches only an opted-in repetition continuation after a settled write: %s",
+    async (mode) => {
+      useOpenAIPlatformAuthFixture();
+      const provider = "openai";
+      const model = "gpt-5.6-sol";
+      const prompt = "Write once and summarize.";
+      const marker = "[Repetitive output stopped]";
+      const written = makeAssistantMessageFixture({
+        provider,
+        model,
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "write-once", name: "write", arguments: {} }],
+      });
+      const stopped = makeAssistantMessageFixture({
+        provider,
+        model,
+        stopReason: "error",
+        errorCode: "openclaw_repetitive_output",
+        errorMessage:
+          "Repetitive output stopped. Shorten or rephrase your request before retrying.",
+        content: [{ type: "text", text: marker }],
+      });
+      const answer = makeAssistantMessageFixture({
+        provider,
+        model,
+        stopReason: "stop",
+        content: [{ type: "text", text: "Written." }],
+      });
+      const messages = [
+        { role: "user" as const, content: prompt, timestamp: 1 },
+        written,
+        makeTextToolResult("write-once", "write", "receipt=37", false, 3),
+        stopped,
+      ];
+      let attempts = 0;
+      mockedRunEmbeddedAttempt.mockImplementation(async (attempt) => {
+        attempts++;
+        expect(attempts).toBeLessThanOrEqual(2);
+        expect(attempt.provider).toBe(provider);
+        expect(attempt.modelId).toBe(model);
+        if (attempts === 1) {
+          expect(attempt.prompt).toBe(prompt);
+        } else {
+          expect(attempt.skipPreparedUserTurnMessage).toBe(true);
+          expect(attempt.prompt).toContain(
+            "Continue the current task from the existing transcript",
+          );
+          if (mode === "finish") {
+            return session.makeAttemptResult({
+              assistantTexts: ["Written."],
+              lastAssistant: answer,
+              currentAttemptAssistant: answer,
+              messagesSnapshot: [...messages, answer],
+            });
+          }
+        }
+        return session.makeAttemptResult({
+          assistantTexts: [marker],
+          messagesSnapshot: messages,
+          lastAssistant: stopped,
+          currentAttemptAssistant: stopped,
+          toolMetas: [{ toolName: "write", toolCallId: "write-once", replaySafe: false }],
+          itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+        });
+      });
+      const config = session.runParams.config;
+      const result = await run({
+        ...session.runParams,
+        provider,
+        model,
+        prompt,
+        agentHarnessRuntimeOverride: "openclaw",
+        config: {
+          ...config,
+          agents: {
+            ...config.agents,
+            defaults: {
+              ...config.agents?.defaults,
+              models:
+                mode === "default"
+                  ? {}
+                  : {
+                      [`${provider}/${model}`]: { params: { repetitionRecovery: "continue-once" } },
+                    },
+            },
+          },
+        },
+      });
+      expect(attempts).toBe(mode === "default" ? 1 : 2);
+      if (mode === "finish") {
+        expect(result.meta.error).toBeUndefined();
+      } else {
+        expect(result.meta.error?.code).toBe("openclaw_repetitive_output");
+      }
+    },
+  );
+
   it.each(
     [0, 1].flatMap((maxRetries) =>
       [false, true].flatMap((deferred) =>
-        [false, true].map((finalizerStart) => ({ maxRetries, deferred, finalizerStart })),
+        (maxRetries === 0 ? [false, true] : [false]).map((finalizerStart) => ({
+          maxRetries,
+          deferred,
+          finalizerStart,
+        })),
       ),
     ),
   )(
@@ -288,12 +390,13 @@ describe("direct embedded retry lifecycle", () => {
   );
 
   it.each([
-    { progress: true, budget: 8, expectedAttempts: 3 },
-    { progress: false, budget: 8, expectedAttempts: 2 },
-    { progress: true, budget: 1, expectedAttempts: 3 },
+    { progress: true, budget: 8, expectedAttempts: 3, expectedRetries: [1, 1] },
+    { progress: false, budget: 8, expectedAttempts: 3, expectedRetries: [1, 2] },
+    { progress: true, budget: 1, expectedAttempts: 3, expectedRetries: [1, 1] },
+    { progress: false, budget: 1, expectedAttempts: 2, expectedRetries: [1] },
   ])(
-    "recovers a later outage after model progress=$progress with retry budget=$budget",
-    async ({ progress, budget, expectedAttempts }) => {
+    "handles a later outage after model progress=$progress with retry budget=$budget",
+    async ({ progress, budget, expectedAttempts, expectedRetries }) => {
       const { buildEmbeddedRunPayloads } =
         await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
       mockedBuildEmbeddedRunPayloads.mockImplementation(buildEmbeddedRunPayloads);
@@ -333,12 +436,16 @@ describe("direct embedded retry lifecycle", () => {
         const retries = onAgentEvent.mock.calls
           .map(([event]) => event)
           .filter((event) => event.stream === "run_status" && event.data.phase === "retrying");
-        expect(retries.map((event) => event.data.retryAttempt)).toEqual(
-          expectedAttempts === 3 ? [1, 1] : [1],
-        );
+        expect(retries.map((event) => event.data.retryAttempt)).toEqual(expectedRetries);
         if (expectedAttempts === 3) {
           expect(result.payloads).toEqual(
             expect.arrayContaining([expect.objectContaining({ text: "Recovered reply" })]),
+          );
+        } else {
+          expect(result.meta.stopReason).toBe("error");
+          expect(result.payloads).toEqual([expect.objectContaining({ isError: true })]);
+          expect(result.payloads).not.toContainEqual(
+            expect.objectContaining({ text: "Recovered reply" }),
           );
         }
         for (const [attempt] of mockedRunEmbeddedAttempt.mock.calls.slice(1)) {

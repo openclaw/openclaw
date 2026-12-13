@@ -13,6 +13,7 @@ import {
   normalizeDiagnosticStabilityQuery,
 } from "../../logging/diagnostic-stability.js";
 import { getCommandLaneDiagnostics } from "../../process/command-lane-diagnostics.js";
+import { readGatewayResourceDiagnostics } from "../server/resource-diagnostics.js";
 import { respondError } from "./response.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 
@@ -92,7 +93,7 @@ export const diagnosticsHandlers: GatewayRequestHandlers = {
   "diagnostics.heapSnapshot": profileHandler(
     "Heap snapshot",
     validateDiagnosticsHeapSnapshotParams,
-    "diagnostics.heapSnapshot accepts only an optional reason string (at most 256 characters)",
+    "diagnostics.heapSnapshot accepts only an optional reason string (at most 256 characters) and an optional positive integer threadId",
     async (params, authority) => {
       const { captureDiagnosticHeapSnapshot } =
         await import("../../logging/diagnostic-heap-snapshot.js");
@@ -102,7 +103,12 @@ export const diagnosticsHandlers: GatewayRequestHandlers = {
   "diagnostics.lanes": ({ respond }) => {
     respond(
       true,
-      { ts: Date.now(), ...getCommandLaneDiagnostics(), ...getTrackedWorkerPoolSnapshot() },
+      {
+        ts: Date.now(),
+        ...getCommandLaneDiagnostics(),
+        ...getTrackedWorkerPoolSnapshot(),
+        resources: readGatewayResourceDiagnostics(),
+      },
       undefined,
     );
   },

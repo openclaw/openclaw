@@ -147,6 +147,44 @@ const tap = (pattern: RegExp) => ui(["tap", "--element-ref", ref(pattern)]);
 const waitFor = (selector: string[], options: { quiet?: boolean } = {}) =>
   ui(["wait-for-ui", "--predicate", "exists", ...selector, "--timeout-ms", "25000"], options);
 
+function tapOnboardingButton(label: string) {
+  const quiet = { quiet: true };
+  const readButton = () => {
+    const output = waitFor(
+      ["--role", "button", "--label", label, "--output", "json", "--verbose"],
+      quiet,
+    );
+    const matches: { ref: string; actions: string[]; frame: { y: number } }[] =
+      JSON.parse(output).data.waitMatch.matches;
+    return matches.at(-1) ?? fail(`No ${label} button in wait result.`);
+  };
+  let button = readButton();
+  if (!button.actions.includes("tap")) {
+    // MobileBuildMCP 2.7.1 bundles AXe 1.8. Its swipe can exit successfully on the Duo
+    // without moving the UI. AXe's scroll-until uses the active display and hit-tests the label.
+    const axe = process.env.MOBILEBUILDMCP_AXE_PATH || "axe";
+    const help = spawnSync(axe, ["gesture", "--help"], { encoding: "utf8" });
+    if (help.status !== 0 || !help.stdout.includes("--until-label")) {
+      fail(
+        `${label} is offscreen. Install AXe with gesture --until-label; see Setup in .agents/skills/ios-e2e/SKILL.md.`,
+      );
+    }
+    const fromY = button.frame.y;
+    console.error(`ios:sim:pair: revealing ${label} from y=${fromY} on the active display.`);
+    run(axe, ["gesture", "scroll-up", "--until-label", label, "--udid", udid], {
+      quiet: label === "Go to Chat",
+    });
+    button = readButton();
+    if (!button.actions.includes("tap")) {
+      fail(
+        `${label} still has no tap action after scroll-until (y=${fromY} -> ${button.frame.y}).`,
+      );
+    }
+    console.error(`ios:sim:pair: ${label} tappable at y=${button.frame.y}.`);
+  }
+  ui(["tap", "--element-ref", button.ref], quiet);
+}
+
 run("xcrun", [
   "simctl",
   "launch",
@@ -160,14 +198,12 @@ run("xcrun", [
   "-AppleLocale",
   "en_US",
 ]);
-waitFor(["--label", "Continue", "--role", "button"]);
-tap(/\|Continue\|/);
-tap(/\|Connect Manually\|/);
+tapOnboardingButton("Continue");
+tapOnboardingButton("Connect Manually");
 ui(["type-text", "--element-ref", ref(/Enter setup code/), "--text", setupCode], { quiet: true });
 tap(/\|Apply\|/);
 // Only the success screen shows this button. The setup code is still on screen until then.
-waitFor(["--label", "Go to Chat", "--role", "button"], { quiet: true });
-tap(/\|Go to Chat\|/);
+tapOnboardingButton("Go to Chat");
 waitFor(["--identifier", "chat-message-input"]);
 createdUdid = undefined;
 console.log(`ios:sim:pair: paired ${bundleId} with ${profile} on 127.0.0.1:${port}`);

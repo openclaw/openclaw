@@ -9,6 +9,7 @@ import { resolveAgentPromptSurfaceForSessionKey } from "../../agents/prompt-surf
 import { resolveAgentRuntimePrompt } from "../../agents/runtime-prompt.js";
 import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
+import { sessionProjectGuidanceSource } from "../../agents/session-project-guidance.js";
 import { buildConfiguredAgentSystemPrompt } from "../../agents/system-prompt-config.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -19,7 +20,6 @@ import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/sess
 import type { SkillSnapshot } from "../../skills/types.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import type { HandleCommandsParams } from "./commands-types.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 
 const log = createSubsystemLogger("auto-reply/commands-system-prompt");
 
@@ -40,12 +40,7 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
       warn: (message) => log.warn(message),
     }),
   });
-  const toolPolicySessionKey = resolveRuntimePolicySessionKey({
-    agentId: sessionAgentId,
-    cfg: params.cfg,
-    ctx: params.ctx,
-    sessionKey: params.sessionKey,
-  });
+  const toolPolicySessionKey = params.runtimePolicySessionKey;
   const sandboxRuntime = await resolveSandboxRuntimeStatusAsync({
     cfg: params.cfg,
     agentId: sessionAgentId,
@@ -145,6 +140,7 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
   const { runtimeInfo, reactionGuidance, messageToolHints } = await resolveAgentRuntimePrompt({
     config: params.cfg,
     agentId: sessionAgentId,
+    sandboxed,
     workspaceDir,
     cwd: process.cwd(),
     sessionKey: params.sessionKey,
@@ -190,6 +186,15 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
     config: params.cfg,
     preparedModelRuntime,
     agentId: sessionAgentId,
+    prepareSessionProjectGuidance: sessionProjectGuidanceSource({
+      workspaceDir,
+      config: params.cfg,
+      agentId: sessionAgentId,
+      sessionKey: params.sessionKey,
+      entry: targetSessionEntry,
+      senderIsOwner: params.command.senderIsOwner,
+      operatorAuthority: params.opts?.operatorAuthority,
+    }),
     workspaceDir,
     reasoningLevel: params.resolvedReasoningLevel,
     extraSystemPrompt: undefined,

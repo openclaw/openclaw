@@ -852,6 +852,7 @@ describe("resolveSlackThreadStarter", () => {
       },
       expected: {
         text: "Alert\nDisk full\nLow space",
+        attachments: [{ pretext: "Alert", title: "Disk full", fallback: "Low space" }],
         userId: undefined,
         botId: "BMONITOR",
         files: undefined,

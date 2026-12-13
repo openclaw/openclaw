@@ -8,18 +8,18 @@ import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
 import { captureOwnedTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
+import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import { isUserMessage, resolvePersistedUserTurnMessage } from "./user-turn-transcript.message.js";
 import { preparePersistedUserTurnMessageForTranscriptWrite } from "./user-turn-transcript.metadata.js";
 import type {
   PersistUserTurnTranscriptParams,
-  PersistedUserTurnMessage,
   UserTurnTranscriptPersistResult,
   UserTurnTranscriptTarget,
   UserTurnTranscriptTargetResolver,
 } from "./user-turn-transcript.types.js";
 
 export type CommittedUserTurnTranscript = TranscriptMessageAppendResult<PersistedUserTurnMessage> &
-  Pick<UserTurnTranscriptPersistResult, "sessionEntry" | "sessionTurnMutationResult">;
+  Pick<UserTurnTranscriptPersistResult, "sessionEntry">;
 
 export async function resolveUserTurnTranscriptTarget(
   target: UserTurnTranscriptTargetResolver,
@@ -98,7 +98,6 @@ export async function persistUserTurnTranscript(
       initialSessionEntry: params.initialSessionEntry,
       expectedSessionState: params.expectedSessionState,
       sessionLifecyclePatch: params.sessionLifecyclePatch,
-      sessionTurnMutation: params.sessionTurnMutation,
       updateMode: params.updateMode ?? "inline",
       onMessageCommitted: (result, acceptCompletion, committedTurn) => {
         if (!isUserMessage(result.message)) {
@@ -151,7 +150,6 @@ export async function persistUserTurnTranscript(
       ...result,
       message: result.message,
       sessionEntry: turn.sessionEntry,
-      sessionTurnMutationResult: turn.sessionTurnMutationResult,
     },
     params,
   );

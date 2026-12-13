@@ -23,7 +23,10 @@ import {
   resolveSlackAccountDmPolicy,
   mergeSlackAccountConfig,
 } from "../accounts.js";
-import { setSlackChannelPolicyBindings } from "../channel-policy-state.js";
+import {
+  mergeSlackBoundChannelEntries,
+  setSlackChannelPolicyBindings,
+} from "../channel-policy-state.js";
 import { formatSlackError } from "../errors.js";
 import { SLACK_TEXT_LIMIT } from "../limits.js";
 import { resolveSlackChannelAllowlist } from "../resolve-channels.js";
@@ -193,7 +196,6 @@ async function resolveWorkspacePolicy(ctx: SlackRuntimePolicyContext, resolveTok
       const entries = Object.keys(channelsConfig).filter((key) => key !== "*");
       if (entries.length > 0) {
         const resolved = await resolveSlackChannelAllowlist({ token: resolveToken, entries });
-        const nextChannels = { ...channelsConfig };
         const mapping: string[] = [];
         const unresolved: string[] = [];
         for (const entry of resolved) {
@@ -209,12 +211,10 @@ async function resolveWorkspacePolicy(ctx: SlackRuntimePolicyContext, resolveTok
           if (resolvedLabel) {
             mapping.push(resolvedLabel);
           }
-          const existing = nextChannels[entry.id] ?? {};
-          nextChannels[entry.id] = { ...source, ...existing };
           channelBindings.set(entry.input, entry.id);
         }
-        channelsConfig = nextChannels;
-        ctx.channelsConfig = nextChannels;
+        channelsConfig = mergeSlackBoundChannelEntries(channelsConfig, channelBindings);
+        ctx.channelsConfig = channelsConfig;
         summarizeMapping("slack channels", mapping, unresolved, runtime);
       }
     } catch (err) {

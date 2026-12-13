@@ -179,7 +179,7 @@ describe.skipIf(!connection)("PostgreSQL search extension admission", () => {
     });
   });
 
-  // #183439: SQLite FTS5 unicode61 splits dates, paths and file names into words;
+  // SQLite FTS5 unicode61 splits dates, paths and file names into words;
   // PostgreSQL's parser kept them as single lexemes, so the same query missed.
   it("matches words inside dates, paths and file names like SQLite FTS5", () => {
     withEngineStoreAdmission(() => {
