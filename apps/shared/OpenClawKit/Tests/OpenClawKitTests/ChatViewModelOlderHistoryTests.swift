@@ -45,6 +45,13 @@ private func historyRow(_ text: String, id: String? = nil, seq: Int, timestamp: 
     ])
 }
 
+private func historyQuestion(_ text: String, seq: Int) -> AnyCodable {
+    AnyCodable([
+        "role": "user", "content": [["type": "text", "text": text]],
+        "timestamp": seq * 1000, "__openclaw": ["id": "m\(seq)", "seq": seq],
+    ])
+}
+
 private func historyPage(
     _ messages: [AnyCodable],
     olderCursor: String? = nil,
@@ -87,22 +94,86 @@ struct ChatViewModelOlderHistoryTests {
         model.messages.flatMap { $0.content.compactMap(\.text) }
     }
 
+    enum PageChange: CaseIterable {
+        case removeB, removeC, insertAnotherB, evictB
+    }
+
+    @Test(arguments: PageChange.allCases) @MainActor
+    func `recalling a provisional prompt tracks its occurrence through revalidation`(change: PageChange) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let cache = databases.store(gatewayID: "gateway")
+        let older = [historyQuestion("A", seq: 1), historyQuestion("B", seq: 2), historyQuestion("C", seq: 3)]
+        let latest = historyQuestion("latest", seq: 105)
+        var confirmed = older
+        switch change {
+        case .removeB: confirmed.remove(at: 1)
+        case .removeC: confirmed.remove(at: 2)
+        case .insertAnotherB: confirmed.append(historyQuestion("B", seq: 4))
+        case .evictB: confirmed += (4...103).map { historyQuestion("extra \($0)", seq: $0) }
+        }
+        await cache.storeHistoryPage(
+            OpenClawChatViewModel.decodeMessages(older),
+            sessionKey: "main",
+            agentID: nil,
+            cursor: "page",
+            depth: 0)
+        let gate = OlderHistoryGate()
+        let (_, reader) = self.fixture(
+            newest: [historyPage([latest], olderCursor: "page")],
+            older: ["page": historyPage(confirmed)],
+            gate: gate,
+            cache: cache)
+        defer { reader.detachTransport() }
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        let load = Task { await reader.loadOlderHistory() }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(3)
+        while reader.messages.count == 1, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(Self.texts(reader) == ["A", "B", "C", "latest"])
+        reader.input = "draft"
+        for expected in ["latest", "C", "B"] {
+            let recalled = reader.recallPreviousInput(caretOnFirstLine: true)
+            #expect(recalled)
+            #expect(reader.input == expected)
+        }
+        await gate.open()
+        #expect(await load.value)
+        if change == .removeC || change == .insertAnotherB {
+            #expect(reader.input == "B")
+            if change == .removeC {
+                #expect(reader.recallNextInput())
+                #expect(reader.input == "latest")
+                #expect(reader.recallPreviousInput(caretOnFirstLine: true))
+                #expect(reader.input == "B")
+            }
+            #expect(reader.recallPreviousInput(caretOnFirstLine: true))
+            #expect(reader.input == "A")
+            let path = change == .insertAnotherB ? ["B", "C", "B", "latest", "draft"] : ["B", "latest", "draft"]
+            for expected in path {
+                let moved = reader.recallNextInput()
+                #expect(moved)
+                #expect(reader.input == expected)
+            }
+        }
+        #expect(reader.input == "draft")
+        await reader.pendingCacheWriteTask?.value
+    }
+
     @Test(arguments: [1, 200]) @MainActor
     func `revalidating an earlier page keeps prompt order and a clean second open`(repetitions: Int) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let databases = try OpenClawClientDatabases(directoryURL: directory)
         let cache = databases.store(gatewayID: "gateway")
-        func question(_ text: String, seq: Int) -> AnyCodable {
-            AnyCodable([
-                "role": "user", "content": [["type": "text", "text": text]],
-                "timestamp": seq * 1000, "__openclaw": ["id": "m\(seq)", "seq": seq],
-            ])
-        }
         let links = String(repeating: "https://example.org/apps/chat/old/page/01/part/2 ", count: repetitions)
         let prefix = (1...49).map { historyRow(links, id: "m\($0)", seq: $0) }
-        let older = prefix + [question("old?", seq: 50), question("deleted?", seq: 51)]
-        let newest = [historyPage([question("latest?", seq: 52)], olderCursor: "page")]
+        let older = prefix + [historyQuestion("old?", seq: 50), historyQuestion("deleted?", seq: 51)]
+        let newest = [historyPage([historyQuestion("latest?", seq: 52)], olderCursor: "page")]
         await cache.storeHistoryPage(
             OpenClawChatViewModel.decodeMessages(older),
             sessionKey: "main",
@@ -112,7 +183,7 @@ struct ChatViewModelOlderHistoryTests {
         let gate = OlderHistoryGate()
         let (_, reader) = self.fixture(
             newest: newest,
-            older: ["page": historyPage(prefix + [question("corrected?", seq: 50)])],
+            older: ["page": historyPage(prefix + [historyQuestion("corrected?", seq: 50)])],
             gate: gate,
             cache: cache)
         try #require(await reader.refreshHistoryAfterRun().applied)

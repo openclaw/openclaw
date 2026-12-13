@@ -13,7 +13,7 @@ struct ChatInputHistory: Equatable, Sendable {
     private(set) var lastEditRevision: UInt64 = 0
     private var hasSeededTranscript = false
     private var transcriptSnapshot: [String] = []
-    private var provisionalCount = 0
+    private var provisionalIDs: [UUID] = []
     private var pendingTranscriptEchoes: [String] = []
 
     var isRecalling: Bool {
@@ -25,14 +25,15 @@ struct ChatInputHistory: Equatable, Sendable {
         if !text.isEmpty, self.entries.first != text {
             self.prepend(text)
             self.enforceLimit()
-        } else if self.entries.first == text, self.provisionalCount == self.entries.count {
-            self.provisionalCount -= 1
+        } else if self.entries.first == text, self.provisionalIDs.count == self.entries.count {
+            self.provisionalIDs.removeFirst()
         }
         if let transcriptEcho {
             let echo = Self.normalized(transcriptEcho)
             if !echo.isEmpty, echo != text, self.transcriptSnapshot.contains(echo) {
                 if let index = self.entries.firstIndex(of: echo) {
-                    if index >= self.entries.count - self.provisionalCount { self.provisionalCount -= 1 }
+                    let offset = index - (self.entries.count - self.provisionalIDs.count)
+                    if offset >= 0 { self.provisionalIDs.remove(at: offset) }
                     self.entries.remove(at: index)
                     if self.cursor == index {
                         self.resetNavigation()
@@ -58,13 +59,24 @@ struct ChatInputHistory: Equatable, Sendable {
     /// absent from the transcript (notably local slash commands) remain recallable.
     /// Fresh launches use visible transcript text by contract; without web-style
     /// persistence, generated quote markup cannot be safely reverse-engineered.
-    mutating func seed(transcriptInputs: [String], provisionalInputs: [String] = []) {
-        self.entries.removeLast(self.provisionalCount)
-        self.provisionalCount = 0
+    @discardableResult
+    mutating func seed(
+        transcriptInputs: [String],
+        selectedIndex: Int? = nil,
+        provisionalInputs: [(id: UUID, text: String)] = []) -> String?
+    {
+        let selection = self.selectedProvisionalID
+        let selectedText = selection == nil ? nil : self.cursor.map { self.entries[$0] }
+        let draft = self.stashedDraft
+        self.entries.removeLast(self.provisionalIDs.count)
+        self.provisionalIDs.removeAll(keepingCapacity: true)
+        var selectedTranscriptIndex: Int?
+        var restoredCursor: Int?
         var transcript: [String] = []
-        for input in transcriptInputs {
+        for (index, input) in transcriptInputs.enumerated() {
             let text = Self.normalized(input)
             guard !text.isEmpty, transcript.last != text else { continue }
+            if index == selectedIndex { selectedTranscriptIndex = transcript.count }
             transcript.append(text)
         }
 
@@ -73,9 +85,13 @@ struct ChatInputHistory: Equatable, Sendable {
             : TranscriptDelta(older: transcript, newer: [])
         let olderAdditions = self.removePendingEchoes(from: delta.older)
         let newerAdditions = self.removePendingEchoes(from: delta.newer)
-        for entry in olderAdditions.reversed() where self.entries.last != entry {
+        for (index, entry) in olderAdditions.enumerated().reversed() where self.entries.last != entry {
+            if index == selectedTranscriptIndex, olderAdditions.count == delta.older.count {
+                restoredCursor = self.entries.count
+            }
             self.entries.append(entry)
         }
+        if selection != nil { self.cursor = restoredCursor }
         for entry in newerAdditions where self.entries.first != entry {
             // A newer transcript addition that already exists in history is a
             // restore after transient rollback (cache vs live pagination) or a
@@ -83,15 +99,27 @@ struct ChatInputHistory: Equatable, Sendable {
             self.prepend(entry, movingFrom: self.entries.firstIndex(of: entry))
         }
         self.enforceLimit()
-        for input in provisionalInputs.reversed() {
+        for (id, input) in provisionalInputs.reversed() {
             guard self.entries.count < Self.limit else { break }
             let text = Self.normalized(input)
             guard !text.isEmpty, self.entries.last != text else { continue }
+            if id == selection { self.cursor = self.entries.count }
             self.entries.append(text)
-            self.provisionalCount += 1
+            self.provisionalIDs.append(id)
         }
         self.transcriptSnapshot = transcript
         self.hasSeededTranscript = true
+        if let selectedText, self.cursor.map({ self.entries[$0] }) != selectedText {
+            self.resetNavigation()
+            return draft
+        }
+        return nil
+    }
+
+    var selectedProvisionalID: UUID? {
+        guard let cursor else { return nil }
+        let offset = cursor - (self.entries.count - self.provisionalIDs.count)
+        return offset >= 0 ? self.provisionalIDs[offset] : nil
     }
 
     mutating func previous(draft: String, revision: UInt64? = nil) -> String? {
@@ -161,7 +189,7 @@ struct ChatInputHistory: Equatable, Sendable {
 
     private mutating func enforceLimit() {
         if self.entries.count > Self.limit {
-            self.provisionalCount = max(0, self.provisionalCount - (self.entries.count - Self.limit))
+            self.provisionalIDs.removeLast(min(self.provisionalIDs.count, self.entries.count - Self.limit))
             self.entries.removeLast(self.entries.count - Self.limit)
             if let cursor, !self.entries.indices.contains(cursor) {
                 self.resetNavigation()
@@ -308,28 +336,32 @@ extension OpenClawChatViewModel {
     }
 
     func seedInputHistory(from messages: [OpenClawChatMessage]) {
-        var provisional: [String] = []
-        let transcriptInputs = messages.compactMap { message -> String? in
+        let key = self.visibleComposerKey
+        let selection = self.inputHistoriesBySession[key]?.selectedProvisionalID
+        var selectedIndex: Int?
+        var provisional: [(id: UUID, text: String)] = []
+        var transcriptInputs: [String] = []
+        for message in messages {
             guard message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "user" else {
-                return nil
+                continue
             }
             let text = ChatMessageVisibleText.visibleText(in: message)
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !Self.isLegacyAttachmentOnlyText(text, in: message)
-            else { return nil }
+            else { continue }
             if self.isProvisionalHistoryRow(message.id) {
-                provisional.append(text)
-                return nil
+                provisional.append((message.id, text))
+                continue
             }
-            return text
+            if message.id == selection { selectedIndex = transcriptInputs.count }
+            transcriptInputs.append(text)
         }
-        let key = self.visibleComposerKey
-        self.inputHistoriesBySession[key, default: ChatInputHistory()].seed(
-            transcriptInputs: transcriptInputs, provisionalInputs: provisional)
-        if let history = self.inputHistoriesBySession[key], let cursor = history.cursor,
-           !history.entries.indices.contains(cursor)
+        if let draft = self.inputHistoriesBySession[key, default: ChatInputHistory()].seed(
+            transcriptInputs: transcriptInputs,
+            selectedIndex: selectedIndex,
+            provisionalInputs: provisional)
         {
-            _ = self.cancelInputRecall()
+            self.applyRecalledInput(draft, advancesRevision: true)
         }
     }
 
