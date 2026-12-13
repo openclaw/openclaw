@@ -215,6 +215,26 @@ describe("spawnSubagentDirect seam flow", () => {
     );
   });
 
+  it.each([
+    {
+      task: "compare mobile layouts. Include screenshots.",
+      label: undefined,
+      expected: "Compare mobile layouts.",
+    },
+    { task: "check keyboard navigation", label: "   ", expected: "Check keyboard navigation" },
+    { task: "review the release notes", label: "Release review", expected: "Release review" },
+  ])(
+    "names the child session $expected without changing its label",
+    async ({ task, label, expected }) => {
+      const store = captureStore();
+      const result = await spawn({ task, label });
+      expect(result.status).toBe("accepted");
+      const entry = store()[result.childSessionKey!];
+      expect(entry?.label).toBe(label?.trim() || undefined);
+      expect(entry?.label ?? entry?.displayName).toBe(expected);
+    },
+  );
+
   afterEach(async () => {
     try {
       await schedulerWork.close();

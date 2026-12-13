@@ -233,6 +233,7 @@ export async function spawnSubagentDirect(
         requesterAgentId,
         targetAgentId,
         childSessionKey,
+        task: params.task,
         label: label || undefined,
         incognito,
         requesterInternalKey,

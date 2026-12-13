@@ -21,6 +21,7 @@ import {
 import type { InternalSessionEntry, SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { buildDashboardSessionTitleSource } from "../../../gateway/dashboard-session-title.js";
+import { deriveGoalSessionTitle } from "../../../gateway/derive-goal-session-title.js";
 import type { FreshChildSession } from "../../../gateway/in-process-session-run.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { ProjectRequester } from "../../../gateway/project-access.js";
@@ -77,6 +78,7 @@ export async function createInitialSubagentSession(input: {
   requesterAgentId: string;
   targetAgentId: string;
   childSessionKey: string;
+  task?: string;
   label?: string;
   incognito: boolean;
   requesterInternalKey: string;
@@ -141,6 +143,9 @@ export async function createInitialSubagentSession(input: {
     ...(params.outputSchema ? { swarmOutputSchema: params.outputSchema } : {}),
     ...(params.incognito ? { incognito: true } : {}),
   };
+  if (!params.label && !params.worktree) {
+    initialChildSessionPatch.displayName = deriveGoalSessionTitle(params.task);
+  }
   for (const [key, raw] of [
     ["spawnedBy", params.requesterInternalKey],
     ["completionOwnerSessionKey", params.completionOwnerSessionKey],
