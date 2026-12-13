@@ -279,8 +279,8 @@ Tool factories receive trusted runtime context, including `deliveryContext`,
 `toolContext.delivery?.send({ text, mediaUrl })` to send text or media to the
 current conversation. The property is unavailable outside an active channel
 turn or when the channel uses Gateway-owned delivery. OpenClaw binds the route,
-account, thread, and media access policy; the capability expires when the turn
-ends.
+account, and thread. Local media also follows the requesting room and sender
+tool policy of the calling tool. The capability expires when the turn ends.
 
 Version 2 factories can also receive `toolContext.sandbox` and
 `toolContext.modelExecution`. The sandbox capability executes literal argument

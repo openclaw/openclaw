@@ -61,6 +61,7 @@ import {
   resolveOpenClawPluginToolInputs,
   type OpenClawPluginToolOptions,
 } from "./openclaw-tools.plugin-context.js";
+import { restrictPluginDeliveryMedia } from "./plugin-tool-delivery-media.js";
 import { preparePluginToolExecutionCapabilities } from "./plugin-tool-execution.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import type { AgentToolResult } from "./runtime/index.js";
@@ -256,7 +257,12 @@ function createPluginToolDelivery(params: {
           sessionId,
           runId,
           agentId,
-          mediaAccess,
+          mediaAccess: restrictPluginDeliveryMedia({
+            cfg: bindingConfig,
+            agentId,
+            sessionKey,
+            mediaAccess,
+          }),
           workspaceReadiness,
           onPlatformSendDispatch: async () => {
             resolveAuthorization();

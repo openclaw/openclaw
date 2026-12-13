@@ -57,6 +57,22 @@ function getManagedMediaLocalRoots(mediaSources?: readonly string[]): readonly s
   return Array.from(roots);
 }
 
+// Process-local access objects can be resolved again at final delivery. A
+// managed-only restriction must survive that without becoming transport data.
+const managedOnlyAccess = new WeakSet<OutboundMediaAccess>();
+
+export function restrictOutboundMediaToManagedRoots(
+  cfg: OpenClawConfig,
+  mediaSources?: readonly string[],
+): OutboundMediaAccess {
+  const access = {
+    ...resolveOutboundMediaAccessForConfig(cfg),
+    localRoots: getManagedMediaLocalRoots(mediaSources),
+  };
+  managedOnlyAccess.add(access);
+  return access;
+}
+
 function appendWorkspaceDirToLocalRoots(
   roots: readonly string[],
   workspaceDir?: string,
@@ -111,6 +127,9 @@ function resolveAgentScopedMediaAccess(
   params: AgentScopedOutboundMediaAccessParams,
   includeHostOpener: boolean,
 ): HostOutboundMediaAccess {
+  if (params.mediaAccess && managedOnlyAccess.has(params.mediaAccess)) {
+    return restrictOutboundMediaToManagedRoots(params.cfg, params.mediaSources);
+  }
   if (params.allowHostWorkspace === false) {
     return {
       ...resolveOutboundMediaAccessForConfig(params.cfg),

@@ -489,6 +489,8 @@ export function resolveGroupToolPolicy(params: {
   spawnedBy?: string | null;
   messageProvider?: string;
   groupId?: string | null;
+  /** Host-admitted origin; never pass a raw tool argument here. */
+  admittedRequesterGroupId?: string;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -505,11 +507,13 @@ export function resolveGroupToolPolicy(params: {
   }
   const sessionContext = resolveGroupContextFromSessionKey(params.sessionKey);
   const spawnedContext = resolveGroupContextFromSessionKey(params.spawnedBy);
-  const trustedGroup = resolveTrustedGroupIdFromContexts({
-    groupId: params.groupId,
-    sessionContext,
-    spawnedContext,
-  });
+  const trustedGroup = params.admittedRequesterGroupId
+    ? { groupId: params.admittedRequesterGroupId, dropped: false }
+    : resolveTrustedGroupIdFromContexts({
+        groupId: params.groupId,
+        sessionContext,
+        spawnedContext,
+      });
   // Keep server-derived ids first so a caller cannot use a trusted parent
   // candidate to skip a more-specific session group policy.
   const channelRaw = sessionContext.channel ?? spawnedContext.channel ?? params.messageProvider;
