@@ -210,8 +210,8 @@ struct SwiftUIRenderSmokeTests {
                 rootView: ChatTranscriptSkeleton().environment(\.dynamicTypeSize, typeSize))
             return controller.sizeThatFits(in: CGSize(width: 370, height: CGFloat.greatestFiniteMagnitude)).height
         }
-        // Bubble, timestamp, three agent lines, bubble, two lines: the List rows measured at Large.
-        #expect(abs(height(.large) - 276.6) < 0.5)
+        // Bubble, three agent lines, bubble, two lines: the List rows at Large, 18 pt between authors.
+        #expect(abs(height(.large) - 251.7) < 0.5)
         #expect(height(.accessibility2) > height(.large) + 100)
     }
 
