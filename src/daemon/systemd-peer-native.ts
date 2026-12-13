@@ -126,7 +126,6 @@ export async function openSystemdBroker(address: string, deadline: number) {
   );
 }
 
-/** Preserve systemctl's explicit user@ machine route on one broker connection. */
 export async function openSystemdMachineBroker(machine: string, deadline: number) {
   return openSystemdConnection(
     (timeoutMs) => SystemdBus.connectMachineBroker(machine, { timeoutMs }),
