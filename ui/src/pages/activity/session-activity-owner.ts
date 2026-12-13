@@ -16,6 +16,7 @@ import {
   canonicalSessionActivityLocation,
   readSessionActivityChange,
   reconcileSessionActivity,
+  activityRowIdentity,
   reconcileSessionActivityRead,
   withActiveSessions,
   sessionActivityLocation,
@@ -48,6 +49,7 @@ export function createSessionActivity(notify: () => void) {
   let currentError: string | undefined;
   let forbidden = false;
   let runningLimit: { total: number } | undefined;
+  let runningExtras: ReadonlySet<string> = new Set();
   let requestState: "idle" | "deferred" | "loading" | "retrying" = "idle";
   let currentClient: GatewayBrowserClient | null = null;
   let connected = false;
@@ -121,6 +123,7 @@ export function createSessionActivity(notify: () => void) {
     currentQueryKey = undefined;
     currentResult = undefined;
     runningLimit = undefined;
+    runningExtras = new Set();
     currentFilters = null;
     historyRows.reset();
     normalizedLocation = "";
@@ -441,9 +444,22 @@ export function createSessionActivity(notify: () => void) {
     const { includePeople: _people, activeMinutes: _window, ...activeRequest } = request;
     void requestSessionListParams(client, request, current, { signal: pending.controller.signal })
       .then(async (result) => {
-        if (!result?.hasMore || !current()) {
-          return [result, undefined] as const;
+        if (!result || !current()) {
+          return;
         }
+        runningLimit = undefined;
+        runningExtras = new Set();
+        currentResult = reconcileSessionActivityRead(
+          result,
+          currentResult,
+          historyRows,
+          readRevision,
+        );
+        void ensureSummaries();
+        if (!result.hasMore) {
+          return;
+        }
+        notify();
         const active = await requestSessionListParams(
           client,
           { ...activeRequest, activeOnly: true },
@@ -455,22 +471,23 @@ export function createSessionActivity(notify: () => void) {
           }
           return undefined;
         });
-        return [result, active] as const;
-      })
-      .then(([result, active]) => {
-        if (result && current()) {
-          runningLimit =
-            active?.hasMore === true
-              ? { total: active.totalCount ?? active.sessions.length }
-              : undefined;
-          currentResult = reconcileSessionActivityRead(
-            active ? withActiveSessions(result, active) : result,
-            currentResult,
-            historyRows,
-            readRevision,
-          );
-          void ensureSummaries();
+        if (!active || !current() || !currentResult) {
+          return;
         }
+        runningLimit = active.hasMore
+          ? { total: active.totalCount ?? active.sessions.length }
+          : undefined;
+        const merged = withActiveSessions(currentResult, active);
+        const held = new Set(currentResult.sessions.map(activityRowIdentity));
+        runningExtras = new Set(
+          merged.sessions.map(activityRowIdentity).filter((identity) => !held.has(identity)),
+        );
+        currentResult = reconcileSessionActivityRead(
+          merged,
+          currentResult,
+          historyRows,
+          readRevision,
+        );
       })
       .catch((error: unknown) => {
         if (pendingRequest === pending && !pending.controller.signal.aborted) {
@@ -525,6 +542,9 @@ export function createSessionActivity(notify: () => void) {
     },
     get runningLimit() {
       return runningLimit;
+    },
+    get runningExtras() {
+      return runningExtras;
     },
     get retrying() {
       return requestState === "retrying";

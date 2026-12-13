@@ -126,6 +126,17 @@ describe("session activity semantics", () => {
     expect(find('[data-activity-identity="online"]')).toBeNull();
   });
 
+  it("keeps the history footer when a running row from outside the window is merged", () => {
+    const recent = Array.from({ length: 100 }, (_, index) =>
+      row(`agent:main:recent-${index}`, { id: "owner" }, Date.now() - index - 10),
+    );
+    const extra = row("agent:main:older-run", { id: "owner" }, 1, { hasActiveRun: true });
+    const input = props({ rows: [extra, ...recent] });
+    input.result!.totalCount = 101;
+    show({ ...input, runningExtras: new Set([JSON.stringify(["main", extra.key])]) });
+    expect(text(".activity-feed__main > .activity-feed__footer")).toBe("Showing 100 of 101");
+  });
+
   it("lists agent-owned global sessions separately and notes a truncated running list", () => {
     const filters = { personId: null, query: "", time: "7d" as const };
     const running = (agentId: string) =>

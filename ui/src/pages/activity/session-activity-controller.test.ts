@@ -522,3 +522,28 @@ it("reads running work separately only when the history window is cut off", asyn
   await controller.load(client, filters, "retry");
   expect(running).toHaveBeenCalledTimes(1);
 });
+
+it("shows Recent while the running read is still pending and closes on a late denial", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const running = createDeferred<SessionsListResult>();
+  routeRunningReads(client, request, () => running.promise);
+  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: true }));
+  const loading = controller.load(client, filters);
+  await vi.waitFor(() => expect(controller.result?.sessions).toEqual([active]));
+  running.reject(new GatewayRequestError({ code: "FORBIDDEN", message: "Activity denied" }));
+  await loading;
+  expect(controller.result).toBeUndefined();
+  expect(controller.denied).toBe(true);
+});
+
+it("marks running rows merged from outside the history window", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:older-run", sessionId: "older-run", updatedAt: 1 };
+  routeRunningReads(client, request, [older]);
+  request.mockResolvedValueOnce(
+    sessionActivityListing([{ ...active, hasActiveRun: false }], { hasMore: true, totalCount: 2 }),
+  );
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toHaveLength(2);
+  expect([...controller.runningExtras]).toEqual([JSON.stringify(["work", older.key])]);
+});

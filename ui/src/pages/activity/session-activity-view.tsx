@@ -47,6 +47,7 @@ export type SessionActivityViewProps = {
   retrying: boolean;
   denied?: boolean;
   runningLimit?: { total: number };
+  runningExtras?: ReadonlySet<string>;
   error?: string;
   onRetry: () => void;
   onAutomationDayToggle: (dayKey: string) => void;
@@ -225,7 +226,12 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
     };
   });
   const shownCount = createMemo(() =>
-    list().days.reduce((count, day) => count + day.sessions.length, 0),
+    list().days.reduce(
+      (count, day) =>
+        count +
+        day.sessions.filter((row) => !props.runningExtras?.has(activityRowIdentity(row))).length,
+      0,
+    ),
   );
   const onlineById = createMemo(
     () =>
