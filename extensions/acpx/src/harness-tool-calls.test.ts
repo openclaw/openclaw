@@ -1,3 +1,4 @@
+import { createContractToolTerminalObserver } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { describe, expect, it, vi } from "vitest";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
 
@@ -408,11 +409,51 @@ describe("createAcpToolCallProjection", () => {
         toolCallId: "dispatch",
         toolName: "dispatch_action",
         arguments: { id: "message", args: { action: "react", emoji: "👍" } },
-        result: { content: [{ type: "text", text: "dispatch_action completed" }] },
+        result: {
+          content: [{ type: "text", text: "dispatch_action completed" }],
+          details: { tool: { id: "message" } },
+        },
         outcome: "success",
         executionStarted: true,
         nativeMutation: { mutatingAction: true, replaySafe: false },
       },
     ]);
+  });
+
+  it("keeps a failed dispatch target unresolved until that target succeeds", async () => {
+    const observer = createContractToolTerminalObserver("acp-dispatch-recovery");
+    let lastToolError: ReturnType<typeof observer>["lastToolError"];
+    const projection = createAcpToolCallProjection({
+      label: "Antigravity",
+      emit: async () => {},
+      openclawToolTitles: new Map([["openclaw_dispatch_action", "dispatch_action"]]),
+      onTerminal: (observation) => {
+        lastToolError = observer(observation).lastToolError;
+      },
+    });
+    const dispatch = (toolCallId: string, id: string, status: "completed" | "failed") =>
+      projection.observe({
+        type: "tool_call",
+        toolCallId,
+        kind: "execute",
+        title: "MCP Tool dispatch_action",
+        status,
+        text: status,
+        rawInput: { ServerName: "openclaw", ToolName: "dispatch_action", Arguments: { id } },
+        rawOutput: { content: [{ type: "text", text: status }], isError: status === "failed" },
+      });
+
+    await dispatch("d-1", "message", "failed");
+    expect(lastToolError).toMatchObject({
+      toolName: "dispatch_action",
+      dispatchedToolName: "message",
+    });
+    await dispatch("d-2", "session_status", "completed");
+    expect(lastToolError).toMatchObject({
+      toolName: "dispatch_action",
+      dispatchedToolName: "message",
+    });
+    await dispatch("d-3", "message", "completed");
+    expect(lastToolError).toBeUndefined();
   });
 });

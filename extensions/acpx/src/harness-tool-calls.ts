@@ -13,6 +13,7 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type ToolCallEvent = Extract<AcpRuntimeEvent, { type: "tool_call" }>;
 type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>[0];
+const DISPATCHER_NAMES = new Set(["dispatch_action", "tool_call"]);
 type ToolTerminalObservation = Parameters<
   NonNullable<AgentHarnessAttemptParamsV2["observeToolTerminal"]>
 >[0];
@@ -184,12 +185,19 @@ export function createAcpToolCallProjection(params: {
         ? truncateNativeToolTranscriptText(output, params.label)
         : `${call.name} ${isError ? "failed" : "completed"}`;
       await finish(call, { text, isError, unknown: false, endedAt: Date.now() });
+      const result = call.rawOutput ?? { content: [{ type: "text", text }] };
+      const dispatchedId =
+        call.unwrapped && DISPATCHER_NAMES.has(call.name) && typeof call.args.id === "string"
+          ? call.args.id
+          : undefined;
       params.onTerminal?.({
         toolCallId: call.id,
         toolName: call.name,
         arguments: call.args,
         ...(call.title ? { meta: call.title } : {}),
-        result: call.rawOutput ?? { content: [{ type: "text", text }] },
+        result: dispatchedId
+          ? { ...asOptionalRecord(result), details: { tool: { id: dispatchedId } } }
+          : result,
         outcome: isError ? "failure" : "success",
         executionStarted: true,
         nativeMutation: { mutatingAction: true, replaySafe: false },
