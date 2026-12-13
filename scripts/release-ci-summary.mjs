@@ -360,17 +360,13 @@ function downloadReleaseJsonArtifact(
 }
 
 function tryDownloadExecutionPlan(runId, repository = DEFAULT_REPO, runGh = runReleaseCiGh) {
-  return downloadReleaseJsonArtifact(
-    runId,
-    repository,
-    {
-      artifactName: `full-release-execution-plan-${runId}`,
-      entryName: "full-release-execution-plan.json",
-      directoryPrefix: "openclaw-release-execution-plan-",
-      label: "release execution plan",
-    },
-    runGh,
-  );
+  const artifact = {
+    artifactName: `full-release-execution-plan-${runId}`,
+    entryName: "full-release-execution-plan.json",
+    directoryPrefix: "openclaw-release-execution-plan-",
+    label: "release execution plan",
+  };
+  return downloadReleaseJsonArtifact(runId, repository, artifact, runGh);
 }
 
 function readEvidenceJson(route, repository, immutableReads) {

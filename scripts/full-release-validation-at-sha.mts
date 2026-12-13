@@ -601,7 +601,6 @@ export function parseArgs(argv: string[]) {
       "Explicit publication artifacts require candidate admission, rerun_group=all, and reuse_evidence=true",
     );
   }
-  // An explicitly empty source opts out without adding a lane input to the wire.
   if (args.inputs.publication_artifact_source_json === "") {
     delete args.inputs.publication_artifact_source_json;
   }
@@ -1273,9 +1272,11 @@ async function findPublicationArtifactSource(
   targetContextRef: string,
   publicationSelection: PublicationSelection,
 ) {
-  const { targetSha, toolingSha } = request;
+  const { createReleaseEvidenceClient } = await import("./release-ci-summary.mjs");
+  const client = createReleaseEvidenceClient(REPOSITORY);
+  const route = `repos/${REPOSITORY}/actions/workflows/${WORKFLOW}/runs`;
   const inventory: unknown = JSON.parse(
-    readGhApi(`repos/${REPOSITORY}/actions/workflows/${WORKFLOW}/runs`, [
+    readGhApi(route, [
       "-f",
       "event=workflow_dispatch",
       "-f",
@@ -1288,8 +1289,6 @@ async function findPublicationArtifactSource(
     isJsonRecord(inventory) && Array.isArray(inventory.workflow_runs),
     "Publication artifact source run inventory is invalid",
   );
-  const { createReleaseEvidenceClient } = await import("./release-ci-summary.mjs");
-  const client = createReleaseEvidenceClient(REPOSITORY);
   // The parent head SHA is Q, not necessarily C. Match the frozen source
   // admission instead. The hosted selector still authenticates every receipt.
   for (const parent of inventory.workflow_runs.slice(0, RUN_PAGE_SIZE)) {
@@ -1305,7 +1304,7 @@ async function findPublicationArtifactSource(
     }
     const runId = String(parent.id);
     const plan = client.loadExecutionPlan(runId, (args: string[], options?: CommandOptions) =>
-      runGh(args, { ...options, timeoutMs: GH_READ_TIMEOUT_MS }),
+      execPlainGh(args, { ...GH_READ_OPTIONS, stdio: options?.stdio }),
     );
     const source = plan?.sourceAdmission;
     // The hosted selector reads the original producer dispatches, not aliases.
@@ -1318,7 +1317,7 @@ async function findPublicationArtifactSource(
       source.runId !== runId ||
       source.repository !== REPOSITORY ||
       source.validationPurpose !== "publish" ||
-      source.candidateSha !== targetSha ||
+      source.candidateSha !== request.targetSha ||
       source.targetContextRef !== targetContextRef ||
       !isDeepStrictEqual(source.publicationSelection, publicationSelection)
     ) {
@@ -1342,7 +1341,7 @@ async function findPublicationArtifactSource(
     }
     const candidate = validateFullReleaseCandidateBinding(plan.candidate);
     // Match the same complete request as the hosted selector; Q may differ.
-    if (isDeepStrictEqual({ ...candidate.request, toolingSha }, request)) {
+    if (isDeepStrictEqual({ ...candidate.request, toolingSha: request.toolingSha }, request)) {
       return { runId, runAttempt: Number(parent.run_attempt) };
     }
   }
@@ -2464,21 +2463,15 @@ async function main() {
       workflow?.env?.FULL_RELEASE_QUALIFICATION_ADMISSION_CONTRACT === "1",
       "Candidate lacks the frozen qualification admission contract; deliberately backport it, never fall back to main",
     );
-    const explicitSource = args.inputs.publication_artifact_source_json !== undefined;
+    const explicitSource = Boolean(args.inputs.publication_artifact_source_json);
     if (
       (explicitSource || discoverPublicationArtifacts) &&
       (workflow?.env?.FULL_RELEASE_LANE_INPUTS_CONTRACT !== "1" ||
         !supportsPublicationArtifactSource(workflowSha))
     ) {
       const reason = `Tooling SHA ${workflowSha} does not support publication_artifact_source_json`;
-      requireDispatch(
-        !explicitSource,
-        reason +
-          "; remove the explicit pin or select a supporting Q. No remote refs or run were created.",
-      );
-      console.warn(
-        reason + "; skipping automatic artifact pinning and keeping ordinary evidence reuse.",
-      );
+      requireDispatch(!explicitSource, reason);
+      console.warn(reason + "; skipping automatic artifact pinning.");
       discoverPublicationArtifacts = false;
     }
   }
@@ -2501,7 +2494,6 @@ async function main() {
       );
     }
   }
-  let qualificationBaselines: ReturnType<typeof validateQualificationBaselines> | undefined;
   if (candidateOwned) {
     warnCandidateToolingLag(workflowSha);
     const baselinePolicy: unknown = JSON.parse(
@@ -2521,7 +2513,7 @@ async function main() {
         publishedVersions.every((entry) => typeof entry === "string"),
       "npm did not return the published baseline version inventory",
     );
-    qualificationBaselines =
+    const selectedBaselines =
       args.inputs.qualification_baselines_json === undefined
         ? resolveQualificationBaselines({
             candidateVersion: targetVersion,
@@ -2534,13 +2526,13 @@ async function main() {
             targetContextRef,
           });
     requireDispatch(
-      qualificationBaselines.upgradeSurvivorBaselines.every((spec: string) =>
+      selectedBaselines.upgradeSurvivorBaselines.every((spec: string) =>
         publishedVersions.includes(spec.slice("openclaw@".length)),
       ),
       "Selected qualification baselines must be published stable predecessors",
     );
     // Freeze explicit selections before admission, just like freshly resolved tuples.
-    args.inputs.qualification_baselines_json = JSON.stringify(qualificationBaselines);
+    args.inputs.qualification_baselines_json = JSON.stringify(selectedBaselines);
   }
   const candidateAuthorityActor =
     args.inputs.validation_purpose === "publish"
@@ -2570,7 +2562,7 @@ async function main() {
   });
   const branch = `${branchPrefix}${Date.now()}`;
   const remoteBranchRef = `refs/heads/${branch}`;
-  const dispatchInputs = {
+  const dispatchInputs: Record<string, string> = {
     ref: targetSha,
     expected_sha: targetSha,
     ...(trustedWorkflowHarness.contract === RELEASE_ISOLATION_TOOLING_CONTRACT
@@ -2590,12 +2582,11 @@ async function main() {
     ...args.inputs,
   };
   let selection = resolveDispatchSelection(workflowSha, dispatchInputs);
-  if (
-    discoverPublicationArtifacts &&
-    publicationIntent.publicationSelection &&
-    qualificationBaselines
-  ) {
+  const frozenBaselines = args.inputs.qualification_baselines_json;
+  if (discoverPublicationArtifacts && publicationIntent.publicationSelection && frozenBaselines) {
     try {
+      const baselines: ReturnType<typeof validateQualificationBaselines> =
+        JSON.parse(frozenBaselines);
       const source = await findPublicationArtifactSource(
         buildFullReleaseCandidateRequest({
           repository: REPOSITORY,
@@ -2603,8 +2594,8 @@ async function main() {
           toolingSha: workflowSha,
           releaseProfile: selection.inputs.release_profile,
           releaseSoak: selection.effectiveSoak,
-          upgradeSurvivorBaseline: qualificationBaselines.upgradeBaseline,
-          upgradeSurvivorBaselines: qualificationBaselines.upgradeSurvivorBaselines.join(" "),
+          upgradeSurvivorBaseline: baselines.upgradeBaseline,
+          upgradeSurvivorBaselines: baselines.upgradeSurvivorBaselines.join(" "),
           upgradeSurvivorScenarios: selection.effectiveSoak ? "reported-issues" : "",
           allowFrozenTargetScenarioOmissions: false,
           allowUnreleasedChangelog: selection.inputs.allow_unreleased_changelog === true,
@@ -2620,7 +2611,7 @@ async function main() {
           ...dispatchInputs,
           publication_artifact_source_json: pinned,
         });
-        args.inputs.publication_artifact_source_json = pinned;
+        dispatchInputs.publication_artifact_source_json = pinned;
         console.log(
           `Pinned publication artifacts: https://github.com/${REPOSITORY}/actions/runs/${source.runId} (attempt ${source.runAttempt})`,
         );
@@ -2717,7 +2708,7 @@ async function main() {
     candidateOwned &&
     publicationIntent.validationPurpose === "publish" &&
     selection.inputs.rerun_group === "all" &&
-    !args.inputs.publication_artifact_source_json
+    !dispatchInputs.publication_artifact_source_json
   ) {
     console.warn(
       "Pinned recovery unavailable: no publication_artifact_source_json selected. Ordinary reuse_evidence alone does not retain publication bytes for --prepare-recovery.",
