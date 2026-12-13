@@ -123,7 +123,7 @@ function resolveProviderOperationClocks() {
 export type ProviderOperationTimeoutMs = number | (() => number);
 
 type GuardedProviderRequestParams = {
-  providerHeaderNames?: readonly string[];
+  resolveProviderHeaderNames?: (headers: Headers) => string[];
   beforeRequest?: () => void;
   pinDns?: boolean;
   allowPrivateNetwork?: boolean;
@@ -396,7 +396,7 @@ function sanitizeAuditContext(auditContext: string | undefined): string | undefi
 }
 
 type ResolvedProviderHttpRequestConfig = {
-  providerHeaderNames?: readonly string[];
+  resolveProviderHeaderNames?: (headers: Headers) => string[];
   baseUrl: string;
   allowPrivateNetwork: boolean;
   headers: Headers;
@@ -467,7 +467,12 @@ export function resolveProviderHttpRequestConfigWithOriginTrust(params: {
 
   return {
     baseUrl: requestConfig.baseUrl,
-    ...(providerHeaders ? { providerHeaderNames: Object.keys(providerHeaders) } : {}),
+    ...(providerHeaders
+      ? {
+          resolveProviderHeaderNames: (sent: Headers) =>
+            Object.keys(providerHeaders).filter((name) => sent.get(name) === providerHeaders[name]),
+        }
+      : {}),
     allowPrivateNetwork: requestConfig.allowPrivateNetwork,
     headers,
     dispatcherPolicy: buildProviderRequestDispatcherPolicy(requestConfig),
@@ -513,7 +518,7 @@ export async function fetchWithTimeoutGuarded(
     url,
     ...(options?.providerHeaderNames?.length
       ? {
-          headerOrigin: URL.parse(url)?.origin,
+          originBoundHeaderNames: options.providerHeaderNames,
           capture: { sensitiveRequestHeaderNames: options.providerHeaderNames },
         }
       : {}),
@@ -537,7 +542,7 @@ function resolveGuardedRequestOptions(
   params: GuardedProviderRequestParams,
   headers: Headers,
 ): GuardedProviderRequestOptions | undefined {
-  const providerHeaderNames = params.providerHeaderNames?.filter((name) => headers.has(name));
+  const providerHeaderNames = params.resolveProviderHeaderNames?.(headers);
   const ssrfPolicy = params.allowPrivateNetwork
     ? { ...params.ssrfPolicy, allowPrivateNetwork: true }
     : params.ssrfPolicy;

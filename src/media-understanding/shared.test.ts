@@ -439,7 +439,7 @@ describe("fetchWithTimeoutGuarded", () => {
     expect(call.auditContext).not.toContain(String.fromCharCode(0xd83d));
   });
 
-  it.each(["transcription", "empty", "removed", "configured"])(
+  it.each(["transcription", "empty", "removed", "replaced", "configured", "mixed"])(
     "limits configured headers on redirects and in debug capture (%s)",
     async (mode) => {
       const { fetchWithSsrFGuard } = await vi.importActual<
@@ -450,32 +450,42 @@ describe("fetchWithTimeoutGuarded", () => {
         .fn<typeof fetch>()
         .mockResolvedValueOnce(Response.redirect("https://cdn.example/out", 303))
         .mockResolvedValueOnce(new Response());
-      const scoped = mode === "configured";
       const providerHeaders: Record<string, string> = {};
-      if (scoped) {
-        providerHeaders["User-Agent"] = "tenant-relay";
-      } else if (mode === "removed") {
+      if (mode === "configured") {
+        providerHeaders["User-Agent"] = "relay-client";
+      } else if (mode === "mixed") {
+        providerHeaders["Accept-Language"] = "en";
+      } else if (mode === "removed" || mode === "replaced") {
         providerHeaders["Content-Type"] = "text/plain";
       }
       const config = resolveProviderHttpRequestConfig({
         defaultBaseUrl: "https://provider.example",
         providerHeaders,
-        request: scoped ? undefined : { headers: { "User-Agent": "tenant-relay" } },
+        request: mode === "configured" ? undefined : { headers: { "User-Agent": "relay-client" } },
       });
-      config.headers.delete("Content-Type");
+      if (mode === "replaced") {
+        config.headers.set("Content-Type", "application/json");
+      } else {
+        config.headers.delete("Content-Type");
+      }
       const params = { ...config, url: config.baseUrl, fetchFn };
       const result =
         mode === "transcription"
           ? await postTranscriptionRequest({ ...params, body: "audio" })
           : await postJsonRequest({ ...params, body: {} });
       await result.release();
+      const sent = new Headers(fetchFn.mock.calls[0]?.[1]?.headers);
+      const redirected = new Headers(fetchFn.mock.calls[1]?.[1]?.headers);
+      expect(sent.get("user-agent")).toBe("relay-client");
+      expect(redirected.get("user-agent")).toBe(mode === "configured" ? null : "relay-client");
+      if (mode === "mixed") {
+        expect(sent.get("accept-language")).toBe("en");
+        expect(redirected.has("accept-language")).toBe(false);
+      }
+      const sensitive = mode === "configured" || mode === "mixed";
       expect(getFirstGuardedFetchCall().capture).toEqual(
-        scoped ? { sensitiveRequestHeaderNames: ["User-Agent"] } : undefined,
+        sensitive ? { sensitiveRequestHeaderNames: Object.keys(providerHeaders) } : undefined,
       );
-      const agent = (n: number) =>
-        new Headers(fetchFn.mock.calls[n]?.[1]?.headers).get("user-agent");
-      expect(agent(0)).toBe("tenant-relay");
-      expect(agent(1)).toBe(scoped ? null : "tenant-relay");
     },
   );
 

@@ -61,7 +61,7 @@ export type GuardedFetchOptions = {
   beforeRequest?: () => void | undefined;
   onResponse?: (status: number) => void;
   init?: RequestInit;
-  headerOrigin?: string;
+  originBoundHeaderNames?: readonly string[];
   capture?:
     | false
     | {
@@ -249,11 +249,18 @@ async function prepareGuardedFetchCapture(params: GuardedFetchOptions, fetchImpl
   };
 }
 
-function retainSafeHeadersForCrossOriginRedirect(init?: RequestInit): RequestInit | undefined {
-  if (!init?.headers) {
+function retainSafeHeadersForCrossOriginRedirect(
+  init?: RequestInit,
+  originBoundHeaderNames?: readonly string[],
+): RequestInit | undefined {
+  const headers = retainSafeRedirectHeaders(init?.headers);
+  if (!headers) {
     return init;
   }
-  return { ...init, headers: retainSafeRedirectHeaders(init.headers) };
+  for (const name of originBoundHeaderNames ?? []) {
+    delete headers[name.toLowerCase()];
+  }
+  return { ...init, headers };
 }
 
 function resolveRetainedAuthorizationForRedirect(params: {
@@ -413,13 +420,6 @@ async function fetchWithSsrFGuardInternal(
       throw new Error("URL must use https");
     }
 
-    if (
-      params.headerOrigin !== undefined &&
-      parsedUrl.origin !== params.headerOrigin &&
-      currentInit?.headers
-    ) {
-      currentInit.headers = undefined;
-    }
     let dispatcher: Dispatcher | null = null;
     let dispatcherLease: PinnedDispatcherLease | undefined;
     let response: Response | undefined;
@@ -704,7 +704,10 @@ async function fetchWithSsrFGuardInternal(
           allowUnsafeReplay: params.allowCrossOriginUnsafeRedirectReplay === true,
         });
         if (crossOrigin) {
-          currentInit = retainSafeHeadersForCrossOriginRedirect(currentInit);
+          currentInit = retainSafeHeadersForCrossOriginRedirect(
+            currentInit,
+            params.originBoundHeaderNames,
+          );
           currentInit = restoreRedirectAuthorization({
             init: currentInit,
             authorization: retainedAuthorization,

@@ -110,7 +110,6 @@ describe("pixverse video generation provider", () => {
       seed: 42,
       generate_audio_switch: true,
     });
-    expect(created).toMatchObject({ providerHeaderNames: ["X-Tenant"] });
     expect(created.headers?.get("X-Tenant")).toBe("studio");
     expect(pollHeaders(0)?.get("X-Tenant")).toBe("studio");
     expect(created.headers?.get("API-KEY")).toBe("provider-key");
