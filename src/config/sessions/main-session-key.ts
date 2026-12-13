@@ -1,7 +1,6 @@
 import { buildAgentMainSessionKey } from "../../routing/session-key.js";
 import type { SessionScope } from "./types.js";
 
-/** Resolves the configured main session identity for one agent and session scope. */
 export function resolveCanonicalMainSessionKey(params: {
   agentId: string;
   mainKey?: string | undefined;
@@ -10,7 +9,6 @@ export function resolveCanonicalMainSessionKey(params: {
   return params.sessionScope === "global" ? "global" : buildAgentMainSessionKey(params);
 }
 
-/** Preserve canonical-first lookup order while checking requested and legacy main aliases. */
 export function collectCanonicalSessionLookupKeys(params: {
   agentId: string;
   canonicalKey: string;

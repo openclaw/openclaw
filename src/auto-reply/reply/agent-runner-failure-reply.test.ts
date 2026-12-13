@@ -316,7 +316,6 @@ const missingFallback: FallbackAttempt = {
   reason: "model_not_found",
   error: "ClawRouter catalog does not offer anthropic/claude-opus-5-5 to this key",
 };
-// Rate-limit and auth ordering can run the requested route after its fallbacks.
 const fallbackSummary = (requested: FallbackAttempt, order: "requested-first" | "reordered") => {
   const route = (attempt: FallbackAttempt, routeOrigin: ModelFallbackRouteOrigin) => ({
     provider: attempt.provider,
@@ -339,7 +338,6 @@ const fallbackSummary = (requested: FallbackAttempt, order: "requested-first" | 
       lastError: new FailoverError(last.error, {
         ...last,
         reason: last.reason ?? "unknown",
-        // The fallback leg's own public copy must not label the requested route's failure.
         userMessage: last === missingFallback ? "⚠️ fallback-authored copy" : undefined,
       }),
       label: "models",
@@ -483,7 +481,6 @@ it.each(["billing route requested", "provider-authored route requested"] as cons
     }
 
     expect(knownReply(err)?.text).toContain("billing");
-    // The chat error handler resolves the same facts and passes them in.
     const message = err instanceof Error ? err.message : String(err);
     const failoverFacts = resolveReplyFailoverFacts(err, message);
     const failureSummary = resolveReplyFailureSummary({

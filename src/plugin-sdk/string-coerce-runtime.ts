@@ -1,5 +1,3 @@
-// Browser-safe primitive coercion, normalization, and UTF-16 helpers for plugins.
-
 export {
   hasNonEmptyString,
   localeLowercasePreservingWhitespace,

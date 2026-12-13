@@ -16,7 +16,6 @@ import { applyChannelAccountState, resolveChannelAccountState } from "./status/a
 
 export { resolveChannelAccountEnabled } from "./account-configuration.js";
 
-/** Projects an admitted lifetime without resolving its potentially stale account configuration. */
 export function buildChannelAccountSnapshotFromRuntime(
   runtime: ChannelAccountSnapshot,
 ): ChannelAccountSnapshot {
@@ -30,7 +29,6 @@ export function buildChannelAccountSnapshotFromRuntime(
   };
 }
 
-/** Projects diagnostic inspection metadata without treating it as a runtime account. */
 export function buildChannelAccountSnapshotFromInspection(params: {
   account: unknown;
   accountId: string;
@@ -45,7 +43,6 @@ export function buildChannelAccountSnapshotFromInspection(params: {
     lastInboundAt: params.runtime?.lastInboundAt ?? null,
     lastOutboundAt: params.runtime?.lastOutboundAt ?? null,
     ...projectSafeChannelAccountSnapshotFields(params.account),
-    // Runtime already contains public status fields; only raw inspection needs the allowlist.
     ...params.runtime,
     ...(params.probe !== undefined ? { probe: params.probe } : {}),
     accountId: normalizeOptionalString(inspected?.accountId) ?? params.accountId,
@@ -53,8 +50,6 @@ export function buildChannelAccountSnapshotFromInspection(params: {
     configured,
   };
   if (configured === undefined) {
-    // A partial inspector cannot establish operational configuration. Preserve recorded
-    // runtime facts without converting missing metadata into a configured/unconfigured claim.
     snapshot.stateReason = enabled ? "configuration status unavailable" : "disabled";
     if (!enabled) {
       snapshot.running = false;

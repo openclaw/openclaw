@@ -1,4 +1,3 @@
-/** Tests configured ACP binding lifecycle behavior. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import type { AcpSessionResolution } from "./control-plane/manager.types.js";

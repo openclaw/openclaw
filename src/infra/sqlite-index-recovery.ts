@@ -28,7 +28,6 @@ import {
   prepareSqliteReadOnlyLocationSync,
 } from "./sqlite-snapshot-source.js";
 
-/** Preserve original pages through the snapshot owner before a Doctor repair writes. */
 export async function backupDoctorSqliteRepair(
   pathname: string,
   repair:
@@ -41,7 +40,6 @@ export async function backupDoctorSqliteRepair(
     | "cold-navigation"
     | "transcript-directives",
 ): Promise<string> {
-  // Closing a source descriptor here would release this process's SQLite locks on POSIX.
   const signal = resolveSqliteInspectionSignal();
   const prepared = await prepareSqliteReadOnlyLocation(pathname, {
     preserveSourceArtifacts: true,
@@ -89,8 +87,6 @@ export async function backupDoctorSqliteRepair(
   });
 }
 
-// The published Doctor repair SDK and native startup's shared-state write fence are synchronous.
-// Keep their driver here; CLI repair owners use the awaited backup above.
 function backupDoctorSqliteRepairSync(pathname: string): string {
   const prepared = prepareSqliteReadOnlyLocationSync(pathname);
   try {
@@ -153,7 +149,6 @@ function indexRepairFailure(
   );
 }
 
-/** Synchronous SDK/native startup repair retains its existing transaction and backup contract. */
 export function repairDoctorSqliteIndexCorruption(
   database: DatabaseSync,
   pathname: string,
@@ -178,7 +173,6 @@ export function repairDoctorSqliteIndexCorruption(
   return describeIndexRepair(indexes, backupPath, options);
 }
 
-/** Prepare without source writes; the original maintenance owner must fence the returned repair. */
 export async function prepareDoctorSqliteIndexCorruption(
   database: DatabaseSync,
   pathname: string,
@@ -212,7 +206,6 @@ export async function prepareDoctorSqliteIndexCorruption(
   }
 }
 
-/** Direct Doctor callers already hold their maintenance fence through this whole operation. */
 export async function repairDoctorSqliteIndexCorruptionAsync(
   database: DatabaseSync,
   pathname: string,

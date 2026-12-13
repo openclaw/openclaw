@@ -151,7 +151,6 @@ it.each([
           );
         });
         let repaired = false;
-        // Package acquisition is synthetic; Doctor, leases and SQLite publication stay real.
         vi.spyOn(update, "updateNpmInstalledPlugins").mockImplementation(async (params) => {
           repaired = true;
           const config = structuredClone(params.config);

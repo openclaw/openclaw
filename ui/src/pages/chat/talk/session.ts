@@ -109,8 +109,6 @@ export class RealtimeTalkSession {
     let ownerTransferred = false;
     let input: RealtimeTalkInputOwner | undefined;
     try {
-      // Each start owns a new call. Provider allocation can retire an earlier
-      // transport, so a failed start cannot restore that transport locally.
       void this.retireTransport();
       const lifecycleGeneration = this.lifecycleGeneration;
       this.chimes?.end(false);
@@ -184,8 +182,6 @@ export class RealtimeTalkSession {
       this.canPlayWake = () => input?.hasEchoCancellation() === true;
       this.pendingStartup = input;
       try {
-        // Browser permission can wait indefinitely; do not spend a provider's
-        // short activation window until the candidate owns its microphone.
         await input.open(this.localOptions.inputDeviceId);
       } catch (error) {
         if (this.closed || lifecycleGeneration !== this.lifecycleGeneration) {
@@ -197,8 +193,6 @@ export class RealtimeTalkSession {
         return;
       }
       input.requireStream();
-      // Declaring voice-transcript arms the server-side spoken-confirmation gate;
-      // this client reports every finalized utterance, so the gate is completable.
       const capabilities: Array<"camera-frame" | "voice-transcript" | "voice-selection"> = [
         "voice-transcript",
         "voice-selection",
@@ -211,8 +205,6 @@ export class RealtimeTalkSession {
         lifecycleGeneration,
       );
       const { transport } = session;
-      // Managed-room stays unsupported here and carries no voice bookkeeping;
-      // reject it before the voice-session requirement produces a misleading error.
       if (transport === "managed-room") {
         throw new Error("Managed-room realtime Talk sessions are not available in this UI yet");
       }
@@ -228,8 +220,6 @@ export class RealtimeTalkSession {
         return;
       }
       if (transport !== "gateway-relay") {
-        // SDP setup can already deliver provider items. The logical allocation
-        // owns their queue before its still-provisional transport becomes ready.
         this.voiceSessionId = voiceSessionId;
         this.transportGeneration = lifecycleGeneration;
         this.clientVoiceSessionOwner = owner;
@@ -245,7 +235,6 @@ export class RealtimeTalkSession {
         void nextTransport?.stop({ emitClosed: false });
         if (transport === "gateway-relay") {
           if (nextTransport) {
-            // The relay transport owns server close once constructed.
             owner.release();
           } else {
             this.closeUnadoptedVoiceSession(voiceSessionId, transport, owner);
@@ -304,7 +293,6 @@ export class RealtimeTalkSession {
       }
       ownerTransferred = true;
       try {
-        // Publish before releasing bounded events buffered during startup.
         nextTransport.activate?.();
       } catch (error) {
         if (this.transport === nextTransport) {
@@ -471,8 +459,6 @@ export class RealtimeTalkSession {
     transport: string,
     owner: ClientVoiceSessionOwner,
   ): void {
-    // A stopped or superseded create still owns the allocation returned to it.
-    // Close at the provider boundary without installing a stale transport.
     if (transport === "gateway-relay") {
       void this.client
         .request(
@@ -554,8 +540,6 @@ export class RealtimeTalkSession {
           return;
         }
         try {
-          // A transport's terminal event owns cleanup, even while its error stays
-          // visible. Retired transports cannot close a newer call.
           if (event.type === "session.closed") {
             void this.retireTransport();
           }
@@ -570,8 +554,6 @@ export class RealtimeTalkSession {
         }
       },
       onTranscript: (entry) => {
-        // Persist before notifying: a consumer callback that stops or throws must
-        // not be able to drop an already-finalized utterance from the write tail.
         const published = applyTranscript(() => transcripts.publish(entry));
         if (published) {
           this.callbacks.onTranscript?.(published);
@@ -585,8 +567,6 @@ export class RealtimeTalkSession {
       return;
     }
     void this.retireTransport();
-    // Retire the overflowing transport before accepted-write and close failures
-    // settle so the first terminal persistence error keeps precedence.
     this.transportGeneration += 1;
     console.warn(detail);
     this.callbacks.onStatus?.("error", detail);
@@ -647,8 +627,6 @@ export class RealtimeTalkSession {
         return;
       }
       console.warn("Realtime Talk voice session close failed", error);
-      // Suppress if a newer transport has started: closing the old call is its own
-      // teardown and must not push the active replacement call into an error state.
       if (this.transportGeneration === detached.generation) {
         this.callbacks.onStatus?.("error", "Realtime Talk voice session close failed");
       }

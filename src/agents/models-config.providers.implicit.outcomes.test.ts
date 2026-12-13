@@ -33,7 +33,7 @@ const plugin = (
 ): ProviderPlugin => ({ id, label: id, auth: [], ...fields, catalog: { order, run } });
 const discovery = () => ({ config: {}, authStore: { version: 1 as const, profiles: {} } });
 
-it("scopes a custom provider rejection to the catalog and uses its prepared request", async () => {
+it("keeps a custom catalog rejection separate from a same-named plugin's refresh", async () => {
   await withOpenClawTestState({ label: "custom-catalog" }, async (state) => {
     const custom = {
       baseUrl: "http://127.0.0.1:8080/v1",
@@ -57,9 +57,21 @@ it("scopes a custom provider rejection to the catalog and uses its prepared requ
     const resolved = { ...custom, headers: { "x-fixture": "prepared" } };
     const declared = { Custom: alias, custom, Other: catalog("Other") };
     const run = vi.fn<Catalog["run"]>().mockResolvedValue(null);
-    fixture.providers = [plugin("other", "simple", run)];
+    fixture.providers = [plugin("cloud", "simple", run, { pluginId: "custom" })];
     const providers = await resolveImplicitProviders({
       ...discovery(),
+      config: { models: { providers: declared } },
+      pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: "custom",
+            providers: ["cloud", "other"],
+            providerEndpoints: [
+              { endpointClass: "openai-public", hosts: ["catalog.example.invalid"] },
+            ],
+          },
+        ],
+      }),
       agentDir: state.agentDir(),
       env: state.env,
       explicitProviders: declared,
@@ -67,7 +79,8 @@ it("scopes a custom provider rejection to the catalog and uses its prepared requ
       providerDiscoveryProviderIds: ["custom", "other"],
       onProviderCatalogOutcome: (outcome) => outcomes.push(outcome),
     });
-    expect(run.mock.calls[0]?.[0].config.models?.providers).toEqual(declared);
+    expect.soft(run.mock.calls[0]?.[0].providerIds).toEqual(["other"]);
+    expect.soft(run.mock.calls[0]?.[0].config.models?.providers).toEqual(declared);
     expect(outcomes).toEqual([
       { provider: "custom", status: "auth-rejected", rejectionScope: "catalog" },
     ]);

@@ -33,7 +33,6 @@ function metricSamples(
 
 type Volume = { path: string; totalBytes?: number; availableBytes?: number };
 
-/** Volumes with the least free space first; the root reading stands in when none are listed. */
 function sortedVolumes(stats: HostMeasurements): Volume[] {
   return (
     stats.disks ?? [
@@ -85,7 +84,6 @@ export function SystemMeasurements(props: {
   controller: Systems;
   summary?: boolean;
   onDetails?: () => void;
-  /** Summary only: the strip shows as one line of headline values. */
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
 }) {
@@ -106,7 +104,6 @@ export function SystemMeasurements(props: {
   const history = () =>
     retained().length ? retained() : [{ at: observedAt() ?? 0, stats: stats()! }];
   const volumes = createMemo(() => (stats() ? sortedVolumes(stats()!) : []));
-  // Keyboard focus follows the strip between its chevron and the collapsed line.
   let stripButton: HTMLButtonElement | undefined;
   const setStripButton = (el: HTMLButtonElement) => {
     stripButton = el;

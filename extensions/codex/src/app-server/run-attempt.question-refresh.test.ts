@@ -35,7 +35,6 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
 setupRunAttemptTestHooks();
 
 beforeEach(() => {
-  // Keep both deadline clocks paused during cold asynchronous fixture setup.
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
 });
 
@@ -77,7 +76,6 @@ it.each([
     });
     params.onBlockReply = vi.fn();
     const onRunProgress = vi.fn<NonNullable<typeof params.onRunProgress>>((event) => {
-      // Host progress fires after the active turn's input bridge is installed.
       if (event.reason === "turn:start") {
         turnStarted.resolve();
       }
@@ -110,7 +108,6 @@ it.each([
       },
     });
 
-    // Flush the delivery task without advancing the run deadline during cold async setup.
     await vi.waitFor(() => expect(params.onBlockReply).toHaveBeenCalledTimes(1), {
       ...fastWait,
       interval: 0,
@@ -156,7 +153,6 @@ it.each([
     expect(onQuestionAccepted).toHaveBeenCalledWith(true);
     expect(request.mock.calls.filter(([method]) => method === "turn/steer")).toHaveLength(1);
 
-    // Native request_user_input is exclusive: finish its answer before the next tool call.
     await handleServerRequest({
       id: "reload-after-question",
       method: "item/tool/call",

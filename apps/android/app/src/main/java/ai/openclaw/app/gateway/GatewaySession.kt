@@ -306,6 +306,8 @@ internal data class GatewayCanvasHostRoute(
   val tls: GatewayTlsParams?,
 )
 
+private const val STABLE_GATEWAY_CONNECTION_MS = 10_000L
+
 /** Preserve the first six retry slots; prolonged outages converge to a finite 30–60s timer band. */
 internal fun gatewayReconnectDelayMs(attempt: Int): Long {
   val ceilingMs = if (attempt <= 6) 8_000L else 60_000L
@@ -2390,16 +2392,19 @@ class GatewaySession(
             onDisconnected(if (target.attempt == 0) "Connecting…" else "Reconnecting…")
           }
         }
-        connectOnce(target, loopJob)
-        target.attempt = 0
+        if (connectOnce(target, loopJob) >= STABLE_GATEWAY_CONNECTION_MS) {
+          target.attempt = 0
+          continue
+        }
       } catch (err: Throwable) {
         loopJob.ensureActive()
         if (err is CancellationException) throw err
-        target.attempt = (target.attempt + 1).coerceAtMost(10)
-        if (desired !== target || target.reconnectPausedForAuthFailure) continue
-        if (awaitGatewayReconnectSignal(reconnectSignal, gatewayReconnectDelayMs(target.attempt))) {
-          target.attempt = 0
-        }
+      }
+      // Short-lived sockets and failed handshakes share one interruptible retry ladder.
+      if (desired !== target || target.reconnectPausedForAuthFailure) continue
+      target.attempt = (target.attempt + 1).coerceAtMost(10)
+      if (awaitGatewayReconnectSignal(reconnectSignal, gatewayReconnectDelayMs(target.attempt))) {
+        target.attempt = 0
       }
     }
   }
@@ -2412,15 +2417,16 @@ class GatewaySession(
     try {
       val conn = Connection(target).also { ownedConnection = it }
       synchronized(lifecycleLock) {
-        if (desired !== target) return@withContext
+        if (desired !== target) return@withContext 0L
         target.cleanupDeadline?.cancel()
         target.cleanupDeadline = null
         currentConnection = conn
       }
       val connected = conn.connect()
+      val connectedAtMs = SystemClock.elapsedRealtime()
       synchronized(notificationLock) {
         synchronized(lifecycleLock) {
-          if (currentConnection !== conn || desired !== target || job?.isActive != true || !conn.markReady(connected.hello)) return@withContext
+          if (currentConnection !== conn || desired !== target || job?.isActive != true || !conn.markReady(connected.hello)) return@withContext 0L
           // Ready metadata precedes callbacks; retries requested by a callback remain queued.
           pluginSurfaceUrls = connected.pluginSurfaceUrls
           sessionRouting = connected.sessionRouting
@@ -2433,6 +2439,7 @@ class GatewaySession(
         }
       }
       conn.awaitClose()
+      SystemClock.elapsedRealtime() - connectedAtMs
     } catch (err: CancellationException) {
       throw err
     } catch (err: Throwable) {

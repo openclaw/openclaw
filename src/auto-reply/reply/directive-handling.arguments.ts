@@ -1,4 +1,3 @@
-/** Validates argument boundaries for command-owned session directives. */
 import type { ReplyPayload } from "../types.js";
 import type { InlineDirectives } from "./directive-handling.parse.js";
 
@@ -16,7 +15,6 @@ export function resolveInvalidExecDirectiveMessage(
           : undefined;
 }
 
-/** Rejects prose left over after canonical command-specific validation succeeds. */
 export function maybeHandleUnexpectedDirectiveArguments(
   directives: InlineDirectives,
 ): ReplyPayload | undefined {
@@ -26,7 +24,6 @@ export function maybeHandleUnexpectedDirectiveArguments(
     return undefined;
   }
 
-  // One token is enough to explain the rejected boundary without echoing an unbounded prompt.
   const unexpectedArgument =
     unconsumedArguments.trimStart().split(/\s+/, 1)[0] ?? unconsumedArguments;
   return {

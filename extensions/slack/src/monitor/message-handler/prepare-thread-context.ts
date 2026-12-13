@@ -2,6 +2,7 @@ import { formatInboundEnvelope } from "openclaw/plugin-sdk/channel-inbound";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { formatChannelMediaLimitExceeded } from "openclaw/plugin-sdk/media-store";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   filterSupplementalContextItems,
@@ -113,8 +114,6 @@ export async function resolveSlackThreadContextData(params: {
   const threadHistoryMedia: SlackMediaResult[] = [];
   let threadLabel: string | undefined;
   let threadStarterMedia: SlackMediaResult[] | null = null;
-  // Gateway startup supplies the full channel runtime, but the public surface
-  // intentionally keeps non-context helpers untyped for external plugins.
   const threadSessionFreshness =
     params.isThreadReply && params.threadTs
       ? await (
@@ -142,8 +141,6 @@ export async function resolveSlackThreadContextData(params: {
   const isMissingThreadSession = threadSessionFreshness
     ? threadSessionFreshness.state === "missing"
     : threadSessionPreviousTimestamp === undefined;
-  // A zero updatedAt is an explicit reset tombstone, not an outbound-created row.
-  // Rehydrating it would resurrect history that the reset intentionally discarded.
   const isOutboundOnlyThreadSession =
     threadSessionFreshness !== undefined &&
     threadSessionFreshness.state !== "missing" &&
@@ -203,8 +200,6 @@ export async function resolveSlackThreadContextData(params: {
     threadStarterBody = starter.text;
     const snippet = formatSlackThreadLabelSnippet(starter.text);
     threadLabel = `Slack thread ${params.roomLabel}${snippet ? `: ${snippet}` : ""}`;
-    // Root media seeds a new thread session once. Rehydrating it later makes
-    // old files look like current-turn uploads and repeats media processing.
     if (
       shouldSeedInitialThreadContext &&
       !params.effectiveDirectMedia &&
@@ -217,7 +212,8 @@ export async function resolveSlackThreadContextData(params: {
         attachments: starter.attachments,
         client: params.eventScope?.client ?? params.ctx.app.client,
         token: params.ctx.botToken,
-        maxBytes: params.ctx.mediaMaxBytes,
+        maxBytes: params.ctx.mediaLimit.maxBytes,
+        overLimitReason: formatChannelMediaLimitExceeded(params.ctx.mediaLimit),
         assertCurrent: params.assertHistoryCurrent,
         abortSignal: params.abortSignal,
       });
@@ -228,7 +224,6 @@ export async function resolveSlackThreadContextData(params: {
           body: threadStarterBody,
           files: attachmentContent.files,
           unavailableMediaCount: attachmentContent.unavailableMediaCount,
-          // Prompt serialization truncates long starter bodies from the tail.
           prependUnavailable: true,
         });
       }
@@ -257,7 +252,6 @@ export async function resolveSlackThreadContextData(params: {
     params.historyLimit ?? Number.POSITIVE_INFINITY,
   );
 
-  // A room reply keeps its bot-authored root even when either limit disables history reads.
   const includeRoomBotRoot = params.historyLimit !== undefined && includeBotStarterAsRootContext;
   if (shouldLoadInitialThreadHistory && (threadInitialHistoryLimit > 0 || includeRoomBotRoot)) {
     const currentBotRootTs = starter?.ts ?? params.threadTs;
@@ -310,8 +304,6 @@ export async function resolveSlackThreadContextData(params: {
         : threadHistory;
 
     if (threadHistoryWithRoot.length > 0) {
-      // MPIM roots stay on the flat group session. Outbound delivery may create
-      // the reply-thread session before its first inbound turn, so recover its replies.
       const retainCurrentBotHistory =
         params.isGroupDm && (isMissingThreadSession || isOutboundOnlyThreadSession);
       const threadHistoryWithoutCurrentBot = threadHistoryWithRoot.filter(

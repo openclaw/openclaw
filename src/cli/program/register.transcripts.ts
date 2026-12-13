@@ -92,7 +92,6 @@ export function registerTranscriptsCli(program: Command): void {
         storedSummary.markdown === undefined
           ? undefined
           : normalizeExportText(storedSummary.markdown);
-      // `show` is an explicit export boundary: keep the shipped summary path current.
       await store.materializeSessionArtifacts(entry.session, "summary");
       if (options.json) {
         writeJson({

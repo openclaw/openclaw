@@ -94,7 +94,6 @@ export function mount(
     notify: () => {},
     eventListeners: listeners,
     emit: ((event) => {
-      // The Gateway snapshots its event subscribers before delivery.
       const delivery = [...listeners];
       for (const listener of delivery) {
         listener(event);

@@ -1,4 +1,3 @@
-// Onboard hooks tests cover the default internal-hook config mutation behavior.
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { enableDefaultOnboardingInternalHooks } from "./onboard-hooks.js";

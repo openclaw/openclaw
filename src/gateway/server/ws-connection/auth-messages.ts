@@ -1,4 +1,3 @@
-// WebSocket auth messages format client-specific handshake failures without exposing secret material.
 import {
   ConnectErrorDetailCodes,
   resolveAuthConnectErrorDetailCode,
@@ -16,7 +15,6 @@ export type AuthProvidedKind = "token" | "bootstrap-token" | "device-token" | "p
 const SETUP_CODE_REJECTED_MESSAGE =
   "unauthorized: setup code invalid, expired, revoked, or already used (create a new code; review `openclaw devices list`)";
 
-/** Device-less peers get a check name; only the operator log names a configured header. */
 export function trustedProxyRejectionReasons(
   reason: string | undefined,
   requiredHeaders?: readonly string[],
@@ -48,7 +46,6 @@ export function trustedProxyRejectionReasons(
   }
 }
 
-/** Formats a client-specific auth failure message without exposing secret values. */
 export function formatGatewayAuthFailureMessage(params: {
   authMode: ResolvedGatewayAuth["mode"];
   authProvided: AuthProvidedKind;
@@ -66,8 +63,6 @@ export function formatGatewayAuthFailureMessage(params: {
   const uiHint = "open the OpenClaw URL and paste the token in OpenClaw settings";
   const missingUiTokenHint =
     "run openclaw dashboard on the Gateway host for a one-time sign-in link";
-  // Local CLI clients share this gateway's config and have no gateway.remote
-  // block; pointing them at gateway.remote.* would be a dead end.
   const tokenHint = isCli
     ? isLocalClient
       ? "use this gateway's gateway.auth.token or pair the device"

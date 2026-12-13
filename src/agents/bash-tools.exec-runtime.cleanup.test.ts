@@ -279,7 +279,6 @@ it.each([
         expect(outcome.aggregated).toContain(cleanupError.message);
       }
       if (request) {
-        // The command registered after capture; output eviction cannot erase its cleanup verdict.
         deleteSession(guest.session.id);
         expect(getFinishedSession(guest.session.id)).toBeUndefined();
         if (cleanupFails) {
@@ -384,8 +383,6 @@ const descendantCleanupFailure = "service child cleanup did not complete before 
 
 const unconfirmedCleanupNote = expect.stringContaining("OpenClaw could not confirm");
 
-// A stopped tree can outlive the cleanup deadline (e.g. a process outside it holds its output).
-// The host join may fail with the same expiry, succeed (only the output stayed open), or be absent.
 it.each(["rejects", "succeeds", "absent"] as const)(
   "keeps the timeout as the result when cleanup then expires (extinction join %s)",
   async (extinctionJoin) => {
@@ -438,7 +435,6 @@ it.each(["rejects", "succeeds", "absent"] as const)(
 );
 
 it.each([
-  // A foreground result reports the note as a warning; the output stays the command's own.
   { exitCode: 0, status: "completed", backgrounded: false, aggregated: "@1" },
   {
     exitCode: 3,
@@ -446,7 +442,6 @@ it.each([
     backgrounded: false,
     aggregated: "@1\n\n(Command exited with code 3)",
   },
-  // A backgrounded command returned its result already; its log and follow-up carry the note.
   { exitCode: 0, status: "completed", backgrounded: true, aggregated: unconfirmedCleanupNote },
   {
     exitCode: 127,

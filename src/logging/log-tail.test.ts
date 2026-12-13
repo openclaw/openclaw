@@ -1,4 +1,3 @@
-// Log tail tests cover reading, parsing, and limiting recent log entries.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -134,7 +133,6 @@ describe("readConfiguredLogTail", () => {
     vi.spyOn(fs, "open").mockImplementation(async (...args) => {
       if (!truncated && String(args[0]) === file && args[1] === "r") {
         truncated = true;
-        // Schedule a real truncate after metadata sampling, before the native read.
         await fs.truncate(file, retainedBytes);
       }
       return realOpen(...args);
@@ -153,7 +151,6 @@ describe("readConfiguredLogTail", () => {
     });
 
     await fs.appendFile(file, arrived);
-    // Regrow to the sampled size, so the next read cannot recover by a shrink reset.
     expect((await fs.stat(file)).size).toBe(sampledSize);
     const next = await readConfiguredLogTail({ cursor: first.cursor });
     expect(next).toMatchObject({
@@ -317,7 +314,6 @@ describe("readConfiguredLogTail", () => {
         } finally {
           if (!arrived && String(args[0]) === file) {
             arrived = true;
-            // The replacement arrives after this poll samples an empty or missing file.
             await fs.writeFile(file, "replacement record\n");
           }
         }

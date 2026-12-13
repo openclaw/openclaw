@@ -85,7 +85,6 @@ it("queues related worktree ref mutations while another repository progresses", 
     operations.push(deleteResult(targets[1]!));
     const independent = deleteResult(targets[2]!);
     operations.push(independent);
-    // Only the unrelated repository may mutate while the first writer is held.
     await Promise.all([secondReachedGit.promise, independent]);
     expect(mutations).toEqual([repository, unrelated]);
     await expect(hasRef(targets[1]!)).resolves.toBe(true);
@@ -152,7 +151,6 @@ it.each(["refs", "staging"] as const)(
     await expect(fixture.mutate(undefined, { stateOwnerPath })).rejects.toMatchObject({
       code: "GATEWAY_STATE_OWNER_REQUIRED",
     });
-    // The canonical repository is still intact; the original lexical selection owns refusal.
     await expect(fixture.present()).resolves.toBe(kind === "refs");
     await expect(fs.readdir(other)).resolves.toEqual([]);
   },

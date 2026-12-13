@@ -1,6 +1,5 @@
 import { vi } from "vitest";
 
-// A realm-neutral fixture: the node and jsdom suites share these mocks.
 export class AudioEventTargetMock {
   private readonly listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
   addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
@@ -14,7 +13,6 @@ export class AudioEventTargetMock {
   get listenerCount() {
     return [...this.listeners.values()].reduce((count, listeners) => count + listeners.size, 0);
   }
-  // Capture callbacks independently of removal to exercise already-queued events.
   captureDispatch(type: string) {
     const listeners = [...(this.listeners.get(type) ?? [])];
     return (event: Event) => {

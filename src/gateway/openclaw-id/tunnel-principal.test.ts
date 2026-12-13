@@ -73,7 +73,6 @@ describe("OpenClaw ID tunnel principals", () => {
     });
     expect(await claw.authority.resolvePeer(viewer)).toMatchObject({ role: "viewer" });
 
-    // A role change reconnects the member so the new ceiling applies at once.
     const change = await claw.sign({ op: "set_role", account_id: "acct-view", role: "operator" });
     expect(await claw.authority.submit(change, "tunnel")).toMatchObject({
       ok: true,
@@ -174,7 +173,6 @@ describe("OpenClaw ID tunnel principals", () => {
     const auth = { mode: "token" as const, token: "secret", allowTailscale: false };
     const owner = `iroh:${"1a".repeat(32)}`;
     const member = `iroh:${"1b".repeat(32)}`;
-    // A tunnel whose authority is unavailable must not fall through to another door.
     expect(
       await authorizeHttpGatewayConnect({ auth, ingressAttribution: tunnelAttribution(owner) }),
     ).toMatchObject({ ok: false, reason: "openclaw_id_not_admitted" });
@@ -199,7 +197,6 @@ describe("OpenClaw ID tunnel principals", () => {
         ingressAttribution: tunnelAttribution(`iroh:${"1c".repeat(32)}`),
       }),
     ).toEqual({ ok: false, reason: "openclaw_id_not_admitted" });
-    // Loopback token auth is untouched by the resolver.
     expect(
       await authorizeHttpGatewayConnect({
         auth,

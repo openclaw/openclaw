@@ -1,4 +1,3 @@
-// Doctor owns preservation-first recovery of delivery metadata whose task no longer exists.
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -30,10 +29,6 @@ function recoveryFailure(error: unknown, recoveryDirectory?: string): Error {
   );
 }
 
-/**
- * Synchronous SDK/native update-ledger callers retain their existing immediate transaction.
- * Foreign-key actions stay disabled; inbound dependents must fail the post-check, never cascade.
- */
 export function recoverOrphanTaskDeliveryRows(database: DatabaseSync, pathname: string): string[] {
   if (!hasOrphanTaskDeliveryRows(database)) {
     return [];
@@ -44,7 +39,6 @@ export function recoverOrphanTaskDeliveryRows(database: DatabaseSync, pathname: 
   if (!database.isTransaction) {
     throw new Error("Orphan task delivery recovery requires the Doctor write transaction.");
   }
-  // Copying source descriptors in another process preserves this native owner's POSIX locks.
   const prepared = prepareSqliteReadOnlyLocationSync(pathname);
   let recoveryDirectory: string | undefined;
   try {
@@ -69,7 +63,6 @@ export function recoverOrphanTaskDeliveryRows(database: DatabaseSync, pathname: 
   }
 }
 
-/** Prepare evidence without a source write transaction; the caller's original fences remain held. */
 export async function prepareOrphanTaskDeliveryRecovery(
   database: DatabaseSync,
   pathname: string,

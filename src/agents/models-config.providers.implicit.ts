@@ -1,8 +1,3 @@
-/**
- * Discovers implicit model-provider config from plugin provider catalogs and
- * static catalogs. It merges discovered provider models with explicit config
- * while preserving user-controlled provider fields.
- */
 import {
   findNormalizedProviderValue,
   normalizeProviderId,
@@ -93,7 +88,6 @@ type ImplicitProviderParams = {
   providerDiscoveryEntriesOnly?: boolean;
   onProviderCatalogOutcome?: (outcome: ProviderCatalogOutcome) => void;
   sourceModelFields?: SourceModelFields;
-  /** Filled with the plugin whose discovery produced each provider id, hook aliases included. */
   discoveredProviderPluginIds?: Map<string, string>;
 };
 
@@ -160,7 +154,7 @@ async function resolvePluginImplicitProviders(
     : undefined;
   const catalogCountsByPluginId = new Map<string, number>();
   for (const provider of providers) {
-    if (!provider.catalog && !provider.staticCatalog) {
+    if (ctx.customCatalogs.has(provider.id) || (!provider.catalog && !provider.staticCatalog)) {
       continue;
     }
     const pluginId = provider.pluginId ?? normalizeProviderId(provider.id);
@@ -172,11 +166,14 @@ async function resolvePluginImplicitProviders(
       limit: 4,
       errorMode: "stop",
       tasks: group.map((provider) => async () => {
+        const custom = ctx.customCatalogs.get(provider.id);
         const pluginId = provider.pluginId ?? normalizeProviderId(provider.id);
-        const ownerProviderIds = ctx.providerDiscoveryScope?.get(pluginId);
-        const manifest = ctx.pluginMetadataSnapshot?.manifestRegistry.plugins.find(
-          (plugin) => plugin.id === pluginId,
-        );
+        const soleCatalog = !custom && catalogCountsByPluginId.get(pluginId) === 1;
+        const manifest = custom
+          ? undefined
+          : ctx.pluginMetadataSnapshot?.manifestRegistry.plugins.find(
+              (plugin) => plugin.id === pluginId,
+            );
         const useRuntimeCatalog =
           ctx.providerDiscoveryEntriesOnly !== true && hasRuntimeProviderCatalog(provider);
         const useStaticCatalog = Boolean(provider.staticCatalog) && !useRuntimeCatalog;
@@ -194,18 +191,20 @@ async function resolvePluginImplicitProviders(
               ? resolveConfiguredProviderCatalogBaseUrl(ctx.config, providerId)
               : undefined,
           );
-        const scopedProviderIds =
-          ctx.providerDiscoveryScope === undefined
-            ? undefined
-            : catalogCountsByPluginId.get(pluginId) === 1
-              ? (ownerProviderIds ?? [])
-              : (ownerProviderIds ?? []).filter((id) => matchesProviderPluginRef(provider, id));
-        const providerIds = scopedProviderIds?.filter(canDiscoverProvider);
+        const providerIds = custom
+          ? [provider.id]
+          : ctx.providerDiscoveryScope &&
+            (ctx.providerDiscoveryScope.get(pluginId) ?? []).filter(
+              (id) =>
+                !ctx.customCatalogs.has(id) &&
+                (soleCatalog || matchesProviderPluginRef(provider, id)) &&
+                canDiscoverProvider(id),
+            );
         const catalogProviderRefs = [
           provider.id,
           ...(provider.aliases ?? []),
           ...(provider.hookAliases ?? []),
-          ...(catalogCountsByPluginId.get(pluginId) === 1 ? (manifest?.providers ?? []) : []),
+          ...(soleCatalog ? (manifest?.providers ?? []) : []),
         ];
         if (
           providerIds?.length === 0 ||
@@ -213,7 +212,6 @@ async function resolvePluginImplicitProviders(
         ) {
           return undefined;
         }
-        const custom = ctx.customCatalogs.get(provider.id);
         const catalogConfig = custom?.config ?? buildPluginCatalogConfig(ctx, provider);
         const resolveCatalogProviderApiKey = (providerId?: string) => {
           const resolvedProviderId = providerId?.trim() || provider.id;
@@ -245,11 +243,8 @@ async function resolvePluginImplicitProviders(
         };
 
         if (ctx.providerDiscoveryEntriesOnly === true && !provider.staticCatalog) {
-          // Mandatory startup accepts only provider facts that do not execute live discovery.
           return undefined;
         }
-        // Static catalogs are preferred for entries-only discovery and as a fallback
-        // when runtime discovery produces no usable provider config.
         const preparedStatic = preparedStaticConfigs?.get(
           `${provider.pluginId ?? ""}\0${normalizeProviderId(provider.id)}`,
         );
@@ -279,8 +274,6 @@ async function resolvePluginImplicitProviders(
               if (preparedStatic && !preparedStatic.failed) {
                 return preparedStatic.providerConfigs;
               }
-              // A failed static run reports every selected identity so publication retains
-              // their previous models as a refresh failure.
               const unavailable = providerIds ?? [provider.id];
               if (preparedStatic) {
                 outcomes.push(
@@ -305,8 +298,6 @@ async function resolvePluginImplicitProviders(
         return { provider, normalizedResult, includeProvider, outcomes };
       }),
     });
-    // Settle admitted hooks before propagating failure; completion order must not change
-    // model precedence or which provider outcome owns the published status.
     if (hasError) {
       throw firstError;
     }
@@ -413,8 +404,6 @@ export async function runProviderCatalogWithTimeout(
     if (!timeoutMs) {
       return await catalogRun;
     }
-    // Live discovery should not hang startup; a timeout skips this provider while
-    // preserving the rest of the prepared catalog.
     return await raceWithTimeout(
       catalogRun,
       timeoutMs,
@@ -428,7 +417,6 @@ export async function runProviderCatalogWithTimeout(
     if (!isRequestWideFailure(error) && (await reportProviderCatalogSecretFailure(error, params))) {
       return undefined;
     }
-    // A failing hook owns only its selected providers, not the healthy siblings in this batch.
     skipFailedProvider(error, {
       providerIds: params.providerIds ?? [params.provider.id],
       stage: "provider discovery",
@@ -436,12 +424,10 @@ export async function runProviderCatalogWithTimeout(
     });
     return undefined;
   } finally {
-    // A timed-out hook can still finish; its late reports no longer own this publication.
     active = false;
   }
 }
 
-/** Prepares sterile provider catalog results for one workspace/config generation. */
 export async function prepareImplicitProviderStaticCatalog(
   params: Pick<
     ImplicitProviderParams,
@@ -490,7 +476,6 @@ export async function prepareImplicitProviderStaticCatalog(
       ...(provider.hookAliases ?? []),
       ...(soleStaticCatalog ? (plugin?.providers ?? []) : []),
     ];
-    // A shared static hook can still serve an eligible selected sibling identity.
     return providerRefs.some(
       (providerRef) =>
         (soleStaticCatalog || matchesProviderPluginRef(provider, providerRef)) &&
@@ -508,7 +493,6 @@ export async function prepareImplicitProviderStaticCatalog(
           const ownerProviderIds = provider.pluginId
             ? discoveryScope?.get(provider.pluginId)
             : undefined;
-          // A family can publish several identities from one static hook without aliases.
           return (
             ownerProviderIds?.some((id) => staticCatalogProviderIds.has(id)) === true &&
             providers.filter(
@@ -518,12 +502,8 @@ export async function prepareImplicitProviderStaticCatalog(
         })
       : eligibleProviders,
   });
-  // Synthetic auth consumes the complete configured provider entrypoint set. Static results may
-  // be narrower because startup only executes hooks for unresolved configured model refs.
   return Object.freeze({
     providers: Object.freeze(providers),
-    // Capture before discovery awaits. Rebinding a retained registry invalidates these handles;
-    // weak provenance must not extend the registry or its old config/environment lifetime.
     ...(registry && loadContext
       ? {
           runtimeProvenance: Object.freeze({
@@ -532,7 +512,6 @@ export async function prepareImplicitProviderStaticCatalog(
           }),
         }
       : {}),
-    // Record excluded hooks as empty so later static consumers cannot execute them again.
     entries: Object.freeze([
       ...prepared.entries.map((entry) => {
         const plugin = params.pluginMetadataSnapshot?.manifestRegistry.plugins.find(
@@ -558,7 +537,6 @@ export async function prepareImplicitProviderStaticCatalog(
   });
 }
 
-/** Resolve all implicit provider configs contributed by runtime plugin discovery. */
 export async function resolveImplicitProviders(
   params: ImplicitProviderParams,
 ): Promise<NonNullable<OpenClawConfig["models"]>["providers"]> {
@@ -566,8 +544,6 @@ export async function resolveImplicitProviders(
   const unownedProviderIds = new Set<string>();
   const discoveryScope = resolveImplicitProviderDiscoveryScope({ ...params, unownedProviderIds });
   const discoveryPluginIds = discoveryScope ? [...discoveryScope.keys()] : undefined;
-  // The runtime config has already resolved SecretRefs at its owning boundary.
-  // Re-resolving source refs here would execute unrelated file/exec providers on catalog reads.
   const discoveryAuthConfig = params.discoveryAuthConfig ?? params.config;
   const discoveryAuthEnv = params.discoveryAuthEnv ?? env;
   const sourceConfigForSecrets = params.providerDiscoveryEntriesOnly
@@ -595,8 +571,6 @@ export async function resolveImplicitProviders(
       ? params.preparedStaticProviderCatalog.providers.filter(
           (provider) =>
             inDiscoveryScope(provider) &&
-            // Preparation also retains auth-only siblings; they must not replace catalogs
-            // with the same identity or enter live catalog credential preparation.
             (params.providerDiscoveryEntriesOnly === true ||
               (provider.catalog ?? provider.staticCatalog)),
         )
@@ -647,8 +621,6 @@ export async function resolveImplicitProviders(
       : [],
   );
   const scopedRefs = discoveryScope ? new Set([...discoveryScope.values()].flat()) : undefined;
-  // Prepare declared native refs and their configured API aliases without reopening
-  // unrelated discovery. Already-resolved descriptors retain hook-alias matching.
   for (const provider of new Set([...syntheticRefs, ...configuredSyntheticRefs])) {
     if (scopedRefs && !scopedRefs.has(provider)) {
       continue;

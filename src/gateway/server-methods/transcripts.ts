@@ -41,8 +41,6 @@ function transcriptMethod<T>(
   return defineValidatedGatewayHandler(method, validate, async (options) => {
     const { params, context, client, respond } = options;
     const cfg = context.getRuntimeConfig();
-    // Meeting rows have agent attribution but no person owner. Mirror global
-    // aggregate visibility; an agent filter cannot make hidden archive data readable.
     if (
       !isGatewayAdmin(client) &&
       ["none", "invited"].includes(operatorSessionCap(client, cfg) ?? "")

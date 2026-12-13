@@ -10,6 +10,7 @@ import {
   prepareModelRunCapabilities,
   type PreparedModelThinkingCapability,
 } from "../../agents/model-catalog-lookup.js";
+import type { ModelFallbackProbeOptions } from "../../agents/model-fallback-attempt.js";
 import { normalizeThinkingCatalogProviders } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
@@ -121,8 +122,6 @@ export function buildThreadingToolContext(params: {
   const isRestartSentinelContinuation =
     sessionCtx.InputProvenance?.kind === "internal_system" &&
     sessionCtx.InputProvenance.sourceTool === "restart-sentinel";
-  // Gateway chat IDs identify admitted runs, not messages on the inherited channel.
-  // Keep that identity in sessionCtx for recovery, but never use it as a reply target.
   const currentMessageId = isRestartSentinelContinuation
     ? sessionCtx.ReplyToId
     : isInternalMessageChannel(sessionCtx.Provider ?? sessionCtx.Surface)
@@ -143,7 +142,6 @@ export function buildThreadingToolContext(params: {
     };
   }
   const provider = normalizeChatChannelId(rawProvider) ?? normalizeAnyChannelId(rawProvider);
-  // Fallback for unrecognized/plugin channels (e.g., iMessage before plugin registry init)
   const threading = provider ? getChannelPlugin(provider)?.threading : undefined;
   const context: InternalChannelThreadingToolContext = threading?.buildToolContext
     ? (threading.buildToolContext({
@@ -170,8 +168,6 @@ export function buildThreadingToolContext(params: {
   return {
     ...context,
     currentChannelProvider: provider ?? (rawProvider as ChannelId),
-    // Some providers expose only thread resources as reply targets; explicit
-    // `undefined` means the adapter rejected the generic message-id fallback.
     currentMessageId: hasAdapterCurrentMessageId ? context.currentMessageId : currentMessageId,
     currentSourceTurnId,
     replyToMode: context.replyToMode ?? sessionCtx.ReplyToMode,
@@ -256,10 +252,6 @@ function applyReplyRouteToTemplate(params: {
   };
 }
 
-/**
- * Builds message-tool threading context for the queued reply route. Embedded
- * and CLI runtimes share it so the channel adapter decides the default thread.
- */
 export function buildReplyRouteThreadingToolContext(params: {
   run: FollowupRun["run"];
   replyRoute?: EmbeddedReplyRoute;
@@ -317,7 +309,6 @@ function buildTemplateSenderContext(sessionCtx: TemplateContext) {
   };
 }
 
-/** Share the executed turn's conversation facts with preflight consumers. */
 export function buildEmbeddedRunContext(
   params: Parameters<typeof buildEmbeddedContextFromTemplate>[0],
 ) {
@@ -328,7 +319,6 @@ export function buildEmbeddedRunContext(
   };
 }
 
-/** Reuse the candidate's channel and sender projection for early model routing. */
 export function buildModelResolveContext(
   params: Parameters<typeof buildEmbeddedContextFromTemplate>[0] & {
     trigger: PluginHookAgentContext["trigger"];
@@ -345,13 +335,10 @@ export function buildModelResolveContext(
   };
 }
 
-/** Bind either runtime to the same trusted source turn and requester. */
 export function mintReplyMessageActionTurnCapability(
   turn: Pick<AgentTurnParams, "followupRun" | "sessionCtx" | "opts" | "runtimePolicySessionKey">,
   runId: string,
 ): string | undefined {
-  // An event's captured delivery route is not a new trusted channel turn, including
-  // for successors detached from the event occurrence.
   if (turn.followupRun.run.internalEventExecution || turn.followupRun.run.sessionEventOrigin) {
     return undefined;
   }
@@ -371,8 +358,6 @@ export function mintReplyMessageActionTurnCapability(
     return undefined;
   }
   if (!channelIngress) {
-    // Read permission stays tied to its original run. A queued prompt instead
-    // brings its own native source custody, bound below to this new execution.
     const dashboard =
       dashboardAdmission?.runId === runId &&
       dashboardAdmission.agentId === context.agentId &&
@@ -444,7 +429,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
   agentRuntime?: string;
   runId: string;
   promptCacheKey?: string;
-  allowTransientCooldownProbe?: boolean;
+  cooldownProbe?: ModelFallbackProbeOptions;
 }) {
   const authProfile = resolveRunAuthProfile(params.run, params.provider);
   const embeddedContext = buildEmbeddedRunContext(params);
@@ -457,7 +442,6 @@ export async function buildEmbeddedRunExecutionParams(params: {
     resolveModelFallbackOptions(params.run);
   let modelThinkingCapability: PreparedModelThinkingCapability | undefined;
   if (params.agentRuntime) {
-    // Keep the lifecycle-owned catalog module lazy until this turn has a selected runtime.
     const { loadProviderScopedThinkingCatalog } =
       await import("../../agents/model-catalog.runtime.js");
     const observedCatalog = normalizeThinkingCatalogProviders(
@@ -489,7 +473,6 @@ export async function buildEmbeddedRunExecutionParams(params: {
       }));
   const modelHasVision = await resolveRunModelHasVision(params);
   automation?.assertCurrent();
-  // Runtime policy keys may differ from session keys for direct-message scoped policy.
   return {
     ...embeddedContext,
     providerReviewAcknowledgment: params.run.providerReviewAcknowledgment,
@@ -503,7 +486,6 @@ export async function buildEmbeddedRunExecutionParams(params: {
     ...(job
       ? {
           jobId: job.id,
-          // An explicit account pin on a scheduled run never rotates onto another account.
           ...(authProfile.authProfileIdSource === "user"
             ? { allowAuthProfileFallback: false }
             : {}),
@@ -540,6 +522,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
     runTimeoutOverrideMs: params.run.runTimeoutOverrideMs,
     runId: params.runId,
     promptCacheKey: params.promptCacheKey,
-    allowTransientCooldownProbe: params.allowTransientCooldownProbe,
+    allowTransientCooldownProbe: params.cooldownProbe?.allowTransientCooldownProbe,
+    releaseUnstartedProbe: params.cooldownProbe?.releaseUnstartedProbe,
   };
 }

@@ -1,4 +1,3 @@
-// Tests parent-session fork facade storage-boundary behavior.
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -180,7 +179,6 @@ describe("forkSessionEntryFromParent", () => {
         targetId: "active-answer",
       },
     ]);
-    // Maintenance owns archive publication; elapsed worker startup time is not completion.
     await maintained;
     expect(loadSessionEntry({ agentId: "main", sessionKey: staleSessionKey, storePath })).toBe(
       undefined,
@@ -595,7 +593,6 @@ describe("forkSessionEntryFromParent", () => {
         },
       });
       if (side) {
-        // Imported transcripts can select side-appended context with a leaf control.
         const events = await loadTranscriptEvents(parentScope);
         for (const event of events) {
           if (isRecord(event) && (event.id === "tool-call" || event.id === "tail")) {

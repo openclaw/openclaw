@@ -19,7 +19,6 @@ function endingFitsOnOneLine(label: Element) {
   }
   const range = document.createRange();
   range.selectNodeContents(text);
-  // Chromium can report the ellipsized text and its visible fragment on the same line.
   if (new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size !== 1) {
     return false;
   }
@@ -260,7 +259,6 @@ suite.define(() => {
         const pane = page.locator("openclaw-portals-page[embedded]");
         const title = pane.getByText("Device ready. Waiting for your app…", { exact: true });
         await title.waitFor();
-        // The opening sheet can move between separate browser protocol calls.
         const offset = await title.evaluate((message) => {
           const host = message.closest("openclaw-portals-page[embedded]");
           if (!host) {

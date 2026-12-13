@@ -78,7 +78,6 @@ it("keeps private search denial, callable sibling tools, and live grant revocati
           requests.push(pending);
           return pending;
         };
-        // Compaction grants list the session's tools for prefix parity but run none of them.
         const compaction = grants.mintMcpLoopbackClientGrant({
           context: { sessionKey: "agent:main:main", senderIsOwner: true, toolExecutionAllow: [] },
           runtimeOwnerToken: runtime.ownerToken,
@@ -92,7 +91,6 @@ it("keeps private search denial, callable sibling tools, and live grant revocati
         expect((await request(compactionGrant, "message")).result?.isError).toBe(true);
         expect(mocks.message).not.toHaveBeenCalled();
         expect(mocks.beforeTool).not.toHaveBeenCalled();
-        // A session fork's grant also lists every session tool, and runs only the fork's own.
         const fork = grants.mintMcpLoopbackClientGrant({
           context: {
             sessionKey: "agent:main:main",

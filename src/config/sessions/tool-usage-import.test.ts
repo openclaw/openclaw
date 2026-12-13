@@ -321,7 +321,6 @@ it("backfills direct, bare-name dispatch, and Code Mode MCP calls from server ev
   append(result("unproven", "granola__get_notes"));
   append(nested("n-bare", "bare", "granola__list_meetings"));
   append(nested("n-code", "code", "granola__list_meetings"));
-  // MCP evidence for a name a native catalog entry owns stays uncounted, direct or nested.
   append(nested("n-shadow", "code", "granola__shadow"));
   const shadow = { id: "granola__shadow" };
   const calls = [call("shadow", "granola__shadow"), call("d-nested", "dispatch_action", shadow)];
@@ -332,7 +331,6 @@ it("backfills direct, bare-name dispatch, and Code Mode MCP calls from server ev
   append(result("shadow", "granola__shadow", mcp));
   append(nested("n-d-nested", "d-nested", "granola__shadow"));
   append({ ...result("d-wrap", "dispatch_action"), details: { result: { details: mcp } } });
-  // A failed MCP call is excluded even with server evidence.
   append(nested("n-failed", "code", "granola__list_meetings", { ...mcp, status: "error" }));
   append(result("bare", "dispatch_action"), 130);
   append(result("code", "exec"), 130);
