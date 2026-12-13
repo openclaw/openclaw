@@ -68,6 +68,10 @@ const childReadFault = vi.hoisted(() => ({
 const coordinatorTracker = vi.hoisted(() => ({
   callsByRunId: new Map<string, number>(),
 }));
+const deliveryBookkeepingFault = vi.hoisted(() => ({
+  runId: undefined as string | undefined,
+  armed: false,
+}));
 const RECEIPT_TAG = vi.hoisted(() => "[continuation:bracket-election-quarantined]");
 const bracketElectionLog = vi.hoisted(() => ({ lines: [] as string[] }));
 
@@ -169,6 +173,26 @@ vi.mock("./subagent-announce.continuation.runtime.js", async (importOriginal) =>
         (coordinatorTracker.callsByRunId.get(params.childRunId) ?? 0) + 1,
       );
       return await actual.coordinateSubagentContinuation(...args);
+    },
+  };
+});
+// Passes the real delivery bookkeeping through; an armed fault throws once in reportDeliveryResult.
+vi.mock("./subagents/registry/subagent-registry-lifecycle-delivery.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("./subagents/registry/subagent-registry-lifecycle-delivery.js")
+    >();
+  return {
+    ...actual,
+    recordAnnounceDeliveryResult: (
+      ...args: Parameters<typeof actual.recordAnnounceDeliveryResult>
+    ) => {
+      const [draft] = args;
+      if (deliveryBookkeepingFault.armed && draft.runId === deliveryBookkeepingFault.runId) {
+        deliveryBookkeepingFault.armed = false;
+        throw new Error("simulated reportDeliveryResult bookkeeping failure");
+      }
+      return actual.recordAnnounceDeliveryResult(...args);
     },
   };
 });
@@ -622,6 +646,8 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     childReadFault.calls = 0;
     childReadFault.onFault = undefined;
     coordinatorTracker.callsByRunId.clear();
+    deliveryBookkeepingFault.runId = undefined;
+    deliveryBookkeepingFault.armed = false;
     bracketElectionLog.lines = [];
     callGatewayMock.mockClear();
     stateDir = mkdtempSync(join(tmpdir(), "openclaw-bracket-quarantine-"));
@@ -1357,6 +1383,77 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
   );
 
   it(
+    "keeps continuationElectionPending durable when reportDeliveryResult throws after a failed quarantine and post-election error, survives restart, and resolves once",
+    { timeout: 35_000 },
+    async () => {
+      const run = await spawnRun();
+      const task = "QR-REPORT-DELIVERY-THROW";
+      await queueToolDelegate(run, "QR-REPORT-DELIVERY-TOOL");
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(run, task);
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+      childReadFault.sessionKey = rootRequester.sessionKey;
+      deliveryBookkeepingFault.runId = run.runId;
+      // Fault 1: quarantine fails on attempt 1 -> arms Fault 2 (claimed-tool loadEntry throw)
+      // and Fault 3 (reportDeliveryResult / recordAnnounceDeliveryResult throw in catch).
+      custodyFault.recordId = run.bracketRecordId;
+      custodyFault.at = "before";
+      custodyFault.onTrigger = () => {
+        childReadFault.failOnCall = childReadFault.calls + 1;
+        deliveryBookkeepingFault.armed = true;
+      };
+
+      endRun(run, runEndedAt, findings);
+      await waitFor(() => custodyFault.at === undefined, 10_000);
+      await waitFor(() => childReadFault.failOnCall === 0, 10_000);
+      await waitFor(() => deliveryBookkeepingFault.armed === false, 10_000);
+      await settle(200);
+
+      // Even though reportDeliveryResult threw before runSubagentAnnounceFlow could return,
+      // continuationElectionPending must already be durable and survive restart.
+      await resetSubagentRegistryForTests({ persist: false });
+      await restartGateway();
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
+      const restored = getSubagentRunByRunId(run.runId)!;
+      expect(restored.continuationElectionPending).toBe(true);
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeUndefined();
+
+      const callsBeforeResume = coordinatorTracker.callsByRunId.get(run.runId) ?? 0;
+      subagentRuns.bindCompletionAuthority(restored, {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: <T>(fn: () => T) => fn(),
+        runWithRequester: <T>(fn: () => T) => fn(),
+        release: () => {},
+      } as never);
+      resumeSubagentRun(run.runId);
+      await waitFor(
+        async () => (await readCustodyRecordForTest(run.bracketRecordId))?.status === "failed",
+        10_000,
+      );
+      await settle(200);
+
+      expect(coordinatorTracker.callsByRunId.get(run.runId)).toBe(callsBeforeResume + 1);
+      expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBeUndefined();
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+        status: "failed",
+      });
+      expect(await receiptRows(run)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+    },
+  );
+
+  it(
     "honors a committed quarantine decision across a post-election throw and restart with no duplicate dispatch or second receipt",
     { timeout: 35_000 },
     async () => {
@@ -1394,6 +1491,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       initSubagentRegistry();
       await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
       const restored = getSubagentRunByRunId(run.runId)!;
+      const callsBeforeResume = coordinatorTracker.callsByRunId.get(run.runId) ?? 0;
       subagentRuns.bindCompletionAuthority(restored, {
         signal: new AbortController().signal,
         assertCurrent: () => {},
@@ -1402,8 +1500,13 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         release: () => {},
       } as never);
       resumeSubagentRun(run.runId);
-      await settle(400);
+      await waitFor(
+        () => (coordinatorTracker.callsByRunId.get(run.runId) ?? 0) >= callsBeforeResume + 1,
+        10_000,
+      );
+      await settle(200);
 
+      expect(coordinatorTracker.callsByRunId.get(run.runId)).toBe(callsBeforeResume + 1);
       expect(await readCustodyRecordForTest(run.bracketRecordId)).toEqual(committedHold);
       expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBeUndefined();
       expect(await receiptRows(run)).toHaveLength(1);
