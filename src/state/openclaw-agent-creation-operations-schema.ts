@@ -6,14 +6,11 @@ export const SESSION_CREATION_OPERATIONS_TABLE = "session_creation_operations";
 export const AGENT_CREATION_OPERATIONS_SQL = extractSqliteTableSchema(
   OPENCLAW_AGENT_SCHEMA_SQL,
   SESSION_CREATION_OPERATIONS_TABLE,
-  { endMarker: "-- END SESSION CREATION OPERATIONS", includeEndMarker: false },
+  { endMarker: "ON session_creation_operations(expires_at);" },
 );
 
 export function withoutAgentCreationOperations(schema: string): string {
-  return schema.replace(
-    `${AGENT_CREATION_OPERATIONS_SQL}-- END SESSION CREATION OPERATIONS\n\n`,
-    "",
-  );
+  return schema.replace(`${AGENT_CREATION_OPERATIONS_SQL}\n\n`, "");
 }
 
 const postgresObjects =

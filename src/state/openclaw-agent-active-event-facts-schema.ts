@@ -5,11 +5,10 @@ export { AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION } from "./openclaw-schema-versi
 export const AGENT_ACTIVE_EVENT_FACTS_SQL = extractSqliteTableSchema(
   OPENCLAW_AGENT_SCHEMA_SQL,
   "session_transcript_active_event_facts",
-  { endMarker: "-- END ACTIVE EVENT FACTS", includeEndMarker: false },
 );
 
 export function withoutAgentActiveEventFacts(schema: string): string {
-  return schema.replace(`${AGENT_ACTIVE_EVENT_FACTS_SQL}-- END ACTIVE EVENT FACTS\n\n`, "");
+  return schema.replace(`${AGENT_ACTIVE_EVENT_FACTS_SQL}\n\n`, "");
 }
 
 const postgresObjects =
