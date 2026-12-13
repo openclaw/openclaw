@@ -292,6 +292,8 @@ export async function compileStandaloneArtifacts({
           target: "bun",
           splitting: true,
           format: "esm",
+          // Dependencies are already bundled; a name left here must not find the checkout's copy.
+          packages: "external",
           external,
           ...(artifact.mode === "bytecode" ? { bytecode: true } : {}),
           compile: {
