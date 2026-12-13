@@ -965,6 +965,22 @@ export function findConfiguredKilocodeProvider(config: OpenClawConfig) {
   return resolveMergedModelProviderConfig(config, "kilocode");
 }
 
+export function resolveKilocodeOAuthDefaultModelId(
+  config: OpenClawConfig,
+  provider: { models?: readonly { id: string }[] } | undefined,
+): string {
+  if (config.models?.mode === "replace" && provider?.models?.length) {
+    return provider.models.some((model) => model.id === KILOCODE_DEFAULT_MODEL_ID)
+      ? KILOCODE_DEFAULT_MODEL_ID
+      : provider.models[0]!.id;
+  }
+  return KILOCODE_DEFAULT_MODEL_ID;
+}
+
+function stripModelRefProfile(raw: string): string {
+  return raw.includes("@") ? raw.slice(0, raw.indexOf("@")).trim() : raw;
+}
+
 export function assertCompatibleKilocodeOAuthConfig(
   config: OpenClawConfig,
   options: { credentialOnly?: boolean } = {},
@@ -1010,19 +1026,21 @@ export function assertCompatibleKilocodeOAuthConfig(
   const configuredModel = config.agents?.defaults?.model;
   const primaryRef =
     typeof configuredModel === "string" ? configuredModel : configuredModel?.primary;
-  let resolvedRef = primaryRef?.trim();
+  let resolvedRef = primaryRef ? stripModelRefProfile(primaryRef.trim()) : undefined;
   if (resolvedRef && !resolvedRef.includes("/")) {
     const aliasNeedle = resolvedRef.toLowerCase();
     const aliasRef = Object.entries(config.agents?.defaults?.models ?? {}).find(
-      ([, entry]) => entry.alias?.trim().toLowerCase() === aliasNeedle,
+      ([, entry]) =>
+        entry.alias !== undefined &&
+        stripModelRefProfile(entry.alias.trim()).toLowerCase() === aliasNeedle,
     )?.[0];
     if (aliasRef !== undefined) {
-      resolvedRef = aliasRef;
+      resolvedRef = stripModelRefProfile(aliasRef.trim());
     }
   }
   const selectedModelId = resolvedRef?.toLowerCase().startsWith("kilocode/")
     ? resolvedRef.slice(resolvedRef.indexOf("/") + 1)
-    : KILOCODE_DEFAULT_MODEL_ID;
+    : resolveKilocodeOAuthDefaultModelId(config, provider);
   const selectedModel = provider.models?.find((model) => model.id === selectedModelId);
   if (selectedModel?.baseUrl) {
     try {

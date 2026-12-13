@@ -1079,6 +1079,13 @@ describe("plugin wiring", () => {
     expect(
       result.configPatch?.models?.providers?.kilocode?.models?.map((entry) => entry.id),
     ).toEqual(["custom-model"]);
+    expect(result.defaultModel).toBe("kilocode/custom-model");
+    expect(result.configPatch?.agents?.defaults?.models?.["kilocode/custom-model"]).toEqual({
+      alias: "Kilo Gateway",
+    });
+    expect(
+      result.configPatch?.agents?.defaults?.models?.[`kilocode/${KILOCODE_DEFAULT_MODEL_ID}`],
+    ).toBeUndefined();
   });
 
   it("preserves an authored Kilo endpoint under a mixed-case provider key", async () => {
@@ -1387,6 +1394,71 @@ describe("plugin wiring", () => {
     expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
     expect((error as ProviderAuthFailure).providerDetail).toMatch(
       /selected model.*custom baseUrl.*open Models/u,
+    );
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects the replace-mode starter model organization header before consent", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        models: {
+          mode: "replace",
+          providers: {
+            kilocode: {
+              models: [
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: "custom-model",
+                  headers: { "X-KiloCode-OrganizationId": "org-123" },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(
+      /selected model.*OrganizationId.*open Models/u,
+    );
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a profile-qualified alias primary organization header before consent", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        agents: {
+          defaults: {
+            model: { primary: "TeamKilo@kilocode:manual" },
+            models: { "kilocode/custom-model": { alias: "TeamKilo" } },
+          },
+        },
+        models: {
+          providers: {
+            kilocode: {
+              models: [
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: "custom-model",
+                  headers: { "X-KiloCode-OrganizationId": "org-123" },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(
+      /selected model.*OrganizationId.*open Models/u,
     );
     expect(guardedFetch).not.toHaveBeenCalled();
   });

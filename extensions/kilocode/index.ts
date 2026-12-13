@@ -88,9 +88,13 @@ export default defineSingleProviderPluginEntry({
           const notes = [
             "Kilo Gateway OAuth tokens refresh automatically. When the Kilo provider is loaded in the Gateway, Gateway Disconnect revokes the grant at Kilo; otherwise local sign-out removes the profile and consent can be withdrawn at https://uts.kiloapps.io/signin/apps.",
           ];
+          const existingProvider = oauth.findConfiguredKilocodeProvider(ctx.config);
+          const starterModelId = oauth.resolveKilocodeOAuthDefaultModelId(
+            ctx.config,
+            existingProvider,
+          );
           const configPatch = ctx.credentialOnly ? undefined : applyKilocodeConfig(ctx.config);
           if (configPatch) {
-            const existingProvider = oauth.findConfiguredKilocodeProvider(ctx.config);
             const patchedProvider = configPatch.models?.providers?.kilocode;
             if (patchedProvider) {
               patchedProvider.models = existingProvider?.models ?? [];
@@ -101,6 +105,18 @@ export default defineSingleProviderPluginEntry({
                 if (existingProvider.api) {
                   patchedProvider.api = existingProvider.api;
                 }
+              }
+            }
+            if (ctx.config.models?.mode === "replace") {
+              const aliasModels = configPatch.agents?.defaults?.models;
+              const starterRef = `kilocode/${starterModelId}`;
+              if (
+                aliasModels &&
+                starterRef !== KILOCODE_DEFAULT_MODEL_REF &&
+                KILOCODE_DEFAULT_MODEL_REF in aliasModels
+              ) {
+                aliasModels[starterRef] = aliasModels[KILOCODE_DEFAULT_MODEL_REF]!;
+                delete aliasModels[KILOCODE_DEFAULT_MODEL_REF];
               }
             }
           }
@@ -118,7 +134,7 @@ export default defineSingleProviderPluginEntry({
           };
           const result = buildOauthProviderAuthResult({
             providerId: PROVIDER_ID,
-            defaultModel: KILOCODE_DEFAULT_MODEL_REF,
+            defaultModel: `kilocode/${starterModelId}`,
             access: login.access,
             refresh: login.refresh,
             expires: login.expires,
