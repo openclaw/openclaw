@@ -761,8 +761,16 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
   // A listed @-prefixed name is literal, even beside its unprefixed sibling.
   writeFile("@report.txt", "literal at\n");
   writeFile("report.txt", "sibling\n");
-  // Every spelling of the same top-level selection stays literal.
-  for (const spelling of ["@report.txt", "./@report.txt", path.join(workspace, "@report.txt")]) {
+  // Every spelling of the same top-level selection stays literal, including ones the reader expands.
+  vi.stubEnv("HOME", path.dirname(workspace));
+  const spellings = [
+    "@report.txt",
+    "./@report.txt",
+    path.join(workspace, "@report.txt"),
+    pathToFileURL(path.join(workspace, "@report.txt")).href,
+    `~/${path.basename(workspace)}/@report.txt`,
+  ];
+  for (const spelling of spellings) {
     expect((await files.ok("get", spelling)).file.content).toBe("literal at\n");
   }
   const literal = await files.ok("download", "@report.txt", undefined, connection);
@@ -774,7 +782,7 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
   const currentReader = run.getMockImplementation()!;
   run.mockImplementation(async (command) => {
     const input = JSON.parse(command.input!);
-    if (input.path !== "./@report.txt") {
+    if (typeof input.path !== "string" || !input.path.endsWith("@report.txt")) {
       return currentReader(command);
     }
     const result = await currentReader({
@@ -791,7 +799,7 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
     }
     return { ...result, stdout: JSON.stringify(output) };
   });
-  for (const spelling of ["@report.txt", "./@report.txt", path.join(workspace, "@report.txt")]) {
+  for (const spelling of spellings) {
     await expect(files.request("get", spelling)).rejects.toThrow("Update OpenClaw on the device");
     // Downloads may report the refusal as a rejection or an error response.
     const refusedDownload = await files.request("download", spelling, undefined, connection).then(

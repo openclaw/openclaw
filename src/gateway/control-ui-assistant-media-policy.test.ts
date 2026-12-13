@@ -599,7 +599,7 @@ it("refuses @-prefixed media an older device would resolve to its sibling", asyn
     { context },
   );
   // Retrying the same device cannot help, so the response does not offer it.
-  expect(payload).not.toHaveProperty("retryable", true);
+  expect(payload).toHaveProperty("retryable", false);
   await expectWithheld(source, { bytes: true, context });
 });
 

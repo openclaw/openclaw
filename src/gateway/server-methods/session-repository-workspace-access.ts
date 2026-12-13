@@ -1,4 +1,5 @@
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { retainPreparedSessionSharingFacts } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { projectSessionSharingEntry } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { SessionEntryCurrentFacts } from "../../config/sessions/session-entry-current.types.js";
@@ -175,14 +176,31 @@ export async function resolveDeviceFolderWorkspaceAccess(
     // Device paths are literal selections; a top-level name's leading @ is part of the name,
     // however the caller spelled the path. Resolve it with the device's own path rules.
     const devicePaths = path.posix.isAbsolute(folder.path) ? path.posix : path.win32;
-    const selected =
-      "path" in request && typeof request.path === "string"
-        ? devicePaths
-            .relative(folder.path, devicePaths.resolve(folder.path, request.path))
-            .split(devicePaths.sep)
-            .join("/")
-        : undefined;
-    const literalPath = selected?.startsWith("@") ? selected : undefined;
+    const selection = (value: string) => {
+      let text = value;
+      if (/^file:/i.test(text)) {
+        try {
+          text = fileURLToPath(text, { windows: devicePaths === path.win32 });
+        } catch {
+          return undefined;
+        }
+      }
+      if (text === "~" || /^~[\\/]/.test(text)) {
+        // The device's home is unknown here; compare the opened file from the first @ segment.
+        const segments = path.posix.normalize(text.replaceAll("\\", "/")).split("/");
+        const index = segments.findIndex((segment) => segment.startsWith("@"));
+        return index < 0 ? undefined : { tail: segments.slice(index).join("/") };
+      }
+      const relative = devicePaths
+        .relative(folder.path, devicePaths.resolve(folder.path, text))
+        .split(devicePaths.sep)
+        .join("/");
+      return relative.startsWith("@") ? { relative } : undefined;
+    };
+    const requestedPath =
+      "path" in request && typeof request.path === "string" ? request.path : undefined;
+    const selected = requestedPath === undefined ? undefined : selection(requestedPath);
+    const literalPath = selected?.relative ?? selected?.tail;
     if (!literalPath) {
       const result = await run(operation, request);
       if ("file" in result && result.file) {
@@ -190,11 +208,18 @@ export async function resolveDeviceFolderWorkspaceAccess(
       }
       return result;
     }
-    const literal = { ...request, path: `./${literalPath}` };
+    const literal = {
+      ...request,
+      path: selected?.relative ? `./${selected.relative}` : (requestedPath ?? literalPath),
+    };
     // Older device readers drop the leading @ and open the unprefixed sibling. The opened
     // file's canonical path is the evidence; its echoed name is not.
     const assertOpened = (file: { missing?: boolean; workspacePath?: string } | undefined) => {
-      if (file && !file.missing && file.workspacePath !== literalPath) {
+      const opened = file?.workspacePath?.replaceAll("\\", "/");
+      const matches = selected?.relative
+        ? opened === literalPath
+        : opened === literalPath || Boolean(opened?.endsWith(`/${literalPath}`));
+      if (file && !file.missing && !matches) {
         throw new DeviceFolderLiteralNameError(literalPath);
       }
     };

@@ -130,7 +130,7 @@ async function openDeviceFolderMedia(
       }
       if (error instanceof DeviceFolderLiteralNameError) {
         // Retrying the same device cannot open the right file; keep the remedy visible.
-        throw new DeviceFolderMediaError("attachment-unavailable", error.message);
+        throw new DeviceFolderMediaError("attachment-unavailable", error.message, false);
       }
       throw error instanceof DeviceFolderOfflineError ? offline() : unavailable();
     }
@@ -204,7 +204,7 @@ export async function respondDeviceFolderAssistantMedia(params: {
             available: false,
             code: error.code,
             reason: error.message,
-            ...(error.retryable ? { retryable: true } : {}),
+            ...(error.retryable !== undefined ? { retryable: error.retryable } : {}),
           }
         : { available: false, code: "attachment-unavailable", reason: "Attachment unavailable" };
     await params
