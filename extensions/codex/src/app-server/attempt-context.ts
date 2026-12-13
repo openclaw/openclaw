@@ -334,8 +334,8 @@ function matchesFinalInstruction(
   content: string,
 ) {
   if (recorded === content) {
-    if (source !== "observed") {
-      return source !== "last";
+    if (source === "only" || source === "last") {
+      return source === "only";
     }
   } else if (source === null || !recorded.endsWith(`\n\n${content}`)) {
     return false;

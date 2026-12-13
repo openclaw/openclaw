@@ -197,6 +197,8 @@ describe("Codex app-server attempt context", () => {
     const repeated = "Use tabs.\n\nUse tabs.";
     const layeredPaths = ["/AGENTS.md", "/workspace/AGENTS.md"];
     for (const [instructionSources, text, expected, content = "native instructions"] of [
+      [null, repeated, null, repeated],
+      [undefined, repeated, null, repeated],
       [layeredPaths, repeated, null, repeated],
       [layeredPaths, `Parent rules\n\n${repeated}`, null, repeated],
       [["/workspace/AGENTS.md"], repeated, repeated.length, repeated],
