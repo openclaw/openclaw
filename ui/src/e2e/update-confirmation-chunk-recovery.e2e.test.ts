@@ -1,5 +1,6 @@
 import { createServer, request } from "node:http";
 import path from "node:path";
+import { withTimeout } from "@openclaw/fs-safe/advanced";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
@@ -86,6 +87,20 @@ async function clickUpdate(page: Page) {
     .click();
 }
 
+async function expectMissingChunkAfterReload(page: Page) {
+  await Promise.all([page.waitForEvent("domcontentloaded"), clickUpdate(page)]);
+  await clickUpdate(page);
+  const alert = page.locator(".updates-layout [role=alert]");
+  await alert.waitFor();
+  const message = await alert.textContent();
+  expect(message).toContain("Some interface files could not be downloaded.");
+  expect(message).not.toContain("/assets/");
+  await page.screenshot({
+    path: path.join(suite.artifactDir, "update-chunk-missing.png"),
+    animations: "disabled",
+  });
+}
+
 const devicesScenario: ControlUiMockGatewayScenario = {
   methodResponses: {
     "device.pair.list": {
@@ -125,27 +140,7 @@ suite.define(() => {
               .locator("openclaw-modal-dialog")
               .getByRole("button", { name: "Update and restart", exact: true });
           await page.goto(`${proxy.baseUrl}settings/updates`);
-          const alert = page.locator(".updates-layout [role=alert]");
-          let message = "";
-          await expect
-            .poll(
-              async () => {
-                if (!(await alert.isVisible())) {
-                  await clickUpdate(page).catch(() => undefined);
-                }
-                message = (await alert.textContent({ timeout: 1_000 }).catch(() => null)) ?? "";
-                if (message) {
-                  await page.screenshot({
-                    path: path.join(suite.artifactDir, "update-chunk-missing.png"),
-                    animations: "disabled",
-                  });
-                }
-                return message;
-              },
-              { timeout: 30_000 },
-            )
-            .toContain("Some interface files could not be downloaded.");
-          expect(message).not.toContain("/assets/");
+          await withTimeout(expectMissingChunkAfterReload(page), 30_000);
           expect(proxy.misses.size).toBeGreaterThan(0);
 
           proxy.state.oldRelease = false;

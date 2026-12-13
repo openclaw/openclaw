@@ -351,8 +351,9 @@ export function activateCodexAttemptTurn(
     withCurrent: connection.withCurrent,
     withPreparedCurrent: connection.authority.withPreparedCurrent,
     prepareMessage: async (text, options, assertMessageCurrent) => {
+      const maxNoteUtf16Units = 2 * CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
       const attachment = await connection.prepareInputAttachments({
-        maxChars: CODEX_TURN_START_TEXT_INPUT_MAX_CHARS,
+        maxChars: maxNoteUtf16Units,
         turn: {
           media: options.media,
           userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
