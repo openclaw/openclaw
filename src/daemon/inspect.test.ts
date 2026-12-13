@@ -328,10 +328,10 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
 
   const managed = await expectProjections(home, {
     managed: unitLabels(
-      "clawdbot-upgraded openclaw-gateway-dev openclaw-gateway openclaw@ rescue shell shell-expansion vendor-gateway",
+      "clawdbot-upgraded openclaw-gateway-dev openclaw-gateway openclaw@ rescue shell-expansion shell vendor-gateway",
     ),
     extras: unitLabels(
-      "clawdbot-gateway clawdbot-upgraded env openclaw@ rescue runtime-options shell shell-expansion vendor-gateway",
+      "clawdbot-gateway clawdbot-upgraded env openclaw@ rescue runtime-options shell-expansion shell vendor-gateway",
     ),
     selected: unitLabels("rescue clawdbot-gateway clawdbot-upgraded vendor-gateway"),
     selector: "OPENCLAW_SYSTEMD_UNIT",
