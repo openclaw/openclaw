@@ -20,7 +20,6 @@ export async function updateSessionProfileInvolvementAsync(
       const identity = prepared.readCurrentIdentity(profileId);
       return {
         profileId: identity?.profileId ?? profileId,
-        // Preserve native ordering for mention generations with equal timestamps.
         aliases: [...new Set([profileId, ...(identity?.aliases ?? [])])],
       };
     });

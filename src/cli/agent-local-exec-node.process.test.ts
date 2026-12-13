@@ -21,7 +21,6 @@ import { createCliProcessFixture } from "./isolated-process-fixture.test-support
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const task = "LOCAL-EXEC-NODE-PROBE";
-// The model first invents a node, then retries without one.
 const execCalls = [{ command: "echo NODE-RAN", node: "unknown" }, { command: "echo RETRY-OK" }];
 
 function execCall(response: ServerResponse, args: Record<string, unknown>) {
@@ -93,7 +92,6 @@ it(
         reply("done");
       },
     });
-    // No Gateway listens on the claimed port.
     const claim = await acquireTestPortBlock({ offsets: [0] });
     try {
       const config = createOpenAiResponsesModelConfig({

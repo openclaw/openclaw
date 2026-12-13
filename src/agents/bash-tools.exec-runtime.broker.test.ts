@@ -74,7 +74,6 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("exec tool broker transp
       exitCode: 0,
       aggregated: "scheduled-exec-ok",
     });
-    // Linux memory protection places a native process owner between the broker and shell.
     expect(brokerSpawn).toHaveReturnedTimes(1);
     const child = brokerSpawn.mock.results[0]!.value;
     expect(child.pid).toBeGreaterThan(0);
@@ -111,7 +110,6 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("exec tool broker transp
       aggregated: `snapshot-ok:${home}:exec`,
     });
     expect(Number(await fs.readFile(path.join(home, "capture-parent"), "utf8"))).toBe(broker.pid);
-    // Capture and validation both precede the supervised command's relay.
     expect(brokerSpawn.mock.calls.filter(([command]) => command === "/bin/bash")).toHaveLength(2);
     expect(spawn).not.toHaveBeenCalled();
   });

@@ -96,7 +96,6 @@ export function encodeOversizedUsageRollup(
   return encoded;
 }
 
-/** Overview load with its rows expanded, as the off-thread report reads them. */
 export function overviewRows({ usage, ...load }: UsageOverviewLoad) {
   return {
     ...load,

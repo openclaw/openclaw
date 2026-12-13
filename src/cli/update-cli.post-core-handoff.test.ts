@@ -13,7 +13,6 @@ import { withUpdateCommandExecutor } from "./update-cli/update-command-executor.
 
 await vi.hoisted(() => import("./update-cli-mocks.test-support.js"));
 
-// These handoffs target the current runtime; omitted engines model a legacy target.
 const databaseEngines = ["sqlite", "postgres"];
 const f = createUpdateCliFixture({ databaseEngines });
 
@@ -59,8 +58,6 @@ const continueFreshPostCore = () =>
 it.each([true, false])(
   "copies the originals once the fresh post-core process will launch (launches=%s)",
   async (launches) => {
-    // The fresh process runs Doctor repair and cannot copy itself; a missing entry point
-    // launches nothing and changes nothing, so it copies nothing.
     const order: string[] = [];
     const captureOriginal = vi.fn(async () => {
       order.push("copy");

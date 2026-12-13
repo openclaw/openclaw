@@ -15,7 +15,6 @@ export const STATEMENT_TYPES = [
   "ClawUnlink",
 ] as const;
 
-/** One of {@link STATEMENT_TYPES}. */
 export type StatementType = (typeof STATEMENT_TYPES)[number];
 
 export type UnixSeconds = number;
@@ -23,7 +22,6 @@ export type UnixSeconds = number;
 export const ROOT_EPOCH = 1;
 
 export const OWNER_CAPABILITIES = ["approve_device", "bind", "invite", "manage_members"] as const;
-/** One of {@link OWNER_CAPABILITIES}. */
 export type OwnerCapability = (typeof OWNER_CAPABILITIES)[number];
 
 export type MemberRole = string;
@@ -43,7 +41,6 @@ export type OwnerDeviceCertBody = {
   caps: OwnerCapability[];
   issued_at: UnixSeconds;
   expires_at: UnixSeconds | null;
-  /** Always {@link ROOT_EPOCH}; anything else is malformed. */
   root_epoch: number;
 };
 
@@ -53,7 +50,6 @@ export type ServerBindingBody = {
   k_srv: IrohEndpointKey;
   k_gw: Ed25519PublicKey;
   binding_seq: number;
-  /** Always {@link ROOT_EPOCH}; anything else is malformed. */
   root_epoch: number;
   issued_at: UnixSeconds;
 };
@@ -86,7 +82,6 @@ export const MEMBERSHIP_OPS = [
   "add_node",
   "remove_node",
 ] as const;
-/** One of {@link MEMBERSHIP_OPS}. */
 export type MembershipOp = (typeof MEMBERSHIP_OPS)[number];
 
 export type MembershipTarget =
@@ -125,7 +120,6 @@ export type MembershipChangeBody = {
 };
 
 export const REVOCATION_KINDS = ["owner_device", "peer_key"] as const;
-/** One of {@link REVOCATION_KINDS}. */
 export type RevocationKind = (typeof REVOCATION_KINDS)[number];
 
 export type RevocationBody = {
@@ -134,7 +128,6 @@ export type RevocationBody = {
   target_fp: KeyFingerprint;
   target_kind: RevocationKind;
   reason: string;
-  /** Always {@link ROOT_EPOCH}; anything else is malformed. */
   root_epoch: number;
   issued_at: UnixSeconds;
 };

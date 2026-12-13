@@ -12,8 +12,6 @@ const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
   buildAnthropicCliBackend: () => CliBackendPlugin;
 }>({ pluginId: "anthropic", artifactBasename: "api.js" });
 
-// Claude Code 2.1.308: Tge caps each value; uDn and the hook_additional_context
-// renderer produce separate hook-named reminders, sanitizing nested reminder tags.
 const CLI = String.raw`
 import { createInterface } from "node:readline";
 const send = value => process.stdout.write(JSON.stringify(value) + "\n");
@@ -129,7 +127,6 @@ it.each([
       expect(typeof text).toBe("string");
       return text;
     });
-    // Reconstruct only the explicitly encoded payloads, not the native reminders.
     expect(decoded.join("")).toBe(expected);
     const lengths = records.find((record) => record.subtype === "fixture_hook_lengths")?.lengths;
     expect(lengths).toEqual(expect.arrayContaining([expect.any(Number)]));

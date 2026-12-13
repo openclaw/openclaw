@@ -31,7 +31,6 @@ describe("ModelRegistry generated catalog description", () => {
   const provider = "listing-example";
   const pluginId = "listing-owner";
   const baseUrl = "https://listing.example.test/v1";
-  // Live discovery's defaults for an ID the plugin's own rows do not describe.
   const discovered = (id: string) => ({
     id,
     name: id,

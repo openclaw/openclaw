@@ -56,8 +56,6 @@ async function loadHostLinkInstallRecords(params: InstalledPluginIndexRecordStor
   try {
     records = await readPersistedInstalledPluginIndexInstallRecordsAsync(params);
   } catch (error) {
-    // Invalid records and lost read authority still refuse repair. Only unreadable
-    // storage falls back to discovery so a recoverable I/O hiccup stays best effort.
     if (
       !["EACCES", "EPERM", "EIO", "SQLITE_CANTOPEN", "SQLITE_IOERR"].some((code) =>
         hasErrnoCode(error, code),
@@ -67,7 +65,6 @@ async function loadHostLinkInstallRecords(params: InstalledPluginIndexRecordStor
     }
     return null;
   }
-  // Recovery discovers every generation; a readable ledger already owns selection.
   return records ?? (await loadInstalledPluginIndexInstallRecords(params));
 }
 
@@ -84,7 +81,6 @@ function resolveHostLinkNpmRoots(
   });
 }
 
-/** Audits managed npm and registered plugin host links without mutating either root. */
 export async function listPluginOpenClawHostLinkIssues(
   params: InstalledPluginIndexRecordStoreOptions,
 ) {

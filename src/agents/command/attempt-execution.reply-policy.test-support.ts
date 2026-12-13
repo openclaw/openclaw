@@ -19,7 +19,6 @@ async function runPreparedAttempt(params: RunCliAgentParams) {
     model: params.model,
     backend: { sessionMode: "none" },
   });
-  // Stub backend I/O, preserving real reply enforcement, recovery, and settlement.
   context.params = {
     ...params,
     admittedRunContext: context.params.admittedRunContext,

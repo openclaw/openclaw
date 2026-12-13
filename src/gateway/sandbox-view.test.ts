@@ -31,8 +31,6 @@ it.each(vectors.filter(({ name }) => name !== "test-host-with-port"))(
   },
 );
 
-// Allowlisted loopback hosts share only the hash vector. The loader testbed supplies
-// its configured sandbox domain and full-host claw query, not a signed Gateway binding.
 it.each(vectors.filter(({ name }) => name === "test-host-with-port"))(
   "hashes the complete $name input including its port",
   ({ clawHost, sandboxLabel }) => {

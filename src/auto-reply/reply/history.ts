@@ -8,10 +8,6 @@ export { DEFAULT_GROUP_HISTORY_LIMIT } from "./history-limit.js";
 
 const MAX_HISTORY_KEYS = 1000;
 
-/**
- * Evict oldest keys from a history map when it exceeds MAX_HISTORY_KEYS.
- * Uses Map's insertion order for LRU-like behavior.
- */
 export function evictOldHistoryKeys<T>(
   historyMap: Map<string, T[]>,
   maxKeys: number = MAX_HISTORY_KEYS,
@@ -37,7 +33,6 @@ export function buildHistoryContext(params: {
   return [marker, historyText, "", CURRENT_MESSAGE_MARKER, currentMessage].join(lineBreak);
 }
 
-/** Appends one history entry, enforces per-session limit, and refreshes LRU key order. */
 export function recordChannelHistoryEntryIfEnabled<T extends HistoryEntry>(params: {
   historyMap: Map<string, T[]>;
   historyKey: string;
@@ -54,7 +49,6 @@ export function recordChannelHistoryEntryIfEnabled<T extends HistoryEntry>(param
   if (overflowCount > 0) {
     history.splice(0, overflowCount);
   }
-  // Refresh insertion order so eviction keeps recently used histories.
   historyMap.delete(historyKey);
   historyMap.set(historyKey, history);
   evictOldHistoryKeys(historyMap);
@@ -79,11 +73,9 @@ function isImageHistoryMediaEntry(entry: HistoryMediaEntry): boolean {
   if (entry.kind && entry.kind !== "unknown") {
     return entry.kind === "image" || entry.kind === "sticker";
   }
-  // History may manufacture image kind; filename-only inference would turn SVG documents into images.
   return entry.contentType?.split(";")[0]?.trim().toLowerCase().startsWith("image/") === true;
 }
 
-/** Filters history media to local image entries safe to re-attach to prompt context. */
 export function normalizeHistoryMediaEntries(params: {
   media?: readonly HistoryMediaEntry[] | null;
   limit?: number;
@@ -111,8 +103,6 @@ export function normalizeHistoryMediaEntries(params: {
     out.push({
       path,
       contentType: entry.contentType,
-      // Stickers are image-compatible for history reattachment, but their native kind drives
-      // text-only history rendering and must survive this normalization boundary.
       kind: entry.kind === "sticker" ? "sticker" : "image",
       messageId: entry.messageId ?? params.messageId,
     });
@@ -143,7 +133,6 @@ export async function recordChannelHistoryEntryWithMedia<T extends HistoryEntry>
     return [];
   }
   const recordedEntry = params.entry;
-  // Publish text before deferred media resolves; cancellation keeps the text.
   const history =
     typeof params.media === "function" ? recordChannelHistoryEntryIfEnabled(params) : undefined;
   const resolvedMedia = typeof params.media === "function" ? await params.media() : params.media;

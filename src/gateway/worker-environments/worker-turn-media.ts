@@ -50,7 +50,6 @@ function prepareInput(
   modelHasVision: boolean,
   imageFactIndexes?: readonly ImageFactIndex[],
 ) {
-  // Factless replay bypasses hydration, so gate its raw image parts here too.
   const parts = (
     typeof content === "string" ? [{ type: "text" as const, text: content }] : content
   ).filter((part) => modelHasVision || part.type !== "image");
@@ -62,14 +61,12 @@ function prepareInput(
     });
   return {
     parts,
-    // Hydration suppression controls model reinjection, not source-file access for tools.
     media,
     unownedImages,
     files: new Set<string>(),
   };
 }
 
-/** Prepare transient worker input; canonical media paths and transcript bytes stay on the Gateway. */
 export async function prepareWorkerTurnMedia(params: {
   turn: SessionPlacementTurnParams;
   history: AgentMessage[];
@@ -101,8 +98,6 @@ export async function prepareWorkerTurnMedia(params: {
     cfg: turn.config,
     agentId: turn.agentId,
   });
-  // Repository sessions have no Gateway workspace root. An empty allowlist
-  // still admits managed inbound media without exposing agent-scoped files.
   const localRoots = workspaceOnly
     ? localWorkspace
       ? [localWorkspace]
@@ -112,7 +107,6 @@ export async function prepareWorkerTurnMedia(params: {
         ...(localWorkspace ? [localWorkspace] : []),
       ];
   const modelHasVision = turn.modelHasVision === true;
-  // A device folder receives no staged files: current images must reach the model as pixels.
   if (
     deviceFolder &&
     (media.some(
@@ -138,8 +132,6 @@ export async function prepareWorkerTurnMedia(params: {
     mediaImageLayout: recorded ? readPersistedMediaImageLayout(recorded) : undefined,
   });
   assertCurrent();
-  // As in local turns, images whose stored bytes cannot be decoded are reported to the model;
-  // unreadable sources still fail the turn.
   const undecodableImages =
     currentImages.failedMediaReasons?.length &&
     currentImages.failedMediaReasons.every((reason) => reason === "image processing failed")
@@ -183,7 +175,6 @@ export async function prepareWorkerTurnMedia(params: {
     ),
   );
   const inputs = [current, ...replay.values()];
-  // Stable names preserve edits; the same projection is used for first input and replay.
   const projectedPaths = new Map<string, string>();
   let staging: Awaited<ReturnType<typeof tempWorkspace>> | undefined;
   try {
@@ -217,8 +208,6 @@ export async function prepareWorkerTurnMedia(params: {
       stagedPaths.add(remotePath);
       return remotePath;
     };
-    // Replayed history keeps its text and inline images but is never staged into a device folder,
-    // so one refused attachment cannot make every later turn fail.
     for (const input of deviceFolder ? [] : inputs) {
       for (const fact of input.media) {
         const ref = resolveMediaFactLocalRef(fact);
@@ -249,8 +238,6 @@ export async function prepareWorkerTurnMedia(params: {
             if (input === current) {
               throw error;
             }
-            // Retention can expire replay sources; only current input requires availability.
-            // Keep authority checks and staging/transfer failures outside this omission policy.
             logWarn("worker-media: Omitted an unavailable historical attachment source");
             continue;
           }
@@ -295,7 +282,6 @@ export async function prepareWorkerTurnMedia(params: {
     return projected;
   };
   const projectInput = (input: ReturnType<typeof prepareInput>) => {
-    // Gateway bookkeeping is not part of the closed worker content contract.
     const parts = input.parts.map(projectWorkerTextOrImageContent);
     for (const part of parts) {
       if (part.type === "text") {

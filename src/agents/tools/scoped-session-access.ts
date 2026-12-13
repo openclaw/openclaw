@@ -10,7 +10,6 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
 
-/** Resolves a target key without letting requester scope override a durable fixed-store owner. */
 export function resolveSessionToolTargetAgentId(params: {
   cfg: OpenClawConfig;
   targetSessionKey: string;
@@ -33,7 +32,6 @@ export function resolveSessionToolTargetAgentId(params: {
   }).sessionAgentId;
 }
 
-/** Linearizes a host-scoped grant against reset/delete of its expected incarnation. */
 export async function runWithScopedSessionAccess<T>(params: {
   cfg: OpenClawConfig;
   agentId?: string;

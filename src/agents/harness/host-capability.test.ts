@@ -409,7 +409,6 @@ describe("agent harness host capability", () => {
       approvalMode: "deny" as const,
       ctx: { agentId: "forged" },
     };
-    // Plain-JavaScript plugins can still supply removed policy fields at runtime.
     await host.capabilities.runBeforeToolCall(
       forgedRequest as unknown as Parameters<typeof host.capabilities.runBeforeToolCall>[0],
     );

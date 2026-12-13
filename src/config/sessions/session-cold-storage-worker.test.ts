@@ -67,7 +67,6 @@ function largestEventBytes(events: Fixture["original"]["events"]) {
   return events
     .filter((event) => event.session_id === historicalId)
     .reduce((bytes, event) => {
-      // The original snapshot precedes archival and decodes compressed payloads.
       assert(event.event_json !== null);
       return Math.max(bytes, Buffer.byteLength(event.event_json));
     }, 0);
@@ -93,17 +92,14 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
         window.run(id, fixture.scope.sessionKey);
         const hash = index.toString(16).padStart(64, "0");
         cold.run(id, `${hash}.jsonl.zst`, hash);
-        // Headers intentionally remain inline after successful cleanup.
         event.run(id, 0, header, Buffer.byteLength(header), null);
       }
-      // Imported identity payloads can have missing byte metadata. Use their actual UTF-8 size.
       const oversized = JSON.stringify({
         type: "custom",
         data: "🦞".repeat(payloads.MAX_COMPRESSED_EVENT_BYTES / 4),
       });
       event.run(lastId, 1, oversized, null, null);
       const leftover = '{"type":"message","message":{"role":"user","content":"leftover"}}';
-      // The byte cap is inclusive, even when the recorded size is stale.
       event.run(
         boundaryId,
         1,
@@ -114,7 +110,6 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
       const navigation = payloads.prepareColdTranscriptPayload(db, leftover).navigation_json;
       assert(navigation);
       for (let seq = 1; seq < 65_537; seq++) {
-        // Sequence gaps must not consume the discovery budget.
         event.run(lastId, seq * 2, null, 80, navigation);
       }
       db.prepare(
@@ -192,7 +187,6 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
       });
       assert(batch.found);
       expect(counts.at(-1)!.archives).toBeLessThanOrEqual(128);
-      // Each archive retains a header, with a cleanup candidate on the first and last pages.
       const eventLimit = streamsFilteredPages ? counts.at(-1)!.archives + 1 : 65_536;
       expect(counts.at(-1)!.events).toBeLessThanOrEqual(eventLimit);
       expect(decode.mock.calls.length).toBeLessThanOrEqual(65_536);
@@ -209,7 +203,6 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
     if (streamsFilteredPages) {
       fixtureDb.exec("DROP VIEW temp.transcript_events");
       expect(oversizedByteCountReads).toBe(0);
-      // Only the 10,000 retained headers and the legacy boundary event need their text.
       expect(counts.reduce((bytes, pass) => bytes + pass.textBytes, 0)).toBeLessThanOrEqual(
         10_000 * Buffer.byteLength(header) + payloads.MAX_COMPRESSED_EVENT_BYTES,
       );
@@ -296,7 +289,6 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
 
 it("defers event size reads until preparation and rejects oversized bytes before snapshotting", () =>
   withFixture(async (fixture) => {
-    // Exercise legacy identity accounting alongside the fixture's compressed event payload.
     fixture
       .database()
       .prepare("UPDATE transcript_events SET event_utf8_bytes = NULL WHERE seq = 0")
@@ -344,7 +336,6 @@ it("bounds UTF-16 stores by UTF-8 bytes instead of stored UTF-16 bytes", () =>
     const batch = await prepare(fixture.options);
     const [oversized] = batch.oversizedTranscripts;
     expect(oversized?.sessionId).toBe(historicalId);
-    // Stored UTF-16 bytes double ASCII text; overestimating skips archivable windows.
     expect(oversized?.lowerBoundBytes).toBeLessThanOrEqual(
       largestEventBytes(fixture.original.events),
     );

@@ -34,11 +34,8 @@ export function createGitStepFactory(root: string, step: StepFactory) {
   return (name: string, ...args: string[]) => step(name, ["git", "-C", root, ...args], root);
 }
 
-// `rev-parse --path-format=absolute` (Git 2.31) locates the object directory; older Git
-// echoes the flag back as a revision instead of failing, so the update breaks later.
 const MINIMUM_GIT_VERSION = [2, 31] as const;
 
-/** Explain a Git prerequisite the operator can fix before checkout staging. */
 export async function describeUnsupportedGit(
   runCommand: CommandRunner,
   options: Parameters<CommandRunner>[1],
@@ -57,8 +54,6 @@ export async function describeUnsupportedGit(
   ) {
     return null;
   }
-  // The updater's PATH puts its Node directory and system directories first, so name the
-  // Git it actually runs rather than the one the operator's shell finds.
   const found = match[0].replace(/^git version /u, "");
   const required = `Git ${MINIMUM_GIT_VERSION.join(".")} or newer`;
   const location = resolveExecutablePath("git", { cwd: options.cwd, useCache: false });
@@ -67,7 +62,6 @@ export async function describeUnsupportedGit(
     : `Update refused: Git ${found} is too old for Git-checkout updates. Install ${required}, then retry openclaw update. No changes were made.`;
 }
 
-/** Older Git may lazily fetch promised objects; that must not block an update. */
 export async function resolveGitNoLazyFetchArgs(
   runCommand: CommandRunner,
   options: Parameters<CommandRunner>[1],
@@ -101,13 +95,10 @@ export function buildDevTargetRefResolutionCandidates(devTargetRef: string): str
   if (trimmed.startsWith("refs/tags/")) {
     return [`${trimmed}^{}`, trimmed];
   }
-  // Plain branch names resolve from the freshly fetched remote ref.
   return [`refs/remotes/origin/${trimmed}`, `refs/tags/${trimmed}^{}`, `refs/tags/${trimmed}`];
 }
 
 export async function createPreflightRoot(artifactRoot: string) {
-  // On POSIX, ignored artifact storage keeps interrupted worktrees out of Git status.
-  // Honor existing redirects like build-all-cache; only the mkdtemp child is private.
   const baseDir =
     process.platform === "win32" && path.sep === "\\"
       ? path.win32.join(process.env.SystemDrive ?? "C:", WINDOWS_PREFLIGHT_BASE_DIR)
@@ -130,14 +121,11 @@ export async function resetPreflightCandidateWorktree(worktreeDir: string, step:
 }
 
 export function classifyPreflightFailure(step: UpdateStepResult): "failed" | "insufficient-space" {
-  // pnpm reports filesystem errors on stdout by default. Require the storage
-  // diagnostic: ENOSPC also covers inotify limits.
   const output = stripAnsi(`${step.stdoutTail ?? ""}\n${step.stderrTail ?? ""}`);
   const nodeNoSpace =
     /^\s*(?:\[(?:ERR_PNPM_)?ENOSPC\][^\r\n]*|(?:Error:\s*)?)ENOSPC: no space left on device(?:,|$)/m.test(
       output,
     );
-  // Git uses strerror without an errno token; require a complete operation diagnostic.
   const gitNoSpace =
     /^(?:fatal|error): (?:cannot|could not|unable to) [^\r\n]+: No space left on device$/m.test(
       output,
@@ -166,7 +154,6 @@ function resolveBuildNodeOptions(baseOptions: string | undefined): string {
 export function resolveGitUpdateCommandEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-  // Ordinary updates need runnable artifacts; immutable releases own their build policy.
   return { ...env, OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD ?? "1" };
 }
 
@@ -202,8 +189,6 @@ export async function prepareCandidateCommandEnv(
   runCommand: CommandRunner,
   timeoutMs: number,
 ): Promise<{ env: NodeJS.ProcessEnv; restoreWorkspace?: () => Promise<void> }> {
-  // Source launchers select the serving checkout; candidate builds must not
-  // resolve their plugin SDK or bundled sources through that inherited root.
   const effectiveEnv: NodeJS.ProcessEnv = {
     ...(env ?? process.env),
     OPENCLAW_DEV_SOURCE_ROOT: cwd,
@@ -224,11 +209,9 @@ export async function prepareCandidateCommandEnv(
         if (result.code !== 0) {
           return true;
         }
-        // pnpm reports only explicitly configured typed values; these sentinels mean absent.
         const value = result.stdout.trim();
         return value !== "" && value !== "undefined" && value !== "null";
       } catch {
-        // A failed provenance check must not override an operator's possible explicit policy.
         return true;
       }
     })());
@@ -247,21 +230,17 @@ export async function prepareCandidateCommandEnv(
   if (original === undefined) {
     return { env: candidateEnv };
   }
-  // pnpm 10 applies workspace settings after env, including in nested installs.
-  // Only the disposable worktree gets this override; retain all operator settings.
   const workspace = parseDocument(original);
   workspace.set("virtualStoreDir", "node_modules/.pnpm");
   workspace.set("virtualStoreType", "project");
   const isolated = workspace.toString();
   const backupDirectory = await fs.mkdtemp(path.join(path.dirname(cwd), "workspace-original-"));
   const backupFile = path.join(backupDirectory, "pnpm-workspace.yaml");
-  // Move the entry so a tracked symlink never lets preparation edit its external target.
   await fs.rename(workspaceFile, backupFile);
   await fs.writeFile(workspaceFile, isolated);
   return {
     env: candidateEnv,
     restoreWorkspace: async () => {
-      // Do not hide build/lifecycle edits from the authoritative Git clean check.
       if (
         (await fs.lstat(workspaceFile)).isFile() &&
         (await fs.readFile(workspaceFile, "utf8")) === isolated

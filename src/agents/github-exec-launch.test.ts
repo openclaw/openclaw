@@ -387,9 +387,7 @@ it.skipIf(
         if (name.trim() === "dbus-daemon" && env.split("\0").includes(`HOME=${root}`)) {
           found.push(Number(pid));
         }
-      } catch {
-        // Processes can exit between enumeration and inspection.
-      }
+      } catch {}
     }
     return found;
   };
@@ -434,7 +432,6 @@ describe.skipIf(process.platform === "win32")("GitHub launch source runtimes", (
         `,
         );
         const driver = path.join(root, "driver.mts");
-        // Exercise the source route in each runtime; real exec tests cover prepared artifacts.
         const source = new URL("./github-exec-launch.ts", import.meta.url).href;
         await fs.writeFile(
           driver,
@@ -457,7 +454,6 @@ describe.skipIf(process.platform === "win32")("GitHub launch source runtimes", (
         ];
         const { code, stdout, stderr } = await run([runtime, ...argv], root, {
           cwd: commandCwd,
-          // Keep this checkout's source aliases while exercising a foreign command cwd.
           env: {
             ZDOTDIR: root,
             TSX_TSCONFIG_PATH: fileURLToPath(new URL("../../tsconfig.json", import.meta.url)),

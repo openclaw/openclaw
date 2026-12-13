@@ -612,7 +612,6 @@ describe("steerSessionControllerOperation", () => {
   });
 
   it("joins duplicate receipts without holding later input behind the first commit", async () => {
-    // A native commit can wait on later input, such as the answer to a pending question.
     const commit = createDeferredCore();
     const accepted: string[] = [];
     const { operation, injected } = startTurn({
@@ -635,7 +634,6 @@ describe("steerSessionControllerOperation", () => {
     const duplicate = directSteer(operation, options("first", "duplicate"), "first");
     const second = directSteer(operation, options("second", "unrelated"), "second");
     try {
-      // Admission and injection are promise continuations; one macrotask drains them all.
       await nextTask();
       expect(injected).toEqual(["first", "second"]);
       expect(accepted).toEqual(["original", "duplicate", "unrelated"]);
@@ -761,8 +759,6 @@ describe("steerSessionControllerOperation", () => {
       ...options(),
       assertCurrent: authority.assertCurrent,
     });
-    // Production adoption callers may await only outcome. The other receipt
-    // still rejects on revocation and must not become an unhandled rejection.
     const rejected = expect(duplicate.outcome).rejects.toBe(authority.error);
     try {
       authority.revoke();

@@ -195,7 +195,6 @@ describe("runEmbeddedAttempt sessions_yield", () => {
       sessionPrompt: async (session) => {
         session.steer = sessionSteer;
         operation = findSessionControllerOperationByRunId(runId);
-        // The steer captures the running turn before the yield and reaches it after.
         const target = expectDefined(
           captureCurrentReplyMessageInjectionTarget(sessionKey),
           "running turn injection target",
@@ -211,7 +210,6 @@ describe("runEmbeddedAttempt sessions_yield", () => {
           claimYield: () => true,
           onYield: (...args) => {
             const ended = onYield(...args);
-            // The steer reaches the turn between the yield and the operation's settlement.
             duringYield = { phase: operation?.phase, result: operation?.result };
             steerOutcome = submitSessionControllerSteer({
               input: steer,
@@ -235,7 +233,6 @@ describe("runEmbeddedAttempt sessions_yield", () => {
     });
     expect(sessionSteer).not.toHaveBeenCalled();
     expect(operation?.result).toEqual({ kind: "completed" });
-    // The rejected steer keeps its mailbox place for the followup after the turn ends.
     const queued = expectDefined(input, "steer input");
     expect(queued.phase).toBe("preparing");
     expect(queued.mailbox.entries).toContain(queued);
@@ -506,8 +503,6 @@ describe("embedded yield tool batch", () => {
   });
 });
 
-// Real Agent loop and attempt yield/cleanup; harness collaborators are mocked.
-// Retained-send admission/replay is covered by the Gateway product file.
 describe("conditional handoff yield at the runtime boundary", () => {
   const { hoisted, runAttempt } = useContextEngineAttemptHarness("agent:main:dashboard:later-work");
 
@@ -652,7 +647,6 @@ describe("conditional handoff yield at the runtime boundary", () => {
   );
 });
 
-// Exercise the scheduler's unread-result state through the real publication tool.
 describe("GitHub publication with an earlier asynchronous result", () => {
   const { hoisted, runAttempt } = useContextEngineAttemptHarness("agent:main:github-async");
 

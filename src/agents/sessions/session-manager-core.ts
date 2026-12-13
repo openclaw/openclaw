@@ -133,7 +133,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     }
   }
 
-  /** The source snapshot's version, including writes beyond a selected admission prefix. */
   getTranscriptSnapshotVersion(): Readonly<SessionTranscriptContextVersion> | undefined {
     return this.transcriptVersion;
   }
@@ -181,7 +180,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     }
   }
 
-  /** Active-only loads can omit sibling rows even when they fit the context limits. */
   protected ensureCompletePersistedHistory(): void {
     this.assertTranscriptViewAvailable();
     if (!this.persistenceTarget || !this.boundedContextIncomplete) {
@@ -205,8 +203,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.boundedFirstKeptById.clear();
     this.boundedParentIds.clear();
     const partitioned = prepareSessionManagerEntries(entries);
-    // Only a physically empty transcript may initialize lazily. Opaque persisted rows still need
-    // a canonical header, or runtime would silently replace malformed history with a fresh session.
     if (partitioned.fileEntries.length === 0 && partitioned.opaqueEntries.length === 0) {
       this.persistenceTarget = target ? captureSessionTranscriptTargetBinding(target) : undefined;
       this.initializeSession({ id: target?.sessionId });
@@ -246,7 +242,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     }
   }
 
-  /** The loaded view only: bounded managers must never hydrate inactive history for a rewrite. */
   protected captureTranscriptView() {
     this.assertTranscriptViewAvailable();
     return {
@@ -293,7 +288,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     }
   }
 
-  /** Reloads a committed append without adopting a later user turn. */
   protected reloadPersistedTranscriptAfterAppend(
     expectedMutationAt: number | null,
     expectedEntryId: string,
@@ -308,7 +302,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     );
   }
 
-  /** Adopt owner-prepared bytes without reading SQLite again on the receiving thread. */
   protected adoptPreparedTranscriptReload(
     prepared: PreparedSessionTranscriptReload,
     append?: { expectedMutationAt: number | null; expectedEntryId: string; admittedUserId: string },
@@ -327,7 +320,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     ) {
       throw new Error("SQLite transcript changed before adopting the committed append");
     }
-    // Validate the replacement before publication; the retained view needs no rollback copy.
     const candidate = new SessionManagerCore(this.cwd);
     candidate.boundedContextLimits = this.boundedContextLimits;
     candidate.boundedContextIncomplete = bounded !== undefined;
@@ -454,7 +446,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     );
   }
 
-  /** True when a bounded view's active path starts after older history it does not hold. */
   startsAfterOmittedHistory(): boolean {
     const first = this[sessionManagerReadTranscriptBranch]()[0];
     return first !== undefined && (this.boundedParentIds.get(first.id) ?? null) !== null;
@@ -474,7 +465,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
       .map((entry) => this.normalizeEntryParent(entry));
   }
 
-  /** Inspect resident entries in transcript order without exposing writable payloads. */
   [sessionManagerReadCacheTtlTimestamp](
     context?: CacheTtlContext,
     keepWarm?: SessionMetadata["promptCacheKeepWarm"],
@@ -536,7 +526,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     return entry ? this.normalizeEntryParent(entry) : undefined;
   }
 
-  /** Borrow an entry for internal inspection without detaching its payload for SDK writes. */
   [sessionManagerReadTranscriptEntry](id: string): Readonly<SessionEntry> | undefined {
     this.assertTranscriptViewAvailable();
     const entry = this.byId.get(id);
@@ -633,7 +622,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     }
   }
 
-  /** Drop an owned, settled view without retaining its history through late callbacks. */
   [sessionManagerReleaseTranscript](): void {
     this.fileEntries = [];
     this.opaqueFileEntries = [];

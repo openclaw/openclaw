@@ -161,8 +161,6 @@ it("summarizes a SQLite transcript with an oversized legacy tool result", async 
           ],
           { scheduleProjectionReconcile: false },
         );
-        // Legacy imports can carry identity TEXT larger than the compression limit. The
-        // array is about 54 MiB on disk and expands to millions of JS objects if parsed.
         owner.db
           .prepare(`
           UPDATE transcript_events
@@ -320,8 +318,6 @@ it("reads recorded usage across append, rewrite, and rollup replacement without 
       ).toEqual([]);
       expect(await cached()).toMatchObject({ summaries: [{ totalTokens: 19 }] });
 
-      // Another in-process writer replaces the derived row. Its receipt must
-      // invalidate the retained rollup before refresh rebuilds it from canonical stats.
       transact((owner) =>
         writeRollups(owner.db, [createUsageCacheWrite(sessionFile, "{}", Date.now())]),
       );
@@ -383,12 +379,10 @@ it("reads overview freshness for SQLite transcripts in the report snapshot", asy
         computing: [false],
         cacheStatus: { status: "fresh" },
       });
-      // Report rows answer without the rollup envelope or a transcript read.
       const reads = await probe.read();
       expect(reads.filter((read) => read.kind === "cache-row" && read.valueBytes > 0)).toEqual([]);
       expect(reads.filter((read) => read.kind === "transcript-stats")).toEqual([]);
 
-      // An append keeps the counted prefix and marks it stale.
       transact((owner) => append(owner, [message("third", "second", 4)]));
       expect(await overview()).toMatchObject({
         rows: [{ totalTokens: 3, staleSince: expect.any(Number) }],
@@ -400,8 +394,6 @@ it("reads overview freshness for SQLite transcripts in the report snapshot", asy
       const envelopeReads = async () =>
         (await probe.read()).filter((read) => read.kind === "cache-row" && read.valueBytes > 0)
           .length;
-      // A build without the fact columns rewrites the rollup and upserts its source: the stamp
-      // no longer matches, and the rollup envelope answers with the same usage.
       database.db.exec(`UPDATE cache_entries SET updated_at = updated_at + 1
         WHERE scope = '${USAGE_COST_ROLLUP_SCOPE}';
         UPDATE session_usage_sources SET rollup_updated_at = rollup_updated_at + 1;`);
@@ -409,8 +401,6 @@ it("reads overview freshness for SQLite transcripts in the report snapshot", asy
       expect(await overview()).toMatchObject({ rows: [{ totalTokens: 7 }], computing: [false] });
       expect(await envelopeReads()).toBeGreaterThan(0);
 
-      // Tables from before the fact columns: the next write adds and fills them, and SQL
-      // answers again without reading the envelope.
       database.db.exec(
         [
           "facts_updated_at",
@@ -434,7 +424,6 @@ it("reads overview freshness for SQLite transcripts in the report snapshot", asy
       });
       expect(await envelopeReads()).toBe(0);
 
-      // A rewrite changes the generation: the stored usage no longer describes the transcript.
       transact((owner) =>
         rewriteSqliteTranscriptEventRowsInTransaction(owner, scope, [
           { seq: 1, expectedEventJson: JSON.stringify(first), event: message("first", null, 8) },
@@ -515,7 +504,6 @@ it("filters refresh work before reading historical transcripts", async () => {
         current.sessionFile,
         JSON.stringify(assistantEntry(2, { cost: 1 })) + "\n",
       );
-      // Keep the SQLite owner's mutation timestamps intact; only this file is in range.
       const startMs = Date.now() + 86_400_000;
       await fs.utimes(current.sessionFile, new Date(startMs), new Date(startMs));
       await probe.clear();
@@ -562,8 +550,6 @@ it("refreshes archives from their source and keeps the last usage of one that ca
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const sessionsDir = await sessionsDirectory(state.stateDir);
     const header = (id: string) => ({ type: "session", version: 1, id });
-    // Past the scanner's bound, an archive record keeps its structure and short
-    // strings, so the usage on a huge assistant message still counts.
     const transcripts = {
       healthy: [
         header("healthy"),
@@ -601,10 +587,8 @@ it("refreshes archives from their source and keeps the last usage of one that ca
     const healthyKey = await keyOf(healthy);
     const undecodableKey = await keyOf(undecodable);
     expect([await totalOf(healthy), await totalOf(undecodable)]).toEqual([5, 6]);
-    // Usage decodes archives as a stream; it never writes plaintext copies.
     expect(existsSync(healthyKey) || existsSync(undecodableKey)).toBe(false);
 
-    // Upgrade: rows checkpointed against a decompressed copy rescan once from the source.
     const database = openOpenClawAgentDatabase({ agentId: "main" });
     const legacy = JSON.parse(storedRollup(healthyKey).valueJson);
     legacy.checkpoint = { ...legacy.checkpoint, observedSize: 34 * 1024 * 1024, inode: 1 };
@@ -620,14 +604,12 @@ it("refreshes archives from their source and keeps the last usage of one that ca
       undecodableKey,
     );
 
-    // A damaged archive gets a new identity; its previous usage moves to it.
     const bytes = await fs.readFile(undecodable);
     bytes.write("oops", 0);
     await fs.writeFile(undecodable, bytes);
     await fs.utimes(undecodable, new Date(), new Date(Date.now() + 60_000));
     await fs.appendFile(live!.sessionFile, `${JSON.stringify(assistantEntry(4, { cost: 1 }))}\n`);
 
-    // A targeted refresh alone must find the prior identity's totals.
     expect(
       await refreshUsage({ agentId: "main", sessionFiles: [undecodable, live!.sessionFile] }),
     ).toBe("refreshed");

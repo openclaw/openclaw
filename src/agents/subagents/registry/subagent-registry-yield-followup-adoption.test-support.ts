@@ -315,7 +315,6 @@ export function registerYieldFollowupAdoptionTests({
 
     expect(findRequesterRun(pausedId)).toBeUndefined();
     const adopted = requireRun(followupId);
-    // The original audience and frozen batch must survive adoption.
     expect(adopted).toMatchObject({
       requesterSessionKey: "agent:main:main",
       task: "the remote job finished",

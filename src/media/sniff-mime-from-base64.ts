@@ -16,7 +16,6 @@ export async function sniffMimeFromBase64(
   return (await sniffMimeDetailsFromBase64(base64, hints))?.mime;
 }
 
-/** Like sniffMimeFromBase64, and also reports the type the bytes alone show. */
 export async function sniffMimeDetailsFromBase64(
   base64: string | (Base64Facts & { buffer?: Buffer }),
   hints: SniffHints = {},

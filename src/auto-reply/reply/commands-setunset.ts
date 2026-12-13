@@ -6,7 +6,6 @@ export type SetUnsetCommand =
   | { action: "unset"; path: string }
   | { action: "error"; message: string };
 
-/** Parses a slash command whose actions include set/unset plus custom actions. */
 export function parseSlashCommandWithSetUnset<T>(params: {
   raw: string;
   slash: string;

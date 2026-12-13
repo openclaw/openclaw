@@ -230,7 +230,6 @@ describe("volatile archive traversal", () => {
       });
       const discovery = vi.spyOn(fs, "readdir").mockImplementation(async (...args) => {
         const entries = await readdir(...args);
-        // Earlier discovery also lists logs; remove only after the payload walker lists its name.
         if (archiving && args[0] === path.dirname(volatilePath)) {
           rmSync(volatilePath, { force: true });
           removedBeforeStat = true;
@@ -1682,7 +1681,6 @@ describe("createBackupArchive", () => {
         await expectVerified(result.archivePath);
       } finally {
         db.close();
-        // Remove the cross-directory hardlink before recursive fixture cleanup.
         await fs.rm(hardlinkedDbPath, { force: true });
       }
     }),

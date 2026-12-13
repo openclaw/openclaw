@@ -1,4 +1,3 @@
-/** Proves side questions pass the before_model_request gate on embedded and CLI runtimes. */
 import "./btw.mocks.test-support.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
@@ -18,7 +17,6 @@ const seen: Array<{ event: Record<string, unknown>; ctx: Record<string, unknown>
 
 let installed: unknown[] = [];
 
-/** Side questions dispatch hooks from their prepared plugin generation, the active registry. */
 function installRedactor(block = false) {
   const registry = createMockPluginRegistry([
     {

@@ -20,7 +20,6 @@ export type AttachmentInput = {
 export type PreparedAttachment = {
   sizeBytes: number;
   mime: string;
-  /** Type confirmed by the bytes alone; absent when only names or MIME hints suggest one. */
   byteMime?: string;
   buffer?: Uint8Array<ArrayBuffer>;
   width?: number;

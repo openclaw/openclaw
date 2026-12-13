@@ -183,7 +183,6 @@ describe("managed worktree cap eviction", () => {
     const collecting = service.gc({ signal });
     try {
       await withinTest(entered.promise, signal);
-      // Capacity is now available; the unrelated snapshot must not retain allocation custody.
       config.worktreeMaxCount = 3;
       const created = await service.create({
         repoRoot,
@@ -219,7 +218,6 @@ describe("managed worktree cap eviction", () => {
       .spyOn(snapshotHost, "captureManagedWorktreeSnapshot")
       .mockRejectedValue(new Error("object hydration failed"));
     await expect(create("refused")).rejects.toThrow(/cap 9 reached/);
-    // Each refused victim costs a snapshot attempt; a create must not walk the whole fleet.
     const attempts = snapshot.mock.calls.length;
     expect(attempts).toBeLessThan(victims.length);
     expect((await liveIds()).toSorted()).toEqual(victims.map(({ id }) => id).toSorted());
@@ -431,8 +429,6 @@ describe("managed worktree cap eviction", () => {
     const entered = createDeferred();
     const release = createDeferred();
     const { id: victimId, branch } = records[0]!;
-    // Hold the real maintenance worker at its native Git reply, not at the host
-    // wrapper: routing the scan, snapshot, or purge to it would now block create.
     const ranking = gitWorker.runGitWorkerOperation(
       {
         type: "worktree.eviction-classify",

@@ -100,7 +100,6 @@ async function resolveServiceLoadedOrFail(
   fail: ReturnType<typeof createDaemonActionContext>["fail"],
   opts: { acceptInstalledDefinition?: boolean; inspectionFailureMessage?: string } = {},
 ): Promise<boolean | null> {
-  // Keep native scope discovery in the adapter and failure emission in the action context.
   const hasInstalledDefinition = async () =>
     params.service.hasInstalledDefinition
       ? await params.service.hasInstalledDefinition({ env: process.env }).catch(() => false)
@@ -118,7 +117,6 @@ async function resolveServiceLoadedOrFail(
   );
 }
 
-/** Only observer cancellation belongs to the root; concurrent service failures still report. */
 export function commandInterrupted(error: unknown): boolean {
   const signal = getAsyncWorkSignal();
   return (
@@ -170,9 +168,7 @@ export async function runServiceUninstall(params: {
   if (loaded && params.stopBeforeUninstall) {
     try {
       await params.service.stop({ env: process.env, stdout });
-    } catch {
-      // Best-effort stop; final loaded check gates success when enabled.
-    }
+    } catch {}
   }
   try {
     await params.service.uninstall({ env: process.env, stdout });
@@ -211,7 +207,6 @@ export async function runServiceStart(params: {
   repairLoadedService?: (
     ctx: ServiceStartRepairContext,
   ) => Promise<ServiceRecoveryResult<"started"> | null>;
-  /** Verifies readiness before start reports success, including an already-running process. */
   postStartCheck?: (
     ctx: StartPostCheckContext & { runningPid?: number },
   ) => Promise<void | { pid?: number } | { exitedPort: number }>;
@@ -292,7 +287,6 @@ export async function runServiceStart(params: {
   if (loaded === null) {
     return;
   }
-  // Validate before both loaded and not-loaded start paths.
   const preflight = await getServiceActionPreflightFailure("start", params.serviceNoun, json);
   if (preflight) {
     fail(
@@ -355,11 +349,9 @@ export async function runServiceStart(params: {
         if (await tryRepair(startResult, { entry, port: health.exitedPort })) {
           return;
         }
-        // A successor may have started before we took the lock. Verify it without retrying repair.
         health = await checkReadiness();
       }
       if (startResult.issues.length > 0) {
-        // Only services with a repair callback can rebuild their definition during restart.
         const repairAction = params.repairLoadedService ? "restart" : "install --force";
         const warning = `${params.serviceNoun} service already running, but its installed service definition needs repair: ${formatGatewayServiceStartRepairIssues(startResult.issues)}; run \`${serviceCommand} ${repairAction}\` to apply.`;
         warnings.push(warning);
@@ -580,8 +572,6 @@ export async function runServiceRestart(params: {
     return false;
   }
 
-  // An invalid candidate must not prevent control of the installed service or
-  // regenerate its definition from config that Doctor has not repaired yet.
   const configIssue = await getServiceActionPreflightFailure("restart");
 
   if (params.restartOwnedProcess) {
@@ -707,9 +697,7 @@ export async function runServiceRestart(params: {
       if (issue) {
         warnDrift(issue.message, "environment");
       }
-    } catch {
-      // Drift inspection is best effort and must not block restart.
-    }
+    } catch {}
   }
 
   let postCheckFailed = false;
@@ -747,7 +735,6 @@ export async function runServiceRestart(params: {
       stdout,
       warnings,
       warn,
-      // Definition repair alone does not record native activation.
       activationAccepted: restartResult?.outcome === "completed" || Boolean(handledRecovery),
       preserveDefinition: configIssue ? true : params.opts?.preserveDefinition,
       fail: (message, hints, result) => {
@@ -771,7 +758,6 @@ export async function runServiceRestart(params: {
     });
     return true;
   } catch (err) {
-    // A non-exiting runtime unwinds after emission; never replace that result.
     if (postCheckFailed || err instanceof ExitError) {
       throw err;
     }

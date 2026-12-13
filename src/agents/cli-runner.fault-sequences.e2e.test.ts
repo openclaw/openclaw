@@ -1,4 +1,3 @@
-// Exercises ordered CLI process faults through recovery, model fallback, and bridge boundaries.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";

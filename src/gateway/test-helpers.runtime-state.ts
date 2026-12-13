@@ -36,7 +36,6 @@ type CompactEmbeddedAgentSessionFn = (...args: unknown[]) => Promise<unknown>;
 
 const GATEWAY_TEST_CONFIG_ROOT_KEY = Symbol.for("openclaw.gatewayTestHelpers.configRoot");
 
-// Typed defaults keep mutable fixture fields wide without duplicating their full shape.
 const initial = <T>(value: T): T => value;
 
 const mutableValue = <T>(value: T) => ({ value });

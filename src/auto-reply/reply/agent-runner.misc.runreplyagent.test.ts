@@ -127,7 +127,6 @@ function expectReplyText(result: unknown, text: string): void {
   expect(requireRecord(result, "reply result")).toMatchObject({ text });
 }
 
-// Hoist mocks before static dependencies, but defer the runner to avoid incomplete cyclic exports.
 await vi.hoisted(async () => {
   await import("./agent-runner.misc.runreplyagent.test-support.js");
 });
@@ -236,8 +235,6 @@ describe("runReplyAgent auto-compaction token update", () => {
         expect(contextWindowTokens).toBe(32_768);
         return flushPlan();
       });
-      // The usage counters are from bounded QA metadata. This assembled prompt and
-      // transcript are synthetic; their estimates are not an observed second-turn budget.
       runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentInternalParams) => {
         expect(params.config?.models?.providers?.anthropic?.models).toEqual(
           config.models?.providers?.anthropic?.models,
@@ -267,8 +264,6 @@ describe("runReplyAgent auto-compaction token update", () => {
         });
       });
       try {
-        // Memory-flush persistence reads runtime config again; share its authoritative source
-        // with the queued turn so the selected model cannot escape into real catalog discovery.
         setRuntimeConfigSnapshot(config, config);
         await replaceSessionEntry(scope, sessionEntry);
         SessionManager.open(scope, tmp).appendMessage(assistantMessage(10_920, 10));
@@ -317,7 +312,6 @@ describe("runReplyAgent auto-compaction token update", () => {
         operation.completeWithAfterClearBarrier(delivery.promise, 1);
         await vi.advanceTimersByTimeAsync(1);
         expect(runEmbeddedAgentMock.mock.calls.map(([params]) => params.trigger)).toEqual(["user"]);
-        // Foreground priority has cleared, but maintenance still waits for actual delivery.
         let maintenanceSettled = false;
         const maintenance = waitForSessionMaintenance(sessionKey).then(() => {
           maintenanceSettled = true;
@@ -353,7 +347,6 @@ describe("runReplyAgent auto-compaction token update", () => {
             compactionCount: 0,
           });
           if (compactAfterFlush) {
-            // Fitting maintenance waits for the next attempt's request boundary.
             expect(compactState.compactEmbeddedAgentSessionMock).not.toHaveBeenCalled();
           }
         }

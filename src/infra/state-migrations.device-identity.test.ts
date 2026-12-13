@@ -1,4 +1,3 @@
-// Covers fail-closed Doctor import of retired client device identity JSON.
 import { createHash, generateKeyPairSync } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -320,7 +319,6 @@ describe("legacy device identity Doctor migration", () => {
     seedInvalidCanonical();
     const storePath = resolveClientCredentialStorePath(env);
     const before = fs.statSync(storePath);
-    // Another client holds the write lock; inspection must still read the committed row.
     using writer = openNodeSqliteDatabase(resolveExistingSqliteFileUri(storePath), { timeout: 0 });
     writer.exec("BEGIN IMMEDIATE");
     try {

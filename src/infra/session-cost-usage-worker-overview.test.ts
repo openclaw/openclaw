@@ -70,10 +70,8 @@ it("folds committed quarter rows per report calendar without reading transcripts
     const agentId = "usage-overview-quarters";
     const sessionsDir = state.sessionsDir(agentId);
     await fs.mkdir(sessionsDir, { recursive: true });
-    // IST (+05:30) midnight is 18:30Z; Nepal (+05:45) midnight is 18:15Z.
     const first = path.join(sessionsDir, "overview-first.jsonl");
     const second = path.join(sessionsDir, "overview-second.jsonl");
-    // New York leaves DST at 06:00Z on 2026-11-01; local midnights are 04:00Z then 05:00Z.
     const dst = path.join(sessionsDir, "overview-dst.jsonl");
     await fs.writeFile(
       first,
@@ -128,7 +126,6 @@ it("folds committed quarter rows per report calendar without reading transcripts
         firstActivity: Date.parse("2026-09-18T18:14:00Z"),
         lastActivity: Date.parse("2026-09-19T01:00:00Z"),
       });
-      // Hours are report-local: 23:44 and 23:50, 00:10, then 06:30 IST.
       expect([23, 0, 6].map((hour) => row.localHours?.values[hour])).toEqual([5, 5, 7]);
       expect(row).not.toHaveProperty("utcQuarterHourTokenUsage");
 
@@ -166,10 +163,8 @@ it("folds committed quarter rows per report calendar without reading transcripts
         [],
       );
 
-      // A sub-quarter overview edge needs transcript details; detail reads still replay them.
       await probe.clear();
       const edge = { startMs: Date.parse("2026-09-18T18:17:00Z") };
-      // The family keeps its other instance and stays marked as computing.
       expect(
         overviewRows(await loadSessionUsageOverviewFromCache({ ...kolkata, ...edge })),
       ).toMatchObject({
@@ -202,20 +197,16 @@ it("sums usage.cost from report rows exactly like the stored quarter rows", asyn
     const entry = (timestamp: string, tokens: number, model: string, cost?: number) =>
       JSON.stringify(createUsageTranscriptEntry(tokens, { timestamp, cost, provider: "p", model }));
     const files = {
-      // Crosses IST midnight (18:30Z) and carries usage without a known price.
       night: [
         entry("2026-09-18T18:14:00Z", 2, "a", 0.02),
         entry("2026-09-18T18:40:00Z", 5, "b"),
         entry("2026-09-19T01:00:00Z", 7, "b"),
-        // Without provider and model the entry has no model row.
         JSON.stringify(createUsageTranscriptEntry(3, { timestamp: "2026-09-19T02:00:00Z" })),
       ],
-      // Active inside the quarter the sub-quarter range edge splits.
       edge: [
         entry("2026-09-18T18:16:00Z", 11, "a", 0.11),
         entry("2026-09-19T03:00:00Z", 13, "a", 0.13),
       ],
-      // New York leaves DST at 06:00Z on 2026-11-01.
       dst: [
         entry("2026-11-01T05:50:00Z", 17, "a", 0.17),
         entry("2026-11-01T06:05:00Z", 19, "a", 0.19),
@@ -265,15 +256,12 @@ it("sums usage.cost from report rows exactly like the stored quarter rows", asyn
     });
     expect(fromRows.map((summary) => summary.totals.totalTokens)).toEqual([41, 28, 36]);
     expect(fromRows[0]?.totals.missingCostByModel).toEqual({ "p/b": 2, "unknown/unknown": 1 });
-    // Report rows answer without stored quarter rows or rollup envelopes; only the source in
-    // the split edge quarter reads its rollup for the transcript replay.
     const reads = await probe.read();
     expect(reads.filter(({ kind }) => kind === "partitions")).toEqual([]);
     const envelopeKeys = new Set(
       reads.flatMap((read) => (read.kind === "cache-row" && read.valueBytes > 0 ? [read.key] : [])),
     );
     expect([...envelopeKeys]).toEqual([expect.stringMatching(/edge\.jsonl$/)]);
-    // Rows written by a build without stored facts fall back to the rollup envelope.
     openOpenClawAgentDatabase({ agentId }).db.exec(
       "UPDATE session_usage_sources SET rollup_facts = NULL",
     );
@@ -285,7 +273,6 @@ it("sums usage.cost from report rows exactly like the stored quarter rows", asyn
       (await probe.read()).filter((read) => read.kind === "cache-row" && read.valueBytes > 0)
         .length,
     ).toBeGreaterThanOrEqual(9);
-    // The same store without report rows reads the stored quarter rows.
     openOpenClawAgentDatabase({ agentId }).db.exec(`DROP TABLE session_usage_tools;
       DROP TABLE session_usage_models; DROP TABLE session_usage_quarters;
       DROP TABLE session_usage_sources;`);

@@ -186,13 +186,10 @@ it.skipIf(process.platform === "win32").each(["owned", "replacement"] as const)(
           ).toBe("1.0.0");
           expect(() => assertNoPendingPackageActivation(f.packageRoot)).not.toThrow();
         } else {
-          // Once the candidate is verified, obsolete backup bytes are not rollback input.
           fs.writeFileSync(path.join(anchor, "previous", "previous.payload"), "obsolete bytes");
           await transaction!.complete({ activationVerified: true }, fence.assertCurrent);
           expect(reads).toEqual({ previous: 2, candidate: 1 });
           expect(fs.existsSync(anchor)).toBe(false);
-          // A completed transaction stays cached even after its one-slot receipt
-          // is reused by another publication under the same executor.
           await writePackageRoot(f.params.stage.packageRoot, "3.0.0");
           await fixtures.writePostCoreCapability(f.params.stage.packageRoot);
           fs.mkdirSync(f.params.stage.layout.binDir, { recursive: true });
@@ -227,8 +224,6 @@ it.skipIf(process.platform === "win32").each(["activation", "publication", "reti
       const staged = path.join(f.params.stage.packageRoot, name);
       fs.writeFileSync(staged, "previous bytes");
       const unchanged = fs.lstatSync(staged, { bigint: true });
-      // A Linux writable mmap can change bytes without changing any stat field.
-      // Reproduce those filesystem observations without a native mmap dependency.
       const lstat = fsp.lstat.bind(fsp);
       vi.spyOn(fsp, "lstat").mockImplementation((...args) =>
         path.basename(String(args[0])) === name && args[1]?.bigint
@@ -250,7 +245,6 @@ it.skipIf(process.platform === "win32").each(["activation", "publication", "reti
       const rename = fsp.rename.bind(fsp);
       vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
         await rename(from, to);
-        // The candidate leaves its staged name for the one it publishes under.
         if (boundary === "publication" && from === path.join(anchor, "candidate")) {
           change(String(to));
         }
@@ -310,8 +304,6 @@ it.skipIf(process.platform === "win32")(
         '"version":"1.0.0"',
       );
 
-      // The next invocation has a new executor and must pass the real admission
-      // check before preparing another candidate in the same installation.
       assertNoPendingPackageActivation(f.packageRoot);
       await writePackageRoot(f.params.stage.packageRoot, "2.0.0");
       await fixtures.writePostCoreCapability(f.params.stage.packageRoot);
@@ -443,7 +435,6 @@ it
     fs.writeFileSync(path.join(f.packageRoot, "previous.payload"), "previous bytes");
     fs.symlinkSync("previous.payload", path.join(f.packageRoot, "payload.link"));
     const originalIdentity = packageActivationIdentity(f.packageRoot, true);
-    // A package path that cannot be renamed across devices cannot be exchanged either.
     refusePathExchange("EXDEV: cross-device link not permitted");
     await withPublicationFence(f.packageRoot, async (fence) => {
       const anchor = resolvePackageActivationAnchor(f.packageRoot);
@@ -528,7 +519,6 @@ it
         );
       }
       if (outcome === "resume") {
-        // Reopen durable facts, without the original owner's in-memory inventory.
         const owner = createPublicationOwner(
           anchor,
           openPackageActivationJournal(anchor),
@@ -580,7 +570,6 @@ it.runIf(pathExchange.supportsPathExchange())(
               ? JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8")).version
               : null,
         );
-      // The updater stops after the candidate took the previous name, before the exchange.
       vi.spyOn(pathExchange, "exchangePaths").mockRejectedValue(new Error("exchange stopped"));
       await withPublicationFence(f.packageRoot, async (fence) => {
         const { result, transaction } = await runPublicationSwap(f, fence);
@@ -592,7 +581,6 @@ it.runIf(pathExchange.supportsPathExchange())(
           publications: [],
         });
         expect(versions()).toEqual(["1.0.0", "2.0.0", null]);
-        // While its updater lives, admission refuses and settlement cannot claim the installation.
         expect(() => assertNoPendingPackageActivation(f.packageRoot)).toThrow("incomplete");
         await expect(settlePendingPackageActivation(f.packageRoot)).rejects.toThrow(
           "Another update executor owns this installation",

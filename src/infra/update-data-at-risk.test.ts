@@ -64,7 +64,6 @@ it("reads current state in place beside an open write transaction", async () => 
     writer.exec("ROLLBACK");
     writer.close();
   }
-  // The in-process copy path stays unused; the child reads the source in one transaction.
   expect(copies).not.toHaveBeenCalled();
 });
 
@@ -117,7 +116,6 @@ it("resolves a mark that records live Doctor writers only after Doctor held the 
       ...(writersExcluded ? { writersExcluded } : {}),
     });
 
-  // Schemas alone cannot show the writers exited; Doctor's maintenance admission settles it.
   await expect(check()).resolves.toMatchObject({ status: "unverifiable", finishable: true });
   await expect(check(true)).resolves.toMatchObject({ status: "consistent" });
 });
@@ -126,8 +124,6 @@ it.each(["shared", "agent"] as const)(
   "refuses when the marked update's database rollback left a migrated %s database behind",
   async (store) => {
     openOpenClawStateDatabase();
-    // A rollback moves each migrated database aside beside its own file before restoring;
-    // a configured agent store can live outside the state directory.
     const storePath =
       store === "shared"
         ? resolveOpenClawStateSqlitePath(process.env)
@@ -145,7 +141,6 @@ it.each(["shared", "agent"] as const)(
       verifyUpdateStateConsistency({
         env: process.env,
         formatCommand: (command) => command,
-        // A live-writer mark beside it must not defer past the leftover.
         marks: [
           { runId: "run-0", mark: "active-mutation" },
           { runId, mark: "rollback-state-unverified", ...extra },
@@ -156,8 +151,6 @@ it.each(["shared", "agent"] as const)(
       status: "inconsistent",
       detail: expect.stringContaining(leftover),
     });
-    // Another update's leftover, and one a completed rollback kept on purpose, say nothing
-    // about this mark; only the live-writer deferral remains.
     for (const verdict of [
       await marked("run-2"),
       await marked("run-1", { databaseRestored: true }),
@@ -197,7 +190,6 @@ it.each([
     });
 
     if (registry === "unreadable") {
-      // Never deferred to Doctor: leftovers that could not be looked for stay a reason to stop.
       expect(verdict).toMatchObject({ status: "unverifiable", leftoversUnchecked: true });
       expect(verdict).not.toHaveProperty("finishable");
       expect(verdict.detail).toContain("rollback leftovers beside agent databases are unchecked");
@@ -218,7 +210,6 @@ it("reports an agent rollback leftover even when that agent database cannot be r
     path: state.path("external-store", "openclaw-agent.sqlite"),
   }).path;
   closeOpenClawAgentDatabasesForTest();
-  // An unreadable agent database alone is unverifiable, which a plain update continues past.
   await fs.writeFile(agentPath, "not a sqlite database".repeat(256));
   await fs.writeFile(`${agentPath}.migrated-run-1`, "migrated state");
 
@@ -243,7 +234,6 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       path: state.path("external-store", "openclaw-agent.sqlite"),
     }).path;
     closeOpenClawAgentDatabasesForTest();
-    // An inaccessible mount: the leftover may be there, but nothing can look.
     await fs.chmod(path.dirname(agentPath), 0o000);
     try {
       const verdict = await verifyUpdateStateConsistency({
@@ -288,7 +278,6 @@ it("keeps a completed rollback's retained files out of the check after compactio
   })) {
     recordUpdateRunStep(run.runId, step);
   }
-  // A long update's later steps push the ordinary rollback step out of the bounded row.
   for (let index = 0; index < 140; index += 1) {
     recordUpdateRunStep(run.runId, { step: `later-${index}`, status: "completed" });
   }
@@ -314,7 +303,6 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     openOpenClawStateDatabase();
     closeOpenClawStateDatabaseForTest();
     const directory = path.dirname(resolveOpenClawStateSqlitePath(process.env));
-    // Files stay reachable by name; only listing for restore directories fails.
     await fs.chmod(directory, 0o300);
     try {
       const verdict = await verify();

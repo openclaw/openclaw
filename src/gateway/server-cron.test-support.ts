@@ -1,4 +1,3 @@
-// Shared Gateway cron fixtures keep adapter mocks and process lifetimes consistent across suites.
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";

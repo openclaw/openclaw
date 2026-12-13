@@ -8,7 +8,6 @@ import {
   runtimeMocks,
 } from "./server-node-events.test-support.js";
 
-// Load the event handler after the shared Gateway mocks have been registered.
 const { handleNodeEvent } = await import("./server-node-events.js");
 const {
   agentCommandFromGatewayIngress: dispatch,

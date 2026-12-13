@@ -11,15 +11,10 @@ import {
   parseThreadSessionSuffix,
 } from "../sessions/session-key-utils.js";
 
-/** Params passed to a channel adapter when resolving outbound session routing. */
 export type ChannelOutboundSessionRouteParams = Parameters<
   NonNullable<ChannelMessagingAdapter["resolveOutboundSessionRoute"]>
 >[0];
 
-/**
- * Build the canonical outbound session route payload returned by channel
- * message adapters.
- */
 export function buildChannelOutboundSessionRoute(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -53,20 +48,17 @@ export function buildChannelOutboundSessionRoute(params: {
   };
 }
 
-/** Candidate source used when choosing a thread id for outbound session routing. */
 export type ThreadAwareOutboundSessionRouteThreadSource =
   | "replyToId"
   | "threadId"
   | "currentSession";
 
-/** Recovery context passed before reusing the current session thread id. */
 export type ThreadAwareOutboundSessionRouteRecoveryContext = {
   route: ChannelOutboundSessionRoute;
   currentBaseSessionKey: string;
   currentThreadId: string;
 };
 
-/** Recover the current thread id when the current session belongs to the same base route. */
 export function recoverCurrentThreadSessionId(params: {
   route: ChannelOutboundSessionRoute;
   currentSessionKey?: string | null;
@@ -93,7 +85,6 @@ export function recoverCurrentThreadSessionId(params: {
   return current.threadId;
 }
 
-/** Add thread-aware session keys and route thread ids to an outbound channel route. */
 export function buildThreadAwareOutboundSessionRoute(params: {
   route: ChannelOutboundSessionRoute;
   replyToId?: string | number | null;

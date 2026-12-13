@@ -126,7 +126,6 @@ it("converts legacy stores once, preserves canonical rowids/search, and enables 
     } finally {
       agent.close();
     }
-    // A native read-only WAL open can recreate sidecars without changing the main file.
     for (const pathname of paths) {
       const cold = openNodeSqliteDatabase(pathname);
       cold.prepare("PRAGMA schema_version").get();

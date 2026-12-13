@@ -11,7 +11,6 @@ import {
 
 const PREVIOUS_SCOPE = "session-cost-usage-rollup-v2";
 
-/** Migration-only reader for the version-6 complete-JSON representation. */
 function decodePreviousRollup(valueJson: string | null): UsageCostRollupEntry | undefined {
   const value = safeParseJsonRecord(valueJson ?? "");
   if (
@@ -33,7 +32,6 @@ function decodePreviousRollup(valueJson: string | null): UsageCostRollupEntry | 
   return value as UsageCostRollupEntry;
 }
 
-/** Caller owns the migration transaction; retain at most one complete report body at a time. */
 export function migrateSessionCostUsageRollupStorage(
   db: DatabaseSync,
   renewAuthority?: () => void,

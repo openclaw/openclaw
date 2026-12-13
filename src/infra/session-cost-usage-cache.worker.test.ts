@@ -306,7 +306,6 @@ it("rebuilds corrupt report bodies only for the exact rejected metadata snapshot
     }
     expect(rejected.invalidRows).toHaveLength(1);
 
-    // A valid newer writer wins before the old report's rebuild request arrives.
     const newer = JSON.stringify({ ...JSON.parse(String(stored.value_json)), scannedAt: 999_999 });
     db.prepare(
       "UPDATE cache_entries SET value_json = ?, blob = ?, updated_at = updated_at + 1 WHERE scope = 'session-cost-usage-rollup-v3' AND key = ?",
@@ -416,7 +415,6 @@ it("leaves an empty usage store absent until a transcript needs a rollup", async
     expect(await refresh(agentId)).toBe("refreshed");
     expectFresh(await readSession(agentId, sessionFile), 10);
   });
-  // A cache-miss worker retains no database; runtime shutdown owns its retirement.
   await closeStateDatabaseForTest();
 });
 
@@ -650,7 +648,6 @@ it("propagates an original host pricing error through exact report replay", asyn
       summaries: [{ totalTokens: 10 }],
     });
   });
-  // Close the pooled runtime before asserting every observed worker retired.
   await closeStateDatabaseForTest();
 });
 
@@ -703,7 +700,6 @@ it("records failed rollups and clears health after retry", async () => {
     await maybeRepairLegacyRuntimeFiles(false, state.env);
     expect(note.mock.calls.filter(([, title]) => title === "Usage cost cache")).toEqual([]);
   });
-  // A cache-miss worker retains no database; runtime shutdown owns its retirement.
   await closeStateDatabaseForTest();
 });
 
