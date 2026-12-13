@@ -46,24 +46,16 @@ function expectNotes(...values: string[]) {
   }
 }
 beforeEach(() => {
-  for (const mock of [
-    note,
-    agentIds,
-    ...Object.values(memory),
-    ...Object.values(artifacts),
-    workspace.maybeRepairWorkspaceMemoryHealth,
-  ]) {
-    mock.mockReset();
-  }
+  note.mockClear();
+  workspace.maybeRepairWorkspaceMemoryHealth.mockClear();
   closes.clear();
-  agentIds.mockReturnValue(["agent-default"]);
-  memory.resolveActiveMemoryBackendConfig.mockReturnValue({ backend: "builtin" });
-  artifacts.auditShortTermPromotionArtifacts.mockResolvedValue(audit());
-  artifacts.auditDreamingArtifacts.mockResolvedValue({ issues: [] });
-  artifacts.repairDreamingArtifacts.mockResolvedValue({ changed: false });
-  artifacts.repairShortTermPromotionArtifacts.mockResolvedValue({ changed: false });
-  workspace.maybeRepairWorkspaceMemoryHealth.mockResolvedValue(undefined);
-  memory.getActiveMemorySearchManagerCore.mockImplementation(async ({ agentId }) => {
+  agentIds.mockReset().mockReturnValue(["agent-default"]);
+  memory.resolveActiveMemoryBackendConfig.mockReset().mockReturnValue({ backend: "builtin" });
+  artifacts.auditShortTermPromotionArtifacts.mockReset().mockResolvedValue(audit());
+  artifacts.auditDreamingArtifacts.mockReset().mockResolvedValue({ issues: [] });
+  artifacts.repairDreamingArtifacts.mockReset().mockResolvedValue({ changed: false });
+  artifacts.repairShortTermPromotionArtifacts.mockReset().mockResolvedValue({ changed: false });
+  memory.getActiveMemorySearchManagerCore.mockReset().mockImplementation(async ({ agentId }) => {
     const close = vi.fn(async () => {});
     closes.set(agentId, close);
     return {

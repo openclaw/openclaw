@@ -1,10 +1,12 @@
 import { Chalk } from "chalk";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defaultRuntime } from "../runtime.js";
-import { runRegisteredCli } from "../test-utils/command-runner.js";
-import { registerLogsCli } from "./logs-cli.js";
-
-const { callGatewayFromCli } = vi.hoisted(() => ({ callGatewayFromCli: vi.fn() }));
+import { expect, it, vi } from "vitest";
+import {
+  buildGatewayConnectionDetails,
+  callGatewayFromCli,
+  captureStderrWrites,
+  runLogsCli,
+  useLogsCliTestHarness,
+} from "./logs-cli.test-harness.js";
 
 vi.mock("../../packages/terminal-core/src/theme.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../packages/terminal-core/src/theme.js")>();
@@ -16,60 +18,36 @@ vi.mock("../../packages/terminal-core/src/theme.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../gateway/call.js", () => ({
-  buildGatewayConnectionDetails: () => ({
-    url: "ws://127.0.0.1:1",
-    urlSource: "cli",
-    message: "",
-  }),
-  isGatewayTransportError: () => false,
-}));
+useLogsCliTestHarness();
 
-vi.mock("./gateway-rpc.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./gateway-rpc.js")>()),
-  callGatewayFromCliWithTransport: callGatewayFromCli,
-}));
+it("keeps reconnect notices and terminal errors plain during --follow", async () => {
+  const { defaultRuntime } = await import("../runtime.js");
+  const stderrWrites = captureStderrWrites();
+  vi.mocked(defaultRuntime.exit).mockReturnValue(undefined);
+  const url = "ws://127.0.0.1:1";
+  buildGatewayConnectionDetails.mockReturnValue({ url, urlSource: "cli", message: "" });
+  callGatewayFromCli
+    .mockRejectedValueOnce(new Error("gateway closed (1006): connection lost"))
+    .mockResolvedValueOnce({ lines: [] })
+    .mockRejectedValue(new Error("connect ECONNREFUSED 127.0.0.1:1"));
 
-vi.mock("../infra/backoff.js", () => ({ computeBackoff: () => 0 }));
+  await runLogsCli([
+    "logs",
+    "--plain",
+    "--follow",
+    "--interval",
+    "1",
+    "--url",
+    url,
+    "--timeout",
+    "100",
+  ]);
 
-async function runLogsCli(args: string[]) {
-  await runRegisteredCli({
-    register: registerLogsCli,
-    argv: ["logs", ...args, "--url", "ws://127.0.0.1:1", "--timeout", "100"],
-  });
-}
-
-describe("registerLogsCli forced-color diagnostics", () => {
-  const stderrWrites: string[] = [];
-
-  beforeEach(() => {
-    stderrWrites.length = 0;
-    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
-      stderrWrites.push(String(chunk));
-      return true;
-    });
-    vi.spyOn(defaultRuntime, "exit").mockReturnValue(undefined);
-  });
-
-  afterEach(() => {
-    callGatewayFromCli.mockReset();
-    vi.restoreAllMocks();
-  });
-
-  it("keeps reconnect notices and terminal errors plain during --follow", async () => {
-    callGatewayFromCli
-      .mockRejectedValueOnce(new Error("gateway closed (1006): connection lost"))
-      .mockResolvedValueOnce({ lines: [] })
-      .mockRejectedValue(new Error("connect ECONNREFUSED 127.0.0.1:1"));
-
-    await runLogsCli(["--plain", "--follow", "--interval", "1"]);
-
-    const stderr = stderrWrites.join("");
-    expect(stderr).toContain("[logs] gateway disconnected, reconnecting");
-    expect(stderr).toContain("[logs] gateway reconnected");
-    expect(stderr).toContain("ECONNREFUSED");
-    expect(stderr).toContain("Hint: run");
-    expect(stderr).not.toContain("\u001b[");
-    expect(defaultRuntime.exit).toHaveBeenCalledWith(1, { resetStream: undefined });
-  });
+  const stderr = stderrWrites.join("");
+  expect(stderr).toContain("[logs] gateway disconnected, reconnecting");
+  expect(stderr).toContain("[logs] gateway reconnected");
+  expect(stderr).toContain("ECONNREFUSED");
+  expect(stderr).toContain("Hint: run");
+  expect(stderr).not.toContain("\u001b[");
+  expect(defaultRuntime.exit).toHaveBeenCalledWith(1, { resetStream: undefined });
 });
