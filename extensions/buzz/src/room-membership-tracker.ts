@@ -165,22 +165,30 @@ export async function createBuzzRoomMembershipTracker(params: {
       ).get(channelId);
     });
 
-  const confirmPendingChanges = (membership: BuzzRoomMembership): boolean => {
+  const reconcileMembership = (membership: BuzzRoomMembership) => {
     const { roomId } = membership;
-    for (const [key, expected] of pendingMemberships.get(roomId) ?? []) {
+    const pending = pendingMemberships.get(roomId);
+    const denied = deniedMembers.get(roomId);
+    for (const [key, expected] of pending ?? []) {
       if (
         membership.members.has(key) !== expected.present ||
-        (expected.present &&
-          deniedMembers.get(roomId)?.has(key) &&
-          membership.createdAt < expected.createdAt)
+        (expected.present && denied?.has(key) && membership.createdAt < expected.createdAt)
       ) {
-        return false;
+        continue;
       }
+      pending?.delete(key);
+      denied?.delete(key);
     }
-    pendingMemberships.delete(roomId);
-    deniedMembers.delete(roomId);
-    blockedRooms.delete(roomId);
-    return true;
+    if (!pending?.size) {
+      pendingMemberships.delete(roomId);
+    }
+    if (!denied?.size) {
+      deniedMembers.delete(roomId);
+    }
+    if (!pending?.has(params.botPublicKey)) {
+      blockedRooms.delete(roomId);
+    }
+    replaceMembership(membership);
   };
 
   const refreshMembership = async (room: Room, state: RefreshState): Promise<void> => {
@@ -210,11 +218,10 @@ export async function createBuzzRoomMembershipTracker(params: {
       if (current && isNewerBuzzRevision(current, refreshed)) {
         refreshed = current;
       }
-      if (!confirmPendingChanges(refreshed)) {
-        continue;
+      reconcileMembership(refreshed);
+      if (!pendingMemberships.has(channelId)) {
+        return;
       }
-      replaceMembership(refreshed);
-      return;
     }
     if (state.generation !== state.lastAttemptedGeneration) {
       return;
@@ -763,8 +770,7 @@ export async function createBuzzRoomMembershipTracker(params: {
         if (!confirmed) {
           throw new Error(`Buzz room membership missing after restoration for ${channelId}`);
         }
-        confirmPendingChanges(confirmed);
-        replaceMembership(confirmed);
+        reconcileMembership(confirmed);
         signal.throwIfAborted();
         restoring.phase = "replaying";
         resumePendingRefresh(room);

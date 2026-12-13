@@ -35,6 +35,7 @@ function roomRoster(
   role: "bot" | "member",
   createdAt: number,
   includeSender = true,
+  ...otherMembers: string[]
 ) {
   return fixture.signRelay({
     kind: 39002,
@@ -44,6 +45,7 @@ function roomRoster(
       ["d", roomId],
       ["p", fixture.botPublicKey, "", role],
       ...(includeSender ? [["p", fixture.senderPublicKey, "", "member"]] : []),
+      ...otherMembers.map((key) => ["p", key, "", "member"]),
     ],
   });
 }
@@ -329,12 +331,16 @@ it("retains a newer non-Bot roster when a later grant query returns an older Bot
   expect(fatal).toEqual([]);
 });
 
-function memberChange(type: "member_removed" | "member_joined", offset: number) {
+function memberChange(
+  type: "member_removed" | "member_joined",
+  offset: number,
+  target = fixture.senderPublicKey,
+) {
   fixture.broadcast(
     fixture.signRelay({
       kind: 40099,
       created_at: skipped.createdAt + offset,
-      content: JSON.stringify({ type, target: fixture.senderPublicKey }),
+      content: JSON.stringify({ type, target }),
       tags: [["h", fixture.roomId]],
     }),
   );
@@ -380,6 +386,32 @@ it.each(["before", "after"] as const)(
     expect(fatal).toEqual([]);
   },
 );
+
+it("replays a confirmed rejoin while another removal is still pending", async () => {
+  const { roomId, senderPublicKey, relayPublicKey: peer } = fixture;
+  const { createdAt } = skipped;
+  const bus = await startBus();
+  publishArchive(roomId);
+  await bus.refreshDirectory();
+  fixture.sendMessage("before removal", createdAt + 1);
+  memberChange("member_removed", 2);
+  memberChange("member_joined", 3);
+  publishBotRole(roomId, "bot", createdAt + 3, true, peer);
+  memberChange("member_removed", 4, peer);
+  fixture.sendMessage("after rejoin", createdAt + 5);
+
+  const snapshot = await restoreToReconciliation(bus);
+  expect(bus.directory.isMember(roomId, peer)).toBe(false);
+  snapshot.release();
+  await vi.waitFor(() => expect(messages).toEqual(["after rejoin"]));
+  expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(true);
+  expect(bus.directory.isMember(roomId, peer)).toBe(false);
+  publishBotRole(roomId, "bot", createdAt + 6);
+  await bus.refreshDirectory();
+  expect(bus.directory.isMember(roomId, peer)).toBe(false);
+  expect(fixture.authenticatedSessions()).toBe(1);
+  expect(fatal).toEqual([]);
+});
 
 it("replays the confirmed rejoin across pages and keeps messages sent during confirmation", async () => {
   const { roomId } = fixture;
