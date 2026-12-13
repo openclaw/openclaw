@@ -101,7 +101,6 @@ it("starts process inspection after a slow durable registration read", async (ct
   };
   state.rows.set("live-owner", existing);
   state.entries.mockReturnValue(reading.promise);
-  // Advance the owner's clock to prove durable reads do not consume its inspection budget.
   let now = performance.now();
   vi.spyOn(performance, "now").mockImplementation(() => now);
   const spawned = createRegistrationChild(ctx);
