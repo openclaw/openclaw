@@ -130,42 +130,34 @@ describe("WhatsApp durable receive", () => {
     }
     expect(dispatched).toEqual(ids);
   });
-  it("keeps a debounced group turn ordered when recovery disables debounce", async () => {
+  it("orders debounced messages before adopting claims and marking read", async () => {
     const bodies: string[] = [];
-    let recovering = false;
     const markRead = vi.fn(async () => {});
     const onError = vi.fn();
     const debouncer = createWhatsAppInboundMessageDebouncer({
-      resolveDebounceMs: () => (recovering ? 0 : 60_000),
+      resolveDebounceMs: () => 60_000,
       markRead,
       onError,
       onPendingWorkChanged: () => {},
       onMessage: async (msg) => {
         bodies.push(msg.payload.body);
-        const lifecycle = resolveWhatsAppIngressLifecycle(msg)!;
-        if (recovering) {
-          await lifecycle.onAdopted();
-        } else {
-          await lifecycle.groupHistory!.capture("group", { entries: [] });
-          lifecycle.onDeferred();
-        }
+        await resolveWhatsAppIngressLifecycle(msg)?.onAdopted();
       },
     });
-    const dispatch: Parameters<typeof monitor>[0] = async (inbound, lifecycle) => {
+    const active = monitor(async (inbound, lifecycle) => {
       const id = transportId(inbound);
       await debouncer.enqueue({
         ...createTestWebInboundMessage({
           event: { id, timestamp: Number(inbound.message.messageTimestamp) },
           payload: { body: id },
-          admission: { conversation: { kind: "group", id: JID } },
+          admission: { conversation: { id: JID } },
         }),
         receiveOrder: inbound.receiveOrder,
         turnAdoptionLifecycle: lifecycle,
         readReceipt: { remoteJid: JID, id },
       });
       return { kind: "deferred" };
-    };
-    let active = monitor(dispatch);
+    });
     try {
       for (const [id, timestamp, receiveOrder] of [
         ["third", 2, 3],
@@ -189,16 +181,6 @@ describe("WhatsApp durable receive", () => {
       expect(markRead.mock.calls).toEqual(
         ["first", "second", "third"].map((id) => [{ remoteJid: JID, id }]),
       );
-      await active.stop();
-      recovering = true;
-      markRead.mockClear();
-      active = monitor(dispatch);
-      await active.waitForIdle();
-      await debouncer.drain();
-      expect(bodies).toEqual(["first\nsecond\nthird", "first\nsecond\nthird"]);
-      expect(markRead.mock.calls).toEqual(
-        ["first", "second", "third"].map((id) => [{ remoteJid: JID, id }]),
-      );
       expect(onError).not.toHaveBeenCalled();
       expect(await queue.listClaims()).toEqual([]);
       await completed(["first", "second", "third"]);
@@ -209,12 +191,20 @@ describe("WhatsApp durable receive", () => {
   });
   it.each([
     {
-      scenario: "three interleaved turns at the same millisecond",
+      scenario: "three interleaved turns at the same millisecond with debounce disabled on restart",
       batches: [["A1", "A2"], ["B"], ["C2"]],
       tied: true,
       checkpoint: true,
       live: ["A1\nA2", "B", "C2"],
       replay: ["A1\nA2", "B", "C2"],
+    },
+    {
+      scenario: "a folded edit with ad context and crossed timestamps",
+      batches: [["part", "first", "revision"], ["next"]],
+      tied: false,
+      checkpoint: true,
+      live: ["revision\nfirst", "next"],
+      replay: ["revision\nfirst", "next"],
     },
     {
       scenario: "a quiet correction beside an unrelated question",
@@ -236,15 +226,32 @@ describe("WhatsApp durable receive", () => {
     const { batches, tied, checkpoint, live, replay } = scenario;
     const bodies: string[] = [];
     const recoveredIds: string[] = [];
+    const ad = {
+      label: "WhatsApp external ad reply",
+      type: "external_ad_reply",
+      source: "whatsapp",
+      payload: { title: "Delivery offer" },
+    };
+    const timestamps = new Map([
+      ["part", 1],
+      ["first", 3],
+      ["revision", 4],
+      ["next", 2],
+    ]);
     const onError = vi.fn();
     let recovering = false;
     const debouncer = createWhatsAppInboundMessageDebouncer({
-      resolveDebounceMs: () => 60_000,
+      resolveDebounceMs: () => (recovering && tied ? 0 : 60_000),
       onPendingWorkChanged: () => {},
       markRead: async () => {},
       onError,
       onMessage: async (msg) => {
         bodies.push(msg.payload.body);
+        if (msg.event.id === "first" || msg.event.id === "next") {
+          expect(msg.payload.channelStructuredContext ?? []).toEqual(
+            msg.event.id === "first" ? [ad] : [],
+          );
+        }
         if (!recovering && !msg.event.isEdit) {
           const lifecycle = resolveWhatsAppIngressLifecycle(msg)!;
           if (checkpoint) {
@@ -259,12 +266,13 @@ describe("WhatsApp durable receive", () => {
       if (recovering) {
         recoveredIds.push(id);
       }
-      const isEdit = id === "Friday" || id === "Saturday";
+      const target =
+        id === "revision" ? "part" : id === "Friday" || id === "Saturday" ? "note" : undefined;
       await debouncer.enqueue({
         ...createTestWebInboundMessage({
-          event: { id: isEdit ? "note" : id, isEdit, timestamp: 1 },
-          payload: { body: id },
-          wasMentioned: !isEdit,
+          event: { id: target ?? id, isEdit: Boolean(target), timestamp: timestamps.get(id) ?? 1 },
+          payload: { body: id, channelStructuredContext: id === "revision" ? [ad] : undefined },
+          wasMentioned: !target,
           admission: { conversation: { kind: "group", id: JID } },
         }),
         receiveOrder: inbound.receiveOrder,
