@@ -60,11 +60,9 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())(
           expect(failure).toBeInstanceOf(Error);
           const message = String((failure as Error).message);
           expect(message).toContain(long);
-          expect(message).toContain(`${Buffer.byteLength(long)} bytes`);
-          expect(message).toContain("103");
-          expect(message).toContain("/tmp");
+          expect(message).toContain(`/tmp fallback failed: Error: ${code}`);
           expect(message).toContain("Set TMPDIR to a shorter directory");
-          expect((failure as NodeJS.ErrnoException).code).toBe(code);
+          expect(((failure as Error).cause as NodeJS.ErrnoException).code).toBe(code);
         } finally {
           fallbackFailure.errnoCode = undefined;
           await expect(fs.readdir(long)).resolves.toEqual([]);
