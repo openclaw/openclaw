@@ -250,10 +250,6 @@ export class PublicationFiles {
     }
   }
 
-  publish(change: FileChange, checkpoint: (stage: string) => void) {
-    this.publishGroup([change], false, () => {}, checkpoint);
-  }
-
   publishGroup(
     changes: FileChange[],
     grouped: boolean,

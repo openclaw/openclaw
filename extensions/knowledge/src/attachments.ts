@@ -25,7 +25,7 @@ function chunkIntent(input: AttachInput, bytes: Buffer) {
   };
 }
 
-function findUpload(db: DatabaseSync, scope: string, requestId: string) {
+export function findUpload(db: DatabaseSync, scope: string, requestId: string) {
   return db
     .prepare("SELECT * FROM attachment_uploads WHERE scope=? AND request=?")
     .get(scope, requestId);

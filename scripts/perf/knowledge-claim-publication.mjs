@@ -454,8 +454,9 @@ async function measure() {
     if (expected.size || mode === "batch") {
       assert.equal(records.size, (expected.size || count) + Number(mode === "conversation"));
       if (mode === "batch") {
-        const bodies = claims.map((r) => r.body).toSorted();
-        assert.deepEqual(bodies, inputs.map((i) => i.body).toSorted());
+        const bodies = (items) =>
+          items.map((item) => item.body).toSorted((a, b) => a.localeCompare(b));
+        assert.deepEqual(bodies(claims), bodies(inputs));
       }
       for (const r of claims) {
         expected.delete(r.body);

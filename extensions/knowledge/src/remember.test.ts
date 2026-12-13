@@ -84,15 +84,19 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   const f = await fixture();
   const first = "We chose glass because it is legible underwater.";
   const excerpts = [first, "The dive team chose glass for legibility.", "\uFEFF" + first];
+  const concurrent = { kind: "fact" as const, text: "The boat is blue." };
   const input = {
     sessionKey: "agent:main:readable",
     through: 1_800_000_000_000,
-    lessons: excerpts.map((excerpt) => ({
-      excerpt,
-      text: "The team chose glass for underwater legibility.",
-      kind: "decision" as const,
-      occurred_at: "2025-01",
-    })),
+    lessons: [
+      ...excerpts.map((excerpt) => ({
+        excerpt,
+        text: "The team chose glass for underwater legibility.",
+        kind: "decision" as const,
+        occurred_at: "2025-01",
+      })),
+      { ...concurrent, excerpt: concurrent.text },
+    ],
   };
   const legacy = { sessionKey: "agent:main:legacy", updatedAt: input.through - 100 };
   await f.service.save_page(
@@ -117,6 +121,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
       .stopAt("attachment-after-chunk")
       .finishConversation(input, accessFor(f.owner, true), updatedAt),
   ).rejects.toThrow("interrupted");
+  await f.remember([concurrent], { excerpt: concurrent.text });
   const result = await f.service.finish_conversation(input, f.owner);
   const state = new SqliteIdentityStore(f.config.statePath);
   expect(
@@ -160,7 +165,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     reopened.finish_conversation({ ...input, through: input.through + 1 }, f.owner),
   ).rejects.toThrow("No published receipt");
   f.owner.tool.toolBindings = {};
-  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(2);
+  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(3);
   const checkpointId = result.items![0]!.id;
   expect((await f.record(checkpointId)).record?.body).toContain(input.sessionKey);
   const next = await f.service.finish_conversation(
