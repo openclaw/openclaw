@@ -441,6 +441,15 @@ describe("terminal visible replies", () => {
     h.start();
     responsePair(h, "Checking files.", "item_commentary", "commentary", "Checking dates.");
     await h.subscription.waitForPendingEvents();
+    const preambles = () =>
+      onAgentEvent.mock.calls
+        .filter(([event]) => event.stream === "item" && event.data.kind === "preamble")
+        .map(([event]) => [event.data.phase, event.data.progressText]);
+    expect(preambles()).toEqual([
+      ["update", "Checking dates."],
+      ["end", "Checking files."],
+    ]);
+    expect(h.onBlockReply).not.toHaveBeenCalled();
     h.end({
       role: "assistant",
       content: [
@@ -449,14 +458,7 @@ describe("terminal visible replies", () => {
       ],
     });
     await h.subscription.waitForPendingEvents();
-    expect(
-      onAgentEvent.mock.calls
-        .filter(([event]) => event.stream === "item")
-        .map(([event]) => [event.data.phase, event.data.progressText]),
-    ).toEqual([
-      ["update", "Checking dates."],
-      ["end", "Checking files."],
-    ]);
+    expect(preambles()).toHaveLength(2);
     expectSingle(h, "Done.");
   });
 });

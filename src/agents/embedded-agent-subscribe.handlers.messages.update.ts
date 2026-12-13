@@ -289,11 +289,17 @@ export function handleMessageUpdate(
     }
     const isResponsesCommentary = isResponsesApiAssistantMessage(partialAssistant);
     const hadResponsesCommentaryText = isResponsesCommentary && Boolean(ctx.state.deltaBuffer);
-    if (isResponsesCommentary && chunk) {
-      // Keep cumulative end events monotonic without feeding commentary into reply buffers.
-      ctx.state.deltaBuffer += chunk;
+    const hasCompletedText = evtType === "text_end" && typeof assistantRecord?.content === "string";
+    if (isResponsesCommentary && (chunk || hasCompletedText)) {
       ctx.state.deltaBufferIsCommentary = true;
-      ctx.state.commentaryDelta = (ctx.state.commentaryDelta ?? "") + chunk;
+      if (hasCompletedText) {
+        // Responses can replace earlier deltas when the item completes.
+        ctx.state.streamBlockText = content;
+        ctx.state.deltaBuffer = content;
+      } else {
+        ctx.state.deltaBuffer += chunk;
+        ctx.state.commentaryDelta = (ctx.state.commentaryDelta ?? "") + chunk;
+      }
     }
     if (evtType === "text_delta" && Date.now() < (ctx.state.nextCommentaryAt ?? 0)) {
       return undefined;
