@@ -23,6 +23,7 @@ import {
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { gitReleaseSlot, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
@@ -320,8 +321,15 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
+  const prefix = resolvePrefix();
   const prepareLocally = Boolean(
-    opts.gitTag || opts.tag || opts.firstDevSwitch || switchingToPackage,
+    opts.gitTag ||
+    opts.tag ||
+    opts.firstDevSwitch ||
+    switchingToPackage ||
+    (opts.sha &&
+      (servingGitReleaseSlot(prefix) !== gitReleaseSlot(prefix) ||
+        (await readTrial(prefix))?.phase === "pending")),
   );
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
@@ -745,7 +753,7 @@ async function updateWithoutGateway(
     return outcome.record;
   }
   if (
-    (opts.tag || opts.gitTag) &&
+    (opts.tag || opts.gitTag || opts.sha) &&
     opts.restart &&
     outcome.status === "current" &&
     outcome.pluginsChanged

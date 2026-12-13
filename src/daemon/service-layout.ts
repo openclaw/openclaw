@@ -224,8 +224,11 @@ export async function findPinnedGatewayReleaseEntry(
   if (!program || !releases) {
     return undefined;
   }
-  const [id, name, ...parts] = path.relative(releases, program).split(path.sep);
-  if (!id || id === ".." || name !== "openclaw") {
+  const [id, ...parts] = path.relative(releases, program).split(path.sep);
+  if (parts[0] === "lib" && parts[1] === "node_modules") {
+    parts.splice(0, 2);
+  }
+  if (!id || id === ".." || parts.shift() !== "openclaw") {
     return undefined;
   }
   const file = parts.join("/");

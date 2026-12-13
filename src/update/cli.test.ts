@@ -232,6 +232,19 @@ it("sends a pinned commit and the --timeout budget that the Gateway protocol acc
   expect(validateUpdateRunParams(sent[0])).toBe(true);
 });
 
+it("keeps a replacement SHA local when an older Gateway still serves", async () => {
+  await createTrialPending({
+    runId: "pending",
+    target: "releases/new/openclaw",
+    previous: "releases/old/openclaw",
+    version: VERSION,
+  });
+  const sha = "a".repeat(40);
+  await runReleaseUpdateCli({ json: true, restart: true, runningRoot: root, sha });
+  expect(sent).toEqual([]);
+  expect(prepared).toEqual([expect.objectContaining({ sha })]);
+});
+
 it("retires shared-state custody before dispatching an update to the Gateway", async () => {
   const events: string[] = [];
   vi.spyOn(stateDatabaseCache, "releaseOpenClawStateDatabaseCustody").mockImplementation(

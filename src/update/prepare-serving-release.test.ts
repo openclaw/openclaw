@@ -884,6 +884,9 @@ describe("preparing the selected Git release", () => {
             ])
           ).stdout.trim(),
         ).toBe("source-checkout");
+        expect(
+          (await exec(node, [entry, "update", "--tag", servingVersion, "--yes"])).stdout.trim(),
+        ).toBe("source-checkout");
         const { runId } = await createUpdateRunAsync({ trigger: "cli" });
         expect(
           (
@@ -943,10 +946,10 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it.runIf(process.platform === "linux")(
-    "refuses a release-pinned systemd ExecStart before preparing until the launcher is restored",
-    async () => {
-      const { prefix, serving, updater, targetSha } = await selectedRelease();
+  it.runIf(process.platform === "linux").each(["openclaw", "lib/node_modules/openclaw"])(
+    "refuses a release-pinned systemd ExecStart until the launcher is restored (%s)",
+    async (layout) => {
+      const { prefix, serving, updater, targetSha, slot } = await selectedRelease(layout);
       const stateAlias = path.join(root, "state-alias");
       await fs.symlink(path.dirname(prefix), stateAlias);
       vi.stubEnv("OPENCLAW_STATE_DIR", stateAlias);
@@ -1010,7 +1013,7 @@ describe("preparing the selected Git release", () => {
       expect(await fs.readdir(releases)).toEqual(previousReleases);
       expect(await readTrial()).toEqual(previousTrial);
       expect(await fs.readFile(sourcePath, "utf8")).toBe(baseUnit);
-      expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(serving);
+      expect(await fs.realpath(slot)).toBe(serving);
       expect(await fs.readFile(dropIn, "utf8")).toBe(override);
       expect((await update(launcher)).result.status).toBe("pending");
       expect(await readTrial()).toMatchObject({

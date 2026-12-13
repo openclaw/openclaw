@@ -68,8 +68,8 @@ export async function forwardToReleaseLauncher(rootUrl) {
     return false;
   }
   if (
-    existsSync(path.join(root, ".git")) &&
-    process.argv.slice(2).some((arg) => arg === "--sha" || arg.startsWith("--sha="))
+    process.argv.slice(2).some((arg) => /^--(?:sha|tag)(?:=|$)/u.test(arg)) &&
+    existsSync(path.join(root, ".git"))
   ) {
     let pending = false;
     try {
