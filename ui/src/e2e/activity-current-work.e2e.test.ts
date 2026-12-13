@@ -151,9 +151,7 @@ suite.define(() => {
       await waitForControlUiGatewayReconnecting(page);
       expect(await current.getByText("Check documentation links", { exact: true }).count()).toBe(1);
       expect(await rows.count()).toBe(1);
-      expect(
-        await current.getByText("Reconnect to load active sessions.", { exact: true }).count(),
-      ).toBe(0);
+      expect(await current.locator(".activity-current-work__feedback").count()).toBe(0);
       await gateway.setMethodResponse("sessions.list", listing([]));
       const previousReads = await gateway.deferNext("sessions.list", { activeOnly: true });
       await gateway.setOnline(true);

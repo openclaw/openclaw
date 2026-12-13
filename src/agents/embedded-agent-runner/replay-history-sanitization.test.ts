@@ -35,8 +35,6 @@ const assistant = (content: Parameters<typeof makeAssistantMessageFixture>[0]) =
   makeAssistantMessageFixture({ stopReason: "stop", errorMessage: undefined, ...content });
 
 function sanitize(messages: AgentMessage[], overrides: Partial<GenericReplayHistoryParams> = {}) {
-  // Image decoding has its own boundary tests; this fixture leaves content intact while
-  // checking the shared pipeline's placement, image limits, and resolved policy forwarding.
   const images = vi.fn<ReplayHistorySanitizers["sanitizeSessionMessagesImages"]>(
     async (rows) => rows,
   );
@@ -64,7 +62,6 @@ function sanitize(messages: AgentMessage[], overrides: Partial<GenericReplayHist
 describe("generic replay sanitization", () => {
   it("preserves provenance and replay/billing metadata while repairing content and ids", async () => {
     const replay = { type: "fixture-replay", v: 1, data: "opaque" };
-    // Sparse legacy usage is deliberately accepted once at the transcript fixture boundary.
     const source = {
       ...assistant({ content: [call("call spaced")] }),
       providerReplay: replay,

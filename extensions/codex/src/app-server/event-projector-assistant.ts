@@ -133,6 +133,7 @@ export class CodexAssistantProjection {
       this.preparedStreams.set(itemId, prepared);
     }
     const preparedDelta = prepared.accumulator.consume(delta, { final })?.text ?? "";
+    const appendBase = prepared.text;
     prepared.text += preparedDelta;
     if (phase === "final_answer") {
       this.emitAnswerCandidate(itemId, "candidate", preparedDelta || delta);
@@ -147,6 +148,7 @@ export class CodexAssistantProjection {
     };
     this.emitAgentEvent({
       stream: "assistant",
+      assistantAppendBase: replacement ? undefined : appendBase,
       data: {
         itemId,
         occurrenceId,

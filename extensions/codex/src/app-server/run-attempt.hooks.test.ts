@@ -253,14 +253,14 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
           expect(
             queueActiveRunMessageForTest(params.sessionId, "REJECTED_EXPECTATION", {
               ...options,
-              terminalReplyExpectation:
-                matchingExpectation === "optional" ? "required" : "optional",
+              ...(matchingExpectation === "optional"
+                ? { isInboundUserMessage: false, terminalReplyExpectation: "required" as const }
+                : { terminalReplyExpectation: "optional" as const }),
             }),
           ).toBe(false);
           expect(steeringRequests(harness)).toEqual([]);
         }
         // Human input strengthens the reply obligation; exact control input does not.
-        const eligible = control || terminalReplyExpectation !== "optional";
         expect(
           queueActiveRunMessageForTest(params.sessionId, text, {
             ...options,
@@ -269,14 +269,8 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
             onQueueAccepted: accepted,
             onQueueSettled: consumed,
           }),
-        ).toBe(eligible);
-        if (eligible) {
-          await expectConsumed(harness, accepted, consumed, text, control);
-        } else {
-          expect(steeringRequests(harness)).toEqual([]);
-          expect(accepted).not.toHaveBeenCalled();
-          expect(consumed).not.toHaveBeenCalled();
-        }
+        ).toBe(true);
+        await expectConsumed(harness, accepted, consumed, text, control);
       } finally {
         result = await finishSteeringAttempt(
           harness,

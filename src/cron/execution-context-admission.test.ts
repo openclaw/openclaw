@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { decideTurnGrant } from "../gateway/operator-admission.js";
+import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -37,7 +39,6 @@ const { buildScheduledParentPauseNotice } = await import("./scheduled-occurrence
 const { sessionChanges } = await import("../sessions/session-row-changes.js");
 
 const PARENT_KEY = "agent:main:dashboard:parent";
-// Restored admission carries the owner decision, not a permission-currentness closure.
 const RESTORED_OPERATOR: AdmittedRunOperatorAuthority = {
   canonicalIdentity: null,
   profileId: "requester",
@@ -185,7 +186,6 @@ describe("admitScheduledOccurrence", () => {
       },
     });
 
-    // Reuse the persisted requester, not the creator's historical owner status.
     for (const [senderId, owner] of [
       ["100000000000000001", true],
       ["100000000000000002", false],
@@ -242,9 +242,6 @@ describe("admitScheduledOccurrence", () => {
       const profile = ensureProfileForEmail("scheduled-requester@example.test");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const stored = job({ ...LINKED_JOB, ownerProfileId: profile.id });
-      // An admin role is the owner on every entry its agents allow; a role that does not allow the
-      // job's agent refuses the occurrence; a member role and an untiered install keep the answer
-      // they had before admission decided it.
       for (const [assigned, roles, expected] of [
         [
           "admin",
@@ -256,7 +253,7 @@ describe("admitScheduledOccurrence", () => {
         [
           "member",
           {},
-          { status: "ready", facts: { authority: { owner: true, basis: "profile-role" } } },
+          { status: "fail", error: expect.stringContaining("original Gateway access") },
         ],
       ] as const) {
         setUserProfileRole(profile.id, assigned);
@@ -269,6 +266,78 @@ describe("admitScheduledOccurrence", () => {
         });
         try {
           expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject(expected);
+        } finally {
+          occurrence.release();
+        }
+      }
+    }));
+
+  it("applies linked channel restrictions and preserves configured owners", () =>
+    withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      readSessionEntryInWorker.mockResolvedValue({
+        sessionId: "parent-session",
+        lifecycleRevision: "rev-1",
+      });
+      const email = "channel-scheduler@example.test";
+      const profile = ensureProfileForEmail(email);
+      const sender = { channelId: "discord", accountId: "default", senderId: "scheduler" };
+      linkUserChannelIdentity(profile.id, sender);
+      const channelRequester = {
+        version: 1 as const,
+        channel: sender.channelId,
+        accountId: sender.accountId,
+        senderId: sender.senderId,
+      };
+      const stored = job({
+        ...LINKED_JOB,
+        payload: { kind: "script", script: "return {};", toolsAllow: ["exec"] },
+        toolsAllowProvenance: { version: 1, source: "authenticated-requester", channelRequester },
+      });
+      const restricted: OpenClawConfig = {
+        gateway: { auth: { identityScopes: { [email]: ["operator.read", "operator.cron"] } } },
+      };
+      const refusal = {
+        status: "fail",
+        error: expect.stringContaining("Your role on this Gateway does not allow it"),
+      };
+      const cases: [OpenClawConfig, string[], Record<string, unknown>][] = [
+        [restricted, ["exec"], refusal],
+        [restricted, ["sessions_history"], { status: "ready" }],
+        [
+          {
+            gateway: {
+              roles: {
+                default: "blocked",
+                definitions: { blocked: { agents: "*", sessions: { others: "none" }, scopes: [] } },
+              },
+            },
+          },
+          [],
+          refusal,
+        ],
+        [
+          { ...restricted, commands: { ownerAllowFrom: ["discord:scheduler"] } },
+          ["exec"],
+          { status: "ready", facts: { authority: { owner: true } } },
+        ],
+        [{}, ["exec"], { status: "ready", facts: { authority: { owner: false } } }],
+      ];
+      setRuntimeConfigSnapshot({});
+      const machineOwned = await mint({ ...stored, ownerProfileId: GATEWAY_OWNER_PROFILE_ID });
+      expect(machineOwned.minted.result).toMatchObject({ status: "ready" });
+      machineOwned.occurrence.release();
+      for (const [cfg, toolsAllow, expected] of cases) {
+        setRuntimeConfigSnapshot(cfg);
+        const occurrence = await admitScheduledOccurrence({
+          cfg,
+          job: stored,
+          agentId: "main",
+          trigger: "cron",
+        });
+        try {
+          expect((await occurrence.mint({ ...RUN, cfg, toolsAllow })).result).toMatchObject(
+            expected,
+          );
         } finally {
           occurrence.release();
         }
@@ -288,7 +357,6 @@ describe("admitScheduledOccurrence", () => {
       scheduledExecution: minted,
     });
     const operatorRun = await admission.preparedRunAdmission.admit("embedded");
-    // An operator job keeps resolving memory from its own run row.
     expect(readScheduledMemoryParent(operatorRun.operationalRunInstance)).toBeUndefined();
     const context = admission.readScheduledExecution();
     expect(context).toMatchObject({
@@ -310,7 +378,6 @@ describe("admitScheduledOccurrence", () => {
     expect(prepareSessionGenerationFacts).toHaveBeenCalledWith(
       expect.objectContaining({ sessionKey: PARENT_KEY, sessionId: "parent-session" }),
     );
-    // A run's release ends its context; the occurrence owns the parent generation.
     minted.release();
     expect(generationRelease).not.toHaveBeenCalled();
     occurrence.release();
@@ -334,14 +401,12 @@ describe("admitScheduledOccurrence", () => {
     });
     const admitted = await admission.preparedRunAdmission.admit("embedded");
     const targets = readScheduledToolTargets(admitted);
-    // Spawned sessions record the same non-owner bit the run's memory uses.
     expect(targets).toMatchObject({ boardSessionKey: PARENT_KEY, spawnSenderIsOwner: false });
     expect(() => targets?.assertCurrent()).not.toThrow();
     generationAssert.mockImplementationOnce(() => {
       throw new Error("parent reset");
     });
     expect(() => targets?.assertCurrent()).toThrow("parent reset");
-    // No requester check ran for this occurrence, so the parent's audience is not owner-private.
     const memoryParent = {
       sessionKey: PARENT_KEY,
       sessionId: "parent-session",
@@ -349,12 +414,10 @@ describe("admitScheduledOccurrence", () => {
       senderIsOwner: false,
     };
     expect(readScheduledMemoryParent(admitted.operationalRunInstance)).toEqual(memoryParent);
-    // The child-placement run row records the same parent for sessions it spawns.
     expect(resolveScheduledRunMemoryReceipt(minted.result)).toEqual(memoryParent);
     admission.close();
     expect(readScheduledToolTargets(admitted)).toBeUndefined();
     expect(readScheduledMemoryParent(admitted.operationalRunInstance)).toBeUndefined();
-    // Tools built during the run keep the assertion; it must refuse after the run settles.
     expect(() => targets?.assertCurrent()).toThrow("settled");
     occurrence.release();
   });
@@ -382,6 +445,19 @@ describe("admitScheduledOccurrence", () => {
       reason: "removed",
       parentSessionKey: PARENT_KEY,
     });
+    expect(() =>
+      prepareCronRunAdmission({
+        cfg: {},
+        agentId: "main",
+        runId: RUN.runId,
+        sessionKey: RUN.runSessionKey,
+        jobId: "job-1",
+        deliveryAttemptFence: null,
+        scheduledExecution: minted,
+      }),
+    ).toThrow(
+      "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
+    );
     expect(prepareSessionGenerationFacts).not.toHaveBeenCalled();
   });
 
@@ -441,6 +517,27 @@ describe("admitScheduledOccurrence", () => {
     });
     occurrence.release();
   });
+
+  it.each([undefined, "recorded-requester"])(
+    "keeps invocation-bound authority without serialized source (%s)",
+    async (profileId) => {
+      const occurrence = await admit(
+        job(profileId ? { createdActor: { type: "human", source: "profile", id: profileId } } : {}),
+      );
+      try {
+        for (const scopes of [["operator.admin"], ["operator.cron"]]) {
+          const grant = decideTurnGrant(scopes);
+          const operatorAuthority = { ...RESTORED_OPERATOR, scopes, grant };
+          expect((await occurrence.mint({ ...RUN, operatorAuthority })).result).toMatchObject({
+            status: "ready",
+            facts: { authority: { owner: grant.owner } },
+          });
+        }
+      } finally {
+        occurrence.release();
+      }
+    },
+  );
 
   it("gives main-session jobs an in-session context on the main session", async () => {
     const { minted } = await mint(
@@ -526,8 +623,6 @@ describe("occurrence pause", () => {
     occurrence.release();
   });
 
-  // A message edit rotates the session id and a reset rotates the revision; the key-only link
-  // keeps the child bound to whatever the parent conversation is now.
   it.each([
     ["edited", { sessionId: "edited-session", lifecycleRevision: "rev-1" }],
     ["reset", { sessionId: "parent-session", lifecycleRevision: "rev-2" }],

@@ -68,6 +68,7 @@ it("filters usage, cron and approval responses after invited membership is remov
           {
             agentId: "main",
             range: "all",
+            query: "has:usage",
             projection: "overview",
             offset,
           },
@@ -86,16 +87,13 @@ it("filters usage, cron and approval responses after invited membership is remov
       cleanup.use(
         vi.spyOn(usageReports, "createUsageOverviewReporter").mockImplementation((params) => {
           const reporter = createReporter(params);
-          let count = 0;
           return (
             reporter && {
               ...reporter,
               async run(rows) {
                 const result = await reporter.run(rows);
-                if (++count === 2) {
-                  usageEntered.resolve();
-                  await usageRelease.promise;
-                }
+                usageEntered.resolve();
+                await usageRelease.promise;
                 return result;
               },
             }

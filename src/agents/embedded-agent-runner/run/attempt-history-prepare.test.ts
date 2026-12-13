@@ -310,7 +310,6 @@ it("reuses restored tool history fragments across turns without changing request
     return wire;
   };
   try {
-    // The writable restored view supplies independent pre-publication wire bytes.
     const expected = [await send(fixture.messages), await send([...fixture.messages, ...next])];
     await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     const published = fixture.agent.state.messages;
@@ -330,7 +329,6 @@ it("reuses restored tool history fragments across turns without changing request
       spy.mockRestore();
     }
     expect(second).toBe(expected[1]);
-    // Only the two moving checkpoints and two appended messages may be encoded.
     expect(messageEncodes).toBeLessThanOrEqual(4);
   } finally {
     configureAiTransportHost(initialHost);
@@ -376,7 +374,6 @@ it.each(["appended", "hydrated"])(
         ),
       );
     const before = wire();
-    // Other sessions can evict generic proofs; transcript ownership must survive.
     freezeJsonSnapshot(Array.from({ length: 300_000 }, () => ({})));
     const ownKeys = vi.spyOn(Reflect, "ownKeys");
     await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
@@ -428,7 +425,6 @@ it.each(["cohort", "detached read"])(
     await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     const published = fixture.agent.state.messages[0]!;
 
-    // Unrelated histories can rotate the generic memo between attempts.
     freezeJsonSnapshot(Array.from({ length: 300_000 }, () => ({})));
     fixture.agent.state.messages = messages;
     const ownKeys = vi.spyOn(Reflect, "ownKeys");
@@ -591,7 +587,6 @@ it.each([
     const call = createAssistantOutput(model);
     call.content = [{ type: "toolCall", id: "call_1", name: "exec", arguments: { cmd: "ls" } }];
     call.stopReason = "toolUse";
-    // Context engines may assemble summary rows without timestamps.
     const settled = [
       { role: "user", content: "Summary of earlier turns" } as AgentMessage,
       { role: "user", content: "Recalled focus", timestamp: Number.NaN },

@@ -66,25 +66,6 @@ records, and records whose structured dependencies, endpoints, or entities are
 unavailable are excluded in every mode. Authored prose without declared
 dependencies cannot be redacted automatically.
 
-### Supplied conversation files
-
-In the built-in agent runtime, an unfiltered chat search that finds no vault
-records can also return matching lines from text files you supplied. Attach a
-text file or list workspace paths in your message, for example
-`Conversation files: notes/monday.md, notes/tuesday.txt`. The owner’s private chat also
-recognizes an explicit conversation-file list in the workspace's root `AGENTS.md`.
-
-The agent uses the current chat's `read` tool. `fileMatches` gives the filename,
-one-based line number, and an excerpt for up to three matches. If you send
-multiple attachments, each upload match also gives its position in your message.
-Chat history records the reads and selected excerpts. A message that steers the
-current run can supply its own files. Vault counts still describe saved records.
-
-The scan reads up to 256 Ki characters in up to 64 file reads, including
-continuation pages. `fileSearchIncomplete` means some text could not be
-searched. A sandbox that reads whole files skips files too large for the
-remaining budget and continues with the other supplied files.
-
 ### Superseded wording
 
 An `active` search also matches the superseded records it hides and returns

@@ -8,8 +8,6 @@ type LazyAdditiveAgentColumnDefinition = {
   tableName: "session_nodes" | "session_key_contract" | "session_pending_inputs";
 };
 
-// Session responsibility is feature-local and remains absent until the first
-// explicit assignment. Bare nullable declarations keep older readers safe.
 export const SESSION_OWNER_COLUMN_DEFINITIONS = [
   { columnName: "owner_actor_type", dataType: "TEXT", tableName: "session_nodes" },
   { columnName: "owner_actor_id", dataType: "TEXT", tableName: "session_nodes" },
@@ -36,8 +34,6 @@ export const FIRST_USE_ADDITIVE_AGENT_COLUMN_DEFINITIONS = [
   CANONICAL_READY_COLUMN_DEFINITION,
 ] as const satisfies readonly LazyAdditiveAgentColumnDefinition[];
 
-// Startup installs these on every existing table before exposing session readers.
-// First-use columns above remain feature-local and are not admission prerequisites.
 export const STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS = [
   { tableName: "session_pending_inputs", columnName: "consumed_event_id", dataType: "TEXT" },
   {
@@ -51,7 +47,6 @@ export const STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS = [
   { tableName: "session_conversations", columnName: "route_context_json", dataType: "TEXT" },
 ] as const;
 
-/** Missing feature-local tables stay absent; existing tables must satisfy this build's readers. */
 export function hasPendingAgentStartupColumns(
   tableSql: ReadonlyMap<string, string | null>,
 ): boolean {

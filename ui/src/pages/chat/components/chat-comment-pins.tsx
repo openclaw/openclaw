@@ -48,7 +48,7 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
       },
     );
     const comments = createMemo(() =>
-      currentChatComments(inputs().attachments, inputs().sessionKey),
+      currentChatComments(inputs().attachments, inputs().sessionKey, "source"),
     );
     const handle: ChatCommentPinsHandle = {
       visiblePin: (id) => {

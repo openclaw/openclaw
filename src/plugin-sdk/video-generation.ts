@@ -18,6 +18,8 @@ import {
   sanitizeConfiguredModelProviderRequest,
 } from "./provider-http.js";
 
+export { formatUnsupportedVideoReferenceInputError } from "../video-generation/capabilities.js";
+
 export {
   normalizeVideoGenerationDuration,
   selectSupportedVideoDuration,
@@ -55,7 +57,6 @@ export type DashscopeVideoGenerationProviderOptions = {
   };
 };
 
-/** Builds one provider descriptor for the shared DashScope async video task protocol. */
 export function buildDashscopeVideoGenerationProvider(
   options: DashscopeVideoGenerationProviderOptions,
 ): VideoGenerationProvider {

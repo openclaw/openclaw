@@ -4,7 +4,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { isGroupOrChannelDisplaySession, parseGroupKey } from "./session-utils-store.js";
 
-/** The matcher and its conservative vocabulary must use the same model fields. */
 export function addSessionListSearchModelFields(
   fields: Array<string | undefined>,
   identity: { provider?: string; model?: string } | undefined,

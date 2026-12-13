@@ -22,40 +22,71 @@ afterEach(() => {
   resetTranscriptTestDom();
 });
 
-it("polls a visible read-only Gateway transcript without losing older history or overlapping reads", async () => {
-  const key = { catalogId: "openclaw", hostId: "gateway:team", threadId: "remote-session" };
+const shareKey = { catalogId: "openclaw", hostId: "gateway:team", threadId: "remote-session" };
+
+function mountShare(
+  read: (cursor?: string) => SessionsCatalogReadResult | Promise<SessionsCatalogReadResult>,
+  unavailable: () => string | undefined = () => undefined,
+) {
   const fixture = createMountedPanes([]);
   const client = fixture.state.client!;
-  const originalRequest = client.request.bind(client);
+  const original = client.request.bind(client);
+  const list = vi.fn(() => {
+    const issue = unavailable();
+    const result = catalogList(
+      shareKey,
+      issue === "missing row"
+        ? []
+        : [
+            {
+              threadId: shareKey.threadId,
+              status: "live",
+              archived: false,
+              canContinue: false,
+              canArchive: false,
+            },
+          ],
+    );
+    const catalog = result.catalogs[0]!;
+    const host = catalog.hosts[0]!;
+    if (issue === "missing host") {
+      catalog.hosts = [];
+    }
+    if (issue === "disconnected source") {
+      host.connected = false;
+    }
+    if (issue === "source error") {
+      host.error = { code: "SOURCE_UNAVAILABLE", message: "unavailable" };
+    }
+    return result;
+  });
+  vi.spyOn(client, "request").mockImplementation(async (method, ...args) => {
+    if (method === "sessions.catalog.list") {
+      return list();
+    }
+    if (method === "sessions.catalog.read") {
+      return read((args[0] as { cursor?: string }).cursor);
+    }
+    return original(method, ...args);
+  });
+  return { fixture, list, pane: fixture.mount(buildCatalogSessionKey(shareKey, "main")) };
+}
+
+it("polls a visible read-only Gateway transcript without losing older history or overlapping reads", async () => {
   const page = (ids: number[]): SessionsCatalogReadResult => ({
-    ...key,
+    ...shareKey,
     items: ids.map((id) => ({ id: String(id), type: "agentMessage", text: `answer ${id}` })),
     nextCursor: "initial-older",
   });
   let latest: Promise<SessionsCatalogReadResult> = Promise.resolve(page([3, 2]));
   const older = createDeferred<SessionsCatalogReadResult>();
   let reads = 0;
-  vi.spyOn(client, "request").mockImplementation(async (method, ...args) => {
-    if (method === "sessions.catalog.list") {
-      return catalogList(key, [
-        {
-          threadId: key.threadId,
-          status: "live",
-          archived: false,
-          canContinue: false,
-          canArchive: false,
-        },
-      ]);
-    }
-    if (method === "sessions.catalog.read") {
-      reads++;
-      return (args[0] as { cursor?: string }).cursor ? older.promise : latest;
-    }
-    return originalRequest(method, ...args);
+  const { pane } = mountShare((cursor) => {
+    reads++;
+    return cursor ? older.promise : latest;
   });
-  const pane = fixture.mount(buildCatalogSessionKey(key, "main"));
   await vi.waitFor(() => expect(pane.history.catalogMessages).toHaveLength(2));
-  const pendingOlder = pane.loadCatalogSession(key, true);
+  const pendingOlder = pane.loadCatalogSession(shareKey, true);
   await vi.waitFor(() => expect(reads).toBe(2));
   latest = Promise.resolve(page([4, 3]));
   await vi.advanceTimersByTimeAsync(10_000);
@@ -102,106 +133,51 @@ it("polls a visible read-only Gateway transcript without losing older history or
 it.each(["missing row", "missing host", "disconnected source", "source error"])(
   "recovers after %s without reading an unavailable selection",
   async (unavailable) => {
-    const key = { catalogId: "openclaw", hostId: "gateway:team", threadId: "remote-session" };
-    const fixture = createMountedPanes([]);
-    const client = fixture.state.client!;
-    const originalRequest = client.request.bind(client);
-    const session = {
-      threadId: key.threadId,
-      status: "live" as const,
-      archived: false,
-      canContinue: false,
-      canArchive: false,
-    };
     let available = true;
     let reads = 0;
-    let lists = 0;
-    vi.spyOn(client, "request").mockImplementation(async (method, ...args) => {
-      if (method === "sessions.catalog.list") {
-        lists++;
-        const result = catalogList(
-          key,
-          !available && unavailable === "missing row" ? [] : [session],
-        );
-        const host = result.catalogs[0]!.hosts[0]!;
-        if (!available) {
-          if (unavailable === "missing host") {
-            result.catalogs[0]!.hosts = [];
-          }
-          if (unavailable === "disconnected source") {
-            host.connected = false;
-          }
-          if (unavailable === "source error") {
-            host.error = { code: "SOURCE_UNAVAILABLE", message: "unavailable" };
-          }
-        }
-        return result;
-      }
-      if (method === "sessions.catalog.read") {
-        reads++;
-        return {
-          ...key,
-          items: [{ id: String(reads), type: "agentMessage", text: "retained" }],
-          nextCursor: "older",
-        };
-      }
-      return originalRequest(method, ...args);
-    });
-    const pane = fixture.mount(buildCatalogSessionKey(key, "main"));
+    const { pane, list } = mountShare(
+      () => ({
+        ...shareKey,
+        items: [{ id: String(++reads), type: "agentMessage", text: "retained" }],
+        nextCursor: "older",
+      }),
+      () => (available ? undefined : unavailable),
+    );
     await vi.waitFor(() => expect(reads).toBe(1));
     await vi.waitFor(() => expect(pane.history.catalogMessages).toHaveLength(1));
     available = false;
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(lists).toBeGreaterThan(1);
+    expect(list.mock.calls.length).toBeGreaterThan(1);
     expect(reads).toBe(1);
     expect(pane.history.catalogSession).toBeNull();
     expect(pane.state.lastError).toBeTruthy();
     expect(pane.history.catalogMessages.map(catalogMessageId)).toEqual(["1"]);
-    expect(await pane.loadCatalogSession(key, true)).toBe(false);
+    expect(await pane.loadCatalogSession(shareKey, true)).toBe(false);
     expect(reads).toBe(1);
-    const unavailableLists = lists;
+    const unavailableLists = list.mock.calls.length;
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(lists).toBeGreaterThan(unavailableLists);
+    expect(list.mock.calls.length).toBeGreaterThan(unavailableLists);
     expect(reads).toBe(1);
     available = true;
     await vi.advanceTimersByTimeAsync(5_000);
     await vi.waitFor(() => expect(reads).toBe(2));
     await vi.waitFor(() => expect(pane.state.lastError).toBeNull());
-    expect(pane.history.catalogSession?.threadId).toBe(key.threadId);
+    expect(pane.history.catalogSession?.threadId).toBe(shareKey.threadId);
   },
 );
 
 it("discards a pre-reconnect poll and recovers with a fresh lookup", async () => {
-  const key = { catalogId: "openclaw", hostId: "gateway:team", threadId: "remote-session" };
-  const fixture = createMountedPanes([]);
-  const client = fixture.state.client!;
-  const originalRequest = client.request.bind(client);
   const page = (id: string): SessionsCatalogReadResult => ({
-    ...key,
+    ...shareKey,
     items: [{ id, type: "agentMessage", text: id }],
   });
   const pending = createDeferred<SessionsCatalogReadResult>();
   let result = Promise.resolve(page("initial"));
   let reads = 0;
-  vi.spyOn(client, "request").mockImplementation(async (method, ...args) => {
-    if (method === "sessions.catalog.list") {
-      return catalogList(key, [
-        {
-          threadId: key.threadId,
-          status: "live",
-          archived: false,
-          canContinue: false,
-          canArchive: false,
-        },
-      ]);
-    }
-    if (method === "sessions.catalog.read") {
-      reads++;
-      return result;
-    }
-    return originalRequest(method, ...args);
+  const { pane, fixture } = mountShare(() => {
+    reads++;
+    return result;
   });
-  const pane = fixture.mount(buildCatalogSessionKey(key, "main"));
   await vi.waitFor(() => expect(pane.history.catalogMessages).toHaveLength(1));
   result = pending.promise;
   await vi.advanceTimersByTimeAsync(5_000);
@@ -226,52 +202,22 @@ it("discards a pre-reconnect poll and recovers with a fresh lookup", async () =>
 it.each(["missing row", "missing host", "disconnected source"])(
   "recovers initial %s from only the outbound Session Share route",
   async (unavailable) => {
-    const key = { catalogId: "openclaw", hostId: "gateway:team", threadId: "remote-session" };
-    const fixture = createMountedPanes([]);
-    const client = fixture.state.client!;
-    const original = client.request.bind(client);
     let available = false;
     let reads = 0;
-    let lists = 0;
-    vi.spyOn(client, "request").mockImplementation(async (method, ...args) => {
-      if (method === "sessions.catalog.list") {
-        lists++;
-        const result = catalogList(
-          key,
-          !available && unavailable === "missing row"
-            ? []
-            : [
-                {
-                  threadId: key.threadId,
-                  status: "live",
-                  archived: false,
-                  canContinue: false,
-                  canArchive: false,
-                },
-              ],
-        );
-        if (!available && unavailable === "missing host") {
-          result.catalogs[0]!.hosts = [];
-        }
-        if (!available && unavailable === "disconnected source") {
-          result.catalogs[0]!.hosts[0]!.connected = false;
-        }
-        return result;
-      }
-      if (method === "sessions.catalog.read") {
+    const { pane, list } = mountShare(
+      () => {
         reads++;
-        return { ...key, items: [] };
-      }
-      return original(method, ...args);
-    });
-    const pane = fixture.mount(buildCatalogSessionKey(key, "main"));
+        return { ...shareKey, items: [] };
+      },
+      () => (available ? undefined : unavailable),
+    );
     await vi.waitFor(() => expect(pane.state.lastError).toBeTruthy());
     expect(reads).toBe(0);
-    const initial = lists;
+    const initial = list.mock.calls.length;
     available = true;
     await vi.advanceTimersByTimeAsync(5_000);
     await vi.waitFor(() => expect(reads).toBe(1));
-    expect(lists).toBeGreaterThan(initial);
+    expect(list.mock.calls.length).toBeGreaterThan(initial);
   },
 );
 
@@ -302,37 +248,17 @@ it.each([
   ["rewound tail", [3, 2]],
   ["changed tail", [6, 5, 2]],
 ])("replaces an overlapping %s and adopts its fresh older cursor", async (_name, latestIds) => {
-  const key = { catalogId: "openclaw", hostId: "gateway:team", threadId: "remote-session" };
-  const fixture = createMountedPanes([]);
-  const client = fixture.state.client!;
-  const original = client.request.bind(client);
   const page = (ids: number[], nextCursor?: string): SessionsCatalogReadResult => ({
-    ...key,
+    ...shareKey,
     items: ids.map((id) => ({ id: String(id), type: "agentMessage", text: `answer ${id}` })),
     nextCursor,
   });
   let latest = page([4, 3, 2, 1], "stale-older");
   const cursors: Array<string | undefined> = [];
-  vi.spyOn(client, "request").mockImplementation(async (method, ...args) => {
-    if (method === "sessions.catalog.list") {
-      return catalogList(key, [
-        {
-          threadId: key.threadId,
-          status: "live",
-          archived: false,
-          canContinue: false,
-          canArchive: false,
-        },
-      ]);
-    }
-    if (method === "sessions.catalog.read") {
-      const cursor = (args[0] as { cursor?: string }).cursor;
-      cursors.push(cursor);
-      return cursor ? page([1]) : latest;
-    }
-    return original(method, ...args);
+  const { pane } = mountShare((cursor) => {
+    cursors.push(cursor);
+    return cursor ? page([1]) : latest;
   });
-  const pane = fixture.mount(buildCatalogSessionKey(key, "main"));
   await vi.waitFor(() => expect(pane.history.catalogMessages).toHaveLength(4));
   latest = page(latestIds, "fresh-older");
   await expect(pane.pollCatalogSession()).resolves.toBe(true);
@@ -340,7 +266,7 @@ it.each([
     latestIds.toReversed().map(String),
   );
   expect(pane.history.catalogCursor).toBe("fresh-older");
-  await expect(pane.loadCatalogSession(key, true)).resolves.toBe(true);
+  await expect(pane.loadCatalogSession(shareKey, true)).resolves.toBe(true);
   expect(cursors).toEqual([undefined, undefined, "fresh-older"]);
 });
 

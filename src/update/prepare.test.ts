@@ -26,6 +26,7 @@ import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.t
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
+  parsePackageOpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -65,7 +66,7 @@ describe("Git prepared release iroh binding", () => {
   it.each(["checkout", "running", "both"] as const)(
     "copies compatible native bytes from %s without compiling",
     async (artifact) => {
-      const target = await irohRepository({ artifact });
+      const target = await irohRepository({ artifact, cargo: false });
       expect(await prepareGit(target)).toMatchObject({ ok: true });
       expect(await fs.readFile(path.join(target.release, irohCrate, irohBinary), "utf8")).toBe(
         artifact === "checkout" ? "checkout bytes" : "running bytes",
@@ -80,12 +81,43 @@ describe("Git prepared release iroh binding", () => {
 });
 
 describe("release preparation", () => {
+  it("advertises the running writer schema versions to update preflight", async () => {
+    const manifest = JSON.parse(
+      await fs.readFile(new URL("../../package.json", import.meta.url), "utf8"),
+    );
+    expect(parsePackageOpenClawSchemaVersions(manifest)).toEqual({
+      state: OPENCLAW_STATE_SCHEMA_VERSION,
+      agent: OPENCLAW_AGENT_SCHEMA_VERSION,
+    });
+  });
+
   it("keeps the repository HEAD recognizable as release-aware", async () => {
     const checkout = await fs.realpath(new URL("../../", import.meta.url));
     expect(await targets.gitTargetSupportsReleaseUpdates(checkout, "HEAD", 30_000)).toBe(true);
   });
 
   registerGitBuildContextTests();
+
+  it("keeps newer pins connected and older pins shallow", async () => {
+    const { source } = await repository();
+    const git = async (cwd: string, ...args: string[]) =>
+      (await exec("git", ["-C", cwd, ...args])).stdout.trim();
+    await git(source, "commit", "--allow-empty", "-m", "target");
+    const sha = await git(source, "rev-parse", "HEAD");
+    await git(source, "commit", "--allow-empty", "-m", "tip");
+    const checkout = path.join(root, "shallow");
+    await git(root, "clone", "--no-local", "--depth=1", source, checkout);
+
+    const pin = (ref: string) => resolveTarget({ kind: "git", channel: "dev", checkout, sha: ref });
+    const base = await git(checkout, "rev-parse", "HEAD");
+    await git(source, "commit", "--allow-empty", "-m", "upstream");
+    const upstream = await git(source, "rev-parse", "HEAD");
+    await expect(pin(upstream)).resolves.toMatchObject({ sha: upstream });
+    expect(await git(checkout, "merge-base", "main", upstream)).toBe(base);
+
+    await expect(pin(sha)).resolves.toMatchObject({ sha });
+    expect(await git(checkout, "rev-list", sha)).toBe(sha);
+  });
 
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {
     // Installers bootstrap pnpm only for their own build; the update must provision it again.

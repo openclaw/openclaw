@@ -1,16 +1,23 @@
-/** Real handler and registry proof for session-wide descendant cancellation ownership. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { openFixtureReceiptChannel } from "../../../test/helpers/fixture-receipts.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import {
+  acquireSessionMcpRuntime,
+  disposeAllSessionMcpRuntimes,
+} from "../../agents/agent-bundle-mcp-manager-api.js";
+import { releaseSessionMcpRuntime } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
+import { bindSessionMcpRuntimeTestScheduler } from "../../agents/agent-bundle-mcp-manager.test-support.js";
+import { writeListToolsMcpServer } from "../../agents/agent-bundle-mcp-stdio.test-support.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import * as chatAbortDescendants from "../../agents/subagents/cancel-descendants.js";
@@ -136,13 +143,10 @@ describe("descendant cascade ownership", () => {
       await writeSession(childKey, "stopped-research");
       await registerDescendant("stopped-research", childKey, {
         label: "Layout research",
-        // A session Stop also reaches children that an earlier, finished turn started.
         requesterTurnRunId: scope === "session" ? "earlier-turn" : "parent-turn",
       });
       const parent = mainRun({ connId: "request-owner" });
       const respond = await stop({
-        // The session Stop arrives while only an unowned scheduled turn runs; the session's
-        // creator still stops the whole session, including the earlier turn's child.
         handler: scope === "session" ? cascade : handleChatAbortRequestWithLifecycle,
         context: createChatAbortContext({
           sources:
@@ -193,8 +197,6 @@ describe("descendant cascade ownership", () => {
         ["worker-turn"],
         cancelInference,
       );
-      // Children of the stopped turn, a preserved /btw side run, a worker run this Stop does
-      // not cancel, and an earlier finished turn.
       const turns = ["parent-turn", "side-turn", "worker-turn", "earlier-turn"];
       for (const requesterTurnRunId of turns) {
         const childKey = `agent:main:subagent:child-of-${requesterTurnRunId}`;
@@ -234,7 +236,6 @@ describe("descendant cascade ownership", () => {
 
   it("cancels the native children of every turn a run-less Stop stops", async () => {
     await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
-    // Each live turn holds its native child's custody until the turn unwinds after Stop.
     const turns = ["first-turn", "second-turn"].map((runId) => {
       const identity: ExecRequestIdentity = {
         ...mainIdentity,
@@ -994,7 +995,6 @@ describe("descendant cascade ownership", () => {
           runIds: ["run-mine"],
         });
         expect(mine.input.abortSignal.aborted).toBe(true);
-        // The run retires once its producer's partial save settles.
         await mine.input.settlement.promise;
         expect(rpcSourceTesting.has("run-mine")).toBe(false);
         expect(rpcSourceTesting.get("run-foreign")).toBe(foreign);
@@ -1024,3 +1024,70 @@ describe("descendant cascade ownership", () => {
     }
   });
 });
+
+it.for([
+  { exact: false, peer: false },
+  { exact: true, peer: false },
+  { exact: false, peer: true },
+  { exact: true, peer: true },
+])(
+  "retires stopped MCP transports without closing surviving leases ($exact, $peer)",
+  async ({ exact, peer }, { signal }) => {
+    await bindSessionMcpRuntimeTestScheduler();
+    const receipts = await openFixtureReceiptChannel();
+    const sessionKey = "agent:main:stopped-mcp";
+    const sessionId = "stopped-mcp";
+    await fixture.writeSession(sessionKey, sessionId);
+    const acquire = async (id: string) => {
+      const filePath = path.join(fixture.stateDir, `${id}.mjs`);
+      const logPath = path.join(fixture.stateDir, `${id}.log`);
+      await writeListToolsMcpServer({ filePath, logPath }, receipts.endpoint);
+      const params = {
+        sessionId: id,
+        sessionKey: `agent:main:${id}`,
+        workspaceDir: fixture.stateDir,
+        manifestRegistry: { plugins: [] },
+        cfg: {
+          plugins: { enabled: false },
+          mcp: { servers: { fixture: { command: process.execPath, args: [filePath] } } },
+        },
+      };
+      const acquired = await acquireSessionMcpRuntime(params);
+      await acquired.runtime.getCatalog();
+      return { ...acquired, params, logPath };
+    };
+    const call = (runtime: Awaited<ReturnType<typeof acquire>>["runtime"]) =>
+      runtime.callTool("fixture", "slow_tool", {});
+    try {
+      const target = await acquire(sessionId);
+      const control = await acquire("continuing-mcp");
+      await expect(call(target.runtime)).resolves.toMatchObject({ isError: false });
+      await expect(call(control.runtime)).resolves.toMatchObject({ isError: false });
+      await releaseSessionMcpRuntime(target);
+      await releaseSessionMcpRuntime(control);
+      await expect(call(target.runtime)).resolves.toMatchObject({ isError: false });
+      const peerLease = peer ? await acquireSessionMcpRuntime(target.params) : undefined;
+      const active = createActiveRun(sessionKey, { sessionId, owner: { connId: "request-owner" } });
+      const respond = await invokeChatAbortHandler({
+        handler: handleChatAbortRequestWithLifecycle,
+        context: createChatAbortContext({ sources: [["stopped-run", active]] }),
+        request: { sessionKey, userInitiated: true, ...(exact ? { runId: "stopped-run" } : {}) },
+        client: { connId: "request-owner", connect: { scopes: ["operator.write"] } },
+      });
+      expect(requireLastRespondCall(respond)).toMatchObject([
+        true,
+        { aborted: true, runIds: ["stopped-run"] },
+      ]);
+      if (peerLease) {
+        await expect(call(peerLease.runtime)).resolves.toMatchObject({ isError: false });
+        await releaseSessionMcpRuntime(peerLease);
+      }
+      await expect(call(target.runtime)).rejects.toThrow();
+      await withinTest(receipts.waitForExit(target.logPath), signal);
+      await expect(call(control.runtime)).resolves.toMatchObject({ isError: false });
+    } finally {
+      await disposeAllSessionMcpRuntimes();
+      await receipts.close();
+    }
+  },
+);

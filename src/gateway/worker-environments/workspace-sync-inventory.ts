@@ -17,7 +17,6 @@ import { workspaceInventoryError } from "./workspace-inventory-error.js";
 const STDERR_LIMIT = 4_096;
 const COMMAND_KILL_GRACE_MS = 300;
 
-/** Exact rsync exemptions, prepared once without walking input file contents. */
 export async function readWorkspaceStagedInputDirectories(rootDir: string): Promise<string[]> {
   return await runGitWorkerOperation(
     { type: "workspace.inventory.staged-directories", input: { rootDir } },
@@ -164,8 +163,6 @@ export async function runWorkspaceInventoryCommandToFile(params: {
         } else {
           child.kill("SIGTERM");
         }
-        // A descendant can retain stderr even after the direct child exits. Bound
-        // shutdown so placement replacement cannot wait forever on that pipe.
         terminationTimer = setTimeout(() => {
           if (typeof pid === "number" && pid > 0) {
             killProcessTree(pid, { force: true, detached: process.platform !== "win32" });
@@ -187,7 +184,6 @@ export async function runWorkspaceInventoryCommandToFile(params: {
           const source = input.createReadStream({ autoClose: false });
           child.once("close", () => source.destroy());
           inputWrite = pipeline(source, child.stdin!).catch((error: unknown) => {
-            // Early stdin closure belongs to the child's exit outcome.
             if (
               !hasNodeErrorCode(error, "EPIPE") &&
               !hasNodeErrorCode(error, "ERR_STREAM_PREMATURE_CLOSE")
@@ -201,7 +197,6 @@ export async function runWorkspaceInventoryCommandToFile(params: {
       child.once("error", (error) => finish({ code: null, error }));
       child.once("close", (code) => finish({ code }));
       abort = () => {
-        // Record interruption before pipes drain; a late abort must not hide a failed exit.
         abortedCommand =
           !terminationStarted && child.exitCode === null && child.signalCode === null;
         terminate();
@@ -248,8 +243,6 @@ export async function settleWorkspaceInventoryCommands(
   commands: Promise<void>[],
   signal: AbortSignal,
 ): Promise<void> {
-  // Join every scratch-file writer before cleanup, preserving independent failures
-  // ahead of cancellation so Move cannot mistake failed preflight for a clean Stop.
   for (const result of await Promise.allSettled(commands)) {
     if (result.status === "rejected" && (!signal.aborted || result.reason !== signal.reason)) {
       throw result.reason;

@@ -365,6 +365,48 @@ suite.define(() => {
     await pollAttr(chips.first().locator(".chat-pr__link"), "href").toContain("/103469");
   });
 
+  it("keeps a long repository name clear of the mobile PR row chevron", async () => {
+    const { page, gateway, watchedKey } = await openPublicationChat(
+      {},
+      {},
+      { viewport: { width: 390, height: 844 }, hasTouch: true },
+    );
+    const repo = "W".repeat(100);
+    await emitPullRequests(gateway, watchedKey, {
+      pullRequests: [
+        pullRequest(1, { repo, url: `https://github.com/openclaw/${repo}/pull/1` }),
+        pullRequest(2),
+        pullRequest(3),
+        pullRequest(4),
+      ],
+      rateLimited: false,
+      status: "ready",
+    });
+
+    const expectRepositoryToFit = async (surface: Locator) => {
+      const row = surface.getByRole("button", { name: /Example 1/ });
+      await row.waitFor();
+      const { textRight, chevronLeft } = await row
+        .getByText(repo, { exact: true })
+        .evaluate((label) => {
+          const range = document.createRange();
+          range.selectNodeContents(label);
+          const chevron = label.closest("button")!.querySelector(".chat-pr-mobile__chevron")!;
+          return {
+            textRight: range.getBoundingClientRect().right,
+            chevronLeft: chevron.getBoundingClientRect().left,
+          };
+        });
+      expect(textRight).toBeLessThanOrEqual(chevronLeft);
+    };
+    const root = await openDetailsPullRequests(page);
+    await expectRepositoryToFit(root);
+    await root.locator('[data-details-destination="pull-requests"]').tap();
+    await expectRepositoryToFit(
+      page.locator('.chat-mobile-details-page[data-details-page="pull-requests"]:visible'),
+    );
+  });
+
   it.each([
     { width: 1440, theme: "light" },
     { width: 390, theme: "dark" },
@@ -555,7 +597,7 @@ suite.define(() => {
         const group = await openDetailsPullRequests(page);
         await expect
           .poll(() => group.locator(".chat-pr-mobile__recovery").textContent())
-          .toContain("Couldn’t update");
+          .toContain("Couldn’t refresh pull request statuses");
         await openChatPublication(page);
       } else {
         await pollCount(row.locator(".chat-pr__warning")).toBe(1);

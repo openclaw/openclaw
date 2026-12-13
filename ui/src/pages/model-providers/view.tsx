@@ -244,6 +244,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         </div>
       </Show>
       {props.installedAgents}
+      {props.modelPull}
       <Show when={hasDefaults() && defaultsBelow()}>{defaults()}</Show>
     </>
   );

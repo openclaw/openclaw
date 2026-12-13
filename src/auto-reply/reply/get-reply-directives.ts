@@ -9,6 +9,7 @@ import { resolveFastModeState } from "../../agents/fast-mode.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import type { ModelAliasIndex } from "../../agents/model-selection.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -103,13 +104,11 @@ export async function resolveReplyDirectives(params: {
   resetTriggered: boolean;
   commandAuthorized: boolean;
   defaultProvider: string;
-  /** Undefined when the agent has no configured model. */
   defaultModel: string | undefined;
   primaryProvider?: string;
   primaryModel?: string | undefined;
   aliasIndex: ModelAliasIndex;
   provider: string;
-  /** Undefined when nothing configured or selected a model; only inference needs one. */
   model: string | undefined;
   hasResolvedTurnModelOverride?: boolean;
   typing: TypingController;
@@ -150,8 +149,6 @@ export async function resolveReplyDirectives(params: {
   const targetSessionEntry = sessionStore[sessionKey] ?? sessionEntry;
 
   const commandText = sessionCtx.commandText;
-  // Admit slash syntax once from the sender text, before stripping directives.
-  // Keep that decision when projecting raw channel text or parsing chained directives.
   const startsWithSlash = (isGroup ? stripMentions(commandText, ctx, cfg, agentId) : commandText)
     .trimStart()
     .startsWith("/");
@@ -203,8 +200,6 @@ export async function resolveReplyDirectives(params: {
     sessionKey,
   };
 
-  // Every directive parser requires a whitespace/start slash, including directives
-  // whose removal exposes a model alias. URLs alone do not need skill-name reservation.
   const skillCommands =
     canInterpretTextDirectives &&
     ((rawAliases.length > 0 && /(?:^|\s)\//u.test(commandText)) || hasSkillReferences)
@@ -272,8 +267,6 @@ export async function resolveReplyDirectives(params: {
         preserveArguments: true,
       })
     : undefined;
-  // A native builtin owns its original arguments. A continuing plugin command has no
-  // builtin directive scope, so only its sender-authored projection may supply siblings.
   const directiveInput =
     commandTurn.kind === "native" && !explicitDirectiveCommand && projectedChannelText !== undefined
       ? projectedChannelText
@@ -324,7 +317,6 @@ export async function resolveReplyDirectives(params: {
       aliasIndex: params.aliasIndex,
       preparedModelCatalog,
     }));
-    // Qualify before sender projection and reuse the decision when stripping that span.
     directives = parseDirectives(directiveCommandText);
   }
   const hasInlineStatus = directives.hasStatusDirective && directives.cleaned.trim().length > 0;
@@ -364,7 +356,6 @@ export async function resolveReplyDirectives(params: {
       isGroup,
     })
   ) {
-    // Model browsing and exec placement remain command-only; runtime hints stay on the turn.
     const modelInfo =
       directives.modelDirectiveSource !== "alias" &&
       ["", "list", "status"].includes(directives.rawModelDirective?.trim().toLowerCase() ?? "");
@@ -461,7 +452,6 @@ export async function resolveReplyDirectives(params: {
         const preparedCommandSource = ctx.ChannelContext?.chat?.commandSourceText;
         const preparedSource =
           typeof preparedCommandSource === "string" ? preparedCommandSource : undefined;
-        // Reset already projected its payload from rawText; otherwise retain the channel's raw source.
         const fallbackRawText =
           resetTriggered || agentText === directiveCommandText ? agentText : ctx.rawText;
         const normalizeSource = (text: string, stripProviderMentions = isGroup) =>
@@ -472,14 +462,10 @@ export async function resolveReplyDirectives(params: {
         const preparedSourceMatches =
           preparedSource !== undefined &&
           normalizeSource(preparedSource, true) === directiveCommandText.trim();
-        // A channel may identify its exact sender span after provider rendering. Accept it only when
-        // provider-owned mention stripping reconstructs the same command body; supplemental context
-        // and arbitrary channel metadata must never become a command source.
         const rawText = preparedSourceMatches ? preparedSource : fallbackRawText;
         const contentStart = rawText.length - rawText.trimStart().length;
         const lineEnd = rawText.indexOf("\n", contentStart);
         const firstLine = lineEnd < 0 ? rawText : rawText.slice(0, lineEnd);
-        // Normalized commands may omit multiline tails. Those bytes remain prompt content.
         const commandSource =
           preparedSourceMatches || resetTriggered || rawText.trim() === directiveCommandText.trim()
             ? rawText
@@ -491,7 +477,6 @@ export async function resolveReplyDirectives(params: {
         if (commandSource !== undefined) {
           const leadingSender =
             rawText !== "" && (agentText === rawText || agentText.startsWith(`${rawText}\n`));
-          // A directive-only final line owns its newline, never the following content.
           const source =
             commandSource +
             (rawText[commandSource.length] === "\n" ||
@@ -502,13 +487,10 @@ export async function resolveReplyDirectives(params: {
           const shortcut = requestedInlineCommand
             ? extractInlineSimpleCommand(cleanedSender)
             : null;
-          // Normalized aliases may select a command; cleanup still needs the corresponding raw token.
           if (shortcut && shortcut.command === requestedInlineCommand?.command) {
             inlineCommand = shortcut.command;
             cleanedSender = shortcut.cleaned;
           }
-          // Only the whole body or demonstrated leading sender block can be projected.
-          // Non-leading, encoded, and flat-history bodies stay opaque; never search quoted context.
           if (
             leadingSender &&
             !agentText.trimStart().startsWith(HISTORY_CONTEXT_MARKER) &&
@@ -613,7 +595,6 @@ export async function resolveReplyDirectives(params: {
   const blockStreamingEnabled =
     opts?.disableBlockStreaming === false ||
     (opts?.disableBlockStreaming !== true && agentCfg?.blockStreamingDefault === "on");
-  // Off-mode text blocks are suppressed by delivery; keep captions until media is parsed.
   const resolvedBlockStreamingBreak: "text_end" | "message_end" =
     !blockStreamingEnabled || agentCfg?.blockStreamingBreak === "message_end"
       ? "message_end"
@@ -724,9 +705,6 @@ export async function resolveReplyDirectives(params: {
     configuredThinkingDefault !== undefined ||
     modelState.hasConfiguredThinkingDefault === true;
 
-  // When neither directive nor session nor agent set reasoning, default to model capability
-  // (e.g. OpenRouter with reasoning: true). Skip model default when thinking is active
-  // or when thinking was explicitly disabled.
   const hasAgentReasoningDefault =
     agentEntry?.reasoningDefault != null || agentCfg?.reasoningDefault != null;
   const reasoningExplicitlySet =
@@ -742,6 +720,7 @@ export async function resolveReplyDirectives(params: {
     model,
     agentId,
     sessionEntry: directives.clearFastMode ? undefined : targetSessionEntry,
+    sessionModel: resolveSessionSpeedModelRef(cfg, targetSessionEntry, agentId),
   });
   const resolvedFastMode =
     opts?.fastModeOverride ?? directives.fastMode ?? resolvedFastModeState.mode;

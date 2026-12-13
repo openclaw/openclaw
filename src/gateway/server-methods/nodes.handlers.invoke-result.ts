@@ -58,6 +58,5 @@ export const handleNodeInvokeResult: GatewayRequestHandler = async ({
     payloadJSON: p.payloadJSON ?? null,
     error: p.error ?? null,
   });
-  // Late-arriving results after invoke timeout are harmless; clients can discard them.
   respond(true, { ok: true, ...(!ok ? { ignored: true } : {}) }, undefined);
 };

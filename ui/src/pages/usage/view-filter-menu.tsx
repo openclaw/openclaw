@@ -181,7 +181,9 @@ export function UsageFilterMenu(props: { model: UsageFilterFields; loading: bool
     id: "query",
     content: (
       <div class="usage-filter-menu__query">
-        <Icon name="search" />
+        <Show when={props.model.ctx.props.data.querySubmitting} fallback={<Icon name="search" />}>
+          <span class="btn__spinner" aria-hidden="true" />
+        </Show>
         <input
           ref={[controls.ref(), queryKeydown]}
           type="text"
@@ -190,6 +192,7 @@ export function UsageFilterMenu(props: { model: UsageFilterFields; loading: bool
           autocomplete="off"
           spellcheck="false"
           aria-label={t("usage.query.placeholder")}
+          aria-busy={props.model.ctx.props.data.querySubmitting ? "true" : undefined}
           title={t("usage.query.placeholder")}
           placeholder={t("usage.query.short")}
           value={props.model.ctx.props.filters.queryDraft}

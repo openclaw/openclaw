@@ -30,6 +30,7 @@ import {
   type HostWorkspaceMutationOptions,
 } from "./host-mutation-operations.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
+import { getMemoryReadFooterForBudget } from "./knowledge-memory-scribe.js";
 import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import {
   mapContainerPathToWorkspaceRoot,
@@ -49,7 +50,6 @@ import { normalizePositiveLimit } from "./sessions/tools/limits.js";
 import { resolveToCwd } from "./sessions/tools/path-utils.js";
 import {
   createBoundedReadTextPage,
-  exactTextRead,
   formatReadContinuationNotice,
 } from "./sessions/tools/read-page.js";
 import type { ReadToolContinuation } from "./sessions/tools/tool-contracts.js";
@@ -60,6 +60,7 @@ import {
 } from "./skill-instruction-result.js";
 import { sanitizeToolResultImages } from "./tool-images.js";
 import {
+  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
   resolveToolResultBudget,
   toolResultFitsBudget,
   type ToolResultBudget,
@@ -224,9 +225,6 @@ async function executeReadWithAdaptivePaging(params: {
   maxBytes: number;
   modelBudget?: ToolResultBudget;
 }): Promise<AgentToolResult<ReadToolDetails>> {
-  if (exactTextRead.getStore()?.toolCallId === params.toolCallId) {
-    return params.base.execute(params.toolCallId, params.args, params.signal);
-  }
   const userLimit = params.args.limit;
   // Presence owns the slice: the native reader clamps non-positive limits to
   // one line, which must not become permission to follow additional pages.
@@ -256,6 +254,12 @@ async function executeReadWithAdaptivePaging(params: {
       delete pageArgs.cursor;
     }
     const pageResult = await params.base.execute(params.toolCallId, pageArgs, params.signal);
+    const receiptFooter = getMemoryReadFooterForBudget();
+    const modelBudget =
+      params.modelBudget ??
+      (receiptFooter
+        ? { maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS, maxContextChars: Infinity }
+        : undefined);
     firstResult ??= pageResult;
 
     const rawText = getToolResultText(pageResult);
@@ -280,15 +284,15 @@ async function executeReadWithAdaptivePaging(params: {
     const candidateContent = `${aggregatedContent}${delimiter}${pageContent}`;
     const continuationNotice = pageContinuation
       ? formatReadContinuationNotice(pageContinuation, params.maxBytes)
-      : "";
+      : receiptFooter;
 
     if (
       candidateBytes + Buffer.byteLength(continuationNotice, "utf8") > params.maxBytes ||
       Buffer.byteLength(candidateContent, "utf8") > params.maxBytes ||
-      !toolResultFitsBudget(candidateContent, params.modelBudget) ||
+      !toolResultFitsBudget(candidateContent, modelBudget) ||
       !toolResultFitsBudget(
         `${aggregatedText}${delimiter}${pageText}${continuationNotice}`,
-        params.modelBudget,
+        modelBudget,
       )
     ) {
       if (page > 0) {
@@ -305,6 +309,7 @@ async function executeReadWithAdaptivePaging(params: {
         structuredContent === undefined || !pageText.endsWith(pageContent)
           ? ""
           : pageText.slice(0, pageText.length - pageContent.length);
+      const budgetPrefix = displayPrefix + (pageContinuation ? "" : receiptFooter);
       const bounded = createBoundedReadTextPage({
         content: pageContent,
         startLine: next.offset,
@@ -315,9 +320,9 @@ async function executeReadWithAdaptivePaging(params: {
         limit: next.limit,
         maxBytes: params.maxBytes,
         pageMaxBytes:
-          Math.min(DEFAULT_MAX_BYTES, params.maxBytes) - Buffer.byteLength(displayPrefix, "utf8"),
-        prefix: displayPrefix,
-        modelBudget: params.modelBudget,
+          Math.min(DEFAULT_MAX_BYTES, params.maxBytes) - Buffer.byteLength(budgetPrefix, "utf8"),
+        prefix: budgetPrefix,
+        modelBudget,
         adaptive: true,
       });
       if (bounded.details.kind === "text") {
@@ -743,6 +748,7 @@ export function wrapReadToolWithSkillContent(
   if (instructionContent.size === 0) {
     return tool;
   }
+  const instructionDeliveryCache = options?.instructionDeliveryCache;
   const readContent = (filePath: string): string => {
     const content = instructionContent.get(filePath);
     if (content === undefined) {
@@ -764,8 +770,6 @@ export function wrapReadToolWithSkillContent(
       if (!normalizedPath || !instructionPath || !instructionContent.has(instructionPath)) {
         return tool.execute(toolCallId, args, signal, onUpdate);
       }
-      const excerptRead = exactTextRead.getStore()?.toolCallId === toolCallId;
-      const instructionDeliveryCache = excerptRead ? undefined : options?.instructionDeliveryCache;
       for (;;) {
         const priorDelivery = instructionDeliveryCache?.get(instructionPath);
         if (!priorDelivery) {
@@ -813,9 +817,6 @@ export function wrapReadToolWithSkillContent(
               options,
             ))
           : tool;
-      if (excerptRead) {
-        return instructionTool.execute(toolCallId, args, signal, onUpdate);
-      }
       // Instructions that fit are served whole, ignoring stray paging arguments. Larger
       // ones page through the normal read continuation, whose notice fits the budget.
       const readArgs: Record<string, unknown> = { ...record, path: normalizedPath };

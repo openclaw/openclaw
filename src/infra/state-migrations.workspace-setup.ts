@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { root, type Root } from "@openclaw/fs-safe";
+import type { Root } from "@openclaw/fs-safe";
 import {
   LEGACY_WORKSPACE_ATTESTATION_DIRNAME,
   WORKSPACE_DOCTOR_CLAIM_SUFFIX,
@@ -16,24 +16,13 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "./errors.js";
 import { resolveUserPath } from "./home-dir.js";
 import { pathMayExistSync } from "./path-existence.js";
-import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
-import { markLegacyMigrationSourceRemoved } from "./state-migrations.receipts.js";
 import {
   type LegacyMigrationSourceClaim,
   legacyMigrationSourceOrClaimMayExist as sourceOrClaimMayExist,
   legacyMigrationSourceSnapshotsMatch as snapshotsMatch,
 } from "./state-migrations.source-snapshot.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
-import {
-  archiveWorkspaceSetupSource,
-  createLegacySourceClaim,
-} from "./state-migrations.workspace-setup-files.js";
-import { readReceipt, type MigrationReceipt } from "./state-migrations.workspace-setup-receipts.js";
-import {
-  canonicalCoversParsedSource,
-  importAndRecordReceipt,
-  parseSource,
-} from "./state-migrations.workspace-setup-store.js";
+import type { MigrationReceipt } from "./state-migrations.workspace-setup-receipts.js";
 import type {
   LegacyWorkspaceStateDetection,
   LegacyWorkspaceStateSource,
@@ -252,6 +241,15 @@ async function cleanupReceiptSource(params: {
   hasClaim: boolean;
 }): Promise<MigrationMessages> {
   try {
+    const [
+      { markLegacyMigrationSourceRemoved },
+      { archiveWorkspaceSetupSource },
+      { canonicalCoversParsedSource, importAndRecordReceipt, parseSource },
+    ] = await Promise.all([
+      import("./state-migrations.receipts.js"),
+      import("./state-migrations.workspace-setup-files.js"),
+      import("./state-migrations.workspace-setup-store.js"),
+    ]);
     assertConfiguredWorkspaceIdentity(params.source);
     const sourceClaim = params.sourceClaim;
     const { hasSource, hasClaim } = params;
@@ -352,6 +350,19 @@ async function migrateOneSource(params: {
   beforeClaim?: (source: LegacyWorkspaceStateSource) => void;
   removeSource?: (sourcePath: string) => Promise<void> | void;
 }): Promise<MigrationMessages> {
+  const [
+    { root },
+    { markLegacyMigrationSourceRemoved },
+    { archiveWorkspaceSetupSource, createLegacySourceClaim },
+    { readReceipt },
+    { importAndRecordReceipt, parseSource },
+  ] = await Promise.all([
+    import("@openclaw/fs-safe"),
+    import("./state-migrations.receipts.js"),
+    import("./state-migrations.workspace-setup-files.js"),
+    import("./state-migrations.workspace-setup-receipts.js"),
+    import("./state-migrations.workspace-setup-store.js"),
+  ]);
   let sourceClaim: LegacyMigrationSourceClaim;
   let sourceRoot: Root;
   const unreadable = (error: unknown): MigrationMessages => ({
@@ -524,6 +535,7 @@ export async function migrateLegacyWorkspaceState(params: {
   if (!detected?.hasLegacy) {
     return { changes: [], warnings: [] };
   }
+  const { withLegacyMigrationStateLock } = await import("./state-migrations.lock.js");
   return await withLegacyMigrationStateLock({
     stateDir: params.stateDir,
     env: params.env,

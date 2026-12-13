@@ -27,8 +27,6 @@ export function registerExecutionTimeoutTests() {
         onTestFinished(home.restore);
         const { runId } = createUpdateRun({ trigger: "cli" });
         params.opts.run = { runId, env: process.env, captureOriginal };
-        // Service selection uses Windows semantics. The real SQLite ledger still
-        // opens its file through the host VFS, including the readiness receipt.
         const host = process.platform;
         const { resolveExistingSqliteFileUri } = sqlite;
         vi.spyOn(sqlite, "resolveExistingSqliteFileUri").mockImplementation((file) =>
@@ -70,8 +68,6 @@ export function registerExecutionTimeoutTests() {
   )(
     "preserves aggregate work intent at $kind activation ($timeoutMs)",
     async ({ kind, timeoutMs }) => {
-      // No installed service is part of this routing-only fixture. Retained-service
-      // readiness and admitted-executor ownership are exercised by dedicated cases.
       mocks.maybeStopService.mockResolvedValue({
         stopped: false,
         inspected: true,

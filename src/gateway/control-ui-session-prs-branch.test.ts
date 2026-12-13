@@ -188,13 +188,11 @@ describe("session branch diff stats", () => {
     await fs.truncate(path.join(root, "oversized.txt"), 512 * 1024 + 1);
     await fs.link(path.join(root, " text.txt"), path.join(root, "hardlink.txt"));
     if (process.platform !== "win32") {
-      // A named pipe must not block the stats path until the git timeout.
       await execFileAsync("mkfifo", [path.join(root, "pipe")]);
       await fs.symlink(" text.txt", path.join(root, "symlink.txt"));
     }
 
     const result = await loadBranchState();
-    // One committed line and two two-line regular files; hardlinks are allowed for counts.
     expect(result.branch).toMatchObject({ additions: 5, deletions: 0 });
   });
 
@@ -214,7 +212,6 @@ describe("session branch diff stats", () => {
     expect(await load()).toEqual(initial);
     expect(reads.mock.calls.length).toBe(0);
 
-    // File-only edits still refresh statistics, without repeating unchanged ancestry.
     await writeFile("a.txt", "three\n", true);
     await writeFile("new.txt", "new\n");
     vi.advanceTimersByTime(5 * 60_000 + 1);
@@ -289,7 +286,6 @@ describe("session branch diff stats", () => {
     vi.spyOn(worktreeGit, "runGitBytes").mockImplementation((cwd, args, options) =>
       run(cwd, args, {
         ...options,
-        // Older Git ignores this variable; the transport policy must still hold.
         env: { ...options?.env, GIT_NO_LAZY_FETCH: undefined },
       }),
     );
@@ -314,7 +310,6 @@ describe("session branch diff stats", () => {
   it("restores Create PR for a branch rebased past the landing with new work", async () => {
     await initializeFeatureWork({ trackMain: false });
     const mergedHead = await resolveRevision("HEAD");
-    // Reuse the branch after squash-landing it: reset to main, add work, and force-push.
     await git("checkout", "main");
     await writeCommit("a.txt", "two\n", "squash land", true);
     const mergeCommit = await resolveRevision("HEAD");
@@ -325,12 +320,10 @@ describe("session branch diff stats", () => {
     await trackRemote("feature");
 
     const result = await loadMergedBranchState(mergedHead, { merge_commit_sha: mergeCommit });
-    // A merge base containing the landing proves this new commit is a second PR.
     expect(result.branch).toEqual(expectedBranch(1, 0, 1));
   });
 
   it("ignores pull requests opened before a reused branch name was created", async () => {
-    // Managed worktrees create their branch from the default branch.
     await initializeRepo();
     await trackRemote("main");
     await git("checkout", "-b", "feature", "refs/remotes/origin/main");
@@ -358,7 +351,6 @@ describe("session branch diff stats", () => {
     const result = await loadCheckout("reused-branch-name");
     expect(result.pullRequests.map((pull) => pull.number)).toEqual([103469]);
 
-    // Other start points, such as a remote branch, may adopt an existing PR.
     await trackRemote("adopted");
     await git("checkout", "-b", "adopted", "refs/remotes/origin/adopted");
     const adopted = await runGitReadOperation({ type: "checkout.context", input: { root } });
@@ -397,7 +389,6 @@ describe("session branch diff stats", () => {
         ]),
       );
       const load = () => loadCheckout("fork-discovery");
-      // Prove ref-only invalidation before other remotes also change Git config.
       expect((await load()).pullRequests).toEqual([]);
       await git("update-ref", "refs/remotes/fork/feature", "HEAD");
       await git("pack-refs", "--all", "--prune");
@@ -413,7 +404,6 @@ describe("session branch diff stats", () => {
       await git("remote", "add", "same-owner", "https://github.com/openclaw/openclaw.git");
       await git("update-ref", "refs/remotes/same-owner/feature", "HEAD");
       await git("remote", "add", "untracked", "https://github.com/untracked/openclaw.git");
-      // No push or tracking configuration names the fork.
       const keys = ["branch.feature.pushRemote", "remote.pushDefault", "branch.feature.remote"];
       for (const key of keys) {
         await expect(git("config", "--get", key)).rejects.toThrow();

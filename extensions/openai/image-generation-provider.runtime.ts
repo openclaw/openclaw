@@ -15,6 +15,7 @@ import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
 } from "openclaw/plugin-sdk/provider-onboard";
+import { hasConfiguredSecretInput } from "openclaw/plugin-sdk/secret-input";
 import { isPrivateNetworkOptInEnabled } from "openclaw/plugin-sdk/ssrf-policy";
 import { filterStringRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -22,6 +23,7 @@ import {
   isOpenAICodexBaseUrl,
   OPENAI_CODEX_RESPONSES_BASE_URL,
   resolveConfiguredOpenAIImageBaseUrl,
+  resolveConfiguredOpenAIImageModel,
 } from "./base-url.js";
 import { OPENAI_CODEX_DEFAULT_MODEL } from "./default-models.js";
 import {
@@ -273,7 +275,14 @@ async function resolveOptionalImageAuth(req: ImageGenerationRequest, apiKeyOnly 
       cfg: apiKeyOnly ? forceOpenAIImageApiKeyAuth(req.cfg) : req.cfg,
       agentDir: req.agentDir,
       store: req.authStore,
-      ...(apiKeyOnly ? { credentialPrecedence: "env-first" } : {}),
+      ...(apiKeyOnly &&
+      (!hasConfiguredSecretInput(
+        req.cfg?.models?.providers?.openai?.apiKey,
+        req.cfg?.secrets?.defaults,
+      ) ||
+        !isAzureOpenAIBaseUrl(resolveConfiguredOpenAIImageBaseUrl(req.cfg, req.model)))
+        ? { credentialPrecedence: "env-first" }
+        : {}),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
@@ -604,13 +613,22 @@ export function buildOpenAIImageGenerationRuntime(
       ]);
       const isAzure = isAzureOpenAIBaseUrl(rawBaseUrl);
       const openAIProviderConfig = req.cfg?.models?.providers?.openai;
+      const configuredHeaders = new Headers();
+      for (const source of [
+        filterStringRecord(openAIProviderConfig?.headers),
+        resolveConfiguredOpenAIImageModel(req.cfg, req.model)?.headers,
+      ]) {
+        for (const [name, value] of Object.entries(source ?? {})) {
+          configuredHeaders.set(name, value);
+        }
+      }
 
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         resolveProviderHttpRequestConfig({
           baseUrl: rawBaseUrl,
           defaultBaseUrl: DEFAULT_OPENAI_IMAGE_BASE_URL,
           allowPrivateNetwork: shouldAllowPrivateImageEndpoint(req),
-          headers: filterStringRecord(openAIProviderConfig?.headers),
+          headers: configuredHeaders,
           request: sanitizeConfiguredModelProviderRequest(openAIProviderConfig?.request),
           api: openAIProviderConfig?.api,
           defaultHeaders: isAzure

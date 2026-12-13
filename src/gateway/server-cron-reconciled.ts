@@ -1,4 +1,3 @@
-// Suppresses stale scheduler completions across reload and shutdown boundaries.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
   PluginHookCronReconciledContext,
@@ -61,8 +60,6 @@ export function createGatewayCronReconciliation(params: {
             return;
           }
           completed = true;
-          // Each signal owns one exact scheduler snapshot. Do not serialize
-          // snapshots: a stuck stale observer must not hide the current state.
           if (params.isClosing() || abortController.signal.aborted) {
             return;
           }

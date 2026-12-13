@@ -1,3 +1,4 @@
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 let context: AudioContext | undefined;
 
 // Resume synchronously during the Talk button gesture. Keep cue assets off the boot path.
@@ -13,7 +14,7 @@ export function prepareTalkChimes(): void {
 
 async function loadChimes(audio: AudioContext): Promise<void> {
   try {
-    const { loadTalkChimes } = await import("./chimes.ts");
+    const { loadTalkChimes } = await retryControlUiImport(() => import("./chimes.ts"));
     loadTalkChimes(audio);
   } catch {
     // A cue chunk that fails to load must not affect Talk.

@@ -1,6 +1,7 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
   resolveUiDefaultAgentId,
@@ -20,7 +21,8 @@ export function createSessionsArchive(host: {
   refresh: (scope: SessionsPageRequestScope) => Promise<unknown>;
   agentId: (key: string, context: ApplicationContext) => string | undefined;
 }) {
-  const loadOperations = () => import("../../components/session-organizer-archive.runtime.ts");
+  const loadOperations = () =>
+    retryControlUiImport(() => import("../../components/session-organizer-archive.runtime.ts"));
 
   function actionHost(scope: SessionsPageRequestScope) {
     return {

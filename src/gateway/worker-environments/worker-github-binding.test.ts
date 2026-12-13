@@ -201,7 +201,6 @@ async function bindPreparedGrant(
   assertCurrent = () => {},
   operatorAuthority?: AdmittedRunOperatorAuthority,
 ) {
-  // Renewal tests isolate turn attachment; placement-owner tests cover admission.
   using attachment = vi.spyOn(turnClaims, "bindWorkerTurnGitHubGrant");
   attachment.mockImplementation(() => {});
   const grant = await bindWorkerGitHubTurn({

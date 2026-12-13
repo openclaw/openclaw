@@ -1,4 +1,5 @@
 import "../../test/dom.setup.ts";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
 import type {
   WorkboardSessionsBoardMoveResult,
@@ -74,6 +75,35 @@ it("keeps board column order and snapshot order within each column", async () =>
     ),
   ).toEqual([["agent:main:working"], ["agent:writer:reviewed", "agent:writer:done"]]);
   page.dispose();
+});
+
+it("stops a refused Sessions board refresh until access changes", async () => {
+  const page = sessionsPage();
+  await page.connect();
+  const original = page.request.getMockImplementation()!;
+  page.request.mockImplementation(async (method, params) => {
+    if (method === "workboard.sessionsBoard.read") {
+      throw new GatewayProtocolRequestError({ code: "FORBIDDEN", message: "Board access denied" });
+    }
+    return original(method, params);
+  });
+  page.fixture.emit("plugin.workboard.changed", { epoch: "changes", revision: 1 });
+  await vi.advanceTimersByTimeAsync(5_000);
+  page.fixture.notify();
+  page.fixture.emit("plugin.workboard.changed", { epoch: "changes", revision: 2 });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(page.reads()).toBe(2);
+  expect(page.container.querySelector('[role="alert"]')?.textContent).toContain(
+    "Board access denied",
+  );
+  page.request.mockImplementation(original);
+  page.fixture.connection.canRead = false;
+  page.fixture.notify();
+  await vi.advanceTimersByTimeAsync(0);
+  page.fixture.connection.canRead = true;
+  page.fixture.notify();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(page.reads()).toBe(3);
 });
 
 it("keeps unaccepted session results unknown and retains accepted empty results during refresh", async () => {
@@ -952,6 +982,41 @@ it("validates session columns inline and preserves their ids and rules when labe
       ],
     },
   });
+});
+
+it.each([
+  {
+    scenario: "create returns no key",
+    previousSessionKey: undefined,
+    createAttempts: 1,
+    message: "Couldn’t confirm that a session was created for this board.",
+  },
+  {
+    scenario: "the agent for an old board link can’t be identified",
+    previousSessionKey: "agent:unlisted:legacy-board-conversation",
+    createAttempts: 0,
+    message: "The board session didn’t open because OpenClaw couldn’t identify which agent to use.",
+  },
+])("reports when $scenario without saving a link or opening the dock", async (testCase) => {
+  const page = sessionsPage();
+  page.board.sessions.agentSessionKey = testCase.previousSessionKey;
+  const openSession = vi.fn();
+  const { host } = page.fixture;
+  Object.assign(host, { dock: { openSession, close: vi.fn(), openSessionKey: null } });
+  const request = expectDefined(page.request.getMockImplementation(), "request");
+  page.request.mockImplementation(async (method, params) =>
+    method === "sessions.describe" ? { session: null } : request(method, params),
+  );
+  await page.connect();
+  button(page, "Board agent").click();
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(host.sessions.create).toHaveBeenCalledTimes(testCase.createAttempts);
+  expect(
+    page.request.mock.calls.filter(([method]) => method === "workboard.sessionsBoard.update"),
+  ).toHaveLength(0);
+  expect(openSession).not.toHaveBeenCalled();
+  expect(page.container.querySelector('[role="alert"]')?.textContent).toBe(testCase.message);
 });
 
 it.each([undefined, "agent:main:legacy-board-conversation"])(

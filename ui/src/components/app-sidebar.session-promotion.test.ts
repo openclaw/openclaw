@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
@@ -12,11 +13,11 @@ import {
   createTestGatewayClient,
 } from "../test-helpers/gateway-client.ts";
 import { createModalDialogTestFixture, submitInputDialog } from "../test-helpers/modal-dialog.ts";
-import { createSessionGroup } from "./session-organizer-menu.runtime.ts";
+import { createSessionGroup, runSessionAction } from "./session-organizer-menu.runtime.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import "./app-sidebar.tsx";
 
-async function mountFamily() {
+async function mountFamily(options: { activeParent?: boolean; beforePatch?: Promise<void> } = {}) {
   const row = (id: string, updatedAt: number, extra: Partial<GatewaySessionRow>) => ({
     key: `agent:main:${id}`,
     sessionId: `${id}-id`,
@@ -28,7 +29,7 @@ async function mountFamily() {
     parent: row("parent", 1, {
       label: "Archived parent",
       childSessions: ["agent:main:child"],
-      archived: true,
+      archived: !options.activeParent,
     }),
     child: row("child", 2, {
       label: "Surviving child",
@@ -51,6 +52,7 @@ async function mountFamily() {
     }
     if (method === "sessions.patch") {
       patches.push(params);
+      await options.beforePatch;
       family.child = {
         ...child,
         ...(typeof params.sidebarRoot === "boolean" ? { sidebarRoot: params.sidebarRoot } : {}),
@@ -74,6 +76,41 @@ async function mountFamily() {
   await sidebar.updateComplete;
   return { sidebar, sessions, family, patches };
 }
+
+it("moves only the held child before the receipt without enabling Pin, then restores it on refusal", async () => {
+  const pending = Promise.withResolvers<void>();
+  const refusal = "This session could not be moved.";
+  const { sidebar, sessions, family, patches } = await mountFamily({
+    activeParent: true,
+    beforePatch: pending.promise,
+  });
+  const selector = '.sidebar-recent-session[data-session-key="' + family.child.key + '"]';
+  const rendered = () => [...sidebar.querySelectorAll(selector)];
+  const row = sidebar.findSidebarMenuSessionByKey(family.child.key)!;
+  expect(row.isChild).toBe(true);
+  const move = runSessionAction(sidebar.sessionOrganizer, row, { kind: "move-to-top-level" });
+  try {
+    await expect.poll(() => patches.length).toBe(1);
+    await sidebar.updateComplete;
+    expect(rendered()).toHaveLength(1);
+    expect(rendered()[0]?.classList.contains("sidebar-recent-session--child")).toBe(false);
+    expect(rendered()[0]?.querySelector("[data-sidebar-session-pin]:enabled")).toBeNull();
+    const held = sessions.state.result?.sessions.find(({ key }) => key === family.child.key);
+    expect(held).toMatchObject({
+      sessionId: family.child.sessionId,
+      parentSessionKey: family.parent.key,
+      spawnedBy: family.parent.key,
+    });
+    expect(held?.sidebarRoot).not.toBe(true);
+  } finally {
+    pending.reject(new GatewayProtocolRequestError({ code: "INVALID_REQUEST", message: refusal }));
+    await move;
+  }
+  await sidebar.updateComplete;
+  expect(rendered()).toHaveLength(1);
+  expect(rendered()[0]?.classList.contains("sidebar-recent-session--child")).toBe(true);
+  expect(sidebar.sessionData.sessionMutationError).toBe(refusal);
+});
 
 it.each(["existing group", "new group"])(
   "keeps an archived parent's child independent after moving to a %s",

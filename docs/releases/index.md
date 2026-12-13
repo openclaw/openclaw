@@ -14,6 +14,21 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.10" href="/releases/2026.12.10">
+    GPT-6.3 Astra fixes for ChatGPT subscriptions, context windows, speed selection, and audio transcription, plus Persistent reasoning.
+  </Card>
+  <Card title="v2026.12.9" href="/releases/2026.12.9">
+    Local app pages with permanent portals, steering during eligible command waits, original-task continuation after supported plugin setup, worker questions in the requesting chat, and a structured compaction migration alongside broad fixes.
+  </Card>
+  <Card title="v2026.12.8" href="/releases/2026.12.8">
+    Reliability and security fixes across native apps, updates, models, the Web UI, messaging, plugins, and automations.
+  </Card>
+  <Card title="v2026.12.7" href="/releases/2026.12.7">
+    Reliability and security fixes across updates, messaging, models, automations, plugins, and the Web UI, plus Google AI Ultra and Gemini subscription improvements.
+  </Card>
+  <Card title="v2026.12.6" href="/releases/2026.12.6">
+    OpenClaw 2026.12.6 brings another substantial round of improvements focused on stability, efficiency and a smoother everyday experience.
+  </Card>
   <Card title="v2026.12.5" href="/releases/2026.12.5">
     Reliability, context management, and safeguards across OpenClaw.
   </Card>

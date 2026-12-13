@@ -89,10 +89,7 @@ export function showChatSelectionToolbar(
             </button>
           ) : undefined}
           {actions.onAddToHomeAgent ? (
-            <button
-              type="button"
-              onClick={() => activate((source) => actions.onAddToHomeAgent?.(source))}
-            >
+            <button type="button" onClick={() => activate(actions.onAddToHomeAgent)}>
               {t("chat.messages.addToHomeAgent")}
             </button>
           ) : (

@@ -113,6 +113,8 @@ describe("sessions view", () => {
       getButton("#sessions-filter-popover button.danger"),
       "delete archived",
     );
+    await vi.waitFor(() => expect(initial.onShowMore).toHaveBeenCalledWith(true));
+    initial.onShowMore.mockClear();
     renderView(result, { statusFilter: "archived", ...current });
     expect(getButton(".sessions-load-more button")).toBe(loadMore);
     loadMore.click();
@@ -138,7 +140,7 @@ describe("sessions view", () => {
     expect(onShowMore).toHaveBeenLastCalledWith(true);
   });
 
-  it("starts each row with its agent's avatar, never the agent column", () => {
+  it("shows the row agent when no person is attributed", () => {
     renderView([
       createRow("agent:main:chat-one"),
       createRow("agent:research:chat-two"),
@@ -187,6 +189,7 @@ describe("sessions view", () => {
         label: "Family",
         kind: "group",
         channel: "whatsapp",
+        participants: [{ identity: { type: "profile", id: "profile-ada" } }],
         unread: true,
         updatedAt: now - 1,
       }),
@@ -220,7 +223,42 @@ describe("sessions view", () => {
     expect(queryAll(".session-row__state > *", row("Idle"))).toHaveLength(1);
   });
 
-  it("puts the creator on the agent avatar only for people", async () => {
+  it("shows unread activity only for the viewer's own or participating sessions", async () => {
+    const profile = (id: string) => ({ type: "profile" as const, id });
+    const actor = (id: string) => ({ type: "human" as const, id, identity: profile(id) });
+    const row = (key: string, facts: Partial<SessionRow>) =>
+      createRow(key, { unread: true, updatedAt: Date.now() - 3_600_000, ...facts });
+    const result = buildMultiResult([
+      row("created", { createdActor: actor("ada"), owner: { actor: actor("sam") } }),
+      row("assigned", { owner: { actor: actor("ada") } }),
+      row("joined", {
+        participants: [{ identity: profile("sam") }],
+        expandedParticipants: [{ identity: profile("sam") }, { identity: profile("ada") }],
+      }),
+      row("unrelated", {
+        createdActor: actor("sam"),
+        participants: [{ identity: { type: "agent", id: "ada" } }],
+      }),
+      row("read", { createdActor: actor("ada"), unread: false }),
+    ]);
+    for (const [viewerProfileId, unreadKeys] of [
+      ["ada", ["created", "assigned", "joined"]],
+      ["sam", ["created", "joined", "unrelated"]],
+      [null, []],
+    ] as const) {
+      await renderSettled(result, { viewerProfileId });
+      const rows = [...queryAll<HTMLElement>(".session-row")];
+      expect(rows).toHaveLength(5);
+      for (const element of rows) {
+        const personalUnread = unreadKeys.some((key) => key === element.dataset.sessionKey);
+        expect(element.classList.contains("session-row--unread")).toBe(personalUnread);
+        expect(query('[aria-label="Unread"]', element) !== null).toBe(personalUnread);
+        expect(text(".session-row__time", element)).toBe(personalUnread ? undefined : "1h");
+      }
+    }
+  });
+
+  it("leads with the identified person, otherwise the agent", async () => {
     await renderSettled([
       createRow("agent:main:ada", {
         label: "Ada's session",
@@ -232,13 +270,20 @@ describe("sessions view", () => {
         updatedAt: 1,
         createdActor: { type: "agent", id: "main", label: "Molty" },
       }),
+      createRow("agent:main:unknown-person", {
+        label: "Unidentified person",
+        updatedAt: 0,
+        createdActor: { type: "human", label: "Guest" },
+      }),
     ]);
-    const [human, agent] = [...queryAll(".session-row")];
-    expect(query(".session-row__creator [aria-label]", human!)?.getAttribute("aria-label")).toBe(
+    const [human, agent, unidentified] = [...queryAll(".session-row")];
+    expect(query(".session-owner-chip", human!)?.getAttribute("aria-label")).toBe(
       "Created by Ada Lovelace",
     );
-    expect(query(".session-row__lead--creator", human!)).not.toBeNull();
-    expect(query(".session-row__creator", agent!)).toBeNull();
+    for (const row of [agent!, unidentified!]) {
+      expect(query(".session-owner-chip", row)).toBeNull();
+      expect(query(".session-row__lead > .session-row__agent:only-child", row)).not.toBeNull();
+    }
   });
 
   it("groups pinned sessions first, then by day", async () => {
@@ -261,6 +306,30 @@ describe("sessions view", () => {
     );
     expectTexts(".session-list__heading", ["Pinned", "Today", "Yesterday"]);
     expect(titles()).toEqual(["Pinned work", "Today work", "Yesterday work"]);
+  });
+
+  it("releases visible places and selects only visible roots when Pinned is collapsed", async () => {
+    const onSelectPage = vi.fn();
+    await renderSettled([createRow("pin"), createRow("recent")], {
+      personalSidebarEntries: ["session:pin"],
+      visibleRows: 1,
+      onSelectPage,
+    });
+    const toggle = expectDefined(getButton("button.session-list__heading"), "Pinned disclosure");
+    expect(titles()).toEqual(["pin"]);
+    toggle.click();
+    flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(titles()).toEqual(["recent"]);
+    expect(query(".sessions-load-more")).toBeNull();
+    getButton(".sessions-select")!.click();
+    flush();
+    getButton(".sessions-selection__all")!.click();
+    expect(onSelectPage).toHaveBeenCalledWith(["recent"]);
+    toggle.click();
+    flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(titles()).toEqual(["pin"]);
   });
 
   it("names agent groups before identity hydration and distinguishes matches", async () => {

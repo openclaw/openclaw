@@ -16,7 +16,12 @@ export type SessionSharingTarget = {
   storeKeys: string[];
   storePath: string;
   membership?: ReadonlySet<string>;
-  /** Physical source selected by the store reader, independent of its configured locator. */
+  hasMembership?: (storePath: string, storeKey: string, identityId: string) => boolean;
+  readMemberAccess?: (
+    storePath: string,
+    storeKey: string,
+    identityId: string,
+  ) => SessionMember["access"];
   readSource?: CapturedSessionEntryReadSource;
 };
 
@@ -27,7 +32,6 @@ export type PreparedSessionMutationFacts = {
 };
 
 export type PreparedSessionSourceFacts = PreparedSessionMutationFacts & {
-  /** Physical source retained by the same read custody as the sharing facts. */
   sourcePath?: string;
   sourceAgentId?: string;
   readSource?: CapturedSessionEntryReadSource;

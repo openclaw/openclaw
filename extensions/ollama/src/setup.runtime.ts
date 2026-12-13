@@ -602,8 +602,9 @@ export async function ensureOllamaModelPulled(
     return;
   }
   const provider = params.config.models?.providers?.ollama;
-  const baseUrl = readProviderBaseUrl(provider) ?? OLLAMA_DEFAULT_BASE_URL;
   const modelName = params.model.slice("ollama/".length);
+  const row = provider?.models?.find((entry) => entry.id === modelName);
+  const baseUrl = row?.baseUrl?.trim() || readProviderBaseUrl(provider) || OLLAMA_DEFAULT_BASE_URL;
   if (isOllamaCloudModel(modelName)) {
     return;
   }
@@ -623,7 +624,6 @@ export async function ensureOllamaModelPulled(
   if (!params.modelIdsBeforeSetup || params.modelIdsBeforeSetup.includes(modelName)) {
     return;
   }
-  const row = provider?.models?.find((entry) => entry.id === modelName);
   if (row && (row.api ?? provider?.api) === "ollama" && !row.baseUrl) {
     const info = await queryOllamaModelShowInfo(baseUrl, modelName);
     if (info.capabilities?.includes("vision")) {

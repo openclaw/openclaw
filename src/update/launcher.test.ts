@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
@@ -492,6 +493,28 @@ describe("resident update launcher", () => {
     expect((await run.exited)[0]).toBe(23);
     expect(run.stdout()).toContain("STOP");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "lets a stopping Gateway finish cleanup within the service stop deadline",
+    async () => {
+      const { launcher, clock } = await fixture(
+        "",
+        undefined,
+        "process.once('message', () => { console.log('CLEANUP COMPLETE'); process.exit(0); })",
+      );
+      const run = start(launcher, undefined, clock);
+      await output(run.child, "READY", run.stdout);
+      run.child.kill("SIGTERM");
+      await output(run.child, "STOP", run.stdout);
+      run.child.stdin.write(
+        JSON.stringify({ advance: 20_000, send: { type: "fixture.cleanup" }, label: "cleanup" }) +
+          "\n",
+      );
+      expect(await run.exited).toEqual([0, null]);
+      expect(run.stdout()).toContain("CLEANUP COMPLETE");
+      expect(run.stdout()).toContain(`TIMER ${GATEWAY_SERVICE_STOP_TIMEOUT_MS}`);
+    },
+  );
 
   it.skipIf(process.platform === "win32").each(["SIGTERM", "SIGUSR2", "SIGKILL"])(
     "preserves the child's %s during a requested stop",

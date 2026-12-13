@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-// Implements approval commands for pending exec, plugin, and OpenClaw change requests.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import {
@@ -29,7 +28,6 @@ type ApprovalCommandAuthorization = {
   explicit: boolean;
 };
 
-/** Resolves whether a chat `/approve` command is authorized by channel-specific approval policy. */
 async function resolveApprovalCommandAuthorization(params: {
   cfg: OpenClawConfig;
   channel?: string | null;
@@ -40,7 +38,6 @@ async function resolveApprovalCommandAuthorization(params: {
 }): Promise<ApprovalCommandAuthorization> {
   const channel = normalizeMessageChannel(params.channel);
   if (!channel) {
-    // Non-channel command paths keep legacy behavior: allow, but do not count as explicit chat auth.
     return { authorized: true, explicit: false };
   }
   const approvalCapability = resolveChannelApprovalCapability(getChannelPlugin(channel));
@@ -67,8 +64,6 @@ async function resolveApprovalCommandAuthorization(params: {
   if (!resolved) {
     return { authorized: true, explicit: false };
   }
-  // Keep `resolved` by reference; cloning before this check would drop the
-  // non-enumerable implicit-fallback marker.
   const implicitSameChatAuthorization = isImplicitSameChatApprovalAuthorization(resolved);
   const availability = await (
     approvalCapability?.getActionAvailabilityStateAsync ??
@@ -182,8 +177,6 @@ export async function handleApproveCommandFromContext(
       senderId: params.command.senderId,
       spaceId: params.ctx.GroupSpace,
     }) ?? params.command.senderId;
-  // Probe order: legacy exec/plugin resolution reports not-found for other
-  // owners; system-agent resolution reads the owner first (see below).
   const approvalKinds = ["exec", "plugin", "system-agent"] as const;
   const authorize = (kind: ChannelApprovalKind) =>
     resolveApprovalCommandAuthorization({
@@ -223,8 +216,6 @@ export async function handleApproveCommandFromContext(
     return missingScope;
   }
 
-  // Channels with reviewer custody let the Gateway judge the actor; elsewhere an
-  // OpenClaw change needs the current configured owner, like the tool that proposed it.
   const systemAgentNeedsOwner =
     !approvalCapability?.authorizeActorActionAsync && !approvalCapability?.authorizeActorAction;
   const commandBehaviors = new Map<ChannelApprovalKind, ApproveCommandBehavior | undefined>();
@@ -254,9 +245,6 @@ export async function handleApproveCommandFromContext(
 
   const resolvedBy = `${params.command.channel}:${params.command.senderId ?? "unknown"}`;
   const callApprovalMethod = async (approvalKind: ChannelApprovalKind): Promise<void> => {
-    // Channel senders deciding an OpenClaw change carry their identity so the
-    // Gateway's final decision guard rechecks live custody (channel approvers,
-    // or else configured owner). Gateway clients are authorized by their scopes.
     const reviewer =
       approvalCapability?.authorizeActorActionAsync ||
       approvalCapability?.authorizeActorAction ||
@@ -270,8 +258,6 @@ export async function handleApproveCommandFromContext(
         : {};
     const clientDisplayName = `Chat approval (${resolvedBy})`;
     if (approvalKind === "system-agent") {
-      // Canonical resolution denies an approval addressed with the wrong owner,
-      // so confirm the owner before submitting the decision.
       const isSystemAgentApproval = await isPendingSystemAgentApprovalOverGateway({
         cfg: params.cfg,
         approvalId: parsed.id,

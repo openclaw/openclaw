@@ -20,6 +20,8 @@ type ResolveLineOutboundMediaOpts = {
   trackingId?: string;
 };
 
+const LINE_PREVIEW_MAX_BYTES = 1_000_000;
+
 const LINE_OUTBOUND_MEDIA_SSRF_POLICY: SsrFPolicy = {
   allowPrivateNetwork: false,
 };
@@ -102,6 +104,7 @@ export async function buildLineMediaMessage(
   target: string,
 ): Promise<messagingApi.Message> {
   let loadedKind: LineOutboundMediaKind | undefined;
+  let needsImagePreview = false;
   const prepareUrl = async (source: string, preview = false): Promise<string> => {
     if (isHttpsUrl(source)) {
       await validateLineMediaUrl(source);
@@ -118,12 +121,13 @@ export async function buildLineMediaMessage(
     await validateLineMediaUrl(publicBaseUrl);
     const { prepareHostedLineMedia } = await import("./hosted-media.js");
     const account = resolveLineAccount({ cfg, accountId: opts.accountId });
+    const maxBytes = (account.config.mediaMaxMb ?? 10) * 1024 * 1024;
     return await prepareHostedLineMedia({
       mediaUrl: source,
       publicBaseUrl,
-      maxBytes: (account.config.mediaMaxMb ?? 10) * 1024 * 1024,
+      maxBytes: preview ? Math.min(maxBytes, LINE_PREVIEW_MAX_BYTES) : maxBytes,
       mediaAccess: opts.mediaAccess,
-      validateBeforePersist: ({ contentType }) => {
+      validateBeforePersist: ({ contentType, buffer }) => {
         const kind = contentType ? LINE_MEDIA_KIND_BY_MIME[contentType] : undefined;
         if (!kind || (preview && kind !== "image")) {
           throw new Error(
@@ -134,6 +138,7 @@ export async function buildLineMediaMessage(
         }
         if (!preview) {
           loadedKind = kind;
+          needsImagePreview = kind === "image" && buffer.length > LINE_PREVIEW_MAX_BYTES;
         }
       },
     });
@@ -172,7 +177,9 @@ export async function buildLineMediaMessage(
       return {
         type: "image",
         originalContentUrl: trimmedUrl,
-        previewImageUrl: previewImageUrl || trimmedUrl,
+        previewImageUrl:
+          previewImageUrl ||
+          (needsImagePreview ? await prepareUrl(mediaUrl.trim(), true) : trimmedUrl),
       };
   }
 }

@@ -6,7 +6,9 @@ import { listOrphanedSessionPendingInputTargets } from "../config/sessions/sessi
 import { isRestartRecoveryPending } from "../config/sessions/session-restart-recovery.js";
 import {
   createRestartResumeMarker,
+  hasAdmittedRestartSource,
   isRestartResumeEntryOutOfScope,
+  restartResumeMarkerMatchesRun,
 } from "../config/sessions/session-restart-resume-scope.js";
 import type { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { prepareSessionStoreTargetInventory } from "../config/sessions/session-store-target-inventory.js";
@@ -32,14 +34,15 @@ export type RestartStoreTarget = {
   storePath: string;
   env?: NodeJS.ProcessEnv;
 };
+export type PreparedRestartSession = { ready: Deferred; requested: Deferred };
+
 export type PreparedRestartStore = {
   target: RestartStoreTarget;
   windows?: GatewayRestartResumeWindow[];
   entries: Awaited<ReturnType<typeof readSessionEntrySummariesInWorker>>;
   orphaned: Awaited<ReturnType<typeof listOrphanedSessionPendingInputTargets>>;
-  /** Orphaned sessions whose queued input belongs to another restart resume scope. */
   outOfScope: Set<string>;
-  sessions: Map<string, Deferred>;
+  sessions: Map<string, PreparedRestartSession>;
 };
 
 type RestartStorePreparation = Pick<RestartResumeParams, "signal" | "log"> & {
@@ -107,7 +110,11 @@ async function prepareRestartStore(
                   outOfScope.delete(sessionKey);
                 }
               }
-              if (entry.resumeAfterRestart || entry.mainRestartRecovery || entry.lifecycleRunId) {
+              if (
+                entry.resumeAfterRestart ||
+                entry.mainRestartRecovery ||
+                (entry.lifecycleRunId && entry.status === undefined)
+              ) {
                 return true;
               }
               for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
@@ -153,7 +160,7 @@ async function prepareRestartStore(
     sessions: new Map(
       [...selected.entries, ...orphaned].map(({ sessionKey }) => [
         sessionKey,
-        createDeferredCore(),
+        { ready: createDeferredCore(), requested: createDeferredCore() },
       ]),
     ),
     windows:
@@ -178,18 +185,8 @@ export async function prepareRestartStores(
   return prepared;
 }
 
-// Old shutdown bumped updatedAt, but abandoned cycles can survive for weeks. Limit adoption
-// to six hours before process start; longer stops lose this one-time upgrade resume.
-// Remove this bridge once stable includes the graceful-restart redesign (#185730).
 const LEGACY_RESTART_RESUME_WINDOW_MS = 6 * 60 * 60 * 1000;
 
-/**
- * What a startup session resumes under: its shutdown marker, a parked yield, a run orphaned
- * in a recorded crash window, or a recent legacy cycle. Work from another restart resume scope
- * was ended by the supervisor (for example by an explicit stop): it is `stale`, cleared without
- * resuming, and the session's queued input ends. Recovered markers carry the current scope, so
- * another restart under the same scope still resumes them.
- */
 export function resolveStartupRestartMarker(
   selected: InternalSessionEntry,
   sameRunAsSnapshot: boolean,
@@ -210,7 +207,6 @@ export function resolveStartupRestartMarker(
     selected.lifecycleRunId &&
     sameRunAsSnapshot &&
     selected.status === undefined &&
-    // A crashed child resumes only while its open registry row still owes this exact run.
     (!skip ||
       (skip === "subagent" &&
         retained !== undefined &&
@@ -222,32 +218,50 @@ export function resolveStartupRestartMarker(
   const stale =
     Boolean(selected.resumeAfterRestart || orphanedRun || parked || selected.mainRestartRecovery) &&
     isRestartResumeEntryOutOfScope(selected);
-  const marker: InternalSessionEntry["resumeAfterRestart"] = stale
-    ? undefined
-    : (selected.resumeAfterRestart ??
-      (parked ||
-      (orphanedRun &&
-        windows?.some(
-          (window) =>
-            selected.startedAt !== undefined &&
-            selected.startedAt >= window.startedAt &&
-            selected.startedAt < window.endedAt,
-        )) ||
-      (selected.mainRestartRecovery &&
-        selected.abortedLastRun === true &&
-        selected.status === "interrupted" &&
-        selected.updatedAt <= performance.timeOrigin &&
-        selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
-        ? createRestartResumeMarker(
-            orphanedRun
-              ? {
-                  sourceRunId: orphanedRun,
-                  ...(retained?.requesterOperatorSource
-                    ? { operatorSource: retained.requesterOperatorSource }
-                    : {}),
-                }
-              : {},
-          )
-        : undefined));
+  const admitted = selected.resumeAfterRestart?.admittedSource
+    ? selected.resumeAfterRestart
+    : undefined;
+  const savedMarker = admitted ? undefined : selected.resumeAfterRestart;
+  if (
+    stale ||
+    (selected.status === "done" &&
+      savedMarker?.sourceRunId !== undefined &&
+      restartResumeMarkerMatchesRun(savedMarker, selected.lastRunId))
+  ) {
+    return { orphanedRun, stale, marker: undefined };
+  }
+  const inCrashWindow = windows?.some(
+    (window) =>
+      selected.startedAt !== undefined &&
+      selected.startedAt >= window.startedAt &&
+      selected.startedAt < window.endedAt,
+  );
+  const crashed =
+    !retained && inCrashWindow && hasAdmittedRestartSource(admitted, orphanedRun)
+      ? admitted
+      : undefined;
+  const operatorSource =
+    inCrashWindow || parked
+      ? (retained?.requesterOperatorSource ?? crashed?.admittedSource)
+      : ({ kind: "unavailable", reason: "no-source" } as const);
+  const marker =
+    savedMarker ??
+    (parked ||
+    (orphanedRun && (inCrashWindow || !skip)) ||
+    (selected.mainRestartRecovery &&
+      selected.abortedLastRun === true &&
+      selected.status === "interrupted" &&
+      selected.updatedAt <= performance.timeOrigin &&
+      selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
+      ? createRestartResumeMarker(
+          orphanedRun
+            ? {
+                sourceRunId: orphanedRun,
+                ...(crashed?.memoryImport && { memoryImport: crashed.memoryImport }),
+                ...(operatorSource && { operatorSource }),
+              }
+            : {},
+        )
+      : undefined);
   return { orphanedRun, stale, marker };
 }

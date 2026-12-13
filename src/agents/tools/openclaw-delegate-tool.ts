@@ -1,4 +1,3 @@
-/** Regular-agent client for the OpenClaw system agent. */
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -94,7 +93,6 @@ function execDefaultsParams(options: DelegateToolOptions) {
   };
 }
 
-/** Consume the policy inside its captured store and classification lifetime. */
 export async function createOpenClawDelegateToolsForRunAsync(
   options: DelegateToolOptions,
   preparation: PreparedToolConstruction,
@@ -108,8 +106,6 @@ export async function createOpenClawDelegateToolsForRunAsync(
     preparation,
     async (defaults, prepareCurrentRead) => {
       preparation.assertCurrent();
-      // Every fresh proposal is an approval admission. A prepared policy belongs to the
-      // operation that captured it; do not reuse the outer model turn's host floor here.
       return createOpenClawDelegateToolsForRun(options, defaults, async () =>
         (await prepareCurrentRead())(),
       );
@@ -117,7 +113,6 @@ export async function createOpenClawDelegateToolsForRunAsync(
   );
 }
 
-/** Synchronous construction is retained for the deprecated harness SDK factory. */
 export function createOpenClawDelegateToolsForRun(
   options: DelegateToolOptions,
   preparedExecDefaults?: ResolvedExecDefaults,
@@ -129,8 +124,6 @@ export function createOpenClawDelegateToolsForRun(
   const sessionKey = options.runSessionKey ?? options.agentSessionKey;
   const defaultSessionId = stableDelegationSessionId(sessionKey, options.sessionAgentId);
   const execPolicy = preparedExecDefaults ?? resolveExecDefaultsLegacy(execDefaultsParams(options));
-  // A mode can come from defaults or remembered runtime consent. Only an
-  // explicit selection receipt for this incarnation supplies advance consent.
   const sessionFullAccessConsent =
     resolveSessionFullAccessConsent({
       sessionId: options.sessionId,
@@ -143,7 +136,6 @@ export function createOpenClawDelegateToolsForRun(
   const readConfig =
     options.readDelegationConfig ??
     (options.config ? createRuntimeConfigReader(options.config) : () => selectLiveRuntimeConfig());
-  // Containment is compared with admission, not a newer live config.
   const capturedConfig = options.config ?? readConfig();
   const assertAutoApproveChanges = (
     readPolicy: () => ResolvedExecDefaults | Promise<ResolvedExecDefaults>,
@@ -188,8 +180,6 @@ export function createOpenClawDelegateToolsForRun(
         `Automatic OpenClaw changes are unavailable. ${restriction} Setting tools.openclaw.autoApproveChanges to true cannot override containment or inherited limits. Request exact approval for an otherwise permitted change. After an operator changes the source restrictions, start a new run. See https://docs.openclaw.ai/gateway/permission-modes#delegated-setup-and-repair.`,
       );
     }
-    // Explicit admin-authorized Full Access is an independent delegation grant.
-    // Per-turn tightening still retires that grant; exec settings alone are not one.
     if (sessionFullAccessConsent) {
       return;
     }
@@ -203,12 +193,9 @@ export function createOpenClawDelegateToolsForRun(
     if (setting === true) {
       return;
     }
-    // Keep the existing ordinary delegation grant for stored Full access modes;
-    // defaults and legacy rows do not acquire the new explicit-consent bypass.
     if (permissionMode === "full" && execPolicy.security === "full" && execPolicy.ask === "off") {
       return;
     }
-    // The caller chooses the captured turn posture or the new proposal's admission policy.
     const assertUnrestricted = (currentExecPolicy: ResolvedExecDefaults) => {
       if (
         !hasUnrestrictedGatewayExecution({
@@ -238,7 +225,6 @@ export function createOpenClawDelegateToolsForRun(
   const tool: AnyAgentTool = {
     name: "openclaw",
     label: "OpenClaw",
-    // Keep human approval in one model tool call; a yielded cell can outlive its turn.
     catalogMode: "direct-only",
     description:
       "Run system setup or repair. Natural-language requests use a separate model turn; exact config commands do not need helper inference. " +
@@ -259,15 +245,9 @@ export function createOpenClawDelegateToolsForRun(
       const connectMcpServer = readToolStringParam(params, "connectMcpServer");
       let fullPermission = false;
       try {
-        // The approval owner admits each fresh persistent proposal. This initial
-        // posture only carries the requesting turn's captured ceiling.
         await assertAutoApproveChanges(() => execPolicy);
         fullPermission = true;
-      } catch {
-        // Missing automatic authority leaves the exact human-approval path available.
-      }
-      // Bind permissions and this call's cancellation privately: a stopped tool
-      // must retire its proposal even while the requesting run remains live.
+      } catch {}
       const caller = sessionKey
         ? {
             agentId: options.sessionAgentId,
@@ -278,7 +258,6 @@ export function createOpenClawDelegateToolsForRun(
             approvalSignals: signal ? [signal] : [],
           }
         : undefined;
-      // The helper admits its own runtime; caller authority remains in its separate scope.
       const result = await withGatewayToolCallerIdentity(caller, () =>
         runOutsidePreparedModelRuntimePluginGenerationScope(() =>
           runOutsidePluginRuntimeGenerationScope(() =>
@@ -316,8 +295,6 @@ export function createOpenClawDelegateToolsForRun(
           try {
             signal?.throwIfAborted();
             options.assertInvocationCurrent?.();
-            // The delegated write commits before hot reload applies it; sign in against
-            // the applied runtime so the link uses the same server identity agents load.
             const deadline = Date.now() + 15_000;
             for (;;) {
               const snapshot = await readConfigFileSnapshot();
@@ -364,7 +341,6 @@ export function createOpenClawDelegateToolsForRun(
         reply,
         ...(result.action && result.action !== "none" ? { action: result.action } : {}),
       });
-      // The sign-in address stays in details for the reply's Connect button, out of model text.
       return mcpConnect ? { ...output, details: { ...output.details, mcpConnect } } : output;
     },
   };

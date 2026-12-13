@@ -746,7 +746,7 @@ describe("buildGuardedModelFetch SSE readability", () => {
     {
       name: "mixed chunked framing and multiline data, excluding blank keepalives",
       chunks: [
-        "event: ping\ndata\ndata:\ndata: \t\uFEFF\u00A0\n\nData: ignored\n data: ignored\ndatabase: ignored\n\n",
+        "event: ping\ndata\ndata:\ndata: \t\uFEFF\u00A0\n\nData: ignored\n data: ignored\ndatabase: ignored\nignored\u2028data: ignored\u2029data: ignored\n\n",
         'data: {"ok"',
         ": true}\n",
         "\n",

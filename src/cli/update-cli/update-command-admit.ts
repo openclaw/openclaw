@@ -75,14 +75,12 @@ async function reachesShippedUpdaterTreeLimit(root: string): Promise<boolean> {
   if (!(await fs.lstat(root)).isDirectory()) {
     throw new Error("Candidate package root is not a directory.");
   }
-  // Published drivers count the root and every entry, including hidden npm lockfiles.
   let entries = 1;
   const pending = [root];
   for (let directoryPath = pending.pop(); directoryPath; directoryPath = pending.pop()) {
     const directory = await fs.opendir(directoryPath);
     try {
       for (let entry = await directory.read(); entry; entry = await directory.read()) {
-        // Shipped readers admit exactly 50,000 entries, root included, and refuse the next one.
         if (++entries > 50_000) {
           return true;
         }
@@ -97,7 +95,6 @@ async function reachesShippedUpdaterTreeLimit(root: string): Promise<boolean> {
   return false;
 }
 
-/** Inspect live inputs using this candidate's contracts, without admitting a mutable run. */
 async function inspectUpdateAdmission(
   context: UpdateAdmissionContext,
 ): Promise<UpdateAdmissionVerdict> {
@@ -125,7 +122,6 @@ async function inspectUpdateAdmission(
       throw new Error("Candidate package schema declarations are unavailable.");
     }
     const installedVersion = await readPackageVersion(root, { maxBytes: 1024 * 1024 });
-    // Checks below would read this process's state, not the selected service's.
     const serviceAccount = await inspectSystemServiceAccountForAdmission({
       env: process.env,
       root,
@@ -155,7 +151,6 @@ async function inspectUpdateAdmission(
     return await withOwnedManagedUpdateEnv(env, async () => {
       const timeoutMs = context.request.timeoutMs ?? 120_000;
       const readConfigSnapshot = async (coreOnly = false) => {
-        // Pending facts belong to update admission after its storage compatibility check.
         const deferredPluginMigrations = coreOnly
           ? undefined
           : await readDeferredPluginMigrationsAsync({ env });
@@ -214,7 +209,6 @@ async function inspectUpdateAdmission(
         | undefined;
       try {
         inspectLegacyOAuthSidecarsBeforeConfigRecovery({ env });
-        // Doctor's existing planner supplies a source-bound projection; it never applies it here.
         const { snapshot, writeOptions } = await readConfigSnapshot(true);
         const retired = findRetiredConfigUpgradeRequirement(
           snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
@@ -289,8 +283,6 @@ async function inspectUpdateAdmission(
               declaration.databaseEngines,
               declaration.postgresFamilies,
             );
-            // Protocol 1 already carries extensible named checks. Old candidates cannot
-            // attest that their config parser and providers understand family overrides.
             checks.set("database-families", { status: "ok" });
           } catch (error) {
             if (!(error instanceof UpdatePreMutationError)) {
@@ -303,8 +295,6 @@ async function inspectUpdateAdmission(
         if (schemasAccepted) {
           const snapshot = databaseContext.configSnapshot;
           try {
-            // The saved partition reads SQLite; admit its schema before inspecting live files
-            // that published updaters omit from their later rehearsal snapshots.
             const stateDir = resolveStateDir(databaseContext.env);
             const cronFiles = await listRetiredCronStateFiles(
               resolveCronJobsStorePathFromConfig(
@@ -312,7 +302,6 @@ async function inspectUpdateAdmission(
                 databaseContext.env,
               ),
             );
-            // A live importable source also represents an interrupted or failed Doctor commit.
             assertNoRetiredStateFiles("Unmigrated user state", [
               ...listImportableRetiredRuntimeStateFiles(stateDir, databaseContext.env),
               ...cronFiles.slice(0, 2),
@@ -357,7 +346,6 @@ async function inspectUpdateAdmission(
             ),
           );
         } catch (error) {
-          // A valid refusal keeps shipped drivers from falling back to their older admission.
           refuse(
             "heartbeat-migration",
             "heartbeat-migration",
@@ -383,12 +371,10 @@ async function inspectUpdateAdmission(
           }).filter(isTrustedForDurableStores);
           await assertPluginStateRetention(records, retention);
         } catch (error) {
-          // Published updaters fall back on exit 2; inspection errors need a refusal verdict.
           refuse("plugin-state-retention", "plugin-state-retention", String(error));
           schemasAccepted = false;
         }
       }
-      // Plugin metadata reads require compatible stores; never let them mask a schema refusal.
       if (databaseContext && schemasAccepted && !databaseContext.legacyConfigPlan) {
         const { snapshot, writeOptions } = await readConfigSnapshot();
         try {
@@ -401,7 +387,6 @@ async function inspectUpdateAdmission(
               validateConfigForAdmission: (current) =>
                 projectLegacyConfigForUpdateAdmission(current, env, true),
             });
-            // Plugin repairs can change configured stores; validate the source-bound projection too.
             schemasAccepted = await checkDatabaseSchemas(databaseContext);
             if (!warnings.includes(legacyConfigWarning)) {
               warnings.push(legacyConfigWarning);
@@ -429,8 +414,6 @@ async function inspectUpdateAdmission(
           databaseContext = undefined;
         }
       }
-      // Shipped in-place updaters run candidate Doctor under native exclusion.
-      // Keep the previous Gateway serving if an already-running Mac app still holds its reader.
       if (
         databaseContext &&
         schemasAccepted &&
@@ -455,7 +438,6 @@ async function inspectUpdateAdmission(
           : undefined;
       const runtimeCompatible =
         !nodeEngines || nodeVersionSatisfiesEngine(process.versions.node, nodeEngines) === true;
-      // Selection and provisioning require the installed supervisor's execution authority.
       checks.set("node-runtime", {
         status: runtimeCompatible ? "ok" : "warn",
         ...(!runtimeCompatible
@@ -502,7 +484,6 @@ async function inspectUpdateAdmission(
   });
 }
 
-/** Internal protocol receiver; failures return no verdict and cannot inherit update authority. */
 export async function updateAdmitCommand(contextPath?: string): Promise<void> {
   try {
     if (Object.keys(process.env).some(isUpdateAdmissionAuthorityEnvKey)) {

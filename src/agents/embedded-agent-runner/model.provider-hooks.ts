@@ -15,7 +15,7 @@ import {
   runProviderDynamicModel,
   shouldPreferProviderRuntimeResolvedModel,
 } from "../../plugins/provider-runtime.js";
-import { createVendorModelFactsResolver } from "../bundled-model-identity-facts.js";
+import { resolveVendorModelFacts } from "../bundled-model-identity-facts.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { canonicalizeOpenAIModelId } from "../openai-routing.js";
 import { inheritModelProviderRequestRouteFacts } from "../provider-request-config.js";
@@ -49,7 +49,6 @@ export function resolveRuntimeHooks(params?: {
   if (params?.runtimeHooks) {
     return params.runtimeHooks;
   }
-  // Bind provider hooks only when model resolution requests them.
   targetProviderRuntimeHooks ??= {
     resolveToolSearchMode: (context) => {
       const metadataSnapshot = getCurrentPluginMetadataSnapshot({
@@ -71,8 +70,6 @@ export function resolveRuntimeHooks(params?: {
     runProviderDynamicModel,
     shouldPreferProviderRuntimeResolvedModel,
     normalizeProviderResolvedModelWithPlugin,
-    // Target-provider resolution keeps owner hooks, but avoids broad
-    // cross-provider hooks that can load unrelated bundled provider runtimes.
     applyProviderResolvedTransportWithPlugin: () => undefined,
     normalizeProviderTransportWithPlugin: () => undefined,
   };
@@ -86,10 +83,6 @@ export function resolveRuntimeHooks(params?: {
   });
 }
 
-// Bundled vendor rows are fixed for the process, so one resolver serves every lookup.
-let resolveVendorModelFacts: ReturnType<typeof createVendorModelFactsResolver> | undefined;
-
-/** A route that does not declare a model fact inherits it from the vendor's own row. */
 function withVendorModelFacts<T extends Model & ProviderRuntimeModel>(model: T): T {
   if (
     typeof model.id !== "string" ||
@@ -97,8 +90,13 @@ function withVendorModelFacts<T extends Model & ProviderRuntimeModel>(model: T):
   ) {
     return model;
   }
-  const facts = (resolveVendorModelFacts ??= createVendorModelFactsResolver())(model);
-  return facts ? { ...model, compat: { ...model.compat, ...facts } } : model;
+  const replay = resolveVendorModelFacts(model)?.requiresReasoningContentOnAssistantMessages;
+  return replay === undefined
+    ? model
+    : {
+        ...model,
+        compat: { ...model.compat, requiresReasoningContentOnAssistantMessages: replay },
+      };
 }
 
 export function normalizeResolvedModel(params: {
@@ -158,7 +156,6 @@ export function normalizeResolvedModel(params: {
     ...hookParams,
     context: {
       ...modelContext,
-      // Provider normalizers can update the model in place.
       modelId: normalizedInputModel.id,
       model: pluginModel as never,
     },
@@ -183,8 +180,6 @@ export function normalizeResolvedModel(params: {
   const normalizedModel = withVendorModelFacts(
     normalizeModelCompat(transportNormalized ?? pluginModel) as Model & ProviderRuntimeModel,
   );
-  // Rebuilding provider hooks may drop the host-prepared timeout. Restore it
-  // only when the final model does not declare a provider-owned override.
   const modelWithProviderTimeout =
     normalizedModel.requestTimeoutMs === undefined &&
     normalizedInputModel.requestTimeoutMs !== undefined
@@ -208,7 +203,6 @@ export function normalizeResolvedModel(params: {
     )
       ? "tools"
       : undefined);
-  // Capture the final route's preference once; tool construction must not reload provider policy.
   const modelWithToolSearch = {
     ...modelWithProviderTimeout,
     toolSearchMode,

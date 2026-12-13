@@ -20,6 +20,7 @@ import type {
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { formatCompactCount } from "./catalog-results.tsx";
 import { ExtensionIcon } from "./extension-icons.tsx";
+import type { PluginMcpPreview } from "./mcp-preview.tsx";
 import { renderPluginAuthor, renderPluginOfficialBadge } from "./plugin-card.tsx";
 import { renderPluginRowMessage } from "./plugin-row-message.tsx";
 
@@ -546,51 +547,18 @@ export function renderPluginCapabilitySection(
 
 function renderPluginMcpServers(
   names: readonly string[],
-  details: PluginDiscoveryDetailResult["detail"]["mcpServerDetails"] = [],
-  description?: string,
+  details: PluginDiscoveryDetailResult["detail"]["mcpServerDetails"],
+  description: string | undefined,
+  onOpen: (server: PluginMcpPreview) => void,
 ): JSX.Element {
   return renderPluginCapabilitySection(
     t(names.length === 1 ? "pluginsPage.detailMcpServer" : "pluginsPage.detailMcpServers"),
-    names.map((name) => {
-      const server = details.find((entry) => entry.name === name);
-      const fields = [
-        [
-          t("pluginsPage.mcpDetails.endpoint"),
-          server?.endpointRedacted ? t("pluginsPage.mcpDetails.endpointRedacted") : server?.url,
-        ],
-        [t("pluginsPage.mcpDetails.transport"), server?.transport],
-        [
-          t("pluginsPage.mcpDetails.authentication"),
-          server?.auth ? t(`pluginsPage.mcpDetails.auth.${server.auth}`) : undefined,
-        ],
-        [t("pluginsPage.mcpDetails.scope"), server?.scope],
-        [t("pluginsPage.mcpDetails.description"), description],
-      ].filter(([, value]) => value);
-      return {
-        name,
-        details: (
-          <>
-            {fields.length ? (
-              <dl class="plugin-mcp-details">
-                <For each={fields}>
-                  {([label, value]) => (
-                    <>
-                      <dt>{label}</dt>
-                      <dd>{value}</dd>
-                    </>
-                  )}
-                </For>
-              </dl>
-            ) : undefined}
-            {!description && server?.setup ? <p>{server.setup}</p> : undefined}
-            {!fields.length && !server?.setup ? (
-              <p>{t("pluginsPage.mcpDetails.unavailable")}</p>
-            ) : undefined}
-          </>
-        ),
-      };
-    }),
-    () => <Icon name="plug" />,
+    names.map((name) => ({
+      name,
+      onOpen: () =>
+        onOpen({ ...(details?.find((entry) => entry.name === name) ?? { name }), description }),
+    })),
+    () => <Icon name="server" />,
   );
 }
 
@@ -654,6 +622,7 @@ export function renderPluginContentCapabilities(params: {
   mcpServers: readonly string[];
   mcpServerDetails?: PluginDiscoveryDetailResult["detail"]["mcpServerDetails"];
   mcpDescription?: string;
+  onOpenMcpServer: (server: PluginMcpPreview) => void;
 }): JSX.Element {
   return (
     <>
@@ -680,7 +649,12 @@ export function renderPluginContentCapabilities(params: {
         ),
         params.toolsDescription,
       )}
-      {renderPluginMcpServers(params.mcpServers, params.mcpServerDetails, params.mcpDescription)}
+      {renderPluginMcpServers(
+        params.mcpServers,
+        params.mcpServerDetails,
+        params.mcpDescription,
+        params.onOpenMcpServer,
+      )}
     </>
   );
 }

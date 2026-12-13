@@ -21,6 +21,7 @@ const DEFAULT_MAX_ACTIONS_ARTIFACT_EXPANDED_BYTES = 512 * 1024 * 1024;
 const DEFAULT_MAX_JSON_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_TRANSFER_TIMEOUT_MS = 4 * 60_000;
+const MAX_DIGEST_ARCHIVE_TIMEOUT_MS = 10 * 60_000;
 const TRANSIENT_NETWORK_CODES = new Set([
   "ECONNREFUSED",
   "ECONNRESET",
@@ -1123,7 +1124,7 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
       ? timeoutMs
       : boundedLimit(
           params.archiveTimeoutMs,
-          DEFAULT_TRANSFER_TIMEOUT_MS,
+          digestOnly ? MAX_DIGEST_ARCHIVE_TIMEOUT_MS : DEFAULT_TRANSFER_TIMEOUT_MS,
           "GitHub archive request timeout",
         );
   const explicitDeadlineMs =
@@ -1168,8 +1169,8 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
     params.outerDeadlineMs === undefined
       ? Infinity
       : assertPositiveInteger(params.outerDeadlineMs, "Outer artifact acquisition deadline");
-  const phaseDeadlineMs = () =>
-    Math.min(outerDeadlineMs, explicitDeadlineMs ?? Date.now() + DEFAULT_TRANSFER_TIMEOUT_MS);
+  const phaseDeadlineMs = (budgetMs = DEFAULT_TRANSFER_TIMEOUT_MS) =>
+    Math.min(outerDeadlineMs, explicitDeadlineMs ?? Date.now() + budgetMs);
   return {
     json(endpoint, label, retryNotFound = false) {
       const deadlineMs = phaseDeadlineMs();
@@ -1186,7 +1187,7 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
     },
     async archive() {
       const label = "GitHub Actions artifact download";
-      const deadlineMs = phaseDeadlineMs();
+      const deadlineMs = phaseDeadlineMs(Math.max(DEFAULT_TRANSFER_TIMEOUT_MS, archiveTimeoutMs));
       remainingTransferMs(deadlineMs, label);
       // Callers validate fresh remote identity and producer state before this
       // content-only reuse; possession of a local archive never grants authority.

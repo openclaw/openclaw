@@ -22,7 +22,6 @@ export function sqliteSnapshotSourceFileSize(pathname: string): number {
   }
 }
 
-/** Native backups copy logical pages; raw copies retain the complete recovery family. */
 export function assertSqliteSnapshotSpace(
   source: string | DatabaseSync,
   destination: string,

@@ -343,6 +343,7 @@ export async function runBridgeRequest(params: {
                 namespaceId: mcp.namespaceId,
                 path: mcp.path,
                 apiPath: mcp.apiPath,
+                closedWorld: mcp.closedWorld,
                 name: entry.mcp?.toolName ?? entry.name,
                 source: "mcp",
                 description: truncateUtf16Safe(entry.description, 512),
@@ -445,10 +446,8 @@ export async function runBridgeRequest(params: {
             }
             return guestResult;
           },
+          () => params.runtime.observeNetworkContent(params.parentToolCallId),
         );
-        if (namespaceId === "mcp" && pathLocal.at(-1) === "$api") {
-          params.runtime.observeNetworkContent(params.parentToolCallId);
-        }
         break;
       }
       case "agentSpawn":

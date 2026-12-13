@@ -283,7 +283,6 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
         };
       });
       hookRelease.resolve();
-      // A missing preparation boundary completes the request instead of entering the barrier.
       await Promise.race([settled, preparationEntered.promise]);
       try {
         expect(requests).toEqual([]);

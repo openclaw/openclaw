@@ -57,6 +57,7 @@ export type IncompleteTurnAttempt = Pick<
   | "toolMetas"
 > &
   Partial<Pick<EmbeddedRunAttemptResult, "acceptedSessionSpawns">> & {
+    answerSegments?: readonly { textEnd?: number }[];
     keptAnswer?: CompletedAssistantAnswer;
   };
 
@@ -68,9 +69,12 @@ function readAssistantSnapshotText(message: AgentMessage): string {
 
 export function hasComposedVisibleAnswerAfterSettledTools(params: {
   assistantTexts: readonly string[];
+  answerSegments?: readonly { textEnd?: number }[];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
 }): boolean {
-  // Prior turns cannot explain this attempt's visible subscription text.
+  const currentAssistantTexts = params.assistantTexts.slice(
+    params.answerSegments?.at(-1)?.textEnd ?? 0,
+  );
   const latestUserIndex = params.messagesSnapshot.findLastIndex(
     (message) => message.role === "user",
   );
@@ -80,7 +84,7 @@ export function hasComposedVisibleAnswerAfterSettledTools(params: {
     return Boolean(parsed.mediaUrls?.length || parsed.audioAsVoice);
   };
   if (
-    params.assistantTexts.some(hasMediaOutput) ||
+    currentAssistantTexts.some(hasMediaOutput) ||
     currentMessages.some(
       (message) =>
         message.role === "assistant" && hasMediaOutput(resolveRawAssistantAnswerText(message)),
@@ -92,7 +96,7 @@ export function hasComposedVisibleAnswerAfterSettledTools(params: {
     (message) => message.role === "toolResult",
   );
   if (lastToolResultIndex < 0) {
-    return params.assistantTexts.some((text) => parseReplyDirectives(text).text.trim().length > 0);
+    return currentAssistantTexts.some((text) => parseReplyDirectives(text).text.trim().length > 0);
   }
   const commentaryTexts = new Set(
     currentMessages.slice(0, lastToolResultIndex).map(readAssistantSnapshotText),
@@ -115,19 +119,19 @@ export function hasComposedVisibleAnswerAfterSettledTools(params: {
       commentaryTexts.add(readAssistantSnapshotText(message));
     }
   }
-  return params.assistantTexts.some((text) => {
+  return currentAssistantTexts.some((text) => {
     const trimmed = parseReplyDirectives(text).text.trim();
     return trimmed.length > 0 && !commentaryTexts.has(trimmed);
   });
 }
 
-/** Excludes pre-tool progress, displayed reasoning and generated failures; structured delivery remains evidence. */
 export function countSettledTurnDeliveryPayloads(params: {
   payloads: EmbeddedAgentRunResult["payloads"];
   attempt: IncompleteTurnAttempt;
 }): number {
-  // A completed answer the subscriber kept for a later silent stop is this turn's answer, even
-  // though it precedes the tool results that settled after it.
+  const currentAssistantTexts = params.attempt.assistantTexts.slice(
+    params.attempt.answerSegments?.at(-1)?.textEnd ?? 0,
+  );
   const hasComposedVisibleAnswer =
     params.attempt.keptAnswer !== undefined ||
     hasComposedVisibleAnswerAfterSettledTools(params.attempt);
@@ -135,6 +139,9 @@ export function countSettledTurnDeliveryPayloads(params: {
     params.attempt.settledTurnFinalizationContext && !hasComposedVisibleAnswer;
   return (params.payloads ?? []).filter((payload) => {
     const metadata = getReplyPayloadMetadata(payload);
+    if (metadata?.precedingInputAnswer === true) {
+      return false;
+    }
     const syntheticFallback =
       payload.isError === true &&
       Object.keys(payload).every((key) => key === "text" || key === "isError") &&
@@ -143,7 +150,6 @@ export function countSettledTurnDeliveryPayloads(params: {
     if (syntheticFallback) {
       return false;
     }
-    // Transcript row references do not establish a final answer or delivery.
     const hasDeliveryMetadata =
       metadata &&
       Object.keys(metadata).some(
@@ -163,7 +169,7 @@ export function countSettledTurnDeliveryPayloads(params: {
     return (
       hasNonTextDelivery ||
       (payload.isReasoning !== true &&
-        (!text || !params.attempt.assistantTexts.some((candidate) => candidate.trim() === text)))
+        (!text || !currentAssistantTexts.some((candidate) => candidate.trim() === text)))
     );
   }).length;
 }
@@ -178,10 +184,6 @@ export function isIncompleteTerminalAssistantTurn(params: {
   lastAssistant?: { stopReason?: string } | null;
 }): boolean {
   const stopReason = params.lastAssistant?.stopReason;
-  // Tool-use expects a post-tool continuation, so partial visible text completes
-  // nothing. Length is different: the output budget ended, no continuation is
-  // pending, and any visible text the model did emit is the answer so far. Only
-  // a length stop with nothing to show is an incomplete turn.
   return (
     stopReason === "toolUse" ||
     (stopReason === "length" && !params.hasTerminalOutput && !params.hasAssistantVisibleText)
@@ -195,8 +197,6 @@ const GEMINI_INCOMPLETE_TURN_PROVIDER_IDS = new Set([
   "google-gemini-cli",
 ]);
 const GEMINI_INCOMPLETE_TURN_MODEL_ID_PATTERN = /^gemini(?:[.-]|$)/;
-// Ollama native `/api/chat` can finish with only thinking/internal blocks when constrained.
-// Match the API too: a custom provider id on it (llmman) behaves the same.
 const OLLAMA_INCOMPLETE_TURN_PROVIDER_ID_PATTERN = /^ollama(?:-|$)/;
 
 export function isOllamaIncompleteTurnProvider(params: {
@@ -210,9 +210,6 @@ export function isOllamaIncompleteTurnProvider(params: {
     )
   );
 }
-// Model APIs eligible for the non-visible turn retry guard.  OpenAI Responses
-// family can produce reasoning-only turns where usage.output > 0 but no visible
-// text is emitted; without the guard these pass through as successful.
 const RETRY_GUARD_MODEL_APIS = new Set([
   "openai-completions",
   "anthropic-messages",
@@ -228,7 +225,6 @@ export function shouldApplyNonVisibleTurnRetryGuard(params: {
   modelApi?: string;
   executionContract?: string;
 }): boolean {
-  // These guards use provider output structure, never user or assistant prose.
   return (
     params.executionContract === "strict-agentic" ||
     isStrictAgenticSupportedProviderModel(params) ||

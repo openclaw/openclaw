@@ -46,7 +46,7 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
         `Google music generation supports at most ${GOOGLE_MAX_INPUT_IMAGES} reference images.`,
       );
     }
-    const apiKey = await resolveGoogleGenerationApiKey(req);
+    const apiKey = await resolveGoogleGenerationApiKey(req, "music-generation");
 
     const model = normalizeOptionalString(req.model) || DEFAULT_GOOGLE_MUSIC_MODEL;
     if (req.format) {

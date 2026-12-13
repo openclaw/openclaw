@@ -32,6 +32,7 @@ type TelegramTestApiProxy = {
   apiRoot: string;
   close(): Promise<void>;
   drainUpdates(token: string): Promise<void>;
+  messageWriteStatuses(): string[];
 };
 
 type TelegramUserbotSkillRuntime = {
@@ -170,12 +171,14 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
         !isRecord(value) ||
         typeof value.apiRoot !== "string" ||
         typeof value.close !== "function" ||
-        typeof value.drainUpdates !== "function"
+        typeof value.drainUpdates !== "function" ||
+        typeof value.getRequestLog !== "function"
       ) {
         throw new Error("Telegram userbot Test Bot API proxy returned an invalid runtime.");
       }
       const close = value.close;
       const drainUpdates = value.drainUpdates;
+      const getRequestLog = value.getRequestLog;
       return {
         apiRoot: value.apiRoot,
         async close() {
@@ -183,6 +186,28 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
         },
         async drainUpdates(token) {
           await Reflect.apply(drainUpdates, value, [token]);
+        },
+        messageWriteStatuses() {
+          const rows: unknown = Reflect.apply(getRequestLog, value, []);
+          return Array.isArray(rows)
+            ? rows.flatMap((row: unknown) => {
+                if (!isRecord(row)) {
+                  return [];
+                }
+                const { method, status } = row;
+                switch (method) {
+                  case "sendMessage":
+                  case "sendRichMessage":
+                  case "editMessageText":
+                  case "editMessageRichMessage":
+                    return [
+                      `${method}:${typeof status === "number" && Number.isInteger(status) ? status : "no response"}`,
+                    ];
+                  default:
+                    return [];
+                }
+              })
+            : [];
         },
       };
     },

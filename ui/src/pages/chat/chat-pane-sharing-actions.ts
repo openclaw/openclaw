@@ -7,6 +7,7 @@ import type {
   SessionMembersListEvidenceResult as SessionSharingResult,
   SessionVisibility,
 } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { withoutMemberInvitations } from "../../lib/chat/human-mentions.ts";
@@ -417,7 +418,9 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     const pending = { ...previous, loading: true, error: undefined };
     this.setSessionSharingState(cacheKey, pending);
     try {
-      const { setSessionPublicShare } = await import("./chat-pane-sharing-operations.ts");
+      const { setSessionPublicShare } = await retryControlUiImport(
+        () => import("./chat-pane-sharing-operations.ts"),
+      );
       return await setSessionPublicShare(scope, currentRow, {
         enabled,
         expectedSessionId,
@@ -537,7 +540,9 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     const pending = { ...previous, loading: true, error: undefined };
     this.setSessionSharingState(cacheKey, pending);
     try {
-      const { mutateSessionSharing } = await import("./chat-pane-sharing-operations.ts");
+      const { mutateSessionSharing } = await retryControlUiImport(
+        () => import("./chat-pane-sharing-operations.ts"),
+      );
       return await mutateSessionSharing(scope, currentRow, method, params, {
         agentId,
         visibilityChanged: "visibility" in change,

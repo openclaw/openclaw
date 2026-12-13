@@ -125,7 +125,6 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await disposeAllSessionMcpRuntimes();
-  // A drained manager must not retain another test file's mocked config loader.
   Reflect.deleteProperty(globalThis, SESSION_MCP_RUNTIME_MANAGER_KEY);
   await bindSessionMcpRuntimeTestScheduler();
 });
@@ -350,7 +349,6 @@ function readMcpText(
   return content.text;
 }
 
-// Logs precede replies; if settlement beats receipts, verify the event in the fixture log.
 async function fixtureEventBeforeSettlement(
   logPath: string,
   text: string,
@@ -427,7 +425,7 @@ async function stdioRuntime(
   return { ...files, runtime };
 }
 
-async function startSessionExpiryServer(stateful: boolean) {
+async function startSessionExpiryServer(stateful: boolean, invalidSession = false) {
   const state: {
     activeServerSessionId: string | undefined;
     initializeCount: number;
@@ -492,7 +490,9 @@ async function startSessionExpiryServer(stateful: boolean) {
           (stateful && (!sessionId || sessionId !== state.activeServerSessionId)) ||
           (!stateful && message.method === "tools/call")
         ) {
-          res.writeHead(404).end("Session not found");
+          res
+            .writeHead(invalidSession ? 400 : 404)
+            .end(invalidSession ? "invalid session" : "Session not found");
         } else if (message.method === "notifications/initialized") {
           res.writeHead(202).end();
         } else if (message.method === "tools/list") {
@@ -516,8 +516,8 @@ async function startSessionExpiryServer(stateful: boolean) {
   };
 }
 
-async function expiryRuntime(stateful: boolean) {
-  const server = await startSessionExpiryServer(stateful);
+async function expiryRuntime(stateful: boolean, invalidSession = false) {
+  const server = await startSessionExpiryServer(stateful, invalidSession);
   const name = stateful ? "stateful" : "stateless";
   const pending = getSessionRuntime(
     sessionParams(
@@ -828,7 +828,6 @@ describe("session MCP runtime", () => {
                     serverInfo: { name: "wire-proof", version: "1" },
                   }
                 : values[message.method];
-            // Raw JSON keeps server-side SDK parsing from hiding the client regression.
             respondJson(response, { jsonrpc: "2.0", id: message.id, result });
           })().catch(() => response.destroy());
         }),
@@ -905,7 +904,6 @@ describe("session MCP runtime", () => {
       notifyListChangedReleasePath: pathFor("notify.release"),
       exitOnListCall: 2,
     }));
-    // A call starts this session's own server; a cold listing alone would not keep one.
     await expectHealthyCall(runtime, "child");
     await fs.writeFile(file("notify.release"), "release", "utf8");
     await withinTest(receipts.waitFor(logPath, "notify tools/list_changed"), signal);
@@ -1068,7 +1066,6 @@ describe("session MCP runtime", () => {
   });
 
   it("cancels materialized MCP calls without pausing the healthy server", async ({ signal }) => {
-    // Hold every reply so each request is still in flight when its caller cancels it.
     const {
       runtime,
       logPath,
@@ -1121,7 +1118,6 @@ describe("session MCP runtime", () => {
       callToolJsonRpcError: true,
       callToolJsonRpcErrorCode: -32001,
     }));
-    // The first call starts this session's own server; its pid must survive the failures.
     const call = () => runtime.callTool("responsive", "slow_tool", {});
     await expect(call()).rejects.toThrow("tool request failed");
     const pid = await readPid(pidPath);
@@ -1142,7 +1138,6 @@ describe("session MCP runtime", () => {
         pidPath: files.pidPath,
         hangToolCallsUntilRestartMarkerPath: files.file("first-server.marker"),
       }),
-      // One runtime's process lifecycle; shared catalog discovery is out of scope here.
       { direct: true, server: { requestTimeoutMs: 500 } },
     );
     expect((await runtime.getCatalog()).tools).toHaveLength(1);
@@ -1398,7 +1393,6 @@ describe("session MCP runtime", () => {
         expect(() => process.kill(pid, 0)).not.toThrow();
         expect(() => database.exec("BEGIN IMMEDIATE")).toThrow(/database is locked|SQLITE_BUSY/iu);
         const view = expectDefined(getMcpAppViewLease(appView.viewId, runtime), "MCP App view");
-        // Exercise the real expiry/deletion owner, not a manual retirement completion.
         const clock = vi.spyOn(Date, "now").mockReturnValue(view.expiresAtMs);
         try {
           expect(getMcpAppViewLease(appView.viewId, runtime)).toBeUndefined();
@@ -1642,7 +1636,6 @@ describe("requester-scoped MCP connection resolution", () => {
         toolOverrides: { mcpToolsDeny: { shared: ["private", "private"] } },
       });
       await checkParity({}, []);
-      // OAuth partitioning must preserve full-set safe-name collision ownership.
       await checkParity(
         mcpConfig({
           "shared name": { command: "true" },
@@ -1655,7 +1648,6 @@ describe("requester-scoped MCP connection resolution", () => {
         }),
         ["shared name", "shared-name"],
       );
-      // Resolver registration must not make tools.effective report a stale static fingerprint.
       register(async () => null);
       await checkParity(cfg, ["shared", "user-mail"], { requesterSenderId: "sender-a" });
     }),
@@ -1771,7 +1763,6 @@ describe("requester-scoped MCP connection resolution", () => {
       const params = makeRequesterParams("session-serialize", scopedConfig, "sender-a");
       const first = manager.getOrCreate(params);
       await firstStarted.promise;
-      // A changed workspace requires fresh credentials after the queued admission.
       const successorParams = { ...params, workspaceDir: "/replacement" };
       const second = manager.getOrCreate(successorParams);
       try {
@@ -2065,7 +2056,6 @@ describe("requester-scoped MCP connection resolution", () => {
     "requires approval before real requester dispatch",
     { timeout: 15_000 },
     withRequesterProof(async (proof) => {
-      // Auto mode requires approval: a denial must never reach the real server.
       const denied = await requesterTools({
         ...harnessParams("session-approval-proof"),
         requestInteractiveCodexApproval: async () => {
@@ -2136,7 +2126,6 @@ describe("disposeSession timeout", () => {
       ).resolves.toMatchObject({
         content: [{ type: "text", text: "recovered server-session-1" }],
       });
-      // Expire the server-side session; the failed mutating request must not be replayed.
       state.activeServerSessionId = undefined;
       await expect(runtime.callTool("stateful", "probe", { attempt: "expired" })).rejects.toThrow(
         "Session not found",
@@ -2144,7 +2133,6 @@ describe("disposeSession timeout", () => {
       expect(runtime.peekCatalog()?.diagnostics).toEqual([
         expect.objectContaining({ serverName: "stateful" }),
       ]);
-      // A new explicit call must wait for recovery without a separate catalog warmup.
       await expect(
         runtime.callTool("stateful", "probe", { attempt: "after" }),
       ).resolves.toMatchObject({
@@ -2157,6 +2145,34 @@ describe("disposeSession timeout", () => {
       ]);
       expect(state.staleTerminations).toEqual(["server-session-1"]);
       expect(state.invalidAuthHeaders).toEqual([]);
+    },
+  );
+
+  it(
+    "recycles a stateful HTTP session after an invalid-session rejection",
+    { timeout: 15_000 },
+    async () => {
+      const { runtime, state } = await expiryRuntime(true, true);
+      expect((await runtime.getCatalog()).tools).toHaveLength(1);
+      await expect(
+        runtime.callTool("stateful", "probe", { attempt: "before" }),
+      ).resolves.toMatchObject({
+        content: [{ type: "text", text: "recovered server-session-1" }],
+      });
+      state.activeServerSessionId = undefined;
+      await expect(runtime.callTool("stateful", "probe", { attempt: "expired" })).rejects.toThrow(
+        "invalid session",
+      );
+      await expect(
+        runtime.callTool("stateful", "probe", { attempt: "after" }),
+      ).resolves.toMatchObject({
+        content: [{ type: "text", text: "recovered server-session-2" }],
+      });
+      expect(state.callAttempts).toEqual([
+        { attempt: "before", sessionId: "server-session-1" },
+        { attempt: "expired", sessionId: "server-session-1" },
+        { attempt: "after", sessionId: "server-session-2" },
+      ]);
     },
   );
 
@@ -2189,7 +2205,6 @@ describe("disposeSession timeout", () => {
         }
       };
       try {
-        // Expire intentional hangs without racing healthy HTTP calls against wall time.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const initialCatalog = await runtime.getCatalog();
         expect(initialCatalog.tools, JSON.stringify(initialCatalog)).toHaveLength(2);
@@ -2284,7 +2299,6 @@ describe("disposeSession timeout", () => {
       try {
         useMcpHandshakeClock();
         const firstCatalog = runtime.getCatalog();
-        // Hold the sibling handshake, not a startup-dependent delay, across invalidation.
         await Promise.all([
           waitForFixture(
             signal,
@@ -2358,7 +2372,6 @@ describe("disposeSession timeout", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       const failure = expectDefined((await firstCatalog).diagnostics?.[0], "slow diagnostic");
       const secondCatalog = await secondCatalogPromise;
-      // A sibling notification cannot restart this failed server before its own retry.
       expect(failure).toMatchObject({
         serverName: "slow",
         message: expect.stringContaining("timed out"),

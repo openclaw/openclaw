@@ -195,7 +195,10 @@ it("serves published skills while discovery is scanning another workspace", asyn
 });
 
 it("does no discovery work during five unchanged minutes", async () => {
+  const admission = observeWatchAdmission();
   await descriptions();
+  await admission.ready;
+  await completePassiveScan(50);
   const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
   for (let minute = 0; minute < 5; minute++) {
     await vi.advanceTimersByTimeAsync(60_000);
@@ -612,6 +615,18 @@ it("refreshes supporting resources without publishing an unchanged catalog", asy
   await descriptions();
   expect(getSkillsSnapshotVersion(workspace)).toBe(version);
   expect(getSkillsResourceVersion(workspace)).toBeGreaterThan(resources);
+});
+
+it("keeps the resource revision when an equivalent registration follows a watched edit", async () => {
+  await write("Original");
+  expect(await descriptions()).toEqual(["Original"]);
+  await write("Edited");
+  await completePassiveScan();
+  expect(await descriptions()).toEqual(["Edited"]);
+  const revision = getSkillsResourceVersion(workspace);
+  const executionWorkspaceDir = temporary.make("empty-execution-");
+  await descriptions({ ...request(), executionWorkspaceDir });
+  expect(getSkillsResourceVersion(workspace)).toBe(revision);
 });
 
 it("recopies sandbox skill files after a safety pass only when their bytes changed", async () => {

@@ -27,6 +27,7 @@ export async function preparePluginHarnessParams<
   hasRuntimePluginToolGrant: boolean,
   webSearchModel?: ModelRef | null,
   setToolPolicyScope?: (scope: "conversation" | "turn" | undefined) => void,
+  setToolPolicies?: (policies: ResolvedPluginHarnessToolPolicies) => void,
 ): Promise<T> {
   const boundary = "plugin harness handoff";
   const resolvedApiKey = params.resolvedApiKey
@@ -53,8 +54,8 @@ export async function preparePluginHarnessParams<
         }
       : webSearchModel,
   );
+  setToolPolicies?.(policies);
   if (policies.requiresLiveToolAuthority) {
-    // Native-runtime consent does not waive a separate revocable delegation grant.
     assertPluginHarnessConversationToolPolicySupport(harness, true);
   }
   const policyParams = {
@@ -65,8 +66,6 @@ export async function preparePluginHarnessParams<
     pluginHarnessToolPolicyRestricted: policies.toolPolicyRestricted,
     pluginHarnessToolPolicyScope: hasRuntimePluginToolGrant ? "turn" : policies.toolPolicyScope,
   };
-  // Consent means the user accepted that the native runtime runs unrestricted;
-  // native harnesses pick their own approval mode from permissionMode.
   const effectiveParams = nativePermissionsConsented
     ? { ...policyParams, permissionMode: "full" as const }
     : applyPluginHarnessDenyAllToolPolicy(policyParams, policies);
@@ -83,9 +82,6 @@ export async function preparePluginHarnessParams<
   return effectiveParams;
 }
 
-// Plugin harnesses read only the prepared inbound context, so a runtime-event turn
-// (prompt RUNTIME_EVENT_USER_PROMPT) must carry its events there or the model never
-// sees them. Uses the embedded/CLI fragment builder and the steer's projection.
 function foldRuntimeEventContext(
   params: import("./types.js").AgentHarnessAttemptParamsV3,
 ): import("./types.js").AgentHarnessAttemptParamsV2["currentInboundContext"] {

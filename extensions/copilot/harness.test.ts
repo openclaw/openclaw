@@ -9,7 +9,7 @@ import {
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { useAutoCleanupTempDirTracker, withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CopilotSessionBinding } from "./harness.js";
 import {
@@ -268,18 +268,20 @@ describe("Copilot harness", () => {
     "uses the Fusion %s tier for isolated completions",
     async (fusionTier) => {
       const f = isolated({ content: "Four.", messageId: "fusion-answer" });
-      const result = await f.complete({
-        modelId: "fusion",
-        authorization: {
-          ...ISOLATED.authorization,
-          model: { ...ISOLATED.authorization.model, id: "fusion" },
-        },
-        config: {
-          agents: {
-            defaults: { models: { "github-copilot/fusion": { params: { fusionTier } } } },
+      const result = await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, async () =>
+        f.complete({
+          modelId: "fusion",
+          authorization: {
+            ...ISOLATED.authorization,
+            model: { ...ISOLATED.authorization.model, id: "fusion" },
           },
-        },
-      });
+          config: {
+            agents: {
+              defaults: { models: { "github-copilot/fusion": { params: { fusionTier } } } },
+            },
+          },
+        }),
+      );
       expect(result?.assistant.content).toEqual([{ type: "text", text: "Four." }]);
       expect(f.createSession).toHaveBeenCalledWith(
         expect.objectContaining({ model: "fusion", capi: { fusionTier } }),

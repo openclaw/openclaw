@@ -1080,6 +1080,33 @@ CLI
     },
   );
 
+  it.each(["node", "bun"])("preserves strict %s Gateway probe diagnostics", (runtime) => {
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      VERIFY_INSTALL=1; OPENCLAW_BIN=claw
+      claw() {
+        if [[ "$1" == --version ]]; then echo 1.0.0; return; fi
+        echo 'status subprocess warning' >&2
+        if [[ "$INSTALL_RUNTIME" == bun ]]; then
+          echo '{"ok":false,"error":{"type":"cli_error","message":"Gateway status failed: configuration is unreadable"}}'
+          return 1
+        fi
+        echo '{"rpc":{"ok":true,"server":{"buildId":"installed"}}}'
+      }
+      NPM_GATEWAY_RELEASE='{"buildId":"installed"}' verify_installation true resume
+    `,
+      { OPENCLAW_RUNTIME: runtime, OPENCLAW_BUN_PATH: process.execPath },
+    );
+    if (runtime === "bun") {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Gateway status failed: configuration is unreadable");
+    } else {
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).not.toContain("status subprocess warning");
+    }
+  });
+
   it("requires a legacy Gateway listener to belong to the replacement service", () => {
     const root = tempDirs.make("openclaw-legacy-listener-");
     const { dev, ino } = statSync(root, { bigint: true });
@@ -2010,6 +2037,24 @@ EOF
   defineInstallerNpmRetryContract(installerContract);
 
   defineInstallerNpmFreshnessContract(installerContract);
+
+  it("only cleans up installer files when the owning shell exits", () => {
+    const root = tempDirs.make("openclaw-install-cleanup-owner-");
+    const result = runInstallShell(
+      `set -e
+      source "${SCRIPT_PATH}"
+      mktempfile installer_log
+      printf 'installer log' > "$installer_log"
+      trap -p EXIT > "$HOME/installer-exit-trap"
+      ( source "$HOME/installer-exit-trap"; exit 0 )
+      cat "$installer_log"
+    `,
+      { TMPDIR: root },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("installer log");
+    expect(readdirSync(root)).toEqual([]);
+  });
 
   it.each([0, 17])("joins the finalization watchdog after probe exit %s", (probeExit) => {
     const root = tempDirs.make("openclaw-install-watchdog-");
@@ -3271,27 +3316,67 @@ esac
     expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
   });
 
+  it("keeps a stopped Gateway idle across Git release and checkout bindings", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      cd -P "$HOME"
+      git init -q checkout
+      mkdir -p checkout/dist
+      touch checkout/dist/index.js
+      git -C checkout add dist/index.js
+      git -C checkout -c user.name=test -c user.email=test@example.invalid commit -qm base
+      release="$PWD/git-install/releases/selected/openclaw"
+      git -C checkout worktree add -q --detach "$release"
+      git init -q other
+      gateway_install_root="$PWD/checkout"
+      status() { printf '{"service":{"loaded":true,"runtime":{"status":"%s"},"command":{},"layout":{"packageRootReal":"%s","entrypointReal":"%s/dist/index.js"}}}' "$state" "$root" "$root"; }
+      state=stopped; root="$release"
+      gateway_before_install="$(status | macos_gateway_runtime_from_status node "$gateway_install_root" git)"
+      gateway_service_refresh_plan status
+      root="$gateway_install_root"
+      gateway_service_refresh_plan status
+      root="$release"
+      status | macos_gateway_runtime_from_status node "$PWD/other" git
+      state=running
+      status | macos_gateway_runtime_from_status node "$gateway_install_root" git
+    `);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual(["stopped", "stopped", "unknown", "unknown"]);
+  });
+
   it.each([
-    ["stopped", true, "stopped"],
-    ["running", true, "resume 28789"],
-    ["running", false, "load"],
+    ["stopped", true, "enabled", "stopped"],
+    ["running", true, "enabled", "resume 28789"],
+    ["running", false, "enabled", "load"],
+    ["running", false, "disabled", "disabled"],
+    ["running", false, "unreadable", "policy-unknown"],
   ] as const)(
-    "plans a same-install rerun after %s with registration %s",
-    (before, loaded, expected) => {
+    "plans a same-install rerun after %s with registration %s and launchd policy %s",
+    (before, loaded, policy, expected) => {
       const root = process.cwd();
       const service = {
         loaded,
         targetRole: "target",
-        command: {},
+        command: { sourcePath: "/Library/LaunchAgents/ai.openclaw.work.plist" },
         runtime: { status: "stopped", state: "not running" },
         layout: { packageRootReal: root, entrypointReal: join(root, "openclaw.mjs") },
       };
       const result = runInstallShell(`
       source "${SCRIPT_PATH}"
       gateway_before_install="${before}"; gateway_install_root="$PWD"
+      cat > "$HOME/launchctl" <<'SH'
+#!/bin/sh
+${policy === "unreadable" ? "exit 1" : `echo '"ai.openclaw.work" => ${policy}'`}
+SH
+      chmod +x "$HOME/launchctl"; export PATH="$HOME:$PATH"
       fixture() { echo '${JSON.stringify({ service, gateway: { portSource: "service args", port: 28789 } })}'; }
-      gateway_service_refresh_plan fixture
+      mode="$(gateway_service_refresh_plan fixture)"
+      echo "$mode"
+      if [[ "$mode" == disabled ]]; then
+        VERIFY_INSTALL=1 OPENCLAW_BIN=fixture NPM_GATEWAY_RELEASE='{"buildId":"new"}' verify_installation true "$mode" >&2
+      fi
     `);
+      expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(expected);
     },
   );
@@ -4150,6 +4235,46 @@ describe("install.sh duplicate OpenClaw install detection", () => {
 });
 
 describe("install.sh final Gateway readiness", () => {
+  it.runIf(process.platform === "linux").each(["ready", "timeout"])(
+    "leaves the systemd Gateway verification deadline to the CLI (%s)",
+    (outcome) => {
+      const result = runInstallShell(`
+        source "${SCRIPT_PATH}"
+        VERIFY_INSTALL=1 OPENCLAW_BIN=fixture_claw GUM=""
+        fixture_claw() {
+          case "$*" in
+            --version) return 0 ;;
+            'daemon status --no-probe --json')
+              echo '{"service":{"loaded":true,"runtime":{"state":"activating","subState":"auto-restart","systemd":{"scope":"user","unit":"openclaw-gateway-work.service"}}},"gateway":{"port":28789}}' ;;
+            'gateway status --deep --require-rpc')
+              echo 'RPC verification' >&2
+              return ${outcome === "timeout" ? 1 : 0} ;;
+            *) touch "$HOME/gateway-mutated"; return 77 ;;
+          esac
+        }
+        curl() { touch "$HOME/downloader-used"; return 127; }
+        wget() { touch "$HOME/downloader-used"; return 127; }
+        systemctl() { echo "unit status: $*"; return 3; }
+        journalctl() { echo "journal tail: $*"; }
+        rc=0
+        verify_installation true || rc=$?
+        [[ ! -e "$HOME/gateway-mutated" && ! -e "$HOME/downloader-used" ]] || exit 77
+        exit "$rc"
+      `);
+      expect(result.status, result.stderr + result.stdout).toBe(outcome === "timeout" ? 1 : 0);
+      if (outcome === "timeout") {
+        expect(result.stderr).toContain("RPC verification");
+        expect(result.stderr).toContain(
+          "unit status: --user status --no-pager --lines=0 -- openclaw-gateway-work.service",
+        );
+        expect(result.stderr).toContain("journal tail: --user -u openclaw-gateway-work.service");
+      } else {
+        expect(result.stdout).toContain("Install verify complete");
+        expect(result.stderr).not.toContain("journal tail");
+      }
+    },
+  );
+
   it.each(["restart", "verify", "stage"])("honors the %s lifecycle mode", (mode) => {
     const result = runInstallShell(
       [

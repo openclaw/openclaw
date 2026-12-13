@@ -24,6 +24,10 @@ function readNativeProcessStartTime(pid: number): number | null | undefined {
   }
 }
 
+export function isWindowsProcessDefinitelyExited(pid: number): boolean {
+  return readNativeProcessStartTime(pid) === null;
+}
+
 function windowsSystemRoot(env: NodeJS.ProcessEnv): string {
   const configured =
     resolveEnvironmentValue(env, "SystemRoot", "win32") ??

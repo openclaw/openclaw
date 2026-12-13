@@ -6,7 +6,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withWorktreeGitConfig, type WorktreeGitPolicy } from "./checkout-git-config.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
-/** Existing session custody also covers archive/restore before any execution projection exists. */
 export async function usesSourceOnlyWorktreeGit(
   record: ManagedWorktreeRecord,
   env: NodeJS.ProcessEnv,
@@ -49,7 +48,6 @@ export async function usesSourceOnlyWorktreeGit(
         storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId, env }),
         clone: false,
       });
-  // Missing or replaced session custody cannot authorize host-side repository programs.
   if (!entry || entry.worktree?.id !== record.id || entry.sandbox === "required") {
     return true;
   }
