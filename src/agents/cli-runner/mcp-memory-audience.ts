@@ -17,6 +17,7 @@ export async function resolveCliMcpMemoryAudience(
     | "sessionTarget"
     | "storePath"
     | "admittedRunContext"
+    | "memoryAudience"
   > & { assertCurrent?: () => void },
   grant: { agentId: string; sessionKey: string },
 ): Promise<{ memoryAudience?: MemoryAudience; release: () => void }> {

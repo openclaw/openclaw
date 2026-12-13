@@ -49,7 +49,15 @@ export async function resolveEmbeddedAttemptMemoryAudience(params: {
   // access from the maintenance copy's deliberately non-owner sender bit. Only a
   // native memory provider consumes audiences; legacy owners resolve none, so
   // their turns take no session leases and read no lineage.
-  if (!params.admission || resolveLoadedMemoryProviderKind(run.config ?? {}) !== "native") {
+  if (resolveLoadedMemoryProviderKind(run.config ?? {}) !== "native") {
+    return { release: retainedAudience };
+  }
+  if (!params.admission) {
+    log.info("memory audience unavailable: session has no admitted entry", {
+      event: "memory_audience_denied",
+      kind: "no-admission",
+      sessionKey: params.sessionKey,
+    });
     return { release: retainedAudience };
   }
   const resolution = await resolveMemoryAudienceFromEntry(

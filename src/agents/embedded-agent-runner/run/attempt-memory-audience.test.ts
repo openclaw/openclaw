@@ -94,3 +94,20 @@ it.each(["legacy", "stale", "unverified"] as const)(
     }
   },
 );
+
+it("logs memory_audience_denied with kind no-admission when native provider has no admission", async () => {
+  mocks.native = true;
+  const resolved = await resolveEmbeddedAttemptMemoryAudience({
+    ...attempt,
+    admission: undefined,
+  });
+  expect(resolved.memoryAudience).toBeUndefined();
+  expect(mocks.info).toHaveBeenCalledWith(
+    expect.stringContaining("memory audience unavailable"),
+    expect.objectContaining({
+      event: "memory_audience_denied",
+      kind: "no-admission",
+      sessionKey: CHILD_KEY,
+    }),
+  );
+});
