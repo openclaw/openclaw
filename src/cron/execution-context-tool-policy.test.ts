@@ -325,13 +325,24 @@ describe("scheduled automations scope", () => {
 
   it("a run whose tool cap excludes automations cannot call it on either runtime", async () => {
     const run = await admitRun(job({ ...linked, createdActor: PROFILE }), RUN_KEY, [
-      "sessions_list",
+      "web_search",
+      "web_fetch",
+      "read",
+      "exec",
     ]);
-    for (const tools of [await embeddedTools(run), await cliTools(run)]) {
-      const automations = tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME);
-      if (automations) {
-        const result = await automations.execute("probe", { action: "status" });
-        expect((result.details as { gated?: boolean } | undefined)?.gated).toBe(true);
+    claimAutomationRun(run);
+    expect((await embeddedTools(run)).map((tool) => tool.name)).not.toContain(
+      AUTOMATIONS_TOOL_NAME,
+    );
+    const automations = (await cliTools(run)).find((tool) => tool.name === AUTOMATIONS_TOOL_NAME);
+    if (automations) {
+      for (const args of [
+        { action: "status" },
+        { action: "record_result", outcome: "no_change" },
+      ]) {
+        await expect(automations.execute("probe", args)).resolves.toMatchObject({
+          details: { gated: true },
+        });
       }
     }
     expect(dispatched()).toEqual([]);
