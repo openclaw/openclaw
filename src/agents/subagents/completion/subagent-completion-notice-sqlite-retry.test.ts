@@ -2,11 +2,13 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../../../test/helpers/sqlite-worker-fault.js";
+import { captureRuntimeConfigAsyncReader } from "../../../config/io.runtime.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
+import * as sessionEntryReadRuntime from "../../../config/sessions/session-entry-read-runtime.js";
 import { createGatewayRequestContext } from "../../../gateway/server-request-context.js";
 import { makeContextParams } from "../../../gateway/server-request-context.test-support.js";
 import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -130,7 +132,7 @@ it.each(["hidden status", "visible notice"] as const)(
       const release = createDeferred();
       const append = sessionAccessor.appendSessionTranscriptReport;
       let writeCount = 0;
-      using _hold = vi
+      using _ = vi
         .spyOn(sessionAccessor, "appendSessionTranscriptReport")
         .mockImplementation(async (...args) => {
           writeCount += 1;
@@ -222,7 +224,7 @@ it.each([
       const release = createDeferred();
       const append = sessionAccessor.appendSessionTranscriptReport;
       let writeCount = 0;
-      using _hold = vi
+      using _ = vi
         .spyOn(sessionAccessor, "appendSessionTranscriptReport")
         .mockImplementation(async (...args) => {
           writeCount += 1;
@@ -316,7 +318,7 @@ it.each(["run replaced", "run retired", "gateway revoked"] as const)(
       const entered = createDeferred();
       const release = createDeferred();
       const append = sessionAccessor.appendSessionTranscriptReport;
-      using _hold = vi
+      using _ = vi
         .spyOn(sessionAccessor, "appendSessionTranscriptReport")
         .mockImplementationOnce(async (...args) => {
           entered.resolve();
@@ -345,6 +347,117 @@ it.each(["run replaced", "run retired", "gateway revoked"] as const)(
         expect(result[0]).not.toEqual({ status: "fulfilled", value: true });
         const events = await loadTranscriptEvents(scope);
         expect(events.filter((event) => event.type === "custom_message")).toEqual([]);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+      }
+    });
+  },
+);
+
+it.each(["unchanged", "requester reset", "run replaced", "gateway revoked"] as const)(
+  "settles a legacy suspended result without an explicit requester store: %s",
+  async (change) => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      await captureRuntimeConfigAsyncReader()();
+      const input = records();
+      const scope = {
+        agentId: "main",
+        sessionKey: input.subagent.requesterSessionKey,
+        sessionId: "legacy-default-requester",
+      };
+      await replaceSessionEntry(scope, {
+        sessionId: scope.sessionId,
+        lifecycleRevision: "original",
+        updatedAt: Date.now(),
+      });
+      delete input.subagent.requesterStorePath;
+      input.subagent.delivery = { status: "suspended", suspendedAt: 1, suspendedReason: "expiry" };
+      let ownerActive = true;
+      const gateway = createGatewayRequestContext(makeContextParams());
+      bindGatewayContextResolver(input.subagent, () => (ownerActive ? gateway : undefined));
+      seedSubagentCompletionOwner({ subagent: input.subagent, databaseOptions: { database } });
+      const entered = createDeferred();
+      const release = createDeferred();
+      using read = vi.spyOn(sessionEntryReadRuntime, "readSessionEntryReadOnlyInWorker");
+      const append = sessionAccessor.appendSessionTranscriptReport;
+      using statusAppend = vi
+        .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+        .mockImplementationOnce(async (...args) => {
+          entered.resolve();
+          await release.promise;
+          return append(...args);
+        });
+      const pending = settleSubagentCompletionInHistory({ subagent: input.subagent });
+      try {
+        await awaitGateBeforeSettlement(
+          entered.promise,
+          pending,
+          "No legacy status append was attempted",
+        );
+        const selected = read.mock.calls.find(
+          ([request]) => request.sessionKey === scope.sessionKey,
+        )?.[0];
+        expect(selected?.storePath).toBeTruthy();
+        expect(statusAppend.mock.calls[0]?.[0]).toMatchObject({
+          agentId: selected?.agentId,
+          sessionKey: selected?.sessionKey,
+          storePath: selected?.storePath,
+          sessionId: scope.sessionId,
+          expectedLifecycleRevision: "original",
+        });
+        if (change === "requester reset") {
+          await replaceSessionEntry(scope, {
+            sessionId: "legacy-replacement-requester",
+            lifecycleRevision: "replacement",
+            updatedAt: Date.now(),
+          });
+        } else if (change === "run replaced") {
+          subagentRuns.set(input.subagent.runId, {
+            ...input.subagent,
+            generation: (input.subagent.generation ?? 0) + 1,
+          });
+        } else if (change === "gateway revoked") {
+          ownerActive = false;
+        }
+        release.resolve();
+        const result = await Promise.allSettled([pending]);
+        if (change === "unchanged") {
+          expect(result[0]).toEqual({ status: "fulfilled", value: true });
+          const events = (await loadTranscriptEvents(scope)).filter(
+            (event) => event.type === "custom_message",
+          );
+          expect(events).toHaveLength(2);
+          expect(events[0]).toMatchObject({
+            customType: "subagent-completion",
+            display: false,
+            content: expect.stringContaining("canonical result"),
+          });
+          expect(events[1]).toMatchObject({
+            customType: "subagent-completion-notice",
+            display: true,
+          });
+          expect(subagentRuns.get(input.subagent.runId)?.delivery?.status).toBe("delivered");
+          await settleSubagentCompletionInHistory({
+            subagent: subagentRuns.get(input.subagent.runId)!,
+          });
+          expect(
+            (await loadTranscriptEvents(scope)).filter((event) => event.type === "custom_message"),
+          ).toHaveLength(2);
+        } else {
+          expect(result[0]).not.toEqual({ status: "fulfilled", value: true });
+          expect(
+            (await loadTranscriptEvents(scope)).filter((event) => event.type === "custom_message"),
+          ).toEqual([]);
+          if (change === "requester reset") {
+            expect(
+              (
+                await loadTranscriptEvents({ ...scope, sessionId: "legacy-replacement-requester" })
+              ).filter((event) => event.type === "custom_message"),
+            ).toEqual([]);
+          }
+          expect(subagentRuns.get(input.subagent.runId)?.delivery?.status).toBe("suspended");
+        }
       } finally {
         release.resolve();
         await Promise.allSettled([pending]);
