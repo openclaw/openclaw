@@ -1,4 +1,3 @@
-/** Input contracts shared by manual token/API-key commands and the API-key writer. */
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
@@ -65,8 +64,6 @@ export function validateOpenAICodexApiKeyInput(value: string): string | undefine
     trimmed.startsWith("{") ||
     trimmed.startsWith("[")
   ) {
-    // OAuth/token material belongs in token profiles; storing it as an API key
-    // would make provider auth fail later with misleading model errors.
     return `That looks like token or OAuth material, not an OpenAI API key. Use ${formatCliCommand("openclaw models auth paste-token --provider openai")} for token auth material.`;
   }
   return "That does not look like an OpenAI API key.";
