@@ -637,6 +637,7 @@ async function handleTranscriptUpdateBroadcast(
           : tool?.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE
             ? asOptionalRecord(tool.details)
             : undefined;
+      const failedToolReceipt = receipt?.isError === true;
       const broadcastOptions = {
         sessionEventSubscriptionKeys: broadcastKeys,
         prepareSessionProjection:
@@ -646,12 +647,13 @@ async function handleTranscriptUpdateBroadcast(
                 encodeMessage: true,
                 reuseEnvelope: true,
                 omitMessage,
+                failedToolReceipt,
                 skipRosterFrame:
                   !historyReset &&
                   activeRunState?.active === true &&
                   !sessionRow?.incognito &&
                   receipt !== undefined &&
-                  receipt.isError !== true &&
+                  !failedToolReceipt &&
                   !receipt.subagentCompletions &&
                   !receipt.subagentCollectionErrors &&
                   receipt.toolName !== "agents_wait" &&

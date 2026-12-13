@@ -689,6 +689,52 @@ test("capable and legacy sockets produce identical session payloads and consumer
     expect(await readRetention()).toEqual({ entries: 0, estimatedBytes: 0 }),
   );
 });
+test("an idle roster receives failed tool notifications without the receipt body", async () => {
+  const key = "agent:main:idle-roster-tool-error";
+  const caps = ["roster-message-bodies-optional"];
+  const { ws: idle } = await harness.openClient({ caps });
+  const { ws: exact } = await harness.openClient({ caps });
+  onTestFinished(async () => {
+    await Promise.all([idle, exact].map(closeSessionRowSocket));
+  });
+  await request(exact, "sessions.create", { key });
+  await request(exact, "sessions.messages.subscribe", { key });
+  await request(idle, "sessions.subscribe", { eventSessionKeys: [] });
+  const frames = collectSessionRowFrames(idle);
+  const target = await sessionTarget(key);
+  const ids: string[] = [];
+  for (const isError of [false, true]) {
+    const id = isError ? "failed" : "successful";
+    let seen: Promise<unknown> | undefined;
+    await persistSessionTranscriptTurn(target, {
+      touchSessionEntry: true,
+      messages: [
+        transcriptEvent(id, "toolResult", textContent(id), {
+          toolCallId: id,
+          toolName: "read",
+          isError,
+        }),
+      ],
+      onMessageCommitted: ({ messageId }) => {
+        ids.push(messageId);
+        seen = onceMessage(
+          exact,
+          (frame) => frame.event === "session.message" && frame.payload?.messageId === messageId,
+        );
+        void seen.catch(() => undefined);
+      },
+    });
+    await expectDefined(seen, "exact receipt");
+  }
+  await request(idle, "sessions.subscribe", { eventSessionKeys: [] });
+  const receipts = frames.flatMap(({ event, payload }) =>
+    event === "session.message" && isRecord(payload) && payload.sessionKey === key ? [payload] : [],
+  );
+  expect(ids).toHaveLength(2);
+  expect(receipts.map(({ messageId }) => messageId)).toEqual([ids[1]]);
+  expect(receipts[0]).not.toHaveProperty("message");
+});
+
 test("skips off-chat tool receipts on a 60-client roster and delivers every terminal row", async () => {
   const keys = Array.from({ length: 20 }, (_, i) => `agent:main:roster-work-count-${i}`);
   const caps = ["roster-message-bodies-optional"];

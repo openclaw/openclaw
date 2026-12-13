@@ -193,6 +193,7 @@ export function prepareSessionEventProjection(
     reuseEnvelope?: true;
     omitMessage?: (client: GatewayClient) => boolean;
     skipRosterFrame?: boolean;
+    failedToolReceipt?: boolean;
     controlUiOnly?: boolean;
   },
 ): PrepareSessionEventProjection {
@@ -311,6 +312,7 @@ export function prepareSessionEventProjection(
     let factsRevision: number | undefined;
     // Run display facts belong to this synchronous publication; recipient authority stays live.
     const runProjector = connection.createRunProjector();
+    const rosterActivity = !prepared?.failedToolReceipt && isRosterTurnActivity(event, source);
     return (client) => {
       // Check before audience payload/encoding caches: equal sharing scopes do not imply equal UI.
       if (
@@ -325,7 +327,7 @@ export function prepareSessionEventProjection(
       const watch = client.eventSessionKeys;
       const ancestorOnly =
         watch &&
-        isRosterTurnActivity(event, source) &&
+        rosterActivity &&
         !(
           event === "session.message" &&
           (client.includeSessionMessageBodies ?? client.connect.includeSessionMessageBodies)

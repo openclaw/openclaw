@@ -35,10 +35,12 @@ This narrows only `session.message` and keyed `sessions.changed` for
 `participants`, `agent.input.queued`, `agent.input.settled`, `agent.run.started`,
 `placement`, and lifecycle phases `start`, `model`, and `end`. An exact message
 observer still receives its session's authorized publications; requesting full
-roster message bodies still retains those messages. If only a visible ancestor
-is watched, turn activity on an authorized child sends a keyless refresh rather
-than the child's row or transcript. Sharing and deletion invalidations, transcript
-resets, other event families, and roster reads keep their existing contracts.
+roster message bodies still retains those messages. Failed tool receipts keep
+their normal audience even outside the watch set. The existing message-body
+preference still applies. If only a visible ancestor is watched, turn activity
+on an authorized child sends a keyless refresh rather than the child's row or
+transcript. Sharing and deletion invalidations, transcript resets, other event
+families, and roster reads keep their existing contracts.
 Keys express interest, not access; declaring a key does not confirm it exists.
 
 `sessions.subscribe` also accepts `includeMessageBodies: true` to retain complete
