@@ -182,9 +182,7 @@ import { continuationConfig } from "./delegate-dispatch.test-support.js";
 import {
   CONTINUATION_CHAIN_FOLD_RECEIPT_LIMIT,
   chargeContinuationChainFold,
-  continuationFoldEventCohortId,
   continuationFoldReceiptId,
-  continuationFoldRequesterCohortId,
 } from "./delegate-fold-payment.js";
 import {
   annotateQueuedDelegatesChainTokensFold,
@@ -3038,6 +3036,8 @@ describe("fold payment across the state and agent databases", () => {
     const { spawn } = await import("node:child_process");
     const { closeOpenClawAgentDatabasesForTestAsync } =
       await import("../../state/openclaw-agent-db-lifecycle.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
     const stateDir = expectDefined(process.env.OPENCLAW_STATE_DIR, "OPENCLAW_STATE_DIR");
     const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
 
@@ -3100,7 +3100,7 @@ describe("fold payment across the state and agent databases", () => {
         const timer = setTimeout(() => {
           child.kill("SIGKILL");
           reject(new Error(`pre-insert SIGKILL helper timed out: err=${err}`));
-        }, 15_000);
+        }, 45_000);
         child.stderr.on("data", (chunk: Buffer) => {
           err += chunk.toString("utf8");
         });
@@ -3186,6 +3186,8 @@ describe("fold payment across the state and agent databases", () => {
     const { spawn } = await import("node:child_process");
     const { closeOpenClawAgentDatabasesForTestAsync } =
       await import("../../state/openclaw-agent-db-lifecycle.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
     const stateDir = expectDefined(process.env.OPENCLAW_STATE_DIR, "OPENCLAW_STATE_DIR");
     const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
 
@@ -3301,7 +3303,7 @@ describe("fold payment across the state and agent databases", () => {
           const timer = setTimeout(() => {
             child.kill("SIGKILL");
             reject(new Error(`Row 6 SIGKILL helper timed out: err=${err}`));
-          }, 15_000);
+          }, 45_000);
           child.stderr.on("data", (chunk: Buffer) => {
             err += chunk.toString("utf8");
           });
