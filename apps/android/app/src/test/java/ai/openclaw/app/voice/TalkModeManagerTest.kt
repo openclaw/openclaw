@@ -126,11 +126,15 @@ class TalkModeManagerTest {
   @Test
   fun globalTalkUsesTheSelectedOwnersMainAlias() = checkTalkSelection("global", "global", "workbench", "global")
 
+  @Test
+  fun relayCreationDuringPushToTalkFinalizationKeepsTheCallOwner() = checkTalkSelection("custom", "custom", "custom", finishingPtt = true)
+
   private fun checkTalkSelection(
     first: String,
     second: String,
     expectedSuffix: String,
     mainSessionKey: String = "agent:main:workbench",
+    finishingPtt: Boolean = false,
   ) = runBlocking {
     val destinations = ConcurrentLinkedQueue<String>()
     val app = RuntimeEnvironment.getApplication()
@@ -142,6 +146,7 @@ class TalkModeManagerTest {
           setPrivateField(runtime.chat, "sessionRouting", { GatewaySessionRouting(mainSessionKey, "workbench") })
           runtime.switchChatSession(first, "scout")
           runtime.setTalkModeEnabled(true)
+          if (finishingPtt) setPrivateField(manager, "finishingPttCaptureId", "finishing")
           runtime.switchChatSession(second, "writer")
           manager.setMainSessionKey("agent:main:phone")
         },
@@ -153,6 +158,7 @@ class TalkModeManagerTest {
           null
         },
       ) { proof ->
+        if (finishingPtt) setPrivateField(proof.manager, "finishingPttCaptureId", null)
         assertEquals(listOf("agent:scout:$expectedSuffix"), destinations.toList())
         runtime.setTalkModeEnabled(false)
         proof.drainCancelledCapture()
@@ -614,6 +620,26 @@ class TalkModeManagerTest {
     assertFalse(final.isCompleted)
     manager.handleGatewayEvent("chat", """{"sessionKey":"agent:scout:custom:topic","runId":"mine","state":"final"}""")
     assertTrue(final.isCompleted)
+  }
+
+  @Test
+  fun nativeReplyFoldsMatrixDirectButPreservesRoomsAndThreadEvents() {
+    fun matches(
+      selected: String,
+      received: String,
+    ): Boolean {
+      val manager = createManager()
+      manager.setMainSessionKey("agent:scout:matrix:$selected")
+      val final = CompletableDeferred<Boolean>()
+      setPrivateField(manager, "pendingRunId", "mine")
+      setPrivateField(manager, "pendingFinal", final)
+      manager.handleGatewayEvent("chat", """{"sessionKey":"agent:scout:matrix:$received","runId":"mine","state":"final"}""")
+      return final.isCompleted
+    }
+    assertTrue(matches("direct:@Alice:example.org", "direct:@alice:example.org"))
+    assertFalse(matches("channel:!AbC:example.org", "channel:!abc:example.org"))
+    assertTrue(matches("direct:@Alice:example.org:thread:\$Ev", "direct:@alice:example.org:thread:\$Ev"))
+    assertFalse(matches("direct:@Alice:example.org:thread:\$Ev", "direct:@alice:example.org:thread:\$ev"))
   }
 
   @Test

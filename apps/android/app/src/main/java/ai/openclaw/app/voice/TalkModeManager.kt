@@ -346,7 +346,8 @@ class TalkModeManager internal constructor(
 
   @Volatile private var enabledSessionKey: String? = null
 
-  private val activeSessionKey get() = if (_isEnabled.value && finishingPttCaptureId == null) enabledSessionKey ?: mainSessionKey else mainSessionKey
+  private val callSessionKey get() = if (_isEnabled.value) enabledSessionKey ?: mainSessionKey else mainSessionKey
+  private val nativeSessionKey get() = if (finishingPttCaptureId != null) mainSessionKey else callSessionKey
   private val speechLocale get() = configCache.get().value.speechLocale
   private val realtimeRelayModelSupported get() = configCache.get().value.realtimeRelayModelSupported
 
@@ -987,6 +988,32 @@ class TalkModeManager internal constructor(
     )
   }
 
+  // Mirror session-key-normalization.ts: fold routing labels, never opaque provider IDs.
+  private fun normalizedTalkKey(key: String): String {
+    val room = Regex("^(?:agent:[^:]*:)*:*matrix:(?:channel|group):", RegexOption.IGNORE_CASE).find(key)
+    if (room != null) {
+      val tail = key.drop(room.value.length)
+      val marker = ":thread:"
+      val index = tail.lastIndexOf(marker, ignoreCase = true)
+      return room.value.lowercase() + if (index < 0) tail else tail.replaceRange(index, index + marker.length, marker)
+    }
+    val thread = Regex("^(?:agent:[^:]+:)*(?:[^:]+|(?:matrix:(?:[^:]+:)?)?direct:.+):thread:([\$].+)$", RegexOption.IGNORE_CASE)
+    val match = thread.matchEntire(key)
+    val event = match?.groupValues?.get(1) ?: ""
+    val route = key.dropLast(event.length)
+    return buildString {
+      var start = 0
+      for (group in Regex("(?:^|:)signal:group:([^:]+)", RegexOption.IGNORE_CASE).findAll(route)) {
+        val id = requireNotNull(group.groups[1])
+        append(route.substring(start, id.range.first).lowercase())
+        append(id.value.trim())
+        start = id.range.last + 1
+      }
+      append(route.substring(start).lowercase())
+      append(event)
+    }
+  }
+
   private fun handleNonRealtimeAgentChatEvent(
     sessionKey: String?,
     agentId: String? = null,
@@ -994,7 +1021,7 @@ class TalkModeManager internal constructor(
     state: String,
     message: JsonElement?,
   ) {
-    val activeSession = activeSessionKey
+    val activeSession = nativeSessionKey
     if (sessionKey != null && sessionKey != activeSession) {
       val parts = activeSession.split(":", limit = 3)
       if (parts.size != 3 || parts[0] != "agent") return
@@ -1011,11 +1038,7 @@ class TalkModeManager internal constructor(
           if (sessionKey != "agent:${parts[1]}:${routing.mainKey}") return
         }
 
-        // Keep opaque Signal group, Matrix room and thread identifiers byte-exact.
-        runId != pendingRunId || sessionKey != activeSession.lowercase() ||
-          activeSession.contains(":signal:group:", ignoreCase = true) ||
-          activeSession.contains(":matrix:", ignoreCase = true) ||
-          activeSession.contains(":thread:$", ignoreCase = true) -> {
+        runId != pendingRunId || sessionKey != normalizedTalkKey(activeSession) -> {
           return
         }
       }
@@ -1328,7 +1351,7 @@ class TalkModeManager internal constructor(
     val lease = change?.lease ?: session.captureRequestLease(gatewayStableId()) ?: error("Gateway not connected")
     val supportsVoiceSelection = listOf("talk.voice.get", "talk.voice.set", "talk.voice.complete").all(lease::supportsMethod)
     val transportGeneration = change?.gatewayGeneration ?: gatewayGeneration.get()
-    val sessionKey = change?.sessionKey ?: activeSessionKey
+    val sessionKey = change?.sessionKey ?: callSessionKey
     val create: suspend (String?) -> String = { requestedLanguage ->
       val params =
         buildJsonObject {
@@ -2595,7 +2618,7 @@ class TalkModeManager internal constructor(
       }
       val startedAt = System.currentTimeMillis().toDouble() / 1000.0
       // Outside global storage, chat.send redirects the literal global address to main.
-      if (activeSessionKey.equals("global", true) && session.sessionRouting?.mainSessionKey != "global") {
+      if (nativeSessionKey.equals("global", true) && session.sessionRouting?.mainSessionKey != "global") {
         setTurnFailure(nativeText("Chat error"))
         return
       }
@@ -2776,7 +2799,7 @@ class TalkModeManager internal constructor(
     }
 
   private suspend fun sendChat(message: String): ChatSendAck {
-    val sessionKey = synchronized(realtimeCapturePauseLock) { activeSessionKey }
+    val sessionKey = synchronized(realtimeCapturePauseLock) { nativeSessionKey }
     val runId = UUID.randomUUID().toString()
     armPendingRun(runId)
     try {
@@ -2794,7 +2817,7 @@ class TalkModeManager internal constructor(
       val res =
         lease.requestAwaitingStartup("chat.send", params.toString()) { enqueue ->
           synchronized(realtimeCapturePauseLock) {
-            if (activeSessionKey != sessionKey) throw CancellationException("Talk session changed")
+            if (nativeSessionKey != sessionKey) throw CancellationException("Talk session changed")
             enqueue()
           }
         }
@@ -2819,7 +2842,7 @@ class TalkModeManager internal constructor(
 
     consumeRunCompletion(runId)?.let { return it }
 
-    val sessionKey = activeSessionKey
+    val sessionKey = nativeSessionKey
     return coroutineScope {
       // History backs up missed events; a slow probe must not delay completion or Stop.
       val observer =
@@ -2901,7 +2924,7 @@ class TalkModeManager internal constructor(
   private suspend fun fetchLatestAssistantText(
     sinceSeconds: Double? = null,
   ): String? {
-    val key = activeSessionKey
+    val key = nativeSessionKey
     val params = buildJsonObject { put("sessionKey", JsonPrimitive(key)) }
     val res = requestGateway("chat.history", params.toString())
     val root = json.parseToJsonElement(res).asObjectOrNull() ?: return null
