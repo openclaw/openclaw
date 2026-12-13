@@ -40,12 +40,10 @@ import {
   getSenderIdentity,
   identitiesOverlap,
 } from "../../identity.js";
-import {
-  normalizeWhatsAppIngressPhone,
-  resolveWhatsAppInboundPolicy,
-} from "../../inbound-policy.js";
+import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
 import { groupText, type AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { normalizeWhatsAppIngressPhone } from "../../phone-identity.js";
 import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
 import { jidToE164 } from "../../targets-runtime.js";

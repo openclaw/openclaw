@@ -4,8 +4,8 @@ import {
 } from "openclaw/plugin-sdk/channel-mention-gating";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { getMentionIdentities, getSelfIdentity, identitiesOverlap } from "../identity.js";
-import { normalizeWhatsAppIngressPhone } from "../inbound-policy.js";
 import type { AdmittedWebInboundMessage } from "../inbound/types.js";
+import { normalizeWhatsAppIngressPhone } from "../phone-identity.js";
 import { isSelfChatMode } from "../targets-runtime.js";
 
 export type MentionConfig = {
