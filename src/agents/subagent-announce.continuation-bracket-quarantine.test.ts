@@ -75,6 +75,7 @@ const deliveryBookkeepingFault = vi.hoisted(() => ({
 const markerCommitFault = vi.hoisted(() => ({
   runId: undefined as string | undefined,
   armed: false,
+  mode: "ordinary" as "ordinary" | "outcome-unknown-before" | "outcome-unknown-after",
 }));
 const RECEIPT_TAG = vi.hoisted(() => "[continuation:bracket-election-quarantined]");
 const bracketElectionLog = vi.hoisted(() => ({ lines: [] as string[] }));
@@ -215,8 +216,22 @@ vi.mock(
       ) => {
         const [, opts] = args;
         if (markerCommitFault.armed && opts.entry.runId === markerCommitFault.runId) {
+          const mode = markerCommitFault.mode;
           markerCommitFault.armed = false;
-          throw new Error("simulated marker commit failure");
+          if (mode === "ordinary") {
+            throw new Error("simulated marker commit failure");
+          }
+          const { wrapSqliteWorkerError } = await vi.importActual<
+            typeof import("../infra/sqlite-worker-error.js")
+          >("../infra/sqlite-worker-error.js");
+          if (mode === "outcome-unknown-after") {
+            await actual.commitSubagentLifecycleMutation(...args);
+          }
+          throw wrapSqliteWorkerError(
+            "test.markerCommit",
+            "outcome-unknown",
+            "simulated outcome-unknown A1 commit",
+          );
         }
         return await actual.commitSubagentLifecycleMutation(...args);
       },
@@ -677,6 +692,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     deliveryBookkeepingFault.armed = false;
     markerCommitFault.runId = undefined;
     markerCommitFault.armed = false;
+    markerCommitFault.mode = "ordinary";
     bracketElectionLog.lines = [];
     callGatewayMock.mockClear();
     stateDir = mkdtempSync(join(tmpdir(), "openclaw-bracket-quarantine-"));
@@ -1543,6 +1559,175 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       await settle(200);
 
       expect(coordinatorTracker.callsByRunId.get(run.runId)).toBe(callsBeforeResume + 1);
+      expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBeUndefined();
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+        status: "failed",
+      });
+      expect(await receiptRows(run)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+    },
+  );
+
+  it(
+    "recovers a genuinely unmarked bracket election when A1 never commits (death before A10) and the nested requester finishes cleanup before restart",
+    { timeout: 35_000 },
+    async () => {
+      const parentChild = await spawnRun();
+      const parentRequester: Requester = {
+        sessionKey: parentChild.childSessionKey,
+        agentId: parentChild.childAgentId,
+        queueKey: parentChild.childSessionKey,
+      };
+      const grandChild = await spawnRun({ requester: parentRequester });
+      const task = "QR-UNMARKED-BEFORE-A10";
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(grandChild, task);
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      const findings = `grandChild done [[CONTINUE_DELEGATE: ${task}]]`;
+      // Fault 1: quarantine commit fails on attempt 1 -> triggers A1 marker write.
+      // Fault 2: A1 throws outcome-unknown BEFORE committing -> bypasses A10 completely,
+      // leaving both continuationElectionPending and the bracket custody row ABSENT on disk.
+      custodyFault.recordId = grandChild.bracketRecordId;
+      custodyFault.at = "before";
+      markerCommitFault.runId = grandChild.runId;
+      markerCommitFault.mode = "outcome-unknown-before";
+      custodyFault.onTrigger = () => {
+        markerCommitFault.armed = true;
+      };
+
+      endRun(grandChild, runEndedAt, findings);
+      await waitFor(() => custodyFault.at === undefined, 10_000);
+      await waitFor(() => markerCommitFault.armed === false, 10_000);
+      await settle(200);
+      const callsAfterAttempt1 = coordinatorTracker.callsByRunId.get(grandChild.runId) ?? 0;
+      expect(callsAfterAttempt1).toBe(1);
+
+      // Restart + nested requester (parentChild) finishes cleanup before grandChild resumes.
+      const parentEndedAt = Date.now();
+      await resetSubagentRegistryForTests({ persist: false });
+      await restartGateway();
+      await closeOpenClawStateDatabaseAsync();
+      const postRestartDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const parentRow = postRestartDb
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(parentChild.runId) as { payload_json: string } | undefined;
+      expect(parentRow).toBeDefined();
+      const parsedParent = JSON.parse(parentRow!.payload_json) as Record<string, unknown>;
+      parsedParent.execution = {
+        ...(parsedParent.execution as Record<string, unknown>),
+        status: "terminal",
+        endedAt: parentEndedAt,
+      };
+      parsedParent.cleanupHandled = true;
+      parsedParent.cleanupCompletedAt = parentEndedAt + 1;
+      postRestartDb
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(parsedParent), parentChild.runId);
+      postRestartDb.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(grandChild.runId) !== undefined, 5_000);
+      const restoredGrandChild = getSubagentRunByRunId(grandChild.runId)!;
+      // Genuinely unmarked: A1 never committed and A10 never ran.
+      expect(restoredGrandChild.continuationElectionPending).toBeUndefined();
+      expect(await readCustodyRecordForTest(grandChild.bracketRecordId)).toBeUndefined();
+      expect(
+        await shouldIgnorePostCompletionAnnounceForSession(
+          parentChild.childSessionKey,
+          parentChild.childAgentId,
+        ),
+      ).toBe(true);
+
+      subagentRuns.bindCompletionAuthority(restoredGrandChild, {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: <T>(fn: () => T) => fn(),
+        runWithRequester: <T>(fn: () => T) => fn(),
+        release: () => {},
+      } as never);
+      resumeSubagentRun(grandChild.runId);
+      await waitFor(
+        async () =>
+          (await readCustodyRecordForTest(grandChild.bracketRecordId))?.status === "failed",
+        10_000,
+      );
+      await settle(200);
+
+      expect(coordinatorTracker.callsByRunId.get(grandChild.runId)).toBe(callsAfterAttempt1 + 1);
+      expect(await readCustodyRecordForTest(grandChild.bracketRecordId)).toMatchObject({
+        status: "failed",
+      });
+      expect(await receiptRows(grandChild)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+    },
+  );
+
+  it(
+    "recovers cleanly without duplicate election or dispatch when an outcome-unknown A1 write actually committed before death and restart",
+    { timeout: 35_000 },
+    async () => {
+      const run = await spawnRun();
+      const task = "QR-UNKNOWN-COMMITTED-A1";
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(run, task);
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+      custodyFault.recordId = run.bracketRecordId;
+      custodyFault.at = "before";
+      markerCommitFault.runId = run.runId;
+      markerCommitFault.mode = "outcome-unknown-after";
+      custodyFault.onTrigger = () => {
+        markerCommitFault.armed = true;
+      };
+
+      endRun(run, runEndedAt, findings);
+      await waitFor(() => custodyFault.at === undefined, 10_000);
+      await waitFor(() => markerCommitFault.armed === false, 10_000);
+      await settle(200);
+      const callsAfterAttempt1 = coordinatorTracker.callsByRunId.get(run.runId) ?? 0;
+
+      // Restart after outcome-unknown A1 that actually committed (A10 bypassed).
+      await resetSubagentRegistryForTests({ persist: false });
+      await restartGateway();
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
+      const restored = getSubagentRunByRunId(run.runId)!;
+      expect(restored.continuationElectionPending).toBe(true);
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeUndefined();
+
+      subagentRuns.bindCompletionAuthority(restored, {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: <T>(fn: () => T) => fn(),
+        runWithRequester: <T>(fn: () => T) => fn(),
+        release: () => {},
+      } as never);
+      resumeSubagentRun(run.runId);
+      await waitFor(
+        async () => (await readCustodyRecordForTest(run.bracketRecordId))?.status === "failed",
+        10_000,
+      );
+      await settle(200);
+
+      expect(coordinatorTracker.callsByRunId.get(run.runId)).toBe(callsAfterAttempt1 + 1);
       expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBeUndefined();
       expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
         status: "failed",

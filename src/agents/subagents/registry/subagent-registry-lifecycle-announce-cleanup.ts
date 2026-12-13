@@ -45,6 +45,7 @@ import {
 import {
   finalizeSubagentCleanup,
   hasUnresolvedContinuationElection,
+  needsContinuationElectionCheck,
 } from "./subagent-registry-lifecycle-finalize-cleanup.js";
 import { buildSafeLifecycleErrorMeta } from "./subagent-registry-lifecycle-log.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
@@ -212,7 +213,7 @@ export const startSubagentAnnounceCleanupFlow = (
       skipAnnounce: true,
       ...options,
     });
-  if (!checkDescendants && alreadyDelivered() && !hasUnresolvedContinuationElection(entry)) {
+  if (!checkDescendants && alreadyDelivered() && !needsContinuationElectionCheck(entry)) {
     runCleanup(() => finalizeDelivered());
     return true;
   }
@@ -247,7 +248,7 @@ export const startSubagentAnnounceCleanupFlow = (
   };
   if (
     (entry.expectsCompletionMessage === false || skipRequesterDelivery) &&
-    !hasUnresolvedContinuationElection(entry)
+    !needsContinuationElectionCheck(entry)
   ) {
     runCleanup(async () => {
       // This driver is detached. Yield once so synchronous successor
@@ -275,7 +276,7 @@ export const startSubagentAnnounceCleanupFlow = (
         }
         return;
       }
-      if (checkDescendants && alreadyDelivered() && !hasUnresolvedContinuationElection(entry)) {
+      if (checkDescendants && alreadyDelivered() && !needsContinuationElectionCheck(entry)) {
         await finalizeDelivered();
         return;
       }

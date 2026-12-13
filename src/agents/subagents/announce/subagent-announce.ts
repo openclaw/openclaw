@@ -1,3 +1,4 @@
+import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import { isSilentReplyText } from "../../../auto-reply/tokens.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -225,7 +226,10 @@ async function runSubagentAnnounceFlowBound(
               targetRequesterAgentId,
             ))
           ) {
-            if (params.hasPendingContinuationElection) {
+            const replyHasDelegateBracket =
+              typeof reply === "string" &&
+              stripContinuationSignal(reply).signal?.kind === "delegate";
+            if (params.hasPendingContinuationElection || replyHasDelegateBracket) {
               suppressPostCompletionAnnounce = true;
             } else {
               return "delivered";
