@@ -2,10 +2,11 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { isSubagentSessionKey, normalizeOptionalAgentId } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import {
+  ACTIVE_WINDOW_LOOKAHEAD_MS,
   canCronScheduleReachActiveHours,
+  firstActiveIntervalRunAtMs,
   firstCronActiveTimeInRange,
   isCronWithinActiveHours,
-  firstActiveIntervalRunAtMs,
 } from "../active-hours.js";
 import { isCronJobActive, noteActiveCronJobDeferredNotice } from "../active-jobs.js";
 import { CronAgentSelectionRequiredError } from "../agent-id.js";
@@ -34,8 +35,6 @@ import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import { isCronRunPreservingCadence } from "./run-queue-wake.js";
 import type { CronServiceState } from "./state.js";
 import { preparesCronSessionEvents } from "./timer-session-route.js";
-
-const ACTIVE_WINDOW_LOOKAHEAD_MS = 48 * 3_600_000;
 
 function isRunningOnceReceiver(job: CronJob): boolean {
   return (

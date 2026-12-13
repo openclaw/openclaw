@@ -6,6 +6,7 @@ import { resolveCronTimezone } from "./expression.js";
 import type { CronActiveHours } from "./types-shared.js";
 import type { CronSchedule } from "./types.js";
 
+export const ACTIVE_WINDOW_LOOKAHEAD_MS = 48 * 3_600_000;
 export const OUTSIDE_CRON_ACTIVE_HOURS = "Outside this automation's active hours";
 
 export function assertCronActiveHours(active: CronActiveHours): void {
@@ -76,9 +77,12 @@ export function firstActiveIntervalRunAtMs(
   userTimezone?: string,
 ) {
   const step = Math.floor(everyMs);
-  const slots = 86_400_000 / intervalPhaseStepMs(step);
+  const slots = Math.max(
+    86_400_000 / intervalPhaseStepMs(step),
+    Math.floor(ACTIVE_WINDOW_LOOKAHEAD_MS / step) + 1,
+  );
   const formatter = activeHoursFormatter(active, userTimezone);
-  const minuteBudget = 2 * 24 * 60;
+  const minuteBudget = ACTIVE_WINDOW_LOOKAHEAD_MS / 60_000;
   let slot = 0;
   for (let i = 0; i < minuteBudget && slot < slots; i++) {
     const at = asDateTimestampMs(firstRunMs + slot * step);

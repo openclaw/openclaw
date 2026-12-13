@@ -314,22 +314,31 @@ describe("wake (cron timer)", () => {
     expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe("fallback");
   });
 
-  it("accepts a later cron slot after a missed daylight-saving opening", async () => {
-    const runningAtMs = Date.parse("2027-03-13T07:45:00Z");
-    const job = receiverJob({
-      id: "paced-dst",
-      schedule: { kind: "cron", expr: "45 6,7 * * *", tz: "UTC", staggerMs: 0 },
-      activeHours: { start: "02:30", end: "03:15", timezone: "America/New_York" },
-      pacing: { max: "48h" },
-      state: { runningAtMs, nextRunAtMs: runningAtMs },
-    });
-    const { state, deferSessionEvent } = createState([job]);
-    state.deps.nowMs = () => runningAtMs + 60_000;
-    expect(
-      await wake(state, { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" }),
-    ).toEqual({ ok: true });
-    expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(job.id);
-  });
+  it.each(["cron", "every"] as const)(
+    "accepts a later %s slot after a missed daylight-saving opening",
+    async (kind) => {
+      const runningAtMs = Date.parse("2027-03-13T07:45:00Z");
+      const job = receiverJob({
+        id: "paced-dst",
+        schedule:
+          kind === "cron"
+            ? { kind, expr: "45 6,7 * * *", tz: "UTC", staggerMs: 0 }
+            : { kind, everyMs: 12 * 3_600_000, anchorMs: runningAtMs },
+        activeHours:
+          kind === "cron"
+            ? { start: "02:30", end: "03:15", timezone: "America/New_York" }
+            : { start: "15:00", end: "03:00", timezone: "America/New_York" },
+        pacing: { max: "48h" },
+        state: { runningAtMs, nextRunAtMs: runningAtMs },
+      });
+      const { state, deferSessionEvent } = createState([job]);
+      state.deps.nowMs = () => runningAtMs + 60_000;
+      expect(
+        await wake(state, { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" }),
+      ).toEqual({ ok: true });
+      expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(job.id);
+    },
+  );
 
   it.each([false, true])(
     "only promotes an in-window reminder (one-shot waiting: %s)",
