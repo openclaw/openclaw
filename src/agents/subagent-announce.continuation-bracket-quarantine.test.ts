@@ -3228,6 +3228,200 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       setRuntimeConfigSnapshot(makeConfig({ continuationEnabled: true }));
       expect(transientPlainOutcome).toBe("delivered");
       expect(transientPlainResolved).toBe(1);
+
+      // Mirror append for the same run MUST NOT clear a pending bracket election:
+      // message-tool-source-reply returns no continuationParts, so pending must stay unresolved.
+      const mirrorRun = await spawnRun();
+      const mirrorEndedAt = await markRunEnd();
+      await writeRealRunTranscript(mirrorRun, mirrorEndedAt, [
+        "Done. [[CONTINUE_DELEGATE: QR-MIRROR-MUST-NOT-CLEAR]]",
+      ]);
+      const mirrorStorePath = resolveSessionStorePathCore(undefined, {
+        agentId: mirrorRun.childAgentId,
+      });
+      const mirrorSessionId = (await loadSessionEntryByKey(mirrorRun.childSessionKey))!.sessionId;
+      const mirrorManager = await SessionManager.openAsync({
+        agentId: mirrorRun.childAgentId,
+        sessionKey: mirrorRun.childSessionKey,
+        sessionId: mirrorSessionId,
+        storePath: mirrorStorePath,
+      });
+      await mirrorManager.appendMessageAsync({
+        ...makeAgentAssistantMessage({
+          content: [{ type: "text", text: "Plain mirror text" }],
+          stopReason: "stop",
+          timestamp: mirrorEndedAt + 1,
+        }),
+        openclawDeliveryMirror: {
+          kind: "message-tool-source-reply",
+          final: true,
+          sourceTurnId: "turn-1",
+        },
+        __openclaw: { runId: mirrorRun.runId, runTerminal: true },
+      } as never);
+      const mirrorEntry = getSubagentRunByRunId(mirrorRun.runId)!;
+      subagentRuns.set(mirrorRun.runId, {
+        ...mirrorEntry,
+        continuationElectionPending: true,
+        execution: {
+          ...mirrorEntry.execution,
+          status: "terminal",
+          endedAt: mirrorEndedAt,
+          outcome: { status: "ok" },
+        },
+        completion: {
+          required: true,
+          resultText: "Done.",
+          terminalReply: { disposition: "visible", text: "Done." },
+        },
+      });
+      let mirrorResolved = 0;
+      let mirrorUnresolved = 0;
+      const mirrorOutcome = await runSubagentAnnounceFlow({
+        childSessionKey: mirrorRun.childSessionKey,
+        childAgentId: mirrorRun.childAgentId,
+        childRunId: mirrorRun.runId,
+        requesterSessionKey: rootRequester.sessionKey,
+        requesterAgentId: rootRequester.agentId,
+        requesterDisplayKey: "root",
+        task: mirrorRun.task,
+        timeoutMs: 30_000,
+        cleanup: "keep",
+        endedAt: mirrorEndedAt,
+        outcome: { status: "ok" },
+        hasPendingContinuationElection: true,
+        suppressRequesterPost: true,
+        terminalReply: { disposition: "visible", text: "Done." },
+        onContinuationElectionResolved: () => {
+          mirrorResolved += 1;
+        },
+        onContinuationElectionUnresolved: () => {
+          mirrorUnresolved += 1;
+        },
+      });
+      expect(mirrorOutcome).toBe("election_unresolved");
+      expect(mirrorResolved).toBe(0);
+      expect(mirrorUnresolved).toBe(1);
+
+      // Pending pre-wake retry with readable plain raw parts clears pending and wakes once.
+      const preWakePlainParent = await spawnRun();
+      const preWakePlainChild = await spawnRun({
+        requester: {
+          sessionKey: preWakePlainParent.childSessionKey,
+          agentId: preWakePlainParent.childAgentId,
+          queueKey: preWakePlainParent.childSessionKey,
+        },
+      });
+      const preWakePlainEndedAt = await markRunEnd();
+      await endRun(preWakePlainChild, preWakePlainEndedAt - 1, "child finished");
+      await waitFor(
+        () => getSubagentRunByRunId(preWakePlainChild.runId)?.cleanupHandled === true,
+        10_000,
+      );
+      await settle(200);
+      await writeRealRunTranscript(preWakePlainParent, preWakePlainEndedAt, ["Plain raw reply."]);
+      const preWakePlainEntry = getSubagentRunByRunId(preWakePlainParent.runId)!;
+      subagentRuns.set(preWakePlainParent.runId, {
+        ...preWakePlainEntry,
+        wakeOnDescendantSettle: true,
+        continuationElectionPending: true,
+        execution: {
+          ...preWakePlainEntry.execution,
+          status: "terminal",
+          endedAt: preWakePlainEndedAt,
+          outcome: { status: "ok" },
+        },
+        completion: {
+          required: true,
+          resultText: "Plain raw reply.",
+          terminalReply: { disposition: "visible", text: "Plain raw reply." },
+        },
+      });
+      let preWakePlainResolved = 0;
+      const preWakePlainOutcome = await runSubagentAnnounceFlow({
+        childSessionKey: preWakePlainParent.childSessionKey,
+        childAgentId: preWakePlainParent.childAgentId,
+        childRunId: preWakePlainParent.runId,
+        requesterSessionKey: rootRequester.sessionKey,
+        requesterAgentId: rootRequester.agentId,
+        requesterDisplayKey: "root",
+        task: preWakePlainParent.task,
+        timeoutMs: 30_000,
+        cleanup: "keep",
+        endedAt: preWakePlainEndedAt,
+        outcome: { status: "ok" },
+        hasPendingContinuationElection: true,
+        wakeOnDescendantSettle: true,
+        terminalReply: { disposition: "visible", text: "Plain raw reply." },
+        onContinuationElectionResolved: () => {
+          preWakePlainResolved += 1;
+        },
+      });
+      expect(preWakePlainOutcome).toBe("delivered");
+      expect(preWakePlainResolved).toBe(1);
+      expect(descendantWakeStub.wokeCallsByRunId.get(preWakePlainParent.runId)).toBe(1);
+
+      // Enabled, unmarked raw delegate rejected by cost cap on suppressed delivery must retain
+      // custody ("election_unresolved") rather than finishing "delivered" without a durable decision.
+      const costCapRun = await spawnRun();
+      const costCapEndedAt = await markRunEnd();
+      await writeRealRunTranscript(costCapRun, costCapEndedAt, [
+        "Done. [[CONTINUE_DELEGATE: QR-COST-CAP-SUPPRESSED]]",
+      ]);
+      const rootStorePath = resolveSessionStorePathCore(undefined, {
+        agentId: rootRequester.agentId,
+      });
+      const existingRoot = await loadSessionEntryByKey(rootRequester.sessionKey);
+      await upsertSessionEntryCore(
+        {
+          agentId: rootRequester.agentId,
+          sessionKey: rootRequester.sessionKey,
+          storePath: rootStorePath,
+        },
+        {
+          ...(existingRoot ?? { sessionId: "root-session" }),
+          continuationChainTokens: 999_999,
+          updatedAt: costCapEndedAt,
+        },
+      );
+      const costCapEntry = getSubagentRunByRunId(costCapRun.runId)!;
+      subagentRuns.set(costCapRun.runId, {
+        ...costCapEntry,
+        continuationElectionPending: undefined,
+        continuationBracketPresence: undefined,
+        execution: {
+          ...costCapEntry.execution,
+          status: "terminal",
+          endedAt: costCapEndedAt,
+          outcome: { status: "ok" },
+        },
+        completion: {
+          required: true,
+          resultText: "Done.",
+          terminalReply: { disposition: "visible", text: "Done." },
+        },
+      });
+      let costCapUnresolved = 0;
+      const costCapOutcome = await runSubagentAnnounceFlow({
+        childSessionKey: costCapRun.childSessionKey,
+        childAgentId: costCapRun.childAgentId,
+        childRunId: costCapRun.runId,
+        requesterSessionKey: rootRequester.sessionKey,
+        requesterAgentId: rootRequester.agentId,
+        requesterDisplayKey: "root",
+        task: costCapRun.task,
+        timeoutMs: 30_000,
+        cleanup: "keep",
+        endedAt: costCapEndedAt,
+        outcome: { status: "ok" },
+        suppressRequesterPost: true,
+        terminalReply: { disposition: "visible", text: "Done." },
+        onContinuationElectionUnresolved: () => {
+          costCapUnresolved += 1;
+        },
+      });
+      expect(costCapOutcome).toBe("election_unresolved");
+      expect(costCapUnresolved).toBe(1);
     },
   );
 
