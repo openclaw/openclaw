@@ -10,7 +10,6 @@ import {
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
-import { readToolTurnHandoff } from "../../agent-tools.abort.js";
 import { FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE } from "../../bootstrap-files.js";
 import { hasAnyNonEmptyString } from "../../delivery-evidence-values.js";
 import { countActiveToolExecutions } from "../../embedded-agent-subscribe.handlers.tools.start.js";
@@ -34,7 +33,7 @@ import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { readAttemptNestedToolActivity } from "./attempt-nested-tool-activity.js";
 import { buildAfterTurnRuntimeContextFromUsage } from "./attempt-prompt-helpers.js";
-import { SESSIONS_YIELD_ABORT_REASON } from "./attempt-sessions-yield.js";
+import { isAcceptedTurnHandoff } from "./attempt-sessions-yield.js";
 import type { settleEmbeddedAttemptStream } from "./attempt-stream-settle.js";
 import { hasAsyncActivity } from "./attempt-terminal-evidence.js";
 import { captureAgentTerminalSnapshot } from "./attempt-terminal-snapshot.js";
@@ -453,12 +452,7 @@ function recordAttemptAbort(
 ): void {
   state.terminal = mergeAgentRunAttemptTerminal(state.terminal, {
     kind: "aborted",
-    source:
-      !isTimeout &&
-      (signal.reason === SESSIONS_YIELD_ABORT_REASON ||
-        readToolTurnHandoff(signal.reason) !== undefined)
-        ? "yield_cleanup"
-        : "runtime",
+    source: !isTimeout && isAcceptedTurnHandoff(signal.reason) ? "yield_cleanup" : "runtime",
   });
   if (isTimeout) {
     state.terminal = mergeAgentRunAttemptTerminal(state.terminal, {

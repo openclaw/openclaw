@@ -169,9 +169,13 @@ extension OpenClawChatViewModel {
 
     /// The models of the chats in the chat list, most recently active first, merged with this device's picks.
     public var modelPickerRecentIDs: [String] {
-        ChatModelPickerStore.recentModelIDs(
-            chats: self.sessions.filter { $0.archived != true }.map {
-                (self.sessionModelChoice(for: $0)?.selectionID, $0.lastActivityAt ?? $0.updatedAt ?? 0)
+        let sessions = self.modelChoices.isEmpty ? [] : self.sessions
+        let choicesByID = sessions.count > 1 ? ChatModelPickerStore.choicesByID(self.modelChoices) : nil
+        return ChatModelPickerStore.recentModelIDs(
+            chats: sessions.compactMap { session in
+                guard session.archived != true else { return nil }
+                let choice = self.sessionModelChoice(for: session, choicesByID: choicesByID)
+                return (choice?.selectionID, session.lastActivityAt ?? session.updatedAt ?? 0)
             },
             picks: self.modelPickerRecents)
     }

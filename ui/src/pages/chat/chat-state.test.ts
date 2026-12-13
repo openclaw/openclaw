@@ -2382,6 +2382,18 @@ describe("refreshChatMetadata", () => {
 });
 
 describe("refreshChatModelAuthStatus", () => {
+  function createAuthState(
+    sessionKey: string,
+    modelAuthStatusResult: ChatPageHost["modelAuthStatusResult"] = null,
+  ) {
+    return createSessionEventState({
+      sessionKey,
+      assistantAgentId: "main",
+      modelAuthStatusRequestVersion: 0,
+      modelAuthStatusResult,
+    });
+  }
+
   it.each([
     undefined,
     {
@@ -2392,16 +2404,8 @@ describe("refreshChatModelAuthStatus", () => {
     "scopes auth status to the fixed session agent and records unavailable health: %j",
     async (unavailable) => {
       const result = { ts: 1, providers: [], ...(unavailable ? { unavailable } : {}) };
-      const request = vi.fn(async () => result);
-      const state = {
-        client: { request },
-        connected: true,
-        connectionEpoch: 1,
-        sessionKey: "agent:work:dashboard:current",
-        assistantAgentId: "main",
-        modelAuthStatusRequestVersion: 0,
-        modelAuthStatusResult: null,
-      } as unknown as ChatPageHost;
+      const { request, state } = createAuthState("agent:work:dashboard:current");
+      request.mockResolvedValue(result);
 
       await refreshChatModelAuthStatus(state);
       applySelectedChatAgent(state, "research");
@@ -2419,35 +2423,19 @@ describe("refreshChatModelAuthStatus", () => {
     async (outcome) => {
       const mainResponse = createDeferred<{ ts: number; providers: never[] }>();
       const workResponse = createDeferred<{ ts: number; providers: never[] }>();
-      const request = vi.fn((method: string, params?: { agentId?: string }) => {
+      const staleMainStatus = { ts: 1, providers: [] };
+      const workStatus = { ts: 2, providers: [] };
+      const { request, state } = createAuthState("global", staleMainStatus);
+      state.assistantIdentityRequestVersion = 0;
+      state.loadAssistantIdentity = async () => undefined;
+      state.chatModelSwitchPromises = {};
+      const refreshSessions = state.sessions.refresh;
+      request.mockImplementation((method: string, params?: { agentId?: string }) => {
         if (method === "chat.metadata" || method === "models.list") {
           return Promise.resolve({ commands: [], models: [] });
         }
         return (params?.agentId === "work" ? workResponse : mainResponse).promise;
       });
-      const staleMainStatus = { ts: 1, providers: [] };
-      const workStatus = { ts: 2, providers: [] };
-      const refreshSessions = vi.fn().mockResolvedValue(undefined);
-      const state = {
-        client: { request },
-        connected: true,
-        connectionEpoch: 1,
-        sessionKey: "global",
-        assistantAgentId: "main",
-        assistantIdentityRequestVersion: 0,
-        modelAuthStatusRequestVersion: 0,
-        modelAuthStatusResult: staleMainStatus,
-        loadAssistantIdentity: vi.fn(async () => undefined),
-        chatModelSwitchPromises: {},
-        chatModelCatalog: [],
-        chatModelCatalogError: null,
-        chatModelsLoading: false,
-        sessions: {
-          state: { modelOverrides: {} },
-          retireModelOverride: vi.fn(),
-          refresh: refreshSessions,
-        },
-      } as unknown as ChatPageHost;
 
       const mainRefresh = refreshChatModelAuthStatus(state);
       applySelectedChatAgent(state, "work");
@@ -2484,15 +2472,9 @@ describe("refreshChatModelAuthStatus", () => {
         resolve: resolveStatus,
         reject: rejectStatus,
       } = createDeferred<{ ts: number; providers: never[] }>();
-      const request = vi.fn(() => response);
       const currentStatus = { ts: 2, providers: [] };
-      const state = {
-        client: { request },
-        connected: true,
-        connectionEpoch: 1,
-        modelAuthStatusRequestVersion: 0,
-        modelAuthStatusResult: currentStatus,
-      } as unknown as ChatPageHost;
+      const { request, state } = createAuthState("agent:main:main", currentStatus);
+      request.mockReturnValue(response);
 
       const refresh = refreshChatModelAuthStatus(state);
       state.connected = false;

@@ -19,7 +19,7 @@ function useSplitMode(page: { configObject: Record<string, unknown> }) {
   page.configObject = { ...page.configObject, talk: { realtime: { mode: "stt-tts" } } };
 }
 
-it("reports the chosen speech-to-text provider as not ready and links to Models", async () => {
+function mountTalkWithTranscriptionFallback() {
   const navigate = vi.fn();
   const { page } = createTalkMutationHarness({
     navigate,
@@ -53,6 +53,11 @@ it("reports the chosen speech-to-text provider as not ready and links to Models"
       },
     },
   };
+  return { page, navigate };
+}
+
+it("reports the chosen speech-to-text provider as not ready and links to Models", async () => {
+  const { page, navigate } = mountTalkWithTranscriptionFallback();
   await waitForSolid(() =>
     expect(page.textContent).toContain(
       t("talkPage.transcription.providerNotReadyDescription", { provider: "OpenRouter" }),
@@ -66,38 +71,7 @@ it("reports the chosen speech-to-text provider as not ready and links to Models"
 });
 
 it("names the provider Talk falls back to when the preferred model is not ready", async () => {
-  const { page } = createTalkMutationHarness({
-    navigate: vi.fn(),
-    catalogRequest: (_index, catalog) => ({
-      ...catalog,
-      transcription: {
-        source: "media-understanding",
-        ready: true,
-        activeProvider: "openai",
-        providers: [
-          { id: "openai", label: "OpenAI", configured: true },
-          { id: "openrouter", label: "OpenRouter", configured: false },
-        ],
-      },
-    }),
-  });
-  page.configObject = {
-    ...page.configObject,
-    talk: { ...(page.configObject.talk as object), realtime: { mode: "stt-tts" } },
-    tools: {
-      media: {
-        models: [
-          { provider: "openai", model: "gpt-4o-transcribe", capabilities: ["audio"] },
-          {
-            provider: "openrouter",
-            model: "openai/whisper-large-v3-turbo",
-            capabilities: ["audio"],
-          },
-        ],
-        audio: { preferredModel: "openrouter/openai/whisper-large-v3-turbo" },
-      },
-    },
-  };
+  const { page } = mountTalkWithTranscriptionFallback();
   const statusRow = () =>
     [...page.querySelectorAll<HTMLElement>("section.settings-section")]
       .find(
