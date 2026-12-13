@@ -14,6 +14,7 @@ import {
   TelegramBotApiFileTooLargeError,
 } from "../bot-handlers.media.js";
 import {
+  isTelegramDownloadConnectionReset,
   resolveTelegramApiBase,
   shouldRetryTelegramTransportFallback,
   type TelegramTransport,
@@ -150,6 +151,12 @@ async function resolveTelegramFileWithRetry(
 
 const TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
 const TELEGRAM_DOWNLOAD_RESPONSE_HEADER_TIMEOUT_MS = 120_000;
+const TELEGRAM_DOWNLOAD_RESET_RETRY = {
+  attempts: 3,
+  minDelayMs: 500,
+  maxDelayMs: 2_000,
+  jitter: 0.2,
+} as const;
 
 function resolveTrustedLocalTelegramRoot(
   filePath: string,
@@ -318,6 +325,7 @@ export async function resolveMedia(params: {
     }
     const apiBase = resolveTelegramApiBase(downloadOptions.apiRoot);
     const url = `${apiBase}/file/bot${downloadOptions.token}/${filePath}`;
+    let resetOnly = true;
     return await saveRemoteMedia({
       url,
       fetchImpl,
@@ -326,9 +334,17 @@ export async function resolveMedia(params: {
         transport?.dispatcherAttempts?.some(
           (attempt) => attempt.dispatcherPolicy?.mode === "explicit-proxy",
         ) ?? false,
-      shouldRetryFetchError: shouldRetryTelegramTransportFallback,
-      // The update spool and best-effort album/reply callers own failure handling.
-      // Nested retries would multiply this header deadline before those owners act.
+      // Retry only reset-only downloads; leave timeout handling to the update spool and callers.
+      shouldRetryFetchError: (err) => {
+        resetOnly &&= isTelegramDownloadConnectionReset(err);
+        return shouldRetryTelegramTransportFallback(err);
+      },
+      retry: {
+        ...TELEGRAM_DOWNLOAD_RESET_RETRY,
+        label: "telegram:media-download",
+        shouldRetry: (err) =>
+          resetOnly && !signal.aborted && isTelegramDownloadConnectionReset(err),
+      },
       requestInit: { signal },
       filePathHint: filePath,
       maxBytes: downloadOptions.maxBytes,
