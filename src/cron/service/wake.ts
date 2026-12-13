@@ -5,12 +5,11 @@ import {
   canCronScheduleReachActiveHours,
   firstCronActiveTimeInRange,
   isCronWithinActiveHours,
-  lastRunInIntervalCycleMs,
+  firstActiveIntervalRunAtMs,
 } from "../active-hours.js";
 import { isCronJobActive, noteActiveCronJobDeferredNotice } from "../active-jobs.js";
 import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import { computeNextRunAtMs } from "../schedule.js";
 import type { CronServiceContract } from "../service-contract.js";
 import { resolveCronStaggerMs } from "../stagger.js";
 import type { CronJob } from "../types.js";
@@ -122,29 +121,26 @@ export function resolveDeferredReceiver(
     activeHours.start !== activeHours.end
   ) {
     if (reachable === "unknown") {
-      const opening = firstCronActiveTimeInRange(
-        activeHours,
-        runAt,
-        runAt + ACTIVE_WINDOW_LOOKAHEAD_MS,
-        userTimezone,
-      );
-      if (opening !== undefined) {
-        const later =
-          schedule.kind === "every"
-            ? computeNextRunAtMs({ ...schedule, anchorMs: runAt }, opening - 1)
-            : computeJobNextRunAtMs(job, opening - 1);
+      if (schedule.kind === "every") {
+        const first = firstActiveIntervalRunAtMs(
+          activeHours,
+          runAt,
+          schedule.everyMs,
+          userTimezone,
+        );
+        if (first !== undefined) {
+          return { ...occurrence, runAtMs: first };
+        }
+      } else {
+        const opening = firstCronActiveTimeInRange(
+          activeHours,
+          runAt,
+          runAt + ACTIVE_WINDOW_LOOKAHEAD_MS,
+          userTimezone,
+        );
+        const later = opening === undefined ? undefined : computeJobNextRunAtMs(job, opening - 1);
         if (later !== undefined && isCronWithinActiveHours(activeHours, later, userTimezone)) {
           return { ...occurrence, runAtMs: later };
-        }
-      }
-      if (schedule.kind === "every") {
-        const repeat = lastRunInIntervalCycleMs(runAt, schedule.everyMs);
-        if (
-          repeat !== undefined &&
-          repeat > runAt &&
-          isCronWithinActiveHours(activeHours, repeat, userTimezone)
-        ) {
-          return { ...occurrence, runAtMs: repeat };
         }
       }
     }

@@ -251,21 +251,38 @@ describe("wake (cron timer)", () => {
     expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(earlier.id);
   });
 
-  it("keeps a paced interval whose local clock phase repeats after missed openings", async () => {
-    const runningAtMs = Date.parse("2030-01-07T09:00:00+05:30");
-    const job = receiverJob({
-      schedule: { kind: "every", everyMs: 18 * 3_600_000, anchorMs: runningAtMs },
-      activeHours: { start: "09:00", end: "10:00", timezone: "Asia/Kolkata" },
-      pacing: { max: "24h" },
-      state: { nextRunAtMs: runningAtMs, runningAtMs },
-    });
-    const { state, deferSessionEvent } = createState([job]);
-    state.deps.nowMs = () => runningAtMs + 60_000;
-    expect(
-      await wake(state, { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" }),
-    ).toEqual({ ok: true });
-    expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(job.id);
-  });
+  it.each([
+    ["10:00", "other"],
+    ["16:00", "interval"],
+  ] as const)(
+    "ranks the first eligible local interval slot after missed openings (end %s)",
+    async (end, expected) => {
+      const runningAtMs = Date.parse("2030-01-07T09:00:00+05:30");
+      const job = receiverJob({
+        id: "interval",
+        schedule: { kind: "every", everyMs: 18 * 3_600_000, anchorMs: runningAtMs },
+        activeHours: { start: "09:00", end, timezone: "Asia/Kolkata" },
+        pacing: { max: "24h" },
+        state: { nextRunAtMs: runningAtMs, runningAtMs },
+      });
+      const { state, deferSessionEvent } = createState([job]);
+      state.deps.nowMs = () => runningAtMs + 60_000;
+      expect(
+        await wake(state, { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" }),
+      ).toEqual({ ok: true });
+      expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(job.id);
+      const otherAt = Date.parse("2030-01-09T18:00:00+05:30");
+      state.store!.jobs.push(
+        receiverJob({
+          id: "other",
+          schedule: { kind: "at", at: new Date(otherAt).toISOString() },
+          state: { nextRunAtMs: otherAt },
+        }),
+      );
+      await wake(state, { mode: "next-heartbeat", hookAction: "wake", text: "second notice" });
+      expect(deferSessionEvent.mock.calls[1]?.[1].id).toBe(expected);
+    },
+  );
 
   it("does not rely on an unconfirmed staggered check outside UTC", async () => {
     const timezone = "America/New_York";

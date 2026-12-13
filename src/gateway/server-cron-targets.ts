@@ -26,6 +26,7 @@ import {
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { noteActiveCronJobDeferredNotice } from "../cron/active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { ScheduledRequesterRef } from "../cron/execution-context.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
@@ -480,6 +481,17 @@ export function createGatewayCronTargetResolver(
                       },
                     }
                   : undefined,
+              onOverflow: (runAtMs) =>
+                turns.enqueue(key, async () => {
+                  const savedNotice = await store.lookup(id);
+                  if (!savedNotice || savedNotice.notBeforeRunAtMs > runAtMs) {
+                    return;
+                  }
+                  const notBeforeRunAtMs = runAtMs + 1;
+                  await store.register(id, { ...savedNotice, notBeforeRunAtMs });
+                  noteActiveCronJobDeferredNotice(job.id, notBeforeRunAtMs);
+                  withdrawAutomationSystemEvents("durableKey", id);
+                }),
               onSettled: (started) => {
                 if (!started) {
                   return;

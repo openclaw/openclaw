@@ -5,6 +5,7 @@ import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compa
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { clearCronJobActive, markCronJobActive } from "../cron/active-jobs.js";
+import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import {
   cronTestDeps,
   cronTestInput,
@@ -274,27 +275,33 @@ it.each(["force", "duplicate", "no follow-up", "paced follow-up"] as const)(
   },
 );
 
-it("restores accepted notices in order across turns when their pickup times converge", async () => {
-  const job = cronTestJob({ ...receiver, id: "paced-reminder" });
-  const tomorrow = Date.parse("2030-01-03T09:00:00Z");
-  const provisional = Date.parse("2030-01-02T09:05:30.001Z");
-  const first = "a".repeat(1200);
-  const second = "b".repeat(1200);
-  await gateway().deferSessionEvent(first, job, undefined, () => {}, tomorrow);
-  resetSystemEventsForTest();
-  const adapter = gateway();
-  await adapter.deferSessionEvent(second, job, undefined, () => {}, provisional);
-  await adapter.rescheduleDeferredSessionEvents(job.id, provisional, tomorrow);
-  resetSystemEventsForTest();
-  await expect(
-    gateway().deferSessionEvent("more", job, undefined, () => {}, tomorrow),
-  ).rejects.toThrow("prompt limit");
-  resetSystemEventsForTest();
-  expect(await occurrenceNotices(job, tomorrow)).toEqual([first]);
-  resetSystemEventsForTest();
-  expect(await occurrenceNotices(job, tomorrow + 86_400_000)).toEqual([second]);
-  expect(await occurrenceNotices(job, tomorrow + 2 * 86_400_000)).toEqual([]);
-});
+it.each([false, true])(
+  "restores accepted notices in order across turns when their pickup times converge (interrupted: %s)",
+  async (interrupted) => {
+    const job = cronTestJob({ ...receiver, id: "paced-reminder" });
+    const tomorrow = Date.parse("2030-01-03T09:00:00Z");
+    const provisional = Date.parse("2030-01-02T09:05:30.001Z");
+    const first = "a".repeat(1200);
+    const second = "b".repeat(1200);
+    await gateway().deferSessionEvent(first, job, undefined, () => {}, tomorrow);
+    resetSystemEventsForTest();
+    const adapter = gateway();
+    await adapter.deferSessionEvent(second, job, undefined, () => {}, provisional);
+    await adapter.rescheduleDeferredSessionEvents(job.id, provisional, tomorrow);
+    resetSystemEventsForTest();
+    await expect(
+      gateway().deferSessionEvent("more", job, undefined, () => {}, tomorrow),
+    ).rejects.toThrow("prompt limit");
+    resetSystemEventsForTest();
+    expect(await occurrenceNotices(job, tomorrow)).toEqual([first]);
+    resetSystemEventsForTest();
+    if (interrupted) {
+      job.state.lastError = STARTUP_INTERRUPTED_ERROR;
+    }
+    expect(await occurrenceNotices(job, tomorrow + 86_400_000)).toEqual([second]);
+    expect(await occurrenceNotices(job, tomorrow + 2 * 86_400_000)).toEqual([]);
+  },
+);
 
 it("delivers a notice queued during an hourly run to its rescheduled one-shot", async () => {
   const adapter = gateway();

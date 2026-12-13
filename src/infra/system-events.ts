@@ -89,6 +89,7 @@ type AutomationNoticeOwner = {
   receiverKey?: string;
   notBeforeRunAtMs?: number;
   durableKey?: string;
+  onOverflow?: (runAtMs: number) => Promise<void>;
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
   prepare?: () => Promise<PreparedAutomationNotice>;
@@ -517,6 +518,7 @@ export async function prepareAutomationSystemEvents(
   runAtMs?: number,
 ) {
   let selected: SystemEvent[] = [];
+  const overflow: AutomationNoticeOwner[] = [];
   let promptChars = 0;
   for (const event of getSessionQueue(sessionKey)?.queue ?? []) {
     const owner = turnOwners.get(event)?.automation;
@@ -529,14 +531,20 @@ export async function prepareAutomationSystemEvents(
       continue;
     }
     const nextChars = promptChars + (selected.length ? 1 : 0) + estimateStringChars(event.text);
-    if (nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
+    if (overflow.length || nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
       if (selected.length === 0) {
         throw new Error(AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR);
       }
-      break;
+      overflow.push(owner);
+      continue;
     }
     selected.push(event);
     promptChars = nextChars;
+  }
+  if (runAtMs !== undefined) {
+    for (const owner of overflow) {
+      await owner.onOverflow?.(runAtMs);
+    }
   }
   const leases: PreparedAutomationNotice[] = [];
   let creationChecks: Array<() => void> | undefined;

@@ -45,6 +45,15 @@ function sameTimeZone(left: string, right: string): boolean {
   return canonical(left) === canonical(right);
 }
 
+function activeHoursFormatter(active: CronActiveHours, userTimezone?: string) {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: activeHoursTimezone(active, userTimezone),
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
 function containsMinute({ start, end }: CronActiveHours, minute: string) {
   return start <= end ? minute >= start && minute < end : minute >= start || minute < end;
 }
@@ -60,9 +69,26 @@ function intervalPhaseStepMs(everyMs: number) {
   return periodMs;
 }
 
-export function lastRunInIntervalCycleMs(firstRunMs: number, everyMs: number) {
-  const slots = 86_400_000 / intervalPhaseStepMs(everyMs);
-  return asDateTimestampMs(firstRunMs + (slots - 1) * Math.floor(everyMs));
+export function firstActiveIntervalRunAtMs(
+  active: CronActiveHours,
+  firstRunMs: number,
+  everyMs: number,
+  userTimezone?: string,
+) {
+  const step = Math.floor(everyMs);
+  const slots = 86_400_000 / intervalPhaseStepMs(step);
+  const formatter = activeHoursFormatter(active, userTimezone);
+  const minuteBudget = 2 * 24 * 60;
+  let slot = 0;
+  for (let i = 0; i < minuteBudget && slot < slots; i++) {
+    const at = asDateTimestampMs(firstRunMs + slot * step);
+    if (at === undefined || containsMinute(active, formatter.format(at))) {
+      return at;
+    }
+    const nextMinute = (Math.floor(at / 60_000) + 1) * 60_000;
+    slot += Math.ceil((nextMinute - at) / step);
+  }
+  return undefined;
 }
 
 export function canCronScheduleReachActiveHours(
@@ -145,13 +171,7 @@ export function firstCronActiveTimeInRange(
   if (active.start === active.end) {
     return undefined;
   }
-  const timeZone = activeHoursTimezone(active, userTimezone);
-  const formatter = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
+  const formatter = activeHoursFormatter(active, userTimezone);
   for (let at = fromMs; at <= throughMs; at = (Math.floor(at / 60_000) + 1) * 60_000) {
     const minute = formatter.format(at);
     if (containsMinute(active, minute)) {
