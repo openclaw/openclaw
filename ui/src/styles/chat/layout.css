@@ -187,7 +187,6 @@ openclaw-pending-session-create {
   transform: rotate(180deg);
 }
 
-
 .chat-error__dismiss,
 .chat-error.app-toast.chat-composer-neighbor-card > .app-toast__dismiss {
   display: inline-flex;
