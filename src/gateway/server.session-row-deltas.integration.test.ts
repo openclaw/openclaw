@@ -689,6 +689,70 @@ test("capable and legacy sockets produce identical session payloads and consumer
     expect(await readRetention()).toEqual({ entries: 0, estimatedBytes: 0 }),
   );
 });
+test("an idle roster receives tool and terminal failures without message bodies", async () => {
+  const key = "agent:main:idle-roster-tool-error";
+  const caps = ["roster-message-bodies-optional"];
+  const { ws: idle } = await harness.openClient({ caps });
+  const { ws: exact } = await harness.openClient({ caps });
+  onTestFinished(async () => {
+    await Promise.all([idle, exact].map(closeSessionRowSocket));
+  });
+  await request(exact, "sessions.create", { key });
+  await request(exact, "sessions.messages.subscribe", { key });
+  await request(idle, "sessions.subscribe", { eventSessionKeys: [] });
+  const frames = collectSessionRowFrames(idle);
+  const target = await sessionTarget(key);
+  const ids: string[] = [];
+  const results = [false, true].map((isError) => {
+    const id = isError ? "failed" : "successful";
+    return transcriptEvent(id, "toolResult", textContent(id), {
+      toolCallId: id,
+      toolName: "read",
+      isError,
+    });
+  });
+  const terminal = {
+    eventId: "terminal",
+    message: {
+      role: "custom",
+      customType: "run-failed-before-reply",
+      content: "Recovery exhausted.",
+      details: { runId: "exhausted-recovery" },
+      timestamp: Date.now(),
+    },
+  };
+  for (const entry of [...results, terminal]) {
+    let seen: Promise<unknown> | undefined;
+    await persistSessionTranscriptTurn(target, {
+      touchSessionEntry: true,
+      messages: [entry],
+      onMessageCommitted: ({ messageId }) => {
+        ids.push(messageId);
+        seen = onceMessage(
+          exact,
+          (frame) => frame.event === "session.message" && frame.payload?.messageId === messageId,
+        );
+        void seen.catch(() => undefined);
+      },
+    });
+    const frame = await expectDefined(seen, "exact receipt");
+    if (entry === terminal) {
+      expect(frame).toMatchObject({
+        payload: { message: { openclawRunError: { runId: terminal.message.details.runId } } },
+      });
+    }
+  }
+  await request(idle, "sessions.subscribe", { eventSessionKeys: [] });
+  const receipts = frames.flatMap(({ event, payload }) =>
+    event === "session.message" && isRecord(payload) && payload.sessionKey === key ? [payload] : [],
+  );
+  expect(ids).toHaveLength(3);
+  expect(receipts.map(({ messageId }) => messageId)).toEqual(ids.slice(1));
+  for (const receipt of receipts) {
+    expect(receipt).not.toHaveProperty("message");
+  }
+});
+
 test("skips off-chat tool receipts on a 60-client roster and delivers every terminal row", async () => {
   const keys = Array.from({ length: 20 }, (_, i) => `agent:main:roster-work-count-${i}`);
   const caps = ["roster-message-bodies-optional"];

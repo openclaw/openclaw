@@ -172,6 +172,7 @@ export function createLifecycleEventBroadcastHandler(params: {
                   prepareSessionProjection: prepareSessionEventProjection(projection, read, {
                     ancestors,
                     reuseEnvelope: true,
+                    turnPlacement: event.reason === "placement" && event.scope === "runtime",
                   }),
                 }
               : {}),

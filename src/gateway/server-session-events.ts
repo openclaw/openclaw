@@ -18,7 +18,10 @@ import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
-import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import {
+  readSessionTranscriptFailureRunId,
+  type InternalSessionTranscriptUpdate,
+} from "../sessions/transcript-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { requiresChannelMentionDisplayRead } from "./chat-display-projection.channel-mentions.js";
 import { isPendingAssistantError } from "./chat-display-projection.core.js";
@@ -637,6 +640,9 @@ async function handleTranscriptUpdateBroadcast(
           : tool?.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE
             ? asOptionalRecord(tool.details)
             : undefined;
+      const failedToolReceipt =
+        receipt?.isError === true ||
+        asPositiveSafeInteger(receipt?.subagentCollectionErrors) !== undefined;
       const broadcastOptions = {
         sessionEventSubscriptionKeys: broadcastKeys,
         prepareSessionProjection:
@@ -646,14 +652,15 @@ async function handleTranscriptUpdateBroadcast(
                 encodeMessage: true,
                 reuseEnvelope: true,
                 omitMessage,
+                failureNotice:
+                  failedToolReceipt || readSessionTranscriptFailureRunId(message) !== undefined,
                 skipRosterFrame:
                   !historyReset &&
                   activeRunState?.active === true &&
                   !sessionRow?.incognito &&
                   receipt !== undefined &&
-                  receipt.isError !== true &&
+                  !failedToolReceipt &&
                   !receipt.subagentCompletions &&
-                  !receipt.subagentCollectionErrors &&
                   receipt.toolName !== "agents_wait" &&
                   receipt.toolName !== "sessions_spawn" &&
                   !parseCronRunScopeSuffix(sessionKey).runId,

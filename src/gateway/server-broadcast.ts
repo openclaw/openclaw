@@ -363,6 +363,24 @@ export function createGatewayBroadcaster(params: {
       : recipientConnIds
         ? params.clients.getByConnectionIds(recipientConnIds)
         : params.clients;
+    const canDeferSourcePayload = () =>
+      (deferSourcePayload ??=
+        !retained &&
+        (event === "session.message" || event === "sessions.changed") &&
+        isPlainEventPayload(payload));
+    const getSessionProjection = () => {
+      if (projectSession === null) {
+        projectSession = params.prepareSessionEventProjection?.(event, payload, {
+          sessionKeys,
+          agentId,
+          singleRecipient: (Array.isArray(recipients) ? recipients.length : recipients.size) === 1,
+          ...(opts?.prepareSessionProjection
+            ? { prepareSessionProjection: opts.prepareSessionProjection }
+            : {}),
+        });
+      }
+      return projectSession;
+    };
     for (const c of recipients) {
       // Closing nodes remain discoverable until their owner drains admitted lifecycle work.
       if (
@@ -457,6 +475,17 @@ export function createGatewayBroadcaster(params: {
       const nextSeq = (state.lastEventSeq ?? 0) + 1;
       const bufferedAmount = delivery.bufferedBytes(state);
       if (bufferedAmount > MAX_BUFFERED_BYTES) {
+        if (c.eventSessionKeys && canDeferSourcePayload()) {
+          try {
+            getFrameFields();
+            const project = getSessionProjection();
+            if (project && !project(c)) {
+              continue;
+            }
+          } catch (err) {
+            return serializationFailed(c, event, err);
+          }
+        }
         if (!reportedSlowPayloadClients.has(c)) {
           reportedSlowPayloadClients.add(c);
           logRejectedLargePayload({
@@ -618,23 +647,9 @@ export function createGatewayBroadcaster(params: {
       try {
         // Headers precede source hooks and reads performed while preparing projection.
         const fields = getFrameFields();
-        deferSourcePayload ??=
-          !retained &&
-          (event === "session.message" || event === "sessions.changed") &&
-          isPlainEventPayload(payload);
-        let payloadFragment: FramePayload =
-          presencePayload || deferSourcePayload ? "" : getDeliveryPayload();
-        if (projectSession === null) {
-          projectSession = params.prepareSessionEventProjection?.(event, payload, {
-            sessionKeys,
-            agentId,
-            singleRecipient:
-              (Array.isArray(recipients) ? recipients.length : recipients.size) === 1,
-            ...(opts?.prepareSessionProjection
-              ? { prepareSessionProjection: opts.prepareSessionProjection }
-              : {}),
-          });
-        }
+        const deferred = canDeferSourcePayload();
+        let payloadFragment: FramePayload = presencePayload || deferred ? "" : getDeliveryPayload();
+        const project = getSessionProjection();
         if (presencePayload) {
           projectPresence ??= createPresenceBroadcast(
             presencePayload,
@@ -649,8 +664,8 @@ export function createGatewayBroadcaster(params: {
             payloadFragment = prepared.fragment;
           }
         }
-        if (projectSession) {
-          const projected = projectSession(c);
+        if (project) {
+          const projected = project(c);
           if (projected === undefined) {
             continue;
           }
@@ -667,7 +682,7 @@ export function createGatewayBroadcaster(params: {
             );
           fragments?.set(fragmentKey, payloadFragment);
           delivered = projected.delivered;
-        } else if (deferSourcePayload) {
+        } else if (deferred) {
           payloadFragment = getDeliveryPayload();
         }
         // A drained write can refresh the recipient; cache only the profile at this send.

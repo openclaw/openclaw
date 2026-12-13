@@ -680,6 +680,7 @@ type SessionEventProjectionContext = {
     agentId?: string,
   ) => readonly [string | undefined, string | undefined, string | undefined] | null;
   forgetAncestors: (key?: string) => void;
+  hasExactObserver: (connId: string, keys: readonly string[]) => boolean;
   references: (client: GatewayClient) => ConnectionSessionRows;
   createRunProjector: () => VisibleActiveSessionRunProjector;
 };

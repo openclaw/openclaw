@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { closedObject } from "./closed-object.js";
-import { NonEmptyString, SessionLabelString } from "./primitives.js";
+import { ChatSendSessionKeyString, NonEmptyString, SessionLabelString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
 export const SESSION_LIST_SOURCES = [
@@ -72,6 +72,7 @@ export type SessionsListParams = Static<typeof SessionsListParamsSchema>;
 
 export const SessionsSubscribeParamsSchema = closedObject({
   ...SessionsListParamsSchema.properties,
+  eventSessionKeys: Type.Optional(Type.Array(ChatSendSessionKeyString, { maxItems: 4096 })),
   includeMessageBodies: Type.Optional(Type.Boolean()),
 });
 
