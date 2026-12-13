@@ -122,7 +122,6 @@ it(
       setTestEnvValue(key, value);
     }
     let selected = cases[0];
-    let modelRequests = 0;
     let primaryRequests = 0;
     const provider = createServer((request, response) => {
       void (async () => {
@@ -135,11 +134,14 @@ it(
         if (!isRecord(body)) {
           throw new Error("Invalid completion request");
         }
-        const isProofModel = body.model === "buffer-proof";
-        if (isProofModel) {
-          modelRequests += 1;
-        }
-        if (!isProofModel || !offersResponsesTool(body, "message")) {
+        // Background summaries can use the same model while a replay is in flight.
+        const returnsToolOutput =
+          Array.isArray(body.input) &&
+          body.input.some((item) => isRecord(item) && item.type === "function_call_output");
+        if (
+          body.model !== "buffer-proof" ||
+          (!offersResponsesTool(body, "message") && !returnsToolOutput)
+        ) {
           writeOpenAiResponsesText(response, {
             text: "Attachment requested.",
             messageId: `summary_${selected.name}`,
@@ -316,14 +318,15 @@ it(
             .soft(Buffer.from(await response.arrayBuffer()), scenario.name)
             .toEqual(scenario.bytes);
         }
-        const requestsBeforeReplay = modelRequests;
+        expect(primaryRequests, scenario.name).toBe(2);
+        const requestsBeforeReplay = primaryRequests;
         const replay = await send();
         expect(replay.runId).toBe(started.runId);
         await waitForRun(replay.runId);
         expect(
           await gateway.client.request("artifacts.list", { sessionKey, messageRole: "assistant" }),
         ).toEqual(listed);
-        expect(modelRequests).toBe(requestsBeforeReplay);
+        expect(primaryRequests, scenario.name).toBe(requestsBeforeReplay);
       }
       expect(capturedDone).toBe(true);
       expect(delayedSave).toBe(true);
