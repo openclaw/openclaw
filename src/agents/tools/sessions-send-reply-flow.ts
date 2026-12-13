@@ -537,11 +537,20 @@ export async function finishSessionsSendReply(params: {
     agentId: replyContext.targetAgentId,
     callGateway: replyContext.callGateway,
   });
-  if (commandNotice) {
-    reply.replyText = [reply.replyText, commandNotice].filter(Boolean).join("\n\n");
+  const response = sendReplyResult(
+    { runId, sessionKey: replyContext.displayKey },
+    { ...result, ...reply },
+  );
+  if (!commandNotice) {
+    return finishInline(response, { ...result, ...reply });
   }
+  const details = response.details;
   return finishInline(
-    sendReplyResult({ runId, sessionKey: replyContext.displayKey }, { ...result, ...reply }),
+    jsonResult(
+      details.status === "no_reply"
+        ? { ...details, message: [details.message, commandNotice].join("\n\n") }
+        : { ...details, note: [details.note, commandNotice].filter(Boolean).join("\n\n") },
+    ),
     { ...result, ...reply },
   );
 }

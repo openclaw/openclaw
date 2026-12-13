@@ -340,7 +340,11 @@ export function reconcileRestoredSubagentProcesses(
     return;
   }
   void runWithGatewayDetachedWorkContinuation(async () => {
-    const bound = await hasActiveBinding(sessionKey);
+    const owner = Array.from(getSubagentRunsForChildSession(sessionKey, agentId)).find(
+      (run) => (run.taskRunId ?? run.runId) === taskRunId,
+    );
+    const bound =
+      owner && owner.spawnMode !== "session" ? false : await hasActiveBinding(sessionKey);
     if (bound) {
       await releaseBoundCommands(taskRunId, sessionKey);
     } else if (bound === false) {
