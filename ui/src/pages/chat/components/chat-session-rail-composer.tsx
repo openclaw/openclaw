@@ -57,12 +57,6 @@ export function sessionRailQuestion(companion: ChatSessionCompanionThread): stri
   );
 }
 
-/**
- * Side chat questions use the main composer's affordances that apply to a
- * read-only companion: image attachments, emoji shortcodes, dictation, and the
- * model and effort pickers, which choose Side chat's own model per question.
- * Session-scoped controls (commands, permissions, Talk) stay with the main chat.
- */
 export function SessionRailComposer(props: {
   sessionKey: string;
   agentId?: string | null;
@@ -91,7 +85,6 @@ export function SessionRailComposer(props: {
     textarea: createDirectDictationTextarea(() => textarea ?? null),
     getClient: () => props.client,
     isConnected: () => props.connected,
-    // Follow-ups stay editable while an answer is pending; submit owns that gate.
     canCommit: () => props.connected,
     onMessage: (message) => props.onDraftChange?.(message),
     onError: (message) => showToast({ severity: "error", message }),
@@ -132,7 +125,6 @@ export function SessionRailComposer(props: {
     }
   };
   const dictationActive = createMemo(() => dictation.read().active);
-  // Dictation admission reads these inputs synchronously; a changed input re-prepares it.
   const dictationRevision = createMemo(() => ({
     revision: dictation.revision(),
     client: props.client,
@@ -143,7 +135,6 @@ export function SessionRailComposer(props: {
     return dictationControl.previewDraft() ?? props.companion.draft;
   });
   const draftRef = liveValue<HTMLTextAreaElement>(visibleDraft, scheduleTextareaHeightAdjustment);
-  // The dictated preview reaches the draft only on commit, so submission finishes it first.
   const submit = () => {
     const active = dictationControl.dictation;
     if (!active?.active) {
@@ -314,7 +305,7 @@ export function SessionRailComposer(props: {
           </Show>
           <ComposerDictationStatus readDictation={() => dictation.read().dictation} />
           <div class="agent-chat__composer-actions">
-            {/* Preparing dictation starts capability reads and follows the settled rail. */}
+            {}
             <Show when={settled()}>
               <DirectDictationView
                 control={dictationControl}

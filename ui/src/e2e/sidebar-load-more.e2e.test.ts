@@ -182,7 +182,6 @@ suite.define(() => {
 
         await toggle.click();
         await expectBrowser(toggle).toHaveAttribute("aria-expanded", "false");
-        // Let the real observer see the layout change before counting roster reads.
         await page.evaluate(
           () =>
             new Promise((done) => {
@@ -252,7 +251,6 @@ suite.define(() => {
       await expectBrowser(heading).toHaveAttribute("aria-expanded", "false");
       const more = sidebar.getByRole("button", { name: "Load more sessions", exact: true });
       if (retry) {
-        // Child lists share these cursors; keep their competing read ahead of the roster request.
         await gateway.deferNext("sessions.list", { offset: limit * 2, includeGlobal: true });
         await gateway.waitForRequest("sessions.list", {
           match: { offset: limit * 2, includeGlobal: false },
@@ -303,8 +301,7 @@ suite.define(() => {
     "auto-loads at the sidebar end only in flat view (%s)",
     async (grouping, autoLoads) => {
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-        const pageSize = 31; // Both flat and grouped views have one held page to reveal.
-        // The chat pane follows the mocked cursor too; only sidebar pages count here.
+        const pageSize = 31;
         const sidebarOlderPage = { offset: pageSize, source: "sidebar" };
         const rows = Array.from({ length: pageSize + 1 }, (_, index) =>
           sessionRow("agent:main:thread-" + index, "Conversation " + index, 1000 - index, {
@@ -357,7 +354,6 @@ suite.define(() => {
         const olderPageRequests = () => gateway.getRequests("sessions.list", sidebarOlderPage);
         expect(await olderPageRequests()).toEqual([]);
 
-        // Held rows are the first Show more step, without a second actionable footer.
         if (autoLoads) {
           await held.evaluate((button) => button.scrollIntoView({ block: "end" }));
         } else {
@@ -379,7 +375,6 @@ suite.define(() => {
           await more.waitFor({ state: "detached" });
           return;
         }
-        // Let the observer deliver before proving grouped views stay manual.
         await page.evaluate(
           () =>
             new Promise((resolve) => {

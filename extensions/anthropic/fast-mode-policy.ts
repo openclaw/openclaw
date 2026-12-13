@@ -15,20 +15,16 @@ type LearnedFastModeUnsupported = {
   record(modelId: string): void;
 };
 
-// Set once by plugin registration; policy-only loads (no registration) keep the static answer.
 let learnedUnsupported: LearnedFastModeUnsupported | undefined;
 
-/** Install the plugin's record of models Anthropic said lack fast mode. */
 export function setLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
   learnedUnsupported = models;
 }
 
-/** Resolves once stored answers are loaded, so a request decides with them. */
 export function whenFastModeAnswersLoaded(): Promise<void> {
   return learnedUnsupported?.ready() ?? Promise.resolve();
 }
 
-/** Record that Anthropic rejected fast mode for this model. */
 export function recordFastModeUnsupported(modelId: string): void {
   learnedUnsupported?.record(modelId);
 }
@@ -49,11 +45,9 @@ export function normalizeAnthropicServiceTier(value: unknown): AnthropicServiceT
   return normalized === "auto" || normalized === "standard_only" ? normalized : undefined;
 }
 
-/** The request wrapper and model controls share this plan; it does not claim vendor entitlement. */
 export function resolveAnthropicFastModePlan(
   context: ProviderFastModePolicyContext,
 ): "native" | "service-tier" | false | undefined {
-  // Claude Code reports fast mode per model in its menu and owns the request and its fallback.
   if (context.runtimeId === CLAUDE_CLI_BACKEND_ID) {
     return context.modelParams?.claudeCodeFastMode === true ? "native" : false;
   }

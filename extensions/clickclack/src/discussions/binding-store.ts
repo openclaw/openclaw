@@ -14,14 +14,11 @@ import type {
 export type ClickClackDiscussionBinding = {
   accountId: string;
   agentId: string;
-  /** Concrete session incarnation; session keys can be reused after reset. */
   sessionId: string;
   serverBaseUrl: string;
-  /** Non-secret digest used only to determine whether old-channel credentials remain available. */
   credentialFingerprint?: string;
   externalRef: string;
   externalUrl: string;
-  /** Configured workspace selector at bind time; workspaceId is its canonical resolution. */
   workspaceRef: string;
   workspaceId: string;
   channelId: string;
@@ -31,11 +28,9 @@ export type ClickClackDiscussionBinding = {
   archived: boolean;
   label: string;
   displayTitle?: string;
-  /** Set only while the owning OpenClaw session entry is absent. */
   detachedAt?: number;
 };
 
-/** Retained for the shipped synchronous ScopedSessionAccessProvider contract. */
 export function bindingMatchesActiveSessionIncarnation(
   runtime: PluginRuntime,
   sessionKey: string,
@@ -58,11 +53,6 @@ export async function readDiscussionSessionEntry(runtime: PluginRuntime, session
   return await runtime.agent.session.getSessionEntryAsync(params);
 }
 
-/**
- * Refresh the replaceable session attachment without changing the durable room identity.
- * The store registers persisted state before reindexing, so a failed write leaves the
- * previous attachment authoritative in both persistence and memory.
- */
 export async function attachBindingToCurrentActiveSession(params: {
   runtime: PluginRuntime;
   store: ClickClackDiscussionBindingStore;
@@ -78,7 +68,6 @@ export async function attachBindingToCurrentActiveSession(params: {
   }
   const { detachedAt: _detachedAt, ...retained } = params.binding;
   const attached = { ...retained, sessionId: entry.sessionId };
-  // A later reset is picked up by the next refresh; effects check session authority separately.
   const applied = await params.store.setIfCurrent(params.sessionKey, params.binding, attached);
   return applied ? attached : undefined;
 }
@@ -96,7 +85,6 @@ function channelKey(serverBaseUrl: string, channelId: string): string {
   return `${serverBaseUrl.replace(/\/+$/u, "")}\0${channelId}`;
 }
 
-/** SQLite-backed session/channel bindings with a process-local inbound lookup index. */
 export class ClickClackDiscussionBindingStore {
   #nativeStore: PluginStateSyncKeyedStore<ClickClackDiscussionBinding> | undefined;
   #store: PluginStateKeyedStore<ClickClackDiscussionBinding, 2> | undefined;
@@ -127,7 +115,6 @@ export class ClickClackDiscussionBindingStore {
   async prepareRead(sessionKey: string) {
     return (
       (await preparePluginStateRead(this.#workerStore(), sessionKey)) ?? {
-        // Custom adapters cannot publish writes through the host's owner.
         read: () => this.get(sessionKey),
         release() {},
       }
@@ -135,7 +122,6 @@ export class ClickClackDiscussionBindingStore {
   }
 
   get(sessionKey: string): ClickClackDiscussionBinding | undefined {
-    // Retained for synchronous SDK consumers and custom adapters.
     this.#nativeStore ??=
       this.#runtime.state.openSyncKeyedStore<ClickClackDiscussionBinding>(BINDING_STORE_OPTIONS);
     return this.#nativeStore.lookup(sessionKey);
