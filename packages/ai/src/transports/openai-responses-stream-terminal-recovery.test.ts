@@ -441,3 +441,52 @@ it.each([undefined, null, "standard", "daybreak_blue", "daybreak_red", "unknown"
     expect(result.responseAccessProgram).toBe(program === "unknown" ? undefined : program);
   },
 );
+
+it("finishes a streamed message when the terminal snapshot prepends reasoning", async () => {
+  const reply = message("msg_a", "xxxxxxx");
+  const result = await runFixture([
+    outputItem("added", startedMessage(reply.id), 0),
+    ...Array.from({ length: 7 }, () => ({
+      type: "response.output_text.delta",
+      output_index: 0,
+      content_index: 0,
+      item_id: reply.id,
+      delta: "x",
+    })),
+    outputItem("done", reply, 0),
+    completed("resp", [reasoning("rs_new"), reply]),
+  ]);
+  expect(result.error).toBeNull();
+  expect(result.stopReason).toBe("stop");
+  expect(result.content).toContainEqual(textBlock("xxxxxxx"));
+  expect(result.events.filter((event) => event.type === "text_end")).toHaveLength(1);
+});
+
+it("keeps a completed tool call when terminal reasoning shifts its aliased item ID", async () => {
+  const call = tool("a", "{}", "completed");
+  const terminalCall = { ...call, id: call.call_id };
+  const result = await runFixture([
+    outputItem("done", call, 0),
+    completed("resp", [reasoning("rs_new"), terminalCall]),
+  ]);
+  expect(result.error).toBeNull();
+  expect(result.stopReason).toBe("toolUse");
+  expect(result.content.filter((block) => block.type === "toolCall")).toEqual([
+    toolCall("call_a|fc_a", "lookup", {}),
+  ]);
+  expect(result.events.filter((event) => event.type === "toolcall_end")).toHaveLength(1);
+});
+
+it.each(["duplicate", "arguments", "call_id", "name"])(
+  "rejects an ambiguous shifted tool (%s) without another completion",
+  async (conflict) => {
+    const call = tool("a", "{}", "completed");
+    const changed = conflict === "duplicate" ? [call, call] : [{ ...call, [conflict]: "changed" }];
+    const result = await runFixture([
+      outputItem("done", call, 0),
+      completed("resp", [reasoning("rs_new"), ...changed]),
+    ]);
+    expect(result.error).toBe("Responses stream changed output item identity");
+    expect(result.events.filter((event) => event.type === "toolcall_end")).toHaveLength(1);
+  },
+);
