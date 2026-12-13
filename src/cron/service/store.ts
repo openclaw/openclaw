@@ -1,4 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 /** Loads, normalizes, quarantines, and persists cron service store state. */
 import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -490,6 +492,36 @@ export async function prepareCronJobMutation(
     ...snapshot.scheduler?.config,
     nowMs: snapshot.nowMs,
   });
+  const schedule =
+    mutation.kind === "add"
+      ? mutation.input.schedule
+      : mutation.kind === "update"
+        ? mutation.patch.schedule
+        : undefined;
+  if (schedule?.kind === "event" && (plan.created || plan.updated)) {
+    const registrations =
+      getPluginRegistryForContext()?.services.filter(
+        ({ pluginId }) => pluginId === schedule.source,
+      ) ?? [];
+    if (registrations.length === 0) {
+      throw new TypeError(
+        `Unknown cron event source "${schedule.source}". Enable its plugin or choose a source from the event catalog.`,
+      );
+    }
+    for (const { service } of registrations) {
+      if (typeof service.validateCronEventOptions !== "function") {
+        continue;
+      }
+      try {
+        service.validateCronEventOptions(schedule.options);
+      } catch (error) {
+        throw new TypeError(
+          `Invalid options for cron event source "${schedule.source}". ${formatErrorMessage(error)}`,
+          { cause: error },
+        );
+      }
+    }
+  }
   // Operators may pause an existing blocked job without changing what it runs.
   const disablesOnly =
     mutation.kind === "update" &&
