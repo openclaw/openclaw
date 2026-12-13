@@ -21,6 +21,19 @@ const TaskSchema = z.object({
   artifacts: z.array(z.object({ parts: z.array(z.unknown()) })).optional(),
 });
 
+// The inbound decoder stringifies data-only parts. Task reads expose only text.
+function taskText(parts: unknown[]): string {
+  const textParts = parts.filter(
+    (part) =>
+      typeof part === "object" &&
+      part !== null &&
+      "text" in part &&
+      typeof part.text === "string" &&
+      (!("kind" in part) || part.kind === "text"),
+  );
+  return extractA2aMessageText(textParts) ?? "";
+}
+
 function sourceKey(ctx: ChannelMessageActionContext): string | undefined {
   return ctx.agentId && ctx.sessionKey && ctx.sessionId
     ? JSON.stringify([ctx.agentId, ctx.sessionKey, ctx.sessionId])
@@ -114,10 +127,7 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     state,
     terminal: ["completed", "failed", "canceled", "rejected"].includes(state),
     inputRequired: state === "input_required" || state === "auth_required",
-    text:
-      extractA2aMessageText(task.data.artifacts?.flatMap((artifact) => artifact.parts) ?? []) ?? "",
-    ...(task.data.status.message
-      ? { statusText: extractA2aMessageText(task.data.status.message.parts) ?? "" }
-      : {}),
+    text: taskText(task.data.artifacts?.flatMap((artifact) => artifact.parts) ?? []),
+    ...(task.data.status.message ? { statusText: taskText(task.data.status.message.parts) } : {}),
   });
 }

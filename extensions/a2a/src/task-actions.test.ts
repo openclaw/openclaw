@@ -41,11 +41,13 @@ function requestBodyText(body: unknown): string {
   return body;
 }
 
+type FixturePart = { text: string; kind?: "text" } | { data: unknown; kind?: "data" };
+
 type FixtureTask = {
   id: string;
   contextId: string;
-  status: { state: string; message?: { parts: { text: string }[] } };
-  artifacts: { parts: { text: string }[] }[];
+  status: { state: string; message?: { parts: FixturePart[] } };
+  artifacts: { parts: FixturePart[] }[];
 };
 
 function fixture() {
@@ -446,6 +448,31 @@ describe("A2A source-bound task reads", () => {
       await expect(f.read()).rejects.toThrow(/uncorrelated|mismatched/);
     },
   );
+
+  it("projects only text parts from task artifacts and status messages", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    const task = f.tasks.get("task-1")!;
+    const structured = { data: { internal: "not part of the answer" } };
+    task.artifacts = [
+      { parts: [structured, { text: "first" }] },
+      {
+        parts: [
+          { kind: "data", data: [1, 2] },
+          { kind: "text", text: "second" },
+        ],
+      },
+    ];
+    task.status.message = { parts: [{ text: "working" }, structured] };
+    expect((await f.read()).details).toMatchObject({
+      text: "first\nsecond",
+      statusText: "working",
+    });
+
+    task.artifacts = [{ parts: [structured] }];
+    task.status.message = { parts: [structured] };
+    expect((await f.read()).details).toMatchObject({ text: "", statusText: "" });
+  });
 
   it("returns bounded text/status, not arbitrary task history or metadata", async () => {
     const f = fixture();
