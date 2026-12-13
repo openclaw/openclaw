@@ -16,6 +16,7 @@ import {
   linkPluginGenerationDependency,
 } from "./plugin-generation-file-capture.js";
 import { getPluginGenerationMetrics } from "./plugin-generation-metrics.js";
+import { createPluginGenerationModuleLayout } from "./plugin-generation-module-layout.js";
 import { createPluginGenerationReceipt } from "./plugin-generation-receipt.js";
 import { createPluginGenerationReferenceCapture } from "./plugin-generation-reference-capture.js";
 import {
@@ -125,6 +126,7 @@ export function* createPluginGenerationArtifactSteps(
   >();
   const packageForFile = (filename: string) =>
     findPluginCapturedPackage(packages, filename, directory)?.owner;
+  const captureModuleLayout = createPluginGenerationModuleLayout();
   const capturedPaths = new Map<string, string>();
   const capturedDirectories = new Set(retained?.source.directories);
   const hostModuleLinks = new Set<string>();
@@ -196,15 +198,11 @@ export function* createPluginGenerationArtifactSteps(
     const packageMap = createPluginPackageMapReferences();
     const packageKind = packages.size === 0 ? "package" : "dependency";
     const packageId = `package-${packages.size}`;
-    const moduleRoot = path.join(directory, packageId, "node_modules");
-    const parentName = path.basename(path.dirname(boundary));
-    const sourceModuleRoot = parentName.startsWith("@")
-      ? path.dirname(path.dirname(boundary))
-      : path.dirname(boundary);
-    const destination = path.join(
-      moduleRoot,
-      parentName.startsWith("@") ? parentName : "",
-      path.basename(boundary),
+    const { destination, moduleRoot, sourceModuleRoot } = captureModuleLayout(
+      directory,
+      packageId,
+      boundary,
+      root,
     );
     sourceAliases[root] = destination;
     receipt.marker(`${packageId}\0`);
@@ -311,6 +309,9 @@ export function* createPluginGenerationArtifactSteps(
           ? path.dirname(moduleRoot)
           : destination;
       const link = path.join(lookupDirectory, "node_modules", name);
+      if (link === captured) {
+        return;
+      }
       const dependencyPackage = packages.get(dependency.root)!;
       dependencyPackage.links.add(link);
       try {
@@ -630,7 +631,10 @@ export function* createPluginGenerationArtifactSteps(
       inspectedModules,
       capturedDirectories,
     ];
-    const clearCaptures = () => captures.forEach((capture) => capture.clear());
+    const clearCaptures = () => {
+      captureModuleLayout.clear();
+      captures.forEach((capture) => capture.clear());
+    };
     const sourceLookup = createPluginGenerationSourceLookup({
       rootDir,
       sourceRoot,
