@@ -8,18 +8,22 @@ import UIKit
 
 @MainActor
 struct RootTabsPresentationTests {
-    @Test func `notification guidance opens delivery setup before system permissions`() {
-        #expect(RootTabs
-            .notificationSettingsPath(servingEnabled: false, disclosureAccepted: false) == "/settings/device")
-        #expect(RootTabs
-            .notificationSettingsPath(servingEnabled: false, disclosureAccepted: true) == "/settings/device")
-        #expect(RootTabs
-            .notificationSettingsPath(servingEnabled: true, disclosureAccepted: false) == "/settings/device")
-        #expect(RootTabs
-            .notificationSettingsPath(servingEnabled: true, disclosureAccepted: true) == "/settings/device/permissions")
+    @Test func `notification switch is on only when iOS allows alerts and this iPhone is set up`() {
+        #expect(NotificationDeliveryChoice.isOn(
+            authorization: .authorized, servingEnabled: true, usesHostedRelay: true, disclosureAccepted: true))
+        #expect(NotificationDeliveryChoice.isOn(
+            authorization: .provisional, servingEnabled: true, usesHostedRelay: false, disclosureAccepted: false))
+        #expect(!NotificationDeliveryChoice.isOn(
+            authorization: .authorized, servingEnabled: false, usesHostedRelay: false, disclosureAccepted: true))
+        #expect(!NotificationDeliveryChoice.isOn(
+            authorization: .authorized, servingEnabled: true, usesHostedRelay: true, disclosureAccepted: false))
+        #expect(!NotificationDeliveryChoice.isOn(
+            authorization: .denied, servingEnabled: true, usesHostedRelay: false, disclosureAccepted: true))
+        #expect(!NotificationDeliveryChoice.isOn(
+            authorization: .notDetermined, servingEnabled: true, usesHostedRelay: false, disclosureAccepted: true))
     }
 
-    @Test func sidebarDestinationsResolveToNativeScreensOrDashboardRoutes() {
+    @Test func `sidebar destinations resolve to native screens or dashboard routes`() {
         let expected: [RootTabs.SidebarDestination: RootTabs.SidebarScreen] = [
             .chat: .chat, .sessions: .sessions,
             .files: .files, .desktop: .desktop, .terminal: .terminal,

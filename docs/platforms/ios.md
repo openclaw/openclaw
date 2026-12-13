@@ -149,7 +149,14 @@ scanner offers **Open Settings**; allow **Camera** for OpenClaw, then return to
 the scanner. Screen Time or device-management restrictions must be changed by
 the person who manages those restrictions.
 
-The **Permissions** page shows notification, camera, microphone, speech, location,
+**Notifications** turns OpenClaw alerts on or off for this iPhone. Turning it on
+asks for iOS permission when needed; if iOS has denied it, the switch opens iOS
+Settings. Turning it off stops alerts on this iPhone and keeps the iOS
+permission. The same page holds **Live Activities** and **Open iOS Settings**
+for sounds, badges, and banners. **Open Notifications** in **Approvals** opens
+this page.
+
+The **Permissions** page shows camera, microphone, speech, location,
 contacts, calendars, reminders, and photo access. Permission requests use native
 iOS prompts; Precise Location shows the system's current state and links to iOS
 Settings. **Voice & Talk** contains this device's Voice Wake, Talk,
