@@ -153,7 +153,6 @@ describe("chat pane sidebar toggles", () => {
       "board.get",
       "sessions.companion.state",
     ]);
-    // The provider has resolved Discussion availability for this session.
     pane.sessionDiscussion.record(state.sessionKey.trim(), "available");
     state.sidebarLayout = openSlot(openSlot({ columns: [] }, slot), "terminal");
     const input = document.body.appendChild(document.createElement("textarea"));
@@ -168,7 +167,6 @@ describe("chat pane sidebar toggles", () => {
     expect(press()).toBe(true);
     expect(slots()).toEqual([slot, "terminal"]);
     expect(visible(slot)).toBe(true);
-    // Ctrl is also supported; visible panels close, retaining their sibling.
     expect(press({ key: shortcut.key.toUpperCase(), metaKey: false, ctrlKey: true })).toBe(true);
     expect(slots()).toEqual(["terminal"]);
 

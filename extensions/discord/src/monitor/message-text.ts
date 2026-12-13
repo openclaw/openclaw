@@ -58,7 +58,6 @@ export function resolveDiscordMessageBatchText(
     .join("\n");
 }
 
-/** Adds native media text only for history surfaces that cannot carry structured facts. */
 export function resolveDiscordMessageHistoryText(
   message: Message,
   options?: { includeForwarded?: boolean },
@@ -176,7 +175,6 @@ function formatDiscordForwardedMessageBlock(
   return `${heading}\n${text}`;
 }
 
-/** Single owner for raw Discord message payloads (REST fetches and forwarded snapshots). */
 export function resolveDiscordRawMessageText(
   message: DiscordSnapshotMessage & { message_snapshots?: unknown },
 ): string {

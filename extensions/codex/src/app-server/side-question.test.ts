@@ -927,7 +927,6 @@ describe("runCodexAppServerSideQuestion", () => {
     "disables side-question search for %s",
     async (reason) => {
       const senderDenied = reason === "sender denial";
-      // Missing managed credentials are not a denial; hosted search uses the policy owner.
       if (senderDenied) {
         createTools.mockReturnValue([]);
       }
@@ -2055,7 +2054,6 @@ describe("runCodexAppServerSideQuestion", () => {
           run.then(() => false),
         ]);
         if (!waiting) {
-          // Cleanup can be waiting on our terminal gate before the run settles.
           releaseTermination.resolve();
           throw new Error("Side question settled before waiting for its native turn", {
             cause: await run,

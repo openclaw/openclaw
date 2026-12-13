@@ -20,7 +20,6 @@ export async function launchChromium(
   options: Pick<BrowserContextOptions, "viewport" | "deviceScaleFactor"> & {
     headless?: boolean;
     ignoreDefaultArgs?: string[];
-    /** "chromium" runs full Chromium headless instead of the headless shell, for chrome:// pages. */
     channel?: "chromium";
   } = {},
 ) {

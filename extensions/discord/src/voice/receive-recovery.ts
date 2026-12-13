@@ -148,14 +148,12 @@ export function recoverDaveZeroTransition(params: {
   }
 
   try {
-    // The upstream DAVE recovery guard treats transition zero as falsy.
     daveSession.recoverFromInvalidTransition(0);
     return "recovered";
   } catch {
     onWarn(
       `discord voice: failed to recover DAVE transition 0 guild=${target.guildId} channel=${target.channelId}`,
     );
-    // Upstream marks the session reinitializing before gateway/native work can fail.
     return isDaveReinitializing(daveSession) ? "failed" : "not-attempted";
   }
 }

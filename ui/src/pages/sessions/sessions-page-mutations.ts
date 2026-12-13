@@ -59,7 +59,6 @@ type SessionsPageMutationHost = {
   ) => void;
 };
 
-/** Commands retain the page's synchronous scope authority and settlement policy. */
 export function createSessionsPageMutations(host: SessionsPageMutationHost) {
   const {
     application,
@@ -179,8 +178,6 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     return deleteSessions(rows.filter((row) => state.selectedSessions.get(row.key) === row));
   }
 
-  // Selections keep captured row copies across same-incarnation refreshes;
-  // automation facts come from the roster row for that incarnation when present.
   function currentAutomationFlag(row: SessionDeleteRow): boolean | undefined {
     const current = state.result?.sessions.find(
       (entry) => entry.key === row.key && entry.sessionId === row.sessionId,
@@ -188,7 +185,6 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     return (current ?? row).hasAutomation;
   }
 
-  // Bound automations turn the delete confirm into an explicit pause warning.
   function confirmDelete(
     prompt: { title: string; message: string },
     rows: readonly SessionDeleteRow[],
@@ -303,15 +299,9 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     if (!scope || state.loading || sessionMutations.pending || state.preparingArchivedDelete) {
       return;
     }
-    // The rendered list is bounded by the page's limit filter; re-enumerate the
-    // full archived set so "all archived" means all of them. Any abnormal page
-    // (failure, non-advancing offset) aborts: deleting a partial enumeration
-    // would silently violate the "all archived" contract.
     state.preparingArchivedDelete = true;
     let rows: GatewaySessionRow[];
     try {
-      // One options snapshot for every page: filter edits made while pages load
-      // must not mix populations; a deep link never narrows "all archived".
       const {
         search: _deepLinkSearch,
         agentId: _linkedAgentId,
@@ -425,8 +415,6 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     } = {},
   ): Promise<SessionsPageMutationResult> {
     if (!scope) {
-      // Nothing was attempted (e.g. rename dialog submitted after the gateway
-      // dropped); say so instead of silently swallowing the edit.
       state.error = t("sessionsView.actionRequiresConnection");
       return { status: "failed", error: t("sessionsView.actionRequiresConnection") };
     }

@@ -8,7 +8,6 @@ export type AcpTurnApprovals = NonNullable<NonNullable<AcpRuntimeTurnInput["host
 const AGY_SECURITY_WARNING = "agy.security.warning";
 
 export function denyPermissionOnce(request: AcpPermissionRequest): AcpPermissionDecision {
-  // ACPX would widen a bare reject_once to reject_always; select the exact option instead.
   const rejectOnce = request.raw.options.find((option) => option.kind === "reject_once");
   return rejectOnce
     ? { outcome: "selected", optionId: rejectOnce.optionId }

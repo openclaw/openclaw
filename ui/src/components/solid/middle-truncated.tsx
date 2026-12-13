@@ -1,4 +1,3 @@
-/** One line that keeps its end: the start gives way when the value does not fit. */
 export function MiddleTruncated(props: { head: string; tail: string; class?: string }) {
   return (
     <span class={["plugin-metadata__middle", props.class]} title={`${props.head}${props.tail}`}>
@@ -8,7 +7,6 @@ export function MiddleTruncated(props: { head: string; tail: string; class?: str
   );
 }
 
-/** Splits a path or URL before its last `segments` slash-separated parts. */
 export function splitTail(value: string, segments = 1): { head: string; tail: string } {
   let cut = value.length - 1;
   for (let index = 0; index < segments && cut > 0; index++) {
