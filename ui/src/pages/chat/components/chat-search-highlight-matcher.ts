@@ -13,7 +13,6 @@ type Match = { from: number; to: number; range?: Range };
 type NodeMatches = { node: SearchTarget; matches: Match[]; clip: Element | null };
 export type HighlightBlockMatches = { content: BlockText; nodes: NodeMatches[] };
 
-// Adjacent block elements need the same phrase separator as the Markdown projection.
 const BLOCK_SELECTOR =
   "address, blockquote, dd, details, div, dl, dt, h1, h2, h3, h4, h5, h6, li, ol, p, pre, summary, table, td, th, tr, ul";
 const IMAGE_SELECTOR = "img.markdown-inline-image, .markdown-inline-image-button";
@@ -169,8 +168,6 @@ function matchText(
 ): NodeMatches[] {
   const { text, nodes, starts, ends } = content;
   const normalized = text.normalize("NFC");
-  // Normalize across inline nodes, then translate only matched boundaries back
-  // to their original graphemes. Scrolling reuses the resulting node offsets.
   const segments =
     normalized === text
       ? null
@@ -261,7 +258,6 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
   if (!reveal && content.rendered) {
     matches = matchText(content.rendered, pattern, undefined, matched);
   }
-  // A phrase spanning math and prose already has its outer endpoints.
   if (reveal && matches.length !== 1) {
     return matches;
   }
@@ -270,7 +266,6 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
     if (!(node instanceof HTMLElement)) {
       return entry;
     }
-    // Match visible text, not the duplicate accessibility MathML.
     const glyphs = readBlock(node, (child) => {
       if (
         child instanceof Text ||
@@ -289,7 +284,6 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
       }
       return rendered;
     }
-    // TeX commands need not have a literal counterpart on screen.
     reveal?.selectNodeContents(node);
     return entry;
   });

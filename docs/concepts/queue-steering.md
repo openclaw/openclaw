@@ -23,7 +23,7 @@ Steering ends a running wait, not the work behind it: a steer that arrives while
 1. The assistant asks for tool calls.
 2. In sequential mode, OpenClaw launches the first executable call without checking steering. After a call from that assistant message has started, OpenClaw checks before each later call, including after asynchronous resolution, validation, and pre-execution hooks.
 3. A running call finishes. If a steer is waiting afterward, the unstarted sequential tail is skipped.
-4. In parallel mode, OpenClaw prepares and launches calls together without a steering checkpoint. Waiting steering never skips a parallel batch.
+4. In parallel mode, OpenClaw prepares and launches calls together without a steering checkpoint. If a steer is already waiting when the batch would launch, OpenClaw runs that batch sequentially instead: the first executable call still starts, and the unstarted tail can be skipped as in step 3. A steer the live model response already took does not count as waiting, and neither does a steer queued behind it while that taken steer is still being delivered; both reach the model after the batch. A steer that arrives after a parallel batch launched never skips it.
 5. Every skipped call receives paired tool start/end events and a synthetic result (`Skipped to process an incoming message.`), in assistant source order. The result tells the model that the tool did not run, and the Control UI labels it **Skipped**.
 6. After either kind of batch settles, OpenClaw checks steering before stop hooks or the next model call. It appends the exact drained steering messages after the tool results, before the next LLM call.
 
@@ -109,8 +109,9 @@ OpenClaw tracks whether a tool has actually started across the whole assistant m
 
 - Before any tool in the assistant message has started, steering cannot skip a sequential call. Validation or policy rejection alone does not count as execution starting.
 - A sequential call that is already running completes. Waiting steering can skip the unstarted sequential tail and let the model reconsider with the steer visible.
-- Parallel batches never skip calls for steering. Prepared calls launch together, and steering is checked after the batch settles.
-- Streamed tool batches and any remaining calls at the end of the same assistant message share this started state. A later sequential batch can be skipped after an earlier call started; a later parallel batch still runs.
+- A parallel batch launches its prepared calls together, and steering is checked after the batch settles. A steer that arrives after launch never skips a parallel call.
+- When a steer is already waiting before a parallel batch launches, that batch runs sequentially: the first executable call starts, then the waiting steer skips the unstarted tail.
+- Streamed tool batches and any remaining calls at the end of the same assistant message share this started state. A later batch can be skipped after an earlier call started while a steer is waiting.
 - The transcript stays append-only and structurally paired: assistant tool calls, real or synthetic tool results, then the steering user message.
 
 A tool skipped for steering does not trigger a failure warning. A genuine tool

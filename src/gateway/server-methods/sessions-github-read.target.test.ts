@@ -146,7 +146,6 @@ describe("registered guest publication target discovery", () => {
             expect(lookup).toHaveBeenCalledOnce();
             expect(sessionReads).toHaveBeenCalledTimes(keys.length);
 
-            // A revised registry identity cannot borrow the previous repository's positive facts.
             await updateRegistryWorktree(process.env, `${worktree.id}-1`, {
               repositoryIdentity: { repoRoot: worktree.repoRoot, repoFingerprint: "changed" },
             });

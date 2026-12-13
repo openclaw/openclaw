@@ -51,7 +51,6 @@ function setup(mode: "all" | "non-main" = "all") {
   return {
     ready: () => assertConfiguredWorkspaceStateReady({ cfg, env }),
     databasePath,
-    // Genuine legacy setup also wrote an operator-owned state-dir attestation.
     addLegacyWorkspace(sessionKey: string, required = false, attested = true) {
       const entry = {
         sessionId: sessionKey,
@@ -115,11 +114,9 @@ it("does not create a missing session store during readiness", async () => {
 it("does not let sandbox-written files in the sandbox root refuse the Gateway", async () => {
   const state = setup();
   const copy = state.addLegacyWorkspace("agent:main:guest", false, false);
-  // A shared-scope sandbox mounts the whole root, including copy siblings.
   fs.writeFileSync(`${copy}.attested`, `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n`);
   closeOpenClawAgentDatabasesForTest();
   await expect(state.ready()).resolves.toBeUndefined();
-  // The copy's first preparation in this process still refuses it.
   await expect(assertNoUnmigratedWorkspaceState({ workspaceDir: copy })).rejects.toThrow(
     "Legacy workspace setup state requires migration",
   );

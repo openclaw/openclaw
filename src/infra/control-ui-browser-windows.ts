@@ -34,7 +34,6 @@ const BROWSERS = [
   },
 ] as const;
 
-// Read registrations and file versions only. Never execute registry shell commands or browsers.
 const DISCOVER_WINDOWS_BROWSERS = String.raw`
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding
@@ -95,7 +94,6 @@ export async function discoverWindowsControlUiBrowsers(): Promise<ControlUiBrows
       "-Command",
       DISCOVER_WINDOWS_BROWSERS.replace("@BROWSERS@", JSON.stringify(BROWSERS)),
     ],
-    // Include bounded cold PowerShell/Add-Type startup without launching a browser.
     { timeoutMs: 5_000, maxBuffer: 64 * 1024, logOutput: false },
   );
   const inventory: unknown = JSON.parse(stdout.replace(/^\uFEFF/, ""));

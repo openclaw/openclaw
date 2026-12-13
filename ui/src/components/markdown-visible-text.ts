@@ -16,12 +16,7 @@ import {
 } from "./markdown-render-options.ts";
 import { normalizeMarkdownLineBreaks } from "./markdown-text.ts";
 
-// Transcript search compares what a reader sees, not the syntax around it:
-// `Title: \`fix\`` must match "title: fix". Parse with the transcript's own
-// rules so raw HTML stays literal and disclosure summaries keep their inline text.
 let parser: MarkdownIt | undefined;
-// Letter-led prose lines have no Markdown structure to remove. Keep punctuation
-// narrow: list markers, internal dots, colons, slashes, and markup need the parser.
 const PLAIN_PROSE = /^(?:\p{L}[\p{L}\p{N} ,!?]*\.?(?:\n|$)|\n)*$/u;
 type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode"> & {
   prepared?: ChatMessageRenderPreparation;
@@ -71,7 +66,12 @@ function collectVisibleText(
       case "link_open": {
         const key = String(token.attrGet("data-session-key") ?? "");
         const href = String(token.attrGet("data-session-href") ?? "");
-        if (key || href) {
+        if (
+          (key || href) &&
+          !String(token.attrGet("class") ?? "")
+            .split(/\s+/u)
+            .includes("markdown-session-link--stored")
+        ) {
           sessionLink = { key, href, start: parts.length, end: parts.length };
           sessionLinks.push(sessionLink);
         }
@@ -113,7 +113,6 @@ function collectVisibleText(
         break;
       case "html_block":
       case "html_inline":
-        // Raw HTML renders escaped; generated task-list checkboxes have no text.
         if (token.meta?.taskListPlugin !== true) {
           parts.push(/^<br\s*\/?>$/iu.test(token.content.trim()) ? "\n" : token.content);
         }
@@ -123,7 +122,6 @@ function collectVisibleText(
         parts.push("\n");
         break;
       case "image":
-        // Images render as media or a notice; a phrase must not match across them.
         parts.push("￼");
         break;
       default:
@@ -203,14 +201,11 @@ function withSessionTitles(
   return visible;
 }
 
-/** Search the Raw and Tree presentations separately; a phrase cannot span two views. */
 export function markdownVisibleTexts(
   owner: unknown,
   markdown: string,
   options: VisibleTextOptions = {},
 ): VisibleTexts {
-  // Recovered views may wrap the same saved message in a new expansion. Its
-  // immutable source owns the selected mention offsets for these exact bytes.
   const prepared = options.prepared?.displayMarkdown === markdown ? options.prepared : undefined;
   const sourceOwner = prepared?.message ?? owner;
   const cacheOwner =
@@ -317,9 +312,7 @@ export function markdownVisibleTexts(
         tree = parts.join("");
         projections?.push(parts);
       }
-    } catch {
-      // As in the renderer, failed parses keep literal source. Cache that result too.
-    }
+    } catch {}
   }
   const texts = [raw.normalize("NFC")];
   if (tree !== undefined && tree !== raw) {

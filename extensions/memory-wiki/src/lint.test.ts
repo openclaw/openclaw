@@ -226,7 +226,6 @@ describe("lintMemoryWikiVault", () => {
     }
 
     const result = await lintMemoryWikiVault(config);
-    // Lint can miss a wrong resolution when both spellings exist. Check the exact backlink as well.
     expect.soft(result.issues.filter((issue) => issue.code === "broken-wikilink")).toEqual([]);
     for (const pair of names) {
       for (const { name, title } of readers) {

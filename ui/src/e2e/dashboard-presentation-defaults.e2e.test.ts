@@ -141,7 +141,6 @@ suite.define(() => {
         .locator(".chat-mobile-host__header")
         .getByRole("button", { name: "Expand Side panel", exact: true })
         .waitFor();
-      // Mobile keeps Chat beside its sheet; the deep link still owns desktop presentation.
       await page.setViewportSize({ width: 1440, height: 1000 });
       await chat.waitFor({ state: "hidden" });
       expect(await presentationOverride(page)).toBeUndefined();

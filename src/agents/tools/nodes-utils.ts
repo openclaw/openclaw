@@ -18,7 +18,6 @@ export function nodeToolIdempotencyKey(params: {
 }): string {
   const stableScope = params.scope?.trim();
   const stableCallId = params.toolCallId.trim();
-  // Runner-normalized call ids are unique within an attempt, not across all runs.
   if (!stableScope || !stableCallId) {
     return crypto.randomUUID();
   }
@@ -26,9 +25,7 @@ export function nodeToolIdempotencyKey(params: {
   if (params.purpose) {
     parts.push(params.purpose);
   }
-  // The automatic read shares a call id with input, but must never replay its result.
   const prefix = params.purpose ? "computer.observation" : params.command;
-  // v2 versions scope + assistant turn + call id + command, not the wire contract.
   return `${prefix}:v2:${sha256Hex(JSON.stringify(parts))}`;
 }
 
@@ -85,8 +82,6 @@ export function selectDefaultNodeFromList(
     return null;
   }
 
-  // Once the pool is known to be offline, stale connection timestamps must not
-  // outrank the durable last-seen signal used to choose the wake target.
   const recencyField = connected.length > 0 ? "connectedAtMs" : "lastSeenAtMs";
   return candidates.reduce<NodeListNode | null>((best, node) => {
     const order = best
@@ -109,7 +104,6 @@ export async function listNodes(
   opts: GatewayCallOptions,
   signal?: AbortSignal,
 ): Promise<NodeListNode[]> {
-  // In-process calls share this build; every transported call replaces this from hello.
   let supportsContext = true;
   const res = await callGatewayTool(
     "node.list",
@@ -123,10 +117,8 @@ export async function listNodes(
       },
     },
   );
-  // Older Gateways expose unknown node caps but strip the new field from system.run.
   const nodes = parseNodeList(res);
   if (!supportsContext) {
-    // Only transport can lack support; these records were decoded for this RPC.
     for (const node of nodes) {
       node.caps = node.caps?.filter((cap) => cap !== SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY);
     }

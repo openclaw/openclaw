@@ -58,7 +58,6 @@ export type SessionWatchdogEffect = {
   cause: "run_stalled";
   reason: string;
   attempt?: SessionControllerWatchdogAttempt;
-  /** Revalidate at each actual asynchronous stop/cleanup side effect. */
   isCurrent(): boolean;
   recoverExecutionDeadline?: () => Promise<boolean>;
 };
@@ -73,7 +72,6 @@ export type SessionControllerWatchdog = {
   beginWait(wait: OwnedWait): SessionWatchdogWait;
   attachAttempt(params: {
     assertCurrent: () => void;
-    /** Nested maintenance shares the current attempt's lifetime without replacing it. */
     nested?: boolean;
   }): SessionControllerWatchdogAttempt;
   describeStop(): { staleReason: "no_activity" | "rate_limited"; error: Error };

@@ -21,7 +21,6 @@ import { publishClaw, type PublishOutcome } from "./publisher.js";
 
 const log = () => ({ info: vi.fn(), warn: vi.fn() });
 
-// A Discovery mirror that keeps the last snapshot seq and fails the calls it is told to.
 function fakeDiscovery() {
   type Call = "descriptor" | "snapshot";
   const failures: Array<{ call: Call; error: Error }> = [];
@@ -60,7 +59,6 @@ function fakeDiscovery() {
   };
 }
 
-// A linked, registered claw whose seq-1 state Discovery already has, wired to a retrier.
 async function registeredClaw() {
   const claw = await linkedClaw();
   await claw.authority.recordDiscovery({
@@ -71,7 +69,6 @@ async function registeredClaw() {
   const discovery = fakeDiscovery();
   const signer = await generateEd25519Signer();
   const outcomes: PublishOutcome[] = [];
-  // The attempt in flight; timer-fired retries are awaited through it (signing is real crypto).
   let inflight: Promise<unknown> = Promise.resolve();
   const attempt = async () => {
     const record = claw.authority.current()!;
@@ -96,7 +93,6 @@ async function registeredClaw() {
     inflight = run;
     return run;
   };
-  // Fires due retry timers and waits until the attempts they start have settled.
   const advance = async (ms: number) => {
     await vi.advanceTimersByTimeAsync(ms);
     await inflight;
@@ -113,7 +109,6 @@ async function registeredClaw() {
   return { claw, discovery, retry, outcomes, logger, advance };
 }
 
-// What a browser with the recovery kit mails: R signs add_owner_device at the mirror's seq + 1.
 async function kitEnrollment(claw: LinkedClaw, mirrorSeq: number) {
   const device = await generateEd25519Signer();
   const cert = await signStatement(
@@ -153,10 +148,8 @@ describe("publication retry (OCF-313)", () => {
   it("recovers from one failed publish with no manual step, so the next kit enrollment succeeds", async () => {
     const { claw, discovery, retry, advance } = await registeredClaw();
     await retry.start();
-    // A membership change (kit enrollment #1) is accepted at seq 2 ...
     const first = await claw.authority.submit(await kitEnrollment(claw, 1), "mailbox");
     expect(first.ok).toBe(true);
-    // ... and its publication hits a Discovery outage.
     discovery.fail("snapshot", new TypeError("fetch failed"));
     await retry.request();
     expect(discovery.mirror.snapshotSeq).toBe(1);
@@ -164,13 +157,11 @@ describe("publication retry (OCF-313)", () => {
     expect(claw.authority.current()?.discovery.publish_pending).toBe(true);
     expect(retry.nextRetryAt()).toBeDefined();
 
-    // Discovery is back; the scheduled retry catches the mirror up on its own.
     await advance(PUBLICATION_RETRY_INITIAL_MS);
     expect(discovery.mirror.snapshotSeq).toBe(2);
     expect(publicationPending(claw.authority.current())).toBe(false);
     expect(retry.nextRetryAt()).toBeUndefined();
 
-    // A second browser signs at the mirror's seq + 1 and is accepted.
     const second = await claw.authority.submit(
       await kitEnrollment(claw, discovery.mirror.snapshotSeq),
       "mailbox",
@@ -180,7 +171,6 @@ describe("publication retry (OCF-313)", () => {
 
   it("without the retry, the same outage leaves the next kit enrollment refused as seq_conflict", async () => {
     const { claw, discovery, retry, advance } = await registeredClaw();
-    // Retries disabled (not started): one attempt only, as before OCF-313.
     await claw.authority.submit(await kitEnrollment(claw, 1), "mailbox");
     discovery.fail("snapshot", new TypeError("fetch failed"));
     await retry.request();
@@ -210,7 +200,6 @@ describe("publication retry (OCF-313)", () => {
     }
     expect(delays.slice(0, 4)).toEqual([2_000, 4_000, 8_000, 16_000]);
     expect(Math.max(...delays)).toBe(PUBLICATION_RETRY_MAX_MS);
-    // The re-sign at start, then 12 failures and the success.
     expect(outcomes).toHaveLength(14);
     expect(discovery.mirror.snapshotSeq).toBe(2);
   });
@@ -233,12 +222,10 @@ describe("publication retry (OCF-313)", () => {
   it("resumes a pending publication at startup (after a restart) and on reconnect, with the backoff reset", async () => {
     const { claw, discovery, retry } = await registeredClaw();
     await claw.authority.submit(await kitEnrollment(claw, 1), "mailbox");
-    // Durable: the record says seq 2 was never published.
     expect(publicationPending(claw.authority.current())).toBe(true);
     discovery.fail("snapshot", new TypeError("fetch failed"));
     await retry.start();
     expect(retry.nextRetryAt()).toBeDefined();
-    // The mailbox reconnects before the timer fires: publish now.
     await retry.resume();
     expect(discovery.mirror.snapshotSeq).toBe(2);
     expect(retry.nextRetryAt()).toBeUndefined();
@@ -252,7 +239,6 @@ describe("publication retry (OCF-313)", () => {
     await retry.request();
     retry.stop();
     await advance(PUBLICATION_RETRY_MAX_MS * 2);
-    // The re-sign at start and the failed attempt; nothing after stop.
     expect(outcomes).toHaveLength(2);
     expect(claw.authority.current()?.discovery.publish_pending).toBe(true);
   });
@@ -262,7 +248,6 @@ describe("publication retry (OCF-313)", () => {
     await retry.start();
     await claw.authority.submit(await kitEnrollment(claw, 1), "mailbox");
     discovery.fail("snapshot", new TypeError("fetch failed"));
-    // The caller published itself to report the outcome, as commitLink does.
     const record = claw.authority.current()!;
     const direct = await publishClaw({
       record,
@@ -315,7 +300,6 @@ describe("publication retry (OCF-313)", () => {
   it("republishes a request that arrives while a successful attempt clears pending", async () => {
     let seq = 1;
     const published: number[] = [];
-    // Each durable pending write, with the newest seq published when it landed.
     const writes: Array<[pending: boolean, publishedSeq: number | undefined]> = [];
     const clearReached = Promise.withResolvers<void>();
     const clearReleased = Promise.withResolvers<void>();
@@ -331,7 +315,6 @@ describe("publication retry (OCF-313)", () => {
       },
       current: () => undefined,
       setPending: async (pending) => {
-        // Hold the clear after the first publication until the newer request is in.
         if (!pending && published.length === 1) {
           clearReached.resolve();
           await clearReleased.promise;
@@ -350,7 +333,6 @@ describe("publication retry (OCF-313)", () => {
     expect(writes).toEqual([
       [true, undefined],
       [true, 1],
-      // The held clear lands after the newer request's write, so pending is marked again.
       [false, 1],
       [true, 1],
       [false, 2],
@@ -358,7 +340,6 @@ describe("publication retry (OCF-313)", () => {
   });
 });
 
-// An owner-signed Revocation of the claw's linked owner device D1, signed by R.
 async function revocationOfD1(claw: LinkedClaw) {
   const { fingerprint } = await import("../../../packages/openclaw-id-protocol/src/index.js");
   return await signStatement(

@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 // @vitest-environment node
-// Control UI tests cover localized update and recovery status copy.
 import type { GatewayHelloOk } from "../api/gateway.ts";
 import type { UpdateScheduleState } from "../api/types.ts";
 import { i18n } from "../i18n/index.ts";
@@ -164,8 +163,6 @@ describe("update schedule hydration", () => {
     expect(label({ holdUntilMs: 762_000 })).toBe("Update held · resumes in 12:41");
     expect(label({ state: "applying", holdUntilMs: 762_000 })).toBe("Applying update…");
 
-    // Without a target, the campaign restarts the running version to finish owed plugin updates.
-    // The lazy update views that format it register this copy.
     registerUpdateActionsEnglish();
     const { target: _target, ...untargeted } = schedule;
     const finishing = (campaign: Partial<NonNullable<UpdateScheduleState["campaign"]>> = {}) =>

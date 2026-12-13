@@ -11,6 +11,7 @@ import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   findCliTerminalStopError,
+  recordModelFallbackStop,
   resolveFailoverClassificationFromError,
 } from "../../failover-error.js";
 import { failoverReasonFromClassification } from "../../failover/classification-rules.js";
@@ -57,6 +58,8 @@ import {
 } from "./superseded-runtime-recovery.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
 
+export type SettledToolContinuation = "same_model" | "model_fallback";
+
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
 type Dispatch = Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
 type SessionPromptState = Awaited<ReturnType<typeof createEmbeddedRunSessionPromptState>>;
@@ -96,8 +99,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
   | {
       action: "proceed";
-      /** Hand the settled turn to the next model fallback, which continues its transcript. */
-      transcriptContinuationFallback?: { unsettledTail: boolean };
+      settledToolContinuation?: SettledToolContinuation;
     }
 > {
   const {
@@ -137,13 +139,9 @@ export async function recoverEmbeddedRunAttempt(input: {
   } = terminal;
   const terminalInterrupted = isEmbeddedRunTerminalInterrupted(terminalState.outcome);
   const currentAttemptReplaySafe = isCurrentAttemptReplaySafe(attempt);
-  // The request boundary compacted at a settled tool batch and stopped this attempt;
-  // the turn always continues from the compacted transcript.
   const boundaryCompacted =
     promptErrorSource === "precheck" && attempt.requestBoundaryCompacted === true;
   const settledEvidence = resolveSettledToolBatchEvidence(attempt, { midTurn: boundaryCompacted });
-  // Project decisions at their existing return points; diagnostics never decide
-  // replay safety or imply that recorded tool results prove settled side effects.
   const recordRecoveryDecision = (
     decision: "accepted" | "rejected",
     reason:
@@ -188,10 +186,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     !settledEvidence.intentionalTermination &&
     !asyncActivity &&
     !attempt.didSendDeterministicApprovalPrompt;
-  // Embedded settings disable session retries; this owner must resume output limits.
   const recoveryAssistant = currentAttemptCompletedAssistant ?? attemptAssistant;
-  // A bodyless length stop can interrupt unfinished work after a tool returned.
-  // Resume its transcript before considering the terminal, tool-free finalizer.
   const emptyLengthStop =
     recoveryAssistant?.stopReason === "length" &&
     recoveryAssistant.content.length === 0 &&
@@ -207,7 +202,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     (isResponsesOutputLimitToolCallError(recoveryAssistant) || emptyLengthNeedsContinuation),
   );
   const canContinueOutputLimit =
-    // These modes omit history; their continuation would replay the same request.
     params.modelRun !== true &&
     params.promptMode !== "none" &&
     !runtime.pluginHarnessOwnsTransport &&
@@ -216,12 +210,8 @@ export async function recoverEmbeddedRunAttempt(input: {
     (currentAttemptReplaySafe || settledEvidence.allToolsProvenSettled) &&
     attempt.itemLifecycle.activeCount === 0 &&
     toolsAllowContinuation;
-  // A model idle timeout after settled tools can resume their recorded results.
-  // Side effects still forbid replaying the original prompt or switching models.
   const canContinueSettledIdleTimeout =
     idleTimedOut && settledEvidence.allToolsProvenSettled && toolsAllowContinuation;
-  // A provider can reject the next prompt after writes have settled. Compact
-  // their recorded results under this owner without replaying the original task.
   const canContinueToolResults =
     !runtime.pluginHarnessOwnsTransport &&
     !terminalInterrupted &&
@@ -250,7 +240,6 @@ export async function recoverEmbeddedRunAttempt(input: {
       updates?.lastRetryFailoverReason === undefined
         ? input.lastRetryFailoverReason
         : updates.lastRetryFailoverReason,
-    // Native V3 owns both explicit intent and omission across all retry paths.
     thinkLevel:
       runtime.thinking.kind === "native"
         ? runtime.thinkLevel
@@ -296,8 +285,9 @@ export async function recoverEmbeddedRunAttempt(input: {
     recordRecoveryDecision("rejected", "hook_block");
     return completeBlocked("hook_block", formatErrorMessage(promptError));
   }
-  // A tool-free retry has no new settlement evidence. It neither erases a
-  // proven batch nor makes an earlier unproven effect safe to hand off.
+  if (attempt.lastToolError) {
+    sessionPromptState.activePrompt.includeToolFailureInstruction = true;
+  }
   const settledRunTools = input.contextRecoveryState.observeToolSettlement(
     currentAttemptReplaySafe && attempt.itemLifecycle.startedCount === 0
       ? undefined
@@ -357,7 +347,6 @@ export async function recoverEmbeddedRunAttempt(input: {
       ),
     )) === "missing"
   ) {
-    // The transport saved the repair; execution and delivery owners must both allow replay.
     input.contextRecoveryState.itemConflictRecoveryAttempted = true;
     recordRecoveryDecision("accepted", "item_conflict");
     return retry();
@@ -516,7 +505,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({
       unsettledTail: true,
-      includeToolFailureInstruction: Boolean(attempt.lastToolError),
       ...(stoppedOutputCode === REPETITIVE_OUTPUT_ERROR_CODE ? { afterRepetition: true } : {}),
     });
     await emitRetryStatus({
@@ -531,9 +519,6 @@ export async function recoverEmbeddedRunAttempt(input: {
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
-  // A provider rejection that streamed nothing changed no transcript state after
-  // settled tools, so the same user turn can be resent instead of continued.
-  // Native harness threads take every prompt as a new turn and keep continuing.
   const rejectedWithoutOutput =
     !runtime.pluginHarnessOwnsTransport &&
     !promptError &&
@@ -543,8 +528,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     (currentAttemptReplaySafe || settledEvidence.allToolsProvenSettled) &&
     attempt.itemLifecycle.activeCount === 0 &&
     toolsAllowContinuation;
-  // The finished attempt has released its tools. Continue its transcript, including
-  // partial output and uncertain effects; never resubmit the original user request.
   if (
     !boundaryCompacted &&
     !externalAbort &&
@@ -573,7 +556,6 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? resolveRetryAfterMs(formatErrorMessage(promptError), Date.now(), promptError)
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
-      // This attempt cannot be replayed unless its tools are replay-safe.
       failoverEligible: currentAttemptReplaySafe,
       onRetry: emitRetryStatus,
     }))
@@ -606,9 +588,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({
-      includeToolFailureInstruction: Boolean(attempt.lastToolError),
-      // Native snapshots contain only this attempt; embedded retries reload their full transcript.
-      // Accumulating embedded snapshots retains another history on every provider rejection.
       messages: runtime.pluginHarnessOwnsTransport ? attempt.messagesSnapshot : undefined,
       unsettledTail: !rejectedWithoutOutput,
     });
@@ -618,9 +597,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     });
   }
   const preparedRuntimeSupersededRetries = input.preparedRuntimeSupersededRetries ?? 0;
-  // A concurrent plugin/runtime reload can supersede the run's prepared model runtime
-  // mid-turn. Release this generation and re-acquire the published one rather than
-  // aborting a settled turn as replay-unsafe.
   if (
     canRecoverSupersededPreparedRuntimeAttempt({
       terminal: attempt.terminal,
@@ -684,40 +660,61 @@ export async function recoverEmbeddedRunAttempt(input: {
       attempt.finalPromptText,
     );
   }
-  // Profile rotation and original-prompt replay still require replay-safe evidence.
-  if (
-    !currentAttemptReplaySafe ||
-    (failureReason === "rate_limit" && !attempt.replayMetadata.replaySafe)
-  ) {
-    // A rate limit the same model cannot wait out may still move a settled turn to
-    // the next configured model. That candidate continues this transcript with the
-    // recorded tool results; it never resends the request or reruns the tools.
-    if (
-      failureReason === "rate_limit" &&
-      !promptError &&
-      !outputLimitFailure &&
-      settledRunTools &&
-      canContinueToolResults &&
-      !signalOwnedInterruption &&
-      !externalAbort &&
-      attempt.itemLifecycle.activeCount === 0 &&
-      !isTerminalAssistantError(attemptAssistant) &&
-      // These modes omit history; their continuation would replay the same request.
-      params.modelRun !== true &&
-      params.promptMode !== "none" &&
+  let keepPromptFailureOnModel = false;
+  if (!currentAttemptReplaySafe || !attempt.replayMetadata.replaySafe) {
+    const runContext = getAgentRunContext(params.runId);
+    const canFallback =
       runInput.fallbackConfigured &&
       params.isFinalFallbackAttempt === false &&
-      // Later candidates read the continuation from this run's registered context.
-      getAgentRunContext(params.runId) !== undefined
+      runContext !== undefined;
+    const canRepairCurrentStep =
+      currentAttemptReplaySafe &&
+      failureReason !== "rate_limit" &&
+      (Boolean(promptError) || attemptAssistant?.stopReason === "error");
+    const canRecoverRejection =
+      !promptError &&
+      ((failureReason === "auth" &&
+        (canFallback || Boolean(runtime.lastProfileId || runtime.runtimeAuthState))) ||
+        (failureReason === "rate_limit" && canFallback));
+    if (
+      !(canRepairCurrentStep || canRecoverRejection) ||
+      outputLimitFailure ||
+      !settledRunTools ||
+      !canContinueToolResults ||
+      signalOwnedInterruption ||
+      externalAbort ||
+      attempt.itemLifecycle.activeCount !== 0 ||
+      isTerminalAssistantError(attemptAssistant) ||
+      params.modelRun === true ||
+      params.promptMode === "none"
     ) {
-      recordRecoveryDecision("accepted", "settled_tools_fallback");
+      recordRecoveryDecision("rejected", "replay_unsafe");
+      return { action: "proceed" };
+    }
+    const continuation = {
+      unsettledTail: !rejectedWithoutOutput,
+      ...(sessionPromptState.activePrompt.includeToolFailureInstruction
+        ? { includeToolFailureInstruction: true }
+        : {}),
+    };
+    if (canFallback) {
+      runContext.transcriptContinuation = continuation;
+    }
+    if (
+      failureReason !== "rate_limit" &&
+      (!canRepairCurrentStep || !sessionPromptState.activePrompt.internal)
+    ) {
+      sessionPromptState.markOwnedTranscriptRetry();
+      sessionPromptState.continueFromCurrentTranscript(continuation);
+    }
+    recordRecoveryDecision("accepted", "settled_tools_fallback");
+    if (!promptError) {
       return {
         action: "proceed",
-        transcriptContinuationFallback: { unsettledTail: !rejectedWithoutOutput },
+        settledToolContinuation: canFallback ? "model_fallback" : "same_model",
       };
     }
-    recordRecoveryDecision("rejected", "replay_unsafe");
-    return { action: "proceed" };
+    keepPromptFailureOnModel = runInput.fallbackConfigured && !canFallback;
   }
   const hasCodexAppServerTimeoutOutcome = Boolean(
     attempt.codexAppServerFailure &&
@@ -750,7 +747,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     !hasCodexAppServerTimeoutOutcome
   ) {
     const promptFailureOutcome = await handleEmbeddedPromptFailure({
-      runInput,
+      runInput: keepPromptFailureOnModel ? { ...runInput, fallbackConfigured: false } : runInput,
       preparedRuntime,
       normalizedAttempt,
       runtime,
@@ -763,6 +760,11 @@ export async function recoverEmbeddedRunAttempt(input: {
       getThinkLevel: () => preparedRuntime.snapshot().thinkLevel,
       traceAttempts: input.traceAttempts,
       previousRetryFailoverReason: input.lastRetryFailoverReason,
+    }).catch((error: unknown) => {
+      if (keepPromptFailureOnModel && error instanceof Error) {
+        recordModelFallbackStop(error);
+      }
+      throw error;
     });
     if (promptFailureOutcome.action === "complete") {
       recordRecoveryDecision("rejected", "prompt_failure");

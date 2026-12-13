@@ -286,6 +286,29 @@ struct RootSidebarModelSessionEventsTests {
         #expect(loads.rosters == 1)
     }
 
+    @Test func `a global event from another agent preserves the local patch during refresh`() async throws {
+        let appModel = NodeAppModel()
+        appModel.gatewayDefaultAgentId = "main"
+        let model = RootSidebarModel()
+        var row = OpenClawChatSessionEntry(
+            key: "global", kind: "global", agentId: "main", updatedAt: 100, sessionId: "local", label: "Original")
+        let snapshot = ChatSessionRosterSnapshot(sessions: [row], isCached: false)
+        model.applyRoster(snapshot, activeAgentID: "main")
+        row.label = "Updated"
+        let local = try Self.event(row: row)
+        let other = EventFrame(
+            type: "event",
+            event: "sessions.changed",
+            payload: AnyCodable(["sessionKey": "global", "agentId": "research", "reason": "patch"]))
+        model.testRosterLoad = { [weak model] in
+            _ = await model?.handleSessionEvent(local, appModel: appModel)
+            _ = await model?.handleSessionEvent(other, appModel: appModel)
+            return snapshot
+        }
+        await model.refreshSessions(appModel: appModel)
+        #expect(model.sessions.first?.label == "Updated")
+    }
+
     @Test func `live observer updates survive an in flight roster snapshot`() async throws {
         let appModel = NodeAppModel()
         let model = RootSidebarModel()

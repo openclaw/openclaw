@@ -1,4 +1,3 @@
-// Host-owned SQLite leases serialize trusted work across processes.
 import { randomUUID } from "node:crypto";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
@@ -69,7 +68,6 @@ export type {
 } from "./openclaw-state-lease-context.js";
 export { OpenClawStateLeaseError } from "./openclaw-state-lease-error.js";
 
-/** Run one trusted operation under a host-owned SQLite lease. */
 export async function withOpenClawStateLease<T>(
   options: OpenClawStateLeaseOptions,
   run: (lease: OpenClawStateLeaseContext, identity: OpenClawStateLeaseIdentity) => Promise<T>,
@@ -77,11 +75,6 @@ export async function withOpenClawStateLease<T>(
   return runStateLeaseOwner({ kind: "native", options, run });
 }
 
-/**
- * Keep SQLite work in owned workers. The callback must not await closing its
- * own state database: canonical close waits for this complete lease operation.
- * Renewal uses the parent timer unless an independent worker is requested.
- */
 export async function withOpenClawStateLeaseAsync<T>(
   options: Omit<OpenClawStateLeaseOptions, "database" | "prepareDatabase">,
   context: OpenClawStateWorkerContext,
@@ -184,7 +177,6 @@ async function runStateLeaseOwnerInScope<T>(
   };
   const assertOwnerCurrent = () => {
     assertActive();
-    // Timer delivery can lag the persisted expiry; never admit an effect in that gap.
     if (closed || confirmedExpiresAt === undefined || Date.now() >= confirmedExpiresAt) {
       abortLost();
       throw leaseLost.signal.reason;
@@ -243,8 +235,6 @@ async function runStateLeaseOwnerInScope<T>(
       operationLabel: validated.operationLabel,
     };
     const execution = workerOperations;
-    // Runtime cleanup joins the worker writer queue; native contention must not abandon its lease.
-    // Existing-schema maintenance keeps its subset writer's no-migration contract.
     const cleanupStorage =
       workerStorage ??
       (nativeLeaseSource && validated.database.schemaPolicy !== "existing"
@@ -264,7 +254,6 @@ async function runStateLeaseOwnerInScope<T>(
     context: invocation.kind === "worker" ? invocation.context : undefined,
     nativeIdentity: () => nativeLeaseSource?.identity,
     workerOwner: () => workerOperations,
-    // finish joins renewal settlement before a contended release schedules a retry.
     retryDeadline: () => readLeaseHeartbeatExpiry(expiryObservation, confirmedExpiresAt),
     revoke() {
       closed = true;
@@ -367,7 +356,6 @@ async function runStateLeaseOwnerInScope<T>(
     if (nativeLeaseSource?.database) {
       leaseVerification = await prepareOpenClawStateLeaseVerification(nativeLeaseSource, identity);
     }
-    // Startup refusal still owns release of the acquired row. Bind callback authority only after startup.
     workerOperations ??= createOpenClawStateLeaseWorkerOwner({
       identity: { scope: identity.scope, key: identity.key, owner: identity.owner },
       databasePath: resolveLeaseDatabasePath(validated.database),
@@ -389,13 +377,10 @@ async function runStateLeaseOwnerInScope<T>(
             abortLost();
             throw leaseLost.signal.reason;
           }
-          // The worker transaction rechecks durable expiry; host grants only check liveness.
           workerHeartbeat.assertRunning();
         }
       },
     });
-    // Legacy native callers release synchronously on process.exit(). Async callers
-    // must unwind their scope before exiting so native worker teardown can join.
     unregisterProcessExitCleanup = registerProcessExitLeaseCleanup(() => {
       closed = true;
       workerOperations?.close();
@@ -451,7 +436,6 @@ async function runStateLeaseOwnerInScope<T>(
         leaseVerification.verify();
         return;
       }
-      // Transactions and offline cross-process leases always read their durable owner.
       verifyLeaseOwnership({ ...identity, database: validated.database, transaction });
     };
     const startWorker = async (expiresAt: number) => {
@@ -578,8 +562,6 @@ async function runStateLeaseOwnerInScope<T>(
           lose: abortLost,
         });
       }
-      // Acquisition and callback entry are separate scheduling points. A
-      // suspended process must not enter after its persisted lease expires.
       if (invocation.kind === "worker") {
         const verification = asyncOwnership;
         if (!execution || !verification) {
@@ -640,8 +622,6 @@ async function runStateLeaseOwnerInScope<T>(
             const startedAt = Date.now();
             const fence = workerHeartbeat.holdOwnerFence();
             let expiresAt: number | undefined;
-            // Settlement callbacks retain the marker through the physical state
-            // COMMIT/ROLLBACK, including when this fence joins an outer transaction.
             stageSqliteTransactionState(database, {
               stage() {},
               commit: () => fence.release(expiresAt),

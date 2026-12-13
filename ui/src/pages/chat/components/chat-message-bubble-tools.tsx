@@ -6,7 +6,7 @@ import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
-import { isRoutineWidgetReceipt, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
+import { isRoutineWidgetReceipt } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
@@ -20,16 +20,15 @@ import {
   ExpandedToolCardContent,
   ToolPreview,
 } from "./chat-message-deferred.tsx";
-import { MessageImages } from "./chat-message-images-solid.tsx";
-import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
+import { ChatToolIcon, LoadingToolRow } from "./chat-tool-card-chrome.tsx";
 import type { ToolCardOptions } from "./chat-tool-card-types.ts";
 import { ChatToolCard, ToolApprovalReviews } from "./chat-tool-cards.solid.tsx";
 import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
 
 registerEnglishCatalog(registerChatToolContentEnglish);
 
-const ToolMessageSummary = lazy(() => import("./chat-tool-card-row.solid.tsx"), {
-  export: "ToolMessageSummary",
+const StandaloneToolRow = lazy(() => import("./chat-tool-card-row.solid.tsx"), {
+  export: "StandaloneToolRow",
 });
 
 type ToolMessageProps = ContentProps & {
@@ -155,15 +154,6 @@ function ToolMessageFallback(props: ToolMessageProps) {
     const card = props.state().singleToolCard;
     return card ? resolveToolDisplayIdentity(unwrapToolCallForDisplay(card).name) : null;
   };
-  const inspectedImage = () => {
-    const card = props.state().singleToolCard;
-    return card &&
-      unwrapToolCallForDisplay(card).name === "view_image" &&
-      resolveToolCardOutcome(card, props.options.runActive) === "succeeded" &&
-      props.state().images.length > 0
-      ? card
-      : null;
-  };
   let host: HTMLDivElement | undefined;
   return (
     <div
@@ -183,13 +173,8 @@ function ToolMessageFallback(props: ToolMessageProps) {
         identity={[props.options.sessionKey, props.messageKey]}
         connected={() => Boolean(host?.isConnected)}
         fallback={() => (
-          <button
-            class="chat-inline-disclosure chat-tool-msg-summary"
-            type="button"
-            disabled
-            aria-busy="true"
-          >
-            <span class="chat-tool-msg-summary__icon">
+          <LoadingToolRow
+            icon={
               <Show when={identity()} fallback={<Icon name="zap" />}>
                 {(display) => (
                   <ChatToolIcon
@@ -202,73 +187,24 @@ function ToolMessageFallback(props: ToolMessageProps) {
                   />
                 )}
               </Show>
+            }
+          >
+            <span class="chat-tool-msg-summary__label">
+              {identity() && !props.state().markdown && props.state().images.length === 0
+                ? identity()!.label
+                : t("chat.toolCards.toolOutput")}
             </span>
-            <span class="chat-tool-disclosure__content">
-              <span class="chat-tool-msg-summary__label">
-                {identity() && !props.state().markdown && props.state().images.length === 0
-                  ? identity()!.label
-                  : t("chat.toolCards.toolOutput")}
-              </span>
-            </span>
-            <span class="chat-tool-row__chevron" aria-hidden="true">
-              <Icon name="chevronRight" />
-            </span>
-          </button>
+          </LoadingToolRow>
         )}
       >
-        <ToolMessageSummary state={props.state()} options={props.options} />
+        <StandaloneToolRow state={props.state()} options={props.options} />
       </ChatImportBoundary>
       <Show
         when={props.state().toolMessageExpanded}
         fallback={<OmittedMedia items={props.state().omittedMedia} />}
       >
-        <Show
-          when={inspectedImage()}
-          fallback={<div class="chat-tool-msg-body">{props.renderContents()}</div>}
-        >
-          {(card) => (
-            <>
-              <div class="row chat-inspection">
-                <MessageImages
-                  images={props.state().images}
-                  options={props.state().imageRenderOptions}
-                  previewBounds={{ width: 200, height: 140 }}
-                />
-                <Show when={props.state().toolRenderOptions.onOpenSidebar}>
-                  <span class="chat-tool-card__actions">
-                    <button
-                      class="chat-tool-card__action-btn"
-                      type="button"
-                      title={t("chat.toolCards.openDetailsTooltip")}
-                      aria-label={t("chat.toolCards.openDetails")}
-                      onClick={() =>
-                        props.state().toolRenderOptions.onOpenSidebar?.({
-                          kind: "tool-output",
-                          card: card(),
-                          sessionKey: props.options.sessionKey,
-                          agentId: props.options.agentId,
-                        })
-                      }
-                    >
-                      <span class="chat-tool-card__action-icon">
-                        <Icon name="panelRightOpen" />
-                      </span>
-                    </button>
-                  </span>
-                </Show>
-              </div>
-              <Show when={!props.state().toolRenderOptions.onOpenSidebar}>
-                <details class="chat-tool-wrapper-details">
-                  <summary>{t("chat.toolCards.openDetailsTooltip")}</summary>
-                  <ExpandedToolCardContent
-                    card={card()}
-                    options={props.state().toolRenderOptions}
-                  />
-                </details>
-              </Show>
-              <OmittedMedia items={props.state().omittedMedia} />
-            </>
-          )}
+        <Show when={!props.state().inspectedImage}>
+          <div class="chat-tool-msg-body">{props.renderContents()}</div>
         </Show>
       </Show>
       <For each={props.state().toolCards} keyed={(card) => card.callId ?? card}>

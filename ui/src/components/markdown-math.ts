@@ -30,9 +30,6 @@ function renderMath(
     return literal;
   }
   budget.rendered += 1;
-  // HTML caches retain this leaf, not a load-state-dependent literal snapshot.
-  // Every Markdown surface gets the same connected lifecycle without a host directive.
-  // Not every browser makes horizontal overflow containers keyboard-focusable.
   const tabIndex = displayMode ? ' tabindex="0"' : "";
   return `<openclaw-markdown-math data-display="${displayMode}"${tabIndex}>${literal}</openclaw-markdown-math>`;
 }
@@ -58,7 +55,6 @@ export function findUnescapedMathDelimiter(source: string, needle: string, start
   return -1;
 }
 
-// Inline states own one source string; reuse its ranges across delimiter probes.
 const inlineRanges = new WeakMap<
   StateInline,
   { urls: Array<[number, number]>; code?: Array<[number, number]> }
@@ -71,8 +67,6 @@ function parseDisplayMath(state: StateBlock, startLine: number, endLine: number,
   if (!closer) {
     return false;
   }
-  // Bound the complete block search, not each line independently: repeated
-  // unmatched openers must not rescan the entire remaining document.
   const scanEnd = afterOpen + MAX_MATH_SCAN;
   let content = "";
   for (let lineIndex = startLine; lineIndex < endLine; lineIndex += 1) {
@@ -149,7 +143,6 @@ function parseInlineMath(state: StateInline, silent: boolean): boolean {
     return false;
   }
   if (silent && latex.includes("]")) {
-    // Link-label lookahead must see its closing bracket before tokenizing the label.
     let braces = 0;
     let brackets = 0;
     let groupedLabelEnd = false;

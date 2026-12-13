@@ -178,7 +178,6 @@ describe("retireStandaloneGitWrapper", () => {
     const installed = `@echo off\r\nnode "${root}\\dist\\\\entry.js" %*\r\n`;
     await write(installed);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(base, "state"));
-    // The updater spells Windows paths with path.win32, also on this test host.
     const prefix = path.win32.join(resolveGitReleasePrefix());
     const repoint = () =>
       retireStandaloneGitWrapper({
@@ -193,14 +192,11 @@ describe("retireStandaloneGitWrapper", () => {
     expect(repointed).toContain(
       `@node "${path.win32.join(prefix, "openclaw-launcher.mjs")}" %*\r\n`,
     );
-    // cmd.exe running `openclaw update` through the old wrapper resumes at the old length.
     expect(Buffer.from(repointed).subarray(Buffer.byteLength(installed)).toString()).toMatch(
       /^@exit \/b %errorlevel%\r\n/u,
     );
-    // A later update recognizes the wrapper it wrote and leaves it alone.
     await expect(repoint()).resolves.toEqual({});
     await expect(fs.readFile(wrapper, "utf8")).resolves.toBe(repointed);
-    // A switch back to a package retires it.
     await expect(
       retireStandaloneGitWrapper({ previousRoot: root, platform: "win32", searchDirs: [base] }),
     ).resolves.toEqual({});
@@ -239,7 +235,6 @@ describe("retireStandaloneGitWrapper", () => {
         searchDirs: [base],
       }),
     ).resolves.toEqual({});
-    // A `--no-restart` update leaves the new release pending for the next Gateway start.
     await publishGitRelease({
       prefix,
       releaseRoot: await release("new"),
@@ -255,7 +250,6 @@ describe("retireStandaloneGitWrapper", () => {
     expect(run("gateway", "--port", "18789")).toBe("new index.js\n");
     expect(run("--version")).toBe("new entry.js\n");
 
-    // A later switch back to npm retires the wrapper this install's launcher now runs.
     await expect(
       retireStandaloneGitWrapper({ previousRoot: checkout, searchDirs: [base] }),
     ).resolves.toEqual({});

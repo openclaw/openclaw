@@ -12,17 +12,10 @@ const CERTS_PATH = "/cdn-cgi/access/certs";
 const CERTS_MAX_BYTES = 64 * 1024;
 const CERTS_TIMEOUT_MS = 10_000;
 const KEY_SET_TTL_MS = 10 * 60_000;
-// Cloudflare rotates Access signing keys every six weeks by default and keeps
-// previous keys valid for seven days. Limit outage fallback to one day:
-// https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/#access-signing-keys
 const MAX_KEY_SET_AGE_MS = 24 * 60 * 60_000;
-// At most one certs fetch per issuer this often, whether the last one failed or an
-// assertion names an unknown kid (Access rotated keys, or a forgery).
 const MIN_REFETCH_MS = 30_000;
 const CLOCK_SKEW_SECONDS = 60;
 
-// Last good key set, in-flight refresh and last fetch attempt per configured issuer;
-// the certs URL depends on nothing else. A failed refresh keeps the last good keys.
 const keySets = new Map<string, KeySet>();
 const refreshes = new Map<string, Promise<KeySet | undefined>>();
 const lastFetchAttempts = new Map<string, number>();
@@ -55,8 +48,6 @@ async function fetchKeySet(issuer: string): Promise<KeySet> {
         const key = createPublicKey({ key: { kty: "RSA", n: jwk.n, e: jwk.e }, format: "jwk" });
         const { modulusLength = 0, publicExponent = 0n } = key.asymmetricKeyDetails ?? {};
         const modulus = BigInt(`0x${Buffer.from(jwk.n, "base64url").toString("hex")}`);
-        // Node can import RSA parameters that cannot verify an RS256 signature, and
-        // RFC 7518 §3.3 requires RS256 keys to be at least 2048 bits.
         if (
           modulusLength >= 2048 &&
           modulus % 2n === 1n &&
@@ -66,9 +57,7 @@ async function fetchKeySet(issuer: string): Promise<KeySet> {
         ) {
           keys.set(jwk.kid, key);
         }
-      } catch {
-        // A malformed entry does not invalidate the other keys in this response.
-      }
+      } catch {}
     }
   }
   if (keys.size === 0) {
@@ -93,7 +82,6 @@ function readCachedSigningKey(issuer: string, keySet: KeySet | undefined, kid: s
   return key;
 }
 
-/** Returns the key for kid, undefined for an unknown kid, or null when no keys could be loaded. */
 async function resolveSigningKey(
   issuer: string,
   kid: string,
@@ -120,7 +108,6 @@ async function resolveSigningKey(
       .finally(() => refreshes.delete(issuer));
     refreshes.set(issuer, pending);
   } else if (key) {
-    // A usable cached key need not wait on another request's refresh.
     const fallback = readCachedSigningKey(issuer, cached, kid);
     if (fallback) {
       return fallback;
@@ -144,11 +131,6 @@ type CloudflareAccessJwtResult =
 
 const INVALID = { ok: false, reason: "invalid" } as const;
 
-/**
- * Verify a `cf-access-jwt-assertion` against the team's published keys.
- * Forged, expired, or other-team/application assertions are invalid.
- * Service-token assertions verify without an email.
- */
 export async function verifyCloudflareAccessJwt(
   assertion: string,
   config: CloudflareAccessJwtConfig,
@@ -164,7 +146,6 @@ export async function verifyCloudflareAccessJwt(
   }
   const header = decodeSegment(encodedHeader);
   const payload = decodeSegment(encodedPayload);
-  // Access signs with RS256 only; pinning alg rules out "none" and key-confusion tricks.
   if (!header || !payload || header.alg !== "RS256" || typeof header.kid !== "string") {
     return INVALID;
   }

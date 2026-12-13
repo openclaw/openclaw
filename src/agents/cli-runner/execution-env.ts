@@ -11,11 +11,6 @@ type ChildEnvBackend = Pick<
   "backend" | "env" | "resetEnv" | "secretInput"
 >;
 
-/**
- * The environment a local CLI child starts from: the Gateway process, minus the backend's
- * clearEnv, plus backend and prepared overrides. Preparation and execution both call this,
- * so what a history owner is derived from is the environment the child actually receives.
- */
 export function resolveCliChildEnv(
   preparedBackend: ChildEnvBackend,
   overrides?: Record<string, string>,
@@ -56,7 +51,6 @@ export function resolveCliChildEnv(
     );
   }
   Object.assign(env, overrides);
-  // Claude's native login must never enter the separate host-managed usage tier.
   delete env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST;
   return { env, selectedClaudeClearEnv };
 }

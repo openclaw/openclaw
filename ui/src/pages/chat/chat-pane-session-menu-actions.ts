@@ -118,7 +118,6 @@ export async function loadHeaderWorkspaceData(
   }
   const header = owner.headerPresentation;
   const loads: Promise<void>[] = [];
-  // Same precedence as resolveChatPaneWorkspace/loadSessionFileRoot.
   const immediateRoot =
     row.deviceFolder?.path ||
     (row.execNode ? row.execCwd?.trim() : undefined) ||
@@ -158,11 +157,7 @@ export async function loadHeaderWorkspaceData(
     (worktreeId ? header.worktreePaths.get(worktreeId)?.path : undefined) ||
     agentRoot;
   const remote = Boolean(row.execNode) || isCloudWorkerPlacementState(row.placement?.state);
-  // workspaceGit describes the agent workspace only; a session-specific
-  // root (spawned dir) may be a Git checkout regardless.
   const rootMayHaveBranch = knownRoot === agentRoot ? workspaceGit : Boolean(knownRoot);
-  // HEAD can move mid-session, so refetch on every open while keeping the
-  // last-known branch visible during the refresh to avoid menu flicker.
   if (
     !row.worktree &&
     !remote &&
@@ -200,7 +195,6 @@ export async function loadHeaderWorkspaceData(
   await Promise.all(loads);
 }
 
-/** Loaded by the menu before its actions exist; gesture-bound work stays synchronous. */
 export async function runChatHeaderSessionAction(
   owner: ReturnType<ChatHeaderSessionActionSource["readOwner"]>,
   action: HeaderMenuAction,

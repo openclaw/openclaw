@@ -59,7 +59,6 @@ export function createModelGatewayFixture(options: {
           OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
           VITEST: undefined,
           NODE_ENV: undefined,
-          // Host keys would bypass first-run checks or keep a removed provider signed in.
           ...Object.fromEntries(
             Object.keys(process.env)
               .filter((key) => key.endsWith("_API_KEY"))
@@ -90,7 +89,6 @@ export function createModelGatewayFixture(options: {
       return instance;
     },
     open: async (route: string) => {
-      // Pairing links are single-use, so each page load needs a fresh handoff.
       const handoff = await instance.cli(["dashboard", "--json"]);
       expect(handoff.code, handoff.stderr).toBe(0);
       const { browserUrl }: { browserUrl: string } = JSON.parse(handoff.stdout);
